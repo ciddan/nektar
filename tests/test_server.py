@@ -1,0 +1,225 @@
+"""nektar's server in front of a stand-in flm serve (tests/fake_flm.py)."""
+import http.client, json, socket, time
+
+from conftest import start_nektar
+from nektar import flm
+
+
+def call(srv, method, path, body=None, headers=None):
+    host, port = srv.server_address[:2]
+    c = http.client.HTTPConnection(host, port, timeout=10)
+    h = {"Host": "127.0.0.1:%d" % port}
+    if body is not None:
+        body = json.dumps(body).encode() if not isinstance(body, bytes) else body
+        h["Content-Type"] = "application/json"
+    h.update(headers or {})
+    c.request(method, path, body=body, headers=h)
+    r = c.getresponse()
+    data = r.read()
+    c.close()
+    return r.status, data
+
+
+def jcall(*a, **kw):
+    status, data = call(*a, **kw)
+    return status, json.loads(data)
+
+
+def chat_body(text="hi", **kw):
+    return dict({"model": "qwen3:0.6b", "messages": [{"role": "user", "content": text}],
+                 "temperature": 0.7, "stream": True}, **kw)
+
+
+def sse_events(data):
+    return [json.loads(line[6:]) for line in data.decode().split("\n")
+            if line.startswith("data: ") and line != "data: [DONE]"]
+
+
+# ---------------------------------------------------------------- /health
+def test_health_answers_when_flm_does(nektar):
+    status, h = jcall(nektar, "GET", "/health")
+    assert status == 200
+    assert h["arch"] == "FastFlowLM"
+    assert h["kv_slots"] == 1 and h["context_compaction"] is False
+    assert h["scheduler"]["capacity"] == 1
+    assert h["system"]["ram_total_gb"] > 0
+
+
+def test_health_is_502_when_flm_is_down(catalog):
+    with socket.socket() as s:            # a port nothing listens on
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    srv = start_nektar("http://127.0.0.1:%d" % port, catalog)
+    try:
+        status, h = jcall(srv, "GET", "/health")
+        assert status == 502
+        assert "not reachable" in h["error"]["message"]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_health_context_follows_the_chosen_model(nektar):
+    call(nektar, "POST", "/v1/chat/completions", chat_body(model="qwen3:0.6b"))
+    assert jcall(nektar, "GET", "/health")[1]["context_tokens"] == 8192
+
+
+def test_ctx_option_overrides_the_catalog(flm_fake, catalog):
+    srv = start_nektar("http://127.0.0.1:%d" % flm_fake.port, catalog, ctx=65536)
+    try:
+        assert jcall(srv, "GET", "/health")[1]["context_tokens"] == 65536
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+# ---------------------------------------------------------------- /v1/models
+def test_models_lists_only_installed_ones(nektar):
+    status, data = jcall(nektar, "GET", "/v1/models")
+    assert status == 200
+    assert [m["id"] for m in data["data"]] == ["qwen3.6-hauhau:35b-a3b", "qwen3:0.6b"]
+
+
+def test_models_lift_input_modalities(nektar):
+    data = jcall(nektar, "GET", "/v1/models")[1]["data"]
+    assert data[0]["input_modalities"] == ["text", "image"]
+    assert data[1]["input_modalities"] == ["text"]
+
+
+def test_all_models_option_lists_everything(flm_fake, catalog):
+    srv = start_nektar("http://127.0.0.1:%d" % flm_fake.port, catalog, all_models=True)
+    try:
+        assert len(jcall(srv, "GET", "/v1/models")[1]["data"]) == 3
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+# ---------------------------------------------------------------- chat
+def test_chat_request_is_translated(nektar, flm_fake):
+    body = chat_body(enable_thinking=False, max_completion_tokens=256, cache_slot=2,
+                     context_compaction="auto")
+    status, _ = call(nektar, "POST", "/v1/chat/completions", body)
+    assert status == 200
+    sent = flm_fake.last
+    assert sent["think"] is False and "enable_thinking" not in sent
+    assert sent["max_tokens"] == 256 and "max_completion_tokens" not in sent
+    assert "cache_slot" not in sent and "context_compaction" not in sent
+    assert sent["stream_options"]["include_usage"] is True
+    assert sent["messages"] == body["messages"] and sent["temperature"] == 0.7
+
+
+def test_chat_streams_reasoning_content_and_usage(nektar):
+    status, data = call(nektar, "POST", "/v1/chat/completions", chat_body(enable_thinking=True))
+    assert status == 200
+    events = sse_events(data)
+    deltas = [e["choices"][0]["delta"] for e in events if e.get("choices")]
+    assert deltas[0]["reasoning_content"] == "Let me think."
+    assert "".join(d.get("content", "") for d in deltas) == "Hello there!"
+    assert events[-1]["usage"]["decoding_speed_tps"] == 15.0
+    assert data.decode().rstrip().endswith("data: [DONE]")
+
+
+def test_chat_turn_is_recorded_for_profile(nektar):
+    call(nektar, "POST", "/v1/chat/completions", chat_body())
+    turns = jcall(nektar, "GET", "/profile")[1]["turns"]
+    assert len(turns) == 1
+    t = turns[0]
+    assert t["model"] == "qwen3:0.6b"
+    assert (t["prompt_tokens"], t["completion_tokens"]) == (42, 3)
+    assert (t["load_s"], t["prefill_s"], t["decode_s"]) == (0.5, 0.25, 0.2)
+    assert (t["prefill_tps"], t["decode_tps"]) == (168.0, 15.0)
+    assert t["prefix_cache"]["lookup"] == "hit" and t["cached_tokens"] == 30
+    assert t["wall_s"] > 0
+    assert jcall(nektar, "GET", "/health")[1]["scheduler"]["completed"] == 1
+
+
+def test_non_streaming_chat_is_recorded_too(nektar):
+    status, reply = jcall(nektar, "POST", "/v1/chat/completions", chat_body(stream=False))
+    assert status == 200 and reply["choices"][0]["message"]["content"] == "Hello there"
+    assert jcall(nektar, "GET", "/profile")[1]["turns"][0]["prompt_tokens"] == 42
+
+
+def test_bad_chat_body_is_400(nektar):
+    status, _ = call(nektar, "POST", "/v1/chat/completions", b"[1, 2]")
+    assert status == 400
+
+
+def test_stopping_a_reply_closes_the_upstream_connection(nektar, flm_fake):
+    host, port = nektar.server_address[:2]
+    body = json.dumps(chat_body("please be slow")).encode()
+    s = socket.create_connection((host, port))
+    s.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n"
+              b"Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s" % (port, len(body), body))
+    got = b""
+    while got.count(b'"content"') < 3:      # a few tokens in
+        got += s.recv(65536)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\x01\x00\x00\x00\x00\x00\x00\x00")
+    s.close()                                 # a reset, as a browser's abort sends
+    assert flm_fake.stream_ended.wait(5), "flm kept streaming after the page went away"
+    assert flm_fake.disconnects == 1
+    for _ in range(50):
+        if jcall(nektar, "GET", "/health")[1]["scheduler"]["cancelled"] == 1:
+            break
+        time.sleep(0.05)
+    sched = jcall(nektar, "GET", "/health")[1]["scheduler"]
+    assert sched["cancelled"] == 1 and sched["active"] == 0
+
+
+# ---------------------------------------------------------------- other routes and guards
+def test_api_ps_is_passed_through(nektar):
+    call(nektar, "POST", "/v1/chat/completions", chat_body())
+    status, data = jcall(nektar, "GET", "/api/ps")
+    assert status == 200 and data["models"][0]["name"] == "qwen3:0.6b"
+
+
+def test_other_flm_api_routes_are_not_reachable(nektar):
+    status, _ = call(nektar, "POST", "/api/pull", {"model": "qwen3:8b"})
+    assert status == 405
+
+
+def test_foreign_origin_is_refused(nektar, flm_fake):
+    status, _ = call(nektar, "POST", "/v1/chat/completions", chat_body(),
+                     headers={"Origin": "http://evil.example"})
+    assert status == 403 and flm_fake.last is None
+
+
+def test_rebound_host_name_is_refused(nektar):
+    status, _ = call(nektar, "GET", "/health", headers={"Host": "evil.example:80"})
+    assert status == 403
+
+
+def test_page_is_served(nektar):
+    status, data = call(nektar, "GET", "/")
+    assert status == 200 and data.startswith(b"<!") and len(data) > 1000
+
+
+# ---------------------------------------------------------------- units
+def test_usage_sniffer_handles_split_chunks_and_crlf():
+    s = flm.UsageSniffer()
+    stream = (b'data: {"choices":[{"delta":{"content":"a"}}]}\r\n\r\n'
+              b'data: {"choices":[],"usage":{"prompt_tokens":5}}\r\n\r\ndata: [DONE]\r\n\r\n')
+    for i in range(0, len(stream), 7):
+        s.feed(stream[i:i + 7])
+    assert s.finish() == {"prompt_tokens": 5}
+
+
+def test_usage_sniffer_reads_a_plain_json_reply():
+    s = flm.UsageSniffer()
+    s.feed(b'{"choices":[],"usage":')
+    s.feed(b'{"completion_tokens":2}}')
+    assert s.finish() == {"completion_tokens": 2}
+
+
+def test_translate_keeps_an_explicit_max_tokens():
+    out = flm.Flm.translate({"max_tokens": 10, "max_completion_tokens": 99})
+    assert out["max_tokens"] == 10 and "max_completion_tokens" not in out
+
+
+def test_installed_refuses_path_tricks(tmp_path):
+    (tmp_path / "m").mkdir()
+    (tmp_path / "m" / "config.json").write_text("{}")
+    f = flm.Flm([], [str(tmp_path)])
+    assert f.installed({"name": "m"})
+    assert not f.installed({"name": "../" + tmp_path.name + "/m"})
+    assert not f.installed({"name": ".."})

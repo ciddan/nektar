@@ -13,17 +13,18 @@ or failed response write closes upstream. A client that only closes its request
 write side can still read its response.
 
 Adapted from colibri's ui/server.py (https://github.com/JustVugg/colibri, Apache-2.0)."""
-import argparse, hmac, ipaddress, json, os, secrets, sys, urllib.parse
+import argparse, hmac, http.client, ipaddress, json, os, secrets, sys, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 if __package__:
-    from . import docs, responses_shim, web
+    from . import docs, flm, responses_shim, web
 else:   # run as a script: python3 nektar/server.py
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import docs, responses_shim, web   # noqa: E402
+    import docs, flm, responses_shim, web   # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PROXIED = ("/v1/", "/health", "/profile", "/experts", "/power")
+PROXIED = ("/v1/", "/health", "/profile", "/api/ps")   # answered here or by flm serve, behind the Host check
+MAX_CHAT_BODY = 64 << 20   # a chat request with pictures and documents in it
 HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "proxy-authorization", "proxy-authenticate", "host", "content-length"}
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 SESSION_COOKIE = "nektar_session"
@@ -42,6 +43,7 @@ def host_name(value):
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     backend = None
+    flm_state = None         # flm.Flm: what this server knows about FastFlowLM
     port = 8790
     bind_host = "127.0.0.1"  # what this server listens on (--host)
     allowed_hosts = ()       # more Host names the API paths accept (--allowed-host)
@@ -188,39 +190,40 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _proxy(self, u=None):
-        is_gateway = u is None
-        u = u or self.backend
-        length = int(self.headers.get("Content-Length") or 0)
-        body = self.rfile.read(length) if length else None
+    def _proxy(self, body=None, on_chunk=None):
+        """Pass this request to flm serve and its reply back, chunk by chunk. `body` replaces the
+        request's own; `on_chunk` sees each piece of the reply. Returns the reply's status, or
+        "cancelled" when the page went away first (its upstream connection is then closed, which
+        stops FLM), or None when flm serve could not be reached."""
+        u = self.backend
+        if body is None:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length else None
         headers = {k: v for k, v in self.headers.items()
                    if k.lower() not in HOP and k.lower() not in ("origin", "cookie")}
-        if is_gateway:
-            auth = self._session_auth_header()
-            if auth:
-                headers["Authorization"] = auth
+        if body is not None:
+            headers["Content-Length"] = str(len(body))
+        auth = self._session_auth_header()
+        if auth:
+            headers["Authorization"] = auth
         conn = responses_shim.gateway_connection(u)
 
         def unavailable(error):
-            msg = ('{"error":{"message":"flm serve not reachable on %s: %s"}}' % (u.netloc, error)).encode()
-            self.send_response(502)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(msg)))
-            self.end_headers()
-            self.wfile.write(msg)
+            self._json(502, {"error": {"message": "flm serve not reachable on %s: %s" % (u.netloc, error)}})
 
         try:
             conn.request(self.command, self.path, body=body, headers=headers)
         except OSError as error:
             conn.close()
             return unavailable(error)
+        status = None
         with responses_shim._cancel_on_disconnect(self, conn) as disconnected:
             try:
                 resp = conn.getresponse()
             except OSError as error:
                 if disconnected.is_set():
                     self.close_connection = True
-                    return
+                    return "cancelled"
                 return unavailable(error)
             try:
                 self.send_response(resp.status, resp.reason)
@@ -234,16 +237,82 @@ class Handler(BaseHTTPRequestHandler):
                     chunk = resp.read1(65536)
                     if not chunk:
                         break
+                    if on_chunk:
+                        on_chunk(chunk)
                     self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
                     self.wfile.flush()
                 self.wfile.write(b"0\r\n\r\n")
                 self.wfile.flush()
+                status = resp.status
             except (BrokenPipeError, ConnectionResetError):
                 self.close_connection = True
+                status = "cancelled"
             finally:
                 resp.close()
         if disconnected.is_set():
             self.close_connection = True
+            return "cancelled"
+        return status
+
+    def _fetch_json(self, path, timeout=5):
+        """GET path from flm serve: (status, parsed JSON). Raises OSError or ValueError."""
+        conn = responses_shim.gateway_connection(self.backend, timeout=timeout)
+        try:
+            headers = {}
+            auth = self._session_auth_header()
+            if auth:
+                headers["Authorization"] = auth
+            conn.request("GET", path, headers=headers)
+            r = conn.getresponse()
+            return r.status, json.loads(r.read() or b"null")
+        finally:
+            conn.close()
+
+    def _health(self):
+        """/health: FLM has none. Answered here once flm serve answers /v1/version."""
+        try:
+            status, _ = self._fetch_json("/v1/version")
+            if status >= 500:
+                raise OSError("HTTP %d" % status)
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            return self._json(502, {"error": {"message": "flm serve not reachable on %s: %s" % (self.backend.netloc, e)}})
+        return self._json(200, self.flm_state.health())
+
+    def _models_list(self):
+        """/v1/models: FLM's list, only the installed models (unless --all-models)"""
+        try:
+            status, data = self._fetch_json("/v1/models", timeout=30)
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            return self._json(502, {"error": {"message": "flm serve not reachable on %s: %s" % (self.backend.netloc, e)}})
+        if status != 200:
+            return self._json(status, data)
+        return self._json(200, self.flm_state.filter_models(data))
+
+    def _chat(self):
+        """/v1/chat/completions: the request in FLM's names, the reply streamed through, the turn
+        recorded for /profile from FLM's usage"""
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > MAX_CHAT_BODY:
+            self.close_connection = True
+            return self._json(413, {"error": {"message": "request too large"}})
+        try:
+            req = json.loads(self.rfile.read(n) or b"{}")
+            assert isinstance(req, dict)
+        except (ValueError, AssertionError):
+            return self._json(400, {"error": {"message": "the body is not a JSON object"}})
+        req = flm.Flm.translate(req)
+        model = req.get("model")
+        sniff = flm.UsageSniffer()
+        self.flm_state.begin(req)
+        t0 = time.monotonic()
+        result = None
+        try:
+            result = self._proxy(json.dumps(req).encode(), sniff.feed)
+        finally:
+            usage = sniff.finish()
+            outcome = ("cancelled" if result == "cancelled" else
+                       "completed" if result == 200 else "failed")
+            self.flm_state.end(outcome, usage, time.monotonic() - t0, model)
 
     def _web(self, path):
         """the chat's web search: /web/status, /web/search?q=&n=, /web/page?url=&max="""
@@ -294,7 +363,17 @@ class Handler(BaseHTTPRequestHandler):
             self._web(path)
         elif path == "/v1/responses" and self.command == "POST":
             responses_shim.serve(self, self.backend, auth=self._session_auth_header())   # Codex: the Responses API over the chat API
-        elif path.startswith(PROXIED):
+        elif path == "/health" and self.command == "GET":
+            self._health()
+        elif path == "/profile" and self.command == "GET":
+            self._json(200, {"turns": self.flm_state.turns()})
+        elif path == "/v1/models" and self.command == "GET":
+            self._models_list()
+        elif path == "/v1/chat/completions" and self.command == "POST":
+            self._chat()
+        elif path == "/api/ps" and self.command == "GET":
+            self._proxy()   # the model FLM has loaded
+        elif path.startswith("/v1/"):
             self._proxy()
         elif self.command == "GET":
             self._static()
@@ -313,8 +392,20 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8790)
     ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--backend", default=os.environ.get("NEKTAR_BACKEND", "http://127.0.0.1:52625"),
-                    help="FastFlowLM's server (flm serve)")
+    ap.add_argument("--backend", "--flm", dest="backend",
+                    default=os.environ.get("NEKTAR_BACKEND", "http://127.0.0.1:52625"),
+                    help="FastFlowLM's server, flm serve (default: %(default)s, or NEKTAR_BACKEND)")
+    ap.add_argument("--model-list", action="append", default=None, metavar="PATH",
+                    help="an FLM catalog (model_list.json), repeatable, later ones override earlier ones "
+                         "(default: %s, then $FLM_CONFIG_PATH)" % flm.BUILTIN_MODEL_LIST)
+    ap.add_argument("--models-dir", action="append", default=None, metavar="DIR",
+                    help="where FLM keeps model folders, repeatable "
+                         "(default: $FLM_MODEL_PATH, else ~/.config/flm/models)")
+    ap.add_argument("--ctx", type=int, default=0,
+                    help="the context size flm serve was started with (--ctx-len), to show it "
+                         "(default: the model's catalog default)")
+    ap.add_argument("--all-models", action="store_true",
+                    help="list every catalog model, not only installed ones (choosing one makes FLM download it)")
     ap.add_argument("--searx", default=os.environ.get("NEKTAR_SEARX", ""),
                     help="a SearXNG instance for web search (default: DuckDuckGo's HTML results)")
     ap.add_argument("--allowed-host", action="append",
@@ -329,6 +420,7 @@ def main():
     a = ap.parse_args()
     web.SEARX = a.searx
     Handler.backend = urllib.parse.urlparse(a.backend)
+    Handler.flm_state = flm.Flm(a.model_list, a.models_dir, a.ctx, a.all_models)
     Handler.port = a.port
     Handler.bind_host = a.host
     Handler.allowed_hosts = tuple(h.strip().lower() for h in a.allowed_host if h and h.strip())
@@ -342,7 +434,8 @@ def main():
               "and document reader here, with no key" % (a.host, a.port), file=sys.stderr)
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     srv.daemon_threads = True
-    print("nektar: http://%s:%d  (flm serve: %s)" % (a.host, a.port, a.backend), flush=True)
+    print("nektar: http://%s:%d  (flm serve: %s; catalog: %s)"
+          % (a.host, a.port, a.backend, ", ".join(Handler.flm_state.model_lists)), flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

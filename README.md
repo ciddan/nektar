@@ -12,10 +12,9 @@ nektar is a fork of the chat UI of [colibri](https://github.com/JustVugg/colibri
 trimmed of colibri's inference engines, model downloader and agent launcher. See
 [NOTICE](NOTICE).
 
-> **Status: early work in progress.** The repository has been trimmed to the UI, but the page
-> is still colibri's (Italian source text, colibri-only views) and the server does not yet
-> translate between the page and FLM. Until it does, use the `flm_colibri_shim.py` adapter
-> between the two.
+> **Status: early work in progress.** The server talks to `flm serve` directly. The page is
+> still colibri's (Italian source text, a few colibri-only views) while a new Svelte UI is
+> built to replace it.
 
 ## Run
 
@@ -28,7 +27,11 @@ Options:
 
 | Option | Default | What it does |
 |---|---|---|
-| `--backend URL` | `http://127.0.0.1:52625` (`NEKTAR_BACKEND`) | where `flm serve` listens |
+| `--backend URL` (or `--flm`) | `http://127.0.0.1:52625` (`NEKTAR_BACKEND`) | where `flm serve` listens |
+| `--model-list PATH` | FLM's built-in catalog, then `$FLM_CONFIG_PATH` | FLM catalogs, to know which models are installed (repeatable) |
+| `--models-dir DIR` | `$FLM_MODEL_PATH`, else `~/.config/flm/models` | where FLM keeps model folders (repeatable) |
+| `--ctx N` | the model's catalog default | the `--ctx-len` flm serve was started with, to show it |
+| `--all-models` | off | list every catalog model, not only installed ones (choosing one makes FLM download it) |
 | `--port N`, `--host H` | `8790`, `127.0.0.1` | where the page is served |
 | `--searx URL` | DuckDuckGo (`NEKTAR_SEARX`) | a SearXNG instance for the chat's web search |
 | `--allowed-host NAME` | none (`NEKTAR_ALLOWED_HOSTS`) | another Host name the API paths accept, for a reverse proxy or tunnel |
@@ -48,6 +51,29 @@ Options:
 - **Monitor and Profiling**: the turn in flight, memory and CPU, and where each turn's time went.
 - **Responses API**: `/v1/responses` translated to chat completions (`responses_shim.py`), for
   agents such as Codex that speak only that API.
+
+## How it talks to FastFlowLM
+
+FLM speaks the OpenAI API but lacks a few things the page needs, so the server (`flm.py`) fills
+them in:
+
+- `/health` is answered here once `flm serve` answers `/v1/version`, with the context size and
+  the `flm` process's memory and CPU (from `/proc`).
+- `/profile` lists recent turns with FLM's own timings (load, prompt reading, decoding, tok/s,
+  prefix-cache use), taken from the usage chunk FLM sends at the end of each reply.
+- `/v1/models` lists only installed models, because choosing another makes FLM download it.
+- Chat requests are renamed into FLM's fields (`enable_thinking` to `think`,
+  `max_completion_tokens` to `max_tokens`) and always ask for usage. Stopping a reply closes the
+  connection to FLM, which stops it.
+- `/api/ps` (the loaded model) is passed through; FLM's other `/api/` routes are not reachable.
+
+## Development
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
+.venv/bin/pytest tests                     # the server against a stand-in flm serve
+python3 tests/fake_flm.py --port 52625     # the stand-in on its own, to work without an NPU
+```
 
 ## Security
 
