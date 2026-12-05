@@ -1,7 +1,8 @@
 // Starts nektar's backend for one test: it serves the built page (../nektar/static) and talks to
-// the FLM at `flmUrl`. Today that is the Python server; when the backend moves into Tauri's Rust
-// core, only this file changes. The contract: given --port 0, it takes a free port and names it in
-// a first line "nektar: http://HOST:PORT".
+// the FLM at `flmUrl`. Two backends take the same options while the server moves from Python to
+// Rust: NEKTAR_E2E_SERVER=rust picks the Rust one (target/debug/nektar-server, built by
+// global-setup.ts), python or nothing the Python one. The contract: given --port 0, it takes a
+// free port and names it in a first line "nektar: http://HOST:PORT".
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
@@ -10,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { CATALOG } from './fake-flm'
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
+export const SERVER = process.env.NEKTAR_E2E_SERVER === 'rust' ? 'rust' : 'python'
 const READY_WITHIN_MS = 10_000
 
 export interface Backend {
@@ -78,10 +80,17 @@ export async function startBackend(flmUrl: string, dir: string): Promise<Backend
   env.FLM_CONFIG_PATH = modelList
   env.FLM_MODEL_PATH = dir
   // port 0: the system picks a free one, and the backend names it in its startup line
-  const args = ['-m', 'nektar', '--port', '0', '--backend', flmUrl]
+  const args = ['--port', '0', '--backend', flmUrl]
   args.push('--model-list', modelList, '--models-dir', modelsDir)
   args.push('--flm-bin', join(REPO, 'tests', 'fake_flm_cli.py'))
-  const server = spawn('python3', args, { cwd: REPO, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const [command, commandArgs] =
+    SERVER === 'rust'
+      ? [
+          join(REPO, 'target', 'debug', 'nektar-server'),
+          [...args, '--static', join(REPO, 'nektar', 'static')],
+        ]
+      : ['python3', ['-m', 'nektar', ...args]]
+  const server = spawn(command, commandArgs, { cwd: REPO, env, stdio: ['ignore', 'pipe', 'pipe'] })
   let output = ''
   server.stdout?.on('data', (piece) => (output += piece))
   server.stderr?.on('data', (piece) => (output += piece))

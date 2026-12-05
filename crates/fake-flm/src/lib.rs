@@ -1,0 +1,305 @@
+//! A stand-in for FastFlowLM's `flm serve`, for tests and for working on the page without an
+//! NPU. It answers the routes nektar uses, in FLM 1.0.14's shapes:
+//!
+//! - `GET /v1/version`, `/api/ps`, `/api/npu/status`
+//! - `GET /v1/models`: every model in [`models`], installed or not, the way FLM lists them
+//! - `POST /v1/chat/completions`: streamed reasoning (unless `think` is false), content, a
+//!   finish chunk, a usage chunk with FLM's timings, and `[DONE]`; or one JSON reply when
+//!   `stream` is false. Each request body is kept.
+//!
+//! A message containing "slow" streams 200 pieces [`FakeFlm::set_delay`] apart, so a test can
+//! stop it midway; [`FakeFlm::disconnects`] counts streams the client left early.
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use bytes::Bytes;
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
+
+/// The models FLM lists: hauhau reads images, qwen3:0.6b doesn't, and the 27b runs on the GPU.
+pub fn models() -> Value {
+    json!([
+        {"id": "qwen3.6-hauhau:35b-a3b", "object": "model", "owned_by": "flm",
+         "capabilities": ["completion", "vision", "tools"], "context_length": 32768,
+         "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]},
+         "backend": "npu", "device": "npu"},
+        {"id": "qwen3:0.6b", "object": "model", "owned_by": "flm", "capabilities": ["completion"],
+         "context_length": 32768,
+         "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
+         "backend": "npu", "device": "npu"},
+        {"id": "qwen3.6-oga-hipep:27b", "object": "model", "owned_by": "flm",
+         "capabilities": ["completion", "vision"], "context_length": 32768,
+         "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]},
+         "backend": "oga", "device": "gpu"},
+    ])
+}
+
+/// A catalog (`model_list.json`) for the models above; the folder names say what is installed.
+pub fn catalog() -> Value {
+    json!({"model_path": "models", "models": {
+        "qwen3.6-hauhau": {"35b-a3b": {"name": "Qwen3.6-35B-A3B-Hauhau-NPU2", "default_context_length": 32768}},
+        "qwen3": {"0.6b": {"name": "Qwen3-0.6B-NPU2", "default_context_length": 8192}},
+        "qwen3.6-oga-hipep": {"27b": {"name": "Qwen3.6-27B_gpuep", "default_context_length": 32768,
+                                      "files": ["config.json", "weights.bin", "vision.bin"],
+                                      "vlm": true, "size": 120000}},
+    }})
+}
+
+/// The usage chunk real `flm serve` 1.0.14 sends, with made-up numbers.
+pub fn usage() -> Value {
+    json!({
+        "prompt_tokens": 42, "prompt_tokens_details": {"cached_tokens": 30},
+        "completion_tokens": 3, "total_tokens": 45,
+        "load_duration": 0.5, "prefill_duration_ttft": 0.25, "decoding_duration": 0.2,
+        "prefill_speed_tps": 168.0, "decoding_speed_tps": 15.0,
+        "flm_prefix_cache": {"lookup": "hit", "prompt_tokens": 42, "saved": [
+            {"slot": 1, "slot_type": "end", "tokens": 42, "kv_from": 30, "bytes": 1048576}],
+            "dropped": 0, "slots_used": 1, "slots_max": 8, "bytes_used": 1048576,
+            "bytes_budget": 4294967296u64},
+    })
+}
+
+#[derive(Default)]
+struct Shared {
+    state: Mutex<Recorded>,
+    stream_ended: Notify,
+}
+
+struct Recorded {
+    requests: Vec<Value>,
+    disconnects: u32,
+    loaded: Option<String>,
+    delay: Duration,
+}
+
+impl Default for Recorded {
+    fn default() -> Self {
+        Self {
+            requests: Vec::new(),
+            disconnects: 0,
+            loaded: None,
+            delay: Duration::from_millis(50),
+        }
+    }
+}
+
+/// The stand-in, answering in the background until dropped.
+pub struct FakeFlm {
+    pub addr: SocketAddr,
+    shared: Arc<Shared>,
+    task: JoinHandle<()>,
+}
+
+impl FakeFlm {
+    /// Starts on `port` (0: a free one).
+    pub async fn start(port: u16) -> std::io::Result<Self> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+        let addr = listener.local_addr()?;
+        let shared = Arc::new(Shared::default());
+        let app = Router::new()
+            .route(
+                "/v1/version",
+                get(|| async { axum::Json(json!({"version": "v1.0.14"})) }),
+            )
+            .route(
+                "/v1/models",
+                get(|| async { axum::Json(json!({"object": "list", "data": models()})) }),
+            )
+            .route("/api/ps", get(loaded_model))
+            .route(
+                "/api/npu/status",
+                get(|| async { axum::Json(json!({"active_requests": 0})) }),
+            )
+            .route("/v1/chat/completions", post(chat))
+            .fallback(|| async {
+                (
+                    StatusCode::NOT_FOUND,
+                    axum::Json(json!({"error": "not found"})),
+                )
+            })
+            .with_state(shared.clone());
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .await
+                .expect("the stand-in FLM serves");
+        });
+        Ok(Self { addr, shared, task })
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    /// The chat requests received, in order.
+    pub fn requests(&self) -> Vec<Value> {
+        self.shared.state.lock().unwrap().requests.clone()
+    }
+
+    pub fn last(&self) -> Option<Value> {
+        self.shared.state.lock().unwrap().requests.last().cloned()
+    }
+
+    /// Streams the client left before they ended.
+    pub fn disconnects(&self) -> u32 {
+        self.shared.state.lock().unwrap().disconnects
+    }
+
+    /// The time between the pieces of a "slow" reply.
+    pub fn set_delay(&self, delay: Duration) {
+        self.shared.state.lock().unwrap().delay = delay;
+    }
+
+    /// Waits for a streamed reply to end, finished or left; false after `timeout`.
+    pub async fn stream_ended(&self, timeout: Duration) -> bool {
+        tokio::time::timeout(timeout, self.shared.stream_ended.notified())
+            .await
+            .is_ok()
+    }
+}
+
+impl Drop for FakeFlm {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn loaded_model(State(shared): State<Arc<Shared>>) -> axum::Json<Value> {
+    let loaded = shared.state.lock().unwrap().loaded.clone();
+    let models: Vec<Value> = loaded
+        .into_iter()
+        .map(|m| json!({"name": m, "model": m}))
+        .collect();
+    axum::Json(json!({"models": models}))
+}
+
+async fn chat(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
+    let Ok(request) = serde_json::from_slice::<Value>(&body) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "bad json"}})),
+        )
+            .into_response();
+    };
+    let model = request.get("model").cloned().unwrap_or(Value::Null);
+    let delay = {
+        let mut state = shared.state.lock().unwrap();
+        state.requests.push(request.clone());
+        state.loaded = model.as_str().map(str::to_owned);
+        state.delay
+    };
+
+    if !request
+        .get("stream")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        let message =
+            json!({"role": "assistant", "content": "Hello there", "reasoning_content": "thinking"});
+        return axum::Json(json!({
+            "id": "c1", "object": "chat.completion", "model": model,
+            "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
+            "usage": usage(),
+        }))
+        .into_response();
+    }
+
+    let slow = request
+        .get("messages")
+        .is_some_and(|m| m.to_string().contains("slow"));
+    let events = reply_events(&request, &model, slow);
+    let pace = if slow { delay } else { Duration::ZERO };
+    let stream = futures_util::stream::unfold(
+        (
+            events.into_iter(),
+            StreamEnd {
+                shared,
+                finished: false,
+            },
+        ),
+        move |(mut events, mut end)| async move {
+            let Some(event) = events.next() else {
+                end.finish();
+                return None;
+            };
+            if !pace.is_zero() {
+                tokio::time::sleep(pace).await;
+            }
+            Some((
+                Ok::<_, std::convert::Infallible>(Bytes::from(event)),
+                (events, end),
+            ))
+        },
+    );
+    (
+        [(header::CONTENT_TYPE, "text/event-stream")],
+        Body::from_stream(stream),
+    )
+        .into_response()
+}
+
+/// The SSE events of a streamed reply.
+fn reply_events(request: &Value, model: &Value, slow: bool) -> Vec<String> {
+    let chunk = |delta: Value, finish: Value| {
+        json!({"id": "c1", "object": "chat.completion.chunk", "model": model,
+               "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
+    };
+    let mut data = Vec::new();
+    if request.get("think") != Some(&Value::Bool(false)) {
+        data.push(chunk(
+            json!({"role": "assistant", "reasoning_content": "Let me think."}),
+            Value::Null,
+        ));
+    }
+    let words: Vec<&str> = if slow {
+        vec!["x"; 200]
+    } else {
+        vec!["Hello", " there", "!"]
+    };
+    data.extend(
+        words
+            .into_iter()
+            .map(|word| chunk(json!({"content": word}), Value::Null)),
+    );
+    data.push(chunk(json!({}), json!("stop")));
+    let include_usage =
+        request.pointer("/stream_options/include_usage") == Some(&Value::Bool(true));
+    if include_usage {
+        data.push(
+            json!({"id": "c1", "object": "chat.completion.chunk", "choices": [], "usage": usage()}),
+        );
+    }
+    let mut events: Vec<String> = data.iter().map(|d| format!("data: {d}\n\n")).collect();
+    events.push("data: [DONE]\n\n".to_owned());
+    events
+}
+
+/// Dropped with the reply's stream: counts a client that left before the end.
+struct StreamEnd {
+    shared: Arc<Shared>,
+    finished: bool,
+}
+
+impl StreamEnd {
+    fn finish(&mut self) {
+        self.finished = true;
+    }
+}
+
+impl Drop for StreamEnd {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.shared.state.lock().unwrap().disconnects += 1;
+        }
+        self.shared.stream_ended.notify_one();
+    }
+}

@@ -12,7 +12,8 @@
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
     "verify": "oxfmt --check && oxlint && svelte-check --tsconfig ./tsconfig.json && tsc -p e2e",
-    "e2e": "vite build && playwright test --project chromium"
+    "e2e": "vite build && playwright test --project chromium",
+    "e2e:rust": "vite build && NEKTAR_E2E_SERVER=rust playwright test --project chromium"
   },
   "dependencies": {
     "@fontsource/figtree": "^5.3.0"

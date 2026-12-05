@@ -101,13 +101,24 @@ cd web && pnpm verify                      # oxfmt --check, oxlint, svelte-check
 `pnpm fmt` formats with oxfmt. oxfmt does not format `.svelte` files yet; oxlint does lint their
 scripts.
 
+The server is being rewritten in Rust for the Tauri app (`crates/nektar-server`). It serves the
+page, the chat, models, `/health` and `/profile` so far; the Models section, web search, document
+reading and the Responses API are still Python only. It takes the same options:
+
+```bash
+cargo run -p fake-flm -- --port 52625            # a stand-in flm serve, in Rust
+cargo run -p nektar-server                       # the Rust server on :8790
+cargo test --workspace                           # its tests, against the stand-in
+```
+
 Browser tests ([Playwright](https://playwright.dev), in `web/e2e/`) drive the built page in a real
 browser. Each test starts its own stand-in FLM (`e2e/fake-flm.ts`) and its own server in front of
-it (`e2e/backend.ts`, the one file that knows the server is Python), so no NPU is needed:
+it (`e2e/backend.ts`, the one file that knows which server it is), so no NPU is needed:
 
 ```bash
 cd web && pnpm exec playwright install chromium   # once
 cd web && pnpm e2e                                # builds the page, then runs the tests in Chromium
+cd web && pnpm e2e:rust                           # the same, against the Rust server
 ```
 
 A failed test keeps a trace in `web/test-results/`; `pnpm exec playwright show-trace <trace.zip>`

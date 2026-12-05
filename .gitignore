@@ -9,6 +9,7 @@ venv/
 test-results/
 playwright-report/
 node_modules/
-nektar/static/
-references/
+/nektar/static/
+/references/
 /plans/
+/target/
