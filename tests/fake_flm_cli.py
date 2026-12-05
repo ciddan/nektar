@@ -19,6 +19,11 @@ def main(args):
     def pull(entry):
         folder = model_dir / entry["name"]
         folder.mkdir(parents=True, exist_ok=True)
+        if entry.get("fake_pull_failure") or os.environ.get("FAKE_FLM_PULL") == "integrity":
+            print("[FLM]  Downloaded file size or hash did not match.")
+            for attempt in range(4):
+                print(f"[FLM]  Download failed (attempt {attempt + 1})")
+            return 1
         (folder / "config.json").write_text("{}")
         for name in entry.get("files", []):
             target = folder / name

@@ -221,7 +221,9 @@ class ModelPulls:
                 self.library.invalidate()
             if message:
                 output = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", b"".join(tail.copy()).decode(errors="replace"))
-                details = "\n".join(output.strip().splitlines()[-4:])[-1000:]
+                if "Downloaded file size or hash did not match." in output:
+                    message = "A downloaded file did not match FastFlowLM’s expected size or hash."
+                details = "\n".join(output.strip().splitlines()[-16:])[-1800:]
                 if details:
                     message += "\n" + details
             with self._changed:

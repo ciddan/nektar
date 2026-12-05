@@ -90,3 +90,14 @@ test('a reloaded Models view can stop an active pull', async ({ page, app }) => 
   await expect(start).toBeEnabled()
   await expect(partial).toContainText('Incomplete')
 })
+
+test('a failed download shows the cause in the model row', async ({ page, app }) => {
+  await page.goto(`${app}/#models`)
+  const row = page.getByRole('listitem').filter({ hasText: 'Broken-Model' })
+  await row.getByRole('button', { name: /^Download / }).click()
+  await expect(row.getByRole('alert')).toContainText('expected size or hash')
+  await expect(row.getByRole('button', { name: /^Retry download/ })).toBeVisible()
+  await expect(row).not.toContainText('Incomplete')
+  await row.getByText('FastFlowLM output').click()
+  await expect(row.getByText(/Download failed \(attempt 4\)/)).toBeVisible()
+})

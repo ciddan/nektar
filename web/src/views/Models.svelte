@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import type { LibraryModel } from '../lib/api'
+  import type { LibraryModel, ModelPull } from '../lib/api'
   import { engine } from '../lib/engine.svelte'
   import Icon from '../lib/Icon.svelte'
   import { mascotAct } from '../lib/mascot/mascot'
@@ -17,6 +17,7 @@
   let query = $state('')
   const library = $derived(modelState.data)
   const activePull = $derived(isActive(modelState.pull) ? modelState.pull : null)
+  const failedPull = $derived(modelState.pull?.phase === 'failed' ? modelState.pull : null)
 
   const installed = $derived(library?.models.filter((m) => m.installed).length ?? 0)
   const byTag = $derived(new Map(library?.models.map((m) => [m.tag, m])))
@@ -49,6 +50,20 @@
 
   onMount(() => void loadLibrary())
 </script>
+
+{#snippet failureMessage(job: ModelPull, inRow: boolean)}
+  {@const [reason, ...output] = (job.message ?? '').split('\n')}
+  <div class="notice pull-result" class:pull-result--row={inRow} role="alert">
+    <strong>Download failed{inRow ? '' : ' · ' + pretty(job.model)}</strong>
+    <span>{reason}</span>
+    {#if output.length}
+      <details>
+        <summary>FastFlowLM output</summary>
+        <pre>{output.join('\n')}</pre>
+      </details>
+    {/if}
+  </div>
+{/snippet}
 
 <div class="page__body">
   <div class="wrap models-wrap">
@@ -91,11 +106,8 @@
       {#if modelState.actionError}
         <p class="notice" role="alert">{modelState.actionError}</p>
       {/if}
-      {#if modelState.pull?.phase === 'failed'}
-        <div class="notice pull-result" role="alert">
-          <strong>Download failed · {pretty(modelState.pull.model)}</strong>
-          <span>{modelState.pull.message}</span>
-        </div>
+      {#if failedPull && !visible.some((m) => m.tag === failedPull.model)}
+        {@render failureMessage(failedPull, false)}
       {:else if modelState.pull?.phase === 'cancelled'}
         <p class="notice" role="status">Download stopped · {pretty(modelState.pull.model)}. Partial files are kept for retry.</p>
       {/if}
@@ -116,6 +128,7 @@
                   {@const base = m.base_model ? byTag.get(m.base_model) : undefined}
                   {@const baseBytes = base?.installed === false ? base.download_bytes : null}
                   {@const downloadBytes = m.download_bytes == null ? null : m.download_bytes + (baseBytes ?? 0)}
+                  {@const failed = failedPull?.model === m.tag ? failedPull : null}
                   <li class="mrow model-row">
                     <span class="mrow__icon"><Icon name="cube" size="sm" /></span>
                     <div class="model-identity">
@@ -163,19 +176,20 @@
                       {:else if m.installed === null}
                         <span class="sub">Status unknown</span>
                       {:else}
-                        {#if m.on_disk}
+                        {#if m.on_disk && !failed}
                           <span class="sub">{base?.installed === false ? 'Needs base model' : 'Incomplete'}</span>
                         {/if}
                         <button
                           class="sbtn"
-                          aria-label={'Download ' + name}
+                          aria-label={(failed ? 'Retry download for ' : 'Download ') + name}
                           disabled={!!(modelState.working || activePull || library.pull_error || library.cli_error)}
                           onclick={() => download(m.tag)}
                         >
-                          <Icon name="download" size="sm" />Download
+                          <Icon name={failed ? 'retry' : 'download'} size="sm" />{failed ? 'Retry' : 'Download'}
                         </button>
                       {/if}
                     </div>
+                    {#if failed}{@render failureMessage(failed, true)}{/if}
                   </li>
                 {/each}
               </ul>
@@ -272,8 +286,19 @@
   }
   .pull-result {
     flex-direction: column;
-    white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+  .pull-result summary {
+    cursor: pointer;
+    color: var(--ink-soft);
+  }
+  .pull-result pre {
+    margin-bottom: 0;
+    white-space: pre-wrap;
+  }
+  .pull-result--row {
+    grid-column: 2 / -1;
+    margin-bottom: 4px;
   }
   @container (max-width: 880px) {
     .model-row {

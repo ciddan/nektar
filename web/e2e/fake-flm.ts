@@ -59,6 +59,7 @@ export const CATALOG = {
       },
     },
     qwen3: { '0.6b': { name: 'Qwen3-0.6B-NPU2', default_context_length: 8192 } },
+    'broken-model': { '4b': { name: 'Broken-Model', size: 4e9, fake_pull_failure: true } },
     'qwen3.6-oga-hipep': {
       '27b': {
         name: 'Qwen3.6-27B_gpuep',

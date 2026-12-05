@@ -144,7 +144,7 @@ def model_summary(tag, row, loaded, folders, disk_sizes):
         "kind": kind,
         "base_model": row.get("base_model"),
         "installed": row.get("installed"),
-        "on_disk": bool(folders) or row.get("installed") is True,
+        "on_disk": any(size is not None and size > 0 for size in sizes) or row.get("installed") is True,
         "disk_bytes": sum(sizes) if sizes and all(size is not None for size in sizes) else None,
         "loaded": None if loaded is None else tag in loaded,
     }

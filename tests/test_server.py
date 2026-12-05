@@ -222,6 +222,21 @@ def test_model_pull_requires_readiness_after_zero_exit(nektar, monkeypatch):
     assert "the file was left incomplete" in result["message"]
 
 
+def test_model_pull_keeps_integrity_error_in_the_failure_summary(nektar, monkeypatch, catalog):
+    monkeypatch.setenv("FAKE_FLM_PULL", "integrity")
+    (Path(catalog[1]) / "Qwen3.6-27B_gpuep" / "config.json").unlink()
+    (Path(catalog[1]) / "Qwen3.6-27B_gpuep" / "weights.bin.part").unlink()
+    _, job = jcall(nektar, "POST", "/flm/pull", PULL_MODEL, PULL_HEADERS)
+    _, body = call(nektar, "GET", f"/flm/pull?id={job['id']}")
+    result = sse_events(body)[-1]
+    assert result["phase"] == "failed"
+    assert "expected size or hash" in result["message"].splitlines()[0]
+    assert "[FLM]  Downloaded file size or hash did not match." in result["message"]
+    _, data = jcall(nektar, "GET", "/flm/models")
+    model = next(m for m in data["models"] if m["tag"] == PULL_MODEL["model"])
+    assert not model["on_disk"]
+
+
 def test_pull_mutations_require_the_local_page_header(nektar):
     assert jcall(nektar, "POST", "/flm/pull", PULL_MODEL)[0] == 403
     assert jcall(nektar, "DELETE", "/flm/pull?id=missing")[0] == 403
