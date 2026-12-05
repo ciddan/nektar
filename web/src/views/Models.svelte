@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import type { LibraryModel, ModelPull } from '../lib/api'
-  import { engine } from '../lib/engine.svelte'
+  import { engine, refresh } from '../lib/engine.svelte'
   import Icon from '../lib/Icon.svelte'
   import { mascotAct } from '../lib/mascot/mascot'
   import { download, isActive, library as modelState, loadLibrary, pullPercent, stopPull } from '../lib/model-library.svelte'
@@ -18,6 +18,7 @@
   const library = $derived(modelState.data)
   const activePull = $derived(isActive(modelState.pull) ? modelState.pull : null)
   const failedPull = $derived(modelState.pull?.phase === 'failed' ? modelState.pull : null)
+  const unconfirmed = $derived(modelState.pull?.phase === 'unconfirmed' ? modelState.pull : null)
 
   const installed = $derived(library?.models.filter((m) => m.installed).length ?? 0)
   const byTag = $derived(new Map(library?.models.map((m) => [m.tag, m])))
@@ -46,6 +47,11 @@
     if (model.tag !== settings.model) mascotAct('flap')
     settings.model = model.tag
     go('chat')
+  }
+
+  async function refreshModels() {
+    await loadLibrary(true)
+    await refresh(true)
   }
 
   onMount(() => void loadLibrary())
@@ -83,7 +89,7 @@
     </div>
 
     {#if modelState.error}
-      <div class="notice" role="status">{modelState.error} <button class="sbtn" disabled={modelState.loading} onclick={loadLibrary}>Try again</button></div>
+      <div class="notice" role="status">{modelState.error} <button class="sbtn" disabled={modelState.loading} onclick={refreshModels}>Try again</button></div>
     {:else if !library}
       <p class="notice" role="status">Reading the FastFlowLM catalog…</p>
     {:else}
@@ -91,7 +97,7 @@
         {#if !library.cli_error}<span><b>{nf(installed)}</b> installed</span>{/if}
         {#if library.disk_bytes != null}<span><Icon name="disk" size="sm" /><b>{bytes(library.disk_bytes)}</b> on disk</span>{/if}
         {#if library.free_bytes != null}<span><b>{bytes(library.free_bytes)}</b> free</span>{/if}
-        <button class="sbtn model-refresh" aria-label="Refresh models" title="Refresh models" disabled={modelState.loading} onclick={loadLibrary}>
+        <button class="sbtn model-refresh" aria-label="Refresh models" title="Refresh models" disabled={modelState.loading} onclick={refreshModels}>
           <Icon name="retry" size="sm" /><span>Refresh</span>
         </button>
       </div>
@@ -108,6 +114,8 @@
       {/if}
       {#if failedPull && !visible.some((m) => m.tag === failedPull.model)}
         {@render failureMessage(failedPull, false)}
+      {:else if unconfirmed && !visible.some((m) => m.tag === unconfirmed.model)}
+        <p class="notice" role="status">{unconfirmed.message}</p>
       {:else if modelState.pull?.phase === 'cancelled'}
         <p class="notice" role="status">Download stopped · {pretty(modelState.pull.model)}. Partial files are kept for retry.</p>
       {/if}
@@ -126,9 +134,10 @@
                   {@const name = pretty(m.tag)}
                   {@const details = [m.parameters, m.quantization, m.memory_gb != null ? fmt(m.memory_gb) + ' GB memory' : '', m.context ? nf(m.context) + ' context' : ''].filter(Boolean)}
                   {@const base = m.base_model ? byTag.get(m.base_model) : undefined}
-                  {@const baseBytes = base?.installed === false ? base.download_bytes : null}
-                  {@const downloadBytes = m.download_bytes == null ? null : m.download_bytes + (baseBytes ?? 0)}
                   {@const failed = failedPull?.model === m.tag ? failedPull : null}
+                  {@const job = activePull?.model === m.tag ? activePull : null}
+                  {@const onDisk = !job && m.installed ? m.disk_bytes : null}
+                  {@const incompatibility = m.availability_error ?? (modelState.pull?.model === m.tag && modelState.pull.phase === 'incompatible' ? modelState.pull.message : null)}
                   <li class="mrow model-row">
                     <span class="mrow__icon"><Icon name="cube" size="sm" /></span>
                     <div class="model-identity">
@@ -144,20 +153,19 @@
                         <span class="badge badge--plain">{label.replaceAll('-', ' ')}</span>
                       {/each}
                     </div>
-                    <div class="mrow__size" title={baseBytes ? 'Includes the base model' : undefined}>
-                      {#if downloadBytes != null}{bytes(downloadBytes)}{/if}
+                    <div class="mrow__size" title={onDisk === null ? undefined : 'On disk'}>
+                      {#if onDisk !== null}{bytes(onDisk)}{/if}
                     </div>
                     <div class="mrow__act model-actions">
                       {#if m.tag === settings.model}<span class="badge badge--accent">In use</span>{/if}
                       {#if m.loaded}<span class="badge badge--info">Loaded</span>{/if}
-                      {#if activePull?.model === m.tag}
-                        {@const job = activePull}
+                      {#if job}
                         {@const percent = pullPercent(job)}
                         <div class="pull-row">
                           <span class="sub">
                             {#if job.phase === 'cancelling'}Stopping…
                             {:else if job.phase === 'verifying'}Verifying…
-                            {:else if percent === null}Downloading…
+                            {:else if percent === null}{job.bytes_done ? bytes(job.bytes_done) + ' downloaded' : 'Downloading…'}
                             {:else}{percent}% · {bytes(job.bytes_done)} / {bytes(job.bytes_total!)}
                             {/if}
                           </span>
@@ -173,6 +181,10 @@
                         {#if m.kind === 'chat' && engine.online && engine.models.some((candidate) => candidate.id === m.tag)}
                           <button class="sbtn" aria-label={'Use ' + name} onclick={() => use(m)}>Use</button>
                         {/if}
+                      {:else if incompatibility}
+                        <span class="sub">Incompatible</span>
+                      {:else if unconfirmed?.model === m.tag}
+                        <button class="sbtn" disabled={modelState.loading} onclick={refreshModels}>Refresh status</button>
                       {:else if m.installed === null}
                         <span class="sub">Status unknown</span>
                       {:else}
@@ -189,7 +201,13 @@
                         </button>
                       {/if}
                     </div>
-                    {#if failed}{@render failureMessage(failed, true)}{/if}
+                    {#if incompatibility && !m.installed && !job}
+                      <p class="notice pull-result--row" role="status">{incompatibility}</p>
+                    {:else if unconfirmed?.model === m.tag && !m.installed}
+                      <p class="notice pull-result--row" role="status">{unconfirmed.message}</p>
+                    {:else if failed}
+                      {@render failureMessage(failed, true)}
+                    {/if}
                   </li>
                 {/each}
               </ul>

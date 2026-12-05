@@ -324,12 +324,15 @@ class Handler(BaseHTTPRequestHandler):
         ready = None
         if not self.flm_state.all_models and self.backend.hostname in LOOPBACK:
             ready = self.model_library.ready_models()
-        pending = self.model_pulls.pending_tags()
+        pending = self.model_pulls.pending_tags(include_unconfirmed=ready is None)
         return self._json(200, self.flm_state.filter_models(data, ready, pending))
 
     def _model_library(self):
         if not self._peer_local() or not self._local_ok(False):
             return self._json(403, {"error": "only for the nektar page on this machine"})
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        if query.get("refresh") == ["1"]:
+            self.model_library.invalidate()
         loaded = None
         try:
             status, data = self._fetch_json("/api/ps", timeout=2)

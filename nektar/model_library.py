@@ -1,6 +1,7 @@
 """Inventory of models managed by the local FastFlowLM installation."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -34,8 +35,7 @@ class ModelLibrary:
             if time.monotonic() < self._expires:
                 return self._inventory
             try:
-                if self._version is None:
-                    self._version = self._run("version")
+                self._version = self._run("version")
                 data = json.loads(self._run("list", "--json", "--filter", "all"))
                 rows = data.get("models") if isinstance(data, dict) else None
                 if not isinstance(rows, list):
@@ -62,6 +62,30 @@ class ModelLibrary:
         with self._lock:
             self._expires = 0
 
+    def unavailable_reason(self, tag, metadata, entries):
+        installed = version(self._version)
+        if installed is None:
+            return None
+        for subject in (tag, metadata.get("base_model")):
+            if not isinstance(subject, str):
+                continue
+            entry = entries.get(subject, {})
+            folders = self.flm.model_folders(entry)
+            info = metadata if subject == tag else entry
+            if not folders or "file_sources" in info:
+                continue
+            try:
+                with (folders[0] / "config.json").open(encoding="utf-8") as file:
+                    config = json.load(file)
+                target = version(config.get("flm_version")) if isinstance(config, dict) else None
+            except (OSError, ValueError):
+                continue
+            if target and target > installed:
+                artifact = "The downloaded config" if subject == tag else f"The config for base model {subject}"
+                return (f"{artifact} targets FastFlowLM {'.'.join(map(str, target))}. "
+                        f"This installation runs {'.'.join(map(str, installed))}.")
+        return None
+
     def catalog(self, loaded):
         rows, error = self.inventory()
         entries = self.flm.catalog()
@@ -79,7 +103,11 @@ class ModelLibrary:
             for folder in folders:
                 if folder not in disk_sizes:
                     disk_sizes[folder] = folder_size(folder)
-            models.append(model_summary(tag, metadata, loaded, folders, disk_sizes))
+            summary = model_summary(tag, metadata, loaded, folders, disk_sizes)
+            summary["availability_error"] = (
+                self.unavailable_reason(tag, metadata, entries) if cli.get("installed") is False else None
+            )
+            models.append(summary)
         sizes = tuple(disk_sizes.values())
         return {
             "models": models,
@@ -88,6 +116,11 @@ class ModelLibrary:
             "disk_bytes": sum(sizes) if all(size is not None for size in sizes) else None,
             "free_bytes": free_space(Path(self.flm.models_dirs[0])),
         }
+
+
+def version(value):
+    match = re.search(r"(?<!\d)(\d+)\.(\d+)\.(\d+)(?!\d)", value) if isinstance(value, str) else None
+    return tuple(map(int, match.groups())) if match else None
 
 
 def folder_size(folder):

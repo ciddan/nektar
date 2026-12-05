@@ -170,9 +170,12 @@ def test_model_pull_reports_progress_and_updates_picker(nektar):
     status, body = call(nektar, "GET", f"/flm/pull?id={job['id']}")
     assert status == 200
     events = sse_events(body)
-    assert any(job["bytes_done"] < event["bytes_done"] < event["bytes_total"] for event in events)
+    assert any(job["bytes_done"] < event["bytes_done"] < event["bytes_total"]
+               for event in events if event["bytes_total"] is not None)
     assert events[-1]["phase"] == "done"
-    assert events[-1]["bytes_done"] == events[-1]["bytes_total"] == 131074
+    assert events[-1]["bytes_done"] == events[-1]["bytes_total"] == 147456
+    assert all(event["bytes_done"] <= event["bytes_total"]
+               for event in events if event["bytes_total"] is not None)
     _, models = jcall(nektar, "GET", "/v1/models")
     assert PULL_MODEL["model"] in {m["id"] for m in models["data"]}
 
@@ -205,11 +208,55 @@ def test_model_pull_counts_the_missing_base(nektar, catalog):
 
     status, job = jcall(nektar, "POST", "/flm/pull", PULL_MODEL, PULL_HEADERS)
     assert status == 202
-    assert job["bytes_total"] == 2 * target["size"]
+    _, body = call(nektar, "GET", f"/flm/pull?id={job['id']}")
+    events = sse_events(body)
+    assert any(event["bytes_done"] > 0 and event["bytes_total"] is None for event in events)
+    result = events[-1]
+    assert result["phase"] == "done"
+    assert result["bytes_done"] == result["bytes_total"] == 294914
+
+
+def test_model_pull_reports_incompatibility_when_flm_rejects_the_new_config(nektar, catalog):
+    path = Path(catalog[0])
+    data = json.loads(path.read_text())
+    target = data["models"]["qwen3.6-oga-hipep"]["27b"]
+    target["files"] = ["config.json"]
+    target["fake_config_version"] = "1.0.15"
+    path.write_text(json.dumps(data))
+    (Path(catalog[1]) / target["name"] / "config.json").unlink()
+
+    status, job = jcall(nektar, "POST", "/flm/pull", PULL_MODEL, PULL_HEADERS)
+    assert status == 202
     _, body = call(nektar, "GET", f"/flm/pull?id={job['id']}")
     result = sse_events(body)[-1]
-    assert result["phase"] == "done"
-    assert result["bytes_done"] == result["bytes_total"]
+    assert result["phase"] == "incompatible"
+    assert "downloaded config targets FastFlowLM 1.0.15" in result["message"]
+    _, data = jcall(nektar, "GET", "/flm/models")
+    model = next(m for m in data["models"] if m["tag"] == PULL_MODEL["model"])
+    assert not model["installed"] and model["availability_error"] == result["message"]
+    assert jcall(nektar, "POST", "/flm/pull", PULL_MODEL, PULL_HEADERS)[0] == 409
+    _, picker = jcall(nektar, "GET", "/v1/models")
+    assert PULL_MODEL["model"] not in [item["id"] for item in picker["data"]]
+
+
+def test_model_pull_requires_an_inventory_refresh_when_flm_list_fails(nektar, catalog):
+    path = Path(catalog[0])
+    data = json.loads(path.read_text())
+    target = data["models"]["qwen3.6-oga-hipep"]["27b"]
+    target["files"] = ["config.json"]
+    target["fake_inventory_unavailable"] = True
+    path.write_text(json.dumps(data))
+    (Path(catalog[1]) / target["name"] / "config.json").unlink()
+    _, job = jcall(nektar, "POST", "/flm/pull", PULL_MODEL, PULL_HEADERS)
+    _, body = call(nektar, "GET", f"/flm/pull?id={job['id']}")
+    assert sse_events(body)[-1]["phase"] == "unconfirmed"
+    _, picker = jcall(nektar, "GET", "/v1/models")
+    assert PULL_MODEL["model"] not in {m["id"] for m in picker["data"]}
+    (Path(catalog[1]) / ".inventory-unavailable").unlink()
+    _, refreshed = jcall(nektar, "GET", "/flm/models?refresh=1")
+    assert next(m for m in refreshed["models"] if m["tag"] == PULL_MODEL["model"])["installed"]
+    _, picker = jcall(nektar, "GET", "/v1/models")
+    assert PULL_MODEL["model"] in {m["id"] for m in picker["data"]}
 
 
 def test_model_pull_requires_readiness_after_zero_exit(nektar, monkeypatch):

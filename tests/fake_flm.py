@@ -37,7 +37,7 @@ CATALOG = {"model_path": "models", "models": {
     "qwen3.6-hauhau": {"35b-a3b": {"name": "Qwen3.6-35B-A3B-Hauhau-NPU2", "default_context_length": 32768}},
     "qwen3": {"0.6b": {"name": "Qwen3-0.6B-NPU2", "default_context_length": 8192}},
     "qwen3.6-oga-hipep": {"27b": {"name": "Qwen3.6-27B_gpuep", "default_context_length": 32768,
-                                 "files": ["config.json", "weights.bin"], "vlm": True, "size": 131074}},
+                                 "files": ["config.json", "weights.bin", "vision.bin"], "vlm": True, "size": 120000}},
 }}
 
 # the shape real flm serve 1.0.14 sends (seen with qwen3.6-hauhau:35b-a3b), other numbers

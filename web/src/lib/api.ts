@@ -23,6 +23,7 @@ export interface LibraryModel {
   kind: 'chat' | 'embedding' | 'transcription' | 'decision'
   base_model: string | null
   installed: boolean | null
+  availability_error: string | null
   on_disk: boolean
   disk_bytes: number | null
   loaded: boolean | null
@@ -41,7 +42,15 @@ export interface ModelLibrary {
 export interface ModelPull {
   id: string
   model: string
-  phase: 'downloading' | 'cancelling' | 'verifying' | 'done' | 'failed' | 'cancelled'
+  phase:
+    | 'downloading'
+    | 'cancelling'
+    | 'verifying'
+    | 'done'
+    | 'incompatible'
+    | 'unconfirmed'
+    | 'failed'
+    | 'cancelled'
   bytes_done: number
   bytes_total: number | null
   message: string | null
@@ -167,7 +176,8 @@ export const health = () => getJson<Health>('/health')
 
 export const models = async () => (await getJson<{ data: Model[] }>('/v1/models')).data ?? []
 
-export const modelLibrary = () => getJson<ModelLibrary>('/flm/models', PAGE)
+export const modelLibrary = (fresh = false) =>
+  getJson<ModelLibrary>(fresh ? '/flm/models?refresh=1' : '/flm/models', PAGE)
 
 const pullUrl = (id: string) => '/flm/pull?' + new URLSearchParams({ id })
 

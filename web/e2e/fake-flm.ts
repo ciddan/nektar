@@ -60,13 +60,20 @@ export const CATALOG = {
     },
     qwen3: { '0.6b': { name: 'Qwen3-0.6B-NPU2', default_context_length: 8192 } },
     'broken-model': { '4b': { name: 'Broken-Model', size: 4e9, fake_pull_failure: true } },
+    'future-model': {
+      '4b': {
+        name: 'Future-Model',
+        files: ['config.json'],
+        fake_config_version: '1.0.15',
+      },
+    },
     'qwen3.6-oga-hipep': {
       '27b': {
         name: 'Qwen3.6-27B_gpuep',
         default_context_length: 32768,
         vlm: true,
-        size: 131074,
-        files: ['config.json', 'weights.bin'],
+        size: 120000,
+        files: ['config.json', 'weights.bin', 'vision.bin'],
       },
     },
     'embed-small': {

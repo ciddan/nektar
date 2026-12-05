@@ -1,5 +1,4 @@
 """Owns the single FastFlowLM pull process and publishes snapshots for the UI."""
-import json
 import os
 import re
 import shutil
@@ -13,8 +12,10 @@ from pathlib import Path
 
 if __package__:
     from .flm import BUILTIN_MODEL_LIST, default_models_dirs
+    from .pull_progress import ANSI, PullProgress
 else:
     from flm import BUILTIN_MODEL_LIST, default_models_dirs
+    from pull_progress import ANSI, PullProgress
 
 ACTIVE = {"downloading", "cancelling", "verifying"}
 PROGRESS_INTERVAL = 1
@@ -32,9 +33,9 @@ class Pull:
     id: str
     model: str
     tags: tuple
-    files: tuple
+    progress: PullProgress
     process: subprocess.Popen
-    bytes_total: int | None
+    bytes_total: int | None = None
     bytes_done: int = 0
     phase: str = "downloading"
     message: str | None = None
@@ -54,7 +55,6 @@ class ModelPulls:
         self._closing = False
 
     def _catalog_path(self):
-        # Match the CLI's lookup order, including a portable or relocated installation.
         executable = shutil.which(self.library.executable)
         directory = Path(executable).resolve().parent if executable else Path.cwd()
         configured = os.environ.get("FLM_CONFIG_PATH")
@@ -75,35 +75,6 @@ class ModelPulls:
             return "Downloads need FLM_MODEL_PATH and nektar’s models directory to point to the same store."
         return None
 
-    def _progress_files(self, tags, inventory):
-        path = self._catalog_path()
-        root = Path(self.library.flm.models_dirs[0])
-        try:
-            with open(path, encoding="utf-8") as file:
-                catalog = json.load(file)["models"]
-        except (OSError, ValueError, KeyError, TypeError):
-            return (), None
-        files = set()
-        total = 0
-        for tag in tags:
-            family, _, variant = tag.partition(":")
-            try:
-                entry = catalog[family][variant]
-                name = entry["name"]
-                expected = inventory[tag].get("files") or entry["files"]
-                size = inventory[tag]["size"]
-            except (KeyError, TypeError):
-                return (), None
-            if (not isinstance(name, str) or not name or Path(name).name != name or name in (".", "..")
-                    or not isinstance(size, int) or size <= 0 or not isinstance(expected, list) or not expected):
-                return (), None
-            for file in expected:
-                if not isinstance(file, str) or not file or Path(file).is_absolute() or ".." in Path(file).parts:
-                    return (), None
-                files.add(root / name / file)
-            total += size
-        return tuple(files), total
-
     def start(self, tag):
         with self._changed:
             if self._closing or (self._job and self._job.phase in ACTIVE):
@@ -117,16 +88,18 @@ class ModelPulls:
                 raise PullError(404, "This model is absent from the FastFlowLM catalog.")
             if inventory[tag]["installed"]:
                 raise PullError(409, "This model is already installed.")
+            if reason := self.library.unavailable_reason(tag, inventory[tag], self.library.flm.catalog()):
+                raise PullError(409, reason)
             base = inventory[tag].get("base_model")
             tags = (tag, base) if isinstance(base, str) and base in inventory and not inventory[base]["installed"] else (tag,)
-            files, total = self._progress_files(tags, inventory)
+            progress = PullProgress(self.library.flm.models_dirs[0], tags)
             try:
                 process = subprocess.Popen([self.library.executable, "pull", tag], stdin=subprocess.DEVNULL,
                                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                            start_new_session=True)
             except OSError as e:
                 raise PullError(503, f"Could not start FastFlowLM: {e}") from e
-            job = Pull(uuid.uuid4().hex, tag, tags, files, process, total, downloaded_bytes(files))
+            job = Pull(uuid.uuid4().hex, tag, tags, progress, process)
             self._job = job
             self._worker = threading.Thread(target=self._run, args=(job,), daemon=True)
             self._worker.start()
@@ -136,9 +109,10 @@ class ModelPulls:
         with self._changed:
             return self._job.snapshot() if self._job else None
 
-    def pending_tags(self):
+    def pending_tags(self, include_unconfirmed=False):
         with self._changed:
-            return self._job.tags if self._job and self._job.phase in ACTIVE else ()
+            phases = ACTIVE | {"unconfirmed", "incompatible"} if include_unconfirmed else ACTIVE
+            return self._job.tags if self._job and self._job.phase in phases else ()
 
     def get(self, job_id):
         with self._changed:
@@ -185,9 +159,15 @@ class ModelPulls:
         tail = deque(maxlen=8)
 
         def drain():
+            pending = b""
             with job.process.stdout as pipe:
                 while block := pipe.read1(1024):
                     tail.append(block)
+                    lines = re.split(br"[\r\n]", pending + block)
+                    pending = lines.pop()[-4096:]
+                    self._record_progress(job, lines)
+            if pending:
+                self._record_progress(job, [pending])
 
         reader = threading.Thread(target=drain, daemon=True)
         reader.start()
@@ -208,10 +188,19 @@ class ModelPulls:
                 message = f"FastFlowLM exited with status {code}."
             else:
                 inventory, error = self.library.inventory()
-                if inventory is not None and inventory.get(job.model, {}).get("installed"):
+                model = inventory.get(job.model, {}) if inventory is not None else {}
+                if model.get("installed"):
                     phase = "done"
+                elif inventory is None:
+                    phase = "unconfirmed"
+                    message = "Couldn’t confirm the model is ready. " + (error or "")
                 else:
-                    message = error or "FastFlowLM did not report this model as ready."
+                    entries = self.library.flm.catalog()
+                    reason = self.library.unavailable_reason(job.model, {**entries.get(job.model, {}), **model}, entries)
+                    if reason:
+                        phase, message = "incompatible", reason
+                    else:
+                        message = "FastFlowLM did not report this model as ready."
         except Exception as e:
             message = str(e)
         finally:
@@ -219,17 +208,26 @@ class ModelPulls:
                 signal_process(job.process, signal.SIGKILL)
                 job.process.wait()
                 self.library.invalidate()
-            if message:
-                output = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", b"".join(tail.copy()).decode(errors="replace"))
+            if message and phase == "failed":
+                output = ANSI.sub("", b"".join(tail.copy()).decode(errors="replace"))
                 if "Downloaded file size or hash did not match." in output:
                     message = "A downloaded file did not match FastFlowLM’s expected size or hash."
                 details = "\n".join(output.strip().splitlines()[-16:])[-1800:]
                 if details:
                     message += "\n" + details
             with self._changed:
-                job.bytes_done = downloaded_bytes(job.files)
+                job.bytes_done, job.bytes_total = job.progress.measure()
                 job.phase, job.message = phase, message
                 self._changed.notify_all()
+
+    def _record_progress(self, job, lines):
+        with self._changed:
+            if job.phase not in ACTIVE:
+                return
+            for line in lines:
+                job.progress.accept(line.decode(errors="replace"))
+            job.bytes_done, job.bytes_total = job.progress.measure()
+            self._changed.notify_all()
 
     def _wait(self, job):
         while True:
@@ -238,7 +236,7 @@ class ModelPulls:
             except subprocess.TimeoutExpired:
                 with self._changed:
                     cancelling = job.phase == "cancelling"
-                    job.bytes_done = downloaded_bytes(job.files)
+                    job.bytes_done, job.bytes_total = job.progress.measure()
                     self._changed.notify_all()
                 if cancelling:
                     try:
@@ -253,13 +251,3 @@ def signal_process(process, sig):
         os.killpg(process.pid, sig)
     except ProcessLookupError:
         pass
-
-
-def downloaded_bytes(files):
-    def size(path):
-        try:
-            return path.stat().st_size
-        except OSError:
-            return 0
-
-    return sum(max(size(file), size(file.with_name(file.name + ".part"))) for file in files)

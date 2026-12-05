@@ -18,22 +18,48 @@ export function isActive(pull: api.ModelPull | null) {
 
 export function pullPercent(pull: api.ModelPull) {
   return pull.bytes_total
-    ? Math.min(99, Math.floor((100 * pull.bytes_done) / pull.bytes_total))
+    ? Math.min(100, Math.floor((100 * pull.bytes_done) / pull.bytes_total))
     : null
 }
 
 let loading: Promise<void> | null = null
 let source: EventSource | null = null
 
-export function loadLibrary(): Promise<void> {
+export function loadLibrary(fresh = false): Promise<void> {
+  if (fresh && loading) return loading.then(() => loadLibrary(true))
   loading ??= (async () => {
     library.loading = true
     library.error = ''
     try {
-      library.data = await api.modelLibrary()
+      library.data = await api.modelLibrary(fresh)
       const current = library.data.pull
       if (current && !isActive(library.pull) && !library.working && current.id !== library.pull?.id)
         watch(current)
+      const last = library.pull
+      if (
+        last &&
+        (last.phase === 'unconfirmed' || last.phase === 'incompatible') &&
+        !library.data.cli_error
+      ) {
+        const model = library.data.models.find((m) => m.tag === last.model)
+        if (model?.availability_error) {
+          library.pull = {
+            ...last,
+            phase: 'incompatible',
+            message: model.availability_error,
+          }
+        } else if (model?.installed) {
+          library.pull = { ...last, phase: 'done', message: null }
+        } else if (last.phase === 'unconfirmed') {
+          library.pull = {
+            ...last,
+            phase: 'failed',
+            message: 'FastFlowLM did not report this model as ready.',
+          }
+        } else {
+          library.pull = null
+        }
+      }
     } catch (e) {
       library.error = e instanceof Error ? e.message : String(e)
     }
