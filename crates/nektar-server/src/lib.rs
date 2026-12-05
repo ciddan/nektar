@@ -61,6 +61,52 @@ pub struct Config {
     pub searx: String,
 }
 
+/// FLM's address when nothing names another.
+pub const DEFAULT_FLM_URL: &str = "http://127.0.0.1:52625";
+/// The port when nothing names another.
+pub const DEFAULT_PORT: u16 = 8790;
+
+impl Config {
+    /// The configuration the environment gives, with the defaults for the rest:
+    ///
+    /// - `NEKTAR_PORT` (8790), `NEKTAR_BACKEND` (FLM's address), `NEKTAR_API_KEY`
+    /// - `NEKTAR_FLM_BIN` (`flm`), `FLM_CONFIG_PATH` and `FLM_MODEL_PATH`, as FLM reads them
+    /// - `NEKTAR_SEARX` (none: DuckDuckGo), `NEKTAR_STATIC` (where `pnpm build` puts the page)
+    ///
+    /// An unset or empty variable takes the default; a port that isn't a number is an error.
+    pub fn from_env() -> Result<Self, String> {
+        let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+        let port = match var("NEKTAR_PORT") {
+            None => DEFAULT_PORT,
+            Some(port) => port
+                .trim()
+                .parse()
+                .map_err(|_| format!("NEKTAR_PORT is not a port: {port:?}"))?,
+        };
+        let flm_paths = FlmPaths::from_env();
+        let model_lists = default_model_lists(&flm_paths);
+        let models_dirs = default_models_dirs(&model_lists, &flm_paths);
+        Ok(Self {
+            port,
+            flm_url: var("NEKTAR_BACKEND").unwrap_or_else(|| DEFAULT_FLM_URL.to_owned()),
+            model_lists,
+            models_dirs,
+            flm_bin: var("NEKTAR_FLM_BIN").unwrap_or_else(|| "flm".to_owned()),
+            flm_paths,
+            ctx: 0,
+            all_models: false,
+            api_key: var("NEKTAR_API_KEY").unwrap_or_default(),
+            static_dir: var("NEKTAR_STATIC").map_or_else(default_static_dir, PathBuf::from),
+            searx: var("NEKTAR_SEARX").unwrap_or_default(),
+        })
+    }
+}
+
+/// Where `pnpm build` puts the page, in this source tree.
+pub fn default_static_dir() -> PathBuf {
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../nektar/static"))
+}
+
 /// What the routes share.
 pub struct App {
     config: Config,

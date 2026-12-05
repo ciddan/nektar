@@ -13,7 +13,8 @@ trimmed of colibri's inference engines, model downloader and agent launcher. See
 [NOTICE](NOTICE).
 
 > **Status: early work in progress.** Everything kept from colibri's page has been ported to
-> the Svelte UI in `web/`; next come browser tests and a Tauri desktop app.
+> the Svelte UI in `web/`, and the server to Rust; the Tauri desktop app (`src-tauri/`) runs, and
+> is not packaged yet.
 
 ## Run
 
@@ -128,6 +129,34 @@ cd web && pnpm e2e:rust                           # the same, against the Rust s
 A failed test keeps a trace in `web/test-results/`; `pnpm exec playwright show-trace <trace.zip>`
 replays it. There is a `webkit` project too, for the engine Tauri uses on Linux, but Playwright's
 WebKit build expects Ubuntu's libraries and does not start on Fedora yet.
+
+### The desktop app
+
+`src-tauri/` is the app: a [Tauri](https://tauri.app) 2 window around the page. It starts the
+Rust server in its own process, on 127.0.0.1:8790, and the window shows the server's page, so
+the page and its API stay one origin. It reads the same `NEKTAR_*` variables as `nektar-server`
+(`NEKTAR_PORT`, `NEKTAR_BACKEND`, `NEKTAR_FLM_BIN`...). It needs WebKitGTK's development
+packages (on Fedora: `webkit2gtk4.1-devel libsoup3-devel javascriptcoregtk4.1-devel
+librsvg2-devel`).
+
+```bash
+cargo run -p nektar                        # the app, showing the page built into nektar/static/
+cd web && pnpm app                         # the app, showing Vite's page with hot reload
+```
+
+`pnpm app` starts Vite, which passes the API calls to the app's server on :8790. Only one app
+runs for a port: starting it again brings its window forward.
+
+App tests (`web/e2e/app/`) drive the real app window in WebKitGTK, through `WebKitWebDriver`
+(Fedora's `webkit2gtk4.1` package has it). Each test starts its own app, with its own port,
+folders and stand-in FLM; windows open on the desktop while they run:
+
+```bash
+cd web && pnpm e2e:app                     # builds the page and the app, then runs the tests
+```
+
+The icons in `src-tauri/icons/` are the hummingbird, drawn by `web/scripts/app-icon.ts`;
+`pnpm icons` draws them again.
 
 ## Security
 

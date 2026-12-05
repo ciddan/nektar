@@ -1,26 +1,23 @@
 use std::path::PathBuf;
 
 use clap::Parser;
-use nektar_server::{
-    BUILTIN_MODEL_LIST, Config, FlmPaths, default_model_lists, default_models_dirs,
-};
+use nektar_server::{BUILTIN_MODEL_LIST, Config, default_models_dirs};
 
 /// nektar's server: the chat page, and its API in front of FastFlowLM's `flm serve`.
+///
+/// Without a flag, each setting comes from the environment, as in the app: NEKTAR_PORT,
+/// NEKTAR_BACKEND, NEKTAR_FLM_BIN, NEKTAR_SEARX, NEKTAR_STATIC, NEKTAR_API_KEY, and FLM's own
+/// FLM_CONFIG_PATH and FLM_MODEL_PATH.
 #[derive(Parser)]
 #[command(version)]
 struct Args {
-    /// The port to serve on; 0 takes a free one, named in the startup line.
-    #[arg(long, default_value_t = 8790)]
-    port: u16,
+    /// The port to serve on (default: 8790); 0 takes a free one, named in the startup line.
+    #[arg(long)]
+    port: Option<u16>,
 
-    /// FastFlowLM's server, flm serve.
-    #[arg(
-        long = "backend",
-        visible_alias = "flm",
-        env = "NEKTAR_BACKEND",
-        default_value = "http://127.0.0.1:52625"
-    )]
-    backend: String,
+    /// FastFlowLM's server, flm serve (default: http://127.0.0.1:52625).
+    #[arg(long = "backend", visible_alias = "flm", value_name = "URL")]
+    backend: Option<String>,
 
     /// An FLM catalog (model_list.json), repeatable; later ones override earlier ones.
     #[arg(long = "model-list", value_name = "PATH",
@@ -32,14 +29,9 @@ struct Args {
     #[arg(long = "models-dir", value_name = "DIR")]
     models_dirs: Vec<PathBuf>,
 
-    /// The local FastFlowLM command.
-    #[arg(
-        long = "flm-bin",
-        value_name = "PATH",
-        env = "NEKTAR_FLM_BIN",
-        default_value = "flm"
-    )]
-    flm_bin: String,
+    /// The local FastFlowLM command (default: flm).
+    #[arg(long = "flm-bin", value_name = "PATH")]
+    flm_bin: Option<String>,
 
     /// The context size flm serve was started with (--ctx-len), to show it (default: the model's
     /// catalog default).
@@ -51,49 +43,52 @@ struct Args {
     all_models: bool,
 
     /// A SearXNG instance for web search (default: DuckDuckGo's HTML results).
-    #[arg(long, value_name = "URL", env = "NEKTAR_SEARX", default_value = "")]
-    searx: String,
+    #[arg(long, value_name = "URL")]
+    searx: Option<String>,
 
-    /// The built page (web/, `pnpm build`).
-    #[arg(long = "static", value_name = "DIR", env = "NEKTAR_STATIC")]
+    /// The built page (default: where web/'s `pnpm build` puts it).
+    #[arg(long = "static", value_name = "DIR")]
     static_dir: Option<PathBuf>,
 }
 
 #[tokio::main]
 async fn main() {
     let args = Args::parse();
-    let flm_paths = FlmPaths::from_env();
-    let model_lists = if args.model_lists.is_empty() {
-        default_model_lists(&flm_paths)
-    } else {
-        args.model_lists
-    };
-    let models_dirs = if args.models_dirs.is_empty() {
-        default_models_dirs(&model_lists, &flm_paths)
-    } else {
-        args.models_dirs
-    };
-    let catalogs: Vec<String> = model_lists
+    let mut config = Config::from_env().unwrap_or_else(|error| {
+        eprintln!("nektar: {error}");
+        std::process::exit(2);
+    });
+    if let Some(port) = args.port {
+        config.port = port;
+    }
+    if let Some(backend) = args.backend {
+        config.flm_url = backend;
+    }
+    if !args.model_lists.is_empty() {
+        config.models_dirs = default_models_dirs(&args.model_lists, &config.flm_paths);
+        config.model_lists = args.model_lists;
+    }
+    if !args.models_dirs.is_empty() {
+        config.models_dirs = args.models_dirs;
+    }
+    if let Some(flm_bin) = args.flm_bin {
+        config.flm_bin = flm_bin;
+    }
+    if let Some(searx) = args.searx {
+        config.searx = searx;
+    }
+    if let Some(static_dir) = args.static_dir {
+        config.static_dir = static_dir;
+    }
+    config.ctx = args.ctx;
+    config.all_models = args.all_models;
+
+    let flm_url = config.flm_url.clone();
+    let catalogs: Vec<String> = config
+        .model_lists
         .iter()
         .map(|p| p.display().to_string())
         .collect();
-    let config = Config {
-        port: args.port,
-        flm_url: args.backend.clone(),
-        model_lists,
-        models_dirs,
-        flm_bin: args.flm_bin,
-        flm_paths,
-        ctx: args.ctx,
-        all_models: args.all_models,
-        api_key: std::env::var("NEKTAR_API_KEY").unwrap_or_default(),
-        searx: args.searx,
-        // Where `pnpm build` puts the page.
-        static_dir: args.static_dir.unwrap_or_else(|| {
-            PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../nektar/static"))
-        }),
-    };
-
     let mut server = match nektar_server::start(config).await {
         Ok(server) => server,
         Err(error) => {
@@ -102,9 +97,8 @@ async fn main() {
         }
     };
     println!(
-        "nektar: {}  (flm serve: {}; catalog: {})",
+        "nektar: {}  (flm serve: {flm_url}; catalog: {})",
         server.url(),
-        args.backend,
         catalogs.join(", ")
     );
 

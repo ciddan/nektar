@@ -13,6 +13,7 @@
   } from '../lib/attachments.svelte'
   import { chat, stop, submit } from '../lib/chat.svelte'
   import { store } from '../lib/convs.svelte'
+  import { inApp, onDroppedFiles, pastedFiles, pastesFileAddresses } from '../lib/desktop'
   import { engine, readsImages, refresh } from '../lib/engine.svelte'
   import Icon from '../lib/Icon.svelte'
   import Mascot from '../lib/mascot/Mascot.svelte'
@@ -88,11 +89,29 @@
     addFiles(files, say)
   }
   function onpaste(e: ClipboardEvent) {
-    const files = [...(e.clipboardData?.files ?? [])]
-    if (!files.length) return
-    e.preventDefault()
-    addFiles(files, say)
+    const data = e.clipboardData
+    if (!data) return
+    const files = [...data.files]
+    if (files.length) {
+      e.preventDefault()
+      addFiles(files, say)
+    } else if (pastesFileAddresses(data)) {
+      // in the desktop app, files copied in another app: the app reads them
+      e.preventDefault()
+      pastedFiles().then(
+        (pasted) => addFiles(pasted, say),
+        (why) => say(`Couldn't paste the files: ${why}`),
+      )
+    }
   }
+  // in the desktop app, files dropped from another app come from the app
+  $effect(() => {
+    if (!inApp) return
+    return onDroppedFiles(
+      (files) => addFiles(files, say),
+      (why) => say(`Couldn't read the dropped files: ${why}`),
+    )
+  })
 
   function onkeydown(e: KeyboardEvent) {
     if (e.key === 'Enter' && !e.shiftKey) {

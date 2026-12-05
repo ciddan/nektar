@@ -1,18 +1,6 @@
 // Draws the hummingbird's poses (poses.ts) on canvases.
+import { COLORS } from './palette'
 import { POSES, type Pose } from './poses'
-
-/** the palette, by the letters the poses use */
-const COLORS: Record<string, string> = {
-  D: '#00808f', // dark teal
-  M: '#d43fce', // magenta crown
-  O: '#fd8c21', // orange beak
-  W: '#f6fcfc', // eye white
-  T: '#00a8be', // teal body
-  L: '#72daeb', // light wing
-  R: '#6e1e3c', // dark red
-  Y: '#f0a528', // yellow
-  G: '#969696', // grey ground
-}
 
 /** A pose with its eyes shut: an eye-white pixel under the crown becomes body. */
 function blinking(rows: string[]): string[] {

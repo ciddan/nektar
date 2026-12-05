@@ -11,7 +11,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CATALOG } from './fake-flm'
 
-const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
+export const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 export const SERVER = process.env.NEKTAR_E2E_SERVER === 'rust' ? 'rust' : 'python'
 const READY_WITHIN_MS = 10_000
 
@@ -33,7 +33,7 @@ export function freePort(): Promise<number> {
 }
 
 /** FLM's catalog and models folder in `dir`, with hauhau and qwen3:0.6b installed */
-function writeCatalog(dir: string) {
+export function writeCatalog(dir: string) {
   const modelList = join(dir, 'model_list.json')
   const modelsDir = join(dir, 'models')
   mkdirSync(dir, { recursive: true })

@@ -1,0 +1,151 @@
+// What every app test gets: the desktop app itself (target/debug/nektar), started and driven by
+// WebKitGTK's own WebDriver, in front of its own stand-in FLM. Each app has its own port, and
+// its own config, data and temporary folders, so it shares nothing with another test or with a
+// Nektar the developer has open.
+import { spawn, type ChildProcess } from 'node:child_process'
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { test as base } from '@playwright/test'
+import { REPO, freePort, writeCatalog } from '../backend'
+import { FakeFlm } from '../fake-flm'
+import { Session } from './webdriver'
+
+export const APP_BINARY = join(REPO, 'target', 'debug', 'nektar')
+const DRIVER = process.env.WEBKIT_WEBDRIVER ?? 'WebKitWebDriver'
+const READY_WITHIN_MS = 15_000
+
+export interface App {
+  /** the WebDriver session driving the app's window */
+  session: Session
+  /** the address of the app's own server, which the window shows */
+  url: string
+  /** the app's environment, to start a second copy with */
+  env: NodeJS.ProcessEnv
+  /** the app's temporary folder */
+  tmp: string
+  /** Quits the app and starts it again, with the same folders. */
+  restart(): Promise<void>
+}
+
+interface Fixtures {
+  /** the stand-in flm serve, with the chat requests it received */
+  flm: FakeFlm
+  app: App
+}
+
+export const test = base.extend<Fixtures>({
+  // oxlint-disable-next-line no-empty-pattern -- Playwright reads a fixture's dependencies from this pattern
+  flm: async ({}, use) => {
+    const flm = new FakeFlm()
+    await flm.start()
+    await use(flm)
+    await flm.stop()
+  },
+
+  app: async ({ flm }, use, testInfo) => {
+    const dir = testInfo.outputPath('app')
+    const { modelList } = writeCatalog(dir)
+    const port = await freePort()
+    const folder = (name: string) => {
+      mkdirSync(join(dir, name), { recursive: true })
+      return join(dir, name)
+    }
+    const env: NodeJS.ProcessEnv = {
+      // the developer's own NEKTAR_* settings must not reach the app under test
+      ...Object.fromEntries(
+        Object.entries(process.env).filter(([name]) => !name.startsWith('NEKTAR_')),
+      ),
+      TAURI_WEBVIEW_AUTOMATION: 'true', // lets the driver control the window
+      NEKTAR_PORT: String(port),
+      NEKTAR_BACKEND: flm.url,
+      NEKTAR_FLM_BIN: join(REPO, 'target', 'debug', 'fake-flm-cli'),
+      NEKTAR_STATIC: join(REPO, 'nektar', 'static'),
+      FLM_CONFIG_PATH: modelList,
+      FLM_MODEL_PATH: dir,
+      XDG_CONFIG_HOME: folder('config'),
+      XDG_DATA_HOME: folder('data'),
+      XDG_CACHE_HOME: folder('cache'),
+      TMPDIR: folder('tmp'),
+    }
+
+    const driver = await startDriver(env)
+    const url = `http://127.0.0.1:${port}`
+    const open = async () => {
+      const session = await Session.start(driver.url, {
+        'webkitgtk:browserOptions': { binary: APP_BINARY, args: [] },
+      })
+      await pageLoaded(session, url)
+      return session
+    }
+    const app: App = {
+      session: await open(),
+      url,
+      env,
+      tmp: env.TMPDIR!,
+      async restart() {
+        await app.session.end()
+        app.session = await open()
+      },
+    }
+
+    await use(app)
+
+    if (testInfo.status !== testInfo.expectedStatus) {
+      const screenshot = await app.session.screenshot().catch(() => null)
+      if (screenshot)
+        await testInfo.attach('window', { body: screenshot, contentType: 'image/png' })
+      await testInfo.attach('log', { body: driver.log(), contentType: 'text/plain' })
+    }
+    await app.session.end().catch(() => {})
+    driver.stop()
+  },
+})
+
+/** Starts WebKitWebDriver on a free port; the apps it starts get its environment. It leads a
+ * process group of its own, with the apps in it, so stopping it stops any app left open. */
+async function startDriver(env: NodeJS.ProcessEnv) {
+  const port = await freePort()
+  const child: ChildProcess = spawn(DRIVER, [`--port=${port}`], {
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    detached: true,
+  })
+  let output = ''
+  child.stdout?.on('data', (piece) => (output += piece))
+  child.stderr?.on('data', (piece) => (output += piece))
+  const url = `http://127.0.0.1:${port}`
+  await until(async () => {
+    if (child.exitCode !== null) throw new Error(`${DRIVER} exited:\n${output}`)
+    const status = await fetch(`${url}/status`).catch(() => null)
+    return status?.ok ?? false
+  }, `${DRIVER} did not start`)
+  return {
+    url,
+    log: () => output,
+    stop: () => {
+      try {
+        process.kill(-child.pid!, 'SIGTERM')
+      } catch {
+        // gone already
+      }
+    },
+  }
+}
+
+/** Waits for the window to show the app's own page, loaded. */
+async function pageLoaded(session: Session, url: string) {
+  await until(async () => {
+    if (!(await session.url()).startsWith(url)) return false
+    return (await session.run('return document.readyState')) === 'complete'
+  }, `the window did not show ${url}`)
+}
+
+async function until(ready: () => Promise<boolean>, failure: string) {
+  const deadline = Date.now() + READY_WITHIN_MS
+  while (!(await ready())) {
+    if (Date.now() > deadline) throw new Error(`${failure} within ${READY_WITHIN_MS} ms`)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+}
+
+export { expect } from '@playwright/test'
