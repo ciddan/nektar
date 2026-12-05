@@ -3,6 +3,8 @@
   import type { Msg } from './convs.svelte'
   import Icon from './Icon.svelte'
   import Markdown from './Markdown.svelte'
+  import { isHtmlPage, splitFences } from './markdown'
+  import { openPreview } from './preview.svelte'
   import Reasoning from './Reasoning.svelte'
   import { fmt, host, nf, webUrl } from './util'
 
@@ -21,6 +23,11 @@
       // no clipboard access
     }
   }
+
+  // whole web pages in the reply (finished code blocks), each openable in the side panel
+  const pages = $derived(splitFences(msg.content).filter(isHtmlPage))
+  const pageName = (k: number) => (pages.length > 1 ? `page-${k + 1}.html` : 'page.html')
+  const kilobytes = (text: string) => fmt(new Blob([text]).size / 1024) + ' KB'
 </script>
 
 <div class="msg-asst" class:live={streaming}>
@@ -57,6 +64,14 @@
   {/if}
 
   <Markdown text={msg.content} sources={msg.sources} {streaming} />
+
+  {#each pages as page, k (k)}
+    <div class="artifact-card">
+      <span class="filetag">HTML</span>
+      <span class="artifact-card__text"><b>{pageName(k)}</b><small>{kilobytes(page.text)}</small></span>
+      <button class="openbtn" onclick={() => openPreview(page.text, pageName(k))}>Open</button>
+    </div>
+  {/each}
 
   {#if msg.finish === 'length'}
     <span class="trunc" title="The reply reached the output limit (or the end of the model's context) and was cut off."

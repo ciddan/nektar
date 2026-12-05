@@ -4,6 +4,8 @@
   import { newConv, store } from './lib/convs.svelte'
   import { refresh } from './lib/engine.svelte'
   import Rail from './lib/Rail.svelte'
+  import PreviewPanel from './lib/PreviewPanel.svelte'
+  import { closePreview, preview } from './lib/preview.svelte'
   import { route } from './lib/router.svelte'
   import Sidebar from './lib/Sidebar.svelte'
   import Sprite from './lib/Sprite.svelte'
@@ -16,6 +18,12 @@
   const toggleNav = () => (navOpen = !navOpen)
 
   if (!store.cur) newConv()
+
+  // a page belongs to its conversation: another one closes the panel
+  $effect(() => {
+    void store.cur?.id
+    closePreview()
+  })
 
   onMount(() => {
     refresh()
@@ -33,7 +41,7 @@
   class="app"
   data-nav={navOpen ? 'open' : 'closed'}
   data-chat={store.cur?.messages.length ? 'on' : 'off'}
-  data-preview="closed"
+  data-preview={preview.open && route.view === 'chat' ? 'open' : 'closed'}
   data-view={route.view}
   data-mode="text"
 >
@@ -49,4 +57,5 @@
       <section class="view is-active"><Settings /></section>
     {/if}
   </main>
+  <PreviewPanel />
 </div>
