@@ -625,7 +625,6 @@ button {
   background: var(--surface-2);
   border: 1px solid var(--line-soft);
   color: var(--ink);
-  white-space: pre-wrap;
 }
 .msg-asst {
   display: flex;
@@ -1299,6 +1298,7 @@ code.inl {
   align-items: center;
   gap: 10px;
   width: 100%;
+  white-space: nowrap;
   padding: 9px 12px;
   border: 0;
   border-radius: 10px;
@@ -1314,6 +1314,7 @@ code.inl {
 }
 .pop small {
   margin-left: auto;
+  padding-left: 14px;
   color: var(--ink-muted);
   font-size: 12px;
 }
@@ -2497,6 +2498,9 @@ math {
 }
 .mathunk {
   color: var(--del);
+}
+.msg-user__text {
+  white-space: pre-wrap;
 }
 .msgimg {
   display: block;

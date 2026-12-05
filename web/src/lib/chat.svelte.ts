@@ -188,7 +188,7 @@ export async function submit(text: string, extra?: Pick<Msg, 'images' | 'docs'>)
   if (chat.busy || !settings.model) return
   const cur = store.cur ?? newConv()
   const um: Msg = { role: 'user', content: text, ...extra }
-  keepCur(text || extra?.docs?.[0]?.name || 'Image')
+  keepCur(extra?.docs?.[0]?.name || text || 'Image')
   cur.messages.push(um)
   await generate(false)
 }

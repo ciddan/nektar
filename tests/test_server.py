@@ -234,3 +234,33 @@ def test_static_files_cannot_escape_their_folder(nektar):
     for path in ("/../server.py", "/assets/../../server.py", "/%2e%2e/server.py"):
         status, _ = call(nektar, "GET", path)
         assert status == 404, path
+
+
+# ---------------------------------------------------------------- /doc/extract
+PAGE = {"X-Nektar-UI": "1", "Content-Type": "application/octet-stream"}
+
+
+def test_doc_extract_reads_a_text_file(nektar):
+    status, d = jcall(nektar, "POST", "/doc/extract", b"# Notes\n\nNPU first.\n",
+                      headers=dict(PAGE, **{"X-File-Name": "notes%20v2.md"}))
+    assert status == 200
+    assert (d["name"], d["kind"], d["text"]) == ("notes v2.md", "text", "# Notes\n\nNPU first.")
+
+
+def test_doc_extract_reads_html_as_text(nektar):
+    status, d = jcall(nektar, "POST", "/doc/extract", b"<html><body><h1>Hi</h1><script>x()</script><p>there</p></body></html>",
+                      headers=dict(PAGE, **{"X-File-Name": "page.html"}))
+    assert status == 200
+    assert "Hi" in d["text"] and "there" in d["text"] and "x()" not in d["text"]
+
+
+def test_doc_extract_is_only_for_the_page(nektar):
+    status, _ = jcall(nektar, "POST", "/doc/extract", b"text",
+                      headers={"Content-Type": "application/octet-stream", "X-File-Name": "a.txt"})
+    assert status == 403
+
+
+def test_doc_extract_says_why_it_cannot_read_a_file(nektar):
+    status, d = jcall(nektar, "POST", "/doc/extract", b"\xd0\xcf\x11\xe0", headers=dict(PAGE, **{"X-File-Name": "old.doc"}))
+    assert status == 400
+    assert "save it as .docx" in d["error"]

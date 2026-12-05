@@ -1,8 +1,19 @@
 <script lang="ts">
   import AssistantMessage from '../lib/AssistantMessage.svelte'
+  import AttachChips from '../lib/AttachChips.svelte'
+  import {
+    addDocs,
+    addFiles,
+    addImages,
+    attachments,
+    DOC_TYPES,
+    hasAttachments,
+    stillReading,
+    take,
+  } from '../lib/attachments.svelte'
   import { chat, stop, submit } from '../lib/chat.svelte'
   import { store } from '../lib/convs.svelte'
-  import { engine } from '../lib/engine.svelte'
+  import { engine, readsImages } from '../lib/engine.svelte'
   import Icon from '../lib/Icon.svelte'
   import ModelMenu from '../lib/ModelMenu.svelte'
   import { settings } from '../lib/settings.svelte'
@@ -14,9 +25,11 @@
   let hint = $state('')
   let input: HTMLTextAreaElement | undefined = $state()
   let stage: HTMLDivElement | undefined = $state()
+  let imagePicker: HTMLInputElement | undefined = $state()
+  let docPicker: HTMLInputElement | undefined = $state()
 
   const messages = $derived(store.cur?.messages ?? [])
-  const canSend = $derived(!chat.busy && text.trim().length > 0)
+  const canSend = $derived(!chat.busy && (text.trim().length > 0 || hasAttachments()))
 
   function say(message: string) {
     hint = message
@@ -27,16 +40,51 @@
 
   async function send() {
     if (chat.busy) return stop()
-    const v = text.trim()
-    if (!v) return
+    let v = text.trim()
+    if (!v && !hasAttachments()) return
+    if (stillReading()) return say('Still reading the attachments.')
     if (!engine.online) return say('flm serve is not answering: see Settings.')
     if (!settings.model) {
       pickerOpen = true
       return say('Choose a model first.')
     }
+    if (attachments.images.length && !readsImages())
+      return say("This model doesn't read images: remove them or choose another model.")
+    const extra = take()
+    if (!v && extra.docs)
+      v =
+        extra.docs.length === 1
+          ? 'Read the document and tell me what it is about.'
+          : 'Read the documents and tell me what they are about.'
     text = ''
     stickToEnd = true
-    await submit(v)
+    await submit(v, extra)
+  }
+
+  /** a file picker's choice, handed on, the picker emptied so the same file can be chosen again */
+  function picked(e: Event, add: (files: File[], say: (m: string) => void) => unknown) {
+    const picker = e.currentTarget as HTMLInputElement
+    const files = [...(picker.files ?? [])]
+    picker.value = ''
+    add(files, say)
+  }
+
+  // files dropped anywhere on the page, or pasted into the message box
+  const carriesFiles = (e: DragEvent) => !!e.dataTransfer?.types.includes('Files')
+  function ondragover(e: DragEvent) {
+    if (carriesFiles(e)) e.preventDefault()
+  }
+  function ondrop(e: DragEvent) {
+    const files = [...(e.dataTransfer?.files ?? [])]
+    if (!files.length) return
+    e.preventDefault()
+    addFiles(files, say)
+  }
+  function onpaste(e: ClipboardEvent) {
+    const files = [...(e.clipboardData?.files ?? [])]
+    if (!files.length) return
+    e.preventDefault()
+    addFiles(files, say)
   }
 
   function onkeydown(e: KeyboardEvent) {
@@ -90,6 +138,8 @@
 
 <svelte:window
   onkeydown={(e) => e.key === 'Escape' && stop()}
+  {ondragover}
+  {ondrop}
   onclick={() => {
     pickerOpen = false
     plusOpen = false
@@ -118,8 +168,21 @@
     {#each messages as m, i (i)}
       {#if m.role === 'user'}
         <div class="msg-user">
-          {#each m.images ?? [] as src, k (k)}<img class="msgimg" {src} alt="Attached" />{/each}
-          {m.content}
+          {#if m.docs?.length}
+            <div class="msgdocs">
+              {#each m.docs as d, k (k)}
+                <span class="msgdoc" title={d.name}
+                  ><Icon name="file" size="xs" />{d.name}{d.pages
+                    ? ` · ${d.pages} ${d.pages === 1 ? 'page' : 'pages'}`
+                    : ''}</span
+                >
+              {/each}
+            </div>
+          {/if}
+          {#each m.images ?? [] as src, k (k)}
+            <img class="msgimg" {src} alt="Attached" />
+          {/each}
+          {#if m.content}<div class="msg-user__text">{m.content}</div>{/if}
         </div>
       {:else}
         <AssistantMessage
@@ -133,6 +196,7 @@
 </div>
 
 <div class="dock">
+  <AttachChips />
   <div class="composer-wrap">
     {#if messages.length && farFromEnd > 160}
       <button class="jumpdown" title="Go to the end" onclick={toEnd}><Icon name="up" size="sm" /></button>
@@ -148,6 +212,14 @@
           }}><Icon name="plus" /></button
         >
         <div class="pop pop--up" class:open={plusOpen}>
+          {#if readsImages()}
+            <button onclick={() => imagePicker?.click()}>
+              <Icon name="image" size="sm" />Attach an image
+            </button>
+          {/if}
+          <button onclick={() => docPicker?.click()}>
+            <Icon name="file" size="sm" />Attach a document<small>PDF, Word, text</small>
+          </button>
           {#if engine.webOk}
             <button onclick={() => (settings.web = !settings.web)}>
               <Icon name="search" size="sm" />Web search<small>{settings.web ? 'On' : 'Off'}</small>
@@ -164,6 +236,7 @@
         bind:this={input}
         bind:value={text}
         {onkeydown}
+        {onpaste}
       ></textarea>
       <button
         class="send"
@@ -184,3 +257,20 @@
     <span>{hint || (chat.busy ? 'Esc to stop' : 'Enter to send · Shift+Enter for a new line')}</span>
   </div>
 </div>
+
+<input
+  type="file"
+  accept="image/*"
+  multiple
+  hidden
+  bind:this={imagePicker}
+  onchange={(e) => picked(e, addImages)}
+/>
+<input
+  type="file"
+  accept={DOC_TYPES}
+  multiple
+  hidden
+  bind:this={docPicker}
+  onchange={(e) => picked(e, addDocs)}
+/>

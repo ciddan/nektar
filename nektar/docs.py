@@ -31,7 +31,10 @@ def _pdf(data):
         except ImportError:
             fitz = None
     if fitz is None:
-        from pypdf import PdfReader   # text only
+        try:
+            from pypdf import PdfReader   # text only
+        except ImportError:
+            raise ValueError("reading a PDF needs PyMuPDF or pypdf: pip install pymupdf") from None
         reader = PdfReader(io.BytesIO(data))
         pages = [(p.extract_text() or "") for p in reader.pages]
         text = "\n\n".join("[Page %d]\n%s" % (i + 1, t.strip()) for i, t in enumerate(pages) if t.strip())
