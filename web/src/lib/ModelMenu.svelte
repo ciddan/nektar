@@ -2,12 +2,14 @@
   // The installed models, to pick one. Shown under the empty chat's picker and under the top bar's chip.
   import { engine } from './engine.svelte'
   import { go } from './router.svelte'
+  import { mascotAct } from './mascot/mascot'
   import { settings } from './settings.svelte'
   import { nf, pretty } from './util'
 
   let { open, top = false, onpick }: { open: boolean; top?: boolean; onpick: () => void } = $props()
 
   function pick(id: string) {
+    if (id !== settings.model) mascotAct('flap')
     settings.model = id
     onpick()
   }

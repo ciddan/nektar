@@ -17,6 +17,8 @@ export interface Settings {
   /** the system prompt: sent first in every chat; empty: none */
   sys: string
   theme: 'dark' | 'light'
+  /** the hummingbird on top of the message box */
+  mascot: boolean
 }
 
 const KEY = 'nektar.settings'
@@ -30,6 +32,7 @@ const DEFAULTS: Settings = {
   web: false,
   sys: '',
   theme: 'dark',
+  mascot: true,
 }
 
 export const settings: Settings = $state({ ...DEFAULTS, ...load<Partial<Settings>>(KEY) })

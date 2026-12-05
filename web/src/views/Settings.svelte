@@ -25,6 +25,13 @@
             <button aria-pressed={settings.theme === 'light'} onclick={() => (settings.theme = 'light')}>Light</button>
           </div>
         </div>
+        <div class="field">
+          <span>Hummingbird <small>on top of the message box</small></span>
+          <div class="seg">
+            <button aria-pressed={!settings.mascot} onclick={() => (settings.mascot = false)}>Hidden</button>
+            <button aria-pressed={settings.mascot} onclick={() => (settings.mascot = true)}>Shown</button>
+          </div>
+        </div>
       </div>
 
       <div class="card form">

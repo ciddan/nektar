@@ -15,6 +15,7 @@
   import { store } from '../lib/convs.svelte'
   import { engine, readsImages } from '../lib/engine.svelte'
   import Icon from '../lib/Icon.svelte'
+  import Mascot from '../lib/mascot/Mascot.svelte'
   import ModelMenu from '../lib/ModelMenu.svelte'
   import { settings } from '../lib/settings.svelte'
   import { pretty } from '../lib/util'
@@ -198,6 +199,7 @@
 <div class="dock">
   <AttachChips />
   <div class="composer-wrap">
+    {#if settings.mascot}<Mascot />{/if}
     {#if messages.length && farFromEnd > 160}
       <button class="jumpdown" title="Go to the end" onclick={toEnd}><Icon name="up" size="sm" /></button>
     {/if}

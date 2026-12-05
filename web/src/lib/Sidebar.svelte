@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { mascotAct } from './mascot/mascot'
   import { chat } from './chat.svelte'
   import { deleteConv, newConv, openConv, store, type Conv } from './convs.svelte'
   import Icon from './Icon.svelte'
@@ -50,6 +51,7 @@
     if (chat.busy) return
     newConv()
     go('chat')
+    mascotAct('flap')
   }
 </script>
 

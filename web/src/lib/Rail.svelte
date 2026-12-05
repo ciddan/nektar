@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from './Icon.svelte'
+  import PoseCanvas from './mascot/PoseCanvas.svelte'
   import { go, route, type View } from './router.svelte'
 
   const items: { view: View; icon: string; tip: string }[] = [
@@ -9,7 +10,7 @@
 </script>
 
 <nav class="rail" aria-label="Sections">
-  <a class="rail__logo" href="#chat" title="Nektar"><Icon name="bird" /></a>
+  <a class="rail__logo" href="#chat" title="Nektar"><PoseCanvas pose="stand" scale={2} /></a>
   {#each items as item (item.view)}
     <button
       class="railbtn"
