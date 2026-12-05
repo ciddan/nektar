@@ -1,0 +1,307 @@
+<script lang="ts">
+  // The Monitor's overview: what the engine is doing now, the last finished turn, the context
+  // and the machine, and the recent turns.
+  import { chat, type Phase } from '../chat.svelte'
+  import Trend from '../charts/Trend.svelte'
+  import { settings } from '../settings.svelte'
+  import { fmt, nf, pretty } from '../util'
+  import MetricCard from './MetricCard.svelte'
+  import { LIVE_SAMPLES, monitor } from './monitor.svelte'
+  import type { ProfiledTurn } from './phases'
+
+  const h = $derived(monitor.health)
+  const sys = $derived(h?.system)
+  const sched = $derived(h?.scheduler)
+  const turns = $derived(monitor.turns)
+  const last = $derived(turns.at(-1))
+  const recent = $derived(turns.slice(-40))
+  const turnLabel = (t: ProfiledTurn) => `turn ${turns.indexOf(t) + 1}`
+  const recentLabels = $derived(recent.map(turnLabel))
+
+  // ---- now
+  type Activity = 'idle' | 'reading' | 'thinking' | 'writing' | 'searching' | 'busy' | 'error'
+  const BADGES: { key: Activity; text: string; tone: string }[] = [
+    { key: 'idle', text: 'Idle', tone: '' },
+    { key: 'reading', text: 'Reading', tone: 'badge--info' },
+    { key: 'thinking', text: 'Thinking', tone: 'badge--plum' },
+    { key: 'writing', text: 'Writing', tone: 'badge--accent' },
+    { key: 'searching', text: 'Searching', tone: 'badge--plum' },
+    { key: 'error', text: 'Error', tone: '' },
+  ]
+  const FROM_PHASE: Record<Phase, Activity> = {
+    idle: 'idle',
+    stopped: 'idle',
+    reading: 'reading',
+    thinking: 'thinking',
+    writing: 'writing',
+    searching: 'searching',
+    error: 'error',
+  }
+  // this page's own reply, else a request from another client that FLM is serving
+  const activity = $derived<Activity>(
+    chat.busy ? FROM_PHASE[chat.phase] : sched?.active ? 'busy' : FROM_PHASE[chat.phase],
+  )
+  const ACTIVITY_TEXT: Record<Activity, string> = {
+    idle: 'Idle, waiting for a request',
+    reading: 'Reading the prompt',
+    thinking: 'Thinking',
+    writing: 'Writing the reply',
+    searching: 'Searching the web',
+    busy: 'Serving another client',
+    error: 'The last request ended with an error',
+  }
+
+  // the clock for the live numbers
+  let now = $state(performance.now())
+  $effect(() => {
+    const timer = setInterval(() => (now = performance.now()), 250)
+    return () => clearInterval(timer)
+  })
+  const writing = $derived(chat.busy && chat.tFirst > 0)
+  const speedNow = $derived(monitor.liveTps.at(-1) ?? 0)
+  const writeSecs = $derived(writing ? (now - chat.tFirst) / 1000 : 0)
+  const speedAvg = $derived(writeSecs > 0.5 && chat.tokens > 1 ? (chat.tokens - 1) / writeSecs : 0)
+  const livePeak = $derived(Math.max(0, ...monitor.liveTps))
+  const liveLabels = $derived(
+    monitor.liveTps.map((_, i) => {
+      const ago = monitor.liveTps.length - 1 - i
+      return ago ? `${ago} s ago` : 'now'
+    }),
+  )
+
+  // ---- context and machine
+  const ctx = $derived(h?.context_tokens || 1)
+  const ctxUsed = $derived(last ? last.prompt_tokens + last.completion_tokens : 0)
+  const ctxPct = $derived(Math.min(100, (100 * ctxUsed) / ctx))
+  const GAUGE_ARC = 292 // the visible three quarters of the circle's 390 length
+  const cache = $derived(last?.prefix_cache as Record<string, unknown> | null | undefined)
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+  const gb = (bytes: number) => fmt(bytes / 1e9, 2)
+</script>
+
+<div class="card">
+  <div class="state__head">
+    <h2 class="h2">Model state</h2>
+    <div class="state__badges">
+      {#each BADGES as b (b.key)}
+        <span class="badge {b.tone}" data-active={String(activity === b.key || (activity === 'busy' && b.key === 'writing'))}
+          >{b.text}</span
+        >
+      {/each}
+    </div>
+    <span class="spacer"></span>
+    <span class="sub" style="margin:0">{pretty(h?.model ?? settings.model)}</span>
+  </div>
+  <div class="state__row">
+    <strong>{ACTIVITY_TEXT[activity]}</strong>
+    {#if sched}
+      <span class="muted"
+        >{sched.active} active of {sched.capacity} · {nf(sched.completed)} done · {sched.cancelled} stopped · {sched.failed}
+        failed</span
+      >
+    {/if}
+  </div>
+  <div class="livegrid">
+    <div class="livenum">
+      <span>Speed now</span><b>{writing ? fmt(speedNow) : '-'}</b>
+      <small>{writing ? `tok/s · average ${fmt(speedAvg)}` : chat.busy ? 'reading the prompt' : 'idle'}</small>
+    </div>
+    <div class="livenum">
+      <span>Tokens written</span><b>{chat.busy && chat.tokens ? nf(chat.tokens) : '-'}</b>
+      <small>{writing ? `in ${fmt(writeSecs)} s` : ''}</small>
+    </div>
+    <div class="livenum">
+      <span>Prompt</span>
+      {#if chat.busy && !writing}
+        <b>{fmt((now - chat.t0) / 1000)} s</b><small>reading it</small>
+      {:else}
+        <b>{last ? nf(last.prompt_tokens) : '-'}</b><small>tokens, last turn</small>
+      {/if}
+    </div>
+    <div class="livenum">
+      <span>Prompt cache</span><b>{last ? Math.round(100 * last.cacheShare) + '%' : '-'}</b>
+      <small
+        >{last
+          ? `${nf(last.cached_tokens)} of ${nf(last.prompt_tokens)} tokens reused`
+          : 'reused from earlier turns'}</small
+      >
+    </div>
+    <div class="livenum" title="Work on the NPU does not count as CPU">
+      <span>flm CPU</span>
+      <b>{sys?.engine_cpu_pct != null && sys.cores ? Math.round(sys.engine_cpu_pct / sys.cores) + '%' : '-'}</b>
+      <small>{sys?.engine_cpu_pct != null ? `${fmt(sys.engine_cpu_pct / 100)} of ${sys.cores} cores` : ''}</small>
+    </div>
+    <div class="livenum">
+      <span>flm RAM</span><b>{sys ? fmt(sys.engine_rss_gb) + ' GB' : '-'}</b>
+      <small>{sys ? `${fmt(sys.ram_avail_gb)} of ${fmt(sys.ram_total_gb)} GB free` : ''}</small>
+    </div>
+  </div>
+  <div class="livechart">
+    <Trend
+      values={monitor.liveTps}
+      labels={liveLabels}
+      format={(v) => fmt(v) + ' tok/s'}
+      name="writing speed"
+      variant="area"
+      height={64}
+      slots={LIVE_SAMPLES}
+    />
+  </div>
+  <div class="chart__foot">
+    <span>Writing speed (tok/s), last 2 minutes, replies from this page</span><span
+      >{livePeak > 0 ? `peak ${fmt(livePeak)}` : ''}</span
+    >
+  </div>
+</div>
+
+<h2 class="h2 monsec">Last finished turn</h2>
+{#if last}
+  <div class="metrics">
+    <MetricCard
+      label="Writing speed"
+      icon="gauge"
+      value={fmt(last.decode_tps)}
+      unit="tok/s"
+      sub="FLM's decoding speed"
+      trend={recent.map((t) => t.decode_tps)}
+      trendLabels={recentLabels}
+      format={(v) => fmt(v) + ' tok/s'}
+    />
+    <MetricCard
+      label="Prompt reading"
+      icon="file"
+      value={fmt(last.prefill_tps)}
+      unit="tok/s"
+      sub="{nf(last.prompt_tokens)} tokens in {fmt(last.prefill_s, 2)} s"
+      trend={recent.map((t) => t.prefill_tps)}
+      trendLabels={recentLabels}
+      format={(v) => fmt(v) + ' tok/s'}
+    />
+    <MetricCard
+      label="First token after"
+      icon="timer"
+      value={fmt(last.prefill_s + last.load_s, 2)}
+      unit="s"
+      sub={last.load_s >= 0.5 ? `${fmt(last.load_s)} s of it loading the model` : 'the model was already loaded'}
+      trend={recent.map((t) => t.prefill_s + t.load_s)}
+      trendLabels={recentLabels}
+      format={(v) => fmt(v, 2) + ' s'}
+    />
+    <MetricCard
+      label="Duration"
+      icon="timer"
+      value={fmt(last.total_s)}
+      unit="s"
+      sub="{nf(last.completion_tokens)} tokens written · {fmt(last.overallTps)} tok/s overall"
+      trend={recent.map((t) => t.total_s)}
+      trendLabels={recentLabels}
+      format={(v) => fmt(v) + ' s'}
+    />
+  </div>
+{:else}
+  <div class="card">
+    <p class="sub" style="margin:0">No turns yet: write something in the chat and the numbers appear here.</p>
+  </div>
+{/if}
+
+<div class="row2">
+  <div class="card">
+    <h2 class="h2">Context of the last turn</h2>
+    <div class="gauge">
+      <svg viewBox="0 0 150 150" aria-hidden="true">
+        <circle cx="75" cy="75" r="62" fill="none" stroke="var(--surface-2)" stroke-width="13" stroke-linecap="round" stroke-dasharray="{GAUGE_ARC} 390" />
+        <circle
+          cx="75"
+          cy="75"
+          r="62"
+          fill="none"
+          stroke="var(--accent)"
+          stroke-width="13"
+          stroke-linecap="round"
+          stroke-dasharray="{((GAUGE_ARC * ctxPct) / 100).toFixed(1)} 390"
+        />
+      </svg>
+      <div class="gauge__read">
+        <b>{ctxPct < 10 ? fmt(ctxPct) : Math.round(ctxPct)}%</b>
+        <span class="sub" style="margin:0">{fmt(ctxUsed / 1000)}k of {Math.round(ctx / 1000)}k</span>
+      </div>
+    </div>
+  </div>
+  <div class="card">
+    <h2 class="h2">Machine and cache</h2>
+    {#if sys}
+      <div class="barread"><span>flm RAM</span><span class="muted">{fmt(sys.engine_rss_gb)} GB</span></div>
+      <div class="progress" data-tone="plum"><i style:width="{(100 * sys.engine_rss_gb) / sys.ram_total_gb}%"></i></div>
+      <div class="barread">
+        <span>Machine RAM in use</span><span class="muted"
+          >{fmt(sys.ram_total_gb - sys.ram_avail_gb)} of {fmt(sys.ram_total_gb)} GB</span
+        >
+      </div>
+      <div class="progress" data-tone="sun">
+        <i style:width="{(100 * (sys.ram_total_gb - sys.ram_avail_gb)) / sys.ram_total_gb}%"></i>
+      </div>
+      {#if sys.engine_cpu_pct != null && sys.cores}
+        <div class="barread">
+          <span>flm CPU</span><span class="muted">{fmt(sys.engine_cpu_pct / 100)} of {sys.cores} cores</span>
+        </div>
+        <div class="progress" data-tone="info">
+          <i style:width="{Math.min(100, sys.engine_cpu_pct / sys.cores)}%"></i>
+        </div>
+      {/if}
+    {/if}
+    {#if cache && num(cache.bytes_budget)}
+      <div class="barread">
+        <span>Prefix cache</span><span class="muted"
+          >{gb(num(cache.bytes_used) ?? 0)} of {gb(num(cache.bytes_budget)!)} GB · {num(cache.slots_used) ?? 0} of {num(
+            cache.slots_max,
+          ) ?? 0} slots</span
+        >
+      </div>
+      <div class="progress"><i style:width="{(100 * (num(cache.bytes_used) ?? 0)) / num(cache.bytes_budget)!}%"></i></div>
+      <div class="barread">
+        <span>Last lookup</span><span class="muted"
+          >{String(cache.lookup ?? '-')}{cache.miss_reason ? ` · ${String(cache.miss_reason)}` : ''}</span
+        >
+      </div>
+    {/if}
+    <div class="barread"><span>Turns recorded</span><span class="muted">{turns.length}</span></div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="row" style="margin-bottom:6px"><h2 class="h2">Recent turns</h2></div>
+  <div class="tablewrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Turn</th>
+          <th>Model</th>
+          <th class="num">Prompt</th>
+          <th class="num">Cached</th>
+          <th class="num">Output</th>
+          <th class="num">Prompt tok/s</th>
+          <th class="num">Write tok/s</th>
+          <th class="num">First token</th>
+          <th class="num">Total</th>
+        </tr>
+      </thead>
+      <tbody>
+        {#each turns.slice(-10).toReversed() as t (t.at)}
+          <tr>
+            <td>{turns.indexOf(t) + 1}</td>
+            <td>{pretty(t.model)}</td>
+            <td class="num">{nf(t.prompt_tokens)}</td>
+            <td class="num">{nf(t.cached_tokens)}</td>
+            <td class="num">{nf(t.completion_tokens)}</td>
+            <td class="num">{fmt(t.prefill_tps)}</td>
+            <td class="num">{fmt(t.decode_tps)}</td>
+            <td class="num">{fmt(t.prefill_s + t.load_s, 2)} s</td>
+            <td class="num">{fmt(t.total_s)} s</td>
+          </tr>
+        {:else}
+          <tr><td colspan="9" class="muted">No turns yet.</td></tr>
+        {/each}
+      </tbody>
+    </table>
+  </div>
+</div>

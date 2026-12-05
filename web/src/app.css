@@ -3208,3 +3208,61 @@ a.cite {
 .agent.is-busy {
   box-shadow: 0 0 0 2px var(--accent) inset;
 }
+
+/* Profiling's phases: slots 1-3 of the validated categorical palette (dataviz skill, checked
+   against these surfaces in both themes) and a neutral for "other". Light-theme orange and aqua
+   sit under 3:1 on white, so every chart that uses them has a legend and a table view. */
+[data-theme='dark'] {
+  --ph-load: #338ced;
+  --ph-prompt: #e76624;
+  --ph-write: #00a888;
+  --ph-other: #5c5c5c;
+  --ph-other-ink: #ffffff;
+  --chart-grid: #303030;
+  --chart-axis: #474747;
+}
+[data-theme='light'] {
+  --ph-load: #257de0;
+  --ph-prompt: #f47230;
+  --ph-write: #00b894;
+  --ph-other: #b4b4b4;
+  --ph-other-ink: #0b0b0b;
+  --chart-grid: #e7e7e7;
+  --chart-axis: #c2c2c2;
+}
+
+/* the charts' shared tooltip: values lead, names follow, line keys */
+.charttip {
+  position: fixed;
+  z-index: 60;
+  pointer-events: none;
+  min-width: 140px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: var(--sh-pop);
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.charttip__title {
+  margin-bottom: 4px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+.charttip__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.charttip__row b {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.charttip__key {
+  width: 12px;
+  height: 2px;
+  border-radius: 1px;
+  flex: none;
+}

@@ -1,64 +1,54 @@
 <script lang="ts">
-  // A first Monitor: the recent turns as FLM reported them. The full Monitor and Profiling
-  // pages (live state, charts, phases) come over from the old page next.
+  // The Monitor: what FastFlowLM is doing now (Overview) and where each turn's time went
+  // (Profiling). Both read the same numbers, polled once a second while this view is open.
   import { onMount } from 'svelte'
-  import * as api from '../lib/api'
-  import { fmt, nf, pretty } from '../lib/util'
+  import Tooltip from '../lib/charts/Tooltip.svelte'
+  import { monitor, watch } from '../lib/monitor/monitor.svelte'
+  import Overview from '../lib/monitor/Overview.svelte'
+  import Profiling from '../lib/monitor/Profiling.svelte'
+  import { load, save } from '../lib/util'
 
-  let turns: api.Turn[] = $state([])
-  let error = $state('')
+  type Tab = 'overview' | 'profiling'
+  const TABS: { key: Tab; text: string }[] = [
+    { key: 'overview', text: 'Overview' },
+    { key: 'profiling', text: 'Profiling' },
+  ]
+  const TAB_KEY = 'nektar.monitorTab'
 
-  async function load() {
-    try {
-      turns = (await api.profile()).toReversed()
-      error = ''
-    } catch (e) {
-      error = e instanceof Error ? e.message : String(e)
-    }
-  }
-
-  onMount(() => {
-    load()
-    const timer = setInterval(load, 4000)
-    return () => clearInterval(timer)
+  let tab = $state<Tab>(load<Tab>(TAB_KEY) ?? 'overview')
+  $effect(() => {
+    save(TAB_KEY, tab)
   })
+
+  onMount(watch)
+
+  const online = $derived(!monitor.error && monitor.health !== null)
 </script>
 
 <div class="page__body">
   <div class="wrap">
-    <div class="card">
-      <div class="row" style="margin-bottom:6px"><h2 class="h2">Recent turns</h2></div>
-      {#if error}<p class="sub">{error}</p>{/if}
-      <div class="tablewrap">
-        <table class="table">
-          <thead>
-            <tr>
-              <th>Model</th>
-              <th class="num">Prompt</th>
-              <th class="num">Cached</th>
-              <th class="num">Output</th>
-              <th class="num">Prompt tok/s</th>
-              <th class="num">Write tok/s</th>
-              <th class="num">Time</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each turns as t (t.at)}
-              <tr>
-                <td>{pretty(t.model)}</td>
-                <td class="num">{nf(t.prompt_tokens)}</td>
-                <td class="num">{nf(t.cached_tokens)}</td>
-                <td class="num">{nf(t.completion_tokens)}</td>
-                <td class="num">{fmt(t.prefill_tps)}</td>
-                <td class="num">{fmt(t.decode_tps)}</td>
-                <td class="num">{fmt(t.wall_s)} s</td>
-              </tr>
-            {:else}
-              <tr><td colspan="7" class="muted">No turns yet.</td></tr>
-            {/each}
-          </tbody>
-        </table>
+    <div class="row">
+      <div class="tabs" role="tablist" aria-label="Monitor sections">
+        {#each TABS as t (t.key)}
+          <button
+            class="tab"
+            role="tab"
+            aria-selected={tab === t.key}
+            onclick={() => (tab = t.key)}>{t.text}</button
+          >
+        {/each}
       </div>
+      <span class="spacer"></span>
+      <span class="status" data-ok={String(online)}>
+        <i></i>{monitor.error ? `Can't reach the server: ${monitor.error}` : online ? 'Live, every second' : 'Connecting'}
+      </span>
     </div>
+    {#if tab === 'overview'}
+      <Overview />
+    {:else}
+      <Profiling />
+    {/if}
   </div>
 </div>
+
+<Tooltip />
