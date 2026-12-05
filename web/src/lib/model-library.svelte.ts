@@ -1,5 +1,6 @@
 import * as api from './api'
 import { refresh } from './engine.svelte'
+import { settings } from './settings.svelte'
 
 export const library = $state({
   data: null as api.ModelLibrary | null,
@@ -33,6 +34,7 @@ export function loadLibrary(fresh = false): Promise<void> {
     try {
       library.data = await api.modelLibrary(fresh)
       const current = library.data.pull
+      if (!current && !isActive(library.pull) && !library.working) library.pull = null
       if (current && !isActive(library.pull) && !library.working && current.id !== library.pull?.id)
         watch(current)
       const last = library.pull
@@ -142,6 +144,18 @@ export async function stopPull(id: string) {
   } catch (e) {
     library.actionError = e instanceof Error ? e.message : String(e)
   } finally {
+    library.working = false
+  }
+}
+
+export async function remove(model: string, preview: api.ModelRemoval) {
+  library.working = true
+  try {
+    const { affected } = await api.removeModel(model, preview)
+    if (settings.model && affected.includes(settings.model)) settings.model = null
+    if (library.pull && affected.includes(library.pull.model)) library.pull = null
+  } finally {
+    await Promise.all([loadLibrary(true), refresh(true)])
     library.working = false
   }
 }

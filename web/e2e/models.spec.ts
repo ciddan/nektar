@@ -117,3 +117,28 @@ test('a model that FLM reports incompatible stays unavailable for chat', async (
   await expect(row).toContainText('Incompatible')
   await expect(row).toContainText('This installation runs 1.0.14.')
 })
+
+test('removing an installed model confirms and updates the chat picker', async ({ page, app }) => {
+  await page.goto(`${app}/#models`)
+  const row = page.getByRole('listitem').filter({ hasText: 'Qwen3:0.6b' })
+  const remove = row.getByRole('button', { name: 'Remove Qwen3:0.6b' })
+  const dialog = page.getByRole('dialog', { name: 'Remove Qwen3:0.6b?' })
+  await remove.click()
+  await expect(dialog).toContainText('2 B of model files will be removed.')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(row.getByRole('button', { name: 'Use Qwen3:0.6b' })).toBeVisible()
+
+  await remove.click()
+  await dialog.getByRole('button', { name: 'Remove model' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(remove).toHaveCount(0)
+  await expect(row.getByRole('button', { name: 'Download Qwen3:0.6b' })).toBeVisible()
+  await page
+    .getByRole('navigation', { name: 'Sections' })
+    .getByRole('button', { name: 'Chat', exact: true })
+    .click()
+  await page.locator('.pickers .picker__btn').first().click()
+  const menu = page.locator('.menu.open')
+  await expect(menu.getByRole('button', { name: /Hauhau/ })).toBeVisible()
+  await expect(menu.getByRole('button', { name: /Qwen3:0.6b/ })).toHaveCount(0)
+})

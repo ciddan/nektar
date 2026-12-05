@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""The version, list, and pull commands used by the model library tests."""
+"""The version, list, pull, and remove commands used by the model library tests."""
 import json
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -68,6 +69,13 @@ def main(args):
             if result:
                 return result
         return pull(args[1], entry)
+    if len(args) == 2 and args[0] == "remove" and args[1] in entries:
+        folder = model_dir / entries[args[1]]["name"]
+        if os.environ.get("FAKE_FLM_REMOVE") == "failure":
+            print("[ERROR]  Failed to remove model directory.")
+        elif folder.is_dir():
+            shutil.rmtree(folder)
+        return 0
     if args != ["list", "--json", "--filter", "all"]:
         print(f"unexpected arguments: {args}", file=sys.stderr)
         return 2

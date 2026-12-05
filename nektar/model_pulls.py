@@ -7,6 +7,7 @@ import subprocess
 import threading
 import uuid
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -53,8 +54,9 @@ class ModelPulls:
         self._job = None
         self._worker = None
         self._closing = False
+        self._removing = False
 
-    def _catalog_path(self):
+    def catalog_path(self):
         executable = shutil.which(self.library.executable)
         directory = Path(executable).resolve().parent if executable else Path.cwd()
         configured = os.environ.get("FLM_CONFIG_PATH")
@@ -66,17 +68,19 @@ class ModelPulls:
 
     def store_error(self):
         if not self.local_backend:
-            return "Downloads need a local FastFlowLM backend."
-        path = self._catalog_path()
+            return "Model management needs a local FastFlowLM backend."
+        path = self.catalog_path()
         if path is None:
             return "Set FLM_CONFIG_PATH to the catalog used by your FastFlowLM installation."
         root = default_models_dirs([path])[0]
         if os.path.realpath(root) != os.path.realpath(self.library.flm.models_dirs[0]):
-            return "Downloads need FLM_MODEL_PATH and nektar’s models directory to point to the same store."
+            return "FLM_MODEL_PATH and nektar’s models directory must point to the same store."
         return None
 
     def start(self, tag):
         with self._changed:
+            if self._removing:
+                raise PullError(409, "Wait for the model removal to finish.")
             if self._closing or (self._job and self._job.phase in ACTIVE):
                 raise PullError(409, "A model download is already running.")
             if error := self.store_error():
@@ -105,6 +109,18 @@ class ModelPulls:
             self._worker.start()
             return job.snapshot()
 
+    @contextmanager
+    def removal_slot(self):
+        with self._changed:
+            if self._closing or self._removing or (self._job and self._job.phase in ACTIVE):
+                raise PullError(409, "Wait for the current model operation to finish.")
+            self._removing = True
+        try:
+            yield
+        finally:
+            with self._changed:
+                self._removing = False
+
     def snapshot(self):
         with self._changed:
             return self._job.snapshot() if self._job else None
@@ -113,6 +129,11 @@ class ModelPulls:
         with self._changed:
             phases = ACTIVE | {"unconfirmed", "incompatible"} if include_unconfirmed else ACTIVE
             return self._job.tags if self._job and self._job.phase in phases else ()
+
+    def forget(self, tags):
+        with self._changed:
+            if self._job and self._job.phase not in ACTIVE and self._job.model in tags:
+                self._job = None
 
     def get(self, job_id):
         with self._changed:
@@ -140,6 +161,7 @@ class ModelPulls:
             if self._job and self._job.phase == "downloading":
                 self._cancel(self._job)
             worker = self._worker
+            self._changed.wait_for(lambda: not self._removing)
         if worker:
             worker.join()
 

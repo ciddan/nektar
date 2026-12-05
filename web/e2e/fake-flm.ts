@@ -169,6 +169,7 @@ export class FakeFlm {
         const models = this.loaded ? [{ name: this.loaded, model: this.loaded }] : []
         return this.json(res, { models })
       }
+      if (req.url === '/api/npu/status') return this.json(res, { active_requests: 0 })
       return this.json(res, { error: 'not found' }, 404)
     }
     if (req.method !== 'POST' || req.url !== '/v1/chat/completions')

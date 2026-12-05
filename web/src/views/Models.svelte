@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import type { LibraryModel, ModelPull } from '../lib/api'
+  import { removalPreview, type LibraryModel, type ModelPull, type ModelRemoval } from '../lib/api'
   import { engine, refresh } from '../lib/engine.svelte'
   import Icon from '../lib/Icon.svelte'
   import { mascotAct } from '../lib/mascot/mascot'
-  import { download, isActive, library as modelState, loadLibrary, pullPercent, stopPull } from '../lib/model-library.svelte'
+  import { download, isActive, library as modelState, loadLibrary, pullPercent, remove, stopPull } from '../lib/model-library.svelte'
   import { go } from '../lib/router.svelte'
   import { settings } from '../lib/settings.svelte'
   import { fmt, nf, pretty } from '../lib/util'
@@ -19,6 +19,11 @@
   const activePull = $derived(isActive(modelState.pull) ? modelState.pull : null)
   const failedPull = $derived(modelState.pull?.phase === 'failed' ? modelState.pull : null)
   const unconfirmed = $derived(modelState.pull?.phase === 'unconfirmed' ? modelState.pull : null)
+  let removeDialog = $state<HTMLDialogElement>()
+  let removing = $state<string | null>(null)
+  let preview = $state<ModelRemoval | null>(null)
+  let removeError = $state('')
+  let previewRequest = 0
 
   const installed = $derived(library?.models.filter((m) => m.installed).length ?? 0)
   const byTag = $derived(new Map(library?.models.map((m) => [m.tag, m])))
@@ -52,6 +57,37 @@
   async function refreshModels() {
     await loadLibrary(true)
     await refresh(true)
+  }
+
+  async function checkRemoval(tag: string) {
+    const request = ++previewRequest
+    preview = null
+    try {
+      const details = await removalPreview(tag)
+      if (request === previewRequest) preview = details
+    } catch (e) {
+      if (request === previewRequest) removeError = e instanceof Error ? e.message : String(e)
+    }
+  }
+
+  function askRemove(tag: string) {
+    removing = tag
+    removeError = ''
+    removeDialog?.showModal()
+    void checkRemoval(tag)
+  }
+
+  async function confirmRemove() {
+    if (!removing || !preview || modelState.working) return
+    const tag = removing
+    removeError = ''
+    try {
+      await remove(tag, preview)
+      removeDialog?.close()
+    } catch (e) {
+      removeError = e instanceof Error ? e.message : String(e)
+      if (removeDialog?.open) void checkRemoval(tag)
+    }
   }
 
   onMount(() => void loadLibrary())
@@ -200,6 +236,11 @@
                           <Icon name={failed ? 'retry' : 'download'} size="sm" />{failed ? 'Retry' : 'Download'}
                         </button>
                       {/if}
+                      {#if m.on_disk && !job}
+                        <button class="sbtn" aria-label={'Remove ' + name} disabled={!!(modelState.working || activePull || library.pull_error || library.cli_error)} onclick={() => askRemove(m.tag)}>
+                          Remove
+                        </button>
+                      {/if}
                     </div>
                     {#if incompatibility && !m.installed && !job}
                       <p class="notice pull-result--row" role="status">{incompatibility}</p>
@@ -218,6 +259,40 @@
     {/if}
   </div>
 </div>
+
+<dialog
+  class="card remove-dialog"
+  aria-labelledby="remove-model-title"
+  bind:this={removeDialog}
+  oncancel={(e) => { if (modelState.working) e.preventDefault() }}
+  onclose={() => { previewRequest++; removing = null; preview = null }}
+>
+  <h2 class="h2" id="remove-model-title">Remove {pretty(removing)}?</h2>
+  {#if preview}
+    <p>{preview.disk_bytes == null ? 'The model files will be removed.' : bytes(preview.disk_bytes) + ' of model files will be removed.'}
+      You can download the model again.</p>
+    {#if preview.shared.length}
+      <p>These models share the same files and will also be removed.</p>
+      <ul>{#each preview.shared as tag (tag)}<li>{pretty(tag)}</li>{/each}</ul>
+    {/if}
+    {#if preview.dependants.length}
+      <p>These models need those files. Their own files stay on disk.</p>
+      <ul>{#each preview.dependants as tag (tag)}<li>{pretty(tag)}</li>{/each}</ul>
+    {/if}
+    {#if preview.loaded?.length}
+      <p>FastFlowLM currently has {preview.loaded.map(pretty).join(', ')} in memory. Removing the files leaves the loaded model in memory.</p>
+    {/if}
+  {:else if !removeError}
+    <p>Checking the model files…</p>
+  {/if}
+  {#if removeError}<p class="notice remove-error" role="alert">{removeError}</p>{/if}
+  <div class="row remove-controls">
+    <form method="dialog"><button class="sbtn" disabled={modelState.working}>Cancel</button></form>
+    <button class="sbtn remove-button" disabled={!preview || modelState.working} onclick={confirmRemove}>
+      {modelState.working ? 'Removing…' : 'Remove model'}
+    </button>
+  </div>
+</dialog>
 
 <style>
   .page__body {
@@ -317,6 +392,30 @@
   .pull-result--row {
     grid-column: 2 / -1;
     margin-bottom: 4px;
+  }
+  .remove-dialog {
+    max-width: min(460px, calc(100vw - 32px));
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+  .remove-dialog::backdrop {
+    background: #0008;
+  }
+  .remove-dialog p {
+    margin: 10px 0;
+  }
+  .remove-dialog ul {
+    margin: 0 0 12px;
+    padding-left: 24px;
+  }
+  .remove-error {
+    white-space: pre-wrap;
+  }
+  .remove-controls {
+    justify-content: flex-end;
+  }
+  .remove-button:not(:disabled) {
+    color: var(--del);
   }
   @container (max-width: 880px) {
     .model-row {

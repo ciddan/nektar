@@ -56,6 +56,13 @@ export interface ModelPull {
   message: string | null
 }
 
+export interface ModelRemoval {
+  disk_bytes: number | null
+  shared: string[]
+  dependants: string[]
+  loaded: string[] | null
+}
+
 export interface Health {
   status: string
   arch: string
@@ -178,6 +185,26 @@ export const models = async () => (await getJson<{ data: Model[] }>('/v1/models'
 
 export const modelLibrary = (fresh = false) =>
   getJson<ModelLibrary>(fresh ? '/flm/models?refresh=1' : '/flm/models', PAGE)
+
+export const removalPreview = (model: string) =>
+  getJson<ModelRemoval>('/flm/remove?' + new URLSearchParams({ model }), PAGE)
+
+export async function removeModel(
+  model: string,
+  preview: ModelRemoval,
+): Promise<{ affected: string[] }> {
+  const response = await fetch('/flm/remove', {
+    method: 'POST',
+    headers: { ...PAGE, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model,
+      affected_models: [...preview.shared, ...preview.dependants],
+      loaded: !!preview.loaded?.length,
+    }),
+  })
+  if (!response.ok) throw new Error(await errorText(response))
+  return response.json()
+}
 
 const pullUrl = (id: string) => '/flm/pull?' + new URLSearchParams({ id })
 

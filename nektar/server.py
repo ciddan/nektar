@@ -17,10 +17,10 @@ import argparse, hmac, http.client, ipaddress, json, os, secrets, signal, sys, t
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 if __package__:
-    from . import docs, flm, model_library, model_pulls, responses_shim, web
+    from . import docs, flm, model_library, model_pulls, model_removal, responses_shim, web
 else:   # run as a script: python3 nektar/server.py
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import docs, flm, model_library, model_pulls, responses_shim, web   # noqa: E402
+    import docs, flm, model_library, model_pulls, model_removal, responses_shim, web   # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")   # the built web app (web/, `pnpm build`)
@@ -51,6 +51,7 @@ class Handler(BaseHTTPRequestHandler):
     flm_state = None         # flm.Flm: what this server knows about FastFlowLM
     model_library = None
     model_pulls = None
+    model_removal = None
     port = 8790
     bind_host = "127.0.0.1"  # what this server listens on (--host)
     allowed_hosts = ()       # more Host names the API paths accept (--allowed-host)
@@ -333,7 +334,12 @@ class Handler(BaseHTTPRequestHandler):
         query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         if query.get("refresh") == ["1"]:
             self.model_library.invalidate()
-        loaded = None
+        catalog = self.model_library.catalog(self._loaded_models())
+        catalog["pull"] = self.model_pulls.snapshot()
+        catalog["pull_error"] = self.model_pulls.store_error()
+        return self._json(200, catalog)
+
+    def _loaded_models(self):
         try:
             status, data = self._fetch_json("/api/ps", timeout=2)
             rows = data.get("models") if status == 200 and isinstance(data, dict) else None
@@ -343,12 +349,54 @@ class Handler(BaseHTTPRequestHandler):
                     tag = (row.get("model") or row.get("name")) if isinstance(row, dict) else None
                     if isinstance(tag, str):
                         loaded.add(tag)
+                return loaded
         except (OSError, ValueError, http.client.HTTPException):
             pass
-        catalog = self.model_library.catalog(loaded)
-        catalog["pull"] = self.model_pulls.snapshot()
-        catalog["pull_error"] = self.model_pulls.store_error()
-        return self._json(200, catalog)
+        return None
+
+    def _removal_status(self):
+        loaded = self._loaded_models()
+        try:
+            status, data = self._fetch_json("/api/npu/status", timeout=2)
+            if status == 200 and isinstance(data, dict):
+                active = data.get("active_requests")
+                if type(active) is int:
+                    return loaded, active > 0
+        except (OSError, ValueError, http.client.HTTPException):
+            pass
+        return loaded, False
+
+    def _model_payload(self):
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 4096:
+                raise ValueError()
+            body = json.loads(self.rfile.read(length))
+            if not isinstance(body, dict) or not isinstance(body.get("model"), str) or not body["model"]:
+                raise ValueError()
+            return body
+        except ValueError:
+            raise model_pulls.PullError(400, "Expected a JSON body with a model tag.") from None
+
+    def _model_remove(self):
+        post = self.command == "POST"
+        if post:
+            self.close_connection = True
+        if not self._peer_local() or not self._local_ok(post):
+            return self._json(403, {"error": "only for the nektar page on this machine"})
+        try:
+            if not post:
+                tag = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("model", [""])[0]
+                return self._json(200, self.model_removal.preview(tag, self._loaded_models))
+            body = self._model_payload()
+            confirmed = body.get("affected_models", [])
+            if not isinstance(confirmed, list) or not all(isinstance(tag, str) for tag in confirmed):
+                raise model_pulls.PullError(400, "Expected a list of confirmed affected models.")
+            affected = self.model_removal.remove(body["model"], set(confirmed), body.get("loaded") is True,
+                                                 self._removal_status)
+            return self._json(200, {"model": body["model"], "affected": affected})
+        except model_pulls.PullError as e:
+            return self._json(e.status, {"error": str(e)})
 
     def _model_pull(self):
         post = self.command == "POST"
@@ -362,17 +410,7 @@ class Handler(BaseHTTPRequestHandler):
         job_id = query.get("id", [""])[0]
         try:
             if post:
-                try:
-                    length = int(self.headers.get("Content-Length", "0"))
-                    if not 0 < length <= 4096:
-                        raise ValueError()
-                    body = json.loads(self.rfile.read(length))
-                    tag = body.get("model") if isinstance(body, dict) else None
-                    if not isinstance(tag, str) or not tag:
-                        raise ValueError()
-                except ValueError:
-                    return self._json(400, {"error": "Expected a JSON body with a model tag."})
-                return self._json(202, self.model_pulls.start(tag))
+                return self._json(202, self.model_pulls.start(self._model_payload()["model"]))
             if self.command == "DELETE":
                 return self._json(202, self.model_pulls.stop(job_id))
             if not job_id:
@@ -408,6 +446,13 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, AssertionError):
             return self._json(400, {"error": {"message": "the body is not a JSON object"}})
         req = flm.Flm.translate(req)
+        try:
+            with self.model_removal.chat(req.get("model")):
+                return self._stream_chat(req)
+        except model_pulls.PullError as e:
+            return self._json(e.status, {"error": {"message": str(e)}})
+
+    def _stream_chat(self, req):
         model = req.get("model")
         sniff = flm.UsageSniffer()
         self.flm_state.begin(req)
@@ -469,7 +514,11 @@ class Handler(BaseHTTPRequestHandler):
         elif path.startswith("/web/") and self.command == "GET":
             self._web(path)
         elif path == "/v1/responses" and self.command == "POST":
-            responses_shim.serve(self, self.backend, auth=self._session_auth_header())   # Codex: the Responses API over the chat API
+            try:
+                responses_shim.serve(self, self.backend, auth=self._session_auth_header(),
+                                     admit=self.model_removal.chat)
+            except model_pulls.PullError as e:
+                return self._json(e.status, {"error": {"message": str(e)}})
         elif path == "/health" and self.command == "GET":
             self._health()
         elif path == "/profile" and self.command == "GET":
@@ -480,6 +529,8 @@ class Handler(BaseHTTPRequestHandler):
             self._model_library()
         elif path == "/flm/pull" and self.command in ("GET", "POST", "DELETE"):
             self._model_pull()
+        elif path == "/flm/remove" and self.command in ("GET", "POST"):
+            self._model_remove()
         elif path == "/v1/chat/completions" and self.command == "POST":
             self._chat()
         elif path == "/api/ps" and self.command == "GET":
@@ -538,6 +589,7 @@ def main():
     Handler.flm_state = flm.Flm(a.model_list, a.models_dir, a.ctx, a.all_models)
     Handler.model_library = model_library.ModelLibrary(Handler.flm_state, a.flm_bin)
     Handler.model_pulls = model_pulls.ModelPulls(Handler.model_library, Handler.backend.hostname in LOOPBACK)
+    Handler.model_removal = model_removal.ModelRemoval(Handler.model_library, Handler.model_pulls)
     Handler.bind_host = a.host
     Handler.allowed_hosts = tuple(h.strip().lower() for h in a.allowed_host if h and h.strip())
     if "*" in Handler.allowed_hosts:

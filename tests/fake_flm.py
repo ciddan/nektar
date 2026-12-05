@@ -57,6 +57,7 @@ class State:
         self.requests = []          # chat request bodies, in order
         self.disconnects = 0
         self.loaded = None
+        self.npu_active = 0
         self.lock = threading.Lock()
         self.stream_ended = threading.Event()
 
@@ -89,6 +90,8 @@ def make_handler(state):
             if self.path == "/api/ps":
                 models = [{"name": state.loaded, "model": state.loaded}] if state.loaded else []
                 return self._json({"models": models})
+            if self.path == "/api/npu/status":
+                return self._json({"active_requests": state.npu_active})
             self._json({"error": "not found"}, 404)
 
         def do_POST(self):

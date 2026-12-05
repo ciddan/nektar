@@ -8,7 +8,7 @@ custom_tool_call items; hosted tools (web search, image generation) are left out
 items Codex sends back are not part of a chat history and are dropped."""
 import http.client, json, time, uuid
 import select, socket, threading
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 MAX_BODY = 32 << 20
 
@@ -334,7 +334,7 @@ def gateway_connection(backend, timeout=3600):
     return http.client.HTTPConnection(backend.hostname, backend.port or 80, timeout=timeout)
 
 
-def serve(h, backend, auth=None):
+def serve(h, backend, auth=None, admit=nullcontext):
     """POST /v1/responses on handler h, against flm serve at `backend` (a parsed URL)"""
     n = int(h.headers.get("Content-Length") or 0)
     if n <= 0 or n > MAX_BODY:
@@ -344,6 +344,11 @@ def serve(h, backend, auth=None):
         chat, custom = to_chat(body)
     except (ValueError, TypeError, AttributeError) as e:
         return _err(h, 400, "not a Responses request: %s" % e)
+    with admit(chat.get("model")):
+        return _serve_chat(h, backend, auth, body, chat, custom)
+
+
+def _serve_chat(h, backend, auth, body, chat, custom):
     headers = {"Content-Type": "application/json"}
     if h.headers.get("Authorization"):
         headers["Authorization"] = h.headers["Authorization"]

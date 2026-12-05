@@ -54,7 +54,8 @@ Options:
 - **Monitor and Profiling**: the turn in flight, memory and CPU, and where each turn's time went.
 - **Models**: browse and filter the local FastFlowLM catalog, see which models are installed or
   loaded, and select an installed model for chat. Download models with progress and stop a pull
-  to retry later. The catalog and downloads also work with `flm serve` stopped.
+  to retry later. Remove models after reviewing the disk size and any shared or dependent models.
+  The catalog, downloads, and removal also work with `flm serve` stopped.
 - **Responses API**: `/v1/responses` translated to chat completions (`responses_shim.py`), for
   agents such as Codex that speak only that API.
 

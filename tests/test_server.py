@@ -1,6 +1,10 @@
 """nektar's server in front of a stand-in flm serve (tests/fake_flm.py)."""
-import http.client, json, socket, time
+import http.client, json, socket, struct, time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
+
+import pytest
 
 from helpers import start_nektar
 from nektar import flm, server
@@ -289,6 +293,101 @@ def test_pull_mutations_require_the_local_page_header(nektar):
     assert jcall(nektar, "DELETE", "/flm/pull?id=missing")[0] == 403
     assert jcall(nektar, "POST", "/flm/pull", {"model": "--help"}, PULL_HEADERS)[0] == 404
     assert jcall(nektar, "GET", "/flm/pull")[1] is None
+
+
+REMOVE_MODEL = {"model": "qwen3:0.6b"}
+
+
+def test_model_removal_names_shared_and_dependent_models_and_preserves_dependants(nektar, catalog, flm_fake):
+    path = Path(catalog[0])
+    data = json.loads(path.read_text())
+    base = data["models"]["qwen3"]["0.6b"]
+    data["models"]["qwen-shared"] = {"0.6b": base}
+    data["models"]["qwen-draft"] = {"0.6b": {**base, "name": "Qwen-Draft", "base_model": "qwen3:0.6b"}}
+    path.write_text(json.dumps(data))
+    models = Path(catalog[1])
+    draft = models / "Qwen-Draft"
+    draft.mkdir()
+    (draft / "config.json").write_text("{}")
+    flm_fake.loaded = "qwen-shared:0.6b"
+
+    status, preview = jcall(nektar, "GET", "/flm/remove?model=qwen3%3A0.6b")
+    assert status == 200 and preview == {
+        "disk_bytes": 2, "shared": ["qwen-shared:0.6b"],
+        "dependants": ["qwen-draft:0.6b"], "loaded": ["qwen-shared:0.6b"],
+    }
+    assert jcall(nektar, "POST", "/flm/remove", REMOVE_MODEL, PULL_HEADERS)[0] == 409
+    body = {**REMOVE_MODEL, "affected_models": preview["shared"] + preview["dependants"]}
+    assert jcall(nektar, "POST", "/flm/remove", body, PULL_HEADERS)[0] == 409
+    status, result = jcall(nektar, "POST", "/flm/remove", {**body, "loaded": True}, PULL_HEADERS)
+    assert status == 200 and set(result["affected"]) == {"qwen3:0.6b", "qwen-shared:0.6b", "qwen-draft:0.6b"}
+    assert not (models / base["name"]).exists()
+    assert (draft / "config.json").read_text() == "{}"
+    _, picker = jcall(nektar, "GET", "/v1/models")
+    assert REMOVE_MODEL["model"] not in {m["id"] for m in picker["data"]}
+
+
+@pytest.mark.parametrize(("path", "body"), [
+    ("/v1/chat/completions", chat_body("slow reply")),
+    ("/v1/responses", {"model": "qwen3:0.6b", "input": "slow reply", "stream": True}),
+])
+def test_model_removal_refuses_active_chat_and_responses(nektar, catalog, path, body):
+    client = http.client.HTTPConnection(*nektar.server_address, timeout=5)
+    client.request("POST", path, json.dumps(body), {"Content-Type": "application/json"})
+    reply = client.getresponse()
+    try:
+        assert reply.status == 200
+        assert jcall(nektar, "POST", "/flm/remove", {**REMOVE_MODEL, "loaded": True}, PULL_HEADERS)[0] == 409
+        assert (Path(catalog[1]) / "Qwen3-0.6B-NPU2" / "config.json").is_file()
+    finally:
+        client.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        reply.close()
+        client.close()
+
+
+def test_model_removal_blocks_new_conflicts_during_the_command(nektar, monkeypatch):
+    removal = nektar.RequestHandlerClass.model_removal
+    started, release = Event(), Event()
+    remove_files = removal._remove_files
+
+    def wait_then_remove(tag, folder):
+        started.set()
+        assert release.wait(5)
+        remove_files(tag, folder)
+
+    monkeypatch.setattr(removal, "_remove_files", wait_then_remove)
+    with ThreadPoolExecutor() as executor:
+        deleting = executor.submit(jcall, nektar, "POST", "/flm/remove", REMOVE_MODEL, PULL_HEADERS)
+        try:
+            assert started.wait(5)
+            assert jcall(nektar, "POST", "/flm/pull", PULL_MODEL, PULL_HEADERS)[0] == 409
+            assert jcall(nektar, "POST", "/v1/chat/completions", chat_body(model="namespace/qwen3"))[0] == 409
+            assert jcall(nektar, "POST", "/v1/responses", {"model": "qwen3:0.6b", "input": "hello"})[0] == 409
+            assert jcall(nektar, "POST", "/v1/chat/completions",
+                         chat_body(model="qwen3.6-hauhau:35b-a3b", stream=False))[0] == 200
+        finally:
+            release.set()
+        assert deleting.result()[0] == 200
+
+
+def test_model_removal_refuses_a_loaded_model_during_direct_flm_activity(nektar, flm_fake):
+    flm_fake.loaded = REMOVE_MODEL["model"]
+    flm_fake.npu_active = 1
+    status, result = jcall(nektar, "POST", "/flm/remove", {**REMOVE_MODEL, "loaded": True}, PULL_HEADERS)
+    assert status == 409 and "busy" in result["error"]
+
+
+def test_model_removal_reports_a_folder_left_after_zero_exit(nektar, monkeypatch, catalog):
+    monkeypatch.setenv("FAKE_FLM_REMOVE", "failure")
+    status, result = jcall(nektar, "POST", "/flm/remove", REMOVE_MODEL, PULL_HEADERS)
+    assert status == 502 and "Failed to remove model directory" in result["error"]
+    assert (Path(catalog[1]) / "Qwen3-0.6B-NPU2" / "config.json").is_file()
+
+
+def test_model_removal_checks_header_and_origin(nektar):
+    assert jcall(nektar, "POST", "/flm/remove", REMOVE_MODEL)[0] == 403
+    assert jcall(nektar, "POST", "/flm/remove", REMOVE_MODEL,
+                 {**PULL_HEADERS, "Origin": "https://example.com"})[0] == 403
 
 
 # ---------------------------------------------------------------- chat

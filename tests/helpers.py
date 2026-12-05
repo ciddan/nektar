@@ -5,7 +5,7 @@ from http.server import ThreadingHTTPServer
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from nektar import flm, model_library, model_pulls, server  # noqa: E402
+from nektar import flm, model_library, model_pulls, model_removal, server  # noqa: E402
 
 
 def start_nektar(backend, catalog, all_models=False, ctx=0, flm_bin=None):
@@ -17,6 +17,7 @@ def start_nektar(backend, catalog, all_models=False, ctx=0, flm_bin=None):
     H.flm_state = flm.Flm([model_list], [models_dir], ctx, all_models)
     H.model_library = model_library.ModelLibrary(H.flm_state, flm_bin or os.path.join(ROOT, "tests", "fake_flm_cli.py"))
     H.model_pulls = model_pulls.ModelPulls(H.model_library)
+    H.model_removal = model_removal.ModelRemoval(H.model_library, H.model_pulls)
     H.bind_host = "127.0.0.1"
     H.allowed_hosts = ()
     H.api_key = ""
