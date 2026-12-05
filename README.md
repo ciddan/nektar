@@ -12,16 +12,17 @@ nektar is a fork of the chat UI of [colibri](https://github.com/JustVugg/colibri
 trimmed of colibri's inference engines, model downloader and agent launcher. See
 [NOTICE](NOTICE).
 
-> **Status: early work in progress.** The new UI (`web/`, Svelte) has chat, reasoning, web
-> search, settings and the system prompt; attachments, the full Monitor and Profiling pages,
-> the mascot and the page preview are still being ported from colibri's page, which stays
-> available at `/colibri.html` until then.
+> **Status: early work in progress.** Everything kept from colibri's page has been ported to
+> the Svelte UI in `web/`; next come browser tests and a Tauri desktop app.
 
 ## Run
 
+Build the page once (Node and pnpm), then start the server:
+
 ```bash
-flm serve <model tag>                      # FastFlowLM on 127.0.0.1:52625
-python3 -m nektar                          # the page on http://127.0.0.1:8790
+pnpm --dir web install && pnpm --dir web build   # the page, into nektar/static/
+flm serve <model tag>                            # FastFlowLM on 127.0.0.1:52625
+python3 -m nektar                                # the page on http://127.0.0.1:8790
 ```
 
 Options:
@@ -41,8 +42,8 @@ Options:
 ## What it does
 
 - **Chat**: streaming, the model's reasoning in its own collapsible block, Markdown, LaTeX
-  math, copy, regenerate and continue, conversations kept in the browser. HTML code blocks open
-  as a page in a side panel.
+  math, copy and regenerate, conversations kept in the browser and exported as Markdown or
+  JSON. HTML code blocks open as a page in a side panel.
 - **Pictures**: images attached to a message, for models that read them.
 - **Documents**: PDF, Word, OpenDocument, PowerPoint, HTML and text files read into the message
   (`docs.py`). A PDF needs PyMuPDF or pypdf installed; with PyMuPDF, scanned pages come as

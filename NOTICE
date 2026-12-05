@@ -4,8 +4,10 @@ Copyright 2026 Mikael Selander
 This product is a modified fork of colibri (https://github.com/JustVugg/colibri),
 taken at commit 2a89b1d (3 December 2026). The files in nektar/ come from colibri's
 ui/ directory and have been modified: colibri's inference engines, Models page, agent
-launcher, desktop app and setup tooling were removed, and the server and page were
-changed to work with FastFlowLM's server.
+launcher, desktop app and setup tooling were removed, and the server was changed to work
+with FastFlowLM's server. colibri's single-file page was rewritten as the Svelte app in
+web/, which carries over its stylesheet, icons, Markdown and math rendering and the
+mascot's pixel art.
 
 colibri's original NOTICE follows.
 

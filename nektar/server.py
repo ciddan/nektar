@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""nektar's server: serves the chat page (index.html) and passes the API calls through
+"""nektar's server: serves the chat page (static/, built from web/) and passes the API calls through
 to FastFlowLM (`flm serve`), so the page and the API share one origin. Standard library only.
 
     python3 -m nektar [--port 8790] [--backend http://127.0.0.1:52625]
@@ -114,9 +114,8 @@ class Handler(BaseHTTPRequestHandler):
             return False
 
     def _page_header(self):
-        """the request header only this page sends (X-Colibri-UI: colibri's old page, kept as a
-        reference while the new UI replaces it)"""
-        return self.headers.get("X-Nektar-UI") == "1" or self.headers.get("X-Colibri-UI") == "1"
+        """the request header only this page sends"""
+        return self.headers.get("X-Nektar-UI") == "1"
 
     def _local_ok(self, post):
         """page-only routes (/web/, /doc/extract) only for this page: its own Host and Origin (no DNS rebinding, no other site),
@@ -182,18 +181,14 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write("[ui] %s - %s\n" % (self.address_string(), fmt % args))
 
     def _static(self):
-        """The page: the built Svelte app in static/ (web/, `pnpm build`), else colibri's old
-        single-file page. The old page also stays at /colibri.html while the new one replaces it."""
+        """The page: the built Svelte app in static/ (web/, `pnpm build`)."""
+        if not os.path.isfile(os.path.join(STATIC, "index.html")):
+            return self._not_built()
         path = urllib.parse.unquote(urllib.parse.urlparse(self.path).path)
-        if path == "/colibri.html":
-            file = os.path.join(HERE, "index.html")
-        elif not os.path.isfile(os.path.join(STATIC, "index.html")):
-            file = os.path.join(HERE, "index.html") if path in ("/", "/index.html") else None
-        else:
-            rel = "index.html" if path in ("/", "") else path.lstrip("/")
-            file = os.path.realpath(os.path.join(STATIC, rel))
-            if not file.startswith(os.path.realpath(STATIC) + os.sep) or not os.path.isfile(file):
-                file = None
+        rel = "index.html" if path in ("/", "") else path.lstrip("/")
+        file = os.path.realpath(os.path.join(STATIC, rel))
+        if not file.startswith(os.path.realpath(STATIC) + os.sep) or not os.path.isfile(file):
+            file = None
         if file is None:
             self.send_error(404)
             return
@@ -210,6 +205,20 @@ class Handler(BaseHTTPRequestHandler):
                 and self.session_token and self._gateway_key()):
             self.send_header("Set-Cookie",
                              "%s=%s; HttpOnly; SameSite=Strict; Path=/" % (SESSION_COOKIE, self.session_token))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _not_built(self):
+        """no page to serve yet: say how to build it"""
+        body = (b"<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>nektar</title></head>"
+                b"<body style=\"font-family:sans-serif;max-width:40em;margin:3em auto\">"
+                b"<h1>The page isn't built yet</h1><p>nektar serves the app built from <code>web/</code>:</p>"
+                b"<pre>pnpm --dir web install\npnpm --dir web build</pre>"
+                b"<p>then reload this page. The API is up meanwhile.</p></body></html>")
+        self.send_response(503)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 

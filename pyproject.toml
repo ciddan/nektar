@@ -37,4 +37,4 @@ where = ["."]
 include = ["nektar*"]
 
 [tool.setuptools.package-data]
-nektar = ["index.html"]
+nektar = ["static/**/*"]

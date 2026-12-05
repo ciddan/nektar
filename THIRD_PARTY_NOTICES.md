@@ -31,7 +31,7 @@ SOFTWARE.
 
 ## Bytesized font (SIL OFL 1.1)
 
-The pixel font embedded in `nektar/index.html` is Bytesized, designed by Baltdev:
+The pixel font bundled with the page (`web/src/assets/fonts/Bytesized.ttf`) is Bytesized, designed by Baltdev:
 https://github.com/balt-dev/bytesized-gf
 
 Copyright 2024 The Bytesized Project Authors (https://github.com/balt-dev/bytesized-gf).

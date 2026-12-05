@@ -58,3 +58,17 @@ def nektar(flm_fake, catalog):
     yield srv
     srv.shutdown()
     srv.server_close()
+
+
+@pytest.fixture
+def built_page(tmp_path, monkeypatch):
+    """a stand-in for the built web app (static/), so tests don't depend on `pnpm build`;
+    returns its files' bytes by path"""
+    files = {"index.html": b"<!DOCTYPE html><html><body>nektar</body></html>",
+             "assets/app-1a2b.js": b"console.log(1)"}
+    root = tmp_path / "static"
+    for rel, data in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(data)
+    monkeypatch.setattr(server, "STATIC", str(root))
+    return files

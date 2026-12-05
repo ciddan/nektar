@@ -207,10 +207,6 @@ def turn_record(u, wall_s, model=None):
         "cached_tokens": int((u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
         if isinstance(u.get("prompt_tokens_details"), dict) else 0,
         "prefix_cache": u.get("flm_prefix_cache") if isinstance(u.get("flm_prefix_cache"), dict) else None,
-        # The fields colibri's page reads, so the old page still draws while it is replaced:
-        # FLM decodes one token per step and reports no per-phase engine times.
-        "forwards": out, "expert_wait_s": 0.0, "expert_matmul_s": 0.0, "attention_s": 0.0,
-        "lm_head_s": 0.0, "expert_disk_s": 0.0,
     }
     return rec
 

@@ -2,7 +2,7 @@
 import http.client, json, socket, time
 
 from conftest import start_nektar
-from nektar import flm
+from nektar import flm, server
 
 
 def call(srv, method, path, body=None, headers=None):
@@ -189,9 +189,28 @@ def test_rebound_host_name_is_refused(nektar):
     assert status == 403
 
 
-def test_page_is_served(nektar):
+def test_page_is_served(nektar, built_page):
     status, data = call(nektar, "GET", "/")
-    assert status == 200 and b"<html" in data.lower()
+    assert status == 200 and data == built_page["index.html"]
+
+
+def test_built_assets_are_kept_and_the_page_is_not(nektar, built_page):
+    host, port = nektar.server_address[:2]
+    for path, caching in (("/", "no-store"), ("/assets/app-1a2b.js", "immutable")):
+        c = http.client.HTTPConnection(host, port, timeout=10)
+        c.request("GET", path, headers={"Host": "127.0.0.1:%d" % port})
+        r = c.getresponse()
+        r.read()
+        c.close()
+        assert r.status == 200 and caching in r.getheader("Cache-Control"), path
+
+
+def test_an_unbuilt_page_says_how_to_build_it(nektar, tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "STATIC", str(tmp_path / "missing"))
+    status, data = call(nektar, "GET", "/")
+    assert status == 503 and b"pnpm --dir web build" in data
+    status, _ = jcall(nektar, "GET", "/health")   # the API still answers
+    assert status == 200
 
 
 # ---------------------------------------------------------------- units
@@ -225,12 +244,7 @@ def test_installed_refuses_path_tricks(tmp_path):
     assert not f.installed({"name": ".."})
 
 
-def test_old_page_stays_at_colibri_html(nektar):
-    status, data = call(nektar, "GET", "/colibri.html")
-    assert status == 200 and b"colibri" in data.lower()
-
-
-def test_static_files_cannot_escape_their_folder(nektar):
+def test_static_files_cannot_escape_their_folder(nektar, built_page):
     for path in ("/../server.py", "/assets/../../server.py", "/%2e%2e/server.py"):
         status, _ = call(nektar, "GET", path)
         assert status == 404, path
