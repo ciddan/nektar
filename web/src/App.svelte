@@ -3,6 +3,7 @@
   import { chat } from './lib/chat.svelte'
   import { newConv, store } from './lib/convs.svelte'
   import { refresh } from './lib/engine.svelte'
+  import { resumePull } from './lib/model-library.svelte'
   import Rail from './lib/Rail.svelte'
   import PreviewPanel from './lib/PreviewPanel.svelte'
   import { closePreview, preview } from './lib/preview.svelte'
@@ -11,6 +12,7 @@
   import Sprite from './lib/Sprite.svelte'
   import TopBar from './lib/TopBar.svelte'
   import Chat from './views/Chat.svelte'
+  import Models from './views/Models.svelte'
   import Monitor from './views/Monitor.svelte'
   import Prompts from './views/Prompts.svelte'
   import Settings from './views/Settings.svelte'
@@ -28,6 +30,7 @@
 
   onMount(() => {
     refresh()
+    void resumePull()
     // every 8 s, but not while a reply streams: FLM serves one request at a time
     const timer = setInterval(() => {
       if (!chat.busy) refresh()
@@ -53,6 +56,9 @@
     <section class="view" class:is-active={route.view === 'chat'}><Chat /></section>
     {#if route.view === 'prompts'}
       <section class="view is-active"><Prompts /></section>
+    {/if}
+    {#if route.view === 'models'}
+      <section class="view is-active"><Models /></section>
     {/if}
     {#if route.view === 'monitor'}
       <section class="view is-active"><Monitor /></section>

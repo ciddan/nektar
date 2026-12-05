@@ -35,10 +35,14 @@ function writeCatalog(dir: string) {
   const modelsDir = join(dir, 'models')
   mkdirSync(dir, { recursive: true })
   writeFileSync(modelList, JSON.stringify(CATALOG))
-  for (const name of ['Qwen3.6-35B-A3B-Hauhau-NPU2', 'Qwen3-0.6B-NPU2']) {
+  for (const name of ['Qwen3.6-35B-A3B-Hauhau-NPU2', 'Qwen3-0.6B-NPU2', 'Embed-Small-NPU2']) {
     mkdirSync(join(modelsDir, name), { recursive: true })
     writeFileSync(join(modelsDir, name, 'config.json'), '{}')
   }
+  const partial = join(modelsDir, 'Qwen3.6-27B_gpuep')
+  mkdirSync(partial, { recursive: true })
+  writeFileSync(join(partial, 'config.json'), '{}')
+  writeFileSync(join(partial, 'weights.bin.part'), 'partial')
   return { modelList, modelsDir }
 }
 
@@ -71,9 +75,12 @@ export async function startBackend(flmUrl: string, dir: string): Promise<Backend
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([name]) => !name.startsWith('NEKTAR_')),
   )
+  env.FLM_CONFIG_PATH = modelList
+  env.FLM_MODEL_PATH = dir
   // port 0: the system picks a free one, and the backend names it in its startup line
   const args = ['-m', 'nektar', '--port', '0', '--backend', flmUrl]
   args.push('--model-list', modelList, '--models-dir', modelsDir)
+  args.push('--flm-bin', join(REPO, 'tests', 'fake_flm_cli.py'))
   const server = spawn('python3', args, { cwd: REPO, env, stdio: ['ignore', 'pipe', 'pipe'] })
   let output = ''
   server.stdout?.on('data', (piece) => (output += piece))

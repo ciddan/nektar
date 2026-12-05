@@ -15,7 +15,7 @@
   let exportOpen = $state(false)
   const canExport = $derived(route.view === 'chat' && !!store.cur?.messages.length)
 
-  const TITLES = { chat: '', prompts: 'Prompts', monitor: 'Monitor', settings: 'Settings' }
+  const TITLES = { chat: '', prompts: 'Prompts', models: 'Models', monitor: 'Monitor', settings: 'Settings' }
   const title = $derived(route.view === 'chat' ? (store.cur?.title ?? 'New chat') : TITLES[route.view])
 
   const PILL: Record<Phase, { s: string; text: string }> = {

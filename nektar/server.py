@@ -13,14 +13,14 @@ or failed response write closes upstream. A client that only closes its request
 write side can still read its response.
 
 Adapted from colibri's ui/server.py (https://github.com/JustVugg/colibri, Apache-2.0)."""
-import argparse, hmac, http.client, ipaddress, json, os, secrets, sys, time, urllib.parse
+import argparse, hmac, http.client, ipaddress, json, os, secrets, signal, sys, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 if __package__:
-    from . import docs, flm, responses_shim, web
+    from . import docs, flm, model_library, model_pulls, responses_shim, web
 else:   # run as a script: python3 nektar/server.py
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import docs, flm, responses_shim, web   # noqa: E402
+    import docs, flm, model_library, model_pulls, responses_shim, web   # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")   # the built web app (web/, `pnpm build`)
@@ -49,6 +49,8 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     backend = None
     flm_state = None         # flm.Flm: what this server knows about FastFlowLM
+    model_library = None
+    model_pulls = None
     port = 8790
     bind_host = "127.0.0.1"  # what this server listens on (--host)
     allowed_hosts = ()       # more Host names the API paths accept (--allowed-host)
@@ -318,7 +320,77 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(502, {"error": {"message": "flm serve not reachable on %s: %s" % (self.backend.netloc, e)}})
         if status != 200:
             return self._json(status, data)
-        return self._json(200, self.flm_state.filter_models(data))
+        # A local executable cannot report readiness for a remote FLM store.
+        ready = None
+        if not self.flm_state.all_models and self.backend.hostname in LOOPBACK:
+            ready = self.model_library.ready_models()
+        pending = self.model_pulls.pending_tags()
+        return self._json(200, self.flm_state.filter_models(data, ready, pending))
+
+    def _model_library(self):
+        if not self._peer_local() or not self._local_ok(False):
+            return self._json(403, {"error": "only for the nektar page on this machine"})
+        loaded = None
+        try:
+            status, data = self._fetch_json("/api/ps", timeout=2)
+            rows = data.get("models") if status == 200 and isinstance(data, dict) else None
+            if isinstance(rows, list):
+                loaded = set()
+                for row in rows:
+                    tag = (row.get("model") or row.get("name")) if isinstance(row, dict) else None
+                    if isinstance(tag, str):
+                        loaded.add(tag)
+        except (OSError, ValueError, http.client.HTTPException):
+            pass
+        catalog = self.model_library.catalog(loaded)
+        catalog["pull"] = self.model_pulls.snapshot()
+        catalog["pull_error"] = self.model_pulls.store_error()
+        return self._json(200, catalog)
+
+    def _model_pull(self):
+        post = self.command == "POST"
+        mutation = self.command in ("POST", "DELETE")
+        # An unread body must never become the next request on this connection.
+        if mutation:
+            self.close_connection = True
+        if not self._peer_local() or not self._local_ok(post) or mutation and not self._page_header():
+            return self._json(403, {"error": "only for the nektar page on this machine"})
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        job_id = query.get("id", [""])[0]
+        try:
+            if post:
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= 4096:
+                        raise ValueError()
+                    body = json.loads(self.rfile.read(length))
+                    tag = body.get("model") if isinstance(body, dict) else None
+                    if not isinstance(tag, str) or not tag:
+                        raise ValueError()
+                except ValueError:
+                    return self._json(400, {"error": "Expected a JSON body with a model tag."})
+                return self._json(202, self.model_pulls.start(tag))
+            if self.command == "DELETE":
+                return self._json(202, self.model_pulls.stop(job_id))
+            if not job_id:
+                return self._json(200, self.model_pulls.snapshot())
+            job = self.model_pulls.get(job_id)
+        except model_pulls.PullError as e:
+            return self._json(e.status, {"error": str(e)})
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        try:
+            self.end_headers()
+            for event in self.model_pulls.events(job):
+                frame = ": keepalive\n\n" if event is None else f"data: {json.dumps(event)}\n\n"
+                self.wfile.write(frame.encode())
+                self.wfile.flush()
+        except OSError:
+            # The job is owned by the server, so a subscriber can leave at any point.
+            pass
 
     def _chat(self):
         """/v1/chat/completions: the request in FLM's names, the reply streamed through, the turn
@@ -401,6 +473,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"turns": self.flm_state.turns()})
         elif path == "/v1/models" and self.command == "GET":
             self._models_list()
+        elif path == "/flm/models" and self.command == "GET":
+            self._model_library()
+        elif path == "/flm/pull" and self.command in ("GET", "POST", "DELETE"):
+            self._model_pull()
         elif path == "/v1/chat/completions" and self.command == "POST":
             self._chat()
         elif path == "/api/ps" and self.command == "GET":
@@ -435,6 +511,8 @@ def main():
     ap.add_argument("--models-dir", action="append", default=None, metavar="DIR",
                     help="where FLM keeps model folders, repeatable "
                          "(default: $FLM_MODEL_PATH, else ~/.config/flm/models)")
+    ap.add_argument("--flm-bin", default=os.environ.get("NEKTAR_FLM_BIN", "flm"), metavar="PATH",
+                    help="the local FastFlowLM command (default: flm on PATH, or NEKTAR_FLM_BIN)")
     ap.add_argument("--ctx", type=int, default=0,
                     help="the context size flm serve was started with (--ctx-len), to show it "
                          "(default: the model's catalog default)")
@@ -455,6 +533,8 @@ def main():
     web.SEARX = a.searx
     Handler.backend = urllib.parse.urlparse(a.backend)
     Handler.flm_state = flm.Flm(a.model_list, a.models_dir, a.ctx, a.all_models)
+    Handler.model_library = model_library.ModelLibrary(Handler.flm_state, a.flm_bin)
+    Handler.model_pulls = model_pulls.ModelPulls(Handler.model_library, Handler.backend.hostname in LOOPBACK)
     Handler.bind_host = a.host
     Handler.allowed_hosts = tuple(h.strip().lower() for h in a.allowed_host if h and h.strip())
     if "*" in Handler.allowed_hosts:
@@ -470,10 +550,17 @@ def main():
     Handler.port = srv.server_address[1]  # the one the system gave, for --port 0
     print("nektar: http://%s:%d  (flm serve: %s; catalog: %s)"
           % (a.host, Handler.port, a.backend, ", ".join(Handler.flm_state.model_lists)), flush=True)
+    def on_terminate(*_):
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, on_terminate)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        Handler.model_pulls.close()
+        srv.server_close()
 
 
 if __name__ == "__main__":

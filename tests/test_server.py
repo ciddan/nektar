@@ -1,5 +1,6 @@
 """nektar's server in front of a stand-in flm serve (tests/fake_flm.py)."""
 import http.client, json, socket, time
+from pathlib import Path
 
 from helpers import start_nektar
 from nektar import flm, server
@@ -33,6 +34,16 @@ def chat_body(text="hi", **kw):
 def sse_events(data):
     return [json.loads(line[6:]) for line in data.decode().split("\n")
             if line.startswith("data: ") and line != "data: [DONE]"]
+
+
+def recorded_turns(srv):
+    # The client can finish reading the reply before the server publishes its profile.
+    deadline = time.monotonic() + 1
+    while True:
+        turns = jcall(srv, "GET", "/profile")[1]["turns"]
+        if turns or time.monotonic() >= deadline:
+            return turns
+        time.sleep(0.01)
 
 
 # ---------------------------------------------------------------- /health
@@ -95,6 +106,129 @@ def test_all_models_option_lists_everything(flm_fake, catalog):
         srv.server_close()
 
 
+def test_model_library_joins_ready_on_disk_and_loaded_states(nektar):
+    call(nektar, "POST", "/v1/chat/completions", chat_body(stream=False))
+    status, data = jcall(nektar, "GET", "/flm/models")
+    assert status == 200 and data["cli_error"] is None and data["loaded_known"]
+    models = {model["tag"]: model for model in data["models"]}
+    qwen = models["qwen3:0.6b"]
+    partial = models["qwen3.6-oga-hipep:27b"]
+    assert qwen["installed"] and qwen["loaded"] and qwen["on_disk"]
+    assert partial["vision"] and partial["on_disk"] and not partial["installed"]
+    assert partial["disk_bytes"] == len(b"{}partial")
+    assert data["disk_bytes"] == len(b"{}{}{}partial")
+    assert data["free_bytes"] > 0
+
+
+def test_chat_picker_uses_the_cli_readiness(nektar, monkeypatch):
+    library = nektar.RequestHandlerClass.model_library
+    run = library._run
+
+    def report_unready(*args):
+        if args == ("version",):
+            return run(*args)
+        data = json.loads(run(*args))
+        next(m for m in data["models"] if m["model"] == "qwen3:0.6b")["installed"] = False
+        return json.dumps(data)
+
+    monkeypatch.setattr(library, "_run", report_unready)
+    _, models = jcall(nektar, "GET", "/v1/models")
+    assert [m["id"] for m in models["data"]] == ["qwen3.6-hauhau:35b-a3b"]
+    _, library_data = jcall(nektar, "GET", "/flm/models")
+    assert next(m for m in library_data["models"] if m["tag"] == "qwen3:0.6b")["installed"] is False
+
+
+def test_model_library_shows_the_catalog_when_cli_is_missing(flm_fake, catalog, tmp_path):
+    srv = start_nektar(f"http://127.0.0.1:{flm_fake.port}", catalog, flm_bin=str(tmp_path / "missing"))
+    try:
+        status, data = jcall(srv, "GET", "/flm/models")
+        assert status == 200 and "missing" in data["cli_error"]
+        assert all(m["installed"] is None for m in data["models"])
+        _, models = jcall(srv, "GET", "/v1/models")
+        assert [m["id"] for m in models["data"]] == ["qwen3.6-hauhau:35b-a3b", "qwen3:0.6b"]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_model_library_is_local(nektar):
+    for headers in ({"Host": "example.com"}, {"Origin": "https://example.com"}):
+        assert jcall(nektar, "GET", "/flm/models", headers=headers)[0] == 403
+
+
+PULL_MODEL = {"model": "qwen3.6-oga-hipep:27b"}
+PULL_HEADERS = {"X-Nektar-UI": "1"}
+
+
+def test_model_pull_reports_progress_and_updates_picker(nektar):
+    status, job = jcall(nektar, "POST", "/flm/pull", PULL_MODEL, PULL_HEADERS)
+    assert status == 202 and job["phase"] == "downloading"
+    _, catalog = jcall(nektar, "GET", "/flm/models")
+    assert catalog["pull"]["id"] == job["id"]
+    assert catalog["pull_error"] is None
+    assert jcall(nektar, "POST", "/flm/pull", PULL_MODEL, PULL_HEADERS)[0] == 409
+    status, body = call(nektar, "GET", f"/flm/pull?id={job['id']}")
+    assert status == 200
+    events = sse_events(body)
+    assert any(job["bytes_done"] < event["bytes_done"] < event["bytes_total"] for event in events)
+    assert events[-1]["phase"] == "done"
+    assert events[-1]["bytes_done"] == events[-1]["bytes_total"] == 131074
+    _, models = jcall(nektar, "GET", "/v1/models")
+    assert PULL_MODEL["model"] in {m["id"] for m in models["data"]}
+
+
+def test_model_pull_stop_retains_partial_files_and_stale_stop_is_rejected(nektar, catalog):
+    _, job = jcall(nektar, "POST", "/flm/pull", PULL_MODEL, PULL_HEADERS)
+    path = f"/flm/pull?id={job['id']}"
+    assert jcall(nektar, "DELETE", path, headers=PULL_HEADERS)[0] == 202
+    _, body = call(nektar, "GET", path)
+    assert sse_events(body)[-1]["phase"] == "cancelled"
+    part = Path(catalog[1]) / "Qwen3.6-27B_gpuep" / "weights.bin.part"
+    assert part.is_file()
+    _, models = jcall(nektar, "GET", "/v1/models")
+    assert PULL_MODEL["model"] not in {m["id"] for m in models["data"]}
+
+    _, retry = jcall(nektar, "POST", "/flm/pull", PULL_MODEL, PULL_HEADERS)
+    assert retry["id"] != job["id"] and retry["bytes_done"] >= job["bytes_done"]
+    assert jcall(nektar, "DELETE", path, headers=PULL_HEADERS)[0] == 404
+    _, body = call(nektar, "GET", f"/flm/pull?id={retry['id']}")
+    assert sse_events(body)[-1]["phase"] == "done"
+
+
+def test_model_pull_counts_the_missing_base(nektar, catalog):
+    path = Path(catalog[0])
+    data = json.loads(path.read_text())
+    target = data["models"]["qwen3.6-oga-hipep"]["27b"]
+    data["models"]["qwen-base"] = {"27b": {**target, "name": "Qwen-Base"}}
+    target["base_model"] = "qwen-base:27b"
+    path.write_text(json.dumps(data))
+
+    status, job = jcall(nektar, "POST", "/flm/pull", PULL_MODEL, PULL_HEADERS)
+    assert status == 202
+    assert job["bytes_total"] == 2 * target["size"]
+    _, body = call(nektar, "GET", f"/flm/pull?id={job['id']}")
+    result = sse_events(body)[-1]
+    assert result["phase"] == "done"
+    assert result["bytes_done"] == result["bytes_total"]
+
+
+def test_model_pull_requires_readiness_after_zero_exit(nektar, monkeypatch):
+    monkeypatch.setenv("FAKE_FLM_PULL", "unready")
+    _, job = jcall(nektar, "POST", "/flm/pull", PULL_MODEL, PULL_HEADERS)
+    _, body = call(nektar, "GET", f"/flm/pull?id={job['id']}")
+    result = sse_events(body)[-1]
+    assert result["phase"] == "failed"
+    assert "did not report this model as ready" in result["message"]
+    assert "the file was left incomplete" in result["message"]
+
+
+def test_pull_mutations_require_the_local_page_header(nektar):
+    assert jcall(nektar, "POST", "/flm/pull", PULL_MODEL)[0] == 403
+    assert jcall(nektar, "DELETE", "/flm/pull?id=missing")[0] == 403
+    assert jcall(nektar, "POST", "/flm/pull", {"model": "--help"}, PULL_HEADERS)[0] == 404
+    assert jcall(nektar, "GET", "/flm/pull")[1] is None
+
+
 # ---------------------------------------------------------------- chat
 def test_chat_request_is_translated(nektar, flm_fake):
     body = chat_body(enable_thinking=False, max_completion_tokens=256, cache_slot=2,
@@ -122,7 +256,7 @@ def test_chat_streams_reasoning_content_and_usage(nektar):
 
 def test_chat_turn_is_recorded_for_profile(nektar):
     call(nektar, "POST", "/v1/chat/completions", chat_body())
-    turns = jcall(nektar, "GET", "/profile")[1]["turns"]
+    turns = recorded_turns(nektar)
     assert len(turns) == 1
     t = turns[0]
     assert t["model"] == "qwen3:0.6b"
@@ -137,7 +271,7 @@ def test_chat_turn_is_recorded_for_profile(nektar):
 def test_non_streaming_chat_is_recorded_too(nektar):
     status, reply = jcall(nektar, "POST", "/v1/chat/completions", chat_body(stream=False))
     assert status == 200 and reply["choices"][0]["message"]["content"] == "Hello there"
-    assert jcall(nektar, "GET", "/profile")[1]["turns"][0]["prompt_tokens"] == 42
+    assert recorded_turns(nektar)[0]["prompt_tokens"] == 42
 
 
 def test_bad_chat_body_is_400(nektar):
@@ -242,6 +376,22 @@ def test_installed_refuses_path_tricks(tmp_path):
     assert f.installed({"name": "m"})
     assert not f.installed({"name": "../" + tmp_path.name + "/m"})
     assert not f.installed({"name": ".."})
+
+
+def test_installed_fallback_requires_the_base_and_all_final_files(tmp_path):
+    models = {
+        "base:1": {"name": "base", "files": ["config.json", "weights.bin"]},
+        "draft:1": {"name": "draft", "files": ["config.json"], "base_model": "base:1"},
+    }
+    for folder in ("base", "draft"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "config.json").write_text("{}")
+    (tmp_path / "base" / "weights.bin.part").write_bytes(b"unfinished")
+    f = flm.Flm([], [str(tmp_path)])
+    draft = models["draft:1"]
+    assert not f.installed(draft, models)
+    (tmp_path / "base" / "weights.bin").write_bytes(b"finished")
+    assert f.installed(draft, models)
 
 
 def test_static_files_cannot_escape_their_folder(nektar, built_page):

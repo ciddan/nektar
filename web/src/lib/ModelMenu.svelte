@@ -14,10 +14,10 @@
     onpick()
   }
 
-  function toSettings(e: Event) {
+  function navigate(e: Event, view: 'settings' | 'models') {
     e.preventDefault()
     onpick()
-    go('settings')
+    go(view)
   }
 </script>
 
@@ -25,7 +25,7 @@
   {#if !engine.online}
     <div class="menu__foot" style="border:0;margin:0">
       <span>flm serve is not answering</span>
-      <a href="#settings" onclick={toSettings}>Settings</a>
+      <a href="#settings" onclick={(e) => navigate(e, 'settings')}>Settings</a>
     </div>
   {:else}
     {#each engine.models as m (m.id)}
@@ -43,13 +43,14 @@
       </button>
     {:else}
       <div class="menu__foot" style="border:0;margin:0">
-        <span>No installed models. Add one with <code>flm pull</code>.</span>
+        <span>No installed models.</span>
       </div>
     {/each}
-    {#if engine.models.length}
-      <div class="menu__foot">
-        <span>{engine.models.length} installed {engine.models.length === 1 ? 'model' : 'models'}</span>
-      </div>
-    {/if}
   {/if}
+  <div class="menu__foot">
+    <a href="#models" onclick={(e) => navigate(e, 'models')}>Manage models…</a>
+    {#if engine.online && engine.models.length}
+      <span>{engine.models.length} {engine.models.length === 1 ? 'model' : 'models'}</span>
+    {/if}
+  </div>
 </div>

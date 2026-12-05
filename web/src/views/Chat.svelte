@@ -13,7 +13,7 @@
   } from '../lib/attachments.svelte'
   import { chat, stop, submit } from '../lib/chat.svelte'
   import { store } from '../lib/convs.svelte'
-  import { engine, readsImages } from '../lib/engine.svelte'
+  import { engine, readsImages, refresh } from '../lib/engine.svelte'
   import Icon from '../lib/Icon.svelte'
   import Mascot from '../lib/mascot/Mascot.svelte'
   import ModelMenu from '../lib/ModelMenu.svelte'
@@ -42,6 +42,11 @@
 
   async function send() {
     if (chat.busy) return stop()
+    if (!engine.online && !engine.error) {
+      const current = store.cur
+      await refresh()
+      if (chat.busy || store.cur !== current) return
+    }
     let v = text.trim()
     if (!v && !hasAttachments()) return
     if (stillReading()) return say('Still reading the attachments.')

@@ -8,6 +8,45 @@ export interface Model {
   input_modalities?: string[]
 }
 
+export interface LibraryModel {
+  tag: string
+  family: string
+  parameters: string | null
+  quantization: string | null
+  context: number | null
+  download_bytes: number | null
+  memory_gb: number | null
+  vision: boolean
+  reasoning: boolean
+  audio: boolean
+  labels: string[]
+  kind: 'chat' | 'embedding' | 'transcription' | 'decision'
+  base_model: string | null
+  installed: boolean | null
+  on_disk: boolean
+  disk_bytes: number | null
+  loaded: boolean | null
+}
+
+export interface ModelLibrary {
+  models: LibraryModel[]
+  cli_error: string | null
+  loaded_known: boolean
+  disk_bytes: number | null
+  free_bytes: number | null
+  pull: ModelPull | null
+  pull_error: string | null
+}
+
+export interface ModelPull {
+  id: string
+  model: string
+  phase: 'downloading' | 'cancelling' | 'verifying' | 'done' | 'failed' | 'cancelled'
+  bytes_done: number
+  bytes_total: number | null
+  message: string | null
+}
+
 export interface Health {
   status: string
   arch: string
@@ -127,6 +166,29 @@ async function getJson<T>(path: string, headers?: Record<string, string>): Promi
 export const health = () => getJson<Health>('/health')
 
 export const models = async () => (await getJson<{ data: Model[] }>('/v1/models')).data ?? []
+
+export const modelLibrary = () => getJson<ModelLibrary>('/flm/models', PAGE)
+
+const pullUrl = (id: string) => '/flm/pull?' + new URLSearchParams({ id })
+
+export const currentPull = () => getJson<ModelPull | null>('/flm/pull', PAGE)
+
+export const pullEvents = (id: string) => new EventSource(pullUrl(id))
+
+export async function beginPull(model: string): Promise<ModelPull> {
+  const response = await fetch('/flm/pull', {
+    method: 'POST',
+    headers: { ...PAGE, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model }),
+  })
+  if (!response.ok) throw new Error(await errorText(response))
+  return response.json()
+}
+
+export async function cancelPull(id: string): Promise<void> {
+  const response = await fetch(pullUrl(id), { method: 'DELETE', headers: PAGE })
+  if (!response.ok) throw new Error(await errorText(response))
+}
 
 export const profile = async () => (await getJson<{ turns: Turn[] }>('/profile')).turns
 

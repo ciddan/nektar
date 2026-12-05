@@ -1,5 +1,5 @@
 // The views, named by the address's hash.
-const VIEWS = ['chat', 'prompts', 'monitor', 'settings'] as const
+const VIEWS = ['chat', 'prompts', 'models', 'monitor', 'settings'] as const
 export type View = (typeof VIEWS)[number]
 
 const fromHash = (): View => {

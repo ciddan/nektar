@@ -2,7 +2,7 @@
 // and documents, read by the server. Both go with the next message sent.
 import * as api from './api'
 import type { Doc, Msg } from './convs.svelte'
-import { readsImages } from './engine.svelte'
+import { engine, readsImages, refresh } from './engine.svelte'
 
 /** the longer side of an attached picture: larger ones are scaled down before sending */
 const IMAGE_SIDE = 1280
@@ -64,6 +64,14 @@ async function readImage(file: File): Promise<string> {
 /** Attaches pictures, for a model that reads them. `say` reports a problem to the user. */
 export async function addImages(files: File[], say: (message: string) => void) {
   if (!files.length) return
+  if (!engine.online && !engine.error) {
+    attachments.readingImages++
+    try {
+      await refresh()
+    } finally {
+      attachments.readingImages--
+    }
+  }
   if (!readsImages()) return say("This model doesn't read images.")
   for (const file of files) {
     attachments.readingImages++

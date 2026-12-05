@@ -11,7 +11,7 @@ const rewriteOrigin: ProxyOptions['configure'] = (proxy) => {
   })
 }
 
-const proxied = ['/v1', '/health', '/profile', '/api', '/web', '/doc']
+const proxied = ['/v1', '/health', '/profile', '/api', '/web', '/doc', '/flm']
 
 export default defineConfig({
   plugins: [svelte()],

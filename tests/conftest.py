@@ -19,7 +19,7 @@ def flm_fake():
 
 
 @pytest.fixture
-def catalog(tmp_path):
+def catalog(tmp_path, monkeypatch):
     """a model_list.json and a models folder where hauhau and qwen3:0.6b are installed"""
     path = tmp_path / "model_list.json"
     path.write_text(json.dumps(fake_flm.CATALOG))
@@ -27,6 +27,11 @@ def catalog(tmp_path):
     for name in ("Qwen3.6-35B-A3B-Hauhau-NPU2", "Qwen3-0.6B-NPU2"):
         (models / name).mkdir(parents=True)
         (models / name / "config.json").write_text("{}")
+    (models / "Qwen3.6-27B_gpuep").mkdir()
+    (models / "Qwen3.6-27B_gpuep" / "config.json").write_text("{}")
+    (models / "Qwen3.6-27B_gpuep" / "weights.bin.part").write_bytes(b"partial")
+    monkeypatch.setenv("FLM_CONFIG_PATH", str(path))
+    monkeypatch.setenv("FLM_MODEL_PATH", str(tmp_path))
     return str(path), str(models)
 
 
@@ -36,6 +41,7 @@ def nektar(flm_fake, catalog):
     srv.base = "http://127.0.0.1:%d" % srv.server_address[1]
     srv.state = srv.RequestHandlerClass.flm_state
     yield srv
+    srv.RequestHandlerClass.model_pulls.close()
     srv.shutdown()
     srv.server_close()
 

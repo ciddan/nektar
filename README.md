@@ -32,6 +32,7 @@ Options:
 | `--backend URL` (or `--flm`) | `http://127.0.0.1:52625` (`NEKTAR_BACKEND`) | where `flm serve` listens |
 | `--model-list PATH` | FLM's built-in catalog, then `$FLM_CONFIG_PATH` | FLM catalogs, to know which models are installed (repeatable) |
 | `--models-dir DIR` | `$FLM_MODEL_PATH`, else `~/.config/flm/models` | where FLM keeps model folders (repeatable) |
+| `--flm-bin PATH` | `flm` on `PATH` (`NEKTAR_FLM_BIN`) | the command used to list and download models |
 | `--ctx N` | the model's catalog default | the `--ctx-len` flm serve was started with, to show it |
 | `--all-models` | off | list every catalog model, not only installed ones (choosing one makes FLM download it) |
 | `--port N`, `--host H` | `8790`, `127.0.0.1` | where the page is served |
@@ -51,6 +52,9 @@ Options:
 - **Web search**: the model can search and read pages before it answers (`web.py`): SearXNG
   with `--searx`, else DuckDuckGo's HTML results.
 - **Monitor and Profiling**: the turn in flight, memory and CPU, and where each turn's time went.
+- **Models**: browse and filter the local FastFlowLM catalog, see which models are installed or
+  loaded, and select an installed model for chat. Download models with progress and stop a pull
+  to retry later. The catalog and downloads also work with `flm serve` stopped.
 - **Responses API**: `/v1/responses` translated to chat completions (`responses_shim.py`), for
   agents such as Codex that speak only that API.
 

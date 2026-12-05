@@ -36,6 +36,13 @@ export const MODELS = [
     context_length: 32768,
     architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] },
   },
+  {
+    id: 'embed-small:300m',
+    object: 'model',
+    owned_by: 'flm',
+    capabilities: ['embedding'],
+    architecture: { input_modalities: ['text'], output_modalities: ['embeddings'] },
+  },
 ]
 
 /** FLM's catalog (model_list.json) for the models above; the folder names mark them installed */
@@ -43,10 +50,33 @@ export const CATALOG = {
   model_path: 'models',
   models: {
     'qwen3.6-hauhau': {
-      '35b-a3b': { name: 'Qwen3.6-35B-A3B-Hauhau-NPU2', default_context_length: 32768 },
+      '35b-a3b': {
+        name: 'Qwen3.6-35B-A3B-Hauhau-NPU2',
+        default_context_length: 32768,
+        vlm: true,
+        footprint: 20.6,
+        size: 35e9,
+      },
     },
     qwen3: { '0.6b': { name: 'Qwen3-0.6B-NPU2', default_context_length: 8192 } },
-    'qwen3.6-oga-hipep': { '27b': { name: 'Qwen3.6-27B_gpuep', default_context_length: 32768 } },
+    'qwen3.6-oga-hipep': {
+      '27b': {
+        name: 'Qwen3.6-27B_gpuep',
+        default_context_length: 32768,
+        vlm: true,
+        size: 131074,
+        files: ['config.json', 'weights.bin'],
+      },
+    },
+    'embed-small': {
+      '300m': {
+        name: 'Embed-Small-NPU2',
+        size: 600e6,
+        details: { family: 'embed-small' },
+        model_kind: 'embedding',
+        label: ['embeddings'],
+      },
+    },
   },
 }
 

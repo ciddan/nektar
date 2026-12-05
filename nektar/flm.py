@@ -15,6 +15,7 @@ This module closes those gaps for server.py:
 
 Standard library only. Based on flm_colibri_shim.py."""
 import json, os, threading, time
+from pathlib import Path
 
 BUILTIN_MODEL_LIST = "/opt/fastflowlm/share/flm/model_list.json"
 MAX_TURNS = 200
@@ -31,21 +32,33 @@ def default_model_lists():
     return out
 
 
-def default_models_dirs():
-    """where FLM keeps model folders: $FLM_MODEL_PATH (with or without a models/ folder in it),
-    else ~/.config/flm/models"""
-    out = []
-    env = os.environ.get("FLM_MODEL_PATH")
-    if env:
-        out += [env, os.path.join(env, "models")]
-    out.append(os.path.join(os.path.expanduser("~"), ".config", "flm", "models"))
-    return out
+def default_models_dirs(model_lists=None):
+    """FLM appends the effective catalog's model_path to its model root."""
+    home = os.path.expanduser("~/.config/flm")
+    custom_root = os.environ.get("FLM_MODEL_PATH")
+    root = custom_root or home
+    relative = "models"
+    for path in reversed(model_lists or default_model_lists()):
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and isinstance(data.get("model_path"), str):
+            relative = data["model_path"]
+            break
+    # Keep the older search locations for read-only discovery.
+    locations = [os.path.join(root, relative)]
+    if custom_root:
+        locations.append(custom_root)
+    locations.append(os.path.join(home, "models"))
+    return list(dict.fromkeys(locations))
 
 
 class Flm:
     def __init__(self, model_lists=None, models_dirs=None, ctx=0, all_models=False):
         self.model_lists = list(model_lists or default_model_lists())
-        self.models_dirs = list(models_dirs or default_models_dirs())
+        self.models_dirs = list(models_dirs or default_models_dirs(self.model_lists))
         self.ctx = ctx
         self.all_models = all_models
         self.lock = threading.Lock()
@@ -88,25 +101,50 @@ class Flm:
             self._catalog = (key, out)
         return out
 
-    def installed(self, entry):
-        """a model is installed when its folder holds a config.json"""
+    def model_folders(self, entry):
         name = (entry or {}).get("name")
-        if not name or os.sep in name or name in (".", ".."):
-            return False
-        return any(os.path.isfile(os.path.join(d, name, "config.json")) for d in self.models_dirs)
+        if not isinstance(name, str) or not name or "/" in name or "\\" in name or name in (".", ".."):
+            return []
+        return [Path(d) / name for d in self.models_dirs]
 
-    def filter_models(self, data):
+    def _files_present(self, entry):
+        # Older custom catalogs may only have a folder name. FLM's list supersedes this fallback
+        # whenever the command is available.
+        files = (entry or {}).get("files") or ["config.json"]
+        if not isinstance(files, list):
+            return False
+        if any(not isinstance(f, str) or not f or "\\" in f or Path(f).is_absolute()
+               or ".." in Path(f).parts for f in files):
+            return False
+        return any(all(os.path.isfile(folder / f) for f in files) for folder in self.model_folders(entry))
+
+    def installed(self, entry, catalog=None):
+        """Filesystem fallback for when the FLM command cannot report readiness."""
+        if not self._files_present(entry):
+            return False
+        base = entry.get("base_model")
+        if not base:
+            return True
+        if not isinstance(base, str):
+            return False
+        base_entry = (catalog if catalog is not None else self.catalog()).get(base)
+        return bool(base_entry and not base_entry.get("base_model") and self._files_present(base_entry))
+
+    def filter_models(self, data, ready=None, pending=()):
         """FLM's /v1/models reply, narrowed to installed models and with input_modalities lifted
         from architecture to the top level, where the page reads it"""
         if not isinstance(data, dict) or not isinstance(data.get("data"), list):
             return data
-        cat = self.catalog()
+        cat = self.catalog() if ready is None and not self.all_models else {}
         keep = []
         for m in data["data"]:
             if not isinstance(m, dict):
                 continue
-            if not self.all_models and not self.installed(cat.get(m.get("id"))):
-                continue
+            if not self.all_models:
+                tag = m.get("id")
+                if not isinstance(tag, str) or tag in pending or not (
+                        tag in ready if ready is not None else self.installed(cat.get(tag), cat)):
+                    continue
             mods = (m.get("architecture") or {}).get("input_modalities")
             if mods and "input_modalities" not in m:
                 m = dict(m, input_modalities=mods)

@@ -19,12 +19,15 @@ let running: Promise<void> | null = null
 
 /** One refresh at a time: a slow engine must not pile up requests. Online needs both /health
  * and /v1/models to answer. */
-export function refresh(): Promise<void> {
+export function refresh(afterCurrent = false): Promise<void> {
+  if (afterCurrent && running) return running.then(() => refresh())
   running ??= (async () => {
     try {
       const [h, m] = await Promise.all([api.health(), api.models()])
       engine.health = h
-      engine.models = m
+      engine.models = m.filter(
+        (model) => !model.capabilities || model.capabilities.includes('completion'),
+      )
       engine.online = true
       engine.error = ''
     } catch (e) {

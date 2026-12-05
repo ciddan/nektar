@@ -1,0 +1,326 @@
+<script lang="ts">
+  import { onMount } from 'svelte'
+  import type { LibraryModel } from '../lib/api'
+  import { engine } from '../lib/engine.svelte'
+  import Icon from '../lib/Icon.svelte'
+  import { mascotAct } from '../lib/mascot/mascot'
+  import { download, isActive, library as modelState, loadLibrary, pullPercent, stopPull } from '../lib/model-library.svelte'
+  import { go } from '../lib/router.svelte'
+  import { settings } from '../lib/settings.svelte'
+  import { fmt, nf, pretty } from '../lib/util'
+
+  const FILTERS = ['All', 'Installed', 'Not installed'] as const
+  const KINDS = { chat: 'Chat', embedding: 'Embeddings', transcription: 'Transcription', decision: 'Decision' }
+  const CAPABILITY_LABELS = new Set(['vision', 'reasoning', 'embeddings', 'decision', 'transcription'])
+  let filter = $state<(typeof FILTERS)[number]>('All')
+  let images = $state(false)
+  let query = $state('')
+  const library = $derived(modelState.data)
+  const activePull = $derived(isActive(modelState.pull) ? modelState.pull : null)
+
+  const installed = $derived(library?.models.filter((m) => m.installed).length ?? 0)
+  const byTag = $derived(new Map(library?.models.map((m) => [m.tag, m])))
+  const visible = $derived.by(() => {
+    const needle = query.trim().toLowerCase()
+    return (library?.models ?? [])
+      .filter((m) => {
+        if (filter === 'Installed' && m.installed !== true) return false
+        if (filter === 'Not installed' && m.installed !== false) return false
+        if (images && !m.vision) return false
+        return [pretty(m.tag), m.family, ...m.labels].some((text) => text.toLowerCase().includes(needle))
+      })
+      .toSorted((a, b) => Number(!!b.installed) - Number(!!a.installed) ||
+        a.family.localeCompare(b.family) || (a.download_bytes ?? Infinity) - (b.download_bytes ?? Infinity) ||
+        a.tag.localeCompare(b.tag))
+  })
+
+  function bytes(n: number) {
+    if (n >= 1e9) return fmt(n / 1e9) + ' GB'
+    if (n >= 1e6) return fmt(n / 1e6) + ' MB'
+    if (n >= 1e3) return fmt(n / 1e3) + ' KB'
+    return nf(n) + ' B'
+  }
+
+  function use(model: LibraryModel) {
+    if (model.tag !== settings.model) mascotAct('flap')
+    settings.model = model.tag
+    go('chat')
+  }
+
+  onMount(() => void loadLibrary())
+</script>
+
+<div class="page__body">
+  <div class="wrap models-wrap">
+    <div class="hfbox models-filters">
+      <label class="model-search">
+        <Icon name="search" size="sm" />
+        <input type="search" placeholder="Search models" aria-label="Search models" bind:value={query} />
+      </label>
+      <div class="seg" role="group" aria-label="Installation status">
+        {#each FILTERS as option (option)}
+          <button aria-pressed={filter === option} onclick={() => (filter = option)}>{option}</button>
+        {/each}
+      </div>
+      <button class="sbtn imagetoggle" aria-pressed={images} onclick={() => (images = !images)}>
+        <Icon name="image" size="sm" />Reads images
+      </button>
+    </div>
+
+    {#if modelState.error}
+      <div class="notice" role="status">{modelState.error} <button class="sbtn" disabled={modelState.loading} onclick={loadLibrary}>Try again</button></div>
+    {:else if !library}
+      <p class="notice" role="status">Reading the FastFlowLM catalog…</p>
+    {:else}
+      <div class="facts model-storage">
+        {#if !library.cli_error}<span><b>{nf(installed)}</b> installed</span>{/if}
+        {#if library.disk_bytes != null}<span><Icon name="disk" size="sm" /><b>{bytes(library.disk_bytes)}</b> on disk</span>{/if}
+        {#if library.free_bytes != null}<span><b>{bytes(library.free_bytes)}</b> free</span>{/if}
+        <button class="sbtn model-refresh" aria-label="Refresh models" title="Refresh models" disabled={modelState.loading} onclick={loadLibrary}>
+          <Icon name="retry" size="sm" /><span>Refresh</span>
+        </button>
+      </div>
+      {#if library.cli_error}
+        <div class="notice" role="status">{library.cli_error} Run nektar from a shell that can run <code>flm</code>.</div>
+      {:else if library.pull_error}
+        <p class="notice" role="status">{library.pull_error}</p>
+      {/if}
+      {#if !library.loaded_known}
+        <p class="notice" role="status">flm serve is not answering. You can still browse the local catalog.</p>
+      {/if}
+      {#if modelState.actionError}
+        <p class="notice" role="alert">{modelState.actionError}</p>
+      {/if}
+      {#if modelState.pull?.phase === 'failed'}
+        <div class="notice pull-result" role="alert">
+          <strong>Download failed · {pretty(modelState.pull.model)}</strong>
+          <span>{modelState.pull.message}</span>
+        </div>
+      {:else if modelState.pull?.phase === 'cancelled'}
+        <p class="notice" role="status">Download stopped · {pretty(modelState.pull.model)}. Partial files are kept for retry.</p>
+      {/if}
+
+      {#if !visible.length}
+        <p class="notice">{library.models.length ? 'No matching models.' : 'No models found in the FastFlowLM catalog.'}</p>
+      {:else}
+        {#each ['chat', 'other'] as group (group)}
+          {@const models = visible.filter((m) => (m.kind === 'chat') === (group === 'chat'))}
+          {#if models.length}
+            {@const label = group === 'chat' ? 'Chat models' : 'Other models'}
+            <section aria-label={label}>
+              <h2 class="sectlabel">{label}</h2>
+              <ul class="card mlist">
+                {#each models as m (m.tag)}
+                  {@const name = pretty(m.tag)}
+                  {@const details = [m.parameters, m.quantization, m.memory_gb != null ? fmt(m.memory_gb) + ' GB memory' : '', m.context ? nf(m.context) + ' context' : ''].filter(Boolean)}
+                  {@const base = m.base_model ? byTag.get(m.base_model) : undefined}
+                  {@const baseBytes = base?.installed === false ? base.download_bytes : null}
+                  {@const downloadBytes = m.download_bytes == null ? null : m.download_bytes + (baseBytes ?? 0)}
+                  <li class="mrow model-row">
+                    <span class="mrow__icon"><Icon name="cube" size="sm" /></span>
+                    <div class="model-identity">
+                      <div class="mrow__name" title={m.tag}>{name}</div>
+                      {#if details.length}<div class="mrow__sub">{details.join(' · ')}</div>{/if}
+                      {#if m.base_model}<div class="mrow__sub">Base model · {pretty(m.base_model)}</div>{/if}
+                    </div>
+                    <div class="mrow__tags">
+                      {#if m.kind !== 'chat'}<span class="badge badge--plain">{KINDS[m.kind]}</span>{/if}
+                      {#if m.vision}<span class="badge badge--plain">Reads images</span>{/if}
+                      {#if m.reasoning}<span class="badge badge--plain">Reasons</span>{/if}
+                      {#each m.labels.filter((label) => !CAPABILITY_LABELS.has(label)) as label, i (i)}
+                        <span class="badge badge--plain">{label.replaceAll('-', ' ')}</span>
+                      {/each}
+                    </div>
+                    <div class="mrow__size" title={baseBytes ? 'Includes the base model' : undefined}>
+                      {#if downloadBytes != null}{bytes(downloadBytes)}{/if}
+                    </div>
+                    <div class="mrow__act model-actions">
+                      {#if m.tag === settings.model}<span class="badge badge--accent">In use</span>{/if}
+                      {#if m.loaded}<span class="badge badge--info">Loaded</span>{/if}
+                      {#if activePull?.model === m.tag}
+                        {@const job = activePull}
+                        {@const percent = pullPercent(job)}
+                        <div class="pull-row">
+                          <span class="sub">
+                            {#if job.phase === 'cancelling'}Stopping…
+                            {:else if job.phase === 'verifying'}Verifying…
+                            {:else if percent === null}Downloading…
+                            {:else}{percent}% · {bytes(job.bytes_done)} / {bytes(job.bytes_total!)}
+                            {/if}
+                          </span>
+                          <progress aria-label={'Downloading ' + name} max="100" value={percent ?? undefined}></progress>
+                        </div>
+                        {#if job.phase === 'downloading'}
+                          <button class="sbtn" aria-label={'Stop ' + name} disabled={modelState.working} onclick={() => stopPull(job.id)}>Stop</button>
+                        {/if}
+                      {:else if m.installed}
+                        {#if m.tag !== settings.model && !m.loaded}
+                          <span class="sub">Installed</span>
+                        {/if}
+                        {#if m.kind === 'chat' && engine.online && engine.models.some((candidate) => candidate.id === m.tag)}
+                          <button class="sbtn" aria-label={'Use ' + name} onclick={() => use(m)}>Use</button>
+                        {/if}
+                      {:else if m.installed === null}
+                        <span class="sub">Status unknown</span>
+                      {:else}
+                        {#if m.on_disk}
+                          <span class="sub">{base?.installed === false ? 'Needs base model' : 'Incomplete'}</span>
+                        {/if}
+                        <button
+                          class="sbtn"
+                          aria-label={'Download ' + name}
+                          disabled={!!(modelState.working || activePull || library.pull_error || library.cli_error)}
+                          onclick={() => download(m.tag)}
+                        >
+                          <Icon name="download" size="sm" />Download
+                        </button>
+                      {/if}
+                    </div>
+                  </li>
+                {/each}
+              </ul>
+            </section>
+          {/if}
+        {/each}
+      {/if}
+    {/if}
+  </div>
+</div>
+
+<style>
+  .page__body {
+    container-type: inline-size;
+  }
+  .models-wrap {
+    max-width: 1280px;
+  }
+  .models-filters {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .model-search {
+    display: flex;
+    flex: 1 1 220px;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .model-search :global(.ic) {
+    color: var(--ink-muted);
+  }
+  .model-search:focus-within {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+    border-radius: 6px;
+  }
+  .imagetoggle[aria-pressed='true'] {
+    color: var(--accent-text);
+    background: var(--accent-tint);
+  }
+  .model-storage {
+    align-items: center;
+    min-height: 34px;
+  }
+  .model-storage span {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .model-refresh {
+    margin-left: auto;
+  }
+  .sectlabel {
+    margin: 0 0 6px 2px;
+    color: var(--ink-muted);
+  }
+  .mlist {
+    margin: 0;
+    list-style: none;
+  }
+  .model-row {
+    grid-template-columns: 42px minmax(0, 3fr) minmax(0, 2fr) 78px 200px;
+    gap: 14px;
+  }
+  .model-identity {
+    overflow-wrap: anywhere;
+  }
+  .model-row :is(.mrow__tags, .mrow__size) {
+    display: flex;
+  }
+  .model-row .mrow__size {
+    justify-content: flex-end;
+  }
+  .model-actions {
+    gap: 6px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .model-actions .sub {
+    margin: 0;
+  }
+  .pull-row {
+    display: grid;
+    gap: 4px;
+    flex: 1;
+    min-width: 90px;
+  }
+  progress {
+    display: block;
+    width: 100%;
+    height: 7px;
+    accent-color: var(--accent);
+  }
+  .pull-result {
+    flex-direction: column;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  @container (max-width: 880px) {
+    .model-row {
+      grid-template-columns: 34px minmax(0, 1fr) minmax(0, auto);
+      gap: 6px 12px;
+    }
+    .model-row .mrow__icon {
+      grid-column: 1;
+      grid-row: 1;
+      width: 34px;
+      height: 34px;
+    }
+    .model-identity, .mrow__tags {
+      grid-column: 2;
+    }
+    .mrow__tags:empty {
+      display: none;
+    }
+    .model-row .mrow__size {
+      grid-column: 3;
+      grid-row: 1;
+    }
+    .model-actions {
+      grid-column: 3;
+    }
+  }
+  @container (max-width: 460px) {
+    .models-wrap {
+      padding-inline: 14px;
+    }
+    .mlist {
+      padding-inline: 12px;
+    }
+    .model-storage {
+      gap: 8px;
+    }
+    .model-refresh {
+      padding-inline: 8px;
+    }
+    .model-refresh span {
+      display: none;
+    }
+    .mrow__tags, .model-actions {
+      grid-column: 2 / -1;
+    }
+    .model-actions {
+      justify-content: flex-start;
+    }
+  }
+</style>
