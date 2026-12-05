@@ -1,0 +1,40 @@
+// What every browser test gets: its own stand-in FLM and its own backend in front of it, so no
+// test sees another's conversations, settings or recorded requests.
+import { test as base } from '@playwright/test'
+import { freePort, startBackend } from './backend'
+import { FakeFlm } from './fake-flm'
+
+interface Fixtures {
+  /** the stand-in flm serve, with the chat requests it received */
+  flm: FakeFlm
+  /** the page's address, served by a backend talking to `flm` */
+  app: string
+  /** the page's address, served by a backend whose FLM is not running */
+  appWithoutFlm: string
+}
+
+export const test = base.extend<Fixtures>({
+  // oxlint-disable-next-line no-empty-pattern -- Playwright reads a fixture's dependencies from this pattern
+  flm: async ({}, use) => {
+    const flm = new FakeFlm()
+    await flm.start()
+    await use(flm)
+    await flm.stop()
+  },
+
+  app: async ({ flm }, use, testInfo) => {
+    const backend = await startBackend(flm.url, testInfo.outputPath('backend'))
+    await use(backend.url)
+    await backend.stop()
+  },
+
+  // oxlint-disable-next-line no-empty-pattern -- Playwright reads a fixture's dependencies from this pattern
+  appWithoutFlm: async ({}, use, testInfo) => {
+    const nobody = `http://127.0.0.1:${await freePort()}`
+    const backend = await startBackend(nobody, testInfo.outputPath('backend'))
+    await use(backend.url)
+    await backend.stop()
+  },
+})
+
+export { expect } from '@playwright/test'

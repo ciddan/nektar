@@ -96,6 +96,19 @@ cd web && pnpm verify                      # oxfmt --check, oxlint, svelte-check
 `pnpm fmt` formats with oxfmt. oxfmt does not format `.svelte` files yet; oxlint does lint their
 scripts.
 
+Browser tests ([Playwright](https://playwright.dev), in `web/e2e/`) drive the built page in a real
+browser. Each test starts its own stand-in FLM (`e2e/fake-flm.ts`) and its own server in front of
+it (`e2e/backend.ts`, the one file that knows the server is Python), so no NPU is needed:
+
+```bash
+cd web && pnpm exec playwright install chromium   # once
+cd web && pnpm e2e                                # builds the page, then runs the tests in Chromium
+```
+
+A failed test keeps a trace in `web/test-results/`; `pnpm exec playwright show-trace <trace.zip>`
+replays it. There is a `webkit` project too, for the engine Tauri uses on Linux, but Playwright's
+WebKit build expects Ubuntu's libraries and does not start on Fedora yet.
+
 ## Security
 
 While the server listens on this machine only (the default), the API paths answer only a

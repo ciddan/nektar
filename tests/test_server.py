@@ -1,7 +1,7 @@
 """nektar's server in front of a stand-in flm serve (tests/fake_flm.py)."""
 import http.client, json, socket, time
 
-from conftest import start_nektar
+from helpers import start_nektar
 from nektar import flm, server
 
 

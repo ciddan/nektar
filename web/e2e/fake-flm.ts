@@ -1,0 +1,188 @@
+// A stand-in for FastFlowLM's `flm serve`, so the browser tests run without an NPU. It answers
+// the routes the backend uses with FLM 1.0.14's shapes:
+//
+//   GET  /v1/version, /api/ps
+//   GET  /v1/models              every model in MODELS, installed or not, the way FLM lists them
+//   POST /v1/chat/completions    streamed: reasoning (unless think is false), content, a finish
+//                                chunk, a usage chunk with FLM's timings, and [DONE]
+//
+// A message containing "slow" streams 200 pieces `delay` ms apart, so a test can stop it midway.
+// Every chat request is kept in `requests`; `disconnects` counts streams the client left early.
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+
+export const MODELS = [
+  {
+    id: 'qwen3.6-hauhau:35b-a3b',
+    object: 'model',
+    owned_by: 'flm',
+    capabilities: ['completion', 'vision', 'tools'],
+    context_length: 32768,
+    architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] },
+  },
+  {
+    id: 'qwen3:0.6b',
+    object: 'model',
+    owned_by: 'flm',
+    capabilities: ['completion'],
+    context_length: 32768,
+    architecture: { input_modalities: ['text'], output_modalities: ['text'] },
+  },
+  {
+    id: 'qwen3.6-oga-hipep:27b',
+    object: 'model',
+    owned_by: 'flm',
+    capabilities: ['completion', 'vision'],
+    context_length: 32768,
+    architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] },
+  },
+]
+
+/** FLM's catalog (model_list.json) for the models above; the folder names mark them installed */
+export const CATALOG = {
+  model_path: 'models',
+  models: {
+    'qwen3.6-hauhau': {
+      '35b-a3b': { name: 'Qwen3.6-35B-A3B-Hauhau-NPU2', default_context_length: 32768 },
+    },
+    qwen3: { '0.6b': { name: 'Qwen3-0.6B-NPU2', default_context_length: 8192 } },
+    'qwen3.6-oga-hipep': { '27b': { name: 'Qwen3.6-27B_gpuep', default_context_length: 32768 } },
+  },
+}
+
+/** the usage chunk real flm serve 1.0.14 sends, with made-up numbers */
+export const USAGE = {
+  prompt_tokens: 42,
+  prompt_tokens_details: { cached_tokens: 30 },
+  completion_tokens: 3,
+  total_tokens: 45,
+  load_duration: 0.5,
+  prefill_duration_ttft: 0.25,
+  decoding_duration: 0.2,
+  prefill_speed_tps: 168.0,
+  decoding_speed_tps: 15.0,
+  flm_prefix_cache: {
+    lookup: 'hit',
+    prompt_tokens: 42,
+    saved: [{ slot: 1, slot_type: 'end', tokens: 42, kv_from: 30, bytes: 1048576 }],
+    dropped: 0,
+    slots_used: 1,
+    slots_max: 8,
+    bytes_used: 1048576,
+    bytes_budget: 4294967296,
+  },
+}
+
+export interface ChatMessage {
+  role: string
+  content: string | { type: string; text?: string; image_url?: { url: string } }[]
+  reasoning_content?: string
+}
+
+/** a chat request as FLM received it, after the backend translated it */
+export interface ChatBody {
+  model: string
+  stream?: boolean
+  think?: boolean
+  max_tokens?: number
+  messages: ChatMessage[]
+  stream_options?: { include_usage?: boolean }
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+export class FakeFlm {
+  readonly requests: ChatBody[] = []
+  disconnects = 0
+  /** ms between the pieces of a "slow" reply */
+  delay = 20
+  private loaded: string | null = null
+  private readonly server: Server = createServer((req, res) => void this.handle(req, res))
+
+  get url() {
+    return `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`
+  }
+
+  get last(): ChatBody {
+    const last = this.requests.at(-1)
+    if (!last) throw new Error('FLM has had no chat request')
+    return last
+  }
+
+  start(): Promise<void> {
+    return new Promise((resolve) => this.server.listen(0, '127.0.0.1', resolve))
+  }
+
+  stop(): Promise<void> {
+    this.server.closeAllConnections()
+    return new Promise((resolve) => this.server.close(() => resolve()))
+  }
+
+  private json(res: ServerResponse, body: unknown, status = 200) {
+    res.writeHead(status, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify(body))
+  }
+
+  private async handle(req: IncomingMessage, res: ServerResponse) {
+    if (req.method === 'GET') {
+      if (req.url === '/v1/version') return this.json(res, { version: 'v1.0.14' })
+      if (req.url === '/v1/models') return this.json(res, { object: 'list', data: MODELS })
+      if (req.url === '/api/ps') {
+        const models = this.loaded ? [{ name: this.loaded, model: this.loaded }] : []
+        return this.json(res, { models })
+      }
+      return this.json(res, { error: 'not found' }, 404)
+    }
+    if (req.method !== 'POST' || req.url !== '/v1/chat/completions')
+      return this.json(res, { error: 'not found' }, 404)
+
+    let raw = ''
+    for await (const piece of req) raw += piece
+    const body = JSON.parse(raw) as ChatBody
+    this.requests.push(body)
+    this.loaded = body.model
+    const slow = JSON.stringify(body.messages).includes('slow')
+    if (!body.stream) {
+      const message = { role: 'assistant', content: 'Hello there', reasoning_content: 'thinking' }
+      const choice = { index: 0, finish_reason: 'stop', message }
+      return this.json(res, {
+        id: 'c1',
+        object: 'chat.completion',
+        choices: [choice],
+        usage: USAGE,
+      })
+    }
+    await this.stream(res, body, slow)
+  }
+
+  private async stream(res: ServerResponse, body: ChatBody, slow: boolean) {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    let left = false
+    res.on('close', () => {
+      if (!res.writableFinished) {
+        left = true
+        this.disconnects++
+      }
+    })
+    const send = (data: unknown) =>
+      res.write(`data: ${typeof data === 'string' ? data : JSON.stringify(data)}\n\n`)
+    const chunk = (delta: object, finish: string | null = null) => ({
+      id: 'c1',
+      object: 'chat.completion.chunk',
+      model: body.model,
+      choices: [{ index: 0, delta, finish_reason: finish }],
+    })
+
+    if (body.think !== false) send(chunk({ role: 'assistant', reasoning_content: 'Let me think.' }))
+    for (const word of slow ? Array<string>(200).fill('x') : ['Hello', ' there', '!']) {
+      if (left) return
+      send(chunk({ content: word }))
+      if (slow) await sleep(this.delay)
+    }
+    send(chunk({}, 'stop'))
+    if (body.stream_options?.include_usage)
+      send({ id: 'c1', object: 'chat.completion.chunk', choices: [], usage: USAGE })
+    send('[DONE]')
+    res.end()
+  }
+}

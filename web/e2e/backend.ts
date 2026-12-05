@@ -1,0 +1,98 @@
+// Starts nektar's backend for one test: it serves the built page (../nektar/static) and talks to
+// the FLM at `flmUrl`. Today that is the Python server; when the backend moves into Tauri's Rust
+// core, only this file changes. The contract: given --port 0, it takes a free port and names it in
+// a first line "nektar: http://HOST:PORT".
+import { spawn, type ChildProcess } from 'node:child_process'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { CATALOG } from './fake-flm'
+
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
+const READY_WITHIN_MS = 10_000
+
+export interface Backend {
+  url: string
+  stop(): Promise<void>
+}
+
+/** a port nothing listens on (for a backend whose FLM is not running) */
+export function freePort(): Promise<number> {
+  return new Promise((done, fail) => {
+    const probe = createServer()
+    probe.once('error', fail)
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address() as { port: number }
+      probe.close(() => done(port))
+    })
+  })
+}
+
+/** FLM's catalog and models folder in `dir`, with hauhau and qwen3:0.6b installed */
+function writeCatalog(dir: string) {
+  const modelList = join(dir, 'model_list.json')
+  const modelsDir = join(dir, 'models')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(modelList, JSON.stringify(CATALOG))
+  for (const name of ['Qwen3.6-35B-A3B-Hauhau-NPU2', 'Qwen3-0.6B-NPU2']) {
+    mkdirSync(join(modelsDir, name), { recursive: true })
+    writeFileSync(join(modelsDir, name, 'config.json'), '{}')
+  }
+  return { modelList, modelsDir }
+}
+
+/** the address in the backend's startup line, "nektar: http://127.0.0.1:PORT  (...)" */
+function servingAt(server: ChildProcess, log: () => string): Promise<string> {
+  return new Promise((found, reject) => {
+    const timer = setTimeout(
+      () => fail(`the backend did not start within ${READY_WITHIN_MS} ms`),
+      READY_WITHIN_MS,
+    )
+    const fail = (why: string) => {
+      clearTimeout(timer)
+      reject(new Error(`${why}:\n${log()}`))
+    }
+    server.stdout?.on('data', () => {
+      const url = /^nektar: (http:\/\/\S+)/m.exec(log())?.[1]
+      if (url) {
+        clearTimeout(timer)
+        found(url)
+      }
+    })
+    server.once('exit', () => fail('the backend exited'))
+  })
+}
+
+/** Starts the backend in front of `flmUrl`, its catalog files in `dir`. */
+export async function startBackend(flmUrl: string, dir: string): Promise<Backend> {
+  const { modelList, modelsDir } = writeCatalog(dir)
+  // the developer's own NEKTAR_* settings must not reach the server under test
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !name.startsWith('NEKTAR_')),
+  )
+  // port 0: the system picks a free one, and the backend names it in its startup line
+  const args = ['-m', 'nektar', '--port', '0', '--backend', flmUrl]
+  args.push('--model-list', modelList, '--models-dir', modelsDir)
+  const server = spawn('python3', args, { cwd: REPO, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  let output = ''
+  server.stdout?.on('data', (piece) => (output += piece))
+  server.stderr?.on('data', (piece) => (output += piece))
+
+  let url: string
+  try {
+    url = await servingAt(server, () => output)
+  } catch (e) {
+    server.kill()
+    throw e
+  }
+  return {
+    url,
+    stop: () =>
+      new Promise((done) => {
+        if (server.exitCode !== null) return done()
+        server.once('exit', () => done())
+        server.kill()
+      }),
+  }
+}

@@ -422,7 +422,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--port", type=int, default=8790)
+    ap.add_argument("--port", type=int, default=8790,
+                    help="the port to serve on; 0 takes a free one, named in the startup line "
+                         "(default: %(default)s)")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--backend", "--flm", dest="backend",
                     default=os.environ.get("NEKTAR_BACKEND", "http://127.0.0.1:52625"),
@@ -453,7 +455,6 @@ def main():
     web.SEARX = a.searx
     Handler.backend = urllib.parse.urlparse(a.backend)
     Handler.flm_state = flm.Flm(a.model_list, a.models_dir, a.ctx, a.all_models)
-    Handler.port = a.port
     Handler.bind_host = a.host
     Handler.allowed_hosts = tuple(h.strip().lower() for h in a.allowed_host if h and h.strip())
     if "*" in Handler.allowed_hosts:
@@ -466,8 +467,9 @@ def main():
               "and document reader here, with no key" % (a.host, a.port), file=sys.stderr)
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     srv.daemon_threads = True
+    Handler.port = srv.server_address[1]  # the one the system gave, for --port 0
     print("nektar: http://%s:%d  (flm serve: %s; catalog: %s)"
-          % (a.host, a.port, a.backend, ", ".join(Handler.flm_state.model_lists)), flush=True)
+          % (a.host, Handler.port, a.backend, ", ".join(Handler.flm_state.model_lists)), flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
