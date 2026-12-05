@@ -1,0 +1,174 @@
+// Every call the page makes to its backend goes through here, so the transport can change
+// (today HTTP to nektar's Python server; later Tauri's core) without touching the views.
+
+export interface Model {
+  id: string
+  capabilities?: string[]
+  context_length?: number
+  input_modalities?: string[]
+}
+
+export interface Health {
+  status: string
+  arch: string
+  model: string | null
+  context_tokens: number
+  scheduler: {
+    active: number
+    queued: number
+    capacity: number
+    completed: number
+    failed: number
+    cancelled: number
+  }
+  system?: {
+    ram_total_gb: number
+    ram_avail_gb: number
+    engine_rss_gb: number
+    engine_cpu_pct?: number
+    cores: number
+  }
+}
+
+export interface Usage {
+  prompt_tokens?: number
+  completion_tokens?: number
+  prompt_tokens_details?: { cached_tokens?: number }
+  load_duration?: number
+  prefill_duration_ttft?: number
+  decoding_duration?: number
+  prefill_speed_tps?: number
+  decoding_speed_tps?: number
+  flm_prefix_cache?: Record<string, unknown>
+}
+
+export interface Turn {
+  at: number
+  model: string | null
+  prompt_tokens: number
+  completion_tokens: number
+  cached_tokens: number
+  wall_s: number
+  load_s: number
+  prefill_s: number
+  decode_s: number
+  prefill_tps: number
+  decode_tps: number
+  prefix_cache: Record<string, unknown> | null
+}
+
+export type ContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } }
+
+export interface ToolCall {
+  id: string
+  type: 'function'
+  function: { name: string; arguments: string }
+}
+
+export interface ApiMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool'
+  content: string | ContentPart[]
+  reasoning_content?: string
+  tool_calls?: ToolCall[]
+  tool_call_id?: string
+  name?: string
+}
+
+export interface ChatRequest {
+  model: string
+  messages: ApiMessage[]
+  temperature?: number
+  enable_thinking?: boolean
+  max_completion_tokens?: number
+  tools?: unknown[]
+  tool_choice?: 'auto'
+  stream: true
+  stream_options?: { include_usage: boolean }
+}
+
+/** One event of a streamed chat reply. */
+export interface ChatChunk {
+  choices?: {
+    delta?: {
+      content?: string
+      reasoning_content?: string
+      tool_calls?: {
+        index?: number
+        id?: string
+        function?: { name?: string; arguments?: string }
+      }[]
+    }
+    finish_reason?: string | null
+  }[]
+  usage?: Usage
+}
+
+/** The header the server's page-only routes (/web/, /doc/extract) require. */
+const PAGE = { 'X-Nektar-UI': '1' }
+
+async function errorText(r: Response): Promise<string> {
+  try {
+    const b = (await r.json()) as { error?: { message?: string } | string }
+    if (typeof b.error === 'string') return b.error
+    return b.error?.message || `${r.status} ${r.statusText}`
+  } catch {
+    return `${r.status} ${r.statusText}`
+  }
+}
+
+async function getJson<T>(path: string, headers?: Record<string, string>): Promise<T> {
+  const r = await fetch(path, { headers })
+  if (!r.ok) throw new Error(await errorText(r))
+  return (await r.json()) as T
+}
+
+export const health = () => getJson<Health>('/health')
+
+export const models = async () => (await getJson<{ data: Model[] }>('/v1/models')).data ?? []
+
+export const profile = async () => (await getJson<{ turns: Turn[] }>('/profile')).turns
+
+export const webStatus = () => getJson<{ search: boolean; engine?: string }>('/web/status', PAGE)
+
+/** A streamed chat completion: yields each event until [DONE] or the end of the stream. */
+export async function* chat(body: ChatRequest, signal: AbortSignal): AsyncGenerator<ChatChunk> {
+  const r = await fetch('/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  })
+  if (!r.ok || !r.body) throw new Error(await errorText(r))
+  const reader = r.body.getReader()
+  const dec = new TextDecoder()
+  let buf = ''
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      buf += dec.decode(value ?? new Uint8Array(), { stream: !done })
+      const frames = buf.split(/\r?\n\r?\n/)
+      buf = frames.pop() ?? ''
+      // an event's data lines joined by a newline, the optional space after "data:" dropped
+      for (const f of frames) {
+        const data = f
+          .split(/\r?\n/)
+          .filter((l) => l.startsWith('data:'))
+          .map((l) => l.slice(l.startsWith('data: ') ? 6 : 5))
+          .join('\n')
+          .trim()
+        if (!data) continue
+        if (data === '[DONE]') return
+        try {
+          yield JSON.parse(data) as ChatChunk
+        } catch {
+          // a line that is not JSON: skipped
+        }
+      }
+      if (done) return
+    }
+  } finally {
+    reader.cancel().catch(() => {})
+  }
+}

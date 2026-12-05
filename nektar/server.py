@@ -23,6 +23,11 @@ else:   # run as a script: python3 nektar/server.py
     import docs, flm, responses_shim, web   # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+STATIC = os.path.join(HERE, "static")   # the built web app (web/, `pnpm build`)
+CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+                 ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",
+                 ".ico": "image/x-icon", ".json": "application/json", ".ttf": "font/ttf",
+                 ".woff": "font/woff", ".woff2": "font/woff2", ".map": "application/json"}
 PROXIED = ("/v1/", "/health", "/profile", "/api/ps")   # answered here or by flm serve, behind the Host check
 MAX_CHAT_BODY = 64 << 20   # a chat request with pictures and documents in it
 HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "proxy-authorization", "proxy-authenticate", "host", "content-length"}
@@ -108,6 +113,11 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, IndexError, TypeError):
             return False
 
+    def _page_header(self):
+        """the request header only this page sends (X-Colibri-UI: colibri's old page, kept as a
+        reference while the new UI replaces it)"""
+        return self.headers.get("X-Nektar-UI") == "1" or self.headers.get("X-Colibri-UI") == "1"
+
     def _local_ok(self, post):
         """page-only routes (/web/, /doc/extract) only for this page: its own Host and Origin (no DNS rebinding, no other site),
         and on a POST a header of its own, which a page elsewhere cannot send without a CORS
@@ -125,7 +135,7 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if origin is not None and origin not in {"http://" + h for h in hosts}:
             return False
-        if post and (self.headers.get("X-Colibri-UI") != "1" or not (self.headers.get("Content-Type") or "").startswith("application/json")):
+        if post and (not self._page_header() or not (self.headers.get("Content-Type") or "").startswith("application/json")):
             return False
         return True
 
@@ -172,18 +182,31 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write("[ui] %s - %s\n" % (self.address_string(), fmt % args))
 
     def _static(self):
-        path = urllib.parse.urlparse(self.path).path
-        name = "index.html" if path in ("/", "/index.html") else None
-        if name is None:
+        """The page: the built Svelte app in static/ (web/, `pnpm build`), else colibri's old
+        single-file page. The old page also stays at /colibri.html while the new one replaces it."""
+        path = urllib.parse.unquote(urllib.parse.urlparse(self.path).path)
+        if path == "/colibri.html":
+            file = os.path.join(HERE, "index.html")
+        elif not os.path.isfile(os.path.join(STATIC, "index.html")):
+            file = os.path.join(HERE, "index.html") if path in ("/", "/index.html") else None
+        else:
+            rel = "index.html" if path in ("/", "") else path.lstrip("/")
+            file = os.path.realpath(os.path.join(STATIC, rel))
+            if not file.startswith(os.path.realpath(STATIC) + os.sep) or not os.path.isfile(file):
+                file = None
+        if file is None:
             self.send_error(404)
             return
-        with open(os.path.join(HERE, name), "rb") as f:
+        with open(file, "rb") as f:
             body = f.read()
+        ext = os.path.splitext(file)[1].lower()
         self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", CONTENT_TYPES.get(ext, "application/octet-stream"))
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        if (self._peer_local() and host_name(self.headers.get("Host")) in LOOPBACK
+        # Vite names built assets by their content, so they can be kept; the page itself cannot
+        immutable = os.path.basename(os.path.dirname(file)) == "assets"
+        self.send_header("Cache-Control", "public, max-age=31536000, immutable" if immutable else "no-store")
+        if (ext == ".html" and self._peer_local() and host_name(self.headers.get("Host")) in LOOPBACK
                 and self.session_token and self._gateway_key()):
             self.send_header("Set-Cookie",
                              "%s=%s; HttpOnly; SameSite=Strict; Path=/" % (SESSION_COOKIE, self.session_token))
@@ -333,9 +356,9 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(404, {"error": "no such route"})
 
     def _doc(self):
-        """a document's text for the chat (docs.py): only this page, which sends X-Colibri-UI (a
+        """a document's text for the chat (docs.py): only this page, which sends X-Nektar-UI (a
         page elsewhere cannot without a CORS preflight this server never grants)"""
-        if not self._local_ok(False) or self.headers.get("X-Colibri-UI") != "1":
+        if not self._local_ok(False) or not self._page_header():
             return self._json(403, {"error": "only for the nektar page on this machine"})
         n = int(self.headers.get("Content-Length") or 0)
         if n <= 0:

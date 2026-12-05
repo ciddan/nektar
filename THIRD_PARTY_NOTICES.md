@@ -41,5 +41,8 @@ a FAQ at https://openfontlicense.org. The full license text is in
 
 ## Figtree font (SIL OFL 1.1)
 
-The page loads the Figtree font from Google Fonts at run time (it is not bundled).
-Figtree is licensed under the SIL Open Font License, Version 1.1.
+The page's text font is Figtree, bundled from the `@fontsource/figtree` package:
+https://github.com/erikdkennedy/figtree
+
+Copyright 2022 The Figtree Project Authors. Licensed under the SIL Open Font License,
+Version 1.1; the full text is in [licenses/OFL-1.1-Figtree.txt](licenses/OFL-1.1-Figtree.txt).

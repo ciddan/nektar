@@ -1,0 +1,49 @@
+// What the page knows about the engine: whether flm serve answers, its models, its health.
+import * as api from './api'
+import { settings } from './settings.svelte'
+
+export const engine = $state({
+  online: false,
+  health: null as api.Health | null,
+  models: [] as api.Model[],
+  webOk: false,
+  error: '',
+})
+
+/** The chosen model's catalog entry, if it is still listed. */
+export const chosen = () => engine.models.find((m) => m.id === settings.model) ?? null
+
+export const readsImages = () => !!chosen()?.input_modalities?.includes('image')
+
+let running: Promise<void> | null = null
+
+/** One refresh at a time: a slow engine must not pile up requests. Online needs both /health
+ * and /v1/models to answer. */
+export function refresh(): Promise<void> {
+  running ??= (async () => {
+    try {
+      const [h, m] = await Promise.all([api.health(), api.models()])
+      engine.health = h
+      engine.models = m
+      engine.online = true
+      engine.error = ''
+    } catch (e) {
+      engine.online = false
+      engine.health = null
+      engine.error = e instanceof Error ? e.message : String(e)
+    }
+    if (engine.online) {
+      if (settings.model && !engine.models.some((m) => m.id === settings.model))
+        settings.model = null
+      if (!settings.model && engine.models.length === 1) settings.model = engine.models[0]!.id
+    }
+    try {
+      engine.webOk = (await api.webStatus()).search
+    } catch {
+      engine.webOk = false
+    }
+  })().finally(() => {
+    running = null
+  })
+  return running
+}

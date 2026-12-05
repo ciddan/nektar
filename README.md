@@ -3,8 +3,8 @@
 A lightweight browser chat front end for models running on
 [FastFlowLM](https://github.com/FastFlowLM/FastFlowLM) (`flm serve`) on AMD Ryzen AI NPUs.
 
-One page (`nektar/index.html`, no build step) and one small server (Python's standard library
-only), so it stays light next to a large model that already fills most of the machine's memory.
+A Svelte page (`web/`) and one small server (Python's standard library only), so it stays light
+next to a large model that already fills most of the machine's memory.
 The server serves the page and passes the API calls through to `flm serve`, so the page and the
 API share one origin and FLM needs no CORS settings.
 
@@ -12,9 +12,10 @@ nektar is a fork of the chat UI of [colibri](https://github.com/JustVugg/colibri
 trimmed of colibri's inference engines, model downloader and agent launcher. See
 [NOTICE](NOTICE).
 
-> **Status: early work in progress.** The server talks to `flm serve` directly. The page is
-> still colibri's (Italian source text, a few colibri-only views) while a new Svelte UI is
-> built to replace it.
+> **Status: early work in progress.** The new UI (`web/`, Svelte) has chat, reasoning, web
+> search, settings and the system prompt; attachments, the full Monitor and Profiling pages,
+> the mascot and the page preview are still being ported from colibri's page, which stays
+> available at `/colibri.html` until then.
 
 ## Run
 
@@ -69,11 +70,30 @@ them in:
 
 ## Development
 
+The page is built into `nektar/static/`, which the server serves:
+
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
-.venv/bin/pytest tests                     # the server against a stand-in flm serve
-python3 tests/fake_flm.py --port 52625     # the stand-in on its own, to work without an NPU
+cd web && pnpm install && pnpm build
 ```
+
+While working on it, run Vite's dev server; it passes the API calls to the Python server on
+:8790 (`NEKTAR_SERVER` picks another):
+
+```bash
+python3 tests/fake_flm.py --port 52625     # a stand-in flm serve, to work without an NPU
+python3 -m nektar                          # the server on :8790
+cd web && pnpm dev                         # the page with hot reload on :5173
+```
+
+Checks:
+
+```bash
+.venv/bin/pytest tests                     # the server (python3 -m venv .venv && .venv/bin/pip install -e '.[dev]')
+cd web && pnpm verify                      # oxfmt --check, oxlint, svelte-check (TypeScript strict)
+```
+
+`pnpm fmt` formats with oxfmt. oxfmt does not format `.svelte` files yet; oxlint does lint their
+scripts.
 
 ## Security
 

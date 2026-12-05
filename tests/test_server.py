@@ -191,7 +191,7 @@ def test_rebound_host_name_is_refused(nektar):
 
 def test_page_is_served(nektar):
     status, data = call(nektar, "GET", "/")
-    assert status == 200 and data.startswith(b"<!") and len(data) > 1000
+    assert status == 200 and b"<html" in data.lower()
 
 
 # ---------------------------------------------------------------- units
@@ -223,3 +223,14 @@ def test_installed_refuses_path_tricks(tmp_path):
     assert f.installed({"name": "m"})
     assert not f.installed({"name": "../" + tmp_path.name + "/m"})
     assert not f.installed({"name": ".."})
+
+
+def test_old_page_stays_at_colibri_html(nektar):
+    status, data = call(nektar, "GET", "/colibri.html")
+    assert status == 200 and b"colibri" in data.lower()
+
+
+def test_static_files_cannot_escape_their_folder(nektar):
+    for path in ("/../server.py", "/assets/../../server.py", "/%2e%2e/server.py"):
+        status, _ = call(nektar, "GET", path)
+        assert status == 404, path
