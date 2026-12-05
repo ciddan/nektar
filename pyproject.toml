@@ -19,7 +19,6 @@ classifiers = [
 dependencies = []   # the app is standard library only
 
 [project.optional-dependencies]
-pdf = ["pymupdf"]   # PDF text and scanned pages for document attach (pypdf also works, text only)
 dev = ["pytest"]
 
 [project.scripts]

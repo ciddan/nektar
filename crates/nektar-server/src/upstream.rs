@@ -68,8 +68,11 @@ impl Upstream {
 
     /// The 502 for an FLM that didn't answer.
     pub fn unreachable(&self, error: impl Display) -> Response {
-        let message = format!("flm serve not reachable on {}: {error}", self.authority);
-        json::error(StatusCode::BAD_GATEWAY, message)
+        json::error(StatusCode::BAD_GATEWAY, self.unreachable_message(error))
+    }
+
+    pub fn unreachable_message(&self, error: impl Display) -> String {
+        format!("flm serve not reachable on {}: {error}", self.authority)
     }
 
     /// Passes a request on to FLM: its own headers, less those of the connection and the
@@ -143,7 +146,7 @@ pub fn relay(status: StatusCode, upstream_headers: &HeaderMap, body: Body) -> Re
 }
 
 /// An error and its causes, for a message: reqwest's own says only which request failed.
-fn describe(error: &dyn Error) -> String {
+pub fn describe(error: &dyn Error) -> String {
     let mut message = error.to_string();
     let mut source = error.source();
     while let Some(cause) = source {

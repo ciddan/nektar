@@ -1,8 +1,13 @@
+import { strToU8, zipSync } from 'fflate'
 import { expect, test } from './fixtures'
-import { TEXT_MODEL, VISION_MODEL, chooseModel, png, send } from './helpers'
+import { TEXT_MODEL, VISION_MODEL, chooseModel, docx, pdf, png, send } from './helpers'
 
 const documentPicker = "input[type=file][accept*='.pdf']"
 const imagePicker = "input[type=file][accept='image/*']"
+
+/** WordprocessingML: a paragraph, and a table cell holding one */
+const paragraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`
+const cell = (text: string) => `<w:tc>${paragraph(text)}</w:tc>`
 
 test('a document goes with the message', async ({ page, app, flm }) => {
   await chooseModel(page, TEXT_MODEL)
@@ -31,6 +36,69 @@ test('an unreadable document is refused with a reason', async ({ page, app }) =>
   })
   await expect(page.locator('.hint')).toContainText('save it as .docx or PDF')
   await expect(page.locator('.cchip', { hasText: 'old.doc' })).toHaveCount(0, { timeout: 8000 })
+})
+
+test('a PDF goes as its text, and a page without text as a picture', async ({ page, app, flm }) => {
+  await chooseModel(page, VISION_MODEL)
+  await page.goto(app)
+  await page.locator(documentPicker).setInputFiles({
+    name: 'report.pdf',
+    mimeType: 'application/pdf',
+    buffer: pdf(['The NPU reads this page aloud.', '']),
+  })
+  const chip = page.locator('.cchip', { hasText: 'report.pdf' })
+  await expect(chip).toContainText('2 pages')
+  await expect(chip).toContainText('1 scan')
+  await send(page, 'Summarize it.')
+
+  const parts = flm.last.messages.at(-1)?.content
+  expect(parts).toEqual([
+    {
+      type: 'text',
+      text:
+        'Attached document "report.pdf" (2 pages):\n\n' +
+        '[Page 1]\nThe NPU reads this page aloud.\n\n' +
+        '[Page 2: a scan, attached as image no. 1]\n\n---\n\nSummarize it.',
+    },
+    { type: 'image_url', image_url: { url: expect.stringMatching(/^data:image\/jpeg;base64,/) } },
+  ])
+})
+
+test('a Word document goes as its paragraphs, a table row on a line', async ({
+  page,
+  app,
+  flm,
+}) => {
+  await chooseModel(page, TEXT_MODEL)
+  await page.goto(app)
+  await page.locator(documentPicker).setInputFiles({
+    name: 'plan.docx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    buffer: docx(
+      paragraph('The plan') +
+        `<w:tbl><w:tr>${cell('Step')}${cell('Owner')}</w:tr></w:tbl>` +
+        '<w:p><w:r><w:t>One</w:t><w:tab/><w:t>two</w:t><w:br/><w:t>three</w:t></w:r></w:p>',
+    ),
+  })
+  await expect(page.locator('.cchip', { hasText: 'plan.docx' })).toContainText('tokens')
+  await send(page, 'What is it?')
+  expect(flm.last.messages.at(-1)?.content).toBe(
+    'Attached document "plan.docx":\n\nThe plan\nStep | Owner\nOne\ttwo\nthree\n\n---\n\nWhat is it?',
+  )
+})
+
+test('a document with a DTD is refused', async ({ page, app }) => {
+  await chooseModel(page, TEXT_MODEL)
+  await page.goto(app)
+  const xml =
+    '<?xml version="1.0"?><!DOCTYPE d [<!ENTITY a "aaaa">]>' +
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>'
+  await page.locator(documentPicker).setInputFiles({
+    name: 'bomb.docx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    buffer: Buffer.from(zipSync({ 'word/document.xml': strToU8(xml) })),
+  })
+  await expect(page.locator('.hint')).toContainText('a DTD in its XML')
 })
 
 test('an image goes to a model that reads images', async ({ page, app, flm }) => {

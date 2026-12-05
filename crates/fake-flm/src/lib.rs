@@ -79,6 +79,7 @@ struct Recorded {
     requests: Vec<Value>,
     disconnects: u32,
     loaded: Option<String>,
+    npu_active: u64,
     delay: Duration,
 }
 
@@ -88,6 +89,7 @@ impl Default for Recorded {
             requests: Vec::new(),
             disconnects: 0,
             loaded: None,
+            npu_active: 0,
             delay: Duration::from_millis(50),
         }
     }
@@ -116,10 +118,7 @@ impl FakeFlm {
                 get(|| async { axum::Json(json!({"object": "list", "data": models()})) }),
             )
             .route("/api/ps", get(loaded_model))
-            .route(
-                "/api/npu/status",
-                get(|| async { axum::Json(json!({"active_requests": 0})) }),
-            )
+            .route("/api/npu/status", get(npu_status))
             .route("/v1/chat/completions", post(chat))
             .fallback(|| async {
                 (
@@ -154,6 +153,16 @@ impl FakeFlm {
         self.shared.state.lock().unwrap().disconnects
     }
 
+    /// Sets the model `/api/ps` reports loaded.
+    pub fn set_loaded(&self, model: Option<&str>) {
+        self.shared.state.lock().unwrap().loaded = model.map(str::to_owned);
+    }
+
+    /// Sets the requests `/api/npu/status` reports in flight, as when something else uses FLM.
+    pub fn set_npu_active(&self, requests: u64) {
+        self.shared.state.lock().unwrap().npu_active = requests;
+    }
+
     /// The time between the pieces of a "slow" reply.
     pub fn set_delay(&self, delay: Duration) {
         self.shared.state.lock().unwrap().delay = delay;
@@ -180,6 +189,11 @@ async fn loaded_model(State(shared): State<Arc<Shared>>) -> axum::Json<Value> {
         .map(|m| json!({"name": m, "model": m}))
         .collect();
     axum::Json(json!({"models": models}))
+}
+
+async fn npu_status(State(shared): State<Arc<Shared>>) -> axum::Json<Value> {
+    let active = shared.state.lock().unwrap().npu_active;
+    axum::Json(json!({"active_requests": active}))
 }
 
 async fn chat(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {

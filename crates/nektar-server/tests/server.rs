@@ -1,12 +1,12 @@
 //! nektar's server in front of a stand-in `flm serve` (the fake-flm crate).
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use fake_flm::FakeFlm;
-use nektar_server::{Config, Running};
+use nektar_server::{Config, FlmPaths, Running};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -55,6 +55,10 @@ struct Options {
     flm_url: Option<String>,
     /// the built page; by default `static/` in the test's folder
     static_dir: Option<PathBuf>,
+    /// a SearXNG instance for web search
+    searx: Option<String>,
+    /// the stand-in `flm` command (fake-flm-cli), over the test's catalog and models
+    flm_cli: bool,
 }
 
 async fn nektar_with(options: Options) -> Nektar {
@@ -62,23 +66,64 @@ async fn nektar_with(options: Options) -> Nektar {
     flm.set_delay(Duration::from_millis(50));
     let dir = tempfile::tempdir().unwrap();
     let (list, models) = write_catalog(dir.path());
+    let (flm_bin, flm_paths) = if options.flm_cli {
+        let paths = FlmPaths {
+            config: Some(list.clone()),
+            model_root: Some(dir.path().to_owned()),
+        };
+        (Some(fake_flm_cli().display().to_string()), paths)
+    } else {
+        (options.flm_bin, FlmPaths::default())
+    };
     let config = Config {
         port: 0,
         flm_url: options.flm_url.unwrap_or_else(|| flm.url()),
         model_lists: vec![list],
         models_dirs: vec![models],
-        flm_bin: options
-            .flm_bin
-            .unwrap_or_else(|| dir.path().join("no-flm").display().to_string()),
+        flm_bin: flm_bin.unwrap_or_else(|| dir.path().join("no-flm").display().to_string()),
+        flm_paths,
         ctx: options.ctx,
         all_models: options.all_models,
         api_key: String::new(),
         static_dir: options
             .static_dir
             .unwrap_or_else(|| dir.path().join("static")),
+        searx: options.searx.unwrap_or_default(),
     };
     let server = nektar_server::start(config).await.unwrap();
     Nektar { server, flm, dir }
+}
+
+/// The stand-in `flm` command, built once.
+fn fake_flm_cli() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let output = std::process::Command::new(env!("CARGO"))
+            .args([
+                "build",
+                "--quiet",
+                "--message-format=json",
+                "-p",
+                "fake-flm",
+                "--bin",
+                "fake-flm-cli",
+            ])
+            .output()
+            .expect("cargo runs");
+        assert!(output.status.success(), "fake-flm-cli builds");
+        // cargo names what it built, among its other messages
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find_map(|message| {
+                let built = message["target"]["name"] == "fake-flm-cli";
+                built
+                    .then(|| message["executable"].as_str().map(PathBuf::from))
+                    .flatten()
+            })
+            .expect("cargo names fake-flm-cli")
+    })
+    .clone()
 }
 
 async fn nektar() -> Nektar {
@@ -373,41 +418,6 @@ async fn all_models_option_lists_everything() {
     );
 }
 
-/// A stand-in `flm` command whose `list` reports only hauhau installed.
-fn flm_command_with_only_hauhau(dir: &Path) -> String {
-    let script = dir.join("flm");
-    fs::write(
-        &script,
-        r#"#!/bin/sh
-case "$1" in
-  version) echo "FLM v1.0.14" ;;
-  list) echo '{"models": [
-    {"name": "qwen3.6-hauhau:35b-a3b", "model": "qwen3.6-hauhau:35b-a3b", "installed": true},
-    {"name": "qwen3:0.6b", "model": "qwen3:0.6b", "installed": false},
-    {"name": "qwen3.6-oga-hipep:27b", "model": "qwen3.6-oga-hipep:27b", "installed": false}]}' ;;
-  *) exit 2 ;;
-esac
-"#,
-    )
-    .unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    script.display().to_string()
-}
-
-#[tokio::test]
-async fn chat_picker_uses_the_cli_readiness() {
-    let commands = tempfile::tempdir().unwrap();
-    let flm_bin = flm_command_with_only_hauhau(commands.path());
-    let nektar = nektar_with(Options {
-        flm_bin: Some(flm_bin),
-        ..Options::default()
-    })
-    .await;
-    // qwen3:0.6b's files are there, but the command has the last word
-    let reply = call(&nektar, "GET", "/v1/models", None, &[]).await;
-    assert_eq!(model_ids(&reply), ["qwen3.6-hauhau:35b-a3b"]);
-}
-
 // ------------------------------------------------------------------ chat
 
 #[tokio::test]
@@ -700,4 +710,854 @@ async fn static_files_cannot_escape_their_folder() {
             "{path}"
         );
     }
+}
+
+// ------------------------------------------------------------------ web search
+
+/// A stand-in SearXNG: healthy, with one answer, a duplicate result and a non-web link.
+async fn fake_searx() -> (String, tokio::task::JoinHandle<()>) {
+    use axum::routing::get;
+    let app = axum::Router::new()
+        .route("/healthz", get(|| async { "OK" }))
+        .route(
+            "/search",
+            get(|| async {
+                axum::Json(json!({
+                    "results": [
+                        {"title": "First  <b>result</b>", "url": "https://example.com/a",
+                         "content": "About   a", "engine": "brave", "publishedDate": "2026-11-30T08:00:00"},
+                        {"title": "Again", "url": "https://example.com/a", "content": "", "engine": "bing"},
+                        {"title": "Mail", "url": "mailto:someone@example.com", "content": "", "engine": "bing"},
+                        {"title": "Second", "url": "https://example.org/b", "content": "About b", "engine": "bing"},
+                    ],
+                    "answers": ["42", {"answer": "forty-two"}, "more"],
+                }))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (url, task)
+}
+
+#[tokio::test]
+async fn web_search_uses_searxng_when_it_answers() {
+    let (searx, _task) = fake_searx().await;
+    let nektar = nektar_with(Options {
+        searx: Some(searx),
+        ..Options::default()
+    })
+    .await;
+
+    let status = call(&nektar, "GET", "/web/status", None, &[]).await;
+    assert_eq!(status.status, 200);
+    assert_eq!(status.json(), json!({"search": true, "engine": "searxng"}));
+
+    let found = call(&nektar, "GET", "/web/search?q=the+answer&n=5", None, &[]).await;
+    assert_eq!(found.status, 200);
+    let found = found.json();
+    assert_eq!(found["q"], "the answer");
+    assert_eq!(found["answers"], json!(["42", "forty-two"]));
+    let urls: Vec<&str> = found["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["url"].as_str().unwrap())
+        .collect();
+    assert_eq!(urls, ["https://example.com/a", "https://example.org/b"]);
+    assert_eq!(found["results"][0]["date"], "2026-11-30");
+    assert_eq!(found["results"][1]["date"], Value::Null);
+}
+
+#[tokio::test]
+async fn web_search_without_searxng_is_duckduckgo() {
+    let nektar = nektar().await;
+    let status = call(&nektar, "GET", "/web/status", None, &[]).await;
+    assert_eq!(status.json()["engine"], "duckduckgo");
+}
+
+#[tokio::test]
+async fn web_search_wants_a_query_and_numbers() {
+    let nektar = nektar().await;
+    for path in [
+        "/web/search?q=++",
+        "/web/search?q=x&n=many",
+        "/web/page?url=x&max=lots",
+    ] {
+        let reply = call(&nektar, "GET", path, None, &[]).await;
+        assert_eq!(reply.status, 400, "{path}");
+        assert!(reply.json()["error"].is_string(), "{path}");
+    }
+    let reply = call(&nektar, "GET", "/web/elsewhere", None, &[]).await;
+    assert_eq!(reply.status, 404);
+}
+
+#[tokio::test]
+async fn web_page_refuses_this_machine_and_the_local_network() {
+    let nektar = nektar().await;
+    let own = format!("http://127.0.0.1:{}/health", nektar.port());
+    for address in [
+        own.as_str(),
+        "http://localhost:8790/",
+        "http://192.168.1.1/",
+        "http://[::1]/",
+        "http://169.254.169.254/latest/meta-data/",
+        "file:///etc/passwd",
+    ] {
+        let path = format!(
+            "/web/page?url={}",
+            percent_encoding::utf8_percent_encode(address, percent_encoding::NON_ALPHANUMERIC)
+        );
+        let reply = call(&nektar, "GET", &path, None, &[]).await;
+        assert_eq!(reply.status, 400, "{address}: {}", reply.text());
+    }
+}
+
+#[tokio::test]
+async fn web_search_is_only_for_the_page() {
+    let nektar = nektar().await;
+    let port = nektar.port();
+    let other_port = format!("127.0.0.1:{}", port + 1);
+    let foreign_origin = format!("http://127.0.0.1:{}", port + 1);
+    let cases: [&[(&str, &str)]; 3] = [
+        &[("Host", "evil.example")],
+        &[("Host", other_port.as_str())],
+        &[("Origin", foreign_origin.as_str())],
+    ];
+    for headers in cases {
+        let reply = call(&nektar, "GET", "/web/status", None, headers).await;
+        assert_eq!(reply.status, 403, "{headers:?}");
+    }
+    let reply = call(
+        &nektar,
+        "GET",
+        "/web/status",
+        None,
+        &[("Host", &format!("localhost:{port}"))],
+    )
+    .await;
+    assert_eq!(reply.status, 200);
+}
+
+// ------------------------------------------------------------------ the Responses API
+
+#[tokio::test]
+async fn responses_stream_as_responses_events() {
+    let nektar = nektar().await;
+    let body = json!({
+        "model": "qwen3:0.6b", "instructions": "Be brief.", "stream": true,
+        "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}]}],
+        "tools": [{"type": "custom", "name": "apply_patch", "description": "Patch."}],
+    });
+    let reply = call(&nektar, "POST", "/v1/responses", Some(body), &[]).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    assert_eq!(reply.header("content-type"), Some("text/event-stream"));
+    let events = sse_events(&reply);
+    let kinds: Vec<&str> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
+    assert_eq!(kinds.first(), Some(&"response.created"));
+    assert_eq!(kinds.last(), Some(&"response.completed"));
+    let response = &events.last().unwrap()["response"];
+    assert_eq!(response["output"][0]["summary"][0]["text"], "Let me think.");
+    assert_eq!(response["output"][1]["content"][0]["text"], "Hello there!");
+    assert!(response["usage"]["total_tokens"].as_u64().unwrap() > 0);
+
+    // FLM got a chat request.
+    let sent = nektar.flm.last().unwrap();
+    assert_eq!(
+        sent["messages"][0],
+        json!({"role": "system", "content": "Be brief."})
+    );
+    assert_eq!(
+        sent["messages"][1],
+        json!({"role": "user", "content": "hi"})
+    );
+    assert_eq!(sent["tools"][0]["function"]["name"], "apply_patch");
+    assert_eq!(sent["stream_options"]["include_usage"], true);
+}
+
+#[tokio::test]
+async fn responses_without_streaming_answer_one_response() {
+    let nektar = nektar().await;
+    let body = json!({"model": "qwen3:0.6b", "input": "hi"});
+    let reply = call(&nektar, "POST", "/v1/responses", Some(body), &[]).await;
+    assert_eq!(reply.status, 200);
+    let response = reply.json();
+    assert_eq!(response["object"], "response");
+    assert_eq!(response["status"], "completed");
+    assert_eq!(response["model"], "qwen3:0.6b");
+    assert_eq!(response["output"][1]["content"][0]["text"], "Hello there!");
+}
+
+#[tokio::test]
+async fn responses_refuse_what_is_not_a_request() {
+    let nektar = nektar().await;
+    let empty = call_raw(&nektar, "POST", "/v1/responses", Some(b""), &[]).await;
+    assert_eq!(empty.status, 400);
+    for body in [&b"not json"[..], b"[1, 2]"] {
+        let reply = call_raw(&nektar, "POST", "/v1/responses", Some(body), &[]).await;
+        assert_eq!(reply.status, 400);
+        assert_eq!(reply.json()["error"]["type"], "invalid_request_error");
+    }
+    assert!(nektar.flm.last().is_none());
+
+    let down = nektar_with(Options {
+        flm_url: Some("http://127.0.0.1:9".into()),
+        ..Options::default()
+    })
+    .await;
+    let reply = call(
+        &down,
+        "POST",
+        "/v1/responses",
+        Some(json!({"input": "hi"})),
+        &[],
+    )
+    .await;
+    assert_eq!(reply.status, 502);
+    assert_eq!(reply.json()["error"]["type"], "server_error");
+}
+
+#[tokio::test]
+async fn codex_going_away_stops_flm() {
+    let nektar = nektar().await;
+    nektar.flm.set_delay(Duration::from_millis(20));
+    let body =
+        json!({"model": "qwen3:0.6b", "input": "please be slow", "stream": true}).to_string();
+    let mut stream = TcpStream::connect(nektar.server.addr).await.unwrap();
+    stream
+        .write_all(&request_bytes(
+            nektar.port(),
+            "POST",
+            "/v1/responses",
+            Some(body.as_bytes()),
+            &[],
+        ))
+        .await
+        .unwrap();
+    let mut received = Vec::new();
+    let mut buffer = [0; 65536];
+    while String::from_utf8_lossy(&received)
+        .matches("output_text.delta")
+        .count()
+        < 3
+    {
+        let n = stream.read(&mut buffer).await.unwrap();
+        assert!(n > 0, "the reply ended early");
+        received.extend_from_slice(&buffer[..n]);
+    }
+    stream.set_zero_linger().unwrap();
+    drop(stream);
+    assert!(
+        nektar.flm.stream_ended(Duration::from_secs(5)).await,
+        "FLM kept streaming after Codex went away"
+    );
+    assert_eq!(nektar.flm.disconnects(), 1);
+}
+
+// ------------------------------------------------------------------ the Models section
+
+const PULL_MODEL: &str = "qwen3.6-oga-hipep:27b";
+const REMOVE_MODEL: &str = "qwen3:0.6b";
+const PAGE: [(&str, &str); 1] = [("X-Nektar-UI", "1")];
+
+async fn nektar_with_cli() -> Nektar {
+    nektar_with(Options {
+        flm_cli: true,
+        ..Options::default()
+    })
+    .await
+}
+
+impl Nektar {
+    fn models_dir(&self) -> PathBuf {
+        self.dir.path().join("models")
+    }
+
+    /// Changes the catalog: `change` gets its "models".
+    fn edit_catalog(&self, change: impl FnOnce(&mut Value)) {
+        let path = self.dir.path().join("model_list.json");
+        let mut data: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        change(&mut data["models"]);
+        fs::write(&path, data.to_string()).unwrap();
+    }
+
+    async fn picker(&self) -> Vec<String> {
+        let models = call(self, "GET", "/v1/models", None, &[]).await.json();
+        models["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    async fn library_model(&self, tag: &str) -> Value {
+        let listing = call(self, "GET", "/flm/models", None, &[]).await.json();
+        listing["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["tag"] == tag)
+            .unwrap()
+            .clone()
+    }
+
+    async fn start_pull(&self) -> Value {
+        let reply = call(
+            self,
+            "POST",
+            "/flm/pull",
+            Some(json!({"model": PULL_MODEL})),
+            &PAGE,
+        )
+        .await;
+        assert_eq!(reply.status, 202, "{}", reply.text());
+        reply.json()
+    }
+
+    /// A download's snapshots, until it ends.
+    async fn follow_pull(&self, job: &Value) -> Vec<Value> {
+        let path = format!("/flm/pull?id={}", job["id"].as_str().unwrap());
+        let reply = call(self, "GET", &path, None, &[]).await;
+        assert_eq!(reply.status, 200);
+        sse_events(&reply)
+    }
+
+    async fn remove(&self, body: Value) -> Reply {
+        call(self, "POST", "/flm/remove", Some(body), &PAGE).await
+    }
+}
+
+#[tokio::test]
+async fn model_library_joins_ready_on_disk_and_loaded_states() {
+    let nektar = nektar_with_cli().await;
+    let body = with(chat_body("hi"), json!({"stream": false}));
+    call(&nektar, "POST", "/v1/chat/completions", Some(body), &[]).await;
+    let listing = call(&nektar, "GET", "/flm/models", None, &[]).await;
+    assert_eq!(listing.status, 200);
+    let listing = listing.json();
+    assert_eq!(listing["cli_error"], Value::Null);
+    assert_eq!(listing["loaded_known"], true);
+    let qwen = nektar.library_model("qwen3:0.6b").await;
+    assert_eq!(
+        (&qwen["installed"], &qwen["loaded"], &qwen["on_disk"]),
+        (&json!(true), &json!(true), &json!(true))
+    );
+    let partial = nektar.library_model(PULL_MODEL).await;
+    assert_eq!(partial["vision"], true);
+    assert_eq!(partial["on_disk"], true);
+    assert_eq!(partial["installed"], false);
+    assert_eq!(partial["disk_bytes"], "{}partial".len());
+    assert_eq!(listing["disk_bytes"], "{}{}{}partial".len());
+    assert!(listing["free_bytes"].as_u64().unwrap() > 0);
+    assert_eq!(listing["pull"], Value::Null);
+    assert_eq!(listing["pull_error"], Value::Null);
+}
+
+#[tokio::test]
+async fn chat_picker_uses_the_cli_readiness() {
+    let nektar = nektar_with_cli().await;
+    // The files are all there, but for a newer FLM: the command says it isn't ready.
+    let config = nektar.models_dir().join("Qwen3-0.6B-NPU2/config.json");
+    fs::write(config, r#"{"flm_version": "1.0.15"}"#).unwrap();
+    assert_eq!(nektar.picker().await, ["qwen3.6-hauhau:35b-a3b"]);
+    let qwen = nektar.library_model("qwen3:0.6b").await;
+    assert_eq!(qwen["installed"], false);
+    assert_eq!(
+        qwen["availability_error"],
+        "The downloaded config targets FastFlowLM 1.0.15. This installation runs 1.0.14."
+    );
+}
+
+#[tokio::test]
+async fn model_library_shows_the_catalog_when_cli_is_missing() {
+    let nektar = nektar().await;
+    let listing = call(&nektar, "GET", "/flm/models", None, &[]).await;
+    assert_eq!(listing.status, 200);
+    let listing = listing.json();
+    assert!(listing["cli_error"].as_str().unwrap().contains("no-flm"));
+    assert!(
+        listing["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["installed"].is_null())
+    );
+    assert_eq!(
+        nektar.picker().await,
+        ["qwen3.6-hauhau:35b-a3b", "qwen3:0.6b"]
+    );
+}
+
+#[tokio::test]
+async fn model_routes_are_only_for_the_page() {
+    let nektar = nektar_with_cli().await;
+    for headers in [
+        [("Host", "example.com")],
+        [("Origin", "https://example.com")],
+    ] {
+        for path in ["/flm/models", "/flm/pull", "/flm/remove?model=qwen3%3A0.6b"] {
+            assert_eq!(
+                call(&nektar, "GET", path, None, &headers).await.status,
+                403,
+                "{path}"
+            );
+        }
+    }
+    let pull = json!({"model": PULL_MODEL});
+    assert_eq!(
+        call(&nektar, "POST", "/flm/pull", Some(pull.clone()), &[])
+            .await
+            .status,
+        403
+    );
+    assert_eq!(
+        call(&nektar, "DELETE", "/flm/pull?id=missing", None, &[])
+            .await
+            .status,
+        403
+    );
+    let wrong_type = call_raw(
+        &nektar,
+        "POST",
+        "/flm/pull",
+        None,
+        &[
+            ("X-Nektar-UI", "1"),
+            ("Content-Type", "text/plain"),
+            ("Content-Length", "0"),
+        ],
+    )
+    .await;
+    assert_eq!(wrong_type.status, 403);
+    let remove = json!({"model": REMOVE_MODEL});
+    assert_eq!(
+        call(&nektar, "POST", "/flm/remove", Some(remove.clone()), &[])
+            .await
+            .status,
+        403
+    );
+    let foreign = [("X-Nektar-UI", "1"), ("Origin", "https://example.com")];
+    assert_eq!(
+        call(&nektar, "POST", "/flm/remove", Some(remove), &foreign)
+            .await
+            .status,
+        403
+    );
+
+    // From the page, but not a model.
+    let flag = call(
+        &nektar,
+        "POST",
+        "/flm/pull",
+        Some(json!({"model": "--help"})),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(flag.status, 404);
+    let nothing = call(
+        &nektar,
+        "POST",
+        "/flm/pull",
+        Some(json!({"tag": "x"})),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(nothing.status, 400);
+    assert_eq!(
+        call(&nektar, "GET", "/flm/pull", None, &[]).await.json(),
+        Value::Null
+    );
+    assert!(nektar.models_dir().join("Qwen3-0.6B-NPU2").is_dir());
+}
+
+#[tokio::test]
+async fn model_pull_reports_progress_and_updates_picker() {
+    let nektar = nektar_with_cli().await;
+    let job = nektar.start_pull().await;
+    assert_eq!(job["phase"], "downloading");
+    let listing = call(&nektar, "GET", "/flm/models", None, &[]).await.json();
+    assert_eq!(listing["pull"]["id"], job["id"]);
+    let again = call(
+        &nektar,
+        "POST",
+        "/flm/pull",
+        Some(json!({"model": PULL_MODEL})),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(again.status, 409);
+    assert!(!nektar.picker().await.contains(&PULL_MODEL.to_owned()));
+
+    let events = nektar.follow_pull(&job).await;
+    let started = job["bytes_done"].as_u64().unwrap();
+    assert!(events.iter().any(|e| {
+        let (done, total) = (e["bytes_done"].as_u64().unwrap(), e["bytes_total"].as_u64());
+        total.is_some_and(|total| started < done && done < total)
+    }));
+    assert!(events.iter().all(
+        |e| e["bytes_total"].is_null() || e["bytes_done"].as_u64() <= e["bytes_total"].as_u64()
+    ));
+    let last = events.last().unwrap();
+    assert_eq!(last["phase"], "done");
+    assert_eq!(last["bytes_done"], 147456);
+    assert_eq!(last["bytes_total"], 147456);
+    assert!(nektar.picker().await.contains(&PULL_MODEL.to_owned()));
+}
+
+#[tokio::test]
+async fn model_pull_stop_keeps_the_partial_files_and_a_stale_stop_is_refused() {
+    let nektar = nektar_with_cli().await;
+    let job = nektar.start_pull().await;
+    let path = format!("/flm/pull?id={}", job["id"].as_str().unwrap());
+    assert_eq!(
+        call(&nektar, "DELETE", &path, None, &PAGE).await.status,
+        202
+    );
+    assert_eq!(
+        nektar.follow_pull(&job).await.last().unwrap()["phase"],
+        "cancelled"
+    );
+    assert!(
+        nektar
+            .models_dir()
+            .join("Qwen3.6-27B_gpuep/weights.bin.part")
+            .is_file()
+    );
+    assert!(!nektar.picker().await.contains(&PULL_MODEL.to_owned()));
+
+    let retry = nektar.start_pull().await;
+    assert_ne!(retry["id"], job["id"]);
+    assert!(retry["bytes_done"].as_u64() >= job["bytes_done"].as_u64());
+    assert_eq!(
+        call(&nektar, "DELETE", &path, None, &PAGE).await.status,
+        404
+    );
+    assert_eq!(
+        nektar.follow_pull(&retry).await.last().unwrap()["phase"],
+        "done"
+    );
+}
+
+#[tokio::test]
+async fn model_pull_counts_the_missing_base() {
+    let nektar = nektar_with_cli().await;
+    nektar.edit_catalog(|models| {
+        let target = models["qwen3.6-oga-hipep"]["27b"].clone();
+        models["qwen-base"] = json!({"27b": with(target, json!({"name": "Qwen-Base"}))});
+        models["qwen3.6-oga-hipep"]["27b"]["base_model"] = json!("qwen-base:27b");
+    });
+    let job = nektar.start_pull().await;
+    let events = nektar.follow_pull(&job).await;
+    assert!(
+        events
+            .iter()
+            .any(|e| e["bytes_done"].as_u64() > Some(0) && e["bytes_total"].is_null())
+    );
+    let last = events.last().unwrap();
+    assert_eq!(last["phase"], "done");
+    assert_eq!(last["bytes_done"], 294914);
+    assert_eq!(last["bytes_total"], 294914);
+}
+
+#[tokio::test]
+async fn model_pull_reports_incompatibility_when_flm_refuses_the_new_config() {
+    let nektar = nektar_with_cli().await;
+    nektar.edit_catalog(|models| {
+        let target = &mut models["qwen3.6-oga-hipep"]["27b"];
+        target["files"] = json!(["config.json"]);
+        target["fake_config_version"] = json!("1.0.15");
+    });
+    fs::remove_file(nektar.models_dir().join("Qwen3.6-27B_gpuep/config.json")).unwrap();
+    let job = nektar.start_pull().await;
+    let last = nektar.follow_pull(&job).await.pop().unwrap();
+    assert_eq!(last["phase"], "incompatible");
+    assert!(
+        last["message"]
+            .as_str()
+            .unwrap()
+            .contains("downloaded config targets FastFlowLM 1.0.15")
+    );
+    let model = nektar.library_model(PULL_MODEL).await;
+    assert_eq!(model["installed"], false);
+    assert_eq!(model["availability_error"], last["message"]);
+    let again = call(
+        &nektar,
+        "POST",
+        "/flm/pull",
+        Some(json!({"model": PULL_MODEL})),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(again.status, 409);
+    assert!(!nektar.picker().await.contains(&PULL_MODEL.to_owned()));
+}
+
+#[tokio::test]
+async fn model_pull_needs_a_fresh_inventory_when_flm_list_fails() {
+    let nektar = nektar_with_cli().await;
+    nektar.edit_catalog(|models| {
+        let target = &mut models["qwen3.6-oga-hipep"]["27b"];
+        target["files"] = json!(["config.json"]);
+        target["fake_inventory_unavailable"] = json!(true);
+    });
+    fs::remove_file(nektar.models_dir().join("Qwen3.6-27B_gpuep/config.json")).unwrap();
+    let job = nektar.start_pull().await;
+    assert_eq!(
+        nektar.follow_pull(&job).await.last().unwrap()["phase"],
+        "unconfirmed"
+    );
+    assert!(!nektar.picker().await.contains(&PULL_MODEL.to_owned()));
+
+    fs::remove_file(nektar.models_dir().join(".inventory-unavailable")).unwrap();
+    let refreshed = call(&nektar, "GET", "/flm/models?refresh=1", None, &[])
+        .await
+        .json();
+    let model = refreshed["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["tag"] == PULL_MODEL)
+        .unwrap()
+        .clone();
+    assert_eq!(model["installed"], true);
+    assert!(nektar.picker().await.contains(&PULL_MODEL.to_owned()));
+}
+
+#[tokio::test]
+async fn model_pull_needs_the_model_ready_after_flm_exits_0() {
+    let nektar = nektar_with_cli().await;
+    nektar.edit_catalog(|models| {
+        models["qwen3.6-oga-hipep"]["27b"]["fake_pull_unready"] = json!(true)
+    });
+    let job = nektar.start_pull().await;
+    let last = nektar.follow_pull(&job).await.pop().unwrap();
+    assert_eq!(last["phase"], "failed");
+    let message = last["message"].as_str().unwrap();
+    assert!(
+        message.contains("did not report this model as ready"),
+        "{message}"
+    );
+    assert!(
+        message.contains("the file was left incomplete"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn model_pull_keeps_the_integrity_error_in_the_failure() {
+    let nektar = nektar_with_cli().await;
+    nektar.edit_catalog(|models| {
+        models["qwen3.6-oga-hipep"]["27b"]["fake_pull_failure"] = json!(true)
+    });
+    let folder = nektar.models_dir().join("Qwen3.6-27B_gpuep");
+    fs::remove_file(folder.join("config.json")).unwrap();
+    fs::remove_file(folder.join("weights.bin.part")).unwrap();
+    let job = nektar.start_pull().await;
+    let last = nektar.follow_pull(&job).await.pop().unwrap();
+    assert_eq!(last["phase"], "failed");
+    let message = last["message"].as_str().unwrap();
+    assert!(
+        message
+            .lines()
+            .next()
+            .unwrap()
+            .contains("expected size or hash"),
+        "{message}"
+    );
+    assert!(
+        message.contains("[FLM]  Downloaded file size or hash did not match."),
+        "{message}"
+    );
+    assert_eq!(nektar.library_model(PULL_MODEL).await["on_disk"], false);
+}
+
+#[tokio::test]
+async fn model_removal_names_shared_and_dependent_models_and_keeps_dependants() {
+    let nektar = nektar_with_cli().await;
+    nektar.edit_catalog(|models| {
+        let base = models["qwen3"]["0.6b"].clone();
+        models["qwen-shared"] = json!({"0.6b": base.clone()});
+        let draft = with(
+            base,
+            json!({"name": "Qwen-Draft", "base_model": "qwen3:0.6b"}),
+        );
+        models["qwen-draft"] = json!({"0.6b": draft});
+    });
+    let draft = nektar.models_dir().join("Qwen-Draft");
+    fs::create_dir(&draft).unwrap();
+    fs::write(draft.join("config.json"), "{}").unwrap();
+    nektar.flm.set_loaded(Some("qwen-shared:0.6b"));
+
+    let preview = call(&nektar, "GET", "/flm/remove?model=qwen3%3A0.6b", None, &[]).await;
+    assert_eq!(preview.status, 200, "{}", preview.text());
+    let preview = preview.json();
+    assert_eq!(
+        preview,
+        json!({"disk_bytes": 2, "shared": ["qwen-shared:0.6b"], "dependants": ["qwen-draft:0.6b"],
+               "loaded": ["qwen-shared:0.6b"]})
+    );
+    assert_eq!(
+        nektar.remove(json!({"model": REMOVE_MODEL})).await.status,
+        409
+    );
+    let confirmed =
+        json!({"model": REMOVE_MODEL, "affected_models": ["qwen-shared:0.6b", "qwen-draft:0.6b"]});
+    assert_eq!(nektar.remove(confirmed.clone()).await.status, 409);
+    let removed = nektar
+        .remove(with(confirmed, json!({"loaded": true})))
+        .await;
+    assert_eq!(removed.status, 200, "{}", removed.text());
+    assert_eq!(
+        removed.json()["affected"],
+        json!(["qwen-draft:0.6b", "qwen-shared:0.6b", "qwen3:0.6b"])
+    );
+    assert!(!nektar.models_dir().join("Qwen3-0.6B-NPU2").exists());
+    assert_eq!(fs::read_to_string(draft.join("config.json")).unwrap(), "{}");
+    assert!(!nektar.picker().await.contains(&REMOVE_MODEL.to_owned()));
+}
+
+#[tokio::test]
+async fn model_removal_refuses_a_chat_or_responses_in_flight() {
+    let nektar = nektar_with_cli().await;
+    nektar.flm.set_delay(Duration::from_millis(20));
+    let requests = [
+        ("/v1/chat/completions", chat_body("slow reply")),
+        (
+            "/v1/responses",
+            json!({"model": "qwen3:0.6b", "input": "slow reply", "stream": true}),
+        ),
+    ];
+    for (path, body) in requests {
+        let body = body.to_string();
+        let mut stream = TcpStream::connect(nektar.server.addr).await.unwrap();
+        stream
+            .write_all(&request_bytes(
+                nektar.port(),
+                "POST",
+                path,
+                Some(body.as_bytes()),
+                &[],
+            ))
+            .await
+            .unwrap();
+        let mut head = [0; 12];
+        stream.read_exact(&mut head).await.unwrap();
+        assert_eq!(&head, b"HTTP/1.1 200", "{path}");
+
+        let refused = nektar
+            .remove(json!({"model": REMOVE_MODEL, "loaded": true}))
+            .await;
+        assert_eq!(refused.status, 409, "{path}");
+        assert!(
+            nektar
+                .models_dir()
+                .join("Qwen3-0.6B-NPU2/config.json")
+                .is_file()
+        );
+        stream.set_zero_linger().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn model_removal_refuses_new_replies_while_it_runs() {
+    let nektar = nektar_with_cli().await;
+    nektar.edit_catalog(|models| models["qwen3"]["0.6b"]["fake_remove_seconds"] = json!(1.5));
+    let removing = tokio::spawn({
+        let port = nektar.port();
+        let addr = nektar.server.addr;
+        async move {
+            let body = json!({"model": REMOVE_MODEL}).to_string();
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            stream
+                .write_all(&request_bytes(
+                    port,
+                    "POST",
+                    "/flm/remove",
+                    Some(body.as_bytes()),
+                    &PAGE,
+                ))
+                .await
+                .unwrap();
+            let mut raw = Vec::new();
+            stream.read_to_end(&mut raw).await.unwrap();
+            String::from_utf8_lossy(&raw).into_owned()
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let pull = call(
+        &nektar,
+        "POST",
+        "/flm/pull",
+        Some(json!({"model": PULL_MODEL})),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(pull.status, 409);
+    let namespaced = with(chat_body("hi"), json!({"model": "namespace/qwen3"}));
+    assert_eq!(
+        call(
+            &nektar,
+            "POST",
+            "/v1/chat/completions",
+            Some(namespaced),
+            &[]
+        )
+        .await
+        .status,
+        409
+    );
+    let responses = json!({"model": "qwen3:0.6b", "input": "hello"});
+    assert_eq!(
+        call(&nektar, "POST", "/v1/responses", Some(responses), &[])
+            .await
+            .status,
+        409
+    );
+    let other = with(
+        chat_body("hi"),
+        json!({"model": "qwen3.6-hauhau:35b-a3b", "stream": false}),
+    );
+    assert_eq!(
+        call(&nektar, "POST", "/v1/chat/completions", Some(other), &[])
+            .await
+            .status,
+        200
+    );
+    let answer = removing.await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+}
+
+#[tokio::test]
+async fn model_removal_refuses_a_loaded_model_while_flm_is_busy() {
+    let nektar = nektar_with_cli().await;
+    nektar.flm.set_loaded(Some(REMOVE_MODEL));
+    nektar.flm.set_npu_active(1);
+    let refused = nektar
+        .remove(json!({"model": REMOVE_MODEL, "loaded": true}))
+        .await;
+    assert_eq!(refused.status, 409);
+    assert!(refused.json()["error"].as_str().unwrap().contains("busy"));
+}
+
+#[tokio::test]
+async fn model_removal_reports_a_folder_left_behind() {
+    let nektar = nektar_with_cli().await;
+    nektar.edit_catalog(|models| models["qwen3"]["0.6b"]["fake_remove_failure"] = json!(true));
+    let failed = nektar.remove(json!({"model": REMOVE_MODEL})).await;
+    assert_eq!(failed.status, 502);
+    assert!(
+        failed.json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("Failed to remove model directory")
+    );
+    assert!(
+        nektar
+            .models_dir()
+            .join("Qwen3-0.6B-NPU2/config.json")
+            .is_file()
+    );
 }

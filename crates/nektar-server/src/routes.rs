@@ -1,6 +1,6 @@
 //! The routes nektar answers itself, and the ones it passes on to FLM.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,10 +16,12 @@ use serde_json::json;
 
 use crate::chat::chat;
 use crate::flm::{context_tokens, filter_models};
-use crate::guards::{check_api_caller, session_auth};
+use crate::guards::{check_api_caller, is_from_page, not_from_page, session_auth};
 use crate::json::{self, reply};
+use crate::responses::responses;
 use crate::upstream::relay;
-use crate::{App, page, system};
+use crate::web::WebError;
+use crate::{App, models, page, system};
 
 /// The largest request passed on to FLM.
 const MAX_BODY: usize = 64 << 20;
@@ -28,10 +30,18 @@ pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .route("/v1/chat/completions", post(chat).fallback(proxy))
         .route("/v1/models", get(models).fallback(proxy))
+        .route("/v1/responses", post(responses).fallback(proxy))
         .route("/v1/{*rest}", any(proxy))
         .route("/api/ps", get(proxy)) // the model FLM has loaded
         .route("/health", get(health))
         .route("/profile", get(profile))
+        .route("/web/{*rest}", get(web_search))
+        .route("/flm/models", get(models::library))
+        .route(
+            "/flm/pull",
+            get(models::pull).post(models::pull).delete(models::pull),
+        )
+        .route("/flm/remove", get(models::remove).post(models::remove))
         .fallback(static_page)
         .layer(middleware::from_fn(check_api_caller))
         // Each route sets its own limit.
@@ -92,11 +102,11 @@ async fn models(
     } else {
         None
     };
-    // TODO: leave out the models being downloaded, once the Models section's downloads are here.
-    let downloading = HashSet::new();
+    // Without the command's word, a download that may not have worked stays out too.
+    let pending = app.pulls.pending_tags(ready.is_none());
     reply(
         StatusCode::OK,
-        filter_models(data, ready.as_ref(), &downloading, all_models, &app.catalog),
+        filter_models(data, ready.as_ref(), &pending, all_models, &app.catalog),
     )
 }
 
@@ -141,6 +151,53 @@ async fn health(
 /// `/profile`: the finished turns, with FLM's timings.
 async fn profile(State(app): State<Arc<App>>) -> Response {
     reply(StatusCode::OK, json!({"turns": app.activity.turns()}))
+}
+
+/// The chat's web search: `/web/status`, `/web/search?q=&n=`, `/web/page?url=&max=`.
+async fn web_search(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): Caller,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    if !is_from_page(&app, &headers, peer) {
+        return not_from_page();
+    }
+    let query: HashMap<String, String> = uri
+        .query()
+        .map(|q| {
+            url::form_urlencoded::parse(q.as_bytes())
+                .into_owned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let text = |key: &str| query.get(key).map_or("", String::as_str);
+    let number = |key: &str, default: i64| match query.get(key) {
+        None => Ok(default),
+        Some(value) => value
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| WebError::BadRequest(format!("{key} is not a number: {value:?}"))),
+    };
+    let result = match uri.path() {
+        "/web/status" => Ok(app.web.status().await),
+        "/web/search" => match number("n", 6) {
+            Ok(n) => app.web.search(text("q"), n).await,
+            Err(error) => Err(error),
+        },
+        "/web/page" => match number("max", 5000) {
+            Ok(max) => app.web.page(text("url"), max).await,
+            Err(error) => Err(error),
+        },
+        _ => return reply(StatusCode::NOT_FOUND, json!({"error": "no such route"})),
+    };
+    match result {
+        Ok(answer) => reply(StatusCode::OK, answer),
+        Err(WebError::BadRequest(message)) => {
+            reply(StatusCode::BAD_REQUEST, json!({"error": message}))
+        }
+        Err(WebError::Failed(message)) => reply(StatusCode::BAD_GATEWAY, json!({"error": message})),
+    }
 }
 
 /// Anything else: a file of the page.

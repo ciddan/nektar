@@ -46,8 +46,8 @@ Options:
   math, copy and regenerate, conversations kept in the browser and exported as Markdown or
   JSON. HTML code blocks open as a page in a side panel.
 - **Pictures**: images attached to a message, for models that read them.
-- **Documents**: PDF, Word, OpenDocument, PowerPoint, HTML and text files read into the message
-  (`docs.py`). A PDF needs PyMuPDF or pypdf installed; with PyMuPDF, scanned pages come as
+- **Documents**: PDF, Word, OpenDocument, PowerPoint, HTML and text files read into the message,
+  in the page itself (`web/src/lib/documents.ts`, with pdf.js). Scanned PDF pages come as
   pictures.
 - **Web search**: the model can search and read pages before it answers (`web.py`): SearXNG
   with `--searx`, else DuckDuckGo's HTML results.
@@ -101,15 +101,19 @@ cd web && pnpm verify                      # oxfmt --check, oxlint, svelte-check
 `pnpm fmt` formats with oxfmt. oxfmt does not format `.svelte` files yet; oxlint does lint their
 scripts.
 
-The server is being rewritten in Rust for the Tauri app (`crates/nektar-server`). It serves the
-page, the chat, models, `/health` and `/profile` so far; the Models section, web search, document
-reading and the Responses API are still Python only. It takes the same options:
+The server is being rewritten in Rust for the Tauri app (`crates/nektar-server`). It answers
+every route the Python server does, takes the same options (less `--host`, `--allowed-host` and
+`--allow-remote-ui`: it listens on this machine only), and passes the same browser tests:
 
 ```bash
 cargo run -p fake-flm -- --port 52625            # a stand-in flm serve, in Rust
 cargo run -p nektar-server                       # the Rust server on :8790
-cargo test --workspace                           # its tests, against the stand-in
+cargo test --workspace                           # its tests, against the stand-ins
 ```
+
+`crates/fake-flm` also has a stand-in `flm` command, `fake-flm-cli` (its `version`, `list`,
+`pull` and `remove`, over the catalog `FLM_CONFIG_PATH` names), which both servers run in the
+browser tests and the Rust tests.
 
 Browser tests ([Playwright](https://playwright.dev), in `web/e2e/`) drive the built page in a real
 browser. Each test starts its own stand-in FLM (`e2e/fake-flm.ts`) and its own server in front of
@@ -130,7 +134,7 @@ WebKit build expects Ubuntu's libraries and does not start on Fedora yet.
 While the server listens on this machine only (the default), the API paths answer only a
 request whose `Host` names this machine, so a page on another site cannot reach `flm serve`
 through a name it re-points here. A request that carries an `Origin` from another site is
-refused. The page-only routes (`/web/`, `/doc/extract`) also check the caller's address, the
+refused. The page-only routes (`/web/`, `/flm/`) also check the caller's address, the
 page's own request header and its `Origin`, and answer only callers on this machine unless
 `--allow-remote-ui` is set.
 

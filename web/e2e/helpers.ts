@@ -1,6 +1,7 @@
 // Small things the browser tests do often.
 import { crc32, deflateSync } from 'node:zlib'
 import type { Page } from '@playwright/test'
+import { strToU8, zipSync } from 'fflate'
 
 export const TEXT_MODEL = 'qwen3:0.6b'
 export const VISION_MODEL = 'qwen3.6-hauhau:35b-a3b'
@@ -61,4 +62,51 @@ export function png(width = 4, height = 4, rgb = [231, 102, 36]): Buffer {
     pngChunk('IDAT', deflateSync(pixels)),
     pngChunk('IEND', Buffer.alloc(0)),
   ])
+}
+
+/** A PDF of `pages`: a page with text shows it in Helvetica; an empty one is blank, as a scan
+ * with no text reads. */
+export function pdf(pages: string[]): Buffer {
+  const objects: string[] = []
+  const add = (body: string) => objects.push(body) // object n is objects[n - 1]
+  add('<< /Type /Catalog /Pages 2 0 R >>')
+  add('') // the page tree, once its kids are known
+  add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
+  const kids: string[] = []
+  for (const text of pages) {
+    const page = objects.length + 1
+    kids.push(`${page} 0 R`)
+    if (!text) {
+      add('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>')
+      continue
+    }
+    const content = `BT /F1 12 Tf 20 150 Td (${text.replace(/[()\\]/g, '\\$&')}) Tj ET`
+    add(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents ${page + 1} 0 R ` +
+        '/Resources << /Font << /F1 3 0 R >> >> >>',
+    )
+    add(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`)
+  }
+  objects[1] = `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${kids.length} >>`
+
+  let file = '%PDF-1.4\n'
+  const offsets = objects.map((body, i) => {
+    const at = file.length
+    file += `${i + 1} 0 obj\n${body}\nendobj\n`
+    return at
+  })
+  const xref = file.length
+  file += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`
+  file += offsets.map((at) => `${String(at).padStart(10, '0')} 00000 n \n`).join('')
+  file += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+  return Buffer.from(file, 'latin1')
+}
+
+/** A Word document whose body is `body`, WordprocessingML inside <w:body>. */
+export function docx(body: string): Buffer {
+  const xml =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+    `<w:body>${body}</w:body></w:document>`
+  return Buffer.from(zipSync({ 'word/document.xml': strToU8(xml) }))
 }

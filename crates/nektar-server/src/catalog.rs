@@ -19,29 +19,50 @@ pub const BUILTIN_MODEL_LIST: &str = "/opt/fastflowlm/share/flm/model_list.json"
 /// Catalog entries by tag (`family:size`).
 pub type Entries = Map<String, Value>;
 
+/// Where the `flm` command looks for its catalog and its models: `FLM_CONFIG_PATH` and
+/// `FLM_MODEL_PATH`. nektar reads the same ones, and passes them on to the commands it runs.
+#[derive(Clone, Debug, Default)]
+pub struct FlmPaths {
+    /// the user catalog, which FLM reads in place of its built-in one
+    pub config: Option<PathBuf>,
+    /// the model root, in place of `~/.config/flm`
+    pub model_root: Option<PathBuf>,
+}
+
+impl FlmPaths {
+    pub fn from_env() -> Self {
+        let var = |name: &str| {
+            std::env::var_os(name)
+                .filter(|p| !p.is_empty())
+                .map(PathBuf::from)
+        };
+        Self {
+            config: var("FLM_CONFIG_PATH"),
+            model_root: var("FLM_MODEL_PATH"),
+        }
+    }
+}
+
 /// FLM's built-in catalog, then the user catalog `flm-add` writes (FLM reads it only when
 /// `FLM_CONFIG_PATH` names it). A later list overrides an earlier one, tag by tag.
-pub fn default_model_lists() -> Vec<PathBuf> {
+pub fn default_model_lists(paths: &FlmPaths) -> Vec<PathBuf> {
     let mut lists = vec![PathBuf::from(BUILTIN_MODEL_LIST)];
-    if let Some(user) = std::env::var_os("FLM_CONFIG_PATH").filter(|p| !p.is_empty()) {
-        let user = PathBuf::from(user);
-        if !lists.contains(&user) {
-            lists.push(user);
-        }
+    if let Some(user) = &paths.config
+        && !lists.contains(user)
+    {
+        lists.push(user.clone());
     }
     lists
 }
 
 /// Where FLM keeps model folders: its model root (`FLM_MODEL_PATH`, else `~/.config/flm`) with
 /// the effective catalog's `model_path` appended, then the older places, for reading only.
-pub fn default_models_dirs(model_lists: &[PathBuf]) -> Vec<PathBuf> {
+pub fn default_models_dirs(model_lists: &[PathBuf], paths: &FlmPaths) -> Vec<PathBuf> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default()
         .join(".config/flm");
-    let custom_root = std::env::var_os("FLM_MODEL_PATH")
-        .filter(|p| !p.is_empty())
-        .map(PathBuf::from);
+    let custom_root = paths.model_root.clone();
     let root = custom_root.clone().unwrap_or_else(|| home.clone());
 
     let relative = model_lists
@@ -84,6 +105,12 @@ impl Catalog {
             dirs,
             cache: Mutex::new(None),
         }
+    }
+
+    /// The models directory FLM downloads to; the others are only read. (The working folder
+    /// when there are none, which only a test does.)
+    pub fn models_dir(&self) -> &Path {
+        self.dirs.first().map_or(Path::new("."), PathBuf::as_path)
     }
 
     /// The catalog's entries, read again when a list file changes.

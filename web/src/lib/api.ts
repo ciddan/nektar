@@ -160,7 +160,7 @@ export interface ChatChunk {
   usage?: Usage
 }
 
-/** The header the server's page-only routes (/web/, /doc/extract) require. */
+/** The header the server's page-only routes (/web/, /flm/) require. */
 const PAGE = { 'X-Nektar-UI': '1' }
 
 async function errorText(r: Response): Promise<string> {
@@ -230,35 +230,6 @@ export async function cancelPull(id: string): Promise<void> {
 export const profile = async () => (await getJson<{ turns: Turn[] }>('/profile')).turns
 
 export const webStatus = () => getJson<{ search: boolean; engine?: string }>('/web/status', PAGE)
-
-/** A document's text, read by the server (docs.py). A PDF page with no text (a scan) comes back
- * as a picture in images, for a model that reads them. */
-export interface DocText {
-  name: string
-  kind: 'pdf' | 'docx' | 'odt' | 'pptx' | 'html' | 'text'
-  /** 0 for a file without pages */
-  pages: number
-  text: string
-  /** data: URLs of scanned pages */
-  images: string[]
-  /** what the reader had to say, e.g. how many pages were scans */
-  note: string
-  chars: number
-}
-
-export async function extractDoc(file: File): Promise<DocText> {
-  const r = await fetch('/doc/extract', {
-    method: 'POST',
-    headers: {
-      ...PAGE,
-      'Content-Type': 'application/octet-stream',
-      'X-File-Name': encodeURIComponent(file.name),
-    },
-    body: file,
-  })
-  if (!r.ok) throw new Error(await errorText(r))
-  return (await r.json()) as DocText
-}
 
 /** A streamed chat completion: yields each event until [DONE] or the end of the stream. */
 export async function* chat(body: ChatRequest, signal: AbortSignal): AsyncGenerator<ChatChunk> {

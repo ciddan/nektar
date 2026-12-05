@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 
 use clap::Parser;
-use nektar_server::{BUILTIN_MODEL_LIST, Config, default_model_lists, default_models_dirs};
+use nektar_server::{
+    BUILTIN_MODEL_LIST, Config, FlmPaths, default_model_lists, default_models_dirs,
+};
 
 /// nektar's server: the chat page, and its API in front of FastFlowLM's `flm serve`.
 #[derive(Parser)]
@@ -48,6 +50,10 @@ struct Args {
     #[arg(long)]
     all_models: bool,
 
+    /// A SearXNG instance for web search (default: DuckDuckGo's HTML results).
+    #[arg(long, value_name = "URL", env = "NEKTAR_SEARX", default_value = "")]
+    searx: String,
+
     /// The built page (web/, `pnpm build`).
     #[arg(long = "static", value_name = "DIR", env = "NEKTAR_STATIC")]
     static_dir: Option<PathBuf>,
@@ -56,13 +62,14 @@ struct Args {
 #[tokio::main]
 async fn main() {
     let args = Args::parse();
+    let flm_paths = FlmPaths::from_env();
     let model_lists = if args.model_lists.is_empty() {
-        default_model_lists()
+        default_model_lists(&flm_paths)
     } else {
         args.model_lists
     };
     let models_dirs = if args.models_dirs.is_empty() {
-        default_models_dirs(&model_lists)
+        default_models_dirs(&model_lists, &flm_paths)
     } else {
         args.models_dirs
     };
@@ -76,9 +83,11 @@ async fn main() {
         model_lists,
         models_dirs,
         flm_bin: args.flm_bin,
+        flm_paths,
         ctx: args.ctx,
         all_models: args.all_models,
         api_key: std::env::var("NEKTAR_API_KEY").unwrap_or_default(),
+        searx: args.searx,
         // Where `pnpm build` puts the page.
         static_dir: args.static_dir.unwrap_or_else(|| {
             PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../nektar/static"))
@@ -106,7 +115,7 @@ async fn main() {
                 std::process::exit(1);
             }
         }
-        () = stop_requested() => {}
+        () = stop_requested() => server.shutdown().await,
     }
 }
 

@@ -6,7 +6,8 @@ to FastFlowLM (`flm serve`), so the page and the API share one origin. Standard 
 
 Besides the proxy it answers /v1/responses (responses_shim.py: the Responses API over the
 chat API, for agents that speak only that), /web/ (web.py: the chat's web search, SearXNG
-with --searx, else DuckDuckGo) and /doc/extract (docs.py: a document's text for the chat).
+with --searx, else DuckDuckGo) and /flm/ (the Models section). The page reads documents
+itself.
 
 Streams (chat in SSE) are passed through chunk by chunk. A confirmed client reset
 or failed response write closes upstream. A client that only closes its request
@@ -17,17 +18,18 @@ import argparse, hmac, http.client, ipaddress, json, os, secrets, signal, sys, t
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 if __package__:
-    from . import docs, flm, model_library, model_pulls, model_removal, responses_shim, web
+    from . import flm, model_library, model_pulls, model_removal, responses_shim, web
 else:   # run as a script: python3 nektar/server.py
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import docs, flm, model_library, model_pulls, model_removal, responses_shim, web   # noqa: E402
+    import flm, model_library, model_pulls, model_removal, responses_shim, web   # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")   # the built web app (web/, `pnpm build`)
 CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
                  ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",
                  ".ico": "image/x-icon", ".json": "application/json", ".ttf": "font/ttf",
-                 ".woff": "font/woff", ".woff2": "font/woff2", ".map": "application/json"}
+                 ".woff": "font/woff", ".woff2": "font/woff2", ".map": "application/json",
+                 ".mjs": "text/javascript; charset=utf-8", ".wasm": "application/wasm"}
 PROXIED = ("/v1/", "/health", "/profile", "/api/ps")   # answered here or by flm serve, behind the Host check
 MAX_CHAT_BODY = 64 << 20   # a chat request with pictures and documents in it
 HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "proxy-authorization", "proxy-authenticate", "host", "content-length"}
@@ -121,7 +123,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.headers.get("X-Nektar-UI") == "1"
 
     def _local_ok(self, post):
-        """page-only routes (/web/, /doc/extract) only for this page: its own Host and Origin (no DNS rebinding, no other site),
+        """page-only routes (/web/, /flm/) only for this page: its own Host and Origin (no DNS rebinding, no other site),
         and on a POST a header of its own, which a page elsewhere cannot send without a CORS
         preflight this server never grants. The caller must also be on this machine: those
         headers are the caller's to write, so once the server listens beyond loopback a remote
@@ -484,24 +486,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(502, {"error": "%s: %s" % (type(e).__name__, e)})
         return self._json(404, {"error": "no such route"})
 
-    def _doc(self):
-        """a document's text for the chat (docs.py): only this page, which sends X-Nektar-UI (a
-        page elsewhere cannot without a CORS preflight this server never grants)"""
-        if not self._local_ok(False) or not self._page_header():
-            return self._json(403, {"error": "only for the nektar page on this machine"})
-        n = int(self.headers.get("Content-Length") or 0)
-        if n <= 0:
-            return self._json(400, {"error": "empty file"})
-        if n > docs.MAX_BYTES:
-            self.close_connection = True   # the body stays unread
-            return self._json(413, {"error": "file too large (at most %d MB)" % (docs.MAX_BYTES >> 20)})
-        data = self.rfile.read(n)
-        name = urllib.parse.unquote(self.headers.get("X-File-Name") or "document")
-        try:
-            return self._json(200, docs.extract(name, data))
-        except Exception as e:   # noqa: BLE001 - a file it cannot read, said to the page
-            return self._json(400, {"error": str(e) or type(e).__name__})
-
     def _route(self):
         path = urllib.parse.urlparse(self.path).path
         if (path.startswith(PROXIED) or path == "/v1/responses") and not self._api_host_ok():
@@ -509,9 +493,7 @@ class Handler(BaseHTTPRequestHandler):
         if ((path.startswith(PROXIED) or path == "/v1/responses") and self.command not in ("GET", "HEAD")
                 and not self._origin_ok()):
             return self._origin_refused()
-        if path == "/doc/extract" and self.command == "POST":
-            self._doc()
-        elif path.startswith("/web/") and self.command == "GET":
+        if path.startswith("/web/") and self.command == "GET":
             self._web(path)
         elif path == "/v1/responses" and self.command == "POST":
             try:
@@ -580,8 +562,8 @@ def main():
                          "reverse proxy or a tunnel name (repeatable; or NEKTAR_ALLOWED_HOSTS; '*' accepts any)")
     ap.add_argument("--allow-remote-ui", action="store_true",
                     default=os.environ.get("NEKTAR_ALLOW_REMOTE_UI") == "1",
-                    help="let a caller on another machine use the page-only routes (/web/, /doc/extract): "
-                         "they fetch web pages and read files, and are answered only to this machine unless "
+                    help="let a caller on another machine use the page-only routes (/web/, /flm/): "
+                         "they fetch web pages and manage models, and are answered only to this machine unless "
                          "this is set (or NEKTAR_ALLOW_REMOTE_UI=1)")
     a = ap.parse_args()
     web.SEARX = a.searx
@@ -599,7 +581,7 @@ def main():
     Handler.session_token = secrets.token_urlsafe(32)
     if a.allow_remote_ui and a.host.strip("[]").lower() not in LOOPBACK:
         print("WARNING: --allow-remote-ui: any machine that can reach %s:%d can use the web search "
-              "and document reader here, with no key" % (a.host, a.port), file=sys.stderr)
+              "and the Models section here, with no key" % (a.host, a.port), file=sys.stderr)
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     srv.daemon_threads = True
     Handler.port = srv.server_address[1]  # the one the system gave, for --port 0

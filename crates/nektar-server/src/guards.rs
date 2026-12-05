@@ -109,6 +109,43 @@ pub async fn check_api_caller(request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
+/// A request from nektar's own page on this machine: the caller is local, and it names this
+/// server exactly as the page does, in its Host and in its Origin when it sends one. For the
+/// routes that fetch web pages and manage FLM's models, which only the page may use.
+pub fn is_from_page(app: &App, headers: &HeaderMap, peer: SocketAddr) -> bool {
+    if !peer_is_local(peer) {
+        return false;
+    }
+    let hosts = [
+        format!("127.0.0.1:{}", app.port),
+        format!("localhost:{}", app.port),
+    ];
+    let Some(host) = header_str(headers, header::HOST) else {
+        return false;
+    };
+    if !hosts.iter().any(|h| h == host) {
+        return false;
+    }
+    match header_str(headers, header::ORIGIN) {
+        None => true,
+        Some(origin) => hosts.iter().any(|h| origin == format!("http://{h}")),
+    }
+}
+
+/// The header only nektar's page sends. A page elsewhere can't send it without a CORS preflight,
+/// which this server never grants.
+pub fn has_page_header(headers: &HeaderMap) -> bool {
+    headers.get("x-nektar-ui").is_some_and(|v| v == "1")
+}
+
+/// The 403 for a request that isn't from the page.
+pub fn not_from_page() -> Response {
+    reply(
+        StatusCode::FORBIDDEN,
+        json!({"error": "only for the nektar page on this machine"}),
+    )
+}
+
 /// The Authorization header for FLM, from the page's session cookie: only for a caller on this
 /// machine, under a loopback name, from a loopback origin that matches its Host. A request that
 /// brings its own credentials keeps them.

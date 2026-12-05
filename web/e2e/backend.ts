@@ -2,7 +2,8 @@
 // the FLM at `flmUrl`. Two backends take the same options while the server moves from Python to
 // Rust: NEKTAR_E2E_SERVER=rust picks the Rust one (target/debug/nektar-server, built by
 // global-setup.ts), python or nothing the Python one. The contract: given --port 0, it takes a
-// free port and names it in a first line "nektar: http://HOST:PORT".
+// free port and names it in a first line "nektar: http://HOST:PORT". Both run the stand-in `flm`
+// command, target/debug/fake-flm-cli.
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
@@ -82,7 +83,7 @@ export async function startBackend(flmUrl: string, dir: string): Promise<Backend
   // port 0: the system picks a free one, and the backend names it in its startup line
   const args = ['--port', '0', '--backend', flmUrl]
   args.push('--model-list', modelList, '--models-dir', modelsDir)
-  args.push('--flm-bin', join(REPO, 'tests', 'fake_flm_cli.py'))
+  args.push('--flm-bin', join(REPO, 'target', 'debug', 'fake-flm-cli'))
   const [command, commandArgs] =
     SERVER === 'rust'
       ? [

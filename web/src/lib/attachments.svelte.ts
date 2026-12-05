@@ -1,13 +1,13 @@
-// What the user has attached to the message they are writing: pictures, read in the browser,
-// and documents, read by the server. Both go with the next message sent.
-import * as api from './api'
+// What the user has attached to the message they are writing: pictures and documents, both read
+// here in the page (documents.ts). Both go with the next message sent.
 import type { Doc, Msg } from './convs.svelte'
+import { readDocument } from './documents'
 import { engine, readsImages, refresh } from './engine.svelte'
 
 /** the longer side of an attached picture: larger ones are scaled down before sending */
 const IMAGE_SIDE = 1280
 
-/** what the file picker offers for documents (the server reads these, see docs.py) */
+/** what the file picker offers for documents (see documents.ts) */
 export const DOC_TYPES =
   '.pdf,.docx,.odt,.pptx,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.html,.htm,.xml,.log,.yaml,.yml,' +
   '.toml,.ini,.py,.js,.ts,.c,.h,.cpp,.java,.go,.rs,.sh,.sql,.tex,.rst,.srt,text/*'
@@ -86,7 +86,7 @@ export async function addImages(files: File[], say: (message: string) => void) {
   }
 }
 
-/** Attaches documents; each shows as reading until the server has its text. */
+/** Attaches documents; each shows as reading until its text is read. */
 export async function addDocs(files: File[], say: (message: string) => void) {
   await Promise.all(
     files.map(async (file) => {
@@ -103,7 +103,7 @@ export async function addDocs(files: File[], say: (message: string) => void) {
       // the reactive copy, to fill in once read (gone if the user removed it meanwhile)
       const doc = () => attachments.docs.find((d) => d.id === id)
       try {
-        const read = await api.extractDoc(file)
+        const read = await readDocument(file)
         const d = doc()
         if (!d) return
         Object.assign(d, {

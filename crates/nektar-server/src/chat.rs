@@ -19,6 +19,7 @@ use serde_json::Value;
 
 use crate::flm::{Outcome, UsageSniffer, translate};
 use crate::guards::session_auth;
+use crate::removal::Admission;
 use crate::upstream::relay;
 use crate::{App, json};
 
@@ -44,6 +45,10 @@ pub async fn chat(
     };
     let request = translate(request);
     let model = request.get("model").cloned().unwrap_or(Value::Null);
+    let admission = match app.removal.admit(model.as_str()) {
+        Ok(admission) => admission,
+        Err(refusal) => return refusal,
+    };
     let body = Bytes::from(serde_json::to_vec(&request).expect("a JSON object serializes"));
 
     let auth = session_auth(&app, &parts.headers, peer);
@@ -51,7 +56,7 @@ pub async fn chat(
         .uri
         .path_and_query()
         .map_or("/v1/chat/completions", |p| p.as_str());
-    let turn = Turn::begin(app.clone(), model);
+    let turn = Turn::begin(app.clone(), model, admission);
     match app
         .upstream
         .send(Method::POST, path, &parts.headers, body, auth)
@@ -73,6 +78,8 @@ pub async fn chat(
 /// One chat request in flight. Dropped before it ends, it ends as cancelled: the page went away.
 struct Turn {
     app: Arc<App>,
+    /// held while the reply is in flight, so a removal can't take its model away
+    _admission: Admission,
     model: Value,
     started: Instant,
     usage: UsageSniffer,
@@ -80,10 +87,11 @@ struct Turn {
 }
 
 impl Turn {
-    fn begin(app: Arc<App>, model: Value) -> Self {
+    fn begin(app: Arc<App>, model: Value, admission: Admission) -> Self {
         app.activity.begin(model.as_str());
         Self {
             app,
+            _admission: admission,
             model,
             started: Instant::now(),
             usage: UsageSniffer::default(),

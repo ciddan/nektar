@@ -14,9 +14,11 @@ use percent_encoding::percent_decode_str;
 use crate::App;
 use crate::guards::{SESSION_COOKIE, gets_session_cookie};
 
-const CONTENT_TYPES: [(&str, &str); 11] = [
+const CONTENT_TYPES: [(&str, &str); 13] = [
     ("html", "text/html; charset=utf-8"),
     ("js", "text/javascript; charset=utf-8"),
+    ("mjs", "text/javascript; charset=utf-8"),
+    ("wasm", "application/wasm"),
     ("css", "text/css; charset=utf-8"),
     ("svg", "image/svg+xml"),
     ("png", "image/png"),
