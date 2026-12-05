@@ -349,6 +349,9 @@ button {
   position: relative;
 }
 .top {
+  position: relative;
+  z-index: 3;
+  container-type: inline-size;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -378,6 +381,23 @@ button {
 }
 .top__spacer {
   flex: 1;
+}
+.top__model {
+  position: relative;
+  min-width: 0;
+}
+.top .prompt-picker {
+  min-width: 0;
+}
+.top .chip {
+  max-width: 100%;
+}
+.top .chip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.top .prompt-picker .chip > span {
+  max-width: 15ch;
 }
 .chip {
   display: inline-flex;
@@ -462,13 +482,48 @@ button {
   inset: 0;
   display: grid;
   place-items: center;
-  padding-bottom: 90px;
+  container-type: inline-size;
+  padding: 0 20px 90px;
 }
 .app[data-chat='on'] .empty {
   display: none;
 }
 .picker {
   position: relative;
+}
+.pickers {
+  --pickers-width: min(660px, 100cqw);
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 16px;
+  width: var(--pickers-width);
+}
+.pickers .picker__btn {
+  width: 100%;
+}
+.pickers .picker__btn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pickers .menu {
+  left: 0;
+  transform: none;
+  max-width: var(--pickers-width);
+}
+.pickers .prompt-picker .menu {
+  width: 380px;
+  left: auto;
+  right: 0;
+}
+.pickers .menu.open {
+  animation: none;
+}
+@container (max-width: 440px) {
+  .pickers {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
 }
 .picker__btn {
   display: flex;
@@ -599,11 +654,14 @@ button {
   animation: none;
 }
 .menu--top {
-  top: auto;
-  bottom: calc(100% + 8px);
+  top: calc(100% + 8px);
   left: auto;
   right: 0;
   transform: none;
+  max-width: calc(100cqw - 16px);
+}
+.top__model .menu--top {
+  max-width: min(520px, 54cqw);
 }
 
 .thread {
@@ -1254,6 +1312,27 @@ code.inl {
 }
 .app[data-chat='on'][data-view='chat'] .top .chat-only {
   display: inline-flex;
+}
+@container (max-width: 825px) {
+  .app[data-chat='on'][data-view='chat'] .top .chat-only {
+    display: none;
+  }
+}
+@container (max-width: 570px) {
+  .top .top__brand,
+  .top .top__sep,
+  .app[data-chat='on'] .top .pill {
+    display: none;
+  }
+}
+@container (max-width: 420px) {
+  .top .chip {
+    gap: 5px;
+    padding: 0 8px;
+  }
+  .top .chip > span {
+    display: none;
+  }
 }
 .top__meta {
   font-size: 12.5px;

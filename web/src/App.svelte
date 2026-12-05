@@ -12,6 +12,7 @@
   import TopBar from './lib/TopBar.svelte'
   import Chat from './views/Chat.svelte'
   import Monitor from './views/Monitor.svelte'
+  import Prompts from './views/Prompts.svelte'
   import Settings from './views/Settings.svelte'
 
   let navOpen = $state(false)
@@ -50,6 +51,9 @@
   <main class="main">
     <TopBar ontogglenav={toggleNav} />
     <section class="view" class:is-active={route.view === 'chat'}><Chat /></section>
+    {#if route.view === 'prompts'}
+      <section class="view is-active"><Prompts /></section>
+    {/if}
     {#if route.view === 'monitor'}
       <section class="view is-active"><Monitor /></section>
     {/if}

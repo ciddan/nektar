@@ -1,4 +1,5 @@
 // The page's settings, kept in this browser.
+import { migratePrompt, prompts } from './prompts.svelte'
 import { load, save } from './util'
 
 export interface Settings {
@@ -14,8 +15,8 @@ export interface Settings {
   thinkOpenLive: boolean
   /** web search on */
   web: boolean
-  /** the system prompt: sent first in every chat; empty: none */
-  sys: string
+  /** The last system prompt chosen, used by new chats. */
+  promptId: string | null
   theme: 'dark' | 'light'
   /** the hummingbird on top of the message box */
   mascot: boolean
@@ -30,16 +31,26 @@ const DEFAULTS: Settings = {
   model: null,
   thinkOpenLive: true,
   web: false,
-  sys: '',
+  promptId: null,
   theme: 'dark',
   mascot: true,
 }
 
-export const settings: Settings = $state({ ...DEFAULTS, ...load<Partial<Settings>>(KEY) })
+const { sys, ...stored } = load<Partial<Settings> & { sys?: string }>(KEY) ?? {}
+export const legacyPromptId = sys?.trim() ? migratePrompt(sys) : null
+let keepLegacy = !!legacyPromptId && !prompts.saved
+export const settings: Settings = $state({
+  ...DEFAULTS,
+  ...stored,
+  promptId: stored.promptId === undefined ? legacyPromptId : stored.promptId,
+})
 
 $effect.root(() => {
   $effect(() => {
-    save(KEY, $state.snapshot(settings))
+    const snapshot = $state.snapshot(settings)
+    // Keep the original text if the library could not be written.
+    if (keepLegacy && prompts.saved) keepLegacy = false
+    save(KEY, keepLegacy ? { ...snapshot, sys } : snapshot)
   })
   $effect(() => {
     document.documentElement.dataset.theme = settings.theme

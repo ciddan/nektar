@@ -11,6 +11,7 @@ import {
   type WebStep,
 } from './convs.svelte'
 import { readsImages } from './engine.svelte'
+import { findPrompt } from './prompts.svelte'
 import { settings } from './settings.svelte'
 
 export type Phase = 'idle' | 'reading' | 'thinking' | 'writing' | 'searching' | 'error' | 'stopped'
@@ -245,7 +246,7 @@ async function generate(cont: boolean) {
     a.steps = []
     a.sources = []
   }
-  msgs = withSystemPrompt(msgs, settings.sys)
+  msgs = withSystemPrompt(msgs, findPrompt(cur.promptId)?.text ?? '')
 
   const body: ChatRequest = {
     model,

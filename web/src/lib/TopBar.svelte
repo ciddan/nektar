@@ -4,6 +4,7 @@
   import { exportJson, exportMarkdown } from './export'
   import Icon from './Icon.svelte'
   import ModelMenu from './ModelMenu.svelte'
+  import PromptPicker from './PromptPicker.svelte'
   import { route } from './router.svelte'
   import { settings } from './settings.svelte'
   import { fmt, nf, pretty } from './util'
@@ -14,7 +15,7 @@
   let exportOpen = $state(false)
   const canExport = $derived(route.view === 'chat' && !!store.cur?.messages.length)
 
-  const TITLES = { chat: '', monitor: 'Monitor', settings: 'Settings' }
+  const TITLES = { chat: '', prompts: 'Prompts', monitor: 'Monitor', settings: 'Settings' }
   const title = $derived(route.view === 'chat' ? (store.cur?.title ?? 'New chat') : TITLES[route.view])
 
   const PILL: Record<Phase, { s: string; text: string }> = {
@@ -70,21 +71,27 @@
       </div>
     </span>
   {/if}
-  <span style="position:relative">
-    <button
-      class="chip"
-      onclick={(e) => {
-        e.stopPropagation()
-        menuOpen = !menuOpen
-      }}
-    >
-      <Icon name="chip" size="sm" /><span>{settings.model ? pretty(settings.model) : 'Choose a model'}</span><Icon
-        name="chev"
-        size="sm"
-      />
-    </button>
-    <ModelMenu open={menuOpen} top onpick={() => (menuOpen = false)} />
-  </span>
+  {#if route.view === 'chat' && store.cur?.messages.length}
+    <span class="top__model">
+      <button
+        class="chip"
+        aria-label={'Model: ' + (settings.model ? pretty(settings.model) : 'Choose a model')}
+        aria-expanded={menuOpen}
+        title={settings.model ? pretty(settings.model) : 'Choose a model'}
+        onclick={(e) => {
+          e.stopPropagation()
+          menuOpen = !menuOpen
+        }}
+      >
+        <Icon name="chip" size="sm" /><span>{settings.model ? pretty(settings.model) : 'Choose a model'}</span><Icon
+          name="chev"
+          size="sm"
+        />
+      </button>
+      <ModelMenu open={menuOpen} top onpick={() => (menuOpen = false)} />
+    </span>
+    <PromptPicker top />
+  {/if}
   <span class="pill" data-s={pill.s}><i></i><span>{pill.text}</span></span>
   <span class="top__meta chat-only">
     {#if chat.busy}

@@ -17,6 +17,7 @@
   import Icon from '../lib/Icon.svelte'
   import Mascot from '../lib/mascot/Mascot.svelte'
   import ModelMenu from '../lib/ModelMenu.svelte'
+  import PromptPicker from '../lib/PromptPicker.svelte'
   import { settings } from '../lib/settings.svelte'
   import { pretty } from '../lib/util'
 
@@ -149,20 +150,23 @@
 
 <div class="stage" bind:this={stage} {onscroll}>
   <div class="empty">
-    <div class="picker">
-      <button
-        class="picker__btn"
-        onclick={(e) => {
-          e.stopPropagation()
-          pickerOpen = !pickerOpen
-        }}
-      >
-        <Icon name="chip" /><span>{settings.model ? pretty(settings.model) : 'Choose a model'}</span><Icon
-          name="chev"
-          size="sm"
-        />
-      </button>
-      <ModelMenu open={pickerOpen} onpick={() => (pickerOpen = false)} />
+    <div class="pickers">
+      <div class="picker">
+        <button
+          class="picker__btn"
+          onclick={(e) => {
+            e.stopPropagation()
+            pickerOpen = !pickerOpen
+          }}
+        >
+          <Icon name="chip" /><span>{settings.model ? pretty(settings.model) : 'Choose a model'}</span><Icon
+            name="chev"
+            size="sm"
+          />
+        </button>
+        <ModelMenu open={pickerOpen} onpick={() => (pickerOpen = false)} />
+      </div>
+      <PromptPicker />
     </div>
   </div>
   <div class="thread">

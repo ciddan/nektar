@@ -74,14 +74,8 @@
           </div>
         </div>
         <div class="field">
-          <span>System prompt <small>sent first in every chat; empty: none</small></span>
-          <textarea
-            class="area"
-            rows="5"
-            spellcheck="false"
-            placeholder="You are a helpful assistant..."
-            bind:value={settings.sys}
-          ></textarea>
+          <span>System prompts</span>
+          <a class="settings-link" href="#prompts">Manage prompts…</a>
         </div>
       </div>
 
@@ -116,3 +110,10 @@
     </div>
   </div>
 </div>
+
+<style>
+  .settings-link {
+    color: var(--accent-text);
+    text-underline-offset: 3px;
+  }
+</style>

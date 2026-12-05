@@ -1,5 +1,6 @@
 // A conversation saved as a file: Markdown to read, JSON to keep or process.
 import type { Conv } from './convs.svelte'
+import { findPrompt, promptName } from './prompts.svelte'
 
 /** A file name from the conversation's title: lower case, words joined by dashes. */
 function fileName(conv: Conv, ext: string): string {
@@ -41,6 +42,13 @@ export function exportJson(conv: Conv, model: string | null) {
     ...(m.reasoning ? { reasoning: m.reasoning } : {}),
     ...(m.docs?.length ? { documents: m.docs.map((d) => d.name) } : {}),
   }))
-  const body = { title: conv.title, model, exported: new Date().toISOString(), messages }
+  const prompt = findPrompt(conv.promptId)
+  const body = {
+    title: conv.title,
+    model,
+    systemPrompt: prompt ? { name: promptName(prompt), text: prompt.text } : null,
+    exported: new Date().toISOString(),
+    messages,
+  }
   download(fileName(conv, 'json'), JSON.stringify(body, null, 2) + '\n', 'application/json')
 }

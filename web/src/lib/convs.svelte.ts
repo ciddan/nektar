@@ -1,5 +1,7 @@
 // Conversations, kept in this browser.
 import type { Source } from './markdown'
+import { findPrompt } from './prompts.svelte'
+import { legacyPromptId, settings } from './settings.svelte'
 import { load, save } from './util'
 
 export interface Stats {
@@ -54,13 +56,23 @@ export interface Conv {
   title: string
   t: number
   messages: Msg[]
+  promptId?: string | null
 }
 
 const KEY = 'nektar.convs'
 const MAX = 100
+const convs = load<Conv[]>(KEY) ?? []
+
+// Older chats used the global prompt. Give them its migrated ID before saving the new settings.
+if (legacyPromptId && convs.some((c) => c.promptId === undefined)) {
+  for (const c of convs) {
+    if (c.promptId === undefined) c.promptId = legacyPromptId
+  }
+  save(KEY, convs)
+}
 
 export const store = $state({
-  convs: load<Conv[]>(KEY) ?? [],
+  convs,
   cur: null as Conv | null,
 })
 
@@ -76,8 +88,16 @@ export function newConv(): Conv {
     title: 'New chat',
     t: Date.now(),
     messages: [],
+    promptId: findPrompt(settings.promptId)?.id ?? null,
   }
   return store.cur
+}
+
+export function choosePrompt(id: string | null) {
+  if (!store.cur) return
+  store.cur.promptId = id
+  settings.promptId = id
+  if (store.convs.includes(store.cur)) saveConvs()
 }
 
 export function openConv(id: string) {

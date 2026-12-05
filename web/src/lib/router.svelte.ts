@@ -1,7 +1,6 @@
-// The views, named by the address's hash (#chat, #monitor, #settings).
-export type View = 'chat' | 'monitor' | 'settings'
-
-const VIEWS: View[] = ['chat', 'monitor', 'settings']
+// The views, named by the address's hash.
+const VIEWS = ['chat', 'prompts', 'monitor', 'settings'] as const
+export type View = (typeof VIEWS)[number]
 
 const fromHash = (): View => {
   const v = location.hash.slice(1) as View

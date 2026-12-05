@@ -3,9 +3,9 @@ import { TEXT_MODEL, chooseModel, lastReply, openConversation, send } from './he
 
 test('choose a model and chat', async ({ page, app, flm }) => {
   await page.goto(app)
-  await page.locator('.picker__btn').click()
+  await page.getByRole('button', { name: 'Choose a model' }).click()
   await page.locator('.menu.open .menu__item', { hasText: 'Qwen3:0.6b' }).click()
-  await expect(page.locator('.picker__btn')).toContainText('Qwen3:0.6b')
+  await expect(page.getByRole('button', { name: 'Qwen3:0.6b' })).toBeVisible()
 
   await send(page, 'hello')
   await expect(page.locator('.msg-user')).toHaveText('hello')
@@ -73,7 +73,7 @@ test('conversations survive a reload', async ({ page, app }) => {
 
 test('says so when flm serve is not answering', async ({ page, appWithoutFlm }) => {
   await page.goto(appWithoutFlm)
-  await page.locator('.picker__btn').click()
+  await page.getByRole('button', { name: 'Choose a model' }).click()
   await expect(page.locator('.menu.open')).toContainText('flm serve is not answering')
   await send(page, 'anyone there?')
   await expect(page.locator('.hint')).toContainText('flm serve is not answering')
