@@ -1,3 +1,16 @@
+nektar
+Copyright 2026 Mikael Selander
+
+This product is a modified fork of colibri (https://github.com/JustVugg/colibri),
+taken at commit 2a89b1d (3 December 2026). The files in nektar/ come from colibri's
+ui/ directory and have been modified: colibri's inference engines, Models page, agent
+launcher, desktop app and setup tooling were removed, and the server and page were
+changed to work with FastFlowLM's server.
+
+colibri's original NOTICE follows.
+
+----------------------------------------------------------------------
+
 colibri
 Copyright 2026 Vincenzo Fornaro
 

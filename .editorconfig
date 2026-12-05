@@ -8,14 +8,8 @@ trim_trailing_whitespace = true
 indent_style = space
 indent_size = 4
 
-[*.{c,h,cu}]
-indent_size = 4
-
 [*.{ts,tsx,js,json,css}]
 indent_size = 2
-
-[Makefile]
-indent_style = tab
 
 [*.yml]
 indent_size = 2
