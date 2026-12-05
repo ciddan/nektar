@@ -59,7 +59,6 @@ export const test = base.extend<Fixtures>({
       NEKTAR_PORT: String(port),
       NEKTAR_BACKEND: flm.url,
       NEKTAR_FLM_BIN: join(REPO, 'target', 'debug', 'fake-flm-cli'),
-      NEKTAR_STATIC: join(REPO, 'nektar', 'static'),
       FLM_CONFIG_PATH: modelList,
       FLM_MODEL_PATH: dir,
       XDG_CONFIG_HOME: folder('config'),

@@ -5,7 +5,6 @@
   import Icon from './Icon.svelte'
   import { go } from './router.svelte'
   import { settings } from './settings.svelte'
-  import { LOC } from './util'
 
   let { onclose }: { onclose: () => void } = $props()
 
@@ -23,8 +22,8 @@
 
   const when = (c: Conv) =>
     group(c.t) === 'Earlier'
-      ? new Date(c.t).toLocaleDateString(LOC)
-      : new Date(c.t).toLocaleTimeString(LOC, { hour: '2-digit', minute: '2-digit' })
+      ? new Date(c.t).toLocaleDateString()
+      : new Date(c.t).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
 
   const matches = (c: Conv, q: string) =>
     !q || c.title.toLowerCase().includes(q) || c.messages.some((m) => m.content.toLowerCase().includes(q))

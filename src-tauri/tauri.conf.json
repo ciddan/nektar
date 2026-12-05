@@ -8,6 +8,10 @@
     "beforeDevCommand": {
       "script": "pnpm dev --strictPort",
       "cwd": "../web"
+    },
+    "beforeBuildCommand": {
+      "script": "pnpm build",
+      "cwd": "../web"
     }
   },
   "app": {

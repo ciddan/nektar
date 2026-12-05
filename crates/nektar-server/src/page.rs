@@ -10,6 +10,11 @@ use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use percent_encoding::percent_decode_str;
+// The dependency is used only when the page is compiled into the binary.
+#[cfg(debug_assertions)]
+use rust_embed as _;
+#[cfg(not(debug_assertions))]
+use rust_embed::RustEmbed;
 
 use crate::App;
 use crate::guards::{SESSION_COOKIE, gets_session_cookie};
@@ -30,17 +35,28 @@ const CONTENT_TYPES: [(&str, &str); 13] = [
     ("map", "application/json"),
 ];
 
+#[cfg(not(debug_assertions))]
+#[derive(RustEmbed)]
+#[folder = "../../web/dist/"]
+struct BuiltPage;
+
 /// A file of the built page, by its URL path.
 pub async fn serve(app: &App, path: &str, headers: &HeaderMap, peer: SocketAddr) -> Response {
-    let root = &app.config.static_dir;
-    if !root.join("index.html").is_file() {
-        return not_built();
-    }
-    let Some(file) = resolve(root, path) else {
+    let Ok(path) = percent_decode_str(path).decode_utf8() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Ok(body) = tokio::fs::read(&file).await else {
-        return StatusCode::NOT_FOUND.into_response();
+    let relative = match path.trim_start_matches('/') {
+        "" => "index.html",
+        relative => relative,
+    };
+    let asset = match app.config.static_dir.as_deref() {
+        Some(root) => from_disk(root, relative).await,
+        None => built_asset(relative).await,
+    };
+    let (body, file) = match asset {
+        Ok(asset) => asset,
+        Err(StatusCode::SERVICE_UNAVAILABLE) => return not_built(),
+        Err(status) => return status.into_response(),
     };
 
     let extension = file
@@ -62,7 +78,7 @@ pub async fn serve(app: &App, path: &str, headers: &HeaderMap, peer: SocketAddr)
         "no-store"
     };
 
-    let mut response = Response::new(Body::from(body));
+    let mut response = Response::new(body);
     let response_headers = response.headers_mut();
     response_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     response_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(caching));
@@ -78,13 +94,31 @@ pub async fn serve(app: &App, path: &str, headers: &HeaderMap, peer: SocketAddr)
     response
 }
 
+#[cfg(debug_assertions)]
+async fn built_asset(relative: &str) -> Result<(Body, PathBuf), StatusCode> {
+    let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/dist"));
+    from_disk(root, relative).await
+}
+
+#[cfg(not(debug_assertions))]
+async fn built_asset(relative: &str) -> Result<(Body, PathBuf), StatusCode> {
+    let asset = BuiltPage::get(relative).ok_or(StatusCode::NOT_FOUND)?;
+    Ok((Body::from(asset.data), PathBuf::from(relative)))
+}
+
+async fn from_disk(root: &Path, relative: &str) -> Result<(Body, PathBuf), StatusCode> {
+    if !root.join("index.html").is_file() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let file = resolve(root, relative).ok_or(StatusCode::NOT_FOUND)?;
+    let data = tokio::fs::read(&file)
+        .await
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    Ok((Body::from(data), file))
+}
+
 /// The file a URL path names, if it is inside `root`.
-fn resolve(root: &Path, path: &str) -> Option<PathBuf> {
-    let path = percent_decode_str(path).decode_utf8().ok()?;
-    let relative = match path.trim_start_matches('/') {
-        "" => "index.html",
-        relative => relative,
-    };
+fn resolve(root: &Path, relative: &str) -> Option<PathBuf> {
     let root = root.canonicalize().ok()?;
     let file = root.join(relative).canonicalize().ok()?;
     (file.starts_with(&root) && file.is_file()).then_some(file)

@@ -1,16 +1,10 @@
-// Before the browser tests: build the stand-in `flm` command, and the Rust server when the tests
-// run against it.
+// Build the server and the stand-in `flm` command for the browser tests.
 import { execFileSync } from 'node:child_process'
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { SERVER } from './backend'
+import { REPO } from './backend'
 
 export default function globalSetup() {
-  const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
-  const packages =
-    SERVER === 'rust' ? ['-p', 'fake-flm', '-p', 'nektar-server'] : ['-p', 'fake-flm']
-  execFileSync('cargo', ['build', '--quiet', ...packages], {
-    cwd: repo,
+  execFileSync('cargo', ['build', '--quiet', '-p', 'fake-flm', '-p', 'nektar-server'], {
+    cwd: REPO,
     stdio: 'inherit',
   })
 }

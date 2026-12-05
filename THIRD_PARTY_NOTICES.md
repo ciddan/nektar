@@ -1,5 +1,21 @@
 # Third-party notices
 
+## Rust dependencies
+
+The Rust dependencies of the desktop app and headless server on x86-64 Linux, including their
+license texts, are listed in [licenses/RUST-DEPENDENCIES.md](licenses/RUST-DEPENDENCIES.md).
+The upstream notice for the native code bundled by `aws-lc-sys` 0.47.0 is in
+[licenses/AWS-LC.txt](licenses/AWS-LC.txt).
+
+Regenerate the list from the repository root with `cargo-about` (built with its `cli` feature)
+and check the dependency licenses with `cargo-deny`.
+
+```bash
+cargo about generate --locked --offline --fail -o licenses/RUST-DEPENDENCIES.md licenses/rust-notices.hbs
+sed -i 's/[[:space:]]\+$//; ${/^$/d;}' licenses/RUST-DEPENDENCIES.md
+cargo deny --locked check licenses
+```
+
 ## Strata (MIT)
 
 The page's chat components (sidebar, model menu, tool summary, artifact card, preview panel)

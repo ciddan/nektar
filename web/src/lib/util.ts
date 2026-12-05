@@ -11,14 +11,12 @@ export const esc = (s: unknown): string =>
 export const webUrl = (u: unknown): string =>
   /^https?:\/\//i.test(String(u ?? '')) ? String(u) : '#'
 
-export const LOC = navigator.language || 'en-US'
-
 /** A number with `d` decimals. */
 export const fmt = (v: number, d = 1): string =>
-  Number(v).toLocaleString(LOC, { minimumFractionDigits: d, maximumFractionDigits: d })
+  Number(v).toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d })
 
 /** A whole number with digit grouping. */
-export const nf = (n: number): string => Number(n).toLocaleString(LOC)
+export const nf = (n: number): string => Number(n).toLocaleString()
 
 /** A model id as a name: qwen3.6-hauhau:35b-a3b -> Qwen3.6-Hauhau:35b-A3b */
 export const pretty = (id: string | null | undefined): string =>

@@ -55,8 +55,8 @@ pub struct Config {
     pub all_models: bool,
     /// FLM's API key, added to the page's requests; empty: none
     pub api_key: String,
-    /// the built page
-    pub static_dir: PathBuf,
+    /// serve the page from this directory instead of the default assets
+    pub static_dir: Option<PathBuf>,
     /// a SearXNG instance for web search; empty: DuckDuckGo
     pub searx: String,
 }
@@ -71,7 +71,7 @@ impl Config {
     ///
     /// - `NEKTAR_PORT` (8790), `NEKTAR_BACKEND` (FLM's address), `NEKTAR_API_KEY`
     /// - `NEKTAR_FLM_BIN` (`flm`), `FLM_CONFIG_PATH` and `FLM_MODEL_PATH`, as FLM reads them
-    /// - `NEKTAR_SEARX` (none: DuckDuckGo), `NEKTAR_STATIC` (where `pnpm build` puts the page)
+    /// - `NEKTAR_SEARX` (none: DuckDuckGo), `NEKTAR_STATIC` (optional page directory override)
     ///
     /// An unset or empty variable takes the default; a port that isn't a number is an error.
     pub fn from_env() -> Result<Self, String> {
@@ -96,15 +96,10 @@ impl Config {
             ctx: 0,
             all_models: false,
             api_key: var("NEKTAR_API_KEY").unwrap_or_default(),
-            static_dir: var("NEKTAR_STATIC").map_or_else(default_static_dir, PathBuf::from),
+            static_dir: var("NEKTAR_STATIC").map(PathBuf::from),
             searx: var("NEKTAR_SEARX").unwrap_or_default(),
         })
     }
-}
-
-/// Where `pnpm build` puts the page, in this source tree.
-pub fn default_static_dir() -> PathBuf {
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../nektar/static"))
 }
 
 /// What the routes share.

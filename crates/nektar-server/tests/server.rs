@@ -85,9 +85,11 @@ async fn nektar_with(options: Options) -> Nektar {
         ctx: options.ctx,
         all_models: options.all_models,
         api_key: String::new(),
-        static_dir: options
-            .static_dir
-            .unwrap_or_else(|| dir.path().join("static")),
+        static_dir: Some(
+            options
+                .static_dir
+                .unwrap_or_else(|| dir.path().join("static")),
+        ),
         searx: options.searx.unwrap_or_default(),
     };
     let server = nektar_server::start(config).await.unwrap();

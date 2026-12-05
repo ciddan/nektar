@@ -46,7 +46,7 @@ struct Args {
     #[arg(long, value_name = "URL")]
     searx: Option<String>,
 
-    /// The built page (default: where web/'s `pnpm build` puts it).
+    /// Serve the page from this directory (default: web/dist in debug, embedded in release).
     #[arg(long = "static", value_name = "DIR")]
     static_dir: Option<PathBuf>,
 }
@@ -77,8 +77,8 @@ async fn main() {
     if let Some(searx) = args.searx {
         config.searx = searx;
     }
-    if let Some(static_dir) = args.static_dir {
-        config.static_dir = static_dir;
+    if args.static_dir.is_some() {
+        config.static_dir = args.static_dir;
     }
     config.ctx = args.ctx;
     config.all_models = args.all_models;

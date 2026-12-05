@@ -13,7 +13,6 @@
     "fmt:check": "oxfmt --check",
     "verify": "oxfmt --check && oxlint && svelte-check --tsconfig ./tsconfig.json && tsc -p e2e",
     "e2e": "vite build && playwright test --project chromium",
-    "e2e:rust": "vite build && NEKTAR_E2E_SERVER=rust playwright test --project chromium",
     "tauri": "TAURI_APP_PATH=../src-tauri tauri",
     "icons": "node scripts/app-icon.ts ../src-tauri/icons/app-icon.png && tauri icon ../src-tauri/icons/app-icon.png -o ../src-tauri/icons --png 32,64,128,256,512",
     "app": "NEKTAR_DEV_PAGE=1 TAURI_APP_PATH=../src-tauri tauri dev",

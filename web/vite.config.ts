@@ -4,9 +4,8 @@ import { dirname, join, normalize, resolve, sep } from 'node:path'
 import { defineConfig, type Plugin, type ProxyOptions } from 'vite'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
 
-// In development the page runs on Vite's server and the API calls go to nektar's server
-// (python3 -m nektar, or cargo run -p nektar-server), which talks to flm serve. The Origin is
-// rewritten to the server's own, so its page-only routes (/web/, /flm/) accept the calls.
+// Vite sends API calls to nektar's Rust server, which talks to flm serve. The Origin is rewritten
+// to the server's own, so its page-only routes (/web/, /flm/) accept the calls.
 const SERVER = process.env.NEKTAR_SERVER ?? 'http://127.0.0.1:8790'
 const rewriteOrigin: ProxyOptions['configure'] = (proxy) => {
   proxy.on('proxyReq', (req) => {
@@ -59,8 +58,6 @@ export default defineConfig({
     ),
   },
   build: {
-    outDir: '../nektar/static', // served by nektar's server; not committed
-    emptyOutDir: true,
     target: 'es2023',
   },
 })
