@@ -149,8 +149,8 @@ the `flm` command on `PATH` (or wherever `NEKTAR_FLM_BIN` names).
   loaded, and select an installed model for chat. Download models with progress and stop a pull
   to retry later. Remove models after reviewing the disk size and any shared or dependent models.
   The catalog, downloads, and removal also work with `flm serve` stopped. llama.cpp's models are
-  registered from GGUF files on this computer, each with its run options (context, KV cache,
-  GPU or CPU, speculative decoding, other llama-server options).
+  downloaded from Hugging Face or registered from GGUF files on this computer, each with its
+  run options (context, KV cache, GPU or CPU, speculative decoding, other llama-server options).
 - **Responses API** translates `/v1/responses` to chat completions for agents such as Codex.
 
 ## llama.cpp beside FastFlowLM
@@ -177,13 +177,27 @@ They are saved in the config file's `[llama_server]` table. A change starts the 
 once no reply is in flight. Without the command, the card says so, and the rest of Nektar works
 as before. The router's output goes to `~/.local/state/nektar/llama-server.log`.
 
-Add llama.cpp's models in Nektar: Models, then llama.cpp, then **Add a model**. Pick a GGUF
-model in a folder on this computer, and optionally its projector (an `mmproj` file, which lets
-it read pictures) and a draft model. Nektar registers the files where they are, without
-copying them, and reads what it shows about each model (size, quantization, trained context,
-experts, whether it can think) from the file's header. Each model gets a folder in Nektar's
-models folder, `~/.local/share/nektar/models` (the card's setting, else `NEKTAR_LLAMA_MODELS`,
-names another), holding a `model.json`. Removing a model forgets it and leaves its files.
+Add llama.cpp's models in Nektar: Models, then llama.cpp, then **Add a model**. There are two
+ways in:
+
+- **Hugging Face.** Give a repository, `unsloth/gemma-4-26B-A4B-it-GGUF` or its address, and
+  Nektar lists its GGUF files at the repository's current commit: each quantization (a model in
+  parts counts as one), the projectors (`mmproj` files, which let a model read pictures) and the
+  drafts (`mtp` or `draft` in the name). It picks the largest quantization that leaves 2 GB of
+  what the GPU can map, and a 16-bit projector; the dialog shows the total against that memory
+  and the disk's free space. Nektar downloads the files into the models folder, from that
+  commit, one download at a time (FastFlowLM's included). A broken connection is picked up from
+  where it stopped, each file's SHA-256 is checked against Hugging Face's, and the model is
+  added when all are in. **Stop** keeps the files so far, and downloading the same model again
+  goes on from them. A gated or private repository needs `HF_TOKEN` in Nektar's environment.
+- **On this computer.** Pick a GGUF model in a folder, and optionally its projector and a draft
+  model. Nektar registers the files where they are, without copying them.
+
+Nektar reads what it shows about each model (size, quantization, trained context, experts,
+whether it can think) from the file's header. Each model gets a folder in Nektar's models
+folder, `~/.local/share/nektar/models` (the card's setting, else `NEKTAR_LLAMA_MODELS`, names
+another), holding a `model.json`, and a downloaded model's files. Removing a downloaded model
+deletes its folder; removing one from elsewhere forgets it and leaves its files.
 
 From those, Nektar writes the router's presets to `~/.local/state/nektar/llama-models.ini`, with
 each model's files and run options, and starts the router with them:
@@ -261,10 +275,12 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   arrives as an event with an `error`. Stopping a reply closes the
   connection to FLM, which stops it.
 - `/api/ps` (the loaded model) is passed through; FLM's other `/api/` routes are not reachable.
-- `/llama/models`, `/llama/files`, `/llama/models/add`, `/llama/models/remove` and
-  `/llama/models/options` are the Models view's llama.cpp section, for the page only: the
-  registry, a folder's GGUF files, adding and removing a model, and its run options. `/llama/serve`, `/llama/serve/settings` and `/llama/serve/restart` are
-  the Settings card's, like `/flm/serve`'s.
+- `/llama/models`, `/llama/files`, `/llama/models/add`, `/llama/models/remove`,
+  `/llama/models/options`, `/llama/hf` and `/llama/pull` are the Models view's llama.cpp
+  section, for the page only: the registry, a folder's GGUF files, adding and removing a model,
+  its run options, a Hugging Face repository's files, and the download from it (started,
+  followed as server-sent events, stopped). `/llama/serve`, `/llama/serve/settings` and
+  `/llama/serve/restart` are the Settings card's, like `/flm/serve`'s.
 
 ## Development
 
@@ -306,6 +322,15 @@ its format. The tests use it for the two runners together.
 
 ```bash
 cargo run -p fake-flm --bin fake-llama-server -- --port 18080
+```
+
+And a stand-in Hugging Face, `fake-hf`, serving the repositories in a folder (`DIR/owner/name/`)
+as the Hub's API does, at one made-up commit. With `--break-after`, each file's first transfer
+stops after that many bytes, as a broken connection does. Point Nektar at it with
+`NEKTAR_HF_URL`.
+
+```bash
+cargo run -p fake-flm --bin fake-hf -- --root DIR --port 18081
 ```
 
 Browser tests ([Playwright](https://playwright.dev), in `web/e2e/`) drive the built page in a real

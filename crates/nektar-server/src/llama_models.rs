@@ -33,6 +33,8 @@ const MODEL_FILE: &str = "model.json";
 pub const DEFAULT_CONTEXT: u64 = 16_384;
 /// The longest id.
 const MAX_ID: usize = 64;
+/// What a download's folder ends in, until it's installed.
+const PARTIAL: &str = ".partial";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -78,6 +80,8 @@ impl ModelFile {
 pub enum Source {
     /// files on this computer, registered where they are
     Local,
+    /// downloaded from a Hugging Face repository, at a commit, into the model's folder
+    Huggingface { repo: String, revision: String },
 }
 
 /// What a model's GGUF header says about it, read when it's added.
@@ -314,20 +318,8 @@ impl LlamaModels {
         request: &LocalModel,
         taken: impl Fn(&str) -> bool,
     ) -> Result<Registration, String> {
-        check_id(&request.id)?;
-        if taken(&request.id) {
-            return Err(format!(
-                "FastFlowLM has a model called {}. Choose another name.",
-                request.id
-            ));
-        }
+        self.check_new_id(&request.id, taken)?;
         let folder = self.store().join(&request.id);
-        if folder.join(MODEL_FILE).exists() {
-            return Err(format!(
-                "There is already a model called {}. Choose another name.",
-                request.id
-            ));
-        }
 
         let model = examine(&request.model)?;
         if model.role == Some(Role::Projector) {
@@ -411,17 +403,123 @@ impl LlamaModels {
         Ok(registration)
     }
 
-    /// Forgets a model. Files registered where they are stay there; only its folder in the
-    /// store goes.
+    /// Whether a new model can have `id`; if not, why not. `taken` says whether another
+    /// runner already has a model by that id.
+    pub fn check_new_id(&self, id: &str, taken: impl Fn(&str) -> bool) -> Result<(), String> {
+        check_id(id)?;
+        if id.ends_with(PARTIAL) {
+            return Err(format!(
+                "A name ending in {PARTIAL} is a download's. Choose another."
+            ));
+        }
+        if taken(id) {
+            return Err(format!(
+                "FastFlowLM has a model called {id}. Choose another name."
+            ));
+        }
+        if self.store().join(id).join(MODEL_FILE).exists() {
+            return Err(format!(
+                "There is already a model called {id}. Choose another name."
+            ));
+        }
+        Ok(())
+    }
+
+    /// The folder a download of `id` goes into until it's installed.
+    pub fn partial_folder(&self, id: &str) -> PathBuf {
+        self.store().join(format!("{id}{PARTIAL}"))
+    }
+
+    /// Installs a finished download: reads the model's header, writes `model.json` in the
+    /// download's folder with the files where they'll be, and renames the folder to the
+    /// model's. `files` are the downloaded files, by name, with their roles and checksums.
+    pub fn install_download(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        source: Source,
+        files: &[(Role, String, Option<String>)],
+    ) -> Result<Registration, String> {
+        let partial = self.partial_folder(id);
+        let folder = self.store().join(id);
+        if folder.exists() {
+            return Err(format!(
+                "{} is there already. Choose another name.",
+                folder.display()
+            ));
+        }
+        let mut registered = Vec::new();
+        let mut facts = None;
+        for (role, file_name, sha256) in files {
+            let path = partial.join(file_name);
+            let size = fs::metadata(&path)
+                .map_err(|e| unreadable(&path, &e))?
+                .len();
+            let architecture = match gguf::read(&path) {
+                Ok(header) => {
+                    if *role == Role::Model && facts.is_none() {
+                        facts = Some(facts_of(&header));
+                    }
+                    header.str("general.architecture").map(str::to_owned)
+                }
+                Err(e) if *role == Role::Model && facts.is_none() => {
+                    return Err(format!("{file_name} isn't a GGUF model: {e}"));
+                }
+                Err(_) => None,
+            };
+            registered.push(ModelFile {
+                role: *role,
+                path: folder.join(file_name),
+                size,
+                sha256: sha256.clone(),
+                architecture,
+            });
+        }
+        let facts = facts.ok_or("A download needs a model file.")?;
+        let name = name
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned)
+            .or_else(|| facts.name.clone())
+            .unwrap_or_else(|| id.to_owned());
+        let registration = Registration {
+            id: id.to_owned(),
+            name,
+            files: registered,
+            source,
+            options: RunOptions::for_model(&facts),
+            facts,
+            added: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+        };
+        let json = serde_json::to_vec_pretty(&registration).expect("a registration serializes");
+        let file = partial.join(MODEL_FILE);
+        write_atomically(&file, &json).map_err(|e| unwritable(&file, &e))?;
+        fs::rename(&partial, &folder).map_err(|e| unwritable(&folder, &e))?;
+        self.write_presets()?;
+        Ok(registration)
+    }
+
+    /// Forgets a model. Files registered where they are stay there, and only its folder in
+    /// the store goes; a downloaded model's folder goes with its files.
     pub fn remove(&self, id: &str) -> Result<Registration, String> {
         let model = self
             .get(id)
             .ok_or_else(|| format!("There is no llama.cpp model called {id}."))?;
         let folder = self.store().join(id);
         let file = folder.join(MODEL_FILE);
+        // first, so a model half removed is never listed
         fs::remove_file(&file).map_err(|e| unwritable(&file, &e))?;
-        // empty now, unless something else was put there, which stays
-        let _ = fs::remove_dir(&folder);
+        match model.source {
+            Source::Huggingface { .. } => {
+                fs::remove_dir_all(&folder).map_err(|e| unwritable(&folder, &e))?;
+            }
+            // empty now, unless something else was put there, which stays
+            Source::Local => {
+                let _ = fs::remove_dir(&folder);
+            }
+        }
         self.write_presets()?;
         Ok(model)
     }

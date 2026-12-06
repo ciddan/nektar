@@ -8,6 +8,11 @@
 //! - `POST /llama/models/remove {"id"}`: forgets a model, after freeing it from memory
 //! - `POST /llama/models/options {"id", "context", "kv_cache", "device", "speculative",
 //!   "extra_args"}`: sets a model's run options, while no reply uses it
+//! - `GET /llama/hf?repo=`: a Hugging Face repository's GGUF files at its latest commit, grouped
+//!   into quantizations, projectors and drafts, with the memory and disk space there are
+//! - `POST /llama/pull {"repo", "revision", "id", "name", "model", "projector", "draft"}`:
+//!   downloads the files picked and registers them; `GET /llama/pull` is the last download,
+//!   `GET /llama/pull?id=` follows one as server-sent events, `DELETE /llama/pull?id=` stops it
 //!
 //! After a change to the models the router reads their presets again; one nektar runs that
 //! doesn't answer is started again. The Settings card's routes are here too:
@@ -24,13 +29,14 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
-use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::App;
 use crate::guards::{has_page_header, is_from_page, is_page_change, not_from_page};
+use crate::hf::{self, PullRequest};
 use crate::json::{error, reply};
 use crate::llama_models::{self, Device, KvCache, LocalModel, RunOptions};
 use crate::llama_serve;
@@ -99,6 +105,7 @@ pub async fn models(
             "router_models": router_models,
             "router_error": router_error,
             "gpu_memory": system::gpu(&app.config.drm_dir).map(|gpu| gpu.mem_total_gb * 1e9),
+            "pull": app.hf_pulls.snapshot(),
         }),
     )
 }
@@ -339,7 +346,7 @@ fn listed(app: &App, id: &str) -> Option<Value> {
 /// again; one nektar runs that doesn't answer is started again, if it runs or should, and reads
 /// them as it starts. Why it couldn't start shows on the Settings card, and as the Models
 /// page's router error.
-async fn apply_presets(app: &App) -> Result<(), String> {
+pub async fn apply_presets(app: &App) -> Result<(), String> {
     if app.runners.llama().is_none() {
         return Ok(());
     }
@@ -434,4 +441,88 @@ pub async fn restart_serve(
         Err(StartError::Failed(why)) => (StatusCode::INTERNAL_SERVER_ERROR, why),
     };
     error(status, why)
+}
+
+/// `GET /llama/hf?repo=`: a repository's GGUF files, grouped, with an id to suggest, and the
+/// memory the model could use and the disk it would go on.
+pub async fn hf_lookup(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): Caller,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    if !is_from_page(&app, &headers, peer) {
+        return not_from_page();
+    }
+    let given = query(&uri).remove("repo").unwrap_or_default();
+    let repo = match hf::repo_name(&given) {
+        Ok(repo) => repo,
+        Err(why) => return error(StatusCode::BAD_REQUEST, why),
+    };
+    let found = match app.hf_pulls.hub.repo(&repo).await {
+        Ok(found) => found,
+        Err(why) => return error(StatusCode::BAD_GATEWAY, why),
+    };
+    let grouped = hf::group(&found.entries);
+    if grouped.quantizations.is_empty() {
+        return error(
+            StatusCode::NOT_FOUND,
+            format!("{repo} has no GGUF models for llama.cpp."),
+        );
+    }
+    let ram = system::meminfo().map(|(total, _)| total * 1e9);
+    let gpu = system::gpu(&app.config.drm_dir).map(|gpu| gpu.mem_total_gb * 1e9);
+    let mut answer = serde_json::to_value(&grouped).expect("a grouping serializes");
+    answer["repo"] = json!(found.name);
+    answer["revision"] = json!(found.revision);
+    answer["suggested_id"] = json!(hf::suggested_id_base(&found.name));
+    answer["ram"] = json!(ram);
+    answer["gpu_memory"] = json!(gpu);
+    answer["disk_free"] = json!(hf::disk_free(&app.llama_models.store()));
+    reply(StatusCode::OK, answer)
+}
+
+/// `/llama/pull`.
+pub async fn pull(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): Caller,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let allowed = match method {
+        Method::POST => is_page_change(&headers),
+        Method::DELETE => has_page_header(&headers),
+        _ => true,
+    };
+    if !is_from_page(&app, &headers, peer) || !allowed {
+        return not_from_page();
+    }
+    let id = query(&uri).remove("id").unwrap_or_default();
+    let result = match method {
+        Method::POST => {
+            let request = serde_json::from_slice::<PullRequest>(&body)
+                .ok()
+                .filter(|_| body.len() <= MAX_PAYLOAD);
+            let Some(request) = request else {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "Expected a JSON body with a repository, its commit, an id and the model's \
+                     files.",
+                );
+            };
+            app.hf_pulls.start(&app, request).await
+        }
+        Method::DELETE => app.hf_pulls.stop(&id),
+        _ if id.is_empty() => return reply(StatusCode::OK, app.hf_pulls.snapshot()),
+        _ => match app.hf_pulls.subscribe(&id) {
+            Ok(snapshots) => return crate::models::follow(snapshots),
+            Err(refused) => Err(refused),
+        },
+    };
+    match result {
+        Ok(snapshot) => reply(StatusCode::ACCEPTED, snapshot),
+        Err(refused) => refused.into_response(),
+    }
 }

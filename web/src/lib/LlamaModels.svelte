@@ -1,13 +1,20 @@
 <script lang="ts">
-  // The Models view's llama.cpp section: the models Nektar registered, adding one from files on
-  // this computer, and removing one. llama-server reads Nektar's presets only when it starts.
+  // The Models view's llama.cpp section: the models Nektar registered, adding one (downloaded from
+  // Hugging Face or from files on this computer), the download under way, and removing one.
   import { onMount } from 'svelte'
   import type { LlamaModel, Model } from './api'
   import AddLlamaModel from './AddLlamaModel.svelte'
   import LlamaRunOptions from './LlamaRunOptions.svelte'
   import { engine } from './engine.svelte'
   import Icon from './Icon.svelte'
-  import { llama, loadLlama, removeModel } from './llama-models.svelte'
+  import {
+    isPulling,
+    llama,
+    loadLlama,
+    pullPercent,
+    removeModel,
+    stopDownload,
+  } from './llama-models.svelte'
   import { mascotAct } from './mascot/mascot'
   import { go } from './router.svelte'
   import { settings } from './settings.svelte'
@@ -20,6 +27,13 @@
       !listing.managed &&
       !listing.router_error &&
       listing.models.some((m) => m.installed && !m.in_router),
+  )
+
+  const pull = $derived(llama.pull)
+  // an ended download's notice stays until it's dismissed
+  let dismissed = $state('')
+  const endedPull = $derived(
+    pull && !isPulling(pull) && pull.phase !== 'done' && pull.id !== dismissed ? pull : null,
   )
 
   let adder = $state<AddLlamaModel>()
@@ -45,6 +59,8 @@
   /** The GPU can't map all of a model meant to run on it. */
   const tooBigForGpu = (m: LlamaModel) =>
     m.options.device === 'gpu' && listing?.gpu_memory != null && m.size > listing.gpu_memory
+
+  const huggingFace = (repo: string) => 'https://huggingface.co/' + repo
 
   function folderOf(m: LlamaModel): string {
     const path = m.files[0]?.path ?? ''
@@ -110,6 +126,57 @@
     </button>
   </div>
 
+  {#if pull && isPulling(pull)}
+    {@const percent = pullPercent(pull)}
+    <ul class="card mlist" aria-label="Download">
+      <li class="mrow model-row">
+        <span class="mrow__icon"><Icon name="download" size="sm" /></span>
+        <div class="model-identity">
+          <div class="mrow__name">{pull.model}</div>
+          <div class="mrow__sub">
+            Hugging Face · <a href={huggingFace(pull.repo)} target="_blank" rel="noreferrer"
+              >{pull.repo}</a
+            >{#if pull.file}&nbsp;· {pull.file}{/if}
+          </div>
+        </div>
+        <div class="mrow__tags"></div>
+        <div class="mrow__size">{byteSize(pull.bytes_total)}</div>
+        <div class="mrow__act model-actions">
+          <div class="pull-row">
+            <span class="sub">
+              {#if pull.phase === 'cancelling'}Stopping…
+              {:else if pull.phase === 'verifying'}Checking {pull.file ?? 'the files'}…
+              {:else if percent === null}Downloading…
+              {:else}{percent}% · {byteSize(pull.bytes_done)} / {byteSize(pull.bytes_total)}
+              {/if}
+            </span>
+            <progress aria-label={'Downloading ' + pull.model} max="100" value={percent ?? undefined}
+            ></progress>
+          </div>
+          {#if pull.phase !== 'cancelling'}
+            <button class="sbtn" aria-label={'Stop ' + pull.model} onclick={() => stopDownload(pull.id)}>
+              Stop
+            </button>
+          {/if}
+        </div>
+      </li>
+    </ul>
+  {:else if endedPull}
+    <div class="notice pull-ended" role={endedPull.phase === 'failed' ? 'alert' : 'status'}>
+      <span>
+        {#if endedPull.phase === 'failed'}
+          <strong>Download failed · {endedPull.model}</strong>
+          <span class="pull-message">{endedPull.message}</span>
+        {:else}
+          Download stopped · {endedPull.model}. The files downloaded so far are kept: download it
+          again to go on.
+        {/if}
+      </span>
+      <button class="sbtn" onclick={() => (dismissed = endedPull.id)}>Dismiss</button>
+    </div>
+  {/if}
+  {#if llama.pullError}<p class="notice" role="alert">{llama.pullError}</p>{/if}
+
   {#if llama.error}
     <p class="notice" role="alert">{llama.error}</p>
   {:else if !listing}
@@ -131,7 +198,8 @@
 
     {#if !listing.models.length}
       <p class="notice">
-        No llama.cpp models yet. Add a GGUF model from this computer; it stays where it is.
+        No llama.cpp models yet. Download one from Hugging Face, or add a GGUF model from this
+        computer.
       </p>
     {:else}
       <ul class="card mlist">
@@ -142,7 +210,14 @@
               <div class="mrow__name" title={m.id}>{m.name}</div>
               <div class="mrow__sub">{details(m)}</div>
               <div class="mrow__sub" title={m.files.map((f) => f.path).join('\n')}>
-                Local files · {folderOf(m)}
+                {#if m.source.kind === 'huggingface'}
+                  Hugging Face ·
+                  <a href={huggingFace(m.source.repo)} target="_blank" rel="noreferrer">
+                    {m.source.repo}
+                  </a>
+                {:else}
+                  Local files · {folderOf(m)}
+                {/if}
               </div>
             </div>
             <div class="mrow__tags">
@@ -235,7 +310,11 @@
 >
   <h2 class="h2" id="remove-llama-title">Remove {removing?.name}?</h2>
   {#if removing}
-    <p>Nektar forgets this model. Its files stay where they are, in {folderOf(removing)}.</p>
+    {#if removing.source.kind === 'huggingface'}
+      <p>Nektar deletes its downloaded files, {byteSize(removing.size)}, from {folderOf(removing)}.</p>
+    {:else}
+      <p>Nektar forgets this model. Its files stay where they are, in {folderOf(removing)}.</p>
+    {/if}
     {#if removing.loaded}
       <p>llama-server has it in memory now; it is unloaded first.</p>
     {/if}
@@ -266,6 +345,29 @@
     display: block;
     margin-top: 6px;
     overflow-wrap: anywhere;
+  }
+  .pull-row {
+    display: grid;
+    gap: 4px;
+    flex: 1;
+    min-width: 120px;
+  }
+  progress {
+    display: block;
+    width: 100%;
+    height: 7px;
+    accent-color: var(--accent);
+  }
+  .pull-ended {
+    align-items: center;
+    gap: 12px;
+    overflow-wrap: anywhere;
+  }
+  .pull-ended > span {
+    flex: 1;
+  }
+  .pull-message {
+    white-space: pre-wrap;
   }
   .remove-dialog {
     max-width: min(460px, calc(100vw - 32px));

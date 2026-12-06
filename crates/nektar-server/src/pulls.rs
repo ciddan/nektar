@@ -167,6 +167,12 @@ impl Pulls {
     /// Starts downloading `tag`, and answers the first snapshot.
     pub async fn start(&self, app: &Arc<App>, tag: &str) -> Result<Value, ModelError> {
         self.check_free()?;
+        if app.hf_pulls.is_active() {
+            return Err(ModelError::new(
+                StatusCode::CONFLICT,
+                "A model download is already running.",
+            ));
+        }
         if let Some(error) = store_error(app) {
             return Err(ModelError::new(StatusCode::SERVICE_UNAVAILABLE, error));
         }

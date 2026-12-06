@@ -55,7 +55,7 @@ export interface LlamaModel {
   id: string
   name: string
   files: { role: LlamaRole; path: string; size: number }[]
-  source: { kind: 'local' }
+  source: { kind: 'local' } | { kind: 'huggingface'; repo: string; revision: string }
   facts: LlamaFacts
   options: LlamaRunOptions
   added: number
@@ -82,6 +82,63 @@ export interface LlamaListing {
   router_error: string | null
   /** the memory the GPU can map, in bytes, when it says */
   gpu_memory: number | null
+  /** the last download from Hugging Face */
+  pull: LlamaPull | null
+}
+
+/** A GGUF file in a Hugging Face repository. */
+export interface HfFile {
+  /** in the repository */
+  path: string
+  size: number
+  sha256: string | null
+}
+
+/** One quantization of a model in a repository: a file, or the parts of one. */
+export interface HfQuantization {
+  label: string
+  files: HfFile[]
+  size: number
+}
+
+/** A Hugging Face repository's GGUF files at its latest commit, grouped. */
+export interface HfRepo {
+  repo: string
+  revision: string
+  quantizations: HfQuantization[]
+  projectors: HfFile[]
+  drafts: HfFile[]
+  suggested_id: string
+  /** bytes: the machine's memory, what the GPU can map, the models folder's free disk */
+  ram: number | null
+  gpu_memory: number | null
+  disk_free: number | null
+}
+
+/** What downloading a model from Hugging Face asks for. */
+export interface HfPullRequest {
+  repo: string
+  revision: string
+  id: string
+  name?: string
+  /** the model's file, or its parts, by their paths in the repository */
+  model: string[]
+  projector?: string
+  draft?: string
+}
+
+/** A download from Hugging Face. */
+export interface LlamaPull {
+  id: string
+  /** the model's id */
+  model: string
+  repo: string
+  phase: 'downloading' | 'cancelling' | 'verifying' | 'done' | 'failed' | 'cancelled'
+  /** the file being fetched or checked */
+  file: string | null
+  bytes_done: number
+  bytes_total: number
+  message: string | null
 }
 
 /** A GGUF file in a folder, for adding a model. */
@@ -352,6 +409,23 @@ export const addLlamaModel = (model: LocalLlamaModel) =>
 
 export const removeLlamaModel = (id: string) =>
   postJson<{ model: LlamaModel }>('/llama/models/remove', { id })
+
+export const hfRepo = (repo: string) =>
+  getJson<HfRepo>('/llama/hf?' + new URLSearchParams({ repo }), PAGE)
+
+const llamaPullUrl = (id: string) => '/llama/pull?' + new URLSearchParams({ id })
+
+export const currentLlamaPull = () => getJson<LlamaPull | null>('/llama/pull', PAGE)
+
+export const llamaPullEvents = (id: string) => new EventSource(llamaPullUrl(id))
+
+export const beginLlamaPull = (request: HfPullRequest) =>
+  postJson<LlamaPull>('/llama/pull', request)
+
+export async function cancelLlamaPull(id: string): Promise<void> {
+  const response = await fetch(llamaPullUrl(id), { method: 'DELETE', headers: PAGE })
+  if (!response.ok) throw new Error(await errorText(response))
+}
 
 export const setLlamaOptions = (id: string, options: LlamaRunOptions) =>
   postJson<{ model: LlamaModel }>('/llama/models/options', { id, ...options })

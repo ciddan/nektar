@@ -109,14 +109,47 @@ export async function startFakeLlama(loadTime = 0.3): Promise<Backend> {
   }
 }
 
+/** The stand-in Hugging Face, serving the repositories in `root`, on a free port. With
+ * `breakAfter`, each file's first transfer stops after that many bytes, and Nektar tries again a
+ * second later. */
+export async function startFakeHf(root: string, breakAfter = 0): Promise<Backend> {
+  const command = join(REPO, 'target', 'debug', 'fake-hf')
+  const args = ['--root', root, '--port', '0']
+  if (breakAfter) args.push('--break-after', String(breakAfter))
+  const hf = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+  let output = ''
+  const url = await new Promise<string>((found, reject) => {
+    const timer = setTimeout(() => reject(new Error(`no fake hf:\n${output}`)), READY_WITHIN_MS)
+    hf.stdout?.on('data', (piece) => {
+      output += piece
+      const announced = /fake hf on (http:\/\/\S+)/.exec(output)?.[1]
+      if (announced) {
+        clearTimeout(timer)
+        found(announced)
+      }
+    })
+    hf.stderr?.on('data', (piece) => (output += piece))
+  })
+  return {
+    url,
+    stop: () =>
+      new Promise((done) => {
+        if (hf.exitCode !== null) return done()
+        hf.once('exit', () => done())
+        hf.kill()
+      }),
+  }
+}
+
 /** Starts the backend in front of `flmUrl`, its catalog files, config file and logs in `dir`.
  * With `startFlm`, it starts flm serve (the stand-in) there when nothing answers; with
  * `llamaUrl`, llama.cpp's models are listed beside FLM's; with `startLlama`, it starts the
- * stand-in router itself, as the desktop app starts llama-server. */
+ * stand-in router itself, as the desktop app starts llama-server; with `hfUrl`, it downloads
+ * from that stand-in Hugging Face (without, from nowhere). */
 export async function startBackend(
   flmUrl: string,
   dir: string,
-  { startFlm = false, llamaUrl = '', startLlama = false } = {},
+  { startFlm = false, llamaUrl = '', startLlama = false, hfUrl = '' } = {},
 ): Promise<Backend> {
   const { modelList, modelsDir } = writeCatalog(dir)
   if (startLlama) {
@@ -124,10 +157,14 @@ export async function startBackend(
     const settings = `[llama_server]\ncommand = "${command}"\nextra_args = "--load-time 0.3"\n`
     writeFileSync(join(dir, 'config.toml'), settings)
   }
-  // the developer's own NEKTAR_* settings must not reach the server under test
+  // the developer's own NEKTAR_* settings and Hugging Face token must not reach the server
   const env = Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => !name.startsWith('NEKTAR_')),
+    Object.entries(process.env).filter(
+      ([name]) => !name.startsWith('NEKTAR_') && name !== 'HF_TOKEN',
+    ),
   )
+  // never the real Hugging Face: port 9 answers nothing
+  env.NEKTAR_HF_URL = hfUrl || 'http://127.0.0.1:9'
   env.FLM_CONFIG_PATH = modelList
   env.FLM_MODEL_PATH = dir
   env.NEKTAR_CONFIG = join(dir, 'config.toml')

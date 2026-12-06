@@ -21,10 +21,12 @@ function ggufText(text: string) {
 }
 
 /** A GGUF file's start: a header with these string values and no tensors. */
-function writeGguf(path: string, pairs: Record<string, string>) {
+function writeGguf(path: string, pairs: Record<string, string>, padding = 0) {
   const entries = Object.entries(pairs)
   const parts: Buffer[] = [Buffer.from('GGUF'), u32(3), u64(0), u64(entries.length)]
   for (const [key, value] of entries) parts.push(...ggufText(key), u32(8), ...ggufText(value))
+  // where a model's tensors would be; only the header is read
+  parts.push(Buffer.alloc(padding))
   writeFileSync(path, Buffer.concat(parts))
 }
 
@@ -50,4 +52,21 @@ export function addDraft(dir: string) {
   const path = join(dir, 'mtp-gemma-4-26B-A4B-it.gguf')
   writeGguf(path, { 'general.architecture': 'gemma4-assistant' })
   return path
+}
+
+/** A repository for the stand-in Hugging Face in `root`: unsloth/tiny-GGUF, with two
+ * quantizations of a model, its projector, an MTP draft and a README. */
+export function hfRepo(root: string) {
+  const repo = join(root, 'unsloth', 'tiny-GGUF')
+  mkdirSync(join(repo, 'MTP'), { recursive: true })
+  const model = { 'general.architecture': 'llama', 'general.name': 'Tiny' }
+  writeGguf(join(repo, 'tiny-Q4_K_M.gguf'), model, 64 * 1024)
+  writeGguf(join(repo, 'tiny-Q8_0.gguf'), model, 128 * 1024)
+  writeGguf(join(repo, 'mmproj-BF16.gguf'), {
+    'general.architecture': 'clip',
+    'general.type': 'mmproj',
+  })
+  writeGguf(join(repo, 'MTP', 'mtp-tiny.gguf'), { 'general.architecture': 'llama-assistant' })
+  writeFileSync(join(repo, 'README.md'), '# tiny\n')
+  return repo
 }

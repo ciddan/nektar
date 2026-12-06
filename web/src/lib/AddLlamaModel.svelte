@@ -1,7 +1,8 @@
 <script lang="ts">
-  // "Add a model" for llama.cpp: pick a GGUF model on this computer, and optionally its
-  // projector (which lets it read pictures) and a draft model. Nektar registers the files where
-  // they are, without copying them.
+  // "Add a model" for llama.cpp: download one from Hugging Face (AddFromHf), or pick a GGUF model
+  // on this computer, and optionally its projector (which lets it read pictures) and a draft
+  // model. Nektar registers a model on this computer where it is, without copying it.
+  import AddFromHf from './AddFromHf.svelte'
   import type { LlamaCandidate, LlamaFolder } from './api'
   import * as api from './api'
   import Icon from './Icon.svelte'
@@ -11,6 +12,7 @@
   let { onadded }: { onadded: (id: string) => void } = $props()
 
   let dialog = $state<HTMLDialogElement>()
+  let tab = $state<'huggingface' | 'local'>('huggingface')
   let folder = $state<LlamaFolder | null>(null)
   let dirInput = $state('')
   let browsing = $state(false)
@@ -35,7 +37,13 @@
   export function open() {
     error = ''
     dialog?.showModal()
-    if (!folder) void browse()
+    show(tab)
+  }
+
+  function show(next: typeof tab) {
+    tab = next
+    // the folder is read when it's first wanted
+    if (tab === 'local' && !folder && !browsing) void browse()
   }
 
   // only the folder asked for last is shown, however the answers arrive
@@ -128,136 +136,150 @@
   }}
 >
   <h2 class="h2" id="add-llama-title">Add a llama.cpp model</h2>
-  <p class="sub">
-    Pick a GGUF model on this computer. Nektar registers it where it is, without copying it.
-  </p>
+  <div class="seg tabs" role="group" aria-label="From">
+    <button aria-pressed={tab === 'huggingface'} onclick={() => show('huggingface')}>
+      Hugging Face
+    </button>
+    <button aria-pressed={tab === 'local'} onclick={() => show('local')}>On this computer</button>
+  </div>
 
-  <form
-    class="folder-row"
-    onsubmit={(e) => {
-      e.preventDefault()
-      void browse(dirInput)
-    }}
-  >
-    <div class="field grow">
-      <label for="llama-folder">Folder</label>
-      <input id="llama-folder" class="input" type="text" bind:value={dirInput} spellcheck="false" />
-    </div>
-    <button class="sbtn">Open</button>
-  </form>
+  {#if tab === 'huggingface'}
+    <p class="sub">
+      Download a GGUF model from a repository on Hugging Face into Nektar's models folder.
+    </p>
+    <AddFromHf onclose={() => dialog?.close()} />
+  {:else}
+    <p class="sub">
+      Pick a GGUF model on this computer. Nektar registers it where it is, without copying it.
+    </p>
 
-  {#if browsing && !folder}
-    <p class="sub" role="status">Reading the folder…</p>
-  {/if}
-  {#if folder}
-    <div class="subfolders" aria-label="Folders">
-      {#if folder.parent}
-        <button class="sbtn" onclick={() => browse(folder!.parent!)} aria-label="Up one folder">
-          <Icon name="up" size="sm" />Up
-        </button>
+    <form
+      class="folder-row"
+      onsubmit={(e) => {
+        e.preventDefault()
+        void browse(dirInput)
+      }}
+    >
+      <div class="field grow">
+        <label for="llama-folder">Folder</label>
+        <input id="llama-folder" class="input" type="text" bind:value={dirInput} spellcheck="false" />
+      </div>
+      <button class="sbtn">Open</button>
+    </form>
+
+    {#if browsing && !folder}
+      <p class="sub" role="status">Reading the folder…</p>
+    {/if}
+    {#if folder}
+      <div class="subfolders" aria-label="Folders">
+        {#if folder.parent}
+          <button class="sbtn" onclick={() => browse(folder!.parent!)} aria-label="Up one folder">
+            <Icon name="up" size="sm" />Up
+          </button>
+        {/if}
+        {#each folder.dirs as dir (dir)}
+          <button class="sbtn" onclick={() => browse(folder!.dir + '/' + dir)}>{dir}</button>
+        {/each}
+      </div>
+
+      {#if !models.length}
+        <p class="notice" role="status">No GGUF models in this folder.</p>
+      {:else}
+        <form class="add-form" onsubmit={submit}>
+          <div class="field">
+            <label for="llama-model">Model</label>
+            <select
+              id="llama-model"
+              class="select"
+              value={modelPath}
+              onchange={(e) => choose(e.currentTarget.value)}
+            >
+              {#each models as file (file.path)}
+                <option value={file.path}>{describe(file)}</option>
+              {/each}
+            </select>
+            {#if chosen}
+              <small class="facts-line">{facts(chosen)}</small>
+            {/if}
+          </div>
+
+          <div class="field">
+            <label for="llama-projector">Projector <small>to read pictures</small></label>
+            <select id="llama-projector" class="select" bind:value={projectorPath}>
+              <option value="">None</option>
+              {#each projectors as file (file.path)}
+                <option value={file.path}>{describe(file)}</option>
+              {/each}
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="llama-draft">Draft model <small>for speculative decoding</small></label>
+            <select id="llama-draft" class="select" bind:value={draftPath}>
+              <option value="">None</option>
+              {#each drafts as file (file.path)}
+                <option value={file.path}>{describe(file)}</option>
+              {/each}
+            </select>
+          </div>
+
+          <div class="grid2">
+            <div class="field">
+              <label for="llama-id">Name in the API</label>
+              <input
+                id="llama-id"
+                class="input"
+                type="text"
+                bind:value={id}
+                oninput={() => (idEdited = true)}
+                spellcheck="false"
+                required
+              />
+            </div>
+            <div class="field">
+              <label for="llama-name">Name shown</label>
+              <input
+                id="llama-name"
+                class="input"
+                type="text"
+                bind:value={name}
+                oninput={() => (nameEdited = true)}
+              />
+            </div>
+          </div>
+
+          {#if error}<p class="notice add-error" role="alert">{error}</p>{/if}
+
+          <div class="row add-controls">
+            <button type="button" class="sbtn" disabled={llama.working} onclick={() => dialog?.close()}>
+              Cancel
+            </button>
+            <button class="sbtn add-button" disabled={!modelPath || !id.trim() || llama.working}>
+              {llama.working ? 'Adding…' : 'Add model'}
+            </button>
+          </div>
+        </form>
       {/if}
-      {#each folder.dirs as dir (dir)}
-        <button class="sbtn" onclick={() => browse(folder!.dir + '/' + dir)}>{dir}</button>
-      {/each}
-    </div>
 
+      {#if unreadable.length}
+        <details class="sub unreadable">
+          <summary>
+            {unreadable.length}
+            {unreadable.length === 1 ? 'file' : 'files'} that didn't read as GGUF
+          </summary>
+          <ul>
+            {#each unreadable as file (file.path)}<li>{file.error}</li>{/each}
+          </ul>
+        </details>
+      {/if}
+    {/if}
+
+    {#if error && !models.length}<p class="notice add-error" role="alert">{error}</p>{/if}
     {#if !models.length}
-      <p class="notice" role="status">No GGUF models in this folder.</p>
-    {:else}
-      <form class="add-form" onsubmit={submit}>
-        <div class="field">
-          <label for="llama-model">Model</label>
-          <select
-            id="llama-model"
-            class="select"
-            value={modelPath}
-            onchange={(e) => choose(e.currentTarget.value)}
-          >
-            {#each models as file (file.path)}
-              <option value={file.path}>{describe(file)}</option>
-            {/each}
-          </select>
-          {#if chosen}
-            <small class="facts-line">{facts(chosen)}</small>
-          {/if}
-        </div>
-
-        <div class="field">
-          <label for="llama-projector">Projector <small>to read pictures</small></label>
-          <select id="llama-projector" class="select" bind:value={projectorPath}>
-            <option value="">None</option>
-            {#each projectors as file (file.path)}
-              <option value={file.path}>{describe(file)}</option>
-            {/each}
-          </select>
-        </div>
-
-        <div class="field">
-          <label for="llama-draft">Draft model <small>for speculative decoding</small></label>
-          <select id="llama-draft" class="select" bind:value={draftPath}>
-            <option value="">None</option>
-            {#each drafts as file (file.path)}
-              <option value={file.path}>{describe(file)}</option>
-            {/each}
-          </select>
-        </div>
-
-        <div class="grid2">
-          <div class="field">
-            <label for="llama-id">Name in the API</label>
-            <input
-              id="llama-id"
-              class="input"
-              type="text"
-              bind:value={id}
-              oninput={() => (idEdited = true)}
-              spellcheck="false"
-              required
-            />
-          </div>
-          <div class="field">
-            <label for="llama-name">Name shown</label>
-            <input
-              id="llama-name"
-              class="input"
-              type="text"
-              bind:value={name}
-              oninput={() => (nameEdited = true)}
-            />
-          </div>
-        </div>
-
-        {#if error}<p class="notice add-error" role="alert">{error}</p>{/if}
-
-        <div class="row add-controls">
-          <button type="button" class="sbtn" disabled={llama.working} onclick={() => dialog?.close()}>
-            Cancel
-          </button>
-          <button class="sbtn add-button" disabled={!modelPath || !id.trim() || llama.working}>
-            {llama.working ? 'Adding…' : 'Add model'}
-          </button>
-        </div>
-      </form>
+      <div class="row add-controls">
+        <button type="button" class="sbtn" onclick={() => dialog?.close()}>Close</button>
+      </div>
     {/if}
-
-    {#if unreadable.length}
-      <details class="sub unreadable">
-        <summary>
-          {unreadable.length}
-          {unreadable.length === 1 ? 'file' : 'files'} that didn't read as GGUF
-        </summary>
-        <ul>
-          {#each unreadable as file (file.path)}<li>{file.error}</li>{/each}
-        </ul>
-      </details>
-    {/if}
-  {/if}
-
-  {#if error && !models.length}<p class="notice add-error" role="alert">{error}</p>{/if}
-  {#if !models.length}
-    <div class="row add-controls">
-      <button type="button" class="sbtn" onclick={() => dialog?.close()}>Close</button>
-    </div>
   {/if}
 </dialog>
 
@@ -269,6 +291,9 @@
   }
   .add-dialog::backdrop {
     background: #0008;
+  }
+  .tabs {
+    margin: 12px 0 4px;
   }
   .folder-row {
     display: flex;

@@ -15,6 +15,7 @@ mod flm;
 mod flm_serve;
 mod gguf;
 mod guards;
+mod hf;
 mod json;
 mod library;
 mod llama;
@@ -91,6 +92,10 @@ pub struct Config {
     pub llama_presets: PathBuf,
     /// where Linux lists the GPUs, `/sys/class/drm`, for `/health`'s GPU numbers
     pub drm_dir: PathBuf,
+    /// Hugging Face, where llama.cpp's models are downloaded from, or a stand-in
+    pub hf_url: String,
+    /// a Hugging Face access token, for gated and private repositories
+    pub hf_token: Option<String>,
 }
 
 /// FLM's address when nothing names another.
@@ -112,6 +117,8 @@ impl Config {
     ///   other (`$XDG_DATA_HOME/nektar/models`); the router's presets are written to
     ///   `$XDG_STATE_HOME/nektar/llama-models.ini`
     /// - `NEKTAR_DRM_DIR`, where the GPUs are listed (`/sys/class/drm`), for the tests
+    /// - `NEKTAR_HF_URL`, Hugging Face's address (`https://huggingface.co`), for the tests, and
+    ///   `HF_TOKEN`, an access token for gated and private repositories
     ///
     /// An unset or empty variable takes the default; a port that isn't a number is an error.
     pub fn from_env() -> Result<Self, String> {
@@ -159,6 +166,8 @@ impl Config {
             ),
             llama_presets: state_dir.join("llama-models.ini"),
             drm_dir: var("NEKTAR_DRM_DIR").map_or_else(|| "/sys/class/drm".into(), PathBuf::from),
+            hf_url: var("NEKTAR_HF_URL").unwrap_or_else(|| hf::HUGGING_FACE.to_owned()),
+            hf_token: var("HF_TOKEN"),
         })
     }
 }
@@ -184,6 +193,8 @@ pub struct App {
     web: web::WebSearch,
     removal: removal::Removal,
     pulls: pulls::Pulls,
+    /// downloads of llama.cpp's models from Hugging Face
+    hf_pulls: hf::HfPulls,
     flm_serve: flm_serve::FlmServe,
     llama_serve: llama_serve::LlamaServe,
     /// llama.cpp's models, as nektar registered them
@@ -233,8 +244,10 @@ impl Running {
     /// moment for them to end.
     pub async fn shutdown(self) {
         self.app.pulls.close();
+        self.app.hf_pulls.close();
         tokio::join!(
             self.app.pulls.wait_idle(Duration::from_secs(5)),
+            self.app.hf_pulls.wait_idle(Duration::from_secs(5)),
             self.app.flm_serve.stop(),
             self.app.llama_serve.stop(),
         );
@@ -244,6 +257,7 @@ impl Running {
 impl Drop for Running {
     fn drop(&mut self) {
         self.app.pulls.close();
+        self.app.hf_pulls.close();
         self.app.flm_serve.stop_now();
         self.app.llama_serve.stop_now();
         self.task.abort();
@@ -274,6 +288,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
         web: web::WebSearch::new(config.searx.clone()),
         removal: removal::Removal::default(),
         pulls: pulls::Pulls::default(),
+        hf_pulls: hf::HfPulls::new(hf::Hub::new(&config.hf_url, config.hf_token.clone())),
         flm_serve: flm_serve::FlmServe::new(
             config.start_flm,
             &config.flm_url,

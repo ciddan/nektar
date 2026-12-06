@@ -1,8 +1,9 @@
 // What every browser test gets: its own stand-in FLM and its own backend in front of it, so no
 // test sees another's conversations, settings or recorded requests.
 import { test as base } from '@playwright/test'
-import { freePort, startBackend, startFakeLlama } from './backend'
+import { freePort, startBackend, startFakeHf, startFakeLlama } from './backend'
 import { FakeFlm } from './fake-flm'
+import { hfRepo } from './gguf'
 
 interface Fixtures {
   /** the stand-in flm serve, with the chat requests it received */
@@ -22,10 +23,24 @@ interface Fixtures {
   appStartingLlama: string
   /** how long the stand-in router takes to load a model, in seconds */
   llamaLoadTime: number
+  /** the stand-in Hugging Face's address, for the llama.cpp backends; it has one repository,
+   * unsloth/tiny-GGUF (see `hfRepo`) */
+  hf: string
+  /** where the stand-in Hugging Face stops each file's first transfer, in bytes (0: it doesn't) */
+  hfBreakAfter: number
 }
 
 export const test = base.extend<Fixtures>({
   llamaLoadTime: [0.3, { option: true }],
+  hfBreakAfter: [0, { option: true }],
+
+  hf: async ({ hfBreakAfter }, use, testInfo) => {
+    const root = testInfo.outputPath('hf')
+    hfRepo(root)
+    const hf = await startFakeHf(root, hfBreakAfter)
+    await use(hf.url)
+    await hf.stop()
+  },
 
   // oxlint-disable-next-line no-empty-pattern -- Playwright reads a fixture's dependencies from this pattern
   flm: async ({}, use) => {
@@ -57,19 +72,21 @@ export const test = base.extend<Fixtures>({
     await backend.stop()
   },
 
-  appWithLlama: async ({ flm, llamaLoadTime }, use, testInfo) => {
+  appWithLlama: async ({ flm, llamaLoadTime, hf }, use, testInfo) => {
     const llama = await startFakeLlama(llamaLoadTime)
     const backend = await startBackend(flm.url, testInfo.outputPath('backend'), {
       llamaUrl: llama.url,
+      hfUrl: hf,
     })
     await use(backend.url)
     await backend.stop()
     await llama.stop()
   },
 
-  appStartingLlama: async ({ flm }, use, testInfo) => {
+  appStartingLlama: async ({ flm, hf }, use, testInfo) => {
     const backend = await startBackend(flm.url, testInfo.outputPath('backend'), {
       startLlama: true,
+      hfUrl: hf,
     })
     await use(backend.url)
     await backend.stop()

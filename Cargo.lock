@@ -1137,6 +1137,7 @@ dependencies = [
  "bytes",
  "futures-util",
  "serde_json",
+ "sha2",
  "tokio",
 ]
 
@@ -2516,6 +2517,7 @@ dependencies = [
  "scraper",
  "serde",
  "serde_json",
+ "sha2",
  "shell-words",
  "tempfile",
  "tokio",

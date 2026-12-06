@@ -120,7 +120,7 @@ pub async fn pull(
 }
 
 /// A download's snapshots as server-sent events, until it ends.
-fn follow(snapshots: watch::Receiver<Value>) -> Response {
+pub fn follow(snapshots: watch::Receiver<Value>) -> Response {
     let stream = futures_util::stream::unfold(Some((snapshots, Value::Null)), |state| async move {
         let (mut snapshots, last) = state?;
         loop {
