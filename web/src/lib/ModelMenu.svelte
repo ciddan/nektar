@@ -2,11 +2,11 @@
   // The installed models, to pick one. Shown under the empty chat's picker and under the top bar's chip.
   // With models on both runners, each runner's are under its own heading.
   import type { Model, Runner } from './api'
-  import { engine } from './engine.svelte'
+  import { engine, modelName } from './engine.svelte'
   import { go } from './router.svelte'
   import { mascotAct } from './mascot/mascot'
   import { settings } from './settings.svelte'
-  import { nf, pretty } from './util'
+  import { nf } from './util'
 
   let { open, top = false, onpick }: { open: boolean; top?: boolean; onpick: () => void } = $props()
 
@@ -53,9 +53,9 @@
       {#if g.title}<div class="menu__group">{g.title}</div>{/if}
       {#each g.models as m (m.id)}
         <button class="menu__item" onclick={() => pick(m.id)}>
-          <span class="menu__icon">{pretty(m.id)[0] ?? '?'}</span>
+          <span class="menu__icon">{modelName(m.id)[0] ?? '?'}</span>
           <span class="menu__text">
-            <b>{pretty(m.id)}</b>
+            <b>{modelName(m.id)}</b>
             <small>{details(m)}</small>
           </span>
           {#if m.id === settings.model}<span class="badge badge--accent">in use</span>{/if}

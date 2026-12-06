@@ -118,6 +118,7 @@ export async function startBackend(
   env.FLM_MODEL_PATH = dir
   env.NEKTAR_CONFIG = join(dir, 'config.toml')
   env.XDG_STATE_HOME = join(dir, 'state')
+  env.NEKTAR_LLAMA_MODELS = join(dir, 'llama-store')
   // port 0: the system picks a free one, and the backend names it in its startup line
   const args = ['--port', '0', '--backend', flmUrl]
   args.push('--model-list', modelList, '--models-dir', modelsDir)

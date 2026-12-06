@@ -51,3 +51,11 @@ export const save = (k: string, v: unknown): boolean => {
     return false
   }
 }
+
+/** A size in bytes as text: GB, MB, KB or B. */
+export function byteSize(n: number): string {
+  if (n >= 1e9) return fmt(n / 1e9) + ' GB'
+  if (n >= 1e6) return fmt(n / 1e6) + ' MB'
+  if (n >= 1e3) return fmt(n / 1e3) + ' KB'
+  return nf(n) + ' B'
+}

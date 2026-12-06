@@ -71,7 +71,7 @@ impl Drop for Admission {
 }
 
 /// The models a removal takes away while it runs. Dropped when it ends.
-struct Reservation {
+pub struct Reservation {
     guard: Arc<Mutex<Guard>>,
 }
 
@@ -180,7 +180,7 @@ impl Removal {
 
     /// Refuses new replies from the affected models until the reservation is dropped; refused
     /// itself while one is in flight.
-    fn reserve(&self, affected: &HashSet<String>) -> Result<Reservation, ModelError> {
+    pub fn reserve(&self, affected: &HashSet<String>) -> Result<Reservation, ModelError> {
         let mut guard = self.guard.lock().unwrap();
         if guard
             .active

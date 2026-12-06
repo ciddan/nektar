@@ -180,6 +180,25 @@ impl Runners {
             .is_some_and(|state| state != LoadState::Loaded)
     }
 
+    /// Frees `model` from the router's memory when it has it there, as before its registration
+    /// goes.
+    pub async fn free_llama_model(&self, model: &str) -> Result<(), String> {
+        let _switch = self.active.lock().await;
+        // a router that doesn't answer holds nothing that could be freed
+        let Ok(models) = self.raw_llama_models().await else {
+            return Ok(());
+        };
+        let held = models.iter().any(|m| {
+            m["id"] == model
+                && matches!(load_state(m), Some(LoadState::Loaded | LoadState::Loading))
+        });
+        if held {
+            self.unload_llama(None).await
+        } else {
+            Ok(())
+        }
+    }
+
     /// The router's model list, as it gives it.
     async fn raw_llama_models(&self) -> Result<Vec<Value>, String> {
         let upstream = self.llama.as_ref().ok_or("no llama-server")?;

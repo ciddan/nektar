@@ -13,7 +13,7 @@ const rewriteOrigin: ProxyOptions['configure'] = (proxy) => {
   })
 }
 
-const proxied = ['/v1', '/health', '/profile', '/api', '/web', '/flm']
+const proxied = ['/v1', '/health', '/profile', '/api', '/web', '/flm', '/llama']
 
 /** What pdf.js loads as it needs it, at /pdfjs/: character maps for some fonts' text, the
  * standard fonts, colour profiles, and decoders for some kinds of scanned images. */

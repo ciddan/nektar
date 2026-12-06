@@ -13,9 +13,12 @@ mod catalog;
 mod chat;
 mod flm;
 mod flm_serve;
+mod gguf;
 mod guards;
 mod json;
 mod library;
+mod llama;
+mod llama_models;
 mod models;
 mod page;
 mod pull_progress;
@@ -73,6 +76,10 @@ pub struct Config {
     pub config_file: Option<PathBuf>,
     /// where the output of an flm serve nektar starts goes
     pub flm_log: PathBuf,
+    /// nektar's registry of llama.cpp's models: a folder per model
+    pub llama_store: PathBuf,
+    /// the router's presets, written from the registry
+    pub llama_presets: PathBuf,
 }
 
 /// FLM's address when nothing names another.
@@ -89,6 +96,9 @@ impl Config {
     /// - `NEKTAR_SEARX` (none: DuckDuckGo), `NEKTAR_STATIC` (optional page directory override)
     /// - `NEKTAR_CONFIG`, the config file (`$XDG_CONFIG_HOME/nektar/config.toml`); flm serve's
     ///   log goes to `$XDG_STATE_HOME/nektar/flm-serve.log`
+    /// - `NEKTAR_LLAMA_MODELS`, the registry of llama.cpp's models
+    ///   (`$XDG_DATA_HOME/nektar/models`); the router's presets are written to
+    ///   `$XDG_STATE_HOME/nektar/llama-models.ini`
     ///
     /// An unset or empty variable takes the default; a port that isn't a number is an error.
     pub fn from_env() -> Result<Self, String> {
@@ -103,6 +113,9 @@ impl Config {
         let flm_paths = FlmPaths::from_env();
         let model_lists = default_model_lists(&flm_paths);
         let models_dirs = default_models_dirs(&model_lists, &flm_paths);
+        let state_dir = xdg_dir("XDG_STATE_HOME", ".local/state")
+            .unwrap_or_else(std::env::temp_dir)
+            .join("nektar");
         Ok(Self {
             port,
             flm_url: var("NEKTAR_BACKEND").unwrap_or_else(|| DEFAULT_FLM_URL.to_owned()),
@@ -120,9 +133,16 @@ impl Config {
             config_file: var("NEKTAR_CONFIG").map(PathBuf::from).or_else(|| {
                 xdg_dir("XDG_CONFIG_HOME", ".config").map(|dir| dir.join("nektar/config.toml"))
             }),
-            flm_log: xdg_dir("XDG_STATE_HOME", ".local/state")
-                .unwrap_or_else(std::env::temp_dir)
-                .join("nektar/flm-serve.log"),
+            flm_log: state_dir.join("flm-serve.log"),
+            llama_store: var("NEKTAR_LLAMA_MODELS").map_or_else(
+                || {
+                    xdg_dir("XDG_DATA_HOME", ".local/share")
+                        .unwrap_or_else(std::env::temp_dir)
+                        .join("nektar/models")
+                },
+                PathBuf::from,
+            ),
+            llama_presets: state_dir.join("llama-models.ini"),
         })
     }
 }
@@ -149,6 +169,8 @@ pub struct App {
     removal: removal::Removal,
     pulls: pulls::Pulls,
     flm_serve: flm_serve::FlmServe,
+    /// llama.cpp's models, as nektar registered them
+    llama_models: llama_models::LlamaModels,
     /// the port this server answers on
     port: u16,
     flm_usage: system::FlmUsage,
@@ -224,6 +246,10 @@ pub async fn start(config: Config) -> io::Result<Running> {
             config.config_file.clone(),
             config.flm_log.clone(),
         ),
+        llama_models: llama_models::LlamaModels::new(
+            config.llama_store.clone(),
+            config.llama_presets.clone(),
+        ),
         flm_usage: system::FlmUsage::default(),
         session_token: new_session_token(),
         port: addr.port(),
@@ -233,6 +259,13 @@ pub async fn start(config: Config) -> io::Result<Running> {
     let task = tokio::spawn(async move { axum::serve(listener, service).await });
     let starting = app.clone();
     tokio::spawn(async move { starting.flm_serve.start_at_launch(&starting.library).await });
+    // the presets, for a router started by hand to read
+    if app.runners.llama().is_some()
+        && !app.llama_models.presets_current()
+        && let Err(why) = app.llama_models.write_presets()
+    {
+        eprintln!("nektar: {why}");
+    }
     Ok(Running { addr, app, task })
 }
 

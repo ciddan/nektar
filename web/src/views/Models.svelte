@@ -3,6 +3,8 @@
   import { removalPreview, type LibraryModel, type ModelPull, type ModelRemoval } from '../lib/api'
   import { engine, refresh } from '../lib/engine.svelte'
   import Icon from '../lib/Icon.svelte'
+  import { llama, loadLlama } from '../lib/llama-models.svelte'
+  import LlamaModels from '../lib/LlamaModels.svelte'
   import { mascotAct } from '../lib/mascot/mascot'
   import { download, isActive, library as modelState, loadLibrary, pullPercent, remove, stopPull } from '../lib/model-library.svelte'
   import { go } from '../lib/router.svelte'
@@ -90,7 +92,13 @@
     }
   }
 
-  onMount(() => void loadLibrary())
+  // with a llama-server, its models are a second section of the view
+  let runner = $state<'flm' | 'llama'>('flm')
+
+  onMount(() => {
+    void loadLibrary()
+    void loadLlama()
+  })
 </script>
 
 {#snippet failureMessage(job: ModelPull, inRow: boolean)}
@@ -109,6 +117,19 @@
 
 <div class="page__body">
   <div class="wrap models-wrap">
+    {#if llama.data?.configured}
+      <div class="seg runner-switch" role="group" aria-label="Runner">
+        <button aria-pressed={runner === 'flm'} onclick={() => (runner = 'flm')}>
+          NPU · FastFlowLM
+        </button>
+        <button aria-pressed={runner === 'llama'} onclick={() => (runner = 'llama')}>
+          llama.cpp
+        </button>
+      </div>
+    {/if}
+    {#if runner === 'llama' && llama.data?.configured}
+      <LlamaModels />
+    {:else}
     <div class="hfbox models-filters">
       <label class="model-search">
         <Icon name="search" size="sm" />
@@ -257,6 +278,7 @@
         {/each}
       {/if}
     {/if}
+    {/if}
   </div>
 </div>
 
@@ -301,6 +323,9 @@
   .models-wrap {
     max-width: 1280px;
   }
+  .runner-switch {
+    align-self: flex-start;
+  }
   .models-filters {
     flex-wrap: wrap;
     gap: 8px;
@@ -324,11 +349,11 @@
     color: var(--accent-text);
     background: var(--accent-tint);
   }
-  .model-storage {
+  .models-wrap :global(.model-storage) {
     align-items: center;
     min-height: 34px;
   }
-  .model-storage span {
+  .models-wrap :global(.model-storage span) {
     display: inline-flex;
     align-items: center;
     gap: 5px;
@@ -336,33 +361,33 @@
   .model-refresh {
     margin-left: auto;
   }
-  .sectlabel {
+  .models-wrap :global(.sectlabel) {
     margin: 0 0 6px 2px;
     color: var(--ink-muted);
   }
-  .mlist {
+  .models-wrap :global(.mlist) {
     margin: 0;
     list-style: none;
   }
-  .model-row {
+  .models-wrap :global(.model-row) {
     grid-template-columns: 42px minmax(0, 3fr) minmax(0, 2fr) 78px 200px;
     gap: 14px;
   }
-  .model-identity {
+  .models-wrap :global(.model-identity) {
     overflow-wrap: anywhere;
   }
-  .model-row :is(.mrow__tags, .mrow__size) {
+  .models-wrap :global(.model-row :is(.mrow__tags, .mrow__size)) {
     display: flex;
   }
-  .model-row .mrow__size {
+  .models-wrap :global(.model-row .mrow__size) {
     justify-content: flex-end;
   }
-  .model-actions {
+  .models-wrap :global(.model-actions) {
     gap: 6px;
     flex-wrap: wrap;
     align-items: center;
   }
-  .model-actions .sub {
+  .models-wrap :global(.model-actions .sub) {
     margin: 0;
   }
   .pull-row {
@@ -389,7 +414,7 @@
     margin-bottom: 0;
     white-space: pre-wrap;
   }
-  .pull-result--row {
+  .models-wrap :global(.pull-result--row) {
     grid-column: 2 / -1;
     margin-bottom: 4px;
   }
@@ -418,27 +443,28 @@
     color: var(--del);
   }
   @container (max-width: 880px) {
-    .model-row {
+    .models-wrap :global(.model-row) {
       grid-template-columns: 34px minmax(0, 1fr) minmax(0, auto);
       gap: 6px 12px;
     }
-    .model-row .mrow__icon {
+    .models-wrap :global(.model-row .mrow__icon) {
       grid-column: 1;
       grid-row: 1;
       width: 34px;
       height: 34px;
     }
-    .model-identity, .mrow__tags {
+    .models-wrap :global(.model-identity),
+    .models-wrap :global(.mrow__tags) {
       grid-column: 2;
     }
-    .mrow__tags:empty {
+    .models-wrap :global(.mrow__tags:empty) {
       display: none;
     }
-    .model-row .mrow__size {
+    .models-wrap :global(.model-row .mrow__size) {
       grid-column: 3;
       grid-row: 1;
     }
-    .model-actions {
+    .models-wrap :global(.model-actions) {
       grid-column: 3;
     }
   }
@@ -446,10 +472,10 @@
     .models-wrap {
       padding-inline: 14px;
     }
-    .mlist {
+    .models-wrap :global(.mlist) {
       padding-inline: 12px;
     }
-    .model-storage {
+    .models-wrap :global(.model-storage) {
       gap: 8px;
     }
     .model-refresh {
@@ -458,10 +484,11 @@
     .model-refresh span {
       display: none;
     }
-    .mrow__tags, .model-actions {
+    .models-wrap :global(.mrow__tags),
+    .models-wrap :global(.model-actions) {
       grid-column: 2 / -1;
     }
-    .model-actions {
+    .models-wrap :global(.model-actions) {
       justify-content: flex-start;
     }
   }

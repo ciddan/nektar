@@ -14,14 +14,13 @@
   import { chat, stop, submit } from '../lib/chat.svelte'
   import { store } from '../lib/convs.svelte'
   import { inApp, onDroppedFiles, pastedFiles, pastesFileAddresses } from '../lib/desktop'
-  import { engine, readsImages, refresh } from '../lib/engine.svelte'
+  import { engine, modelName, readsImages, refresh } from '../lib/engine.svelte'
   import Icon from '../lib/Icon.svelte'
   import Lightbox from '../lib/Lightbox.svelte'
   import Mascot from '../lib/mascot/Mascot.svelte'
   import ModelMenu from '../lib/ModelMenu.svelte'
   import PromptPicker from '../lib/PromptPicker.svelte'
   import { settings } from '../lib/settings.svelte'
-  import { pretty } from '../lib/util'
 
   let text = $state('')
   let pickerOpen = $state(false)
@@ -187,7 +186,7 @@
             pickerOpen = !pickerOpen
           }}
         >
-          <Icon name="chip" /><span>{settings.model ? pretty(settings.model) : 'Choose a model'}</span><Icon
+          <Icon name="chip" /><span>{settings.model ? modelName(settings.model) : 'Choose a model'}</span><Icon
             name="chev"
             size="sm"
           />

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { chat, type Phase } from './chat.svelte'
+  import { modelName } from './engine.svelte'
   import { store } from './convs.svelte'
   import { exportJson, exportMarkdown } from './export'
   import Icon from './Icon.svelte'
@@ -7,7 +8,7 @@
   import PromptPicker from './PromptPicker.svelte'
   import { route } from './router.svelte'
   import { settings } from './settings.svelte'
-  import { fmt, nf, pretty } from './util'
+  import { fmt, nf } from './util'
 
   let { ontogglenav }: { ontogglenav: () => void } = $props()
 
@@ -76,15 +77,15 @@
     <span class="top__model">
       <button
         class="chip"
-        aria-label={'Model: ' + (settings.model ? pretty(settings.model) : 'Choose a model')}
+        aria-label={'Model: ' + (settings.model ? modelName(settings.model) : 'Choose a model')}
         aria-expanded={menuOpen}
-        title={settings.model ? pretty(settings.model) : 'Choose a model'}
+        title={settings.model ? modelName(settings.model) : 'Choose a model'}
         onclick={(e) => {
           e.stopPropagation()
           menuOpen = !menuOpen
         }}
       >
-        <Icon name="chip" size="sm" /><span>{settings.model ? pretty(settings.model) : 'Choose a model'}</span><Icon
+        <Icon name="chip" size="sm" /><span>{settings.model ? modelName(settings.model) : 'Choose a model'}</span><Icon
           name="chev"
           size="sm"
         />

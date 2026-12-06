@@ -19,6 +19,7 @@ use crate::flm::{context_tokens, filter_models};
 use crate::flm_serve::StartError;
 use crate::guards::{check_api_caller, is_from_page, is_page_change, not_from_page, session_auth};
 use crate::json::{self, reply};
+use crate::llama;
 use crate::responses::responses;
 use crate::runner::{Runner, llama_context, mark_flm};
 use crate::serve_settings::ServeSettings;
@@ -48,6 +49,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/flm/serve", get(serve_status))
         .route("/flm/serve/settings", post(save_serve_settings))
         .route("/flm/serve/restart", post(restart_flm_serve))
+        .route("/llama/models", get(llama::models))
+        .route("/llama/files", get(llama::files))
+        .route("/llama/models/add", post(llama::add))
+        .route("/llama/models/remove", post(llama::remove))
         .fallback(static_page)
         .layer(middleware::from_fn(check_api_caller))
         // Each route sets its own limit.
@@ -106,10 +111,19 @@ async fn models(
     headers: HeaderMap,
 ) -> Response {
     let (flm, llama) = tokio::join!(flm_models(&app, &headers, peer), async {
-        match app.runners.llama() {
-            Some(_) => Some(app.runners.list_llama().await),
-            None => None,
+        app.runners.llama()?;
+        let mut listed = app.runners.list_llama().await;
+        if let Ok(models) = &mut listed {
+            // the name it was registered under
+            let registered = app.llama_models.list();
+            for model in models {
+                let name = registered.iter().find(|r| model["id"] == r.id.as_str());
+                if let Some(registration) = name {
+                    model["name"] = json!(registration.name);
+                }
+            }
         }
+        Some(listed)
     });
     match (flm, llama) {
         (Ok(mut list), llama) => {

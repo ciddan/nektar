@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { engine, refresh } from '../lib/engine.svelte'
+  import { engine, modelName, refresh } from '../lib/engine.svelte'
   import { flmServe, loadServe, restartServe, saveServe } from '../lib/flm-serve.svelte'
   import { settings } from '../lib/settings.svelte'
   import { fmt, nf, pretty } from '../lib/util'
@@ -73,7 +73,7 @@
           <select class="select" bind:value={settings.model}>
             {#if !settings.model}<option value={null}>Choose a model</option>{/if}
             {#each engine.models as m (m.id)}
-              <option value={m.id}>{pretty(m.id)}</option>
+              <option value={m.id}>{modelName(m.id)}</option>
             {/each}
           </select>
         </div>

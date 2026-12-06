@@ -12,6 +12,86 @@ export interface Model {
   runner?: Runner
   /** llama.cpp's: in memory now */
   loaded?: boolean
+  /** llama.cpp's: the name it was registered under */
+  name?: string
+}
+
+// ---- llama.cpp's models, as Nektar registered them (/llama/)
+
+export type LlamaRole = 'model' | 'projector' | 'draft'
+
+/** What a model's GGUF header says about it. */
+export interface LlamaFacts {
+  architecture?: string
+  name?: string
+  /** general.basename, such as gemma-4 */
+  base_name?: string
+  size_label?: string
+  quantization?: string
+  /** the context it was trained with */
+  context_length?: number
+  experts?: number
+  experts_used?: number
+  /** its chat template turns thinking on and off */
+  thinks: boolean
+}
+
+export interface LlamaModel {
+  id: string
+  name: string
+  files: { role: LlamaRole; path: string; size: number }[]
+  source: { kind: 'local' }
+  facts: LlamaFacts
+  options: { context: number }
+  added: number
+  /** its files are there, at their sizes */
+  installed: boolean
+  missing: string[]
+  size: number
+  /** the router lists it: it was started with the presets since the model was added */
+  in_router: boolean
+  loaded: boolean
+}
+
+export interface LlamaListing {
+  /** nektar was given a llama-server */
+  configured: boolean
+  store: string
+  presets: string
+  presets_current: boolean
+  models: LlamaModel[]
+  /** the router's own models, from presets nektar didn't write */
+  router_models: Model[]
+  router_error: string | null
+}
+
+/** A GGUF file in a folder, for adding a model. */
+export interface LlamaCandidate {
+  path: string
+  name: string
+  size: number
+  /** what it looks like; null when its header doesn't read */
+  role: LlamaRole | null
+  facts: LlamaFacts
+  /** a split model's parts */
+  parts?: string[]
+  error?: string
+  suggested_id: string
+}
+
+export interface LlamaFolder {
+  dir: string
+  parent: string | null
+  dirs: string[]
+  files: LlamaCandidate[]
+}
+
+export interface LocalLlamaModel {
+  id: string
+  name?: string
+  model: string
+  projector?: string
+  draft?: string
 }
 
 export interface LibraryModel {
@@ -238,6 +318,17 @@ export async function removeModel(
   if (!response.ok) throw new Error(await errorText(response))
   return response.json()
 }
+
+export const llamaModels = () => getJson<LlamaListing>('/llama/models', PAGE)
+
+export const llamaFolder = (dir?: string) =>
+  getJson<LlamaFolder>('/llama/files' + (dir ? '?' + new URLSearchParams({ dir }) : ''), PAGE)
+
+export const addLlamaModel = (model: LocalLlamaModel) =>
+  postJson<{ model: LlamaModel }>('/llama/models/add', model)
+
+export const removeLlamaModel = (id: string) =>
+  postJson<{ model: LlamaModel }>('/llama/models/remove', { id })
 
 const pullUrl = (id: string) => '/flm/pull?' + new URLSearchParams({ id })
 

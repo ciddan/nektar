@@ -155,28 +155,33 @@ models FastFlowLM doesn't have. Give it a `llama-server` in router mode, and its
 listed in the same picker as FLM's, under their own heading. Each chat goes to the runner that
 has its model.
 
-For now you start the router yourself, with a preset file naming each model:
+Add llama.cpp's models in Nektar: Models, then llama.cpp, then **Add a model**. Pick a GGUF
+model in a folder on this computer, and optionally its projector (an `mmproj` file, which lets
+it read pictures) and a draft model. Nektar registers the files where they are, without
+copying them, and reads what it shows about each model (size, quantization, trained context,
+experts, whether it can think) from the file's header. Each model gets a folder in Nektar's
+models folder, `~/.local/share/nektar/models` (`NEKTAR_LLAMA_MODELS` names another), holding a
+`model.json`. Removing a model forgets it and leaves its files.
 
-```ini
-[gemma4-26b-a4b]
-model = /home/you/models/gemma-4-26B-A4B-it-Q4_K_M.gguf
-mmproj = /home/you/models/mmproj-gemma-4-26B-A4B-it-BF16.gguf
-ctx-size = 16384
-cache-type-k = q8_0
-cache-type-v = q8_0
-```
-
-```bash
-llama-server --models-preset models.ini --models-max 1 --no-models-autoload --port 18080
-```
+From those, Nektar writes the router's presets to `~/.local/state/nektar/llama-models.ini`, with
+each model's files and a context of 16,384 (or its trained one, when smaller). It writes the
+file when it starts with `--llama-url`, so start Nektar first:
 
 ```bash
 cargo run --release -p nektar-server -- --llama-url http://127.0.0.1:18080
 ```
 
-The section's name in brackets is the model's name in Nektar. A model with an `mmproj` reads
-pictures. Nektar loads a model when a chat asks for it, and its load time shows in the
-Monitor's Profiling.
+For now you start the router yourself, with those presets:
+
+```bash
+llama-server --models-preset ~/.local/state/nektar/llama-models.ini --models-max 1 --no-models-autoload --port 18080
+```
+
+The router reads its presets only when it starts, so restart it after adding or removing a
+model; the Models view says when a model is waiting for that. A router started with presets of
+your own works too: its models are listed under "From llama-server's own presets", and can be
+used but not removed from Nektar. Nektar loads a model when a chat asks for it, and its load
+time shows in the Monitor's Profiling.
 
 The NPU and the GPU share the machine's memory, so Nektar keeps one model in memory across
 both runners. Before a request for one of llama.cpp's models, it restarts the `flm serve` it
@@ -211,6 +216,9 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   arrives as an event with an `error`. Stopping a reply closes the
   connection to FLM, which stops it.
 - `/api/ps` (the loaded model) is passed through; FLM's other `/api/` routes are not reachable.
+- `/llama/models`, `/llama/files`, `/llama/models/add` and `/llama/models/remove` are the Models
+  view's llama.cpp section, for the page only: the registry, a folder's GGUF files, and adding
+  and removing a model.
 
 ## Development
 

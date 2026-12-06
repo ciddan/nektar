@@ -1,6 +1,7 @@
 // What the page knows about the engine: whether flm serve answers, its models, its health.
 import * as api from './api'
 import { settings } from './settings.svelte'
+import { pretty } from './util'
 
 export const engine = $state({
   online: false,
@@ -12,6 +13,12 @@ export const engine = $state({
 
 /** The chosen model's catalog entry, if it is still listed. */
 export const chosen = () => engine.models.find((m) => m.id === settings.model) ?? null
+
+/** What the page calls a model: the name llama.cpp's was registered under, else its id made
+ * readable. */
+export function modelName(id: string): string {
+  return engine.models.find((m) => m.id === id)?.name ?? pretty(id)
+}
 
 export const readsImages = () => !!chosen()?.input_modalities?.includes('image')
 
