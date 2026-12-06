@@ -12,8 +12,10 @@ export interface Stats {
   /** tokens written; an estimate (approx) when the reply stopped before FLM's usage came */
   out?: number | null
   approx?: boolean
-  /** seconds to the first token */
+  /** seconds to the first token, a model load included */
   ttft?: number | null
+  /** seconds nektar waited for the model to load, before the prompt was read */
+  load?: number | null
   /** prompt tokens read per second, and tokens written per second */
   pps?: number | null
   tps?: number | null

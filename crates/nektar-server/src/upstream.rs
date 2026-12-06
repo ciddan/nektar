@@ -1,4 +1,5 @@
-//! FastFlowLM's `flm serve`, where the API calls go.
+//! A model runner's server, where the API calls go: FastFlowLM's `flm serve`, or llama.cpp's
+//! `llama-server`.
 
 use std::error::Error;
 use std::fmt::Display;
@@ -28,6 +29,8 @@ const HOP_BY_HOP: [&str; 10] = [
 ];
 
 pub struct Upstream {
+    /// the runner's server, for messages: `flm serve`, `llama-server`
+    name: &'static str,
     client: reqwest::Client,
     /// `scheme://host:port`, the paths are appended to
     origin: String,
@@ -37,7 +40,7 @@ pub struct Upstream {
 }
 
 impl Upstream {
-    pub fn new(address: &str) -> Result<Self, String> {
+    pub fn new(address: &str, name: &'static str) -> Result<Self, String> {
         let url = Url::parse(address).map_err(|e| format!("{address:?} is not a URL: {e}"))?;
         if !matches!(url.scheme(), "http" | "https") {
             return Err(format!("{address:?} is not an http:// or https:// address"));
@@ -54,6 +57,7 @@ impl Upstream {
             .build()
             .map_err(|e| e.to_string())?;
         Ok(Self {
+            name,
             client,
             origin: format!("{}://{authority}", url.scheme()),
             authority,
@@ -61,22 +65,22 @@ impl Upstream {
         })
     }
 
-    /// FLM runs on this machine, so its model files are the ones nektar can see.
+    /// The runner runs on this machine, so its model files are the ones nektar can see.
     pub fn is_loopback(&self) -> bool {
         self.is_loopback
     }
 
-    /// The 502 for an FLM that didn't answer.
+    /// The 502 for a runner that didn't answer.
     pub fn unreachable(&self, error: impl Display) -> Response {
         json::error(StatusCode::BAD_GATEWAY, self.unreachable_message(error))
     }
 
     pub fn unreachable_message(&self, error: impl Display) -> String {
-        format!("flm serve not reachable on {}: {error}", self.authority)
+        format!("{} not reachable on {}: {error}", self.name, self.authority)
     }
 
-    /// Passes a request on to FLM: its own headers, less those of the connection and the
-    /// page's Origin and cookies; `auth` adds FLM's API key.
+    /// Passes a request on: its own headers, less those of the connection and the page's Origin
+    /// and cookies; `auth` adds the API key.
     pub async fn send(
         &self,
         method: Method,
@@ -105,17 +109,41 @@ impl Upstream {
         request.send().await.map_err(|e| describe(&e))
     }
 
-    /// GETs a path from FLM: its status and its JSON (null for an empty body).
+    /// GETs a path: its status and its JSON (null for an empty body).
     pub async fn get_json(
         &self,
         path: &str,
         timeout: Duration,
         auth: Option<String>,
     ) -> Result<(StatusCode, Value), String> {
-        let mut request = self
+        let request = self
             .client
             .get(format!("{}{path}", self.origin))
             .timeout(timeout);
+        Self::json_of(request, auth).await
+    }
+
+    /// POSTs JSON to a path: the status and the JSON answered.
+    pub async fn post_json(
+        &self,
+        path: &str,
+        body: &Value,
+        timeout: Duration,
+        auth: Option<String>,
+    ) -> Result<(StatusCode, Value), String> {
+        let request = self
+            .client
+            .post(format!("{}{path}", self.origin))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(serde_json::to_vec(body).expect("JSON serializes"))
+            .timeout(timeout);
+        Self::json_of(request, auth).await
+    }
+
+    async fn json_of(
+        mut request: reqwest::RequestBuilder,
+        auth: Option<String>,
+    ) -> Result<(StatusCode, Value), String> {
         if let Some(auth) = auth {
             request = request.header(header::AUTHORIZATION, auth);
         }
@@ -130,7 +158,7 @@ impl Upstream {
     }
 }
 
-/// FLM's reply passed back: its status and headers (less those of the connection, and never
+/// The runner's reply passed back: its status and headers (less those of the connection, and never
 /// cached), with `body`.
 pub fn relay(status: StatusCode, upstream_headers: &HeaderMap, body: Body) -> Response {
     let mut response = Response::new(body);

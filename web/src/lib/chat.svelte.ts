@@ -14,13 +14,23 @@ import { readsImages } from './engine.svelte'
 import { findPrompt } from './prompts.svelte'
 import { settings } from './settings.svelte'
 
-export type Phase = 'idle' | 'reading' | 'thinking' | 'writing' | 'searching' | 'error' | 'stopped'
+export type Phase =
+  | 'idle'
+  | 'loading'
+  | 'reading'
+  | 'thinking'
+  | 'writing'
+  | 'searching'
+  | 'error'
+  | 'stopped'
 
 export const chat = $state({
   busy: false,
   phase: 'idle' as Phase,
   /** while a reply streams: when it started, when the first token came, tokens counted */
   t0: 0,
+  /** when the prompt reading began: t0, or the end of the model's load */
+  tRead: 0,
   tFirst: 0,
   tokens: 0,
 })
@@ -228,6 +238,7 @@ async function generate(cont: boolean) {
 
   chat.phase = 'reading'
   chat.t0 = performance.now()
+  chat.tRead = chat.t0
   chat.tFirst = 0
   chat.tokens = 0
 
@@ -264,6 +275,8 @@ async function generate(cont: boolean) {
 
   let finish: string | null = null
   let usage: api.Usage | null = null
+  let timings: api.Timings | null = null
+  let loadS: number | null = null
   let outTotal = 0
   let sawUsage = false
   try {
@@ -273,9 +286,20 @@ async function generate(cont: boolean) {
       let roundReason = ''
       finish = null
       usage = null
+      timings = null
       if (round && a.reasoning && !a.reasoning.endsWith('\n\n')) a.reasoning += '\n\n'
       for await (const ev of api.chat(body, ctl.signal)) {
+        if (ev.object === 'nektar.load') {
+          if (ev.state === 'loading') chat.phase = 'loading'
+          else {
+            chat.phase = 'reading'
+            chat.tRead = performance.now()
+            loadS = ev.load_s ?? null
+          }
+          continue
+        }
         if (ev.usage) usage = ev.usage
+        if (ev.timings) timings = ev.timings
         const ch = ev.choices?.[0]
         if (!ch) continue
         const d = ch.delta ?? {}
@@ -357,9 +381,14 @@ async function generate(cont: boolean) {
     out,
     approx: !sawUsage && !!chat.tokens,
     ttft,
-    pps: usage?.prefill_speed_tps ?? (read > 0 && ttft && ttft > 0 ? read / ttft : null),
+    load: loadS,
+    pps:
+      usage?.prefill_speed_tps ??
+      timings?.prompt_per_second ??
+      (read > 0 && ttft && ttft > 0 ? read / ttft : null),
     tps:
       usage?.decoding_speed_tps ??
+      timings?.predicted_per_second ??
       (out && chat.tFirst && t1 - chat.tFirst > 2000
         ? (out > 1 ? out - 1 : out) / ((t1 - chat.tFirst) / 1000)
         : null),

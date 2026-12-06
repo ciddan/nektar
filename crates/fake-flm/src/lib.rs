@@ -10,6 +10,10 @@
 //! A message containing "slow" streams 200 pieces [`FakeFlm::set_delay`] apart, so a test can
 //! stop it midway; [`FakeFlm::disconnects`] counts streams the client left early.
 
+mod llama;
+
+pub use llama::{FakeLlama, LLAMA_MODELS, llama_usage, timings};
+
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

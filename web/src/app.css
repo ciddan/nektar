@@ -438,6 +438,12 @@ button {
   border-radius: 50%;
   background: var(--ink-muted);
 }
+/* a model loading: neutral, as it isn't the model's work yet */
+.pill[data-s='loading'] i {
+  background: var(--ink-soft);
+  box-shadow: 0 0 0 4px var(--line);
+  animation: pulse 1.4s infinite;
+}
 .pill[data-s='reading'] i {
   background: var(--info);
   box-shadow: 0 0 0 4px var(--info-tint);
@@ -634,6 +640,17 @@ button {
   color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
   margin-left: 6px;
+}
+.menu__group {
+  padding: 10px 12px 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--ink-muted);
+}
+.menu__group:not(:first-child) {
+  margin-top: 4px;
+  border-top: 1px solid var(--line);
 }
 .menu__foot {
   display: flex;

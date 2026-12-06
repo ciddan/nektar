@@ -51,7 +51,7 @@ class Replaced extends Error {}
 const SITTING_ACTIONS: Action[] = ['look', 'swing']
 
 const pick = <T>(list: T[]): T => list[Math.floor(Math.random() * list.length)]!
-const BUSY_PHASES: Phase[] = ['reading', 'thinking', 'writing', 'searching']
+const BUSY_PHASES: Phase[] = ['loading', 'reading', 'thinking', 'writing', 'searching']
 
 export class Mascot {
   // his place: x along the box from its left end; y down from sitting on it (positive hides him
@@ -130,7 +130,7 @@ export class Mascot {
 
   /** The reply's phase changed: he shows what the model is doing, and how it ended. */
   onPhase(phase: Phase, previous: Phase) {
-    if (phase === 'reading' || phase === 'searching') this.work(['read'])
+    if (phase === 'loading' || phase === 'reading' || phase === 'searching') this.work(['read'])
     else if (phase === 'thinking') this.work(['lean'])
     else if (phase === 'writing') {
       const t = this.work(['fly1', 'fly2'], 14)

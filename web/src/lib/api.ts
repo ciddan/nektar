@@ -1,11 +1,17 @@
 // Every call the page makes to its backend goes through here, so the transport can change
 // (today HTTP to nektar's Python server; later Tauri's core) without touching the views.
 
+/** The runner a model is on: FastFlowLM on the NPU, or llama.cpp. */
+export type Runner = 'flm' | 'llama.cpp'
+
 export interface Model {
   id: string
   capabilities?: string[]
   context_length?: number
   input_modalities?: string[]
+  runner?: Runner
+  /** llama.cpp's: in memory now */
+  loaded?: boolean
 }
 
 export interface LibraryModel {
@@ -66,6 +72,9 @@ export interface ModelRemoval {
 export interface Health {
   status: string
   arch: string
+  runner?: Runner
+  /** which runners answer; llama.cpp's is null when there is none */
+  runners?: { flm: boolean; 'llama.cpp': boolean | null }
   model: string | null
   context_tokens: number
   scheduler: {
@@ -100,6 +109,7 @@ export interface Usage {
 export interface Turn {
   at: number
   model: string | null
+  runner?: Runner
   prompt_tokens: number
   completion_tokens: number
   cached_tokens: number
@@ -110,6 +120,22 @@ export interface Turn {
   prefill_tps: number
   decode_tps: number
   prefix_cache: Record<string, unknown> | null
+  /** with speculative decoding: tokens drafted, and kept */
+  draft_tokens?: number
+  draft_accepted?: number
+}
+
+/** What llama.cpp ends a reply with, in milliseconds and tokens per second. */
+export interface Timings {
+  cache_n?: number
+  prompt_n?: number
+  prompt_ms?: number
+  prompt_per_second?: number
+  predicted_n?: number
+  predicted_ms?: number
+  predicted_per_second?: number
+  draft_n?: number
+  draft_n_accepted?: number
 }
 
 export type ContentPart =
@@ -158,6 +184,13 @@ export interface ChatChunk {
     finish_reason?: string | null
   }[]
   usage?: Usage
+  timings?: Timings
+  /** "nektar.load": nektar is loading the model (state "loading"), or has (state "loaded") */
+  object?: string
+  state?: 'loading' | 'loaded'
+  load_s?: number
+  /** a failure after the reply began, such as a model that couldn't load */
+  error?: { message?: string }
 }
 
 /** The header the server's page-only routes (/web/, /flm/) require. */
@@ -307,11 +340,14 @@ export async function* chat(body: ChatRequest, signal: AbortSignal): AsyncGenera
           .trim()
         if (!data) continue
         if (data === '[DONE]') return
+        let chunk: ChatChunk
         try {
-          yield JSON.parse(data) as ChatChunk
+          chunk = JSON.parse(data) as ChatChunk
         } catch {
-          // a line that is not JSON: skipped
+          continue // a line that is not JSON: skipped
         }
+        if (chunk.error) throw new Error(chunk.error.message ?? 'the reply failed')
+        yield chunk
       }
       if (done) return
     }

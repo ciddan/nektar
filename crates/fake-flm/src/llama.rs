@@ -1,0 +1,318 @@
+//! A stand-in for llama.cpp's `llama-server` in router mode, for tests and for working on the
+//! page without a GPU. It answers the routes nektar uses, in the shapes llama.cpp b13028 gives:
+//!
+//! - `GET /health`
+//! - `GET /v1/models` (and `/models`): each model with its status (`unloaded`, `loading`,
+//!   `loaded`, or `unloaded` with `failed` and an `exit_code`) and its preset
+//! - `POST /models/load`, `/models/unload` `{"model"}`: a load takes [`FakeLlama::set_load_time`];
+//!   "broken" fails to load
+//! - `POST /v1/chat/completions`: refused unless the model is loaded; streamed reasoning (unless
+//!   `chat_template_kwargs.enable_thinking` is false), content, a finish chunk, and a last chunk
+//!   with usage and timings; or one JSON reply when `stream` is false. Each request body is kept.
+
+use std::collections::HashMap;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use bytes::Bytes;
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+
+/// The models the router lists: gemma reads pictures and runs with an 8192 context, qwen3-4b
+/// reads text, and broken can't load.
+pub const LLAMA_MODELS: [&str; 3] = ["gemma-4-26b-a4b", "qwen3-4b", "broken"];
+
+fn preset(model: &str) -> String {
+    match model {
+        "gemma-4-26b-a4b" => "[gemma-4-26b-a4b]\nmodel = /models/gemma.gguf\nmmproj = /models/mmproj.gguf\nctx-size = 8192\n".into(),
+        other => format!("[{other}]\nmodel = /models/{other}.gguf\n"),
+    }
+}
+
+/// The timings llama.cpp ends a reply with, with made-up numbers and a draft model's.
+pub fn timings() -> Value {
+    json!({
+        "cache_n": 30, "prompt_n": 12, "prompt_ms": 250.0, "prompt_per_token_ms": 20.8,
+        "prompt_per_second": 48.0, "predicted_n": 3, "predicted_ms": 200.0,
+        "predicted_per_token_ms": 66.7, "predicted_per_second": 15.0,
+        "draft_n": 4, "draft_n_accepted": 3,
+    })
+}
+
+/// The usage llama.cpp gives with them.
+pub fn llama_usage() -> Value {
+    json!({"completion_tokens": 3, "prompt_tokens": 42, "total_tokens": 45,
+           "prompt_tokens_details": {"cached_tokens": 30}})
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Status {
+    Unloaded,
+    Loading,
+    Loaded,
+    Failed,
+}
+
+struct Recorded {
+    requests: Vec<Value>,
+    loads: Vec<String>,
+    unloads: Vec<String>,
+    status: HashMap<String, Status>,
+    load_time: Duration,
+}
+
+/// The stand-in, answering in the background until dropped.
+pub struct FakeLlama {
+    pub addr: SocketAddr,
+    state: Arc<Mutex<Recorded>>,
+    task: JoinHandle<()>,
+}
+
+impl FakeLlama {
+    /// Starts on `port` (0: a free one).
+    pub async fn start(port: u16) -> std::io::Result<Self> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+        let addr = listener.local_addr()?;
+        let state = Arc::new(Mutex::new(Recorded {
+            requests: Vec::new(),
+            loads: Vec::new(),
+            unloads: Vec::new(),
+            status: LLAMA_MODELS
+                .iter()
+                .map(|m| ((*m).to_owned(), Status::Unloaded))
+                .collect(),
+            load_time: Duration::from_millis(300),
+        }));
+        let app = Router::new()
+            .route("/health", get(|| async { axum::Json(json!({"status": "ok"})) }))
+            .route("/v1/models", get(list))
+            .route("/models", get(list))
+            .route("/models/load", post(load))
+            .route("/models/unload", post(unload))
+            .route("/v1/chat/completions", post(chat))
+            .fallback(|| async {
+                let error = json!({"error": {"code": 404, "message": "File Not Found", "type": "not_found_error"}});
+                (StatusCode::NOT_FOUND, axum::Json(error))
+            })
+            .with_state(state.clone());
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .await
+                .expect("the stand-in llama-server serves");
+        });
+        Ok(Self { addr, state, task })
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    /// The chat requests received, in order.
+    pub fn requests(&self) -> Vec<Value> {
+        self.state.lock().unwrap().requests.clone()
+    }
+
+    /// The models asked to load, in order.
+    pub fn loads(&self) -> Vec<String> {
+        self.state.lock().unwrap().loads.clone()
+    }
+
+    /// The models asked to unload, in order.
+    pub fn unloads(&self) -> Vec<String> {
+        self.state.lock().unwrap().unloads.clone()
+    }
+
+    /// The models loaded now.
+    pub fn loaded(&self) -> Vec<String> {
+        let state = self.state.lock().unwrap();
+        let mut loaded: Vec<String> = state
+            .status
+            .iter()
+            .filter(|(_, s)| **s == Status::Loaded)
+            .map(|(m, _)| m.clone())
+            .collect();
+        loaded.sort();
+        loaded
+    }
+
+    /// Loads a model at once, as if something else had asked for it.
+    pub fn set_loaded(&self, model: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .status
+            .insert(model.to_owned(), Status::Loaded);
+    }
+
+    /// How long a load takes.
+    pub fn set_load_time(&self, time: Duration) {
+        self.state.lock().unwrap().load_time = time;
+    }
+}
+
+impl Drop for FakeLlama {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+type Shared = Arc<Mutex<Recorded>>;
+
+async fn list(State(state): State<Shared>) -> axum::Json<Value> {
+    let state = state.lock().unwrap();
+    let models: Vec<Value> = LLAMA_MODELS
+        .iter()
+        .map(|id| {
+            let status = state.status[*id];
+            let value = match status {
+                Status::Loaded => "loaded",
+                Status::Loading => "loading",
+                Status::Unloaded | Status::Failed => "unloaded",
+            };
+            let mut entry_status =
+                json!({"value": value, "args": ["llama-server"], "preset": preset(id)});
+            if status == Status::Failed {
+                entry_status["failed"] = json!(true);
+                entry_status["exit_code"] = json!(1);
+            }
+            let inputs = if *id == "gemma-4-26b-a4b" {
+                json!(["text", "image"])
+            } else {
+                json!(["text"])
+            };
+            let mut entry = json!({
+                "id": id, "aliases": [], "tags": [], "object": "model", "owned_by": "llamacpp",
+                "created": 1796563406, "status": entry_status,
+                "architecture": {"input_modalities": inputs, "output_modalities": ["text"]},
+                "source": "preset", "can_remove": false, "context_length": 262144,
+            });
+            if status == Status::Loaded {
+                entry["meta"] = json!({"n_ctx": 8192, "n_ctx_train": 262144});
+            }
+            entry
+        })
+        .collect();
+    axum::Json(json!({"object": "list", "data": models}))
+}
+
+fn model_of(body: &Bytes) -> Option<String> {
+    let request: Value = serde_json::from_slice(body).ok()?;
+    request.get("model")?.as_str().map(str::to_owned)
+}
+
+fn not_found() -> Response {
+    let error =
+        json!({"error": {"code": 404, "message": "File Not Found", "type": "not_found_error"}});
+    (StatusCode::NOT_FOUND, axum::Json(error)).into_response()
+}
+
+async fn load(State(state): State<Shared>, body: Bytes) -> Response {
+    let Some(model) = model_of(&body).filter(|m| LLAMA_MODELS.contains(&m.as_str())) else {
+        return not_found();
+    };
+    let load_time = {
+        let mut state = state.lock().unwrap();
+        state.loads.push(model.clone());
+        state.status.insert(model.clone(), Status::Loading);
+        state.load_time
+    };
+    tokio::spawn(async move {
+        tokio::time::sleep(load_time).await;
+        let mut state = state.lock().unwrap();
+        if state.status[&model] == Status::Loading {
+            let done = if model == "broken" {
+                Status::Failed
+            } else {
+                Status::Loaded
+            };
+            state.status.insert(model, done);
+        }
+    });
+    axum::Json(json!({"success": true})).into_response()
+}
+
+async fn unload(State(state): State<Shared>, body: Bytes) -> Response {
+    let Some(model) = model_of(&body).filter(|m| LLAMA_MODELS.contains(&m.as_str())) else {
+        return not_found();
+    };
+    let mut state = state.lock().unwrap();
+    state.unloads.push(model.clone());
+    state.status.insert(model, Status::Unloaded);
+    axum::Json(json!({"success": true})).into_response()
+}
+
+fn refuse(message: &str) -> Response {
+    let error =
+        json!({"error": {"code": 400, "message": message, "type": "invalid_request_error"}});
+    (StatusCode::BAD_REQUEST, axum::Json(error)).into_response()
+}
+
+async fn chat(State(state): State<Shared>, body: Bytes) -> Response {
+    let Ok(request) = serde_json::from_slice::<Value>(&body) else {
+        return refuse("bad json");
+    };
+    let model = request["model"].as_str().unwrap_or_default().to_owned();
+    {
+        let mut state = state.lock().unwrap();
+        state.requests.push(request.clone());
+        match state.status.get(&model) {
+            None => return refuse(&format!("model '{model}' not found")),
+            Some(Status::Loaded) => {}
+            Some(_) => return refuse("model is not loaded"),
+        }
+    }
+    let thinks = request.pointer("/chat_template_kwargs/enable_thinking") != Some(&json!(false));
+    if request["stream"] != true {
+        let mut message = json!({"role": "assistant", "content": "Hello there"});
+        if thinks {
+            message["reasoning_content"] = json!("thinking");
+        }
+        return axum::Json(json!({
+            "id": "chatcmpl-1", "object": "chat.completion", "model": model,
+            "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
+            "usage": llama_usage(), "timings": timings(),
+        }))
+        .into_response();
+    }
+    let chunk = |delta: Value, finish: Value| {
+        json!({"id": "chatcmpl-1", "object": "chat.completion.chunk", "model": model,
+               "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
+    };
+    let mut data = Vec::new();
+    if thinks {
+        data.push(chunk(
+            json!({"role": "assistant", "reasoning_content": "Let me think."}),
+            Value::Null,
+        ));
+    }
+    for word in ["Hello", " from", " llama"] {
+        data.push(chunk(json!({"content": word}), Value::Null));
+    }
+    data.push(chunk(json!({}), json!("stop")));
+    let mut last = json!({"id": "chatcmpl-1", "object": "chat.completion.chunk", "model": model,
+                          "choices": [], "timings": timings()});
+    if request.pointer("/stream_options/include_usage") == Some(&json!(true)) {
+        last["usage"] = llama_usage();
+    }
+    data.push(last);
+    let mut events: Vec<String> = data.iter().map(|d| format!("data: {d}\n\n")).collect();
+    events.push("data: [DONE]\n\n".to_owned());
+    let stream = futures_util::stream::iter(
+        events
+            .into_iter()
+            .map(|e| Ok::<_, std::convert::Infallible>(Bytes::from(e))),
+    );
+    (
+        [(header::CONTENT_TYPE, "text/event-stream")],
+        Body::from_stream(stream),
+    )
+        .into_response()
+}

@@ -1,5 +1,6 @@
-//! nektar's server: serves the chat page and passes its API calls on to FastFlowLM's
-//! `flm serve`, so the page and the API share one origin.
+//! nektar's server: serves the chat page and passes its API calls on to the model runners,
+//! FastFlowLM's `flm serve` and llama.cpp's `llama-server`, so the page and the API share one
+//! origin.
 //!
 //! Besides passing requests through, it fills the gaps FLM 1.0.14 leaves for the page: request
 //! fields in FLM's names, `/v1/models` narrowed to installed models, and `/health` and
@@ -22,6 +23,7 @@ mod pulls;
 mod removal;
 mod responses;
 mod routes;
+mod runner;
 mod serve_settings;
 mod system;
 mod upstream;
@@ -44,6 +46,8 @@ pub struct Config {
     pub port: u16,
     /// FLM's address, `http://127.0.0.1:52625` by default
     pub flm_url: String,
+    /// llama.cpp's `llama-server`, a router or a plain server; none: FLM only
+    pub llama_url: Option<String>,
     /// FLM catalogs (`model_list.json`); a later one overrides an earlier one
     pub model_lists: Vec<PathBuf>,
     /// where FLM keeps model folders
@@ -80,6 +84,7 @@ impl Config {
     /// The configuration the environment gives, with the defaults for the rest:
     ///
     /// - `NEKTAR_PORT` (8790), `NEKTAR_BACKEND` (FLM's address), `NEKTAR_API_KEY`
+    /// - `NEKTAR_LLAMA_URL`, llama.cpp's `llama-server` (none)
     /// - `NEKTAR_FLM_BIN` (`flm`), `FLM_CONFIG_PATH` and `FLM_MODEL_PATH`, as FLM reads them
     /// - `NEKTAR_SEARX` (none: DuckDuckGo), `NEKTAR_STATIC` (optional page directory override)
     /// - `NEKTAR_CONFIG`, the config file (`$XDG_CONFIG_HOME/nektar/config.toml`); flm serve's
@@ -101,6 +106,7 @@ impl Config {
         Ok(Self {
             port,
             flm_url: var("NEKTAR_BACKEND").unwrap_or_else(|| DEFAULT_FLM_URL.to_owned()),
+            llama_url: var("NEKTAR_LLAMA_URL"),
             model_lists,
             models_dirs,
             flm_bin: var("NEKTAR_FLM_BIN").unwrap_or_else(|| "flm".to_owned()),
@@ -132,7 +138,10 @@ fn xdg_dir(variable: &str, default: &str) -> Option<PathBuf> {
 /// What the routes share.
 pub struct App {
     config: Config,
+    /// FLM's flm serve
     upstream: upstream::Upstream,
+    /// which runner has a model, and llama.cpp's server
+    runners: runner::Runners,
     catalog: catalog::Catalog,
     library: library::ModelLibrary,
     activity: flm::Activity,
@@ -145,6 +154,16 @@ pub struct App {
     flm_usage: system::FlmUsage,
     /// the page's session cookie, which stands for FLM's API key
     session_token: String,
+}
+
+impl App {
+    /// Where a request for one of `runner`'s models goes.
+    fn upstream_for(&self, runner: runner::Runner) -> &upstream::Upstream {
+        match (runner, self.runners.llama()) {
+            (runner::Runner::Llama, Some(llama)) => llama,
+            _ => &self.upstream,
+        }
+    }
 }
 
 /// A server answering in the background. Dropped, it stops, and so does a download.
@@ -185,11 +204,14 @@ impl Drop for Running {
 
 /// Binds the port on loopback and starts answering; starts flm serve, if it should.
 pub async fn start(config: Config) -> io::Result<Running> {
-    let upstream = upstream::Upstream::new(&config.flm_url).map_err(io::Error::other)?;
+    let upstream =
+        upstream::Upstream::new(&config.flm_url, "flm serve").map_err(io::Error::other)?;
+    let runners = runner::Runners::new(config.llama_url.as_deref()).map_err(io::Error::other)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port)).await?;
     let addr = listener.local_addr()?;
     let app = Arc::new(App {
         upstream,
+        runners,
         catalog: catalog::Catalog::new(config.model_lists.clone(), config.models_dirs.clone()),
         library: library::ModelLibrary::new(config.flm_bin.clone(), config.flm_paths.clone()),
         activity: flm::Activity::default(),

@@ -68,6 +68,7 @@ listed here and `NEKTAR_API_KEY` if `flm serve` requires a key.
 | Option | Default | What it does |
 |---|---|---|
 | `--backend URL` (or `--flm`) | `http://127.0.0.1:52625` (`NEKTAR_BACKEND`) | where `flm serve` listens |
+| `--llama-url URL` | none (`NEKTAR_LLAMA_URL`) | where llama.cpp's `llama-server` listens; see [llama.cpp beside FastFlowLM](#llamacpp-beside-fastflowlm) |
 | `--model-list PATH` | FLM's built-in catalog, then `$FLM_CONFIG_PATH` | FLM catalogs, to know which models are installed (repeatable) |
 | `--models-dir DIR` | `$FLM_MODEL_PATH`, else `~/.config/flm/models` | where FLM keeps model folders (repeatable) |
 | `--flm-bin PATH` | `flm` on `PATH` (`NEKTAR_FLM_BIN`) | the command used to list and download models |
@@ -147,17 +148,67 @@ the `flm` command on `PATH` (or wherever `NEKTAR_FLM_BIN` names).
   The catalog, downloads, and removal also work with `flm serve` stopped.
 - **Responses API** translates `/v1/responses` to chat completions for agents such as Codex.
 
+## llama.cpp beside FastFlowLM
+
+Nektar can also run models through llama.cpp's `llama-server`, on the GPU or the CPU, for GGUF
+models FastFlowLM doesn't have. Give it a `llama-server` in router mode, and its models are
+listed in the same picker as FLM's, under their own heading. Each chat goes to the runner that
+has its model.
+
+For now you start the router yourself, with a preset file naming each model:
+
+```ini
+[gemma4-26b-a4b]
+model = /home/you/models/gemma-4-26B-A4B-it-Q4_K_M.gguf
+mmproj = /home/you/models/mmproj-gemma-4-26B-A4B-it-BF16.gguf
+ctx-size = 16384
+cache-type-k = q8_0
+cache-type-v = q8_0
+```
+
+```bash
+llama-server --models-preset models.ini --models-max 1 --no-models-autoload --port 18080
+```
+
+```bash
+cargo run --release -p nektar-server -- --llama-url http://127.0.0.1:18080
+```
+
+The section's name in brackets is the model's name in Nektar. A model with an `mmproj` reads
+pictures. Nektar loads a model when a chat asks for it, and its load time shows in the
+Monitor's Profiling.
+
+The NPU and the GPU share the machine's memory, so Nektar keeps one model in memory across
+both runners. Before a request for one of llama.cpp's models, it restarts the `flm serve` it
+started without a model, which leaves FLM holding only a small stand-in. Before a request for
+one of FLM's, it unloads llama.cpp's model. An `flm serve` you started yourself keeps its model,
+so with a large one in memory there may not be room for llama.cpp's.
+
+On an AMD laptop, a Vulkan build of llama.cpp worked better than ROCm. Build one from source with
+`cmake -B build -DGGML_VULKAN=ON && cmake --build build --target llama-server`, which needs
+`vulkan-headers`, `vulkan-loader-devel` and `glslc`. By default the Radeon iGPU can map only half
+the RAM, too little for a model of 16 GB or more. The kernel parameter `ttm.pages_limit` raises
+that, in 4 KiB pages: `sudo grubby --update-kernel=ALL --args="ttm.pages_limit=6291456
+ttm.page_pool_size=6291456"` allows 24 GiB, after a reboot.
+
 ## How it talks to FastFlowLM
 
 The Rust server adapts FastFlowLM's OpenAI API for the page.
 
-- `/health` is answered here once `flm serve` answers `/v1/version`, with the context size and
-  the `flm` process's memory and CPU (from `/proc`).
-- `/profile` lists recent turns with FLM's own timings (load, prompt reading, decoding, tok/s,
-  prefix-cache use), taken from the usage chunk FLM sends at the end of each reply.
+- `/health` is answered here once `flm serve` (or `llama-server`) answers, with the context size
+  and the memory and CPU of the runner in use (from `/proc`), and which runners answer.
+- `/profile` lists recent turns with the runner's own timings (load, prompt reading, decoding,
+  tok/s, prefix-cache use), taken from the usage chunk FLM sends at the end of each reply, or
+  from llama.cpp's `timings`, which also count a draft model's accepted tokens.
 - `/v1/models` lists only installed models, because choosing another makes FLM download it.
+  With `--llama-url`, llama.cpp's models follow, each marked with its `runner`.
 - Chat requests are renamed into FLM's fields (`enable_thinking` to `think`,
-  `max_completion_tokens` to `max_tokens`) and always ask for usage. Stopping a reply closes the
+  `max_completion_tokens` to `max_tokens`), or for llama.cpp `enable_thinking` goes into
+  `chat_template_kwargs`, and always ask for usage.
+- A streamed chat for a llama.cpp model the router hasn't loaded begins with a
+  `{"object": "nektar.load", "state": "loading"}` event and another with `"loaded"` and
+  `load_s` once the model is in memory, so the page can show the load. A load that fails then
+  arrives as an event with an `error`. Stopping a reply closes the
   connection to FLM, which stops it.
 - `/api/ps` (the loaded model) is passed through; FLM's other `/api/` routes are not reachable.
 
@@ -192,6 +243,14 @@ pnpm --dir web verify
 `pull` and `remove`, over the catalog `FLM_CONFIG_PATH` names, and a `serve` that runs the
 stand-in FLM). The browser and Rust tests use it to exercise the Models section, and starting
 `flm serve`, without an NPU.
+
+It also has a stand-in llama.cpp router, `fake-llama-server`, with three models: one that reads
+pictures, one that reads text, and one that fails to load. The tests use it for the two runners
+together.
+
+```bash
+cargo run -p fake-flm --bin fake-llama-server -- --port 18080
+```
 
 Browser tests ([Playwright](https://playwright.dev), in `web/e2e/`) drive the built page in a real
 browser. Each test starts its own stand-in FLM (`e2e/fake-flm.ts`) and its own `nektar-server`

@@ -17,7 +17,7 @@ export const PHASES: Phase[] = [
     key: 'load',
     name: 'Model load',
     color: 'var(--ph-load)',
-    help: 'loading the model onto the NPU, when another one was in use',
+    help: 'loading the model into memory, when another one was in use',
   },
   {
     key: 'prompt',

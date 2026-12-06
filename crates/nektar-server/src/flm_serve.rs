@@ -60,8 +60,12 @@ struct Run {
 struct Process {
     /// its process group: it and what it starts
     group: i32,
-    /// what it was started with
+    /// the settings it stands for
     settings: ServeSettings,
+    /// started without the settings' model, to free its memory for llama.cpp
+    emptied: bool,
+    /// a request for one of its models went to it since it started
+    used: bool,
     /// it answers on its port
     ready: bool,
     /// nektar is stopping it
@@ -189,6 +193,51 @@ impl FlmServe {
         self.start(library).await
     }
 
+    /// Whether the flm serve nektar started holds a model in memory: one its settings load at
+    /// start, or one asked for since. None when nektar didn't start the one that runs.
+    pub fn holds_model(&self) -> Option<bool> {
+        let run = self.run.lock().unwrap();
+        let process = run.process.as_ref()?;
+        Some(process.used || (process.settings.model.is_some() && !process.emptied))
+    }
+
+    /// Waits, up to `limit`, for an flm serve nektar is starting to answer on its port.
+    pub async fn wait_ready(&self, limit: Duration) {
+        let waiting = async {
+            loop {
+                let starting = {
+                    let run = self.run.lock().unwrap();
+                    run.process
+                        .as_ref()
+                        .is_some_and(|p| !p.ready && !p.stopping)
+                };
+                if !starting {
+                    return;
+                }
+                sleep(Duration::from_millis(100)).await;
+            }
+        };
+        let _ = timeout(limit, waiting).await;
+    }
+
+    /// Notes that a request for one of FLM's models is going to it.
+    pub fn mark_used(&self) {
+        if let Some(process) = self.run.lock().unwrap().process.as_mut() {
+            process.used = true;
+        }
+    }
+
+    /// Starts the flm serve nektar started again without a model, so it holds only FLM's small
+    /// stand-in, and its model's memory is free. It loads a model again when one is asked for.
+    pub async fn empty(&self, library: &ModelLibrary) -> Result<(), StartError> {
+        let _busy = self.busy.lock().await;
+        if self.run.lock().unwrap().process.is_none() {
+            return Ok(());
+        }
+        self.stop_owned().await;
+        self.start_as(library, true).await
+    }
+
     /// Stops flm serve, if nektar started it.
     pub async fn stop(&self) {
         let _busy = self.busy.lock().await;
@@ -205,6 +254,11 @@ impl FlmServe {
     }
 
     async fn start(&self, library: &ModelLibrary) -> Result<(), StartError> {
+        self.start_as(library, false).await
+    }
+
+    /// Starts flm serve with the settings; `emptied`: without their model.
+    async fn start_as(&self, library: &ModelLibrary, emptied: bool) -> Result<(), StartError> {
         let target = self
             .target
             .as_ref()
@@ -216,7 +270,15 @@ impl FlmServe {
             return Err(StartError::Running);
         }
         let settings = self.settings();
-        let child = match self.spawn(library, &settings, target.port) {
+        let started_with = ServeSettings {
+            model: if emptied {
+                None
+            } else {
+                settings.model.clone()
+            },
+            ..settings.clone()
+        };
+        let child = match self.spawn(library, &started_with, target.port) {
             Ok(child) => child,
             Err(why) => {
                 let why = format!("Couldn't start {}: {why}", library.executable());
@@ -233,6 +295,8 @@ impl FlmServe {
             process: Some(Process {
                 group,
                 settings,
+                emptied,
+                used: false,
                 ready: false,
                 stopping: false,
                 exited,

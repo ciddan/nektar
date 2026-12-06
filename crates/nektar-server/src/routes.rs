@@ -1,4 +1,4 @@
-//! The routes nektar answers itself, and the ones it passes on to FLM.
+//! The routes nektar answers itself, and the ones it passes on to the model runners.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -20,12 +20,13 @@ use crate::flm_serve::StartError;
 use crate::guards::{check_api_caller, is_from_page, is_page_change, not_from_page, session_auth};
 use crate::json::{self, reply};
 use crate::responses::responses;
+use crate::runner::{Runner, llama_context, mark_flm};
 use crate::serve_settings::ServeSettings;
 use crate::upstream::relay;
 use crate::web::WebError;
 use crate::{App, models, page, system};
 
-/// The largest request passed on to FLM.
+/// The largest request passed on to a runner.
 const MAX_BODY: usize = 64 << 20;
 
 pub fn router(app: Arc<App>) -> Router {
@@ -56,7 +57,8 @@ pub fn router(app: Arc<App>) -> Router {
 
 type Caller = ConnectInfo<SocketAddr>;
 
-/// Passes the request to FLM as it is, and its reply back.
+/// Passes the request as it is to the runner of the model its body names (FLM's, when it names
+/// none), and its reply back.
 async fn proxy(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): Caller,
@@ -66,10 +68,24 @@ async fn proxy(
     let Ok(body) = to_bytes(body, MAX_BODY).await else {
         return json::error(StatusCode::PAYLOAD_TOO_LARGE, "request too large");
     };
+    let model = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|request| request.get("model")?.as_str().map(str::to_owned))
+        .filter(|model| !model.is_empty());
+    let runner = match &model {
+        Some(model) => {
+            let runner = app.runners.runner_for(Some(model)).await;
+            if let Err(why) = app.runners.prepare(&app, runner, Some(model)).await {
+                return json::error(StatusCode::BAD_GATEWAY, why);
+            }
+            runner
+        }
+        None => Runner::Flm,
+    };
+    let upstream = app.upstream_for(runner);
     let auth = session_auth(&app, &parts.headers, peer);
     let path = parts.uri.path_and_query().map_or("/", |p| p.as_str());
-    match app
-        .upstream
+    match upstream
         .send(parts.method, path, &parts.headers, body, auth)
         .await
     {
@@ -78,27 +94,54 @@ async fn proxy(
             let headers = reply.headers().clone();
             relay(status, &headers, Body::from_stream(reply.bytes_stream()))
         }
-        Err(error) => app.upstream.unreachable(error),
+        Err(error) => upstream.unreachable(error),
     }
 }
 
-/// `/v1/models`: FLM's list, only the installed models (unless `--all-models`).
+/// `/v1/models`: FLM's list, only the installed models (unless `--all-models`), then
+/// llama.cpp's. Each says its runner. When one runner answers, its models are the list.
 async fn models(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): Caller,
     headers: HeaderMap,
 ) -> Response {
-    let auth = session_auth(&app, &headers, peer);
+    let (flm, llama) = tokio::join!(flm_models(&app, &headers, peer), async {
+        match app.runners.llama() {
+            Some(_) => Some(app.runners.list_llama().await),
+            None => None,
+        }
+    });
+    match (flm, llama) {
+        (Ok(mut list), llama) => {
+            if let Some(models) = list.get_mut("data").and_then(Value::as_array_mut) {
+                mark_flm(models);
+                if let Some(Ok(llama)) = llama {
+                    models.extend(llama);
+                }
+            }
+            reply(StatusCode::OK, list)
+        }
+        (Err(_), Some(Ok(llama))) => {
+            reply(StatusCode::OK, json!({"object": "list", "data": llama}))
+        }
+        (Err(refusal), _) => refusal,
+    }
+}
+
+/// FLM's `/v1/models`, narrowed to the installed models; or the answer to give when FLM
+/// didn't list them.
+async fn flm_models(app: &App, headers: &HeaderMap, peer: SocketAddr) -> Result<Value, Response> {
+    let auth = session_auth(app, headers, peer);
     let (status, data) = match app
         .upstream
         .get_json("/v1/models", Duration::from_secs(30), auth)
         .await
     {
         Ok(answer) => answer,
-        Err(error) => return app.upstream.unreachable(error),
+        Err(error) => return Err(app.upstream.unreachable(error)),
     };
     if status != StatusCode::OK {
-        return reply(status, data);
+        return Err(reply(status, data));
     }
     // The `flm` command here can only speak for an FLM on this machine.
     let all_models = app.config.all_models;
@@ -109,40 +152,70 @@ async fn models(
     };
     // Without the command's word, a download that may not have worked stays out too.
     let pending = app.pulls.pending_tags(ready.is_none());
-    reply(
-        StatusCode::OK,
-        filter_models(data, ready.as_ref(), &pending, all_models, &app.catalog),
-    )
+    Ok(filter_models(
+        data,
+        ready.as_ref(),
+        &pending,
+        all_models,
+        &app.catalog,
+    ))
 }
 
-/// `/health`: FLM has none. Answered here once FLM answers `/v1/version`.
+/// `/health`: FLM has none. Answered here once FLM answers `/v1/version`, or llama.cpp its
+/// `/health`.
 async fn health(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): Caller,
     headers: HeaderMap,
 ) -> Response {
     let auth = session_auth(&app, &headers, peer);
-    match app
-        .upstream
-        .get_json("/v1/version", Duration::from_secs(5), auth)
-        .await
-    {
-        Ok((status, _)) if status.is_server_error() => {
-            return app.upstream.unreachable(format!("HTTP {status}"));
+    let (flm, llama) = tokio::join!(
+        app.upstream
+            .get_json("/v1/version", Duration::from_secs(5), auth),
+        async {
+            match app.runners.llama() {
+                Some(llama) => Some(
+                    llama
+                        .get_json("/health", Duration::from_secs(5), None)
+                        .await
+                        .is_ok_and(|(status, _)| status == StatusCode::OK),
+                ),
+                None => None,
+            }
         }
-        Ok(_) => {}
-        Err(error) => return app.upstream.unreachable(error),
+    );
+    let flm = match flm {
+        Ok((status, _)) if status.is_server_error() => Err(format!("HTTP {status}")),
+        Ok(_) => Ok(()),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = &flm
+        && llama != Some(true)
+    {
+        return app.upstream.unreachable(error);
     }
 
     let model = app.activity.model();
-    let ctx = app.flm_serve.ctx_len().map_or(app.config.ctx, u64::from);
-    let context = context_tokens(ctx, model.as_deref(), &app.catalog.entries());
+    let runner = app.activity.runner();
+    let context = match runner {
+        Runner::Flm => {
+            let ctx = app.flm_serve.ctx_len().map_or(app.config.ctx, u64::from);
+            context_tokens(ctx, model.as_deref(), &app.catalog.entries())
+        }
+        Runner::Llama => model
+            .as_deref()
+            .and_then(|model| app.runners.llama_model(model))
+            .and_then(|model| llama_context(&model))
+            .unwrap_or(32768),
+    };
     let mut health = json!({
-        "status": "ok", "arch": "FastFlowLM", "model": model, "context_tokens": context,
-        "kv_slots": 1, "context_compaction": false, "scheduler": app.activity.scheduler(),
+        "status": "ok", "arch": runner.engine(), "runner": runner.id(), "model": model,
+        "context_tokens": context, "kv_slots": 1, "context_compaction": false,
+        "scheduler": app.activity.scheduler(),
+        "runners": {"flm": flm.is_ok(), "llama.cpp": llama},
     });
     if let Some((total_gb, available_gb)) = system::meminfo() {
-        let (rss_gb, cpu) = app.flm_usage.sample();
+        let (rss_gb, cpu) = app.flm_usage.sample(runner.process());
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         health["system"] = json!({
             "ram_total_gb": total_gb, "ram_avail_gb": available_gb, "engine_rss_gb": rss_gb, "cores": cores,

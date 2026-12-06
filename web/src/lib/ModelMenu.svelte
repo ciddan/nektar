@@ -1,5 +1,7 @@
 <script lang="ts">
   // The installed models, to pick one. Shown under the empty chat's picker and under the top bar's chip.
+  // With models on both runners, each runner's are under its own heading.
+  import type { Model, Runner } from './api'
   import { engine } from './engine.svelte'
   import { go } from './router.svelte'
   import { mascotAct } from './mascot/mascot'
@@ -7,6 +9,25 @@
   import { nf, pretty } from './util'
 
   let { open, top = false, onpick }: { open: boolean; top?: boolean; onpick: () => void } = $props()
+
+  const RUNNERS: { key: Runner; title: string }[] = [
+    { key: 'flm', title: 'NPU · FastFlowLM' },
+    { key: 'llama.cpp', title: 'llama.cpp' },
+  ]
+  const modelsOf = (key: Runner) => engine.models.filter((m) => (m.runner ?? 'flm') === key)
+  const groups = $derived.by(() => {
+    const all = RUNNERS.map((r) => ({ ...r, models: modelsOf(r.key) })).filter((g) => g.models.length)
+    // one runner: no headings
+    return all.length > 1 ? all : [{ key: 'flm' as Runner, title: '', models: engine.models }]
+  })
+
+  function details(m: Model) {
+    const parts = ['chat']
+    if (m.input_modalities?.includes('image')) parts.push('reads images')
+    if (m.context_length) parts.push('context ' + nf(m.context_length))
+    if (m.runner === 'llama.cpp' && m.loaded === false) parts.push('loads on first reply')
+    return parts.join(' · ')
+  }
 
   function pick(id: string) {
     if (id !== settings.model) mascotAct('flap')
@@ -28,24 +49,24 @@
       <a href="#settings" onclick={(e) => navigate(e, 'settings')}>Settings</a>
     </div>
   {:else}
-    {#each engine.models as m (m.id)}
-      <button class="menu__item" onclick={() => pick(m.id)}>
-        <span class="menu__icon">{pretty(m.id)[0] ?? '?'}</span>
-        <span class="menu__text">
-          <b>{pretty(m.id)}</b>
-          <small>
-            chat{m.input_modalities?.includes('image') ? ' · reads images' : ''}{m.context_length
-              ? ' · context ' + nf(m.context_length)
-              : ''}
-          </small>
-        </span>
-        {#if m.id === settings.model}<span class="badge badge--accent">in use</span>{/if}
-      </button>
-    {:else}
+    {#each groups as g (g.key)}
+      {#if g.title}<div class="menu__group">{g.title}</div>{/if}
+      {#each g.models as m (m.id)}
+        <button class="menu__item" onclick={() => pick(m.id)}>
+          <span class="menu__icon">{pretty(m.id)[0] ?? '?'}</span>
+          <span class="menu__text">
+            <b>{pretty(m.id)}</b>
+            <small>{details(m)}</small>
+          </span>
+          {#if m.id === settings.model}<span class="badge badge--accent">in use</span>{/if}
+        </button>
+      {/each}
+    {/each}
+    {#if !engine.models.length}
       <div class="menu__foot" style="border:0;margin:0">
         <span>No installed models.</span>
       </div>
-    {/each}
+    {/if}
   {/if}
   <div class="menu__foot">
     <a href="#models" onclick={(e) => navigate(e, 'models')}>Manage models…</a>

@@ -19,9 +19,18 @@
   const recentLabels = $derived(recent.map(turnLabel))
 
   // ---- now
-  type Activity = 'idle' | 'reading' | 'thinking' | 'writing' | 'searching' | 'busy' | 'error'
+  type Activity =
+    | 'idle'
+    | 'loading'
+    | 'reading'
+    | 'thinking'
+    | 'writing'
+    | 'searching'
+    | 'busy'
+    | 'error'
   const BADGES: { key: Activity; text: string; tone: string }[] = [
     { key: 'idle', text: 'Idle', tone: '' },
+    { key: 'loading', text: 'Loading', tone: '' },
     { key: 'reading', text: 'Reading', tone: 'badge--info' },
     { key: 'thinking', text: 'Thinking', tone: 'badge--plum' },
     { key: 'writing', text: 'Writing', tone: 'badge--accent' },
@@ -31,6 +40,7 @@
   const FROM_PHASE: Record<Phase, Activity> = {
     idle: 'idle',
     stopped: 'idle',
+    loading: 'loading',
     reading: 'reading',
     thinking: 'thinking',
     writing: 'writing',
@@ -43,6 +53,7 @@
   )
   const ACTIVITY_TEXT: Record<Activity, string> = {
     idle: 'Idle, waiting for a request',
+    loading: 'Loading the model into memory',
     reading: 'Reading the prompt',
     thinking: 'Thinking',
     writing: 'Writing the reply',
@@ -104,7 +115,7 @@
   <div class="livegrid">
     <div class="livenum">
       <span>Speed now</span><b>{writing ? fmt(speedNow) : '-'}</b>
-      <small>{writing ? `tok/s · average ${fmt(speedAvg)}` : chat.busy ? 'reading the prompt' : 'idle'}</small>
+      <small>{writing ? `tok/s · average ${fmt(speedAvg)}` : chat.phase === 'loading' ? 'loading the model' : chat.busy ? 'reading the prompt' : 'idle'}</small>
     </div>
     <div class="livenum">
       <span>Tokens written</span><b>{chat.busy && chat.tokens ? nf(chat.tokens) : '-'}</b>

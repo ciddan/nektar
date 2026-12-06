@@ -3,10 +3,11 @@ use std::path::PathBuf;
 use clap::Parser;
 use nektar_server::{BUILTIN_MODEL_LIST, Config, default_models_dirs};
 
-/// nektar's server: the chat page, and its API in front of FastFlowLM's `flm serve`.
+/// nektar's server: the chat page, and its API in front of FastFlowLM's `flm serve` and, if
+/// given, llama.cpp's `llama-server`.
 ///
 /// Without a flag, each setting comes from the environment, as in the app: NEKTAR_PORT,
-/// NEKTAR_BACKEND, NEKTAR_FLM_BIN, NEKTAR_SEARX, NEKTAR_STATIC, NEKTAR_API_KEY, and FLM's own
+/// NEKTAR_BACKEND, NEKTAR_LLAMA_URL, NEKTAR_FLM_BIN, NEKTAR_SEARX, NEKTAR_STATIC, NEKTAR_API_KEY, and FLM's own
 /// FLM_CONFIG_PATH and FLM_MODEL_PATH.
 #[derive(Parser)]
 #[command(version)]
@@ -18,6 +19,11 @@ struct Args {
     /// FastFlowLM's server, flm serve (default: http://127.0.0.1:52625).
     #[arg(long = "backend", visible_alias = "flm", value_name = "URL")]
     backend: Option<String>,
+
+    /// llama.cpp's llama-server, best a router (--models-preset or --models-dir), whose models
+    /// are listed beside FLM's (default: none).
+    #[arg(long = "llama-url", value_name = "URL")]
+    llama_url: Option<String>,
 
     /// An FLM catalog (model_list.json), repeatable; later ones override earlier ones.
     #[arg(long = "model-list", value_name = "PATH",
@@ -69,6 +75,9 @@ async fn main() {
     if let Some(backend) = args.backend {
         config.flm_url = backend;
     }
+    if args.llama_url.is_some() {
+        config.llama_url = args.llama_url;
+    }
     if !args.model_lists.is_empty() {
         config.models_dirs = default_models_dirs(&args.model_lists, &config.flm_paths);
         config.model_lists = args.model_lists;
@@ -90,6 +99,10 @@ async fn main() {
     config.start_flm = args.start_flm;
 
     let flm_url = config.flm_url.clone();
+    let llama = config
+        .llama_url
+        .as_ref()
+        .map_or(String::new(), |url| format!("; llama-server: {url}"));
     let catalogs: Vec<String> = config
         .model_lists
         .iter()
@@ -103,7 +116,7 @@ async fn main() {
         }
     };
     println!(
-        "nektar: {}  (flm serve: {flm_url}; catalog: {})",
+        "nektar: {}  (flm serve: {flm_url}{llama}; catalog: {})",
         server.url(),
         catalogs.join(", ")
     );

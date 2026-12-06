@@ -59,7 +59,9 @@
     <div class="status-line">
       <span class="dots"><i></i><i></i><i></i></span>{chat.phase === 'searching'
         ? 'Searching the web'
-        : 'Reading the prompt'}
+        : chat.phase === 'loading'
+          ? 'Loading the model'
+          : 'Reading the prompt'}
     </div>
   {/if}
 
@@ -115,6 +117,7 @@
         {#if s.prompt != null}
           <span><b>{nf(s.prompt)}</b> prompt tokens{#if s.cached}&nbsp;({nf(s.cached)} cached){/if}</span>
         {/if}
+        {#if s.load}<span>model loaded in <b>{fmt(s.load)} s</b></span>{/if}
         {#if s.ttft != null}<span>first token after <b>{fmt(s.ttft)} s</b></span>{/if}
       </div>
     {/if}

@@ -1,8 +1,15 @@
-//! `/v1/chat/completions`: the page's request in FLM's names, FLM's reply streamed back piece by
-//! piece, and the turn recorded for `/profile` from the usage FLM ends it with.
+//! `/v1/chat/completions`: the page's request in the names its model's runner reads, the reply
+//! streamed back piece by piece, and the turn recorded for `/profile` from the usage (and, from
+//! llama.cpp, the timings) the reply ends with.
+//!
+//! A llama.cpp model the router hasn't loaded takes seconds to load. For a streamed request the
+//! reply starts at once with an event saying so, `{"object": "nektar.load", "state": "loading"}`,
+//! and another once the model is in memory (`"loaded"`, with `load_s`), so the page can tell the
+//! load from the prompt reading. A failure after that can't be an HTTP error any more: it's an
+//! event with an `error` in it, as OpenAI's API sends one mid-stream.
 //!
 //! Stopping a reply needs nothing special: when the page goes away, the server drops the reply
-//! it was sending, which drops FLM's reply, which closes FLM's connection, and FLM stops.
+//! it was sending, which drops the runner's reply, which closes its connection, and it stops.
 
 use std::io;
 use std::net::SocketAddr;
@@ -11,20 +18,26 @@ use std::time::Instant;
 
 use axum::body::{Body, to_bytes};
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{Method, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
 use bytes::Bytes;
+use futures_util::future::ready;
+use futures_util::stream::{self, BoxStream};
 use futures_util::{Stream, StreamExt};
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::flm::{Outcome, UsageSniffer, translate};
+use crate::flm::{Outcome, TurnFacts, UsageSniffer, translate, turn_record};
 use crate::guards::session_auth;
 use crate::removal::Admission;
+use crate::runner::Runner;
 use crate::upstream::relay;
 use crate::{App, json};
 
 /// A chat request with pictures and documents in it.
 const MAX_CHAT_BODY: usize = 64 << 20;
+
+/// The `object` of the events that tell the page about a model's load.
+const LOAD_EVENT: &str = "nektar.load";
 
 pub async fn chat(
     State(app): State<Arc<App>>,
@@ -43,36 +56,170 @@ pub async fn chat(
     let Ok(Value::Object(request)) = serde_json::from_slice(&raw) else {
         return json::error(StatusCode::BAD_REQUEST, "the body is not a JSON object");
     };
-    let request = translate(request);
     let model = request.get("model").cloned().unwrap_or(Value::Null);
+    let runner = app.runners.runner_for(model.as_str()).await;
+    let streamed = request.get("stream") == Some(&Value::Bool(true));
+    let request = translate(request, runner);
     let admission = match app.removal.admit(model.as_str()) {
         Ok(admission) => admission,
         Err(refusal) => return refusal,
     };
     let body = Bytes::from(serde_json::to_vec(&request).expect("a JSON object serializes"));
-
+    let started = Instant::now();
     let auth = session_auth(&app, &parts.headers, peer);
     let path = parts
         .uri
         .path_and_query()
-        .map_or("/v1/chat/completions", |p| p.as_str());
-    let turn = Turn::begin(app.clone(), model, admission);
-    match app
-        .upstream
-        .send(Method::POST, path, &parts.headers, body, auth)
-        .await
-    {
-        Ok(reply) => {
-            let status = reply.status();
-            let headers = reply.headers().clone();
-            let stream = record_turn(reply.bytes_stream(), turn, status == StatusCode::OK);
-            relay(status, &headers, Body::from_stream(stream))
-        }
-        Err(error) => {
-            turn.end(Outcome::Failed);
-            app.upstream.unreachable(error)
+        .map_or("/v1/chat/completions", |p| p.as_str())
+        .to_owned();
+    let call = Call {
+        app: app.clone(),
+        model,
+        runner,
+        admission,
+        started,
+        path,
+        headers: parts.headers,
+        body,
+        auth,
+    };
+    if streamed && app.runners.will_load(runner, call.model.as_str()).await {
+        return loading_reply(call);
+    }
+    let load_s = match app.runners.prepare(&app, runner, call.model.as_str()).await {
+        Ok(load_s) => load_s,
+        Err(why) => return json::error(StatusCode::BAD_GATEWAY, why),
+    };
+    match call.forward(load_s).await {
+        Ok(reply) => relay(
+            reply.status,
+            &reply.headers,
+            Body::from_stream(reply.stream),
+        ),
+        Err(why) => json::error(StatusCode::BAD_GATEWAY, why),
+    }
+}
+
+/// A chat request on its way to its model's runner.
+struct Call {
+    app: Arc<App>,
+    model: Value,
+    runner: Runner,
+    admission: Admission,
+    started: Instant,
+    path: String,
+    headers: HeaderMap,
+    body: Bytes,
+    auth: Option<String>,
+}
+
+/// The runner's answer, read for usage as it streams.
+struct Forwarded<S> {
+    status: StatusCode,
+    headers: HeaderMap,
+    stream: S,
+}
+
+impl Call {
+    /// Sends the request on, its model ready (`load_s`: the load nektar waited for).
+    async fn forward(
+        self,
+        load_s: f64,
+    ) -> Result<Forwarded<impl Stream<Item = io::Result<Bytes>> + Send + 'static>, String> {
+        let turn = Turn::begin(
+            self.app.clone(),
+            self.model,
+            self.runner,
+            self.admission,
+            self.started,
+            load_s,
+        );
+        let upstream = self.app.upstream_for(self.runner);
+        match upstream
+            .send(
+                Method::POST,
+                &self.path,
+                &self.headers,
+                self.body,
+                self.auth,
+            )
+            .await
+        {
+            Ok(reply) => {
+                let status = reply.status();
+                let headers = reply.headers().clone();
+                let stream = record_turn(reply.bytes_stream(), turn, status == StatusCode::OK);
+                Ok(Forwarded {
+                    status,
+                    headers,
+                    stream,
+                })
+            }
+            Err(error) => {
+                turn.end(Outcome::Failed);
+                Err(upstream.unreachable_message(error))
+            }
         }
     }
+}
+
+type Events = BoxStream<'static, io::Result<Bytes>>;
+
+/// A streamed reply that starts before the model's load: the load's events, then the runner's
+/// reply, or an error event.
+fn loading_reply(call: Call) -> Response {
+    let model = call.model.clone();
+    let runner = call.runner;
+    let loading = event(&json!({"object": LOAD_EVENT, "model": model, "state": "loading"}));
+    let rest = stream::once(async move {
+        let app = call.app.clone();
+        let load_s = match app.runners.prepare(&app, runner, model.as_str()).await {
+            Ok(load_s) => load_s,
+            Err(why) => return error_event(&why),
+        };
+        let loaded = event(&json!({
+            "object": LOAD_EVENT, "model": model, "state": "loaded", "load_s": load_s,
+        }));
+        match call.forward(load_s).await {
+            Ok(reply) if reply.status == StatusCode::OK => {
+                stream::once(ready(Ok(loaded))).chain(reply.stream).boxed()
+            }
+            Ok(reply) => {
+                let status = reply.status;
+                let pieces: Vec<Bytes> = reply.stream.filter_map(|p| ready(p.ok())).collect().await;
+                let answer: Option<Value> = serde_json::from_slice(&pieces.concat()).ok();
+                let message = answer
+                    .as_ref()
+                    .and_then(|a| a.pointer("/error/message")?.as_str())
+                    .map_or_else(
+                        || format!("{} answered HTTP {status}", runner.process()),
+                        str::to_owned,
+                    );
+                error_event(&message)
+            }
+            Err(why) => error_event(&why),
+        }
+    })
+    .flatten();
+    let mut response = Response::new(Body::from_stream(
+        stream::once(ready(Ok(loading))).chain(rest),
+    ));
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+fn event(data: &Value) -> Bytes {
+    Bytes::from(format!("data: {data}\n\n"))
+}
+
+fn error_event(message: &str) -> Events {
+    let error = json!({"error": {"message": message, "type": "nektar_error"}});
+    stream::once(ready(Ok(event(&error)))).boxed()
 }
 
 /// One chat request in flight. Dropped before it ends, it ends as cancelled: the page went away.
@@ -81,19 +228,32 @@ struct Turn {
     /// held while the reply is in flight, so a removal can't take its model away
     _admission: Admission,
     model: Value,
+    runner: Runner,
+    /// when the request came in, the model's load included
     started: Instant,
+    /// the load nektar waited for, in seconds
+    load_s: f64,
     usage: UsageSniffer,
     ended: bool,
 }
 
 impl Turn {
-    fn begin(app: Arc<App>, model: Value, admission: Admission) -> Self {
-        app.activity.begin(model.as_str());
+    fn begin(
+        app: Arc<App>,
+        model: Value,
+        runner: Runner,
+        admission: Admission,
+        started: Instant,
+        load_s: f64,
+    ) -> Self {
+        app.activity.begin(model.as_str(), runner);
         Self {
             app,
             _admission: admission,
             model,
-            started: Instant::now(),
+            runner,
+            started,
+            load_s,
             usage: UsageSniffer::default(),
             ended: false,
         }
@@ -107,11 +267,16 @@ impl Turn {
         if std::mem::replace(&mut self.ended, true) {
             return;
         }
-        let usage = self.usage.finish();
-        let wall_s = self.started.elapsed().as_secs_f64();
+        let measured = self.usage.finish();
+        let facts = TurnFacts {
+            model: &self.model,
+            runner: self.runner,
+            wall_s: self.started.elapsed().as_secs_f64(),
+            load_s: self.load_s,
+        };
         self.app
             .activity
-            .end(outcome, usage.as_ref(), wall_s, &self.model);
+            .end(outcome, turn_record(&measured, &facts));
     }
 }
 
@@ -121,7 +286,7 @@ impl Drop for Turn {
     }
 }
 
-/// FLM's reply, passed on piece by piece and read for usage on the way. `completed`: FLM
+/// The runner's reply, passed on piece by piece and read for usage on the way. `completed`: it
 /// answered 200, so the turn completes when its reply ends.
 fn record_turn(
     reply: impl Stream<Item = reqwest::Result<Bytes>> + Send + 'static,

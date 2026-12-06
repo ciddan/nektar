@@ -77,6 +77,15 @@ pub async fn responses(
         Ok(admitted) => admitted,
         Err(refusal) => return refusal,
     };
+    let runner = app.runners.runner_for(chat["model"].as_str()).await;
+    if let Err(why) = app
+        .runners
+        .prepare(&app, runner, chat["model"].as_str())
+        .await
+    {
+        return error(StatusCode::BAD_GATEWAY, why);
+    }
+    let upstream = app.upstream_for(runner);
 
     // Only the request's own key, or the page's: none of Codex's other headers.
     let mut headers = HeaderMap::new();
@@ -89,8 +98,7 @@ pub async fn responses(
     }
     let auth = session_auth(&app, &parts.headers, peer);
     let chat_body = Bytes::from(serde_json::to_vec(&chat).expect("JSON serializes"));
-    let upstream = match app
-        .upstream
+    let upstream = match upstream
         .send(
             Method::POST,
             "/v1/chat/completions",
@@ -101,7 +109,12 @@ pub async fn responses(
         .await
     {
         Ok(upstream) => upstream,
-        Err(e) => return error(StatusCode::BAD_GATEWAY, app.upstream.unreachable_message(e)),
+        Err(e) => {
+            return error(
+                StatusCode::BAD_GATEWAY,
+                app.upstream_for(runner).unreachable_message(e),
+            );
+        }
     };
     if upstream.status() != StatusCode::OK {
         let status = upstream.status();
