@@ -31,20 +31,18 @@ struct Server(Mutex<Option<Running>>);
 
 fn main() {
     // The app starts flm serve when it isn't running, and llama.cpp's llama-server (as the
-    // user's settings say), and stops them on exit if it started them.
-    let config = Config::from_env().map(|config| Config {
+    // user's settings say), and stops them on exit if it started them. It takes a free port
+    // unless NEKTAR_PORT names one.
+    let config = Config::from_env_with_default_port(0).map(|config| Config {
         start_flm: true,
         start_llama: true,
         ..config
     });
-    // One app for each port: a second launch on the same one brings this window forward and
-    // goes, before it starts anything. (On another port, it's a separate app.)
-    let instance = format!("{IDENTIFIER}.Port{}", config.as_ref().map_or(0, |c| c.port));
-
+    // A second launch brings the existing window forward before starting another server.
     let app = tauri::Builder::default()
         .plugin(
             tauri_plugin_single_instance::Builder::new()
-                .dbus_id(instance)
+                .dbus_id(IDENTIFIER)
                 .callback(|app, _args, _cwd| bring_forward(app))
                 .build(),
         )

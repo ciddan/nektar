@@ -31,6 +31,9 @@ mod responses;
 mod routes;
 mod runner;
 mod serve_settings;
+mod store;
+mod store_images;
+mod store_routes;
 mod supervisor;
 mod system;
 mod upstream;
@@ -96,6 +99,9 @@ pub struct Config {
     pub hf_url: String,
     /// a Hugging Face access token, for gated and private repositories
     pub hf_token: Option<String>,
+    /// Nektar's data: the page's database and its pictures, and llama.cpp's models unless
+    /// `llama_store` names another folder
+    pub data_dir: PathBuf,
 }
 
 /// FLM's address when nothing names another.
@@ -109,12 +115,14 @@ impl Config {
     /// - `NEKTAR_PORT` (8790), `NEKTAR_BACKEND` (FLM's address), `NEKTAR_API_KEY`
     /// - `NEKTAR_LLAMA_URL`, llama.cpp's `llama-server` (none)
     /// - `NEKTAR_FLM_BIN` (`flm`), `FLM_CONFIG_PATH` and `FLM_MODEL_PATH`, as FLM reads them
+    /// - `NEKTAR_DATA`, Nektar's data folder (`$XDG_DATA_HOME/nektar`): the page's database,
+    ///   its pictures, and llama.cpp's models
     /// - `NEKTAR_SEARX` (none: DuckDuckGo), `NEKTAR_STATIC` (optional page directory override)
     /// - `NEKTAR_CONFIG`, the config file (`$XDG_CONFIG_HOME/nektar/config.toml`); the logs of
     ///   flm serve and llama-server go to `$XDG_STATE_HOME/nektar/flm-serve.log` and
     ///   `llama-server.log`
     /// - `NEKTAR_LLAMA_MODELS`, the registry of llama.cpp's models when the config file names no
-    ///   other (`$XDG_DATA_HOME/nektar/models`); the router's presets are written to
+    ///   other (`models` in the data folder); the router's presets are written to
     ///   `$XDG_STATE_HOME/nektar/llama-models.ini`
     /// - `NEKTAR_DRM_DIR`, where the GPUs are listed (`/sys/class/drm`), for the tests
     /// - `NEKTAR_HF_URL`, Hugging Face's address (`https://huggingface.co`), for the tests, and
@@ -122,9 +130,14 @@ impl Config {
     ///
     /// An unset or empty variable takes the default; a port that isn't a number is an error.
     pub fn from_env() -> Result<Self, String> {
+        Self::from_env_with_default_port(DEFAULT_PORT)
+    }
+
+    /// Reads the same environment with a caller-specific default port.
+    pub fn from_env_with_default_port(default_port: u16) -> Result<Self, String> {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
         let port = match var("NEKTAR_PORT") {
-            None => DEFAULT_PORT,
+            None => default_port,
             Some(port) => port
                 .trim()
                 .parse()
@@ -133,6 +146,10 @@ impl Config {
         let flm_paths = FlmPaths::from_env();
         let model_lists = default_model_lists(&flm_paths);
         let models_dirs = default_models_dirs(&model_lists, &flm_paths);
+        let data_dir = var("NEKTAR_DATA")
+            .map(PathBuf::from)
+            .or_else(|| xdg_dir("XDG_DATA_HOME", ".local/share").map(|dir| dir.join("nektar")))
+            .ok_or("Set NEKTAR_DATA, XDG_DATA_HOME or HOME to locate Nektar's data.")?;
         let state_dir = xdg_dir("XDG_STATE_HOME", ".local/state")
             .unwrap_or_else(std::env::temp_dir)
             .join("nektar");
@@ -156,18 +173,13 @@ impl Config {
             }),
             flm_log: state_dir.join("flm-serve.log"),
             llama_log: state_dir.join("llama-server.log"),
-            llama_store: var("NEKTAR_LLAMA_MODELS").map_or_else(
-                || {
-                    xdg_dir("XDG_DATA_HOME", ".local/share")
-                        .unwrap_or_else(std::env::temp_dir)
-                        .join("nektar/models")
-                },
-                PathBuf::from,
-            ),
+            llama_store: var("NEKTAR_LLAMA_MODELS")
+                .map_or_else(|| data_dir.join("models"), PathBuf::from),
             llama_presets: state_dir.join("llama-models.ini"),
             drm_dir: var("NEKTAR_DRM_DIR").map_or_else(|| "/sys/class/drm".into(), PathBuf::from),
             hf_url: var("NEKTAR_HF_URL").unwrap_or_else(|| hf::HUGGING_FACE.to_owned()),
             hf_token: var("HF_TOKEN"),
+            data_dir,
         })
     }
 }
@@ -204,6 +216,7 @@ pub struct App {
     flm_usage: system::FlmUsage,
     /// the page's session cookie, which stands for FLM's API key
     session_token: String,
+    store: store::Store,
 }
 
 impl App {
@@ -279,6 +292,17 @@ pub async fn start(config: Config) -> io::Result<Running> {
     let runners = runner::Runners::new(llama_serve.url().as_deref()).map_err(io::Error::other)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port)).await?;
     let addr = listener.local_addr()?;
+    let data_dir = config.data_dir.clone();
+    let store = tokio::task::spawn_blocking(move || {
+        store::Store::open(&data_dir).map_err(|error| {
+            io::Error::other(format!(
+                "opening Nektar data in {}: {error}",
+                data_dir.display()
+            ))
+        })
+    })
+    .await
+    .map_err(io::Error::other)??;
     let app = Arc::new(App {
         upstream,
         runners,
@@ -302,6 +326,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
         llama_serve,
         flm_usage: system::FlmUsage::default(),
         session_token: new_session_token(),
+        store,
         port: addr.port(),
         config,
     });

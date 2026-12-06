@@ -114,6 +114,7 @@ async fn nektar_with(options: Options) -> Nektar {
             .hf_url
             .unwrap_or_else(|| "http://127.0.0.1:9".to_owned()),
         hf_token: None,
+        data_dir: dir.path().join("data"),
     };
     if let Some(text) = options.config_file {
         fs::write(dir.path().join("config.toml"), text).unwrap();
@@ -228,10 +229,13 @@ fn request_bytes(
         head += &format!("{name}: {value}\r\n");
     }
     if let Some(body) = body {
-        head += &format!(
-            "Content-Type: application/json\r\nContent-Length: {}\r\n",
-            body.len()
-        );
+        if !headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        {
+            head += "Content-Type: application/json\r\n";
+        }
+        head += &format!("Content-Length: {}\r\n", body.len());
     }
     head += "Connection: close\r\n\r\n";
     let mut bytes = head.into_bytes();
@@ -2814,6 +2818,7 @@ async fn the_servers_nektar_started_stop_when_it_is_killed() {
         .args(["--port", "0", "--backend", &nowhere(), "--start-llama"])
         .env("NEKTAR_CONFIG", &config)
         .env("XDG_STATE_HOME", dir.path().join("state"))
+        .env("NEKTAR_DATA", dir.path().join("data"))
         .env("NEKTAR_LLAMA_MODELS", dir.path().join("store"))
         .env_remove("NEKTAR_LLAMA_URL")
         .stdout(std::process::Stdio::piped())
@@ -3102,4 +3107,314 @@ async fn a_file_that_doesn_t_match_its_checksum_is_deleted_and_the_download_fail
     )
     .await;
     assert_eq!(reply.status, 403);
+}
+
+// ------------------------------------------------------------------ page storage
+
+#[tokio::test]
+async fn store_settings_and_prompts_are_page_only_and_theme_is_in_html() {
+    let nektar = nektar().await;
+    let path = "/store/settings";
+    let origin = format!("http://127.0.0.1:{}", nektar.port());
+    let foreign_port = "http://127.0.0.1:1";
+    for headers in [
+        &[][..],
+        &[PAGE[0], ("Origin", "https://example.com")],
+        &[PAGE[0], ("Origin", foreign_port)],
+        &[PAGE[0], ("Host", "example.com")],
+    ] {
+        assert_eq!(call(&nektar, "GET", path, None, headers).await.status, 403);
+        assert_eq!(
+            call(
+                &nektar,
+                "PUT",
+                path,
+                Some(json!({"theme": "light"})),
+                headers
+            )
+            .await
+            .status,
+            403
+        );
+    }
+    let headers = [PAGE[0], ("Origin", &origin)];
+    assert_eq!(
+        call(&nektar, "GET", path, None, &headers).await.json(),
+        json!({})
+    );
+    let settings = json!({"theme": "light", "monitorTab": "profiling", "temp": 0.6});
+    assert_eq!(
+        call(&nektar, "PUT", path, Some(settings.clone()), &headers)
+            .await
+            .status,
+        204
+    );
+    assert_eq!(
+        call(&nektar, "GET", path, None, &PAGE).await.json(),
+        settings
+    );
+
+    let page = nektar.dir.path().join("static");
+    fs::create_dir(&page).unwrap();
+    fs::write(
+        page.join("index.html"),
+        r#"<!doctype html><html lang="en" data-theme="dark"><body></body></html>"#,
+    )
+    .unwrap();
+    assert!(
+        call(&nektar, "GET", "/", None, &[])
+            .await
+            .text()
+            .contains(r#"data-theme="light""#)
+    );
+
+    let prompts = "/store/prompts";
+    let prompt = "/store/prompts/p";
+    assert_eq!(
+        call(&nektar, "GET", prompts, None, &PAGE).await.json(),
+        json!([])
+    );
+    let body = json!({"name": "Short", "text": "Be brief.", "updated": 5});
+    assert_eq!(
+        call(&nektar, "PUT", prompt, Some(body), &PAGE).await.status,
+        204
+    );
+    assert_eq!(
+        call(&nektar, "GET", prompts, None, &PAGE).await.json(),
+        json!([{"id": "p", "name": "Short", "text": "Be brief.", "updated": 5}])
+    );
+    assert_eq!(
+        call(&nektar, "DELETE", prompt, None, &PAGE).await.status,
+        204
+    );
+    assert_eq!(
+        call(&nektar, "GET", prompts, None, &PAGE).await.json(),
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn store_conversation_search_and_replace() {
+    let nektar = nektar().await;
+    let path = "/store/conversations/chat";
+    let positions = [
+        "/store/conversations/chat/messages/0",
+        "/store/conversations/chat/messages/1",
+        "/store/conversations/chat/messages/2",
+    ];
+    let meta =
+        json!({"title": "Project notebook", "created": 10, "updated": 10, "promptId": "plain"});
+    assert_eq!(
+        call(&nektar, "PUT", path, Some(meta), &PAGE).await.status,
+        204
+    );
+    let list = call(
+        &nektar,
+        "GET",
+        "/store/conversations?q=project",
+        None,
+        &PAGE,
+    )
+    .await
+    .json();
+    assert_eq!(list[0]["id"], "chat");
+    assert_eq!(list[0]["promptId"], "plain");
+    assert!(list[0].get("messages").is_none());
+
+    let user = json!({"role": "user", "content": "The ratio was 10% at phase_2.",
+                      "docs": [{"name": "notes", "text": "extracted document"}]});
+    let assistant = json!({"role": "assistant", "content": "Answer", "reasoning": "Thought", "finish": "stop",
+                           "stats": {"out": 44}, "sources": [{"url": "https://example.com", "title": "Example"}]});
+    let next = json!({"role": "user", "content": "A later turn"});
+    for (position, message) in
+        positions
+            .into_iter()
+            .zip([user.clone(), assistant.clone(), next.clone()])
+    {
+        assert_eq!(
+            call(&nektar, "PUT", position, Some(message), &PAGE)
+                .await
+                .status,
+            204
+        );
+    }
+    assert_eq!(
+        call(
+            &nektar,
+            "PATCH",
+            positions[1],
+            Some(json!({"thinkOpen": true})),
+            &PAGE
+        )
+        .await
+        .status,
+        204
+    );
+    let detail = call(&nektar, "GET", path, None, &PAGE).await.json();
+    assert_eq!(
+        detail["messages"],
+        json!([user, with(assistant, json!({"thinkOpen": true})), next])
+    );
+    assert_eq!(
+        call(&nektar, "GET", "/store/conversations?q=10%25", None, &PAGE)
+            .await
+            .json()[0]["id"],
+        "chat"
+    );
+    assert_eq!(
+        call(&nektar, "GET", "/store/conversations?q=phase_", None, &PAGE)
+            .await
+            .json()[0]["id"],
+        "chat"
+    );
+    assert_eq!(
+        call(&nektar, "GET", "/store/conversations?q=%25zzz", None, &PAGE)
+            .await
+            .json(),
+        json!([])
+    );
+    assert_eq!(
+        call(
+            &nektar,
+            "GET",
+            "/store/conversations?q=extracted",
+            None,
+            &PAGE
+        )
+        .await
+        .json(),
+        json!([])
+    );
+
+    let replacement = json!({"role": "assistant", "content": "Replaced"});
+    assert_eq!(
+        call(
+            &nektar,
+            "PUT",
+            positions[1],
+            Some(replacement.clone()),
+            &PAGE
+        )
+        .await
+        .status,
+        204
+    );
+    let rename = json!({"title": "Renamed", "created": 20, "updated": 20, "promptId": null});
+    assert_eq!(
+        call(&nektar, "PUT", path, Some(rename), &PAGE).await.status,
+        204
+    );
+    let detail = call(&nektar, "GET", path, None, &PAGE).await.json();
+    assert_eq!(detail["title"], "Renamed");
+    assert_eq!(detail["created"], 10);
+    assert_eq!(detail["promptId"], Value::Null);
+    assert_eq!(detail["messages"], json!([user, replacement]));
+    assert_eq!(call(&nektar, "DELETE", path, None, &PAGE).await.status, 204);
+    assert_eq!(call(&nektar, "GET", path, None, &PAGE).await.status, 404);
+    assert_eq!(
+        call(&nektar, "GET", "/store/conversations", None, &PAGE)
+            .await
+            .json(),
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn store_picture_is_cached_and_expanded_only_for_a_page_chat() {
+    let nektar = nektar().await;
+    let bytes = b"picture";
+    let headers = [PAGE[0], ("Content-Type", "image/jpeg")];
+    let upload = call_raw(&nektar, "POST", "/store/attachments", Some(bytes), &headers).await;
+    assert_eq!(upload.status, 200);
+    let data = upload.json();
+    let hash = data["hash"].as_str().unwrap();
+    assert_eq!(
+        hash,
+        "2cea274d0bedc39ec4ab6ba9e59ec889e3ed6fb56a1cf088a64d9b383378dc97"
+    );
+    let path = format!("/store/attachments/{hash}");
+    assert_eq!(call(&nektar, "GET", &path, None, &[]).await.status, 403);
+    let picture = call(&nektar, "GET", &path, None, &PAGE).await;
+    assert_eq!(picture.status, 200);
+    assert_eq!(picture.header("Content-Type"), Some("image/jpeg"));
+    assert!(
+        picture
+            .header("Cache-Control")
+            .unwrap()
+            .contains("immutable")
+    );
+    assert_eq!(picture.body, bytes);
+    assert_eq!(
+        call_raw(&nektar, "POST", "/store/attachments", Some(bytes), &headers)
+            .await
+            .json(),
+        data
+    );
+
+    let external = "https://example.com/image.jpg";
+    let body = with(
+        chat_body("look"),
+        json!({"messages": [{"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": &path, "detail": "low"}},
+            {"type": "image_url", "image_url": {"url": external}}
+        ]}]}),
+    );
+    assert_eq!(
+        call(
+            &nektar,
+            "POST",
+            "/v1/chat/completions",
+            Some(body.clone()),
+            &[]
+        )
+        .await
+        .status,
+        403
+    );
+    assert!(nektar.flm.last().is_none());
+    assert_eq!(
+        call(&nektar, "POST", "/v1/chat/completions", Some(body), &PAGE)
+            .await
+            .status,
+        200
+    );
+    let sent = nektar.flm.last().unwrap();
+    assert_eq!(
+        sent["messages"][0]["content"],
+        json!([
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,cGljdHVyZQ==", "detail": "low"}},
+            {"type": "image_url", "image_url": {"url": external}}
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_stored_picture_reaches_a_llama_cpp_model_as_data() {
+    let (nektar, llama) = nektar_with_llama(Options::default()).await;
+    let headers = [PAGE[0], ("Content-Type", "image/png")];
+    let upload = call_raw(
+        &nektar,
+        "POST",
+        "/store/attachments",
+        Some(b"png"),
+        &headers,
+    )
+    .await;
+    let hash = upload.json()["hash"].as_str().unwrap().to_owned();
+
+    let mut body = llama_chat("gemma-4-26b-a4b");
+    body["messages"] = json!([{"role": "user", "content": [
+        {"type": "text", "text": "what's this?"},
+        {"type": "image_url", "image_url": {"url": format!("/store/attachments/{hash}")}}
+    ]}]);
+    let reply = call(&nektar, "POST", "/v1/chat/completions", Some(body), &PAGE).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+
+    // the router was given the picture itself, as llama-server reads it
+    let sent = llama.requests().pop().unwrap();
+    assert_eq!(
+        sent["messages"][0]["content"][1]["image_url"]["url"],
+        "data:image/png;base64,cG5n"
+    );
+    assert!(nektar.flm.last().is_none());
 }

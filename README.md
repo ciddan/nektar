@@ -46,8 +46,18 @@ otherwise, start `flm serve <model tag>` in its own terminal.
 cargo run --release -p nektar-server
 ```
 
-Both release binaries embed the page built into `web/dist/`. The desktop app runs one instance
-per port. Starting it again on the same port brings the existing window forward.
+Both release binaries embed the page built into `web/dist/`. The desktop app takes a free
+loopback port on each launch. Starting it a second time brings the existing window forward.
+Set `NEKTAR_PORT` when launching the desktop app if an API client such as Codex needs a fixed
+address. The headless server defaults to port 8790.
+
+The desktop app and local browsers share chats, prompts and page preferences through the
+server. They live in Nektar's data folder, `$XDG_DATA_HOME/nektar` (`~/.local/share/nektar`):
+`nektar.db`, with pictures in `attachments/`, and llama.cpp's models, each with its run options,
+in `models/`. A picture attached but never sent is deleted a day later. Set `NEKTAR_DATA` to use
+another folder with either binary, or pass `--data-dir` to `nektar-server`; llama.cpp's models
+go with it unless `NEKTAR_LLAMA_MODELS` or Settings name their own folder. The app starts with
+a fresh store when upgrading from a version that kept chats and preferences in browser storage.
 
 To install the desktop app, build its packages (see [Packages](#packages)).
 
@@ -77,6 +87,7 @@ listed here and `NEKTAR_API_KEY` if `flm serve` requires a key.
 | `--start-flm` | off (on in the desktop app) | start `flm serve` when it isn't running, with the settings in the config file, and stop it on exit |
 | `--start-llama` | off (on in the desktop app) | start llama.cpp's `llama-server` with Nektar's models, with the settings in the config file, and stop it on exit |
 | `--all-models` | off | list every catalog model, not only installed ones (choosing one makes FLM download it) |
+| `--data-dir DIR` | `$XDG_DATA_HOME/nektar` or `~/.local/share/nektar` (`NEKTAR_DATA`) | the data folder: the database, pictures and llama.cpp's models |
 | `--port N` | `8790` (`NEKTAR_PORT`) | the loopback port, or `0` to choose a free port |
 | `--searx URL` | DuckDuckGo (`NEKTAR_SEARX`) | a SearXNG instance for the chat's web search |
 | `--static DIR` | embedded in release builds, `web/dist/` in debug builds | serve the page from a different directory (`NEKTAR_STATIC`) |
@@ -135,8 +146,8 @@ the `flm` command on `PATH` (or wherever `NEKTAR_FLM_BIN` names).
 ## What it does
 
 - **Chat**: streaming, the model's reasoning in its own collapsible block, Markdown, LaTeX
-  math, copy and regenerate, conversations kept in the browser and exported as Markdown or
-  JSON. HTML code blocks open as a page in a side panel.
+  math, copy and regenerate, conversations kept on this computer, shared by the app and
+  browsers, and exported as Markdown or JSON. HTML code blocks open as a page in a side panel.
 - **Pictures**: images attached to a message, for models that read them.
 - **Documents**: PDF, Word, OpenDocument, PowerPoint, HTML and text files read into the message,
   in the page itself (`web/src/lib/documents.ts`, with pdf.js). Scanned PDF pages come as
@@ -195,7 +206,7 @@ ways in:
 
 Nektar reads what it shows about each model (size, quantization, trained context, experts,
 whether it can think) from the file's header. Each model gets a folder in Nektar's models
-folder, `~/.local/share/nektar/models` (the card's setting, else `NEKTAR_LLAMA_MODELS`, names
+folder, `models` in the data folder (the card's setting, else `NEKTAR_LLAMA_MODELS`, names
 another), holding a `model.json`, and a downloaded model's files. Removing a downloaded model
 deletes its folder; removing one from elsewhere forgets it and leaves its files.
 
@@ -295,8 +306,9 @@ pnpm --dir web dev
 ```
 
 For hot reload in the desktop app, run `pnpm --dir web app` with FastFlowLM or its stand-in
-running and port 8790 free for the in-app server. Vite serves the page on port 5173 and proxies
-API calls to port 8790. Set `NEKTAR_SERVER` to use a different proxy target.
+running. This development command pins the app server to port 8790 by default so Vite on port
+5173 can proxy API calls to it. Set `NEKTAR_PORT` to use another port, or set `NEKTAR_SERVER` to
+send Vite's API calls to a separate server.
 
 Run the Rust and frontend checks from the repository root.
 
@@ -347,7 +359,7 @@ A failed test keeps a trace in `web/test-results/`. Replay it with
 
 App tests (`web/e2e/app/`) drive the desktop app in WebKitGTK through `WebKitWebDriver`. On
 Fedora 45, `webkitgtk6.0` provides the driver. Each test opens its own window, with its own
-port, folders and stand-in FLM. Run the suite in a graphical session.
+port, data directory, D-Bus session and stand-in FLM. Run the suite in a graphical session.
 
 ```bash
 pnpm --dir web e2e:app

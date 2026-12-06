@@ -1,8 +1,9 @@
 <script lang="ts">
   import { chat, type Phase } from './chat.svelte'
   import { modelName } from './engine.svelte'
+  import ConversationTitle from './ConversationTitle.svelte'
   import { store } from './convs.svelte'
-  import { exportJson, exportMarkdown } from './export'
+  import ExportMenu from './ExportMenu.svelte'
   import Icon from './Icon.svelte'
   import ModelMenu from './ModelMenu.svelte'
   import PromptPicker from './PromptPicker.svelte'
@@ -13,8 +14,9 @@
   let { ontogglenav }: { ontogglenav: () => void } = $props()
 
   let menuOpen = $state(false)
-  let exportOpen = $state(false)
-  const canExport = $derived(route.view === 'chat' && !!store.cur?.messages.length)
+
+  // a conversation with something in it can be renamed and exported
+  const conv = $derived(route.view === 'chat' && store.cur?.messages.length ? store.cur : null)
 
   const TITLES = { chat: '', prompts: 'Prompts', models: 'Models', monitor: 'Monitor', settings: 'Settings' }
   const title = $derived(route.view === 'chat' ? (store.cur?.title ?? 'New chat') : TITLES[route.view])
@@ -45,35 +47,19 @@
   const last = $derived(store.cur?.messages.findLast((m) => m.role === 'assistant' && m.stats)?.stats)
 </script>
 
-<svelte:window
-  onclick={() => {
-    menuOpen = false
-    exportOpen = false
-  }}
-/>
+<svelte:window onclick={() => (menuOpen = false)} />
 
 <header class="top">
   <button class="btn-icon" title="Conversations" onclick={ontogglenav}><Icon name="panel" /></button>
-  <span class="top__brand">Nektar</span><span class="top__sep"></span><span class="top__title">{title}</span>
-  <span class="top__spacer"></span>
-  {#if canExport && store.cur}
-    {@const conv = store.cur}
-    <span class="popwrap">
-      <button
-        class="btn-icon"
-        title="Export the conversation"
-        onclick={(e) => {
-          e.stopPropagation()
-          exportOpen = !exportOpen
-        }}><Icon name="download" /></button
-      >
-      <div class="pop" class:open={exportOpen}>
-        <button onclick={() => exportMarkdown(conv)}><Icon name="file" size="sm" />Markdown (.md)</button>
-        <button onclick={() => exportJson(conv, settings.model)}><Icon name="file" size="sm" />JSON (.json)</button>
-      </div>
-    </span>
+  <span class="top__brand">Nektar</span><span class="top__sep"></span>
+  {#if conv}
+    <ConversationTitle {title} />
+  {:else}
+    <span class="top__title">{title}</span>
   {/if}
-  {#if route.view === 'chat' && store.cur?.messages.length}
+  <span class="top__spacer"></span>
+  {#if conv}
+    <ExportMenu {conv} />
     <span class="top__model">
       <button
         class="chip"

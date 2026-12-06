@@ -174,6 +174,7 @@ export async function startBackend(
   env.NEKTAR_DRM_DIR = writeGpu(dir)
   // port 0: the system picks a free one, and the backend names it in its startup line
   const args = ['--port', '0', '--backend', flmUrl]
+  args.push('--data-dir', join(dir, 'data'))
   args.push('--model-list', modelList, '--models-dir', modelsDir)
   args.push('--flm-bin', join(REPO, 'target', 'debug', 'fake-flm-cli'))
   if (startFlm) args.push('--start-flm')

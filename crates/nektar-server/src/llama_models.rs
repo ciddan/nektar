@@ -1,7 +1,7 @@
 //! llama.cpp's models: Nektar's registry of them, and the router's presets written from it.
 //!
 //! llama.cpp has no list of installed models Nektar could read, as `flm list` is for FLM, so
-//! Nektar keeps one. The store (`$XDG_DATA_HOME/nektar/models`) has a folder per model, named
+//! Nektar keeps one. The store (`models` in Nektar's data folder) has a folder per model, named
 //! by its id, holding a `model.json`: its name, its files (the model, and optionally a
 //! projector, which lets it read pictures, and a draft for speculative decoding), where they
 //! came from, what their GGUF headers say, and its run options. Files on this computer are

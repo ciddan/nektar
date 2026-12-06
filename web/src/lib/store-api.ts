@@ -1,0 +1,65 @@
+import { PAGE, errorText } from './api'
+import type { Conv, ConvSummary, Msg } from './convs.svelte'
+import type { Prompt } from './prompts.svelte'
+import type { Settings } from './settings.svelte'
+
+export const conversationPath = (id: string) => '/store/conversations/' + encodeURIComponent(id)
+const promptPath = (id: string) => '/store/prompts/' + encodeURIComponent(id)
+const messagePath = (id: string, position: number) => conversationPath(id) + '/messages/' + position
+export const attachmentPath = (hash: string) => '/store/attachments/' + encodeURIComponent(hash)
+
+async function request(path: string, init?: RequestInit): Promise<Response> {
+  const response = await fetch(path, { ...init, headers: { ...PAGE, ...init?.headers } })
+  if (!response.ok) throw new Error(await errorText(response))
+  return response
+}
+
+async function write(path: string, method: 'PUT' | 'PATCH' | 'DELETE', value?: unknown) {
+  const body = value === undefined ? undefined : JSON.stringify(value)
+  await request(path, {
+    method,
+    body,
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    keepalive: body === undefined || new Blob([body]).size < 60_000,
+  })
+}
+
+export const getConversations = async (q = ''): Promise<ConvSummary[]> =>
+  (await request('/store/conversations' + (q ? '?' + new URLSearchParams({ q }) : ''))).json()
+
+export const getConversation = async (id: string): Promise<Conv> =>
+  (await request(conversationPath(id))).json()
+
+export const putConversation = (conv: ConvSummary) => write(conversationPath(conv.id), 'PUT', conv)
+
+export const putMessage = (id: string, position: number, message: Msg) =>
+  write(messagePath(id, position), 'PUT', message)
+
+export const putReasoningOpen = (id: string, position: number, thinkOpen: boolean) =>
+  write(messagePath(id, position), 'PATCH', { thinkOpen })
+
+export const removeConversation = (id: string) => write(conversationPath(id), 'DELETE')
+
+export const getPrompts = async (): Promise<Prompt[]> => (await request('/store/prompts')).json()
+
+export const putPrompt = (prompt: Prompt) => write(promptPath(prompt.id), 'PUT', prompt)
+
+export const removePrompt = (id: string) => write(promptPath(id), 'DELETE')
+
+export const getSettings = async (): Promise<Partial<Settings>> =>
+  (await request('/store/settings')).json()
+
+export const putSettings = (settings: Settings) => write('/store/settings', 'PUT', settings)
+
+export async function uploadPicture(picture: Blob): Promise<string> {
+  const response = await request('/store/attachments', {
+    method: 'POST',
+    headers: { 'Content-Type': picture.type },
+    body: picture,
+  })
+  const { hash } = (await response.json()) as { hash: string }
+  return hash
+}
+
+export const getPicture = async (hash: string, signal?: AbortSignal): Promise<Blob> =>
+  (await request(attachmentPath(hash), { signal })).blob()

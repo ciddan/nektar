@@ -4,7 +4,7 @@ import type { ApiMessage, ChatRequest, ToolCall } from './api'
 import {
   keepCur,
   newConv,
-  saveConvs,
+  saveTurn,
   store,
   type Msg,
   type Stats,
@@ -13,6 +13,7 @@ import {
 import { readsImages } from './engine.svelte'
 import { findPrompt } from './prompts.svelte'
 import { settings } from './settings.svelte'
+import { attachmentPath } from './store-api'
 
 export type Phase =
   | 'idle'
@@ -104,7 +105,10 @@ function apiMsg(m: Msg): ApiMessage {
     m.images?.length && readsImages()
       ? [
           ...(t ? [{ type: 'text' as const, text: t }] : []),
-          ...m.images.map((url) => ({ type: 'image_url' as const, image_url: { url } })),
+          ...m.images.map((hash) => ({
+            type: 'image_url' as const,
+            image_url: { url: attachmentPath(hash) },
+          })),
         ]
       : t
   const out: ApiMessage = { role: m.role, content }
@@ -196,12 +200,12 @@ async function runWebTool(call: { name: string; args: string }, a: Msg, signal: 
 
 /** Sends what the user wrote and streams the answer. */
 export async function submit(text: string, extra?: Pick<Msg, 'images' | 'docs'>) {
-  if (chat.busy || !settings.model) return
+  if (chat.busy || store.loading || !settings.model) return
   const cur = store.cur ?? newConv()
   const um: Msg = { role: 'user', content: text, ...extra }
   keepCur(extra?.docs?.[0]?.name || text || 'Image')
   cur.messages.push(um)
-  await generate(false)
+  await generate(false, cur.messages.length - 1)
 }
 
 /** Writes the answer again: the last assistant turn is replaced. */
@@ -209,14 +213,14 @@ export async function regenerate() {
   const cur = store.cur
   if (chat.busy || !cur) return
   if (cur.messages.at(-1)?.role === 'assistant') cur.messages.pop()
-  await generate(false)
+  await generate(false, cur.messages.length)
 }
 
 export function stop() {
   abort?.abort()
 }
 
-async function generate(cont: boolean) {
+async function generate(cont: boolean, start: number) {
   const cur = store.cur
   const model = settings.model
   if (!cur || !model) return
@@ -397,5 +401,5 @@ async function generate(cont: boolean) {
   chat.busy = false
   chat.phase = a.finish === 'error' ? 'error' : a.finish === 'aborted' ? 'stopped' : 'idle'
   abort = null
-  saveConvs()
+  saveTurn(cur, start)
 }

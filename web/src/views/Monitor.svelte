@@ -6,20 +6,13 @@
   import { monitor, watch } from '../lib/monitor/monitor.svelte'
   import Overview from '../lib/monitor/Overview.svelte'
   import Profiling from '../lib/monitor/Profiling.svelte'
-  import { load, save } from '../lib/util'
+  import { settings } from '../lib/settings.svelte'
 
-  type Tab = 'overview' | 'profiling'
+  type Tab = typeof settings.monitorTab
   const TABS: { key: Tab; text: string }[] = [
     { key: 'overview', text: 'Overview' },
     { key: 'profiling', text: 'Profiling' },
   ]
-  const TAB_KEY = 'nektar.monitorTab'
-
-  let tab = $state<Tab>(load<Tab>(TAB_KEY) ?? 'overview')
-  $effect(() => {
-    save(TAB_KEY, tab)
-  })
-
   onMount(watch)
 
   const online = $derived(!monitor.error && monitor.health !== null)
@@ -33,8 +26,8 @@
           <button
             class="tab"
             role="tab"
-            aria-selected={tab === t.key}
-            onclick={() => (tab = t.key)}>{t.text}</button
+            aria-selected={settings.monitorTab === t.key}
+            onclick={() => (settings.monitorTab = t.key)}>{t.text}</button
           >
         {/each}
       </div>
@@ -43,7 +36,7 @@
         <i></i>{monitor.error ? `Can't reach the server: ${monitor.error}` : online ? 'Live, every second' : 'Connecting'}
       </span>
     </div>
-    {#if tab === 'overview'}
+    {#if settings.monitorTab === 'overview'}
       <Overview />
     {:else}
       <Profiling />

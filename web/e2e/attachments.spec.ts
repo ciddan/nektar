@@ -1,6 +1,17 @@
 import { strToU8, zipSync } from 'fflate'
 import { expect, test } from './fixtures'
-import { TEXT_MODEL, VISION_MODEL, chooseModel, docx, pdf, png, send } from './helpers'
+import {
+  TEXT_MODEL,
+  VISION_MODEL,
+  chooseModel,
+  docx,
+  lastReply,
+  openConversation,
+  pdf,
+  png,
+  savedMessages,
+  send,
+} from './helpers'
 
 const documentPicker = "input[type=file][accept*='.pdf']"
 const imagePicker = "input[type=file][accept='image/*']"
@@ -10,7 +21,7 @@ const paragraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`
 const cell = (text: string) => `<w:tc>${paragraph(text)}</w:tc>`
 
 test('a document goes with the message', async ({ page, app, flm }) => {
-  await chooseModel(page, TEXT_MODEL)
+  await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
   await page.locator(documentPicker).setInputFiles({
     name: 'notes.md',
@@ -21,13 +32,14 @@ test('a document goes with the message', async ({ page, app, flm }) => {
   await page.getByTitle('Send').click()
 
   await expect(page.locator('.msgdoc')).toContainText('notes.md')
+  await expect.poll(() => flm.requests.length).toBe(1)
   const text = flm.last.messages.at(-1)?.content
   expect(text).toMatch(/^Attached document "notes.md":\n\n# Notes\n\nThe NPU is fast\./)
   expect(text).toMatch(/Read the document and tell me what it is about\.$/)
 })
 
 test('an unreadable document is refused with a reason', async ({ page, app }) => {
-  await chooseModel(page, TEXT_MODEL)
+  await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
   await page.locator(documentPicker).setInputFiles({
     name: 'old.doc',
@@ -39,7 +51,7 @@ test('an unreadable document is refused with a reason', async ({ page, app }) =>
 })
 
 test('a PDF goes as its text, and a page without text as a picture', async ({ page, app, flm }) => {
-  await chooseModel(page, VISION_MODEL)
+  await chooseModel(app, VISION_MODEL)
   await page.goto(app)
   await page.locator(documentPicker).setInputFiles({
     name: 'report.pdf',
@@ -51,6 +63,7 @@ test('a PDF goes as its text, and a page without text as a picture', async ({ pa
   await expect(chip).toContainText('1 scan')
   await send(page, 'Summarize it.')
 
+  await expect.poll(() => flm.requests.length).toBe(1)
   const parts = flm.last.messages.at(-1)?.content
   expect(parts).toEqual([
     {
@@ -69,7 +82,7 @@ test('a Word document goes as its paragraphs, a table row on a line', async ({
   app,
   flm,
 }) => {
-  await chooseModel(page, TEXT_MODEL)
+  await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
   await page.locator(documentPicker).setInputFiles({
     name: 'plan.docx',
@@ -82,13 +95,14 @@ test('a Word document goes as its paragraphs, a table row on a line', async ({
   })
   await expect(page.locator('.cchip', { hasText: 'plan.docx' })).toContainText('tokens')
   await send(page, 'What is it?')
+  await expect.poll(() => flm.requests.length).toBe(1)
   expect(flm.last.messages.at(-1)?.content).toBe(
     'Attached document "plan.docx":\n\nThe plan\nStep | Owner\nOne\ttwo\nthree\n\n---\n\nWhat is it?',
   )
 })
 
 test('a document with a DTD is refused', async ({ page, app }) => {
-  await chooseModel(page, TEXT_MODEL)
+  await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
   const xml =
     '<?xml version="1.0"?><!DOCTYPE d [<!ENTITY a "aaaa">]>' +
@@ -101,8 +115,8 @@ test('a document with a DTD is refused', async ({ page, app }) => {
   await expect(page.locator('.hint')).toContainText('a DTD in its XML')
 })
 
-test('an image goes to a model that reads images', async ({ page, app, flm }) => {
-  await chooseModel(page, VISION_MODEL)
+test('a picture reaches the model and survives a reload', async ({ page, app, flm }) => {
+  await chooseModel(app, VISION_MODEL)
   await page.goto(app)
   await page.locator(imagePicker).setInputFiles({
     name: 'dot.png',
@@ -113,15 +127,23 @@ test('an image goes to a model that reads images', async ({ page, app, flm }) =>
   await send(page, 'what colour?')
   await expect(page.locator('.msg-user .msgimg img')).toHaveCount(1)
 
+  await expect.poll(() => flm.requests.length).toBe(1)
   const parts = flm.last.messages.at(-1)?.content
   expect(parts).toEqual([
     { type: 'text', text: 'what colour?' },
     { type: 'image_url', image_url: { url: expect.stringMatching(/^data:image\/jpeg;base64,/) } },
   ])
+  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect.poll(async () => (await savedMessages(app, 'what colour?')).length).toBe(2)
+  await page.reload()
+  await openConversation(page, 'what colour?')
+  const picture = page.locator('.msg-user .msgimg img')
+  await expect(picture).toBeVisible()
+  await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(4)
 })
 
 test("a message's pictures open large, one at a time", async ({ page, app }) => {
-  await chooseModel(page, VISION_MODEL)
+  await chooseModel(app, VISION_MODEL)
   await page.goto(app)
   await page.locator(imagePicker).setInputFiles([
     { name: 'orange.png', mimeType: 'image/png', buffer: png(64, 48) },
@@ -131,18 +153,19 @@ test("a message's pictures open large, one at a time", async ({ page, app }) => 
   await send(page, 'compare them')
   const pictures = page.locator('.msg-user .msgimg')
   await expect(pictures).toHaveCount(2)
-  const sources = await pictures
+  const hashes = await pictures
     .locator('img')
-    .evaluateAll((imgs) => imgs.map((img) => (img as HTMLImageElement).src))
+    .evaluateAll((imgs) => imgs.map((img) => (img as HTMLImageElement).dataset.attachment))
 
   const lightbox = page.locator('dialog.lightbox')
   const shown = lightbox.locator('img')
   await pictures.nth(1).click()
   await expect(lightbox).toBeVisible()
-  await expect(shown).toHaveAttribute('src', sources[1]!)
+  await expect(shown).toHaveAttribute('data-attachment', hashes[1]!)
+  await expect.poll(() => shown.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(64)
   await expect(lightbox.locator('.lightbox__count')).toHaveText('2 / 2')
   await page.keyboard.press('ArrowRight') // past the last, back to the first
-  await expect(shown).toHaveAttribute('src', sources[0]!)
+  await expect(shown).toHaveAttribute('data-attachment', hashes[0]!)
   await lightbox.getByTitle('Previous picture').click()
   await expect(lightbox.locator('.lightbox__count')).toHaveText('2 / 2')
   await page.keyboard.press('Escape')
@@ -157,7 +180,7 @@ test("a message's pictures open large, one at a time", async ({ page, app }) => 
 })
 
 test('a text-only model offers no image attach', async ({ page, app }) => {
-  await chooseModel(page, TEXT_MODEL)
+  await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
   await page.getByTitle('Options').click()
   await expect(page.getByRole('button', { name: 'Attach a document' })).toBeVisible()

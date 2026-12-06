@@ -2,7 +2,7 @@
   // The model's reasoning, in a block that opens and closes. Whether it is open is the user's
   // choice: a click is kept on the message, and the choice made while the model was thinking
   // becomes the default for the next replies.
-  import type { Msg } from './convs.svelte'
+  import { saveReasoningOpen, type Msg } from './convs.svelte'
   import Icon from './Icon.svelte'
   import { mdBlock } from './markdown'
   import { settings } from './settings.svelte'
@@ -17,6 +17,7 @@
     if (isOpen === open) return // the page's own change, not a click
     msg.thinkOpen = isOpen
     if (streaming) settings.thinkOpenLive = isOpen
+    else saveReasoningOpen(msg, isOpen)
   }
 
   // while it grows, the block follows the newest lines if the reader is at its end

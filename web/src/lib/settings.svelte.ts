@@ -1,6 +1,6 @@
-// The page's settings, kept in this browser.
-import { migratePrompt, prompts } from './prompts.svelte'
-import { load, save } from './util'
+// Page preferences shared by the desktop app and local browsers.
+import { getSettings, putSettings } from './store-api'
+import { queueWrite } from './store-writes.svelte'
 
 export interface Settings {
   /** sampling temperature */
@@ -9,7 +9,7 @@ export interface Settings {
   maxTok: number | null
   /** reasoning on (FLM's `think`) */
   reason: boolean
-  /** the chosen model's tag */
+  /** the chosen model: FastFlowLM's tag or llama.cpp's id */
   model: string | null
   /** whether the Reasoning block starts open while the model is thinking */
   thinkOpenLive: boolean
@@ -20,9 +20,11 @@ export interface Settings {
   theme: 'dark' | 'light'
   /** the hummingbird on top of the message box */
   mascot: boolean
+  /** the Monitor's open tab */
+  monitorTab: 'overview' | 'profiling'
+  /** the runner whose models the Models view shows, when there are two */
+  modelsRunner: 'flm' | 'llama'
 }
-
-const KEY = 'nektar.settings'
 
 const DEFAULTS: Settings = {
   temp: 0.7,
@@ -34,30 +36,42 @@ const DEFAULTS: Settings = {
   promptId: null,
   theme: 'dark',
   mascot: true,
+  monitorTab: 'overview',
+  modelsRunner: 'flm',
 }
 
-const { sys, ...stored } = load<Partial<Settings> & { sys?: string }>(KEY) ?? {}
-export const legacyPromptId = sys?.trim() ? migratePrompt(sys) : null
-let keepLegacy = !!legacyPromptId && !prompts.saved
-export const settings: Settings = $state({
-  ...DEFAULTS,
-  ...stored,
-  promptId: stored.promptId === undefined ? legacyPromptId : stored.promptId,
-})
+export const settings: Settings = $state({ ...DEFAULTS })
 
-$effect.root(() => {
-  $effect(() => {
-    const snapshot = $state.snapshot(settings)
-    // Keep the original text if the library could not be written.
-    if (keepLegacy && prompts.saved) keepLegacy = false
-    save(KEY, keepLegacy ? { ...snapshot, sys } : snapshot)
+export async function loadSettings() {
+  const stored = await getSettings()
+  Object.assign(settings, stored, {
+    theme: stored.theme === 'light' ? 'light' : 'dark',
+    monitorTab: stored.monitorTab === 'profiling' ? 'profiling' : 'overview',
+    modelsRunner: stored.modelsRunner === 'llama' ? 'llama' : 'flm',
   })
-  $effect(() => {
-    document.documentElement.dataset.theme = settings.theme
-    try {
-      localStorage.setItem('nektar.theme', settings.theme) // read before the page draws (index.html)
-    } catch {
-      // storage full or off: the theme still applies now
-    }
+  document.documentElement.dataset.theme = settings.theme
+}
+
+export function watchSettings() {
+  let previous = $state.snapshot(settings)
+  return $effect.root(() => {
+    $effect(() => {
+      const current = $state.snapshot(settings)
+      document.documentElement.dataset.theme = current.theme
+      const changed = (Object.keys(current) as (keyof Settings)[]).filter(
+        (key) => current[key] !== previous[key],
+      )
+      if (!changed.length) return
+      previous = current
+      const delay = changed.every((key) => key === 'temp' || key === 'maxTok') ? 250 : 0
+      queueWrite(
+        'settings',
+        { label: 'settings', run: () => putSettings(current) },
+        {
+          delay,
+          replace: true,
+        },
+      )
+    })
   })
-})
+}

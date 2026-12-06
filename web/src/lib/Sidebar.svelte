@@ -1,7 +1,7 @@
 <script lang="ts">
   import { mascotAct } from './mascot/mascot'
   import { chat } from './chat.svelte'
-  import { deleteConv, newConv, openConv, store, type Conv } from './convs.svelte'
+  import { deleteConv, newConv, openConv, refreshConversations, shownConversations, store, type ConvSummary } from './convs.svelte'
   import Icon from './Icon.svelte'
   import { go } from './router.svelte'
   import { settings } from './settings.svelte'
@@ -20,28 +20,25 @@
     return t >= today ? 'Today' : t >= today - 864e5 ? 'Yesterday' : 'Earlier'
   }
 
-  const when = (c: Conv) =>
-    group(c.t) === 'Earlier'
-      ? new Date(c.t).toLocaleDateString()
-      : new Date(c.t).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+  const when = (c: ConvSummary) =>
+    group(c.updated) === 'Earlier'
+      ? new Date(c.updated).toLocaleDateString()
+      : new Date(c.updated).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
 
-  const matches = (c: Conv, q: string) =>
-    !q || c.title.toLowerCase().includes(q) || c.messages.some((m) => m.content.toLowerCase().includes(q))
-
-  // the current conversation first while it has not been kept yet, then the saved ones
-  const list = $derived.by(() => {
-    const q = query.toLowerCase()
-    const all = store.cur && !store.convs.includes(store.cur) ? [store.cur, ...store.convs] : store.convs
-    return all.filter((c) => matches(c, q))
+  const list = $derived(shownConversations())
+  $effect(() => {
+    const q = query.trim()
+    const timer = setTimeout(() => void refreshConversations(q), 160)
+    return () => clearTimeout(timer)
   })
 
-  function open(c: Conv) {
+  function open(c: ConvSummary) {
     if (chat.busy) return
-    openConv(c.id)
+    void openConv(c.id)
     go('chat')
   }
 
-  function remove(e: Event, c: Conv) {
+  function remove(e: Event, c: ConvSummary) {
     e.stopPropagation()
     if (!chat.busy) deleteConv(c.id)
   }
@@ -67,12 +64,12 @@
     </label>
     <div>
       {#each list as c, i (c.id)}
-        {#if i === 0 || group(c.t) !== group(list[i - 1]!.t)}
-          <div class="navlabel">{group(c.t)}</div>
+        {#if i === 0 || group(c.updated) !== group(list[i - 1]!.updated)}
+          <div class="navlabel">{group(c.updated)}</div>
         {/if}
         <div
           class="navsession"
-          class:is-current={c === store.cur}
+          class:is-current={c.id === store.cur?.id}
           role="button"
           tabindex="0"
           onclick={() => open(c)}
@@ -80,7 +77,7 @@
         >
           <span>{c.title}</span>
           <small>{when(c)}</small>
-          {#if store.convs.includes(c)}
+          {#if c.id !== store.cur?.id || store.cur.messages.length || store.convs.some((entry) => entry.id === c.id)}
             <button class="convdel" title="Delete" onclick={(e) => remove(e, c)}>×</button>
           {/if}
         </div>

@@ -16,6 +16,7 @@
   import { inApp, onDroppedFiles, pastedFiles, pastesFileAddresses } from '../lib/desktop'
   import { engine, modelName, readsImages, refresh } from '../lib/engine.svelte'
   import Icon from '../lib/Icon.svelte'
+  import { storedImage } from '../lib/stored-image'
   import Lightbox from '../lib/Lightbox.svelte'
   import Mascot from '../lib/mascot/Mascot.svelte'
   import ModelMenu from '../lib/ModelMenu.svelte'
@@ -32,7 +33,7 @@
   let docPicker: HTMLInputElement | undefined = $state()
 
   const messages = $derived(store.cur?.messages ?? [])
-  const canSend = $derived(!chat.busy && (text.trim().length > 0 || hasAttachments()))
+  const canSend = $derived(!chat.busy && !store.loading && !stillReading() && (text.trim().length > 0 || hasAttachments()))
 
   function say(message: string) {
     hint = message
@@ -43,10 +44,11 @@
 
   async function send() {
     if (chat.busy) return stop()
+    if (store.loading) return
     if (!engine.online && !engine.error) {
       const current = store.cur
       await refresh()
-      if (chat.busy || store.cur !== current) return
+      if (chat.busy || store.loading || store.cur !== current) return
     }
     let v = text.trim()
     if (!v && !hasAttachments()) return
@@ -157,6 +159,7 @@
   // a newly opened conversation starts at its end
   $effect(() => {
     void store.cur?.id
+    enlarged = null
     stickToEnd = true
     requestAnimationFrame(toEnd)
   })
@@ -196,7 +199,8 @@
       <PromptPicker />
     </div>
   </div>
-  <div class="thread">
+  <div class="thread" aria-busy={store.loading}>
+    {#if store.loading}<p role="status">Loading conversation…</p>{/if}
     {#each messages as m, i (i)}
       {#if m.role === 'user'}
         <div class="msg-user">
@@ -211,12 +215,12 @@
               {/each}
             </div>
           {/if}
-          {#each m.images ?? [] as src, k (k)}
+          {#each m.images ?? [] as hash, k (k)}
             <button
               class="msgimg"
               title="Show the picture larger"
               onclick={() => (enlarged = { images: m.images ?? [], index: k })}
-              ><img {src} alt="Attached" /></button
+              ><img use:storedImage={hash} alt="Attached" /></button
             >
           {/each}
           {#if m.content}<div class="msg-user__text">{m.content}</div>{/if}

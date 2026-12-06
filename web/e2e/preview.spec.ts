@@ -11,11 +11,11 @@ try { parent.document.title; document.title = "reached the app" } catch { docume
 </body></html>`
 
 test('a web page in a reply opens sandboxed in the side panel', async ({ page, app }) => {
-  await seedConversations(page, [
+  await seedConversations(app, [
     {
       id: 'c1',
       title: 'A page',
-      t: 0,
+      created: 0,
       messages: [
         { role: 'user', content: 'make a counter' },
         {

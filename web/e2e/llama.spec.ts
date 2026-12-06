@@ -27,7 +27,7 @@ test('a llama.cpp model answers, with its speeds from llama.cpp’s timings', as
   page,
   appWithLlama,
 }) => {
-  await chooseModel(page, LLAMA_MODEL)
+  await chooseModel(appWithLlama, LLAMA_MODEL)
   await page.goto(appWithLlama)
   await send(page, 'hello')
   await expect(lastReply(page).locator('.md')).toHaveText('Hello from llama')
@@ -42,7 +42,7 @@ test('switching runners mid-conversation goes to the other runner', async ({
   appWithLlama,
   flm,
 }) => {
-  await chooseModel(page, LLAMA_MODEL)
+  await chooseModel(appWithLlama, LLAMA_MODEL)
   await page.goto(appWithLlama)
   await send(page, 'first')
   await expect(lastReply(page).locator('.md')).toHaveText('Hello from llama')
@@ -59,7 +59,7 @@ test.describe('a model that takes a while to load', () => {
   test.use({ llamaLoadTime: 2 })
 
   test('the page says it is loading, then reading the prompt', async ({ page, appWithLlama }) => {
-    await chooseModel(page, LLAMA_MODEL)
+    await chooseModel(appWithLlama, LLAMA_MODEL)
     await page.goto(appWithLlama)
     await send(page, 'hello')
     await expect(page.locator('.pill')).toHaveText('Loading the model')
@@ -71,7 +71,7 @@ test.describe('a model that takes a while to load', () => {
 })
 
 test('a model that fails to load says so in the reply', async ({ page, appWithLlama }) => {
-  await chooseModel(page, 'broken')
+  await chooseModel(appWithLlama, 'broken')
   await page.goto(appWithLlama)
   await send(page, 'hello')
   await expect(lastReply(page).locator('.notice')).toContainText(

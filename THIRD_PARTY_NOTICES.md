@@ -7,6 +7,14 @@ license texts, are listed in [licenses/RUST-DEPENDENCIES.md](licenses/RUST-DEPEN
 The upstream notice for the native code bundled by `aws-lc-sys` 0.47.0 is in
 [licenses/AWS-LC.txt](licenses/AWS-LC.txt).
 
+The Rust license list includes the MIT licenses for `rusqlite` and `libsqlite3-sys`.
+`libsqlite3-sys` bundles SQLite 3.53.2, whose source is dedicated to the public domain.
+The SQLite source carries this blessing in place of a copyright notice.
+
+> May you do good and not evil.
+> May you find forgiveness for yourself and forgive others.
+> May you share freely, never taking more than you give.
+
 Regenerate the list from the repository root with `cargo-about` (built with its `cli` feature)
 and check the dependency licenses with `cargo-deny`.
 

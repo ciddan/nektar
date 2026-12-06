@@ -52,9 +52,6 @@
 
 <div class="page__body">
   <div class="wrap">
-    {#if !prompts.saved}
-      <p class="notice" role="status">Changes could not be saved to browser storage.</p>
-    {/if}
     {#if prompts.items.length}
       <div class="prompt-library">
         <section class="card prompt-list" aria-label="System prompts">

@@ -1,8 +1,20 @@
-// Conversations, kept in this browser.
+// Conversations, kept by Nektar's server (store-api.ts). The sidebar lists their summaries;
+// only the open conversation, and those with changes still on their way to the server, hold
+// their messages here. Each change is saved as it's made, in order, and one that fails stays
+// queued until it can be saved (store-writes.svelte.ts).
+import { SvelteMap, SvelteSet } from 'svelte/reactivity'
 import type { Source } from './markdown'
 import { findPrompt } from './prompts.svelte'
-import { legacyPromptId, settings } from './settings.svelte'
-import { load, save } from './util'
+import { settings } from './settings.svelte'
+import {
+  getConversation,
+  getConversations,
+  putConversation,
+  putMessage,
+  putReasoningOpen,
+  removeConversation,
+} from './store-api'
+import { queueWrite } from './store-writes.svelte'
 
 export interface Stats {
   /** prompt tokens, from FLM's usage */
@@ -53,71 +65,225 @@ export interface Msg {
   sources?: Source[]
 }
 
-export interface Conv {
+export interface ConvSummary {
   id: string
   title: string
-  t: number
-  messages: Msg[]
-  promptId?: string | null
+  created: number
+  updated: number
+  promptId: string | null
 }
 
-const KEY = 'nektar.convs'
-const MAX = 100
-const convs = load<Conv[]>(KEY) ?? []
-
-// Older chats used the global prompt. Give them its migrated ID before saving the new settings.
-if (legacyPromptId && convs.some((c) => c.promptId === undefined)) {
-  for (const c of convs) {
-    if (c.promptId === undefined) c.promptId = legacyPromptId
-  }
-  save(KEY, convs)
+export interface Conv extends ConvSummary {
+  messages: Msg[]
 }
 
 export const store = $state({
-  convs,
+  /** the server's list, for the sidebar: all, or those matching the search */
+  convs: [] as ConvSummary[],
+  /** the open conversation */
   cur: null as Conv | null,
+  /** the sidebar's search */
+  query: '',
+  /** a conversation is being opened */
+  loading: false,
+  error: '',
 })
 
-/** Saves the conversations; when the browser's storage is full, the oldest are dropped. */
-export function saveConvs() {
-  let list = $state.snapshot(store.convs).slice(0, MAX)
-  while (list.length && !save(KEY, list)) list = list.slice(0, Math.floor(list.length * 0.7))
+/** Conversations changed here whose changes the server's list may not show yet, as they are
+ * here, with how many of their writes are still on the way. */
+const pending = new SvelteMap<string, Conv>()
+const writing = new Map<string, number>()
+/** Conversations deleted here that the server may still list. */
+const deleting = new SvelteSet<string>()
+
+// Only the latest list and the latest conversation asked for are shown.
+let listRequest = 0
+let openRequest = 0
+
+const summaryOf = ({ id, title, created, updated, promptId }: Conv): ConvSummary => ({
+  id,
+  title,
+  created,
+  updated,
+  promptId,
+})
+
+/** The conversation has `query` in its title or a message, as the server's search finds it. */
+function matches(conv: Conv, query: string): boolean {
+  const q = query.toLowerCase()
+  return (
+    conv.title.toLowerCase().includes(q) ||
+    conv.messages.some((m) => m.content.toLowerCase().includes(q))
+  )
+}
+
+/** The sidebar's list: the server's, with this page's changes on top, newest first. The open
+ * conversation is listed until the server has it, at the top. */
+export function shownConversations(): ConvSummary[] {
+  const listed = store.convs.filter((c) => !pending.has(c.id) && !deleting.has(c.id))
+  const changed = [...pending.values()].filter((c) => matches(c, store.query))
+  const shown = [...listed, ...changed].toSorted(
+    (a, b) => b.updated - a.updated || a.id.localeCompare(b.id),
+  )
+  const cur = store.cur
+  if (cur && !shown.some((c) => c.id === cur.id) && matches(cur, store.query)) shown.unshift(cur)
+  return shown
+}
+
+/** Reads the list again, with the sidebar's search, or `query` from now on. */
+export async function refreshConversations(query = store.query) {
+  const request = ++listRequest
+  if (query !== store.query) store.convs = []
+  store.query = query
+  // the conversations whose writes are all done: the answer shows them as saved
+  const saved = [...pending.keys()].filter((id) => !writing.get(id))
+  try {
+    const convs = await getConversations(query)
+    if (request !== listRequest) return
+    store.convs = convs
+    store.error = ''
+    for (const id of saved) {
+      if (writing.get(id)) continue // changed again meanwhile
+      pending.delete(id)
+      writing.delete(id)
+    }
+  } catch {
+    if (request === listRequest) store.error = 'Couldn’t load conversations.'
+  }
 }
 
 export function newConv(): Conv {
+  openRequest++ // one being opened isn't wanted any more
+  store.loading = false
+  const now = Date.now()
   store.cur = {
-    id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    id: crypto.randomUUID(),
     title: 'New chat',
-    t: Date.now(),
+    created: now,
+    updated: now,
     messages: [],
     promptId: findPrompt(settings.promptId)?.id ?? null,
   }
   return store.cur
 }
 
-export function choosePrompt(id: string | null) {
-  if (!store.cur) return
-  store.cur.promptId = id
-  settings.promptId = id
-  if (store.convs.includes(store.cur)) saveConvs()
+export async function openConv(id: string) {
+  const request = ++openRequest
+  store.loading = false
+  if (store.cur?.id === id) return
+  const changed = pending.get(id)
+  if (changed) {
+    store.cur = changed
+    return
+  }
+  store.loading = true
+  try {
+    const conv = await getConversation(id)
+    if (request === openRequest && !deleting.has(id)) {
+      store.cur = conv
+      store.error = ''
+    }
+  } catch {
+    if (request === openRequest) store.error = 'Couldn’t open the conversation.'
+  } finally {
+    if (request === openRequest) store.loading = false
+  }
 }
 
-export function openConv(id: string) {
-  const c = store.convs.find((x) => x.id === id)
-  if (c) store.cur = c
+/** Each conversation's writes go to the server one after another, in order. */
+const queueKey = (id: string) => 'conversation:' + id
+
+/** Saves a change to `conv` with `write`; the sidebar shows the change until the list does. */
+function save(conv: Conv, write: () => Promise<void>) {
+  const id = conv.id
+  pending.set(id, conv)
+  writing.set(id, (writing.get(id) ?? 0) + 1)
+  queueWrite(queueKey(id), {
+    label: 'the conversation',
+    async run() {
+      await write()
+      const left = writing.get(id)
+      if (left === undefined) return // deleted meanwhile
+      writing.set(id, left - 1)
+      if (left === 1) void refreshConversations()
+    },
+  })
+}
+
+/** Saves the conversation's title and prompt. */
+const saveSummary = (conv: Conv) => {
+  const summary = summaryOf(conv)
+  save(conv, () => putConversation(summary))
+}
+
+export function choosePrompt(id: string | null) {
+  const conv = store.cur
+  if (!conv) return
+  conv.promptId = id
+  settings.promptId = id
+  // a new conversation is saved with its first turn
+  if (conv.messages.length && !store.loading) saveSummary(conv)
+}
+
+export function renameConversation(title: string) {
+  const conv = store.cur
+  const name = title.trim()
+  if (!conv?.messages.length || !name || name === conv.title) return
+  conv.title = name
+  saveSummary(conv)
 }
 
 export function deleteConv(id: string) {
+  deleting.add(id)
+  pending.delete(id)
+  writing.delete(id)
   store.convs = store.convs.filter((c) => c.id !== id)
-  saveConvs()
   if (store.cur?.id === id) newConv()
+  // in place of its writes not yet done
+  queueWrite(
+    queueKey(id),
+    {
+      label: 'the conversation deletion',
+      async run() {
+        await removeConversation(id)
+        await refreshConversations()
+        deleting.delete(id)
+      },
+    },
+    { replace: true },
+  )
 }
 
-/** Keeps the current conversation, titled after its first message, at the top of the list. */
+/** Titles a new conversation after what started it. */
 export function keepCur(firstText: string) {
-  const c = store.cur
-  if (!c || store.convs.includes(c)) return
-  c.title = firstText.length > 42 ? firstText.slice(0, 40) + '...' : firstText || 'New chat'
-  c.t = Date.now()
-  store.convs.unshift(c)
+  const conv = store.cur
+  if (!conv || conv.messages.length) return
+  conv.title = firstText.length > 42 ? firstText.slice(0, 40) + '...' : firstText || 'New chat'
+}
+
+/** Saves what a turn wrote: its messages from position `start` on, and the conversation itself
+ * when the turn began it. A write that fails goes on from the message it stopped at. */
+export function saveTurn(conv: Conv, start: number) {
+  conv.updated = Date.now()
+  const summary = summaryOf(conv)
+  const messages = $state.snapshot(conv.messages.slice(start))
+  let isNew = start === 0
+  let saved = 0
+  save(conv, async () => {
+    if (isNew) {
+      await putConversation(summary)
+      isNew = false
+    }
+    for (; saved < messages.length; saved++) {
+      await putMessage(conv.id, start + saved, messages[saved]!)
+    }
+  })
+}
+
+/** Keeps a reply's Reasoning block open or closed, as the reader left it. */
+export function saveReasoningOpen(message: Msg, open: boolean) {
+  const conv = store.cur
+  const position = conv?.messages.indexOf(message) ?? -1
+  if (!conv || position < 0) return
+  save(conv, () => putReasoningOpen(conv.id, position, open))
 }

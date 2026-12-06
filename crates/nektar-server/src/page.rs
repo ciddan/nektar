@@ -6,7 +6,7 @@
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use percent_encoding::percent_decode_str;
@@ -53,7 +53,7 @@ pub async fn serve(app: &App, path: &str, headers: &HeaderMap, peer: SocketAddr)
         Some(root) => from_disk(root, relative).await,
         None => built_asset(relative).await,
     };
-    let (body, file) = match asset {
+    let (mut body, file) = match asset {
         Ok(asset) => asset,
         Err(StatusCode::SERVICE_UNAVAILABLE) => return not_built(),
         Err(status) => return status.into_response(),
@@ -78,7 +78,15 @@ pub async fn serve(app: &App, path: &str, headers: &HeaderMap, peer: SocketAddr)
         "no-store"
     };
 
-    let mut response = Response::new(body);
+    if relative == "index.html"
+        && let Ok(html) = std::str::from_utf8(&body)
+        && let Ok(settings) = app.store.run(crate::store::Store::settings).await
+        && settings.get("theme").and_then(serde_json::Value::as_str) == Some("light")
+    {
+        body = Bytes::from(html.replacen("data-theme=\"dark\"", "data-theme=\"light\"", 1));
+    }
+
+    let mut response = Response::new(Body::from(body));
     let response_headers = response.headers_mut();
     response_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     response_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(caching));
@@ -95,18 +103,22 @@ pub async fn serve(app: &App, path: &str, headers: &HeaderMap, peer: SocketAddr)
 }
 
 #[cfg(debug_assertions)]
-async fn built_asset(relative: &str) -> Result<(Body, PathBuf), StatusCode> {
+async fn built_asset(relative: &str) -> Result<(Bytes, PathBuf), StatusCode> {
     let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/dist"));
     from_disk(root, relative).await
 }
 
 #[cfg(not(debug_assertions))]
-async fn built_asset(relative: &str) -> Result<(Body, PathBuf), StatusCode> {
+async fn built_asset(relative: &str) -> Result<(Bytes, PathBuf), StatusCode> {
     let asset = BuiltPage::get(relative).ok_or(StatusCode::NOT_FOUND)?;
-    Ok((Body::from(asset.data), PathBuf::from(relative)))
+    let data = match asset.data {
+        std::borrow::Cow::Borrowed(bytes) => Bytes::from_static(bytes),
+        std::borrow::Cow::Owned(bytes) => Bytes::from(bytes),
+    };
+    Ok((data, PathBuf::from(relative)))
 }
 
-async fn from_disk(root: &Path, relative: &str) -> Result<(Body, PathBuf), StatusCode> {
+async fn from_disk(root: &Path, relative: &str) -> Result<(Bytes, PathBuf), StatusCode> {
     if !root.join("index.html").is_file() {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
@@ -114,7 +126,7 @@ async fn from_disk(root: &Path, relative: &str) -> Result<(Body, PathBuf), Statu
     let data = tokio::fs::read(&file)
         .await
         .map_err(|_| StatusCode::NOT_FOUND)?;
-    Ok((Body::from(data), file))
+    Ok((Bytes::from(data), file))
 }
 
 /// The file a URL path names, if it is inside `root`.

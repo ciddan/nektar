@@ -5,16 +5,21 @@ import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { freePort } from '../backend'
-import { TEXT_MODEL, VISION_MODEL, pdf, png } from '../helpers'
+import {
+  TEXT_MODEL,
+  VISION_MODEL,
+  chooseModel,
+  pdf,
+  png,
+  savedMessages,
+  seedConversations,
+  storeRequest,
+} from '../helpers'
 import { APP_BINARY, expect, test, type App } from './fixtures'
 import { KEY } from './webdriver'
 
-/** Saves storage as an earlier visit would have, and loads the page again. */
-async function seed(app: App, values: Record<string, unknown>) {
-  await app.session.run(
-    'for (const [key, value] of Object.entries(arguments[0])) localStorage.setItem(key, JSON.stringify(value))',
-    values,
-  )
+async function useModel(app: App, model: string) {
+  await chooseModel(app.url, model)
   await app.session.reload()
 }
 
@@ -41,21 +46,24 @@ test('the window shows the page from its own server, the hummingbird drawn', asy
   expect(painted).toBeGreaterThan(0)
 })
 
-test('chats and settings outlast a restart', async ({ app, flm }) => {
-  await seed(app, { 'nektar.settings': { model: TEXT_MODEL } })
+test('chats and settings outlast a restart on a new port', async ({ app, flm }) => {
+  await useModel(app, TEXT_MODEL)
   await send(app, 'remember me')
   await expect.poll(() => lastReply(app)).toBe('Hello there!')
   expect(flm.last.model).toBe(TEXT_MODEL)
 
+  await expect.poll(async () => (await savedMessages(app.url, 'remember me')).length).toBe(2)
+  const oldUrl = app.url
   await app.restart()
+  expect(app.url).not.toBe(oldUrl)
   await openConversation(app, 'remember me')
   await expect.poll(() => app.session.text('.msg-user')).toBe('remember me')
-  const settings = await app.session.run<string>('return localStorage.getItem("nektar.settings")')
-  expect(JSON.parse(settings)).toMatchObject({ model: TEXT_MODEL })
+  const settings = await storeRequest(app.url, '/settings')
+  expect(await settings.json()).toMatchObject({ model: TEXT_MODEL })
 })
 
 test('documents and pictures are read in the window', async ({ app, flm }, testInfo) => {
-  await seed(app, { 'nektar.settings': { model: VISION_MODEL } })
+  await useModel(app, VISION_MODEL)
   const report = testInfo.outputPath('report.pdf')
   writeFileSync(report, pdf(['The NPU reads this page aloud.']))
   const dot = testInfo.outputPath('dot.png')
@@ -84,19 +92,18 @@ test("a reply's web page runs sandboxed in the side panel", async ({ app }) => {
     '<!doctype html><button onclick="this.textContent = 1">0</button><script>' +
     'try { parent.document.title; document.title = "reached the app" } catch { document.title = "sandboxed" }' +
     '</script>'
-  await seed(app, {
-    'nektar.convs': [
-      {
-        id: 'c1',
-        title: 'A page',
-        t: 0,
-        messages: [
-          { role: 'user', content: 'make a page' },
-          { role: 'assistant', content: '```html\n' + page + '\n```', finish: 'stop' },
-        ],
-      },
-    ],
-  })
+  await seedConversations(app.url, [
+    {
+      id: 'c1',
+      title: 'A page',
+      created: 0,
+      messages: [
+        { role: 'user', content: 'make a page' },
+        { role: 'assistant', content: '```html\n' + page + '\n```', finish: 'stop' },
+      ],
+    },
+  ])
+  await app.session.reload()
   await openConversation(app, 'A page')
   await app.session.click('.artifact-card button', 'Open')
 
@@ -111,17 +118,22 @@ test("a reply's web page runs sandboxed in the side panel", async ({ app }) => {
 })
 
 test("a message's picture opens large in the window", async ({ app }) => {
-  const picture = `data:image/png;base64,${png(64, 48).toString('base64')}`
-  await seed(app, {
-    'nektar.convs': [
-      {
-        id: 'c1',
-        title: 'A picture',
-        t: 0,
-        messages: [{ role: 'user', content: 'look', images: [picture] }],
-      },
-    ],
+  const uploaded = await fetch(app.url + '/store/attachments', {
+    method: 'POST',
+    headers: { 'X-Nektar-UI': '1', 'Content-Type': 'image/png' },
+    body: new Uint8Array(png(64, 48)),
   })
+  expect(uploaded.ok).toBe(true)
+  const { hash: picture } = await uploaded.json()
+  await seedConversations(app.url, [
+    {
+      id: 'c1',
+      title: 'A picture',
+      created: 0,
+      messages: [{ role: 'user', content: 'look', images: [picture] }],
+    },
+  ])
+  await app.session.reload()
   await openConversation(app, 'A picture')
   await app.session.click('.msgimg')
   const open = () =>
@@ -176,19 +188,18 @@ test("the page may take the files it's offered, and do nothing else in the app",
 })
 
 test("a reply's web page can't reach the app", async ({ app }) => {
-  await seed(app, {
-    'nektar.convs': [
-      {
-        id: 'c1',
-        title: 'A page',
-        t: 0,
-        messages: [
-          { role: 'user', content: 'make a page' },
-          { role: 'assistant', content: '```html\n<p>hi</p>\n```', finish: 'stop' },
-        ],
-      },
-    ],
-  })
+  await seedConversations(app.url, [
+    {
+      id: 'c1',
+      title: 'A page',
+      created: 0,
+      messages: [
+        { role: 'user', content: 'make a page' },
+        { role: 'assistant', content: '```html\n<p>hi</p>\n```', finish: 'stop' },
+      ],
+    },
+  ])
+  await app.session.reload()
   await openConversation(app, 'A page')
   await app.session.click('.artifact-card button', 'Open')
   await app.session.enterFrame(await app.session.find('.artifact-content iframe'))
@@ -197,7 +208,7 @@ test("a reply's web page can't reach the app", async ({ app }) => {
 })
 
 test('an export waits in the temporary folder for the save dialog', async ({ app }) => {
-  await seed(app, { 'nektar.settings': { model: TEXT_MODEL } })
+  await useModel(app, TEXT_MODEL)
   await send(app, 'export me')
   await expect.poll(() => lastReply(app)).toBe('Hello there!')
   await app.session.click('[title="Export the conversation"]')
@@ -214,14 +225,21 @@ test('an export waits in the temporary folder for the save dialog', async ({ app
   expect(readFileSync(file!, 'utf8')).toContain('**You**\n\nexport me')
 })
 
-test('a second launch on the same port leaves the first window to it', async ({ app }) => {
-  const second = spawn(APP_BINARY, [], { env: app.env, stdio: 'ignore' })
+test('a second launch forwards to the first even with a different port', async ({ app }) => {
+  const port = await freePort()
+  const second = spawn(APP_BINARY, [], {
+    env: { ...app.env, NEKTAR_PORT: String(port) },
+    stdio: 'ignore',
+  })
   const code = await new Promise((exited) => second.once('exit', exited))
   expect(code).toBe(0)
-  expect(await app.session.url()).toBe(`${app.url}/`) // the first is still there
+  expect(await app.session.url()).toBe(`${app.url}/`)
+  expect(await answers(`http://127.0.0.1:${port}`)).toBe(false)
 })
 
 test('a port another program holds is refused with a reason', async ({ app }) => {
+  await app.session.end()
+  await expect.poll(() => answers(app.url)).toBe(false)
   const port = await freePort()
   const holder = createServer().listen(port, '127.0.0.1')
   const blocked = spawn(APP_BINARY, [], {
@@ -266,14 +284,14 @@ test('the app starts llama-server, and stops it on quitting', async ({ app }) =>
   await expect.poll(() => answers(status.url)).toBe(false)
 })
 
-/** The app's process: the one running its binary on its port. */
+/** The app’s process: the one running its binary with this test’s temporary folder. */
 function appProcess(app: App): number {
-  const port = `NEKTAR_PORT=${new URL(app.url).port}`
+  const tmp = `TMPDIR=${app.tmp}`
   for (const pid of readdirSync('/proc').filter((name) => /^\d+$/.test(name))) {
     try {
       const command = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0')[0]
       const env = readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0')
-      if (command === APP_BINARY && env.includes(port)) return Number(pid)
+      if (command === APP_BINARY && env.includes(tmp)) return Number(pid)
     } catch {
       // gone, or not ours to read
     }

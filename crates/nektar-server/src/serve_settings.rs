@@ -12,7 +12,7 @@
 //! [llama_server]
 //! start = true                       # start llama-server with nektar
 //! command = "/opt/llama/llama-server"  # absent: llama-server, wherever PATH finds it
-//! models_dir = "/data/llama-models"  # nektar's llama.cpp models; absent: ~/.local/share/nektar/models
+//! models_dir = "/data/llama-models"  # nektar's llama.cpp models; absent: models in the data folder
 //! idle_minutes = 30                  # free a model's memory after this long unused; absent: never
 //! extra_args = "-ngl 99"             # any other options, as a shell would split them
 //! url = "http://127.0.0.1:18080"     # a llama-server started elsewhere, which nektar leaves alone

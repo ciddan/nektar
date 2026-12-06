@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { expect, test } from './fixtures'
-import { TEXT_MODEL, chooseModel, lastReply, send } from './helpers'
+import { TEXT_MODEL, chooseModel, lastReply, send, storeRequest } from './helpers'
 
 test('settings reach FLM and survive a reload', async ({ page, app, flm }) => {
-  await chooseModel(page, TEXT_MODEL)
+  await chooseModel(app, TEXT_MODEL)
   await page.goto(`${app}/#settings`)
   const reasoning = page.locator('.field', { hasText: 'Reasoning' })
   await reasoning.getByRole('button', { name: 'Off' }).click()
@@ -12,6 +12,9 @@ test('settings reach FLM and survive a reload', async ({ page, app, flm }) => {
     'true',
   )
 
+  await expect
+    .poll(async () => (await (await storeRequest(app, '/settings')).json()).reason)
+    .toBe(false)
   await page.reload()
   await expect(reasoning.getByRole('button', { name: 'Off' })).toHaveAttribute(
     'aria-pressed',

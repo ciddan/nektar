@@ -6,7 +6,9 @@ import {
   chooseModel,
   lastReply,
   openConversation,
+  savedMessages,
   seedConversations,
+  storeRequest,
   send,
 } from './helpers'
 
@@ -55,7 +57,7 @@ test('prompts are selected per conversation and their current text is sent and e
   app,
   flm,
 }) => {
-  await chooseModel(page, TEXT_MODEL)
+  await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
   await picker(page).click()
   await page.getByRole('link', { name: 'Manage prompts…' }).click()
@@ -75,6 +77,13 @@ test('prompts are selected per conversation and their current text is sent and e
   await chat(page, 'Second chat')
   expect(flm.last.messages[0]).toEqual({ role: 'system', content: 'Keep it brief.' })
 
+  await expect.poll(async () => (await savedMessages(app, 'Second chat')).length).toBe(2)
+  await expect
+    .poll(async () => {
+      const response = await storeRequest(app, '/prompts')
+      return (await response.json()).map((p: { name: string }) => p.name)
+    })
+    .toEqual(expect.arrayContaining(['Haiku', 'Plain']))
   await page.reload()
   await openConversation(page, 'First chat')
   await expect(picker(page)).toHaveText('Haiku')
@@ -95,13 +104,14 @@ test('prompts are selected per conversation and their current text is sent and e
   await pick(page, 'None')
   await chat(page, 'Without a prompt')
   expect(flm.last.messages.some((m) => m.role === 'system')).toBe(false)
+  await expect.poll(async () => (await savedMessages(app, 'Second chat')).length).toBe(4)
   await page.reload()
   await openConversation(page, 'Second chat')
   await expect(picker(page)).toHaveText('No system prompt')
 })
 
 test('search, duplicate and delete prompts', async ({ page, app, flm }) => {
-  await chooseModel(page, TEXT_MODEL)
+  await chooseModel(app, TEXT_MODEL)
   await page.goto(`${app}/#settings`)
   await page.getByRole('link', { name: 'Manage prompts…' }).click()
   await addPrompt(page, 'Plain', 'Keep it brief.')
@@ -123,32 +133,30 @@ test('search, duplicate and delete prompts', async ({ page, app, flm }) => {
   expect(flm.last.messages.some((m) => m.role === 'system')).toBe(false)
 })
 
-test('legacy settings become one saved prompt shared with legacy conversations', async ({
+test('a saved prompt is loaded with its conversation and shared across pages', async ({
   page,
   app,
   flm,
 }) => {
-  await page.addInitScript((model) => {
-    if (!localStorage.getItem('nektar.settings'))
-      localStorage.setItem('nektar.settings', JSON.stringify({ model, sys: 'Answer in haiku.' }))
-  }, TEXT_MODEL)
-  await seedConversations(page, [
-    { id: 'legacy', title: 'Old chat', t: 1, messages: [{ role: 'user', content: 'Old message' }] },
+  await chooseModel(app, TEXT_MODEL)
+  await storeRequest(app, '/prompts/haiku', 'PUT', {
+    name: 'Haiku',
+    text: 'Answer in haiku.',
+    updated: 1,
+  })
+  await seedConversations(app, [
+    {
+      id: 'existing',
+      title: 'Saved chat',
+      created: 1,
+      promptId: 'haiku',
+      messages: [{ role: 'user', content: 'Earlier message' }],
+    },
   ])
   await page.goto(app)
-  await expect(picker(page)).toHaveText('System prompt')
-  await pick(page, 'None')
-  await page.reload()
   await expect(picker(page)).toHaveText('No system prompt')
-  await openConversation(page, 'Old chat')
-  await expect(picker(page)).toHaveText('System prompt')
+  await openConversation(page, 'Saved chat')
+  await expect(picker(page)).toHaveText('Haiku')
   await chat(page, 'hello again')
   expect(flm.last.messages[0]).toEqual({ role: 'system', content: 'Answer in haiku.' })
-
-  await rail(page).getByRole('button', { name: 'Prompts' }).click()
-  await expect(page.getByRole('textbox', { name: 'Name' })).toHaveValue('System prompt')
-  await expect(page.getByRole('textbox', { name: 'System prompt' })).toHaveValue('Answer in haiku.')
-  await expect(page.getByRole('button', { name: 'Duplicate System prompt' })).toHaveCount(1)
-  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('nektar.settings')!))
-  expect(stored).not.toHaveProperty('sys')
 })

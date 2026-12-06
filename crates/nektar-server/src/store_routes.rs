@@ -1,0 +1,298 @@
+//! Page-only access to the data shared by the browser and the desktop app.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::to_bytes;
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::App;
+use crate::guards::{has_page_header, is_from_page, not_from_page};
+use crate::json::reply;
+use crate::store::{Conversation, Error, Message, Prompt, Store};
+
+const MAX_JSON: usize = 64 << 20;
+const MAX_PICTURE: usize = 16 << 20;
+
+pub fn router(app: Arc<App>) -> Router<Arc<App>> {
+    Router::new()
+        .route("/conversations", get(conversations))
+        .route(
+            "/conversations/{id}",
+            get(conversation)
+                .put(save_conversation)
+                .delete(delete_conversation),
+        )
+        .route(
+            "/conversations/{id}/messages/{position}",
+            put(save_message).patch(save_reasoning_open),
+        )
+        .route("/attachments", post(upload))
+        .route("/attachments/{hash}", get(attachment))
+        .route("/prompts", get(prompts))
+        .route("/prompts/{id}", put(save_prompt).delete(delete_prompt))
+        .route("/settings", get(settings).put(save_settings))
+        .layer(middleware::from_fn_with_state(app, check_page))
+}
+
+async fn check_page(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if !is_from_page(&app, request.headers(), peer) || !has_page_header(request.headers()) {
+        return not_from_page();
+    }
+    next.run(request).await
+}
+
+pub fn failure(error: Error) -> Response {
+    let (status, message) = match error {
+        Error::Invalid(message) => (StatusCode::BAD_REQUEST, message),
+        Error::Missing(message) => (StatusCode::NOT_FOUND, message),
+        Error::Internal(error) => {
+            eprintln!("nektar: store: {error}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The data store could not complete the request.",
+            )
+        }
+    };
+    reply(status, json!({"error": message}))
+}
+
+fn result<T: Serialize>(value: Result<T, Error>) -> Response {
+    match value {
+        Ok(value) => reply(StatusCode::OK, json!(value)),
+        Err(error) => failure(error),
+    }
+}
+
+fn saved(value: Result<(), Error>) -> Response {
+    match value {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => failure(error),
+    }
+}
+
+async fn write<T: DeserializeOwned + Send + 'static>(
+    app: &App,
+    request: Request,
+    save: impl FnOnce(&Store, T) -> Result<(), Error> + Send + 'static,
+) -> Response {
+    let is_json = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(';').next() == Some("application/json"));
+    if !is_json {
+        return reply(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            json!({"error": "Expected JSON."}),
+        );
+    }
+    let Ok(bytes) = to_bytes(request.into_body(), MAX_JSON).await else {
+        return reply(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            json!({"error": "Request too large."}),
+        );
+    };
+    saved(
+        app.store
+            .run(move |store| {
+                let value = serde_json::from_slice(&bytes)
+                    .map_err(|_| Error::Invalid("Invalid JSON body."))?;
+                save(store, value)
+            })
+            .await,
+    )
+}
+
+#[derive(Deserialize)]
+struct Search {
+    q: Option<String>,
+}
+
+async fn conversations(State(app): State<Arc<App>>, Query(search): Query<Search>) -> Response {
+    result(
+        app.store
+            .run(move |store| store.conversations(search.q.as_deref()))
+            .await,
+    )
+}
+
+async fn conversation(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    #[derive(Serialize)]
+    struct Detail {
+        #[serde(flatten)]
+        conversation: Conversation,
+        messages: Vec<Message>,
+    }
+
+    result(
+        app.store
+            .run(move |store| {
+                let (conversation, messages) = store.conversation(&id)?;
+                Ok(Detail {
+                    conversation,
+                    messages,
+                })
+            })
+            .await,
+    )
+}
+
+async fn save_conversation(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    write(
+        &app,
+        request,
+        move |store, mut conversation: Conversation| {
+            conversation.id = id;
+            store.save_conversation(conversation)
+        },
+    )
+    .await
+}
+
+async fn delete_conversation(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    saved(
+        app.store
+            .run(move |store| store.delete_conversation(&id))
+            .await,
+    )
+}
+
+async fn save_message(
+    State(app): State<Arc<App>>,
+    Path((id, position)): Path<(String, i64)>,
+    request: Request,
+) -> Response {
+    write(&app, request, move |store, message| {
+        store.save_message(&id, position, message)
+    })
+    .await
+}
+
+async fn save_reasoning_open(
+    State(app): State<Arc<App>>,
+    Path((id, position)): Path<(String, i64)>,
+    request: Request,
+) -> Response {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Preference {
+        think_open: bool,
+    }
+
+    write(&app, request, move |store, value: Preference| {
+        store.save_reasoning_open(&id, position, value.think_open)
+    })
+    .await
+}
+
+async fn upload(State(app): State<Arc<App>>, request: Request) -> Response {
+    let mime = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok());
+    let Some(mime) = mime
+        .filter(|mime| {
+            matches!(
+                *mime,
+                "image/jpeg" | "image/png" | "image/webp" | "image/gif" | "image/avif"
+            )
+        })
+        .map(str::to_owned)
+    else {
+        return reply(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            json!({"error": "Expected picture bytes."}),
+        );
+    };
+    let Ok(bytes) = to_bytes(request.into_body(), MAX_PICTURE).await else {
+        return reply(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            json!({"error": "Picture too large."}),
+        );
+    };
+    if bytes.is_empty() {
+        return failure(Error::Invalid("The picture is empty."));
+    }
+    result(
+        app.store
+            .run(move |store| {
+                let hash = store.upload(&mime, &bytes)?;
+                Ok(json!({"hash": hash}))
+            })
+            .await,
+    )
+}
+
+async fn attachment(State(app): State<Arc<App>>, Path(hash): Path<String>) -> Response {
+    let (mime, bytes) = match app.store.run(move |store| store.attachment(&hash)).await {
+        Ok(picture) => picture,
+        Err(error) => return failure(error),
+    };
+    let Ok(mime) = HeaderValue::from_str(&mime) else {
+        return reply(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": "Invalid picture type."}),
+        );
+    };
+    (
+        [
+            (header::CONTENT_TYPE, mime),
+            (
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, max-age=31536000, immutable"),
+            ),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+async fn prompts(State(app): State<Arc<App>>) -> Response {
+    result(app.store.run(Store::prompts).await)
+}
+
+async fn save_prompt(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    write(&app, request, move |store, mut prompt: Prompt| {
+        prompt.id = id;
+        store.save_prompt(prompt)
+    })
+    .await
+}
+
+async fn delete_prompt(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    saved(app.store.run(move |store| store.delete_prompt(&id)).await)
+}
+
+async fn settings(State(app): State<Arc<App>>) -> Response {
+    result(app.store.run(Store::settings).await)
+}
+
+async fn save_settings(State(app): State<Arc<App>>, request: Request) -> Response {
+    write(&app, request, Store::save_settings).await
+}

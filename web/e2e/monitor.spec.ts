@@ -3,7 +3,7 @@ import { expect, test } from './fixtures'
 import { TEXT_MODEL, chooseModel, lastReply, send } from './helpers'
 
 test('the Monitor shows the finished turn', async ({ page, app }) => {
-  await chooseModel(page, TEXT_MODEL)
+  await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'hello')
   await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
@@ -35,7 +35,7 @@ test('a llama.cpp turn names its runner and how many drafted tokens it kept', as
   page,
   appWithLlama,
 }) => {
-  await chooseModel(page, 'gemma-4-26b-a4b')
+  await chooseModel(appWithLlama, 'gemma-4-26b-a4b')
   await page.goto(appWithLlama)
   await send(page, 'hello')
   await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
@@ -67,7 +67,7 @@ test('Settings names each runner that answers', async ({ page, appWithLlama }) =
 })
 
 test('a conversation exports as Markdown and JSON', async ({ page, app }) => {
-  await chooseModel(page, TEXT_MODEL)
+  await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'hello')
   await expect(lastReply(page).locator('.msg-stats')).toBeVisible()

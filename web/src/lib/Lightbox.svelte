@@ -3,6 +3,7 @@
   // button or a click beside the picture closes it; the arrow keys and buttons go through the
   // message's other pictures.
   import Icon from './Icon.svelte'
+  import { storedImage } from './stored-image'
 
   let {
     images,
@@ -44,7 +45,7 @@
   {onkeydown}
   {onclick}
 >
-  <img src={images[index]} alt="Attached, {index + 1} of {images.length}" />
+  <img use:storedImage={images[index]} alt="Attached, {index + 1} of {images.length}" />
   <button class="lightbox__btn lightbox__close" title="Close" onclick={onclose}><Icon name="x" /></button>
   {#if many}
     <button class="lightbox__btn lightbox__prev" title="Previous picture" onclick={() => step(-1)}

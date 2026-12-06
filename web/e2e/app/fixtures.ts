@@ -51,18 +51,19 @@ export const test = base.extend<Fixtures>({
   app: async ({ flm, appStartsFlm }, use, testInfo) => {
     const dir = testInfo.outputPath('app')
     const { modelList } = writeCatalog(dir)
-    const port = await freePort()
     const folder = (name: string) => {
       mkdirSync(join(dir, name), { recursive: true })
       return join(dir, name)
     }
+    // A private session bus gives this test its own app instance even when tests run in parallel.
+    const bus = await startBus()
     const env: NodeJS.ProcessEnv = {
       // the developer's own NEKTAR_* settings must not reach the app under test
       ...Object.fromEntries(
         Object.entries(process.env).filter(([name]) => !name.startsWith('NEKTAR_')),
       ),
+      DBUS_SESSION_BUS_ADDRESS: bus.address,
       TAURI_WEBVIEW_AUTOMATION: 'true', // lets the driver control the window
-      NEKTAR_PORT: String(port),
       NEKTAR_BACKEND: appStartsFlm ? `http://127.0.0.1:${await freePort()}` : flm.url,
       NEKTAR_FLM_BIN: join(REPO, 'target', 'debug', 'fake-flm-cli'),
       FLM_CONFIG_PATH: modelList,
@@ -80,39 +81,69 @@ export const test = base.extend<Fixtures>({
       `[llama_server]\ncommand = "${fakeLlama}"\nextra_args = "--load-time 0.3"\n`,
     )
 
-    const driver = await startDriver(env)
-    const url = `http://127.0.0.1:${port}`
-    const open = async () => {
-      const session = await Session.start(driver.url, {
-        'webkitgtk:browserOptions': { binary: APP_BINARY, args: [] },
-      })
-      await pageLoaded(session, url)
-      return session
+    try {
+      const driver = await startDriver(env)
+      const open = async () => {
+        const session = await Session.start(driver.url, {
+          'webkitgtk:browserOptions': { binary: APP_BINARY, args: [] },
+        })
+        try {
+          return { session, url: await pageLoaded(session) }
+        } catch (error) {
+          await session.end().catch(() => {})
+          throw error
+        }
+      }
+      try {
+        const app: App = {
+          ...(await open()),
+          env,
+          tmp: env.TMPDIR!,
+          flmUrl: env.NEKTAR_BACKEND!,
+          async restart() {
+            await app.session.end()
+            Object.assign(app, await open())
+          },
+        }
+        try {
+          await use(app)
+          if (testInfo.status !== testInfo.expectedStatus) {
+            const screenshot = await app.session.screenshot().catch(() => null)
+            if (screenshot)
+              await testInfo.attach('window', { body: screenshot, contentType: 'image/png' })
+            await testInfo.attach('log', { body: driver.log(), contentType: 'text/plain' })
+          }
+        } finally {
+          await app.session.end().catch(() => {})
+        }
+      } finally {
+        driver.stop()
+      }
+    } finally {
+      bus.stop()
     }
-    const app: App = {
-      session: await open(),
-      url,
-      env,
-      tmp: env.TMPDIR!,
-      flmUrl: env.NEKTAR_BACKEND!,
-      async restart() {
-        await app.session.end()
-        app.session = await open()
-      },
-    }
-
-    await use(app)
-
-    if (testInfo.status !== testInfo.expectedStatus) {
-      const screenshot = await app.session.screenshot().catch(() => null)
-      if (screenshot)
-        await testInfo.attach('window', { body: screenshot, contentType: 'image/png' })
-      await testInfo.attach('log', { body: driver.log(), contentType: 'text/plain' })
-    }
-    await app.session.end().catch(() => {})
-    driver.stop()
   },
 })
+
+async function startBus() {
+  const child = spawn('dbus-daemon', ['--session', '--nofork', '--print-address=1'], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let output = ''
+  let errors = ''
+  child.stdout.on('data', (piece) => (output += piece))
+  child.stderr.on('data', (piece) => (errors += piece))
+  try {
+    await until(async () => {
+      if (child.exitCode !== null) throw new Error(`D-Bus exited: ${errors}`)
+      return output.includes('\n')
+    }, 'The test D-Bus session did not start')
+  } catch (error) {
+    child.kill()
+    throw error
+  }
+  return { address: output.split('\n')[0]!, stop: () => child.kill() }
+}
 
 /** Starts WebKitWebDriver on a free port; the apps it starts get its environment. It leads a
  * process group of its own, with the apps in it, so stopping it stops any app left open. */
@@ -145,12 +176,15 @@ async function startDriver(env: NodeJS.ProcessEnv) {
   }
 }
 
-/** Waits for the window to show the app's own page, loaded. */
-async function pageLoaded(session: Session, url: string) {
+/** Waits for the page to load from the address the app chose. */
+async function pageLoaded(session: Session): Promise<string> {
+  let url = ''
   await until(async () => {
-    if (!(await session.url()).startsWith(url)) return false
-    return (await session.run('return document.readyState')) === 'complete'
-  }, `the window did not show ${url}`)
+    url = await session.url()
+    if (!/^http:\/\/127\.0\.0\.1:\d+\//.test(url)) return false
+    return (await session.run('return !!document.querySelector(".app")')) === true
+  }, 'The window did not show Nektar')
+  return new URL(url).origin
 }
 
 async function until(ready: () => Promise<boolean>, failure: string) {

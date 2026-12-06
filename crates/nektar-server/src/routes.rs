@@ -62,6 +62,7 @@ pub fn router(app: Arc<App>) -> Router {
             "/llama/pull",
             get(llama::pull).post(llama::pull).delete(llama::pull),
         )
+        .nest("/store", crate::store_routes::router(app.clone()))
         .fallback(static_page)
         .layer(middleware::from_fn(check_api_caller))
         // Each route sets its own limit.

@@ -93,7 +93,7 @@
   }
 
   // with a llama-server, its models are a second section of the view
-  let runner = $state<'flm' | 'llama'>('flm')
+  const runner = $derived(llama.data?.configured ? settings.modelsRunner : 'flm')
 
   onMount(() => {
     void loadLibrary()
@@ -119,15 +119,15 @@
   <div class="wrap models-wrap">
     {#if llama.data?.configured}
       <div class="seg runner-switch" role="group" aria-label="Runner">
-        <button aria-pressed={runner === 'flm'} onclick={() => (runner = 'flm')}>
+        <button aria-pressed={runner === 'flm'} onclick={() => (settings.modelsRunner = 'flm')}>
           NPU · FastFlowLM
         </button>
-        <button aria-pressed={runner === 'llama'} onclick={() => (runner = 'llama')}>
+        <button aria-pressed={runner === 'llama'} onclick={() => (settings.modelsRunner = 'llama')}>
           llama.cpp
         </button>
       </div>
     {/if}
-    {#if runner === 'llama' && llama.data?.configured}
+    {#if runner === 'llama'}
       <LlamaModels />
     {:else}
     <div class="hfbox models-filters">

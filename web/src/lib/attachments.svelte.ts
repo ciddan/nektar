@@ -3,6 +3,7 @@
 import type { Doc, Msg } from './convs.svelte'
 import { readDocument } from './documents'
 import { engine, readsImages, refresh } from './engine.svelte'
+import { uploadPicture } from './store-api'
 
 /** the longer side of an attached picture: larger ones are scaled down before sending */
 const IMAGE_SIDE = 1280
@@ -15,8 +16,8 @@ export const DOC_TYPES =
 export interface PendingImage {
   id: number
   name: string
-  /** a data: URL, JPEG, scaled down */
-  url: string
+  /** the hash of the scaled JPEG in the store */
+  hash: string
 }
 
 export interface PendingDoc {
@@ -49,16 +50,22 @@ export const hasAttachments = () =>
 export const stillReading = () =>
   attachments.readingImages > 0 || attachments.docs.some((d) => d.state === 'reading')
 
-/** A picture as a JPEG data: URL, its longer side at most IMAGE_SIDE. */
-async function readImage(file: File): Promise<string> {
+/** A JPEG with its longer side at most IMAGE_SIDE. */
+async function readImage(file: File): Promise<Blob> {
   const bitmap = await createImageBitmap(file)
   const scale = Math.min(1, IMAGE_SIDE / Math.max(bitmap.width, bitmap.height))
   const canvas = document.createElement('canvas')
-  canvas.width = Math.round(bitmap.width * scale)
-  canvas.height = Math.round(bitmap.height * scale)
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale))
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale))
   canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
   bitmap.close()
-  return canvas.toDataURL('image/jpeg', 0.9)
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => (blob ? resolve(blob) : reject(new Error('Couldn’t encode the image.'))),
+      'image/jpeg',
+      0.9,
+    )
+  })
 }
 
 /** Attaches pictures, for a model that reads them. `say` reports a problem to the user. */
@@ -76,10 +83,10 @@ export async function addImages(files: File[], say: (message: string) => void) {
   for (const file of files) {
     attachments.readingImages++
     try {
-      const url = await readImage(file)
-      attachments.images.push({ id: nextId++, name: file.name, url })
-    } catch {
-      say(`Couldn't read the image ${file.name}.`)
+      const hash = await uploadPicture(await readImage(file))
+      attachments.images.push({ id: nextId++, name: file.name, hash })
+    } catch (error) {
+      say(`Couldn’t attach ${file.name}. ${error instanceof Error ? error.message : ''}`.trim())
     } finally {
       attachments.readingImages--
     }
@@ -104,13 +111,20 @@ export async function addDocs(files: File[], say: (message: string) => void) {
       const doc = () => attachments.docs.find((d) => d.id === id)
       try {
         const read = await readDocument(file)
+        if (!doc()) return
+        const images = await Promise.all(
+          read.images.map(async (url) => {
+            const picture = await (await fetch(url)).blob()
+            return uploadPicture(picture)
+          }),
+        )
         const d = doc()
         if (!d) return
         Object.assign(d, {
           state: 'ready',
           text: read.text,
           pages: read.pages,
-          images: read.images,
+          images,
           note: read.note,
         })
         if (d.images.length && !readsImages())
@@ -146,7 +160,7 @@ export function take(): Pick<Msg, 'images' | 'docs'> {
   const ready = attachments.docs.filter((d) => d.state === 'ready')
   const docs: Doc[] = ready.map((d) => ({ name: d.name, pages: d.pages, text: d.text }))
   const images = [
-    ...attachments.images.map((i) => i.url),
+    ...attachments.images.map((i) => i.hash),
     ...(readsImages() ? ready.flatMap((d) => d.images) : []),
   ]
   attachments.images = []

@@ -1,6 +1,7 @@
 // A conversation saved as a file: Markdown to read, JSON to keep or process.
 import type { Conv } from './convs.svelte'
 import { findPrompt, promptName } from './prompts.svelte'
+import { getPicture } from './store-api'
 
 /** A file name from the conversation's title: lower case, words joined by dashes. */
 function fileName(conv: Conv, ext: string): string {
@@ -20,14 +21,28 @@ function download(name: string, text: string, type: string) {
   setTimeout(() => URL.revokeObjectURL(link.href), 2000)
 }
 
-export function exportMarkdown(conv: Conv) {
-  const turns = conv.messages.map((m) => {
-    const who = m.role === 'user' ? 'You' : 'Nektar'
-    const docs = m.docs?.length
-      ? m.docs.map((d) => `_Attached: ${d.name}_`).join('\n') + '\n\n'
-      : ''
-    return `**${who}**\n\n${docs}${m.content}`
+async function pictureData(hash: string): Promise<string> {
+  const blob = await getPicture(hash)
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.addEventListener('load', () => resolve(String(reader.result)), { once: true })
+    reader.addEventListener('error', () => reject(reader.error), { once: true })
+    reader.readAsDataURL(blob)
   })
+}
+
+export async function exportMarkdown(conv: Conv) {
+  const turns = await Promise.all(
+    conv.messages.map(async (m) => {
+      const who = m.role === 'user' ? 'You' : 'Nektar'
+      const docs = m.docs?.length
+        ? m.docs.map((d) => `_Attached: ${d.name}_`).join('\n') + '\n\n'
+        : ''
+      const images = await Promise.all((m.images ?? []).map(pictureData))
+      const pictures = images.map((url) => `![Attached picture](${url})\n\n`).join('')
+      return `**${who}**\n\n${docs}${pictures}${m.content}`
+    }),
+  )
   download(
     fileName(conv, 'md'),
     `# ${conv.title}\n\n${turns.join('\n\n---\n\n')}\n`,
@@ -35,13 +50,16 @@ export function exportMarkdown(conv: Conv) {
   )
 }
 
-export function exportJson(conv: Conv, model: string | null) {
-  const messages = conv.messages.map((m) => ({
-    role: m.role,
-    content: m.content,
-    ...(m.reasoning ? { reasoning: m.reasoning } : {}),
-    ...(m.docs?.length ? { documents: m.docs.map((d) => d.name) } : {}),
-  }))
+export async function exportJson(conv: Conv, model: string | null) {
+  const messages = await Promise.all(
+    conv.messages.map(async (m) => ({
+      role: m.role,
+      content: m.content,
+      ...(m.reasoning ? { reasoning: m.reasoning } : {}),
+      ...(m.docs?.length ? { documents: m.docs.map((d) => d.name) } : {}),
+      ...(m.images?.length ? { images: await Promise.all(m.images.map(pictureData)) } : {}),
+    })),
+  )
   const prompt = findPrompt(conv.promptId)
   const body = {
     title: conv.title,

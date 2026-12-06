@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { chat } from './lib/chat.svelte'
-  import { newConv, store } from './lib/convs.svelte'
+  import { newConv, refreshConversations, store } from './lib/convs.svelte'
   import { refresh } from './lib/engine.svelte'
   import { loadServe } from './lib/flm-serve.svelte'
   import { resumePull } from './lib/model-library.svelte'
@@ -9,6 +9,7 @@
   import PreviewPanel from './lib/PreviewPanel.svelte'
   import { closePreview, preview } from './lib/preview.svelte'
   import { route } from './lib/router.svelte'
+  import { flushWrites, saveErrors } from './lib/store-writes.svelte'
   import Sidebar from './lib/Sidebar.svelte'
   import Sprite from './lib/Sprite.svelte'
   import TopBar from './lib/TopBar.svelte'
@@ -41,6 +42,12 @@
   })
 </script>
 
+<svelte:window
+  onfocus={() => void refreshConversations()}
+  onpagehide={flushWrites}
+/>
+<svelte:document onvisibilitychange={() => document.hidden && flushWrites()} />
+
 <Sprite />
 
 <div
@@ -55,6 +62,15 @@
   <Sidebar onclose={toggleNav} />
   <main class="main">
     <TopBar ontogglenav={toggleNav} />
+    {#if saveErrors.size || store.error}
+      <div class="store-notice notice" role="status">
+        {#each saveErrors as [key, message] (key)}
+          <span>{message}</span>
+        {/each}
+        {#if store.error}<span>{store.error}</span>{/if}
+        <button class="sbtn" onclick={() => { flushWrites(); void refreshConversations() }}>Retry</button>
+      </div>
+    {/if}
     <section class="view" class:is-active={route.view === 'chat'}><Chat /></section>
     {#if route.view === 'prompts'}
       <section class="view is-active"><Prompts /></section>
@@ -71,3 +87,13 @@
   </main>
   <PreviewPanel />
 </div>
+
+<style>
+  .store-notice {
+    margin: 0.5rem 1rem;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+</style>

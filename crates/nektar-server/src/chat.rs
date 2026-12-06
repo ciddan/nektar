@@ -56,6 +56,19 @@ pub async fn chat(
     let Ok(Value::Object(request)) = serde_json::from_slice(&raw) else {
         return json::error(StatusCode::BAD_REQUEST, "the body is not a JSON object");
     };
+    // the page names its pictures by their address in the store
+    let request = match crate::store_images::expand(
+        &app,
+        &parts.headers,
+        peer,
+        request,
+        MAX_CHAT_BODY - raw.len(),
+    )
+    .await
+    {
+        Ok(request) => request,
+        Err(response) => return *response,
+    };
     let model = request.get("model").cloned().unwrap_or(Value::Null);
     let runner = app.runner_for(model.as_str()).await;
     let streamed = request.get("stream") == Some(&Value::Bool(true));

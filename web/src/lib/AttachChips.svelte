@@ -2,6 +2,7 @@
   // The attachments waiting above the message box, each with a button that takes it off.
   import { attachments, docLabel, remove } from './attachments.svelte'
   import Icon from './Icon.svelte'
+  import { storedImage } from './stored-image'
 
   const short = (name: string, max: number) => (name.length > max ? name.slice(0, max - 1) + '…' : name)
 </script>
@@ -16,7 +17,7 @@
     {/each}
     {#each attachments.images as image (image.id)}
       <span class="cchip" title={image.name}>
-        <img class="thumb" src={image.url} alt="" />{short(image.name, 28)}
+        <img class="thumb" use:storedImage={image.hash} alt="" />{short(image.name, 28)}
         <button title="Remove the image" onclick={() => remove(image.id)}><Icon name="x" size="xs" /></button>
       </span>
     {/each}

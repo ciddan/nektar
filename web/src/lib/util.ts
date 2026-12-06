@@ -35,23 +35,6 @@ export const host = (u: string): string => {
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
-export const load = <T>(k: string): T | null => {
-  try {
-    return JSON.parse(localStorage.getItem(k) ?? 'null') as T | null
-  } catch {
-    return null
-  }
-}
-
-export const save = (k: string, v: unknown): boolean => {
-  try {
-    localStorage.setItem(k, JSON.stringify(v))
-    return true
-  } catch {
-    return false
-  }
-}
-
 /** A size in bytes as text: GB, MB, KB or B. */
 export function byteSize(n: number): string {
   if (n >= 1e9) return fmt(n / 1e9) + ' GB'

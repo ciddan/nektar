@@ -7,11 +7,16 @@ use nektar_server::{BUILTIN_MODEL_LIST, Config, default_models_dirs};
 /// given, llama.cpp's `llama-server`.
 ///
 /// Without a flag, each setting comes from the environment, as in the app: NEKTAR_PORT,
-/// NEKTAR_BACKEND, NEKTAR_LLAMA_URL, NEKTAR_FLM_BIN, NEKTAR_SEARX, NEKTAR_STATIC, NEKTAR_API_KEY, and FLM's own
+/// NEKTAR_BACKEND, NEKTAR_LLAMA_URL, NEKTAR_FLM_BIN, NEKTAR_SEARX, NEKTAR_STATIC, NEKTAR_API_KEY,
+/// NEKTAR_DATA, and FLM's own
 /// FLM_CONFIG_PATH and FLM_MODEL_PATH.
 #[derive(Parser)]
 #[command(version)]
 struct Args {
+    /// Where chats, pictures, prompts and page settings live (default: $XDG_DATA_HOME/nektar).
+    #[arg(long, value_name = "DIR")]
+    data_dir: Option<PathBuf>,
+
     /// The port to serve on (default: 8790); 0 takes a free one, named in the startup line.
     #[arg(long)]
     port: Option<u16>,
@@ -99,6 +104,13 @@ async fn main() {
     }
     if args.static_dir.is_some() {
         config.static_dir = args.static_dir;
+    }
+    if let Some(data_dir) = args.data_dir {
+        // llama.cpp's models go with the rest of the data, unless they have their own folder
+        if config.llama_store == config.data_dir.join("models") {
+            config.llama_store = data_dir.join("models");
+        }
+        config.data_dir = data_dir;
     }
     config.ctx = args.ctx;
     config.all_models = args.all_models;

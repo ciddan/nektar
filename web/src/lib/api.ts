@@ -354,9 +354,9 @@ export interface ChatChunk {
 }
 
 /** The header the server's page-only routes (/web/, /flm/) require. */
-const PAGE = { 'X-Nektar-UI': '1' }
+export const PAGE = { 'X-Nektar-UI': '1' }
 
-async function errorText(r: Response): Promise<string> {
+export async function errorText(r: Response): Promise<string> {
   try {
     const b = (await r.json()) as { error?: { message?: string } | string }
     if (typeof b.error === 'string') return b.error
@@ -554,7 +554,7 @@ export const webStatus = () => getJson<{ search: boolean; engine?: string }>('/w
 export async function* chat(body: ChatRequest, signal: AbortSignal): AsyncGenerator<ChatChunk> {
   const r = await fetch('/v1/chat/completions', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { ...PAGE, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     signal,
   })

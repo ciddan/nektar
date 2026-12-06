@@ -20,7 +20,7 @@ test('choose a model and chat', async ({ page, app, flm }) => {
 })
 
 test('Escape stops a reply', async ({ page, app, flm }) => {
-  await chooseModel(page, TEXT_MODEL)
+  await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'a slow one')
   await expect(lastReply(page).locator('.md')).toContainText('xxx')
@@ -30,7 +30,7 @@ test('Escape stops a reply', async ({ page, app, flm }) => {
 })
 
 test('regenerate replaces the reply', async ({ page, app, flm }) => {
-  await chooseModel(page, TEXT_MODEL)
+  await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'hello')
   await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
@@ -41,7 +41,7 @@ test('regenerate replaces the reply', async ({ page, app, flm }) => {
 })
 
 test('a second turn sends the first, with its reasoning', async ({ page, app, flm }) => {
-  await chooseModel(page, TEXT_MODEL)
+  await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'first')
   await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
@@ -61,7 +61,7 @@ test('a second turn sends the first, with its reasoning', async ({ page, app, fl
 })
 
 test('conversations survive a reload', async ({ page, app }) => {
-  await chooseModel(page, TEXT_MODEL)
+  await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'remember me')
   await expect(lastReply(page).locator('.msg-stats')).toBeVisible()

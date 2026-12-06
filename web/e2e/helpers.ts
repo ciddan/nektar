@@ -6,22 +6,50 @@ import { strToU8, zipSync } from 'fflate'
 export const TEXT_MODEL = 'qwen3:0.6b'
 export const VISION_MODEL = 'qwen3.6-hauhau:35b-a3b'
 
-/** Saved storage the page finds when it loads, as if from an earlier visit. Only on the first
- * load: a reload keeps what the test changed since. */
-async function seed(page: Page, key: string, value: unknown) {
-  await page.addInitScript(
-    ([name, json]) => {
-      if (!localStorage.getItem(name)) localStorage.setItem(name, json)
-    },
-    [key, JSON.stringify(value)] as const,
-  )
+/** Seed or inspect the same store the browser and the desktop app use. */
+export async function storeRequest(base: string, path: string, method = 'GET', body?: unknown) {
+  const response = await fetch(base + '/store' + path, {
+    method,
+    headers: { 'X-Nektar-UI': '1', 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  if (!response.ok)
+    throw new Error(`${method} ${path}: ${response.status} ${await response.text()}`)
+  return response
 }
 
-/** The model the test chats with, already chosen. */
-export const chooseModel = (page: Page, model: string) => seed(page, 'nektar.settings', { model })
+export const chooseModel = (base: string, model: string) =>
+  storeRequest(base, '/settings', 'PUT', { model })
 
-export const seedConversations = (page: Page, conversations: object[]) =>
-  seed(page, 'nektar.convs', conversations)
+export async function seedConversations(
+  base: string,
+  conversations: {
+    id: string
+    title: string
+    created: number
+    promptId?: string
+    messages: object[]
+  }[],
+) {
+  for (const { id, title, created, promptId, messages } of conversations) {
+    const path = '/conversations/' + encodeURIComponent(id)
+    await storeRequest(base, path, 'PUT', { title, created, updated: created, promptId })
+    for (const [position, message] of messages.entries()) {
+      await storeRequest(base, path + '/messages/' + position, 'PUT', message)
+    }
+  }
+}
+
+export async function savedMessages(base: string, title: string) {
+  const list = (await (await storeRequest(base, '/conversations')).json()) as {
+    id: string
+    title: string
+  }[]
+  const saved = list.find((conv) => conv.title === title)
+  if (!saved) return []
+  const detail = await storeRequest(base, '/conversations/' + encodeURIComponent(saved.id))
+  return (await detail.json()).messages as object[]
+}
 
 export async function send(page: Page, text: string) {
   const box = page.getByPlaceholder('Write a message...')
