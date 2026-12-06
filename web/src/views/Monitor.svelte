@@ -1,6 +1,6 @@
 <script lang="ts">
-  // The Monitor: what FastFlowLM is doing now (Overview) and where each turn's time went
-  // (Profiling). Both read the same numbers, polled once a second while this view is open.
+  // The Monitor: what the runner of the model in use is doing now (Overview) and where each
+  // turn's time went (Profiling). Both read the same numbers, polled once a second while this view is open.
   import { onMount } from 'svelte'
   import Tooltip from '../lib/charts/Tooltip.svelte'
   import { monitor, watch } from '../lib/monitor/monitor.svelte'

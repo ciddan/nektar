@@ -143,7 +143,8 @@ the `flm` command on `PATH` (or wherever `NEKTAR_FLM_BIN` names).
   pictures.
 - **Web search** lets the model search and read pages before it answers. The server uses
   SearXNG with `--searx` and DuckDuckGo's HTML results by default.
-- **Monitor and Profiling**: the turn in flight, memory and CPU, and where each turn's time went.
+- **Monitor and Profiling**: the turn in flight, the memory and CPU of the runner in use, the
+  GPU, and where each turn's time went, with each turn's runner.
 - **Models**: browse and filter the local FastFlowLM catalog, see which models are installed or
   loaded, and select an installed model for chat. Download models with progress and stop a pull
   to retry later. Remove models after reviewing the disk size and any shared or dependent models.
@@ -192,7 +193,13 @@ llama-server --models-preset ~/.local/state/nektar/llama-models.ini --models-max
 
 The router reads its presets only when it starts, so Nektar starts it again after a model is
 added or removed. Nektar loads a model when a chat asks for it, and its load time shows in the
-Monitor's Profiling.
+Monitor's Profiling. The Monitor names the runner of the model in use and samples its processes
+(`llama-server` rather than `flm`). A model llama.cpp runs on the GPU sits in memory the GPU
+maps, which the process's RAM leaves out: the Monitor's GPU tile shows it, from the amdgpu
+driver. With a draft model, it also shows how many drafted tokens were kept.
+
+If Nektar is killed or crashes, the `flm serve` and `llama-server` it started are told to stop
+too, so no model stays in memory without it.
 
 A router started elsewhere works too: give its address with `--llama-url`, `NEKTAR_LLAMA_URL` or
 `url` in `[llama_server]`, and Nektar uses it as it is and leaves it running. Start it with
@@ -219,7 +226,9 @@ ttm.page_pool_size=6291456"` allows 24 GiB, after a reboot.
 The Rust server adapts FastFlowLM's OpenAI API for the page.
 
 - `/health` is answered here once `flm serve` (or `llama-server`) answers, with the context size
-  and the memory and CPU of the runner in use (from `/proc`), and which runners answer.
+  and the memory and CPU of the runner in use (from `/proc`), how busy the GPU is and the memory
+  it holds (from `/sys/class/drm`, which `NEKTAR_DRM_DIR` replaces in the tests), and which
+  runners answer.
 - `/profile` lists recent turns with the runner's own timings (load, prompt reading, decoding,
   tok/s, prefix-cache use), taken from the usage chunk FLM sends at the end of each reply, or
   from llama.cpp's `timings`, which also count a draft model's accepted tokens.

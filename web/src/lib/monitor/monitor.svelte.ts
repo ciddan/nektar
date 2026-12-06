@@ -17,7 +17,7 @@ export const monitor = $state({
 let lastTokens = 0
 let lastAt = 0
 
-/** Tokens per second since the last sample, from this page's own streaming reply. FLM reports
+/** Tokens per second since the last sample, from this page's own streaming reply. The runners report
  * no live state, so a reply from another client does not show here. */
 function sampleSpeed(): number {
   const now = performance.now()

@@ -44,6 +44,16 @@ export function writeCatalog(dir: string) {
   return { modelList, modelsDir }
 }
 
+/** A stand-in for /sys/class/drm in `dir`: one GPU, 37% busy, holding 12 of 24 GB. */
+function writeGpu(dir: string) {
+  const device = join(dir, 'drm', 'card1', 'device')
+  mkdirSync(device, { recursive: true })
+  writeFileSync(join(device, 'gpu_busy_percent'), '37\n')
+  writeFileSync(join(device, 'mem_info_gtt_used'), '12000000000\n')
+  writeFileSync(join(device, 'mem_info_gtt_total'), '24000000000\n')
+  return join(dir, 'drm')
+}
+
 /** the address in the backend's startup line, "nektar: http://127.0.0.1:PORT  (...)" */
 function servingAt(server: ChildProcess, log: () => string): Promise<string> {
   return new Promise((found, reject) => {
@@ -123,6 +133,8 @@ export async function startBackend(
   env.NEKTAR_CONFIG = join(dir, 'config.toml')
   env.XDG_STATE_HOME = join(dir, 'state')
   env.NEKTAR_LLAMA_MODELS = join(dir, 'llama-store')
+  // the machine's own GPU would make the Monitor's numbers vary
+  env.NEKTAR_DRM_DIR = writeGpu(dir)
   // port 0: the system picks a free one, and the backend names it in its startup line
   const args = ['--port', '0', '--backend', flmUrl]
   args.push('--model-list', modelList, '--models-dir', modelsDir)

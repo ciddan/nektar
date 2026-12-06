@@ -8,6 +8,7 @@
     restartLlamaServe,
     saveLlamaServe,
   } from '../lib/llama-serve.svelte'
+  import { runnerInfo } from '../lib/runners'
   import { settings } from '../lib/settings.svelte'
   import { fmt, nf, pretty } from '../lib/util'
 
@@ -19,6 +20,14 @@
   }
 
   const h = $derived(engine.health)
+  /** each runner's server Nektar has, and whether it answers */
+  const answering = $derived.by(() => {
+    const runners = h?.runners
+    const servers = [{ name: 'flm serve', answers: runners?.flm ?? true }]
+    const llama = runners?.['llama.cpp']
+    if (llama != null) servers.push({ name: 'llama-server', answers: llama })
+    return servers
+  })
 
   onMount(() => {
     void loadServe()
@@ -145,9 +154,15 @@
         <h2 class="h2">Connection</h2>
         <div class="row">
           <button class="sbtn" onclick={probe} disabled={probing}>Check again</button>
-          <span class="status" data-ok={String(engine.online)}
-            ><i></i>{engine.online ? `flm serve answers · ${h?.arch ?? ''}` : 'Not connected'}</span
-          >
+          {#if !engine.online}
+            <span class="status" data-ok="false"><i></i>Not connected</span>
+          {:else}
+            {#each answering as r (r.name)}
+              <span class="status" data-ok={String(r.answers)}
+                ><i></i>{r.name} {r.answers ? 'answers' : "doesn't answer"}</span
+              >
+            {/each}
+          {/if}
         </div>
         {#if !engine.online && engine.error}
           <p class="sub" style="margin:0">{engine.error}</p>
@@ -359,7 +374,9 @@
             <div><span>Replies done</span><b>{nf(h.scheduler.completed)}</b></div>
             <div><span>Stopped · failed</span><b>{nf(h.scheduler.cancelled)} · {nf(h.scheduler.failed)}</b></div>
             {#if h.system}
-              <div><span>flm serve resident</span><b>{fmt(h.system.engine_rss_gb)} GB</b></div>
+              <div>
+                <span>{runnerInfo(h.runner).process} resident</span><b>{fmt(h.system.engine_rss_gb)} GB</b>
+              </div>
               <div><span>RAM free</span><b>{fmt(h.system.ram_avail_gb)} GB</b></div>
               <div><span>RAM total</span><b>{fmt(h.system.ram_total_gb)} GB</b></div>
             {/if}

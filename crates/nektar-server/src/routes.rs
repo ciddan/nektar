@@ -241,6 +241,11 @@ async fn health(
         if let Some(cpu) = cpu {
             health["system"]["engine_cpu_pct"] = json!(cpu);
         }
+        if let Some(gpu) = system::gpu(&app.config.drm_dir) {
+            health["system"]["gpu_busy_pct"] = json!(gpu.busy_pct);
+            health["system"]["gpu_mem_gb"] = json!(gpu.mem_gb);
+            health["system"]["gpu_mem_total_gb"] = json!(gpu.mem_total_gb);
+        }
     }
     reply(StatusCode::OK, health)
 }

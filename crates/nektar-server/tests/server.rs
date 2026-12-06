@@ -107,6 +107,7 @@ async fn nektar_with(options: Options) -> Nektar {
         llama_log: dir.path().join("llama-server.log"),
         llama_store: dir.path().join("llama-store"),
         llama_presets: dir.path().join("llama-models.ini"),
+        drm_dir: dir.path().join("drm"),
     };
     if let Some(text) = options.config_file {
         fs::write(dir.path().join("config.toml"), text).unwrap();
@@ -355,6 +356,25 @@ async fn health_answers_when_flm_does() {
     assert_eq!(health["context_compaction"], false);
     assert_eq!(health["scheduler"]["capacity"], 1);
     assert!(health["system"]["ram_total_gb"].as_f64().unwrap() > 0.0);
+    assert!(
+        health["system"].get("gpu_busy_pct").is_none(),
+        "no GPU listed"
+    );
+
+    // the GPU, as the amdgpu driver lists it
+    let device = nektar.dir.path().join("drm/card1/device");
+    fs::create_dir_all(&device).unwrap();
+    for (file, text) in [
+        ("gpu_busy_percent", "37"),
+        ("mem_info_gtt_used", "12000000000"),
+        ("mem_info_gtt_total", "24000000000"),
+    ] {
+        fs::write(device.join(file), text).unwrap();
+    }
+    let health = call(&nektar, "GET", "/health", None, &[]).await.json();
+    assert_eq!(health["system"]["gpu_busy_pct"], 37.0);
+    assert_eq!(health["system"]["gpu_mem_gb"], 12.0);
+    assert_eq!(health["system"]["gpu_mem_total_gb"], 24.0);
 }
 
 #[tokio::test]
@@ -2664,4 +2684,75 @@ async fn a_sleeping_llama_model_is_loaded_again_and_timed() {
         .into_iter()
         .any(|event| event["object"] == "nektar.load");
     assert!(loading, "the page is told it loads");
+}
+
+#[tokio::test]
+async fn the_servers_nektar_started_stop_when_it_is_killed() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    let settings = format!(
+        "[llama_server]\ncommand = \"{}\"\n",
+        fake_llama_server().display()
+    );
+    fs::write(&config, settings).unwrap();
+    let mut nektar = tokio::process::Command::new(env!("CARGO_BIN_EXE_nektar-server"))
+        .args(["--port", "0", "--backend", &nowhere(), "--start-llama"])
+        .env("NEKTAR_CONFIG", &config)
+        .env("XDG_STATE_HOME", dir.path().join("state"))
+        .env("NEKTAR_LLAMA_MODELS", dir.path().join("store"))
+        .env_remove("NEKTAR_LLAMA_URL")
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut out = nektar.stdout.take().unwrap();
+    let mut said = Vec::new();
+    let url = loop {
+        let mut piece = [0u8; 256];
+        let n = out.read(&mut piece).await.unwrap();
+        assert!(
+            n > 0,
+            "nektar-server said: {}",
+            String::from_utf8_lossy(&said)
+        );
+        said.extend(&piece[..n]);
+        let text = String::from_utf8_lossy(&said);
+        if let Some(rest) = text.strip_prefix("nektar: ")
+            && let Some(url) = rest.split_whitespace().next()
+            && text.contains('\n')
+        {
+            break url.to_owned();
+        }
+    };
+
+    let client = reqwest::Client::new();
+    let mut router = String::new();
+    for _ in 0..100 {
+        let body = client
+            .get(format!("{url}/llama/serve"))
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        let status: Value = serde_json::from_slice(&body).unwrap();
+        if status["state"] == "running" {
+            router = status["url"].as_str().unwrap().to_owned();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(answers(&router).await, "the router runs");
+
+    // killed outright: nektar can't stop it, but the router hears of it
+    nektar.start_kill().unwrap();
+    nektar.wait().await.unwrap();
+    for _ in 0..50 {
+        if !answers(&router).await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the router outlived nektar");
 }

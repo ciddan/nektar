@@ -173,6 +173,10 @@ export interface Health {
     engine_rss_gb: number
     engine_cpu_pct?: number
     cores: number
+    /** the GPU, when the driver says how busy it is: busy %, and the memory it holds in GB */
+    gpu_busy_pct?: number
+    gpu_mem_gb?: number
+    gpu_mem_total_gb?: number
   }
 }
 

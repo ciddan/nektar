@@ -1,8 +1,10 @@
-//! The machine, for `/health`: its memory, and the memory and CPU the runner's processes use
-//! (`flm`, or `llama-server`).
-//! Read from Linux's `/proc`; elsewhere there is nothing to report.
+//! The machine, for `/health`: its memory, the memory and CPU the runner's processes use
+//! (`flm`, or `llama-server`: the router and the server it runs for a model), and how busy the
+//! GPU is and the memory it holds.
+//! Read from Linux's `/proc` and `/sys`; elsewhere there is nothing to report.
 
 use std::fs;
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -85,4 +87,81 @@ fn clock_ticks_per_second() -> f64 {
     // SAFETY: sysconf only reads a system constant.
     let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
     if ticks > 0 { ticks as f64 } else { 100.0 }
+}
+
+/// The GPU as the amdgpu driver reports it: how busy it is, and the memory it holds.
+#[derive(Debug, PartialEq)]
+pub struct Gpu {
+    pub busy_pct: f64,
+    /// in GB: its own memory (a laptop's small carve-out) and the system memory it maps (GTT)
+    pub mem_gb: f64,
+    pub mem_total_gb: f64,
+}
+
+/// The first GPU under `drm` (`/sys/class/drm`) that says how busy it is, or None.
+pub fn gpu(drm: &Path) -> Option<Gpu> {
+    let mut cards: Vec<_> = fs::read_dir(drm)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| {
+            name.strip_prefix("card")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .collect();
+    cards.sort();
+    cards.into_iter().find_map(|card| {
+        let device = drm.join(card).join("device");
+        let number = |name: &str| -> Option<f64> {
+            fs::read_to_string(device.join(name))
+                .ok()?
+                .trim()
+                .parse()
+                .ok()
+        };
+        let bytes = |kind: &str| number(&format!("mem_info_{kind}")).unwrap_or(0.0);
+        Some(Gpu {
+            busy_pct: number("gpu_busy_percent")?,
+            mem_gb: (bytes("gtt_used") + bytes("vram_used")) / 1e9,
+            mem_total_gb: (bytes("gtt_total") + bytes("vram_total")) / 1e9,
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_gpu_is_the_first_card_that_says_how_busy_it_is() {
+        let drm = tempfile::tempdir().unwrap();
+        assert_eq!(gpu(drm.path()), None);
+        let card = |name: &str, files: &[(&str, &str)]| {
+            let device = drm.path().join(name).join("device");
+            fs::create_dir_all(&device).unwrap();
+            for (file, text) in files {
+                fs::write(device.join(file), text).unwrap();
+            }
+        };
+        card("card0", &[("vendor", "0x8086\n")]);
+        card("card1-eDP-1", &[("gpu_busy_percent", "99\n")]);
+        card(
+            "card1",
+            &[
+                ("gpu_busy_percent", "37\n"),
+                ("mem_info_gtt_used", "12000000000\n"),
+                ("mem_info_gtt_total", "24000000000\n"),
+                ("mem_info_vram_used", "500000000\n"),
+                ("mem_info_vram_total", "500000000\n"),
+            ],
+        );
+        assert_eq!(
+            gpu(drm.path()),
+            Some(Gpu {
+                busy_pct: 37.0,
+                mem_gb: 12.5,
+                mem_total_gb: 24.5
+            })
+        );
+    }
 }

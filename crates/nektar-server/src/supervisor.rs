@@ -4,7 +4,9 @@
 //! The server runs in a process group of its own, so stopping it stops what it started too
 //! (llama.cpp's router starts a server for each model it loads). Its output goes to a log file,
 //! whose last lines say why it failed if it does. It's ready once it answers on its port.
-//! Stopping it sends SIGTERM to the group, and SIGKILL if it hasn't gone within 10 seconds.
+//! Stopping it sends SIGTERM to the group, and SIGKILL if it hasn't gone within 10 seconds. If
+//! nektar dies without stopping it (killed, or crashed), the server gets a SIGTERM too, so it
+//! doesn't stay behind holding a model's memory.
 
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -154,6 +156,23 @@ impl<S: Send + 'static> Supervisor<S> {
             fs::create_dir_all(folder)?;
         }
         let log = fs::File::create(&self.log_file)?;
+        let nektar = std::process::id();
+        // SAFETY: between fork and exec, the closure only makes system calls, which allocate
+        // nothing and take no locks.
+        unsafe {
+            command.pre_exec(move || {
+                // the signal comes when the thread that started it ends: tokio's workers live
+                // as long as nektar
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // nektar may have gone before the request took
+                if u32::try_from(libc::getppid()).ok() != Some(nektar) {
+                    return Err(std::io::Error::other("nektar has gone"));
+                }
+                Ok(())
+            });
+        }
         command
             .stdin(Stdio::null())
             .stdout(Stdio::from(log.try_clone()?))

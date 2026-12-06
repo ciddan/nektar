@@ -1,8 +1,10 @@
 <script lang="ts">
-  // Where each turn's time went, in the phases FastFlowLM reports, and how fast it wrote.
+  // Where each turn's time went, in the phases the runners report, and how fast it wrote.
   import Columns from '../charts/Columns.svelte'
   import SplitBar from '../charts/SplitBar.svelte'
-  import { fmt, nf, pretty } from '../util'
+  import { modelName } from '../engine.svelte'
+  import { runnerInfo } from '../runners'
+  import { fmt, nf } from '../util'
   import { monitor } from './monitor.svelte'
   import { PHASES, type PhaseKey, type ProfiledTurn } from './phases'
 
@@ -47,6 +49,10 @@
   const promptTokens = $derived(turns.reduce((s, t) => s + t.prompt_tokens, 0))
   const cachedTokens = $derived(turns.reduce((s, t) => s + t.cached_tokens, 0))
   const firstToken = (t: ProfiledTurn) => t.load_s + t.prefill_s
+  const tableTurns = $derived(turns.slice(-TABLE_TURNS).toReversed())
+  // a column for speculative decoding, when one of the turns had it
+  const anyDrafted = $derived(tableTurns.some((t) => t.draft_tokens))
+  const shownName = (t: ProfiledTurn) => (t.model ? modelName(t.model) : '-')
 </script>
 
 <div class="legend" style="margin-bottom:14px">
@@ -84,7 +90,9 @@
   <div class="card share">
     <div class="share__head">
       <h2 class="h2">Last turn</h2>
-      <span class="muted">{pretty(last.model)} · {seconds(last.total_s)}</span>
+      <span class="muted"
+        >{shownName(last)} · {runnerInfo(last.runner).name} · {seconds(last.total_s)}</span
+      >
     </div>
     <SplitBar parts={splitOf(last.phases)} format={seconds} label="Where the last turn's time went" />
     <div class="share__head" style="margin-top:16px">
@@ -129,23 +137,29 @@
           <tr>
             <th>Turn</th>
             <th>Model</th>
+            <th>Runner</th>
             {#each PHASES as p (p.key)}
               <th class="num"><i class="sw" style:background={p.color}></i>{p.name}</th>
             {/each}
             <th class="num">Total</th>
             <th class="num">Write tok/s</th>
+            {#if anyDrafted}<th class="num" title="Drafted tokens the model kept">Drafted kept</th>{/if}
           </tr>
         </thead>
         <tbody>
-          {#each turns.slice(-TABLE_TURNS).toReversed() as t, i (t.at)}
+          {#each tableTurns as t, i (t.at)}
             <tr>
               <td>{turns.length - i}</td>
-              <td>{pretty(t.model)}</td>
+              <td>{shownName(t)}</td>
+              <td>{runnerInfo(t.runner).name}</td>
               {#each PHASES as p (p.key)}
                 <td class="num">{seconds(t.phases[p.key])}</td>
               {/each}
               <td class="num">{seconds(t.total_s)}</td>
               <td class="num">{fmt(t.decode_tps)}</td>
+              {#if anyDrafted}
+                <td class="num">{t.draft_tokens ? `${nf(t.draft_accepted ?? 0)} of ${nf(t.draft_tokens)}` : '-'}</td>
+              {/if}
             </tr>
           {/each}
         </tbody>

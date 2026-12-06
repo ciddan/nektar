@@ -88,6 +88,8 @@ pub struct Config {
     pub llama_store: PathBuf,
     /// the router's presets, written from the registry
     pub llama_presets: PathBuf,
+    /// where Linux lists the GPUs, `/sys/class/drm`, for `/health`'s GPU numbers
+    pub drm_dir: PathBuf,
 }
 
 /// FLM's address when nothing names another.
@@ -108,6 +110,7 @@ impl Config {
     /// - `NEKTAR_LLAMA_MODELS`, the registry of llama.cpp's models when the config file names no
     ///   other (`$XDG_DATA_HOME/nektar/models`); the router's presets are written to
     ///   `$XDG_STATE_HOME/nektar/llama-models.ini`
+    /// - `NEKTAR_DRM_DIR`, where the GPUs are listed (`/sys/class/drm`), for the tests
     ///
     /// An unset or empty variable takes the default; a port that isn't a number is an error.
     pub fn from_env() -> Result<Self, String> {
@@ -154,6 +157,7 @@ impl Config {
                 PathBuf::from,
             ),
             llama_presets: state_dir.join("llama-models.ini"),
+            drm_dir: var("NEKTAR_DRM_DIR").map_or_else(|| "/sys/class/drm".into(), PathBuf::from),
         })
     }
 }

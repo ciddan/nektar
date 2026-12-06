@@ -1,16 +1,22 @@
 <script lang="ts">
-  // The Monitor's overview: what the engine is doing now, the last finished turn, the context
-  // and the machine, and the recent turns.
+  // The Monitor's overview: what the runner of the model in use is doing now, the last finished
+  // turn, the context and the machine, and the recent turns.
   import { chat, type Phase } from '../chat.svelte'
   import Trend from '../charts/Trend.svelte'
+  import { modelName } from '../engine.svelte'
+  import { runnerInfo } from '../runners'
   import { settings } from '../settings.svelte'
-  import { fmt, nf, pretty } from '../util'
+  import { fmt, nf } from '../util'
   import MetricCard from './MetricCard.svelte'
   import { LIVE_SAMPLES, monitor } from './monitor.svelte'
   import type { ProfiledTurn } from './phases'
 
   const h = $derived(monitor.health)
   const sys = $derived(h?.system)
+  /** the runner of the model in use, whose processes the numbers are */
+  const runner = $derived(runnerInfo(h?.runner))
+  const gpu = $derived(sys?.gpu_busy_pct != null ? sys : null)
+  const shownModel = $derived(h?.model ?? settings.model)
   const sched = $derived(h?.scheduler)
   const turns = $derived(monitor.turns)
   const last = $derived(turns.at(-1))
@@ -47,7 +53,7 @@
     searching: 'searching',
     error: 'error',
   }
-  // this page's own reply, else a request from another client that FLM is serving
+  // this page's own reply, else a request from another client that the runner is serving
   const activity = $derived<Activity>(
     chat.busy ? FROM_PHASE[chat.phase] : sched?.active ? 'busy' : FROM_PHASE[chat.phase],
   )
@@ -85,7 +91,15 @@
   const ctxUsed = $derived(last ? last.prompt_tokens + last.completion_tokens : 0)
   const ctxPct = $derived(Math.min(100, (100 * ctxUsed) / ctx))
   const GAUGE_ARC = 292 // the visible three quarters of the circle's 390 length
-  const cache = $derived(last?.prefix_cache as Record<string, unknown> | null | undefined)
+  // FLM's own prefix cache details; llama.cpp's turns have only the cached token count
+  const cache = $derived(
+    last?.runner === 'llama.cpp'
+      ? null
+      : (last?.prefix_cache as Record<string, unknown> | null | undefined),
+  )
+  const drafted = (t: ProfiledTurn) => t.draft_tokens ?? 0
+  const keptShare = (t: ProfiledTurn) => (drafted(t) ? (t.draft_accepted ?? 0) / drafted(t) : 0)
+  const drafting = $derived(!!last && drafted(last) > 0)
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
   const gb = (bytes: number) => fmt(bytes / 1e9, 2)
 </script>
@@ -101,7 +115,9 @@
       {/each}
     </div>
     <span class="spacer"></span>
-    <span class="sub" style="margin:0">{pretty(h?.model ?? settings.model)}</span>
+    <span class="sub model-in-use" style="margin:0"
+      >{shownModel ? modelName(shownModel) : 'No model'}{#if h}<span class="badge">{runner.name}</span>{/if}</span
+    >
   </div>
   <div class="state__row">
     <strong>{ACTIVITY_TEXT[activity]}</strong>
@@ -112,7 +128,7 @@
       >
     {/if}
   </div>
-  <div class="livegrid">
+  <div class="livegrid" style:--cards={gpu ? 7 : 6}>
     <div class="livenum">
       <span>Speed now</span><b>{writing ? fmt(speedNow) : '-'}</b>
       <small>{writing ? `tok/s · average ${fmt(speedAvg)}` : chat.phase === 'loading' ? 'loading the model' : chat.busy ? 'reading the prompt' : 'idle'}</small>
@@ -137,15 +153,30 @@
           : 'reused from earlier turns'}</small
       >
     </div>
-    <div class="livenum" title="Work on the NPU does not count as CPU">
-      <span>flm CPU</span>
+    <div class="livenum" title={runner.offloaded}>
+      <span>{runner.process} CPU</span>
       <b>{sys?.engine_cpu_pct != null && sys.cores ? Math.round(sys.engine_cpu_pct / sys.cores) + '%' : '-'}</b>
       <small>{sys?.engine_cpu_pct != null ? `${fmt(sys.engine_cpu_pct / 100)} of ${sys.cores} cores` : ''}</small>
     </div>
     <div class="livenum">
-      <span>flm RAM</span><b>{sys ? fmt(sys.engine_rss_gb) + ' GB' : '-'}</b>
-      <small>{sys ? `${fmt(sys.ram_avail_gb)} of ${fmt(sys.ram_total_gb)} GB free` : ''}</small>
+      <span>{runner.process} RAM</span><b>{sys ? fmt(sys.engine_rss_gb) + ' GB' : '-'}</b>
+      <small
+        >{gpu && h?.runner === 'llama.cpp'
+          ? "its model's weights are in GPU memory"
+          : sys
+            ? `${fmt(sys.ram_avail_gb)} of ${fmt(sys.ram_total_gb)} GB free`
+            : ''}</small
+      >
     </div>
+    {#if gpu}
+      <div
+        class="livenum"
+        title="The GPU, where llama.cpp runs models. FastFlowLM's work is on the NPU, which reports nothing."
+      >
+        <span>GPU</span><b>{Math.round(gpu.gpu_busy_pct ?? 0)}%</b>
+        <small>{fmt(gpu.gpu_mem_gb ?? 0)} GB of memory in use</small>
+      </div>
+    {/if}
   </div>
   <div class="livechart">
     <Trend
@@ -167,13 +198,13 @@
 
 <h2 class="h2 monsec">Last finished turn</h2>
 {#if last}
-  <div class="metrics">
+  <div class="metrics" style:--cards={drafting ? 5 : 4}>
     <MetricCard
       label="Writing speed"
       icon="gauge"
       value={fmt(last.decode_tps)}
       unit="tok/s"
-      sub="FLM's decoding speed"
+      sub="{runnerInfo(last.runner).name}'s decoding speed"
       trend={recent.map((t) => t.decode_tps)}
       trendLabels={recentLabels}
       format={(v) => fmt(v) + ' tok/s'}
@@ -208,6 +239,18 @@
       trendLabels={recentLabels}
       format={(v) => fmt(v) + ' s'}
     />
+    {#if drafting}
+      <MetricCard
+        label="Drafted"
+        icon="bulb"
+        value={String(Math.round(100 * keptShare(last)))}
+        unit="% kept"
+        sub="{nf(last.draft_accepted ?? 0)} of {nf(drafted(last))} drafted tokens kept"
+        trend={recent.filter((t) => drafted(t)).map((t) => 100 * keptShare(t))}
+        trendLabels={recent.filter((t) => drafted(t)).map(turnLabel)}
+        format={(v) => Math.round(v) + '% kept'}
+      />
+    {/if}
   </div>
 {:else}
   <div class="card">
@@ -241,7 +284,9 @@
   <div class="card">
     <h2 class="h2">Machine and cache</h2>
     {#if sys}
-      <div class="barread"><span>flm RAM</span><span class="muted">{fmt(sys.engine_rss_gb)} GB</span></div>
+      <div class="barread">
+        <span>{runner.process} RAM</span><span class="muted">{fmt(sys.engine_rss_gb)} GB</span>
+      </div>
       <div class="progress" data-tone="plum"><i style:width="{(100 * sys.engine_rss_gb) / sys.ram_total_gb}%"></i></div>
       <div class="barread">
         <span>Machine RAM in use</span><span class="muted"
@@ -253,10 +298,22 @@
       </div>
       {#if sys.engine_cpu_pct != null && sys.cores}
         <div class="barread">
-          <span>flm CPU</span><span class="muted">{fmt(sys.engine_cpu_pct / 100)} of {sys.cores} cores</span>
+          <span>{runner.process} CPU</span><span class="muted"
+            >{fmt(sys.engine_cpu_pct / 100)} of {sys.cores} cores</span
+          >
         </div>
         <div class="progress" data-tone="info">
           <i style:width="{Math.min(100, sys.engine_cpu_pct / sys.cores)}%"></i>
+        </div>
+      {/if}
+      {#if gpu?.gpu_mem_total_gb}
+        <div class="barread">
+          <span>GPU memory</span><span class="muted"
+            >{fmt(gpu.gpu_mem_gb ?? 0)} of {fmt(gpu.gpu_mem_total_gb)} GB it can map</span
+          >
+        </div>
+        <div class="progress" data-tone="info">
+          <i style:width="{(100 * (gpu.gpu_mem_gb ?? 0)) / gpu.gpu_mem_total_gb}%"></i>
         </div>
       {/if}
     {/if}
@@ -287,6 +344,7 @@
         <tr>
           <th>Turn</th>
           <th>Model</th>
+          <th>Runner</th>
           <th class="num">Prompt</th>
           <th class="num">Cached</th>
           <th class="num">Output</th>
@@ -300,7 +358,8 @@
         {#each turns.slice(-10).toReversed() as t (t.at)}
           <tr>
             <td>{turns.indexOf(t) + 1}</td>
-            <td>{pretty(t.model)}</td>
+            <td>{t.model ? modelName(t.model) : '-'}</td>
+            <td>{runnerInfo(t.runner).name}</td>
             <td class="num">{nf(t.prompt_tokens)}</td>
             <td class="num">{nf(t.cached_tokens)}</td>
             <td class="num">{nf(t.completion_tokens)}</td>
@@ -310,9 +369,17 @@
             <td class="num">{fmt(t.total_s)} s</td>
           </tr>
         {:else}
-          <tr><td colspan="9" class="muted">No turns yet.</td></tr>
+          <tr><td colspan="10" class="muted">No turns yet.</td></tr>
         {/each}
       </tbody>
     </table>
   </div>
 </div>
+
+<style>
+  .model-in-use {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+</style>

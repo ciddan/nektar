@@ -1,4 +1,5 @@
-// Where a turn's time went, in the phases FastFlowLM reports in its usage chunk.
+// Where a turn's time went, in the phases the runners report: FastFlowLM in its usage chunk,
+// llama.cpp in its timings.
 import type { Turn } from '../api'
 
 export type PhaseKey = 'load' | 'prompt' | 'write' | 'other'
@@ -34,14 +35,15 @@ export const PHASES: Phase[] = [
   },
 ]
 
-/** A turn with its phases in seconds; "other" is what FLM's durations leave of the wall time. */
+/** A turn with its phases in seconds; "other" is what the runner's durations leave of the wall
+ * time. */
 export interface ProfiledTurn extends Turn {
   phases: Record<PhaseKey, number>
-  /** the whole turn in seconds: the wall time, or FLM's durations when they add up to more */
+  /** the whole turn in seconds: the wall time, or the runner's durations when they add up to more */
   total_s: number
   /** tokens written per second over the whole turn, prompt reading included */
   overallTps: number
-  /** the share of the prompt FLM's prefix cache already had, 0-1 */
+  /** the share of the prompt the runner's prompt cache already had, 0-1 */
   cacheShare: number
 }
 

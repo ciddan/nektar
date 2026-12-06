@@ -12,12 +12,58 @@ test('the Monitor shows the finished turn', async ({ page, app }) => {
   const turns = page.locator('.card', { hasText: 'Recent turns' }).locator('tbody tr')
   await expect(turns).toHaveCount(1)
   await expect(turns.first()).toContainText('Qwen3:0.6b')
+  await expect(turns.first()).toContainText('FastFlowLM')
   await expect(page.locator('.metric', { hasText: 'Writing speed' })).toContainText('15.0')
+  await expect(page.locator('.metric', { hasText: 'Writing speed' })).toContainText(
+    "FastFlowLM's decoding speed",
+  )
+  // the runner's own processes, and the GPU beside them
+  await expect(page.locator('.model-in-use')).toContainText('FastFlowLM')
+  await expect(page.locator('.livenum', { hasText: 'flm RAM' })).toBeVisible()
+  const gpu = page.locator('.livenum', { hasText: 'GPU' })
+  await expect(gpu).toContainText('37%')
+  await expect(gpu).toContainText('12.0 GB of memory in use')
+  await expect(page.locator('.metric', { hasText: 'Drafted' })).toHaveCount(0)
 
   await page.getByRole('tab', { name: 'Profiling' }).click()
   // first token = model load + prompt reading, from FLM's usage
   await expect(page.locator('.tile', { hasText: 'First token after' })).toContainText('0.75 s')
   await expect(page.locator('.split__part').first()).toBeVisible()
+})
+
+test('a llama.cpp turn names its runner and how many drafted tokens it kept', async ({
+  page,
+  appWithLlama,
+}) => {
+  await chooseModel(page, 'gemma-4-26b-a4b')
+  await page.goto(appWithLlama)
+  await send(page, 'hello')
+  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await page.locator('.rail').getByRole('button', { name: 'Monitor' }).click()
+
+  await expect(page.locator('.model-in-use')).toContainText('llama.cpp')
+  await expect(page.locator('.livenum', { hasText: 'llama-server CPU' })).toBeVisible()
+  await expect(page.locator('.livenum', { hasText: 'llama-server RAM' })).toContainText(
+    "its model's weights are in GPU memory",
+  )
+  // the stand-in drafted 4 tokens and the model kept 3
+  const drafted = page.locator('.metric', { hasText: 'Drafted' })
+  await expect(drafted).toContainText('75% kept')
+  await expect(drafted).toContainText('3 of 4 drafted tokens kept')
+  const turns = page.locator('.card', { hasText: 'Recent turns' }).locator('tbody tr')
+  await expect(turns.first()).toContainText('llama.cpp')
+
+  await page.getByRole('tab', { name: 'Profiling' }).click()
+  const table = page.locator('.card', { hasText: 'Recent turns by phase' })
+  await expect(table.locator('th', { hasText: 'Drafted kept' })).toBeVisible()
+  await expect(table.locator('tbody tr').first()).toContainText('llama.cpp')
+  await expect(table.locator('tbody tr').first()).toContainText('3 of 4')
+})
+
+test('Settings names each runner that answers', async ({ page, appWithLlama }) => {
+  await page.goto(appWithLlama + '/#settings')
+  await expect(page.locator('.status', { hasText: 'flm serve answers' })).toBeVisible()
+  await expect(page.locator('.status', { hasText: 'llama-server answers' })).toBeVisible()
 })
 
 test('a conversation exports as Markdown and JSON', async ({ page, app }) => {
