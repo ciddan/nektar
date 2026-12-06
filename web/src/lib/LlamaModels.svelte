@@ -13,8 +13,10 @@
   import { byteSize, nf, pretty } from './util'
 
   const listing = $derived(llama.data)
+  // a llama-server started outside Nektar reads Nektar's presets only when it's restarted
   const waitingForRestart = $derived(
     !!listing &&
+      !listing.managed &&
       !listing.router_error &&
       listing.models.some((m) => m.installed && !m.in_router),
   )
@@ -105,9 +107,12 @@
     <p class="notice" role="status">Reading llama.cpp's models…</p>
   {:else}
     {#if listing.router_error}
-      <p class="notice" role="status">{listing.router_error}</p>
+      <p class="notice" role="status">
+        {listing.router_error}
+        {#if listing.managed}<a href="#settings">Open Settings</a>{/if}
+      </p>
     {/if}
-    {#if waitingForRestart || (!listing.presets_current && listing.models.length)}
+    {#if waitingForRestart || (!listing.managed && !listing.presets_current && listing.models.length)}
       <div class="notice restart" role="status">
         llama-server reads its models when it starts. Restart it with Nektar's presets to run the
         models added since:
@@ -143,7 +148,7 @@
               {#if m.loaded}<span class="badge badge--info">Loaded</span>{/if}
               {#if !m.installed}
                 <span class="sub">Files missing</span>
-              {:else if !m.in_router && !listing.router_error}
+              {:else if !m.in_router && !listing.router_error && !listing.managed}
                 <span class="sub">Restart llama-server to use it</span>
               {:else if usable(m.id)}
                 <button class="sbtn" aria-label={'Use ' + m.name} onclick={() => use(m.id)}>Use</button>

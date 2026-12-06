@@ -1,0 +1,424 @@
+//! A model runner's server that nektar starts and stops itself: FastFlowLM's `flm serve` and
+//! llama.cpp's `llama-server`.
+//!
+//! The server runs in a process group of its own, so stopping it stops what it started too
+//! (llama.cpp's router starts a server for each model it loads). Its output goes to a log file,
+//! whose last lines say why it failed if it does. It's ready once it answers on its port.
+//! Stopping it sends SIGTERM to the group, and SIGKILL if it hasn't gone within 10 seconds.
+
+use std::fs;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::process::{ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::net::TcpStream;
+use tokio::process::{Child, Command};
+use tokio::sync::watch;
+use tokio::time::{sleep, timeout};
+
+/// How long a server has to stop before it is killed.
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a check that something answers on a port may take.
+const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+/// How many of the log's last lines a failure shows.
+const TAIL_LINES: usize = 8;
+
+/// Where a server answers.
+#[derive(Clone, Debug)]
+pub struct Target {
+    pub port: u16,
+    pub addresses: Vec<SocketAddr>,
+}
+
+impl Target {
+    /// The port on loopback.
+    pub fn loopback(port: u16) -> Self {
+        Self {
+            port,
+            addresses: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))],
+        }
+    }
+}
+
+/// Why a server wasn't started.
+#[derive(Debug)]
+pub enum StartError {
+    /// nektar can't start it here
+    Unavailable(String),
+    /// something nektar didn't start answers on its port
+    Running,
+    /// its command couldn't be started
+    Failed(String),
+}
+
+/// Whether the server nektar started answers yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Starting,
+    Running,
+}
+
+/// One server nektar starts, with `S`, what it was started with.
+pub struct Supervisor<S> {
+    /// the server, for messages: `flm serve`, `llama-server`
+    name: &'static str,
+    log_file: PathBuf,
+    run: Arc<Mutex<Run<S>>>,
+}
+
+struct Run<S> {
+    /// the server nektar started, while it runs
+    process: Option<Process<S>>,
+    /// why the last one nektar started stopped, when nektar didn't stop it
+    failure: Option<String>,
+}
+
+struct Process<S> {
+    /// its process group: it and what it starts
+    group: i32,
+    started: S,
+    /// it answers on its port
+    ready: bool,
+    /// nektar is stopping it
+    stopping: bool,
+    exited: watch::Receiver<bool>,
+}
+
+impl<S: Send + 'static> Supervisor<S> {
+    pub fn new(name: &'static str, log_file: PathBuf) -> Self {
+        Self {
+            name,
+            log_file,
+            run: Arc::new(Mutex::new(Run {
+                process: None,
+                failure: None,
+            })),
+        }
+    }
+
+    pub fn log_file(&self) -> &Path {
+        &self.log_file
+    }
+
+    /// Starts `command`, its output going to the log, unless the server nektar started runs.
+    /// It's ready once something answers at `addresses`.
+    pub fn start(
+        &self,
+        mut command: Command,
+        addresses: Vec<SocketAddr>,
+        started: S,
+    ) -> Result<(), String> {
+        if self.run.lock().unwrap().process.is_some() {
+            return Ok(());
+        }
+        let child = match self.spawn(&mut command) {
+            Ok(child) => child,
+            Err(e) => {
+                let program = command.as_std().get_program().to_string_lossy();
+                let why = format!("Couldn't start {program}: {e}");
+                self.run.lock().unwrap().failure = Some(why.clone());
+                return Err(why);
+            }
+        };
+        let (exited_tx, exited) = watch::channel(false);
+        let group = child
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .unwrap_or(0);
+        *self.run.lock().unwrap() = Run {
+            process: Some(Process {
+                group,
+                started,
+                ready: false,
+                stopping: false,
+                exited,
+            }),
+            failure: None,
+        };
+        tokio::spawn(follow(
+            self.name,
+            child,
+            group,
+            self.run.clone(),
+            addresses,
+            self.log_file.clone(),
+            exited_tx,
+        ));
+        Ok(())
+    }
+
+    fn spawn(&self, command: &mut Command) -> std::io::Result<Child> {
+        if let Some(folder) = self.log_file.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        let log = fs::File::create(&self.log_file)?;
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log.try_clone()?))
+            .stderr(Stdio::from(log))
+            .process_group(0)
+            .spawn()
+    }
+
+    /// Whether the server nektar started runs, and answers yet; None when it doesn't run.
+    pub fn state(&self) -> Option<State> {
+        let run = self.run.lock().unwrap();
+        run.process.as_ref().map(|process| {
+            if process.ready {
+                State::Running
+            } else {
+                State::Starting
+            }
+        })
+    }
+
+    /// Why the last server nektar started stopped by itself, or couldn't start.
+    pub fn failure(&self) -> Option<String> {
+        self.run.lock().unwrap().failure.clone()
+    }
+
+    /// Notes why a server couldn't be started, as if one had stopped.
+    pub fn fail(&self, why: String) {
+        self.run.lock().unwrap().failure = Some(why);
+    }
+
+    /// Reads or changes what the running server was started with; None when none runs.
+    pub fn with_started<R>(&self, f: impl FnOnce(&mut S) -> R) -> Option<R> {
+        let mut run = self.run.lock().unwrap();
+        run.process.as_mut().map(|process| f(&mut process.started))
+    }
+
+    /// Waits, up to `limit`, for a server nektar is starting to answer on its port.
+    pub async fn wait_ready(&self, limit: Duration) {
+        let waiting = async {
+            loop {
+                let starting = {
+                    let run = self.run.lock().unwrap();
+                    run.process
+                        .as_ref()
+                        .is_some_and(|p| !p.ready && !p.stopping)
+                };
+                if !starting {
+                    return;
+                }
+                sleep(Duration::from_millis(100)).await;
+            }
+        };
+        let _ = timeout(limit, waiting).await;
+    }
+
+    /// Stops the server nektar started, and waits until it has gone.
+    pub async fn stop(&self) {
+        let (group, mut exited) = {
+            let mut run = self.run.lock().unwrap();
+            let Some(process) = run.process.as_mut() else {
+                return;
+            };
+            process.stopping = true;
+            (process.group, process.exited.clone())
+        };
+        signal_group(group, libc::SIGTERM);
+        if timeout(STOP_TIMEOUT, exited.wait_for(|gone| *gone))
+            .await
+            .is_err()
+        {
+            eprintln!(
+                "nektar: {} didn't stop within {STOP_TIMEOUT:?}, so it was killed",
+                self.name
+            );
+            signal_group(group, libc::SIGKILL);
+            let _ = timeout(Duration::from_secs(2), exited.wait_for(|gone| *gone)).await;
+        }
+    }
+
+    /// Asks the server nektar started to stop, without waiting: for when nektar can't.
+    pub fn stop_now(&self) {
+        let mut run = self.run.lock().unwrap();
+        if let Some(process) = run.process.as_mut() {
+            process.stopping = true;
+            signal_group(process.group, libc::SIGTERM);
+        }
+    }
+}
+
+/// Follows a started server: notes when it answers, and when it exits, why.
+async fn follow<S>(
+    name: &'static str,
+    mut child: Child,
+    group: i32,
+    run: Arc<Mutex<Run<S>>>,
+    addresses: Vec<SocketAddr>,
+    log_file: PathBuf,
+    exited: watch::Sender<bool>,
+) {
+    let answering = async {
+        while !answers(&addresses).await {
+            sleep(Duration::from_millis(250)).await;
+        }
+    };
+    let status = tokio::select! {
+        status = child.wait() => status,
+        () = answering => {
+            if let Some(process) = run.lock().unwrap().process.as_mut()
+                && process.group == group
+            {
+                process.ready = true;
+            }
+            child.wait().await
+        }
+    };
+    {
+        let mut run = run.lock().unwrap();
+        // (a server started since, after this one wouldn't stop, isn't this one's to clear)
+        if let Some(process) = run.process.take_if(|p| p.group == group)
+            && !process.stopping
+        {
+            run.failure = Some(failure(name, status, &log_file));
+        }
+    }
+    let _ = exited.send(true);
+}
+
+/// Why a server ended by itself, with the last lines it wrote.
+fn failure(name: &str, status: std::io::Result<ExitStatus>, log_file: &Path) -> String {
+    let ended = match status {
+        Ok(status) => format!("{name} stopped ({status})."),
+        Err(e) => format!("{name} stopped: {e}"),
+    };
+    let log = fs::read(log_file).unwrap_or_default();
+    let log = String::from_utf8_lossy(&log);
+    let lines: Vec<&str> = log.lines().filter(|l| !l.trim().is_empty()).collect();
+    let tail = lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n");
+    if tail.is_empty() {
+        ended
+    } else {
+        format!("{ended}\n{tail}")
+    }
+}
+
+/// Something listens at one of the addresses.
+pub async fn answers(addresses: &[SocketAddr]) -> bool {
+    for address in addresses {
+        if let Ok(Ok(_)) = timeout(PROBE_TIMEOUT, TcpStream::connect(address)).await {
+            return true;
+        }
+    }
+    false
+}
+
+/// A loopback port nothing listens on now.
+pub fn free_port() -> std::io::Result<u16> {
+    let probe = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    Ok(probe.local_addr()?.port())
+}
+
+fn signal_group(group: i32, signal: i32) {
+    if group <= 0 {
+        return;
+    }
+    // SAFETY: killpg only sends a signal. A group that has already gone answers ESRCH.
+    unsafe {
+        libc::killpg(group, signal);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shell(script: &str) -> Command {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    async fn gone<S: Send + 'static>(supervisor: &Supervisor<S>) {
+        for _ in 0..100 {
+            if supervisor.state().is_none() {
+                return;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the server didn't stop");
+    }
+
+    #[tokio::test]
+    async fn a_server_is_ready_once_it_answers_and_stops_with_what_it_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let supervisor = Supervisor::new("test server", dir.path().join("logs/server.log"));
+        let port = free_port().unwrap();
+        // the server's own child, in its process group, writes where it was started
+        let script = "sleep 30 & echo started; wait";
+        supervisor
+            .start(shell(script), Target::loopback(port).addresses, 7)
+            .unwrap();
+        assert_eq!(supervisor.state(), Some(State::Starting));
+        assert_eq!(supervisor.with_started(|s| *s), Some(7));
+
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        supervisor.wait_ready(Duration::from_secs(5)).await;
+        assert_eq!(supervisor.state(), Some(State::Running));
+        drop(listener);
+
+        supervisor.stop().await;
+        assert_eq!(supervisor.state(), None);
+        assert_eq!(
+            supervisor.failure(),
+            None,
+            "stopped by nektar, it didn't fail"
+        );
+        assert_eq!(
+            fs::read_to_string(supervisor.log_file()).unwrap(),
+            "started\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_that_stops_by_itself_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let supervisor = Supervisor::new("test server", dir.path().join("server.log"));
+        let script = "echo 'no model here' >&2; exit 3";
+        supervisor
+            .start(
+                shell(script),
+                Target::loopback(free_port().unwrap()).addresses,
+                (),
+            )
+            .unwrap();
+        gone(&supervisor).await;
+        assert_eq!(
+            supervisor.failure().unwrap(),
+            "test server stopped (exit status: 3).\nno model here"
+        );
+
+        let missing = Command::new(dir.path().join("no-such-server"));
+        let why = supervisor.start(missing, Vec::new(), ()).unwrap_err();
+        assert!(why.starts_with("Couldn't start "), "{why}");
+        assert_eq!(supervisor.failure(), Some(why));
+    }
+
+    #[test]
+    fn a_failure_shows_the_log_s_last_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("flm-serve.log");
+        let lines: Vec<String> = (1..=12).map(|n| format!("line {n}")).collect();
+        fs::write(&log, lines.join("\n\n")).unwrap();
+        let status = std::process::Command::new("false").status();
+        let why = failure("flm serve", status, &log);
+        assert!(
+            why.starts_with("flm serve stopped (exit status: 1).\nline 5\nline 6"),
+            "{why}"
+        );
+        assert!(why.ends_with("line 12"));
+        assert_eq!(
+            failure(
+                "llama-server",
+                Err(std::io::Error::other("gone")),
+                &dir.path().join("none")
+            ),
+            "llama-server stopped: gone"
+        );
+    }
+}

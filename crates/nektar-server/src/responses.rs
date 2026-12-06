@@ -77,7 +77,7 @@ pub async fn responses(
         Ok(admitted) => admitted,
         Err(refusal) => return refusal,
     };
-    let runner = app.runners.runner_for(chat["model"].as_str()).await;
+    let runner = app.runner_for(chat["model"].as_str()).await;
     if let Err(why) = app
         .runners
         .prepare(&app, runner, chat["model"].as_str())

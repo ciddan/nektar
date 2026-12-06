@@ -18,6 +18,7 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -167,19 +168,27 @@ pub struct LocalModel {
     pub draft: Option<PathBuf>,
 }
 
-/// The store and the preset file.
+/// The store and the preset file. The store can move: it's a setting.
 pub struct LlamaModels {
-    store: PathBuf,
+    store: Mutex<PathBuf>,
     presets: PathBuf,
 }
 
 impl LlamaModels {
     pub fn new(store: PathBuf, presets: PathBuf) -> Self {
-        Self { store, presets }
+        Self {
+            store: Mutex::new(store),
+            presets,
+        }
     }
 
-    pub fn store(&self) -> &Path {
-        &self.store
+    pub fn store(&self) -> PathBuf {
+        self.store.lock().unwrap().clone()
+    }
+
+    /// Keeps the models in `store` from now on. Those in the old one stay there.
+    pub fn set_store(&self, store: PathBuf) {
+        *self.store.lock().unwrap() = store;
     }
 
     pub fn presets(&self) -> &Path {
@@ -188,7 +197,7 @@ impl LlamaModels {
 
     /// The registered models, installed or not, by id.
     pub fn list(&self) -> Vec<Registration> {
-        let Ok(entries) = fs::read_dir(&self.store) else {
+        let Ok(entries) = fs::read_dir(self.store()) else {
             return Vec::new();
         };
         let mut models: Vec<Registration> = entries
@@ -225,7 +234,7 @@ impl LlamaModels {
                 request.id
             ));
         }
-        let folder = self.store.join(&request.id);
+        let folder = self.store().join(&request.id);
         if folder.join(MODEL_FILE).exists() {
             return Err(format!(
                 "There is already a model called {}. Choose another name.",
@@ -322,7 +331,7 @@ impl LlamaModels {
         let model = self
             .get(id)
             .ok_or_else(|| format!("There is no llama.cpp model called {id}."))?;
-        let folder = self.store.join(id);
+        let folder = self.store().join(id);
         let file = folder.join(MODEL_FILE);
         fs::remove_file(&file).map_err(|e| unwritable(&file, &e))?;
         // empty now, unless something else was put there, which stays

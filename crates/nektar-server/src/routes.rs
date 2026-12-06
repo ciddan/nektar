@@ -16,13 +16,13 @@ use serde_json::{Value, json};
 
 use crate::chat::chat;
 use crate::flm::{context_tokens, filter_models};
-use crate::flm_serve::StartError;
 use crate::guards::{check_api_caller, is_from_page, is_page_change, not_from_page, session_auth};
 use crate::json::{self, reply};
 use crate::llama;
 use crate::responses::responses;
 use crate::runner::{Runner, llama_context, mark_flm};
 use crate::serve_settings::ServeSettings;
+use crate::supervisor::StartError;
 use crate::upstream::relay;
 use crate::web::WebError;
 use crate::{App, models, page, system};
@@ -49,6 +49,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/flm/serve", get(serve_status))
         .route("/flm/serve/settings", post(save_serve_settings))
         .route("/flm/serve/restart", post(restart_flm_serve))
+        .route("/llama/serve", get(llama::serve_status))
+        .route("/llama/serve/settings", post(llama::save_serve_settings))
+        .route("/llama/serve/restart", post(llama::restart_serve))
         .route("/llama/models", get(llama::models))
         .route("/llama/files", get(llama::files))
         .route("/llama/models/add", post(llama::add))
@@ -79,7 +82,7 @@ async fn proxy(
         .filter(|model| !model.is_empty());
     let runner = match &model {
         Some(model) => {
-            let runner = app.runners.runner_for(Some(model)).await;
+            let runner = app.runner_for(Some(model)).await;
             if let Err(why) = app.runners.prepare(&app, runner, Some(model)).await {
                 return json::error(StatusCode::BAD_GATEWAY, why);
             }
@@ -112,6 +115,7 @@ async fn models(
 ) -> Response {
     let (flm, llama) = tokio::join!(flm_models(&app, &headers, peer), async {
         app.runners.llama()?;
+        app.llama_serve.wait_ready().await;
         let mut listed = app.runners.list_llama().await;
         if let Ok(models) = &mut listed {
             // the name it was registered under

@@ -19,6 +19,7 @@ mod json;
 mod library;
 mod llama;
 mod llama_models;
+mod llama_serve;
 mod models;
 mod page;
 mod pull_progress;
@@ -28,6 +29,7 @@ mod responses;
 mod routes;
 mod runner;
 mod serve_settings;
+mod supervisor;
 mod system;
 mod upstream;
 mod web;
@@ -49,7 +51,8 @@ pub struct Config {
     pub port: u16,
     /// FLM's address, `http://127.0.0.1:52625` by default
     pub flm_url: String,
-    /// llama.cpp's `llama-server`, a router or a plain server; none: FLM only
+    /// llama.cpp's `llama-server` started elsewhere, a router or a plain server; none: the one
+    /// nektar starts, or the one the config file names, or FLM only
     pub llama_url: Option<String>,
     /// FLM catalogs (`model_list.json`); a later one overrides an earlier one
     pub model_lists: Vec<PathBuf>,
@@ -71,12 +74,17 @@ pub struct Config {
     pub searx: String,
     /// start `flm serve` when it isn't running, as the settings say (the desktop app does)
     pub start_flm: bool,
+    /// start llama.cpp's `llama-server`, as the settings say (the desktop app does)
+    pub start_llama: bool,
     /// nektar's config file, with the settings flm serve starts with; none: the settings last
     /// only while nektar runs
     pub config_file: Option<PathBuf>,
     /// where the output of an flm serve nektar starts goes
     pub flm_log: PathBuf,
-    /// nektar's registry of llama.cpp's models: a folder per model
+    /// where the output of a llama-server nektar starts goes
+    pub llama_log: PathBuf,
+    /// nektar's registry of llama.cpp's models, a folder per model, when the settings name no
+    /// other
     pub llama_store: PathBuf,
     /// the router's presets, written from the registry
     pub llama_presets: PathBuf,
@@ -94,10 +102,11 @@ impl Config {
     /// - `NEKTAR_LLAMA_URL`, llama.cpp's `llama-server` (none)
     /// - `NEKTAR_FLM_BIN` (`flm`), `FLM_CONFIG_PATH` and `FLM_MODEL_PATH`, as FLM reads them
     /// - `NEKTAR_SEARX` (none: DuckDuckGo), `NEKTAR_STATIC` (optional page directory override)
-    /// - `NEKTAR_CONFIG`, the config file (`$XDG_CONFIG_HOME/nektar/config.toml`); flm serve's
-    ///   log goes to `$XDG_STATE_HOME/nektar/flm-serve.log`
-    /// - `NEKTAR_LLAMA_MODELS`, the registry of llama.cpp's models
-    ///   (`$XDG_DATA_HOME/nektar/models`); the router's presets are written to
+    /// - `NEKTAR_CONFIG`, the config file (`$XDG_CONFIG_HOME/nektar/config.toml`); the logs of
+    ///   flm serve and llama-server go to `$XDG_STATE_HOME/nektar/flm-serve.log` and
+    ///   `llama-server.log`
+    /// - `NEKTAR_LLAMA_MODELS`, the registry of llama.cpp's models when the config file names no
+    ///   other (`$XDG_DATA_HOME/nektar/models`); the router's presets are written to
     ///   `$XDG_STATE_HOME/nektar/llama-models.ini`
     ///
     /// An unset or empty variable takes the default; a port that isn't a number is an error.
@@ -130,10 +139,12 @@ impl Config {
             static_dir: var("NEKTAR_STATIC").map(PathBuf::from),
             searx: var("NEKTAR_SEARX").unwrap_or_default(),
             start_flm: false,
+            start_llama: false,
             config_file: var("NEKTAR_CONFIG").map(PathBuf::from).or_else(|| {
                 xdg_dir("XDG_CONFIG_HOME", ".config").map(|dir| dir.join("nektar/config.toml"))
             }),
             flm_log: state_dir.join("flm-serve.log"),
+            llama_log: state_dir.join("llama-server.log"),
             llama_store: var("NEKTAR_LLAMA_MODELS").map_or_else(
                 || {
                     xdg_dir("XDG_DATA_HOME", ".local/share")
@@ -169,6 +180,7 @@ pub struct App {
     removal: removal::Removal,
     pulls: pulls::Pulls,
     flm_serve: flm_serve::FlmServe,
+    llama_serve: llama_serve::LlamaServe,
     /// llama.cpp's models, as nektar registered them
     llama_models: llama_models::LlamaModels,
     /// the port this server answers on
@@ -179,6 +191,13 @@ pub struct App {
 }
 
 impl App {
+    /// The runner that has `model` (see [`runner::Runners::runner_for`]), once a llama-server
+    /// nektar is starting answers.
+    async fn runner_for(&self, model: Option<&str>) -> runner::Runner {
+        self.llama_serve.wait_ready().await;
+        self.runners.runner_for(model).await
+    }
+
     /// Where a request for one of `runner`'s models goes.
     fn upstream_for(&self, runner: runner::Runner) -> &upstream::Upstream {
         match (runner, self.runners.llama()) {
@@ -205,13 +224,14 @@ impl Running {
         (&mut self.task).await.map_err(io::Error::other)?
     }
 
-    /// Stops a download, and flm serve if nektar started it, and waits a moment for them to
-    /// end.
+    /// Stops a download, and flm serve and llama-server if nektar started them, and waits a
+    /// moment for them to end.
     pub async fn shutdown(self) {
         self.app.pulls.close();
         tokio::join!(
             self.app.pulls.wait_idle(Duration::from_secs(5)),
             self.app.flm_serve.stop(),
+            self.app.llama_serve.stop(),
         );
     }
 }
@@ -220,15 +240,24 @@ impl Drop for Running {
     fn drop(&mut self) {
         self.app.pulls.close();
         self.app.flm_serve.stop_now();
+        self.app.llama_serve.stop_now();
         self.task.abort();
     }
 }
 
-/// Binds the port on loopback and starts answering; starts flm serve, if it should.
+/// Binds the port on loopback and starts answering; starts flm serve and llama-server, if it
+/// should.
 pub async fn start(config: Config) -> io::Result<Running> {
     let upstream =
         upstream::Upstream::new(&config.flm_url, "flm serve").map_err(io::Error::other)?;
-    let runners = runner::Runners::new(config.llama_url.as_deref()).map_err(io::Error::other)?;
+    let llama_serve = llama_serve::LlamaServe::new(
+        config.start_llama,
+        config.llama_url.clone(),
+        config.config_file.clone(),
+        config.llama_log.clone(),
+        config.llama_store.clone(),
+    );
+    let runners = runner::Runners::new(llama_serve.url().as_deref()).map_err(io::Error::other)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port)).await?;
     let addr = listener.local_addr()?;
     let app = Arc::new(App {
@@ -247,9 +276,10 @@ pub async fn start(config: Config) -> io::Result<Running> {
             config.flm_log.clone(),
         ),
         llama_models: llama_models::LlamaModels::new(
-            config.llama_store.clone(),
+            llama_serve.models_dir(),
             config.llama_presets.clone(),
         ),
+        llama_serve,
         flm_usage: system::FlmUsage::default(),
         session_token: new_session_token(),
         port: addr.port(),
@@ -259,8 +289,16 @@ pub async fn start(config: Config) -> io::Result<Running> {
     let task = tokio::spawn(async move { axum::serve(listener, service).await });
     let starting = app.clone();
     tokio::spawn(async move { starting.flm_serve.start_at_launch(&starting.library).await });
+    let starting = app.clone();
+    tokio::spawn(async move {
+        starting
+            .llama_serve
+            .start_at_launch(&starting.llama_models)
+            .await;
+    });
     // the presets, for a router started by hand to read
     if app.runners.llama().is_some()
+        && !app.llama_serve.is_managed()
         && !app.llama_models.presets_current()
         && let Err(why) = app.llama_models.write_presets()
     {

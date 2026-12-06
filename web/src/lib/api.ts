@@ -54,8 +54,10 @@ export interface LlamaModel {
 }
 
 export interface LlamaListing {
-  /** nektar was given a llama-server */
+  /** nektar has a llama-server: one it runs, or one started elsewhere */
   configured: boolean
+  /** nektar runs it, and starts it again when the models change */
+  managed: boolean
   store: string
   presets: string
   presets_current: boolean
@@ -398,6 +400,53 @@ export const saveServeSettings = (settings: ServeSettings) =>
   postJson<ServeStatus>('/flm/serve/settings', settings)
 
 export const restartServe = () => postJson<ServeStatus>('/flm/serve/restart', {})
+
+export interface LlamaServeSettings {
+  /** start llama-server with Nektar */
+  start: boolean
+  /** the llama-server command; null: llama-server, wherever PATH finds it */
+  command: string | null
+  /** where Nektar keeps its llama.cpp models; null: the default folder */
+  models_dir: string | null
+  /** a model unused this many minutes leaves memory; null: never */
+  idle_minutes: number | null
+  extra_args: string
+  /** a llama-server started elsewhere, which Nektar uses as it is; read when Nektar starts */
+  url: string | null
+}
+
+/** llama-server as Nektar sees it. Only the desktop app (or the server with --start-llama)
+ * starts it. */
+export interface LlamaServeStatus {
+  /** Nektar runs llama-server */
+  available: boolean
+  /** why Nektar doesn't, when it doesn't and none was started elsewhere */
+  reason?: string
+  /** where Nektar reaches it */
+  url: string | null
+  settings: LlamaServeSettings
+  settings_error: string | null
+  /** where the output of a llama-server Nektar starts goes */
+  log: string
+  models_dir: string
+  default_models_dir: string
+  /** the program the command names */
+  command?: string
+  /** why there is none */
+  command_error?: string
+  /** starting, running: Nektar started it; external: something else did */
+  state?: 'starting' | 'running' | 'failed' | 'stopped' | 'external'
+  /** it runs with the saved settings */
+  applied?: boolean
+  error?: string | null
+}
+
+export const llamaServeStatus = () => getJson<LlamaServeStatus>('/llama/serve', PAGE)
+
+export const saveLlamaServeSettings = (settings: LlamaServeSettings) =>
+  postJson<LlamaServeStatus>('/llama/serve/settings', settings)
+
+export const restartLlamaServe = () => postJson<LlamaServeStatus>('/llama/serve/restart', {})
 
 export const profile = async () => (await getJson<{ turns: Turn[] }>('/profile')).turns
 

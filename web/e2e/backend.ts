@@ -66,9 +66,7 @@ function servingAt(server: ChildProcess, log: () => string): Promise<string> {
   })
 }
 
-/** Starts the stand-in llama.cpp router (fake-llama-server) on a free port; a model takes
- * 0.3 s to load. */
-/** The stand-in llama.cpp router; a model takes `loadTime` seconds to load. */
+/** The stand-in llama.cpp router, on a free port; a model takes `loadTime` seconds to load. */
 export async function startFakeLlama(loadTime = 0.3): Promise<Backend> {
   const command = join(REPO, 'target', 'debug', 'fake-llama-server')
   const llama = spawn(command, ['--port', '0', '--load-time', String(loadTime)], {
@@ -103,13 +101,19 @@ export async function startFakeLlama(loadTime = 0.3): Promise<Backend> {
 
 /** Starts the backend in front of `flmUrl`, its catalog files, config file and logs in `dir`.
  * With `startFlm`, it starts flm serve (the stand-in) there when nothing answers; with
- * `llamaUrl`, llama.cpp's models are listed beside FLM's. */
+ * `llamaUrl`, llama.cpp's models are listed beside FLM's; with `startLlama`, it starts the
+ * stand-in router itself, as the desktop app starts llama-server. */
 export async function startBackend(
   flmUrl: string,
   dir: string,
-  { startFlm = false, llamaUrl = '' } = {},
+  { startFlm = false, llamaUrl = '', startLlama = false } = {},
 ): Promise<Backend> {
   const { modelList, modelsDir } = writeCatalog(dir)
+  if (startLlama) {
+    const command = join(REPO, 'target', 'debug', 'fake-llama-server')
+    const settings = `[llama_server]\ncommand = "${command}"\nextra_args = "--load-time 0.3"\n`
+    writeFileSync(join(dir, 'config.toml'), settings)
+  }
   // the developer's own NEKTAR_* settings must not reach the server under test
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([name]) => !name.startsWith('NEKTAR_')),
@@ -124,6 +128,7 @@ export async function startBackend(
   args.push('--model-list', modelList, '--models-dir', modelsDir)
   args.push('--flm-bin', join(REPO, 'target', 'debug', 'fake-flm-cli'))
   if (startFlm) args.push('--start-flm')
+  if (startLlama) args.push('--start-llama')
   if (llamaUrl) args.push('--llama-url', llamaUrl)
   const command = join(REPO, 'target', 'debug', 'nektar-server')
   const server = spawn(command, args, { cwd: REPO, env, stdio: ['ignore', 'pipe', 'pipe'] })

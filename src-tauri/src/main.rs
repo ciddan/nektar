@@ -30,10 +30,11 @@ const IDENTIFIER: &str = "io.github.ciddan.nektar";
 struct Server(Mutex<Option<Running>>);
 
 fn main() {
-    // The app starts flm serve when it isn't running (as the user's settings say), and stops it
-    // on exit if it started it.
+    // The app starts flm serve when it isn't running, and llama.cpp's llama-server (as the
+    // user's settings say), and stops them on exit if it started them.
     let config = Config::from_env().map(|config| Config {
         start_flm: true,
+        start_llama: true,
         ..config
     });
     // One app for each port: a second launch on the same one brings this window forward and

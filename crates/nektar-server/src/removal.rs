@@ -99,6 +99,11 @@ pub struct FlmStatus {
 }
 
 impl Removal {
+    /// How many replies are in flight, for any model.
+    pub fn in_flight(&self) -> usize {
+        self.guard.lock().unwrap().active.values().sum()
+    }
+
     /// What removing `tag` would take, for the page to confirm: its size, the models sharing
     /// its folder or built on it, and which of them FLM has loaded.
     pub async fn preview(

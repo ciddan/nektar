@@ -2,19 +2,28 @@
   import { onMount } from 'svelte'
   import { engine, modelName, refresh } from '../lib/engine.svelte'
   import { flmServe, loadServe, restartServe, saveServe } from '../lib/flm-serve.svelte'
+  import {
+    llamaServe,
+    loadLlamaServe,
+    restartLlamaServe,
+    saveLlamaServe,
+  } from '../lib/llama-serve.svelte'
   import { settings } from '../lib/settings.svelte'
   import { fmt, nf, pretty } from '../lib/util'
 
   let probing = $state(false)
   async function probe() {
     probing = true
-    await Promise.all([refresh(), loadServe()])
+    await Promise.all([refresh(), loadServe(), loadLlamaServe()])
     probing = false
   }
 
   const h = $derived(engine.health)
 
-  onMount(() => void loadServe())
+  onMount(() => {
+    void loadServe()
+    void loadLlamaServe()
+  })
 
   const serve = $derived(flmServe.status)
   const POWER_MODES = ['powersaver', 'balanced', 'performance', 'turbo']
@@ -24,15 +33,14 @@
     const saved = serve?.settings.model
     return saved && !models.includes(saved) ? [saved, ...models] : models
   })
-  const serveState = $derived(
-    {
-      starting: 'Starting…',
-      running: 'Running, started by Nektar',
-      external: 'Running, started outside Nektar',
-      failed: 'Stopped with an error',
-      stopped: 'Not running',
-    }[serve?.state ?? 'stopped'],
-  )
+  const serveStates: Record<string, string> = {
+    starting: 'Starting…',
+    running: 'Running, started by Nektar',
+    external: 'Running, started outside Nektar',
+    failed: 'Stopped with an error',
+    stopped: 'Not running',
+  }
+  const serveState = $derived(serveStates[serve?.state ?? 'stopped'])
   const serveNote = $derived.by(() => {
     if (serve?.state === 'external')
       return 'Nektar leaves this flm serve running when it quits. These settings apply the next time Nektar starts it.'
@@ -43,6 +51,28 @@
     return ''
   })
   const owned = $derived(serve?.state === 'running' || serve?.state === 'starting')
+
+  const router = $derived(llamaServe.status)
+  const routerOwned = $derived(router?.state === 'running' || router?.state === 'starting')
+  const routerState = $derived.by(() => {
+    if (llamaServe.busy) return 'Applying…'
+    if (router?.state === 'external' && !router.available) return 'Started outside Nektar'
+    return serveStates[router?.state ?? 'stopped']
+  })
+  const routerNote = $derived.by(() => {
+    if (!router) return ''
+    if (!router.available) return `Nektar uses the llama-server at ${router.url} as it is.`
+    if (router.state === 'external')
+      return "Something else answers on the port Nektar chose for llama-server. Restart Nektar to pick another."
+    if (routerOwned)
+      return router.applied
+        ? `It answers at ${router.url}. Nektar stops it when it quits, and starts it again when models are added or removed.`
+        : 'It runs with the settings it had. Restart it to apply the changes.'
+    return ''
+  })
+
+  /** a text field's value, or null when it's empty */
+  const textOrNull = (value: string) => value.trim() || null
 </script>
 
 <div class="page__body">
@@ -216,6 +246,108 @@
               onchange={(e) => saveServe({ extra_args: e.currentTarget.value })}
             />
           </div>
+        </div>
+      {/if}
+
+      {#if router?.available || router?.state === 'external'}
+        <div class="card form" id="llama-serve">
+          <h2 class="h2">llama.cpp</h2>
+          <div class="row">
+            <span class="status" data-ok={String(router.state === 'running' || router.state === 'external')}
+              ><i></i>{routerState}</span
+            >
+            {#if router.available}
+              <button
+                class="sbtn"
+                onclick={restartLlamaServe}
+                disabled={llamaServe.busy || router.state === 'starting'}
+                >{routerOwned ? 'Restart llama-server' : 'Start llama-server'}</button
+              >
+            {/if}
+          </div>
+          {#if routerNote}<p class="sub" style="margin:0">{routerNote}</p>{/if}
+          {#if router.state === 'failed' && router.error}
+            <pre class="serve-error">{router.error}</pre>
+            <p class="sub" style="margin:0">Its output is in {router.log}</p>
+          {/if}
+          {#if llamaServe.error}<p class="serve-problem">{llamaServe.error}</p>{/if}
+          {#if router.settings_error}
+            <p class="serve-problem">{router.settings_error}. Nektar uses the defaults until it's fixed.</p>
+          {/if}
+
+          {#if router.available}
+            <div class="field">
+              <span>Start with Nektar</span>
+              <div class="seg">
+                <button
+                  aria-pressed={router.settings.start}
+                  disabled={llamaServe.busy}
+                  onclick={() => saveLlamaServe({ start: true })}>On</button
+                >
+                <button
+                  aria-pressed={!router.settings.start}
+                  disabled={llamaServe.busy}
+                  onclick={() => saveLlamaServe({ start: false })}>Off</button
+                >
+              </div>
+            </div>
+            <div class="field">
+              <label for="llama-command">Command <small>a llama.cpp build of your own; Vulkan works well here</small></label>
+              <input
+                id="llama-command"
+                class="input"
+                spellcheck="false"
+                placeholder="llama-server"
+                value={router.settings.command ?? ''}
+                onchange={(e) => saveLlamaServe({ command: textOrNull(e.currentTarget.value) })}
+              />
+              {#if router.command_error}
+                <small class="serve-problem">{router.command_error}</small>
+              {:else if router.command}
+                <small class="sub">Runs {router.command}</small>
+              {/if}
+            </div>
+            <div class="field">
+              <label for="llama-models-dir">Models folder <small>where Nektar keeps its llama.cpp models</small></label>
+              <input
+                id="llama-models-dir"
+                class="input"
+                spellcheck="false"
+                placeholder={router.default_models_dir}
+                value={router.settings.models_dir ?? ''}
+                onchange={(e) => saveLlamaServe({ models_dir: textOrNull(e.currentTarget.value) })}
+              />
+            </div>
+            <div class="grid2">
+              <div class="field">
+                <label for="llama-idle">Free a model after <small>minutes unused</small></label>
+                <input
+                  id="llama-idle"
+                  class="input"
+                  type="number"
+                  min="1"
+                  step="5"
+                  placeholder="never"
+                  value={router.settings.idle_minutes ?? ''}
+                  onchange={(e) => {
+                    const n = parseInt(e.currentTarget.value, 10)
+                    void saveLlamaServe({ idle_minutes: n > 0 ? n : null })
+                  }}
+                />
+              </div>
+              <div class="field">
+                <label for="llama-extra">Extra arguments <small>for llama-server, as in a shell</small></label>
+                <input
+                  id="llama-extra"
+                  class="input"
+                  spellcheck="false"
+                  placeholder="--flash-attn on"
+                  value={router.settings.extra_args}
+                  onchange={(e) => saveLlamaServe({ extra_args: e.currentTarget.value })}
+                />
+              </div>
+            </div>
+          {/if}
         </div>
       {/if}
 

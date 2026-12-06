@@ -63,6 +63,8 @@ struct Options {
     flm_cli: bool,
     /// start flm serve when it isn't running
     start_flm: bool,
+    /// start llama-server
+    start_llama: bool,
     /// the config file's text
     config_file: Option<&'static str>,
 }
@@ -99,8 +101,10 @@ async fn nektar_with(options: Options) -> Nektar {
         ),
         searx: options.searx.unwrap_or_default(),
         start_flm: options.start_flm,
+        start_llama: options.start_llama,
         config_file: Some(dir.path().join("config.toml")),
         flm_log: dir.path().join("flm-serve.log"),
+        llama_log: dir.path().join("llama-server.log"),
         llama_store: dir.path().join("llama-store"),
         llama_presets: dir.path().join("llama-models.ini"),
     };
@@ -114,33 +118,41 @@ async fn nektar_with(options: Options) -> Nektar {
 /// The stand-in `flm` command, built once.
 fn fake_flm_cli() -> PathBuf {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
-    PATH.get_or_init(|| {
-        let output = std::process::Command::new(env!("CARGO"))
-            .args([
-                "build",
-                "--quiet",
-                "--message-format=json",
-                "-p",
-                "fake-flm",
-                "--bin",
-                "fake-flm-cli",
-            ])
-            .output()
-            .expect("cargo runs");
-        assert!(output.status.success(), "fake-flm-cli builds");
-        // cargo names what it built, among its other messages
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .find_map(|message| {
-                let built = message["target"]["name"] == "fake-flm-cli";
-                built
-                    .then(|| message["executable"].as_str().map(PathBuf::from))
-                    .flatten()
-            })
-            .expect("cargo names fake-flm-cli")
-    })
-    .clone()
+    PATH.get_or_init(|| fake_bin("fake-flm-cli")).clone()
+}
+
+/// The stand-in `llama-server` command, built once.
+fn fake_llama_server() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| fake_bin("fake-llama-server")).clone()
+}
+
+/// One of the fake-flm crate's commands, built.
+fn fake_bin(name: &str) -> PathBuf {
+    let output = std::process::Command::new(env!("CARGO"))
+        .args([
+            "build",
+            "--quiet",
+            "--message-format=json",
+            "-p",
+            "fake-flm",
+            "--bin",
+            name,
+        ])
+        .output()
+        .expect("cargo runs");
+    assert!(output.status.success(), "{name} builds");
+    // cargo names what it built, among its other messages
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|message| {
+            let built = message["target"]["name"] == name;
+            built
+                .then(|| message["executable"].as_str().map(PathBuf::from))
+                .flatten()
+        })
+        .unwrap_or_else(|| panic!("cargo names {name}"))
 }
 
 async fn nektar() -> Nektar {
@@ -2348,4 +2360,308 @@ async fn a_folder_s_gguf_files_are_listed_with_what_they_look_like() {
         elsewhere.status, 403,
         "GETs too: it lists this computer's files"
     );
+}
+
+// ---- the llama-server nektar runs
+
+/// A nektar that starts llama-server (the stand-in), with `settings` in its config file's
+/// `[llama_server]` table, after the command.
+async fn nektar_starting_llama(settings: &str) -> Nektar {
+    let config = format!(
+        "[llama_server]\ncommand = \"{}\"\n{settings}",
+        fake_llama_server().display()
+    );
+    nektar_with(Options {
+        start_llama: true,
+        config_file: Some(Box::leak(config.into_boxed_str())),
+        ..Options::default()
+    })
+    .await
+}
+
+impl Nektar {
+    async fn llama_serve_status(&self) -> Value {
+        let reply = call(self, "GET", "/llama/serve", None, &[]).await;
+        assert_eq!(reply.status, 200, "{}", reply.text());
+        reply.json()
+    }
+
+    /// llama-server's status, once it's in `state`.
+    async fn llama_serve_state(&self, state: &str) -> Value {
+        for _ in 0..100 {
+            let status = self.llama_serve_status().await;
+            if status["state"] == state {
+                return status;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!(
+            "llama-server isn't {state}: {}",
+            self.llama_serve_status().await
+        );
+    }
+
+    fn llama_log(&self) -> String {
+        fs::read_to_string(self.dir.path().join("llama-server.log")).unwrap_or_default()
+    }
+
+    async fn llama_listing(&self) -> Value {
+        call(self, "GET", "/llama/models", None, &PAGE).await.json()
+    }
+}
+
+#[tokio::test]
+async fn starts_llama_server_with_the_presets_and_stops_it_on_exit() {
+    let nektar = nektar_starting_llama("idle_minutes = 5\nextra_args = \"-ngl 99\"\n").await;
+    let status = nektar.llama_serve_state("running").await;
+    assert_eq!(status["available"], true);
+    assert_eq!(status["applied"], true);
+    assert_eq!(status["command"], json!(fake_llama_server()));
+    let url = status["url"].as_str().unwrap().to_owned();
+    let port = url.rsplit(':').next().unwrap();
+    let presets = nektar.dir.path().join("llama-models.ini");
+    assert!(
+        nektar.llama_log().contains(&format!(
+            "started with --models-preset {} --models-max 1 --no-models-autoload \
+             --host 127.0.0.1 --port {port} --sleep-idle-seconds 300 -ngl 99",
+            presets.display()
+        )),
+        "{}",
+        nektar.llama_log()
+    );
+    assert_eq!(nektar.llama_listing().await["managed"], true);
+
+    // a model added is given to the router, which starts again to read it
+    let model = nektar.gguf_folder().join("gemma-4-26B-A4B-it-Q4_K_M.gguf");
+    let reply = nektar
+        .add_llama_model(json!({"id": "gemma-4-26b-a4b", "model": model}))
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    let listing = nektar.llama_listing().await;
+    assert_eq!(listing["router_error"], Value::Null);
+    assert_eq!(listing["models"][0]["in_router"], true, "{listing}");
+    assert_eq!(listing["router_models"], json!([]));
+
+    let reply = call(
+        &nektar,
+        "POST",
+        "/v1/chat/completions",
+        Some(llama_chat("gemma-4-26b-a4b")),
+        &[],
+    )
+    .await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    assert!(!content_of(&reply).is_empty());
+
+    // removed, it's gone from the router too
+    let body = json!({"id": "gemma-4-26b-a4b"});
+    let reply = call(&nektar, "POST", "/llama/models/remove", Some(body), &PAGE).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    let api = call(&nektar, "GET", "/v1/models", None, &[]).await;
+    assert!(!model_ids(&api).contains(&"gemma-4-26b-a4b".to_owned()));
+
+    nektar.server.shutdown().await;
+    assert!(!answers(&url).await);
+}
+
+#[tokio::test]
+async fn new_llama_settings_start_it_again_and_move_the_models() {
+    let nektar = nektar_starting_llama("").await;
+    let status = nektar.llama_serve_state("running").await;
+    assert!(!nektar.llama_log().contains("--sleep-idle-seconds"));
+
+    let mut settings = status["settings"].clone();
+    settings["idle_minutes"] = json!(2);
+    settings["extra_args"] = json!("--flash-attn on");
+    let saved = call(
+        &nektar,
+        "POST",
+        "/llama/serve/settings",
+        Some(settings.clone()),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(saved.status, 200, "{}", saved.text());
+    nektar.llama_serve_state("running").await;
+    let log = nektar.llama_log();
+    assert!(
+        log.contains("--sleep-idle-seconds 120 --flash-attn on"),
+        "{log}"
+    );
+    let file = fs::read_to_string(nektar.dir.path().join("config.toml")).unwrap();
+    assert!(file.contains("idle_minutes = 2"), "{file}");
+
+    // another models folder lists the models there
+    let model = nektar.gguf_folder().join("gemma-4-26B-A4B-it-Q4_K_M.gguf");
+    let reply = nektar
+        .add_llama_model(json!({"id": "gemma-4-26b-a4b", "model": model}))
+        .await;
+    assert_eq!(reply.status, 200);
+    let elsewhere = nektar.dir.path().join("other-models");
+    settings["models_dir"] = json!(elsewhere);
+    let saved = call(
+        &nektar,
+        "POST",
+        "/llama/serve/settings",
+        Some(settings.clone()),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(saved.status, 200, "{}", saved.text());
+    assert_eq!(saved.json()["models_dir"], json!(elsewhere));
+    let listing = nektar.llama_listing().await;
+    assert_eq!(listing["store"], json!(elsewhere));
+    assert_eq!(listing["models"], json!([]));
+
+    for (field, wrong) in [
+        ("extra_args", json!("--port 1")),
+        ("models_dir", json!("relative")),
+    ] {
+        let mut settings = settings.clone();
+        settings[field] = wrong;
+        let refused = call(
+            &nektar,
+            "POST",
+            "/llama/serve/settings",
+            Some(settings),
+            &PAGE,
+        )
+        .await;
+        assert_eq!(refused.status, 400, "{field}");
+    }
+}
+
+#[tokio::test]
+async fn a_llama_server_that_fails_or_isn_t_there_says_why() {
+    let nektar = nektar_starting_llama("extra_args = \"--fake-fail\"\n").await;
+    let status = nektar.llama_serve_state("failed").await;
+    let error = status["error"].as_str().unwrap();
+    assert!(
+        error.starts_with("llama-server stopped (exit status: 1)."),
+        "{error}"
+    );
+    assert!(error.ends_with("failing, as asked"), "{error}");
+    let listing = nektar.llama_listing().await;
+    let trouble = listing["router_error"].as_str().unwrap();
+    assert!(trouble.contains("Settings → llama.cpp"), "{trouble}");
+
+    let missing = nektar.dir.path().join("no-llama-server");
+    let settings = json!({"command": missing});
+    let saved = call(
+        &nektar,
+        "POST",
+        "/llama/serve/settings",
+        Some(settings),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(saved.status, 200, "{}", saved.text());
+    let status = saved.json();
+    assert_eq!(status["state"], "failed");
+    assert!(
+        status["command_error"]
+            .as_str()
+            .unwrap()
+            .contains("isn't a program"),
+        "{status}"
+    );
+    // the rest of nektar works
+    let reply = call(&nektar, "GET", "/v1/models", None, &[]).await;
+    assert_eq!(reply.status, 200);
+}
+
+#[tokio::test]
+async fn llama_server_waits_when_its_settings_say_so() {
+    let nektar = nektar_starting_llama("start = false\n").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(nektar.llama_serve_status().await["state"], "stopped");
+    let trouble = nektar.llama_listing().await["router_error"].clone();
+    assert!(
+        trouble.as_str().unwrap().contains("isn't running"),
+        "{trouble}"
+    );
+    // the page's button starts it
+    let start = call(
+        &nektar,
+        "POST",
+        "/llama/serve/restart",
+        Some(json!({})),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(start.status, 200, "{}", start.text());
+    nektar.llama_serve_state("running").await;
+}
+
+#[tokio::test]
+async fn llama_server_is_the_page_s_to_manage_and_only_where_it_may_be() {
+    let nektar = nektar().await;
+    let status = nektar.llama_serve_status().await;
+    assert_eq!(status["available"], false);
+    assert!(status["reason"].as_str().unwrap().contains("--start-llama"));
+    let restart = call(
+        &nektar,
+        "POST",
+        "/llama/serve/restart",
+        Some(json!({})),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(restart.status, 409);
+
+    let foreign = [("Host", "example.com")];
+    let reply = call(&nektar, "GET", "/llama/serve", None, &foreign).await;
+    assert_eq!(reply.status, 403);
+    for path in ["/llama/serve/settings", "/llama/serve/restart"] {
+        let reply = call(&nektar, "POST", path, Some(json!({})), &[]).await;
+        assert_eq!(reply.status, 403, "{path}");
+    }
+
+    // one started elsewhere is used, and left alone
+    let (nektar, llama) = nektar_with_llama(Options {
+        start_llama: true,
+        ..Options::default()
+    })
+    .await;
+    let status = nektar.llama_serve_status().await;
+    assert_eq!(status["state"], "external");
+    assert_eq!(status["url"], json!(llama.url()));
+    let restart = call(
+        &nektar,
+        "POST",
+        "/llama/serve/restart",
+        Some(json!({})),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(restart.status, 409);
+    assert!(
+        restart.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("outside Nektar")
+    );
+    assert_eq!(nektar.llama_log(), "");
+}
+
+#[tokio::test]
+async fn a_sleeping_llama_model_is_loaded_again_and_timed() {
+    let (nektar, llama) = nektar_with_llama(Options::default()).await;
+    llama.set_loaded("qwen3-4b");
+    llama.set_sleeping("qwen3-4b");
+    let reply = call(
+        &nektar,
+        "POST",
+        "/v1/chat/completions",
+        Some(llama_chat("qwen3-4b")),
+        &[],
+    )
+    .await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    assert_eq!(llama.unloads(), ["qwen3-4b"]);
+    assert_eq!(llama.loads(), ["qwen3-4b"]);
+    let loading = sse_events(&reply)
+        .into_iter()
+        .any(|event| event["object"] == "nektar.load");
+    assert!(loading, "the page is told it loads");
 }

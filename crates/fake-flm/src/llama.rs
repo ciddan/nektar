@@ -3,7 +3,9 @@
 //!
 //! - `GET /health`
 //! - `GET /v1/models` (and `/models`): each model with its status (`unloaded`, `loading`,
-//!   `loaded`, or `unloaded` with `failed` and an `exit_code`) and its preset
+//!   `loaded`, `sleeping`, or `unloaded` with `failed` and an `exit_code`) and its preset. The
+//!   models are [`LLAMA_MODELS`], or a preset file's ([`FakeLlama::start_with`]); one with a
+//!   projector (`mmproj`) reads pictures
 //! - `POST /models/load`, `/models/unload` `{"model"}`: a load takes [`FakeLlama::set_load_time`];
 //!   "broken" fails to load
 //! - `POST /v1/chat/completions`: refused unless the model is loaded; streamed reasoning (unless
@@ -26,8 +28,8 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-/// The models the router lists: gemma reads pictures and runs with an 8192 context, qwen3-4b
-/// reads text, and broken can't load.
+/// The models the router lists by default: gemma reads pictures and runs with an 8192 context,
+/// qwen3-4b reads text, and broken can't load.
 pub const LLAMA_MODELS: [&str; 3] = ["gemma-4-26b-a4b", "qwen3-4b", "broken"];
 
 fn preset(model: &str) -> String {
@@ -35,6 +37,34 @@ fn preset(model: &str) -> String {
         "gemma-4-26b-a4b" => "[gemma-4-26b-a4b]\nmodel = /models/gemma.gguf\nmmproj = /models/mmproj.gguf\nctx-size = 8192\n".into(),
         other => format!("[{other}]\nmodel = /models/{other}.gguf\n"),
     }
+}
+
+/// The default models, each with its preset.
+fn default_models() -> Vec<(String, String)> {
+    LLAMA_MODELS
+        .iter()
+        .map(|id| ((*id).to_owned(), preset(id)))
+        .collect()
+}
+
+/// A preset file's models, each with its section: as llama-server reads `--models-preset`,
+/// less the `[*]` section for all of them.
+pub fn presets_from(text: &str) -> Vec<(String, String)> {
+    let mut models: Vec<(String, String)> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+            continue;
+        }
+        if let Some(id) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            models.push((id.to_owned(), format!("{line}\n")));
+        } else if let Some((_, section)) = models.last_mut() {
+            section.push_str(line);
+            section.push('\n');
+        }
+    }
+    models.retain(|(id, _)| id != "*");
+    models
 }
 
 /// The timings llama.cpp ends a reply with, with made-up numbers and a draft model's.
@@ -58,10 +88,13 @@ enum Status {
     Unloaded,
     Loading,
     Loaded,
+    Sleeping,
     Failed,
 }
 
 struct Recorded {
+    /// the models it lists, in order, each with its preset
+    models: Vec<(String, String)>,
     requests: Vec<Value>,
     loads: Vec<String>,
     unloads: Vec<String>,
@@ -77,18 +110,24 @@ pub struct FakeLlama {
 }
 
 impl FakeLlama {
-    /// Starts on `port` (0: a free one).
+    /// Starts on `port` (0: a free one), with [`LLAMA_MODELS`].
     pub async fn start(port: u16) -> std::io::Result<Self> {
+        Self::start_with(port, default_models()).await
+    }
+
+    /// Starts on `port` (0: a free one), listing `models`, each with its preset.
+    pub async fn start_with(port: u16, models: Vec<(String, String)>) -> std::io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
         let addr = listener.local_addr()?;
         let state = Arc::new(Mutex::new(Recorded {
+            status: models
+                .iter()
+                .map(|(id, _)| (id.clone(), Status::Unloaded))
+                .collect(),
+            models,
             requests: Vec::new(),
             loads: Vec::new(),
             unloads: Vec::new(),
-            status: LLAMA_MODELS
-                .iter()
-                .map(|m| ((*m).to_owned(), Status::Unloaded))
-                .collect(),
             load_time: Duration::from_millis(300),
         }));
         let app = Router::new()
@@ -152,6 +191,15 @@ impl FakeLlama {
             .insert(model.to_owned(), Status::Loaded);
     }
 
+    /// Frees a loaded model's memory, as `--sleep-idle-seconds` does; a chat wakes it.
+    pub fn set_sleeping(&self, model: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .status
+            .insert(model.to_owned(), Status::Sleeping);
+    }
+
     /// How long a load takes.
     pub fn set_load_time(&self, time: Duration) {
         self.state.lock().unwrap().load_time = time;
@@ -168,22 +216,25 @@ type Shared = Arc<Mutex<Recorded>>;
 
 async fn list(State(state): State<Shared>) -> axum::Json<Value> {
     let state = state.lock().unwrap();
-    let models: Vec<Value> = LLAMA_MODELS
+    let models: Vec<Value> = state
+        .models
         .iter()
-        .map(|id| {
-            let status = state.status[*id];
+        .map(|(id, preset)| {
+            let status = state.status[id];
             let value = match status {
                 Status::Loaded => "loaded",
                 Status::Loading => "loading",
+                Status::Sleeping => "sleeping",
                 Status::Unloaded | Status::Failed => "unloaded",
             };
             let mut entry_status =
-                json!({"value": value, "args": ["llama-server"], "preset": preset(id)});
+                json!({"value": value, "args": ["llama-server"], "preset": preset});
             if status == Status::Failed {
                 entry_status["failed"] = json!(true);
                 entry_status["exit_code"] = json!(1);
             }
-            let inputs = if *id == "gemma-4-26b-a4b" {
+            let reads_pictures = preset.lines().any(|l| l.starts_with("mmproj"));
+            let inputs = if reads_pictures {
                 json!(["text", "image"])
             } else {
                 json!(["text"])
@@ -215,15 +266,16 @@ fn not_found() -> Response {
 }
 
 async fn load(State(state): State<Shared>, body: Bytes) -> Response {
-    let Some(model) = model_of(&body).filter(|m| LLAMA_MODELS.contains(&m.as_str())) else {
-        return not_found();
-    };
     let load_time = {
         let mut state = state.lock().unwrap();
+        let Some(model) = model_of(&body).filter(|m| state.status.contains_key(m)) else {
+            return not_found();
+        };
         state.loads.push(model.clone());
         state.status.insert(model.clone(), Status::Loading);
-        state.load_time
+        (model, state.load_time)
     };
+    let (model, load_time) = load_time;
     tokio::spawn(async move {
         tokio::time::sleep(load_time).await;
         let mut state = state.lock().unwrap();
@@ -240,10 +292,10 @@ async fn load(State(state): State<Shared>, body: Bytes) -> Response {
 }
 
 async fn unload(State(state): State<Shared>, body: Bytes) -> Response {
-    let Some(model) = model_of(&body).filter(|m| LLAMA_MODELS.contains(&m.as_str())) else {
+    let mut state = state.lock().unwrap();
+    let Some(model) = model_of(&body).filter(|m| state.status.contains_key(m)) else {
         return not_found();
     };
-    let mut state = state.lock().unwrap();
     state.unloads.push(model.clone());
     state.status.insert(model, Status::Unloaded);
     axum::Json(json!({"success": true})).into_response()
@@ -266,6 +318,10 @@ async fn chat(State(state): State<Shared>, body: Bytes) -> Response {
         match state.status.get(&model) {
             None => return refuse(&format!("model '{model}' not found")),
             Some(Status::Loaded) => {}
+            // a request wakes a sleeping model
+            Some(Status::Sleeping) => {
+                state.status.insert(model.clone(), Status::Loaded);
+            }
             Some(_) => return refuse("model is not loaded"),
         }
     }

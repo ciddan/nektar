@@ -57,7 +57,7 @@ pub async fn chat(
         return json::error(StatusCode::BAD_REQUEST, "the body is not a JSON object");
     };
     let model = request.get("model").cloned().unwrap_or(Value::Null);
-    let runner = app.runners.runner_for(model.as_str()).await;
+    let runner = app.runner_for(model.as_str()).await;
     let streamed = request.get("stream") == Some(&Value::Bool(true));
     let request = translate(request, runner);
     let admission = match app.removal.admit(model.as_str()) {

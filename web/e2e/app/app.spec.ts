@@ -253,6 +253,19 @@ test.describe('without flm serve running', () => {
   })
 })
 
+test('the app starts llama-server, and stops it on quitting', async ({ app }) => {
+  await app.session.goto(`${app.url}/#settings`)
+  await expect
+    .poll(() => app.session.text('#llama-serve .status'))
+    .toBe('Running, started by Nektar')
+  const status = await app.session.run<{ url: string }>(
+    "return fetch('/llama/serve').then((r) => r.json())",
+  )
+  expect(await answers(status.url)).toBe(true)
+  process.kill(appProcess(app), 'SIGTERM')
+  await expect.poll(() => answers(status.url)).toBe(false)
+})
+
 /** The app's process: the one running its binary on its port. */
 function appProcess(app: App): number {
   const port = `NEKTAR_PORT=${new URL(app.url).port}`

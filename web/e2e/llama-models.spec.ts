@@ -1,52 +1,10 @@
 // The Models view's llama.cpp section: models registered from files on this computer, and
 // forgotten again, with the stand-in router beside the stand-in FLM.
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
-
-function u32(n: number) {
-  const bytes = Buffer.alloc(4)
-  bytes.writeUInt32LE(n)
-  return bytes
-}
-
-function u64(n: number) {
-  const bytes = Buffer.alloc(8)
-  bytes.writeBigUInt64LE(BigInt(n))
-  return bytes
-}
-
-/** A GGUF string: its length, then its bytes. */
-function ggufText(text: string) {
-  const bytes = Buffer.from(text)
-  return [u64(bytes.length), bytes]
-}
-
-/** A GGUF file's start: a header with these string values and no tensors. */
-function writeGguf(path: string, pairs: Record<string, string>) {
-  const entries = Object.entries(pairs)
-  const parts: Buffer[] = [Buffer.from('GGUF'), u32(3), u64(0), u64(entries.length)]
-  for (const [key, value] of entries) parts.push(...ggufText(key), u32(8), ...ggufText(value))
-  writeFileSync(path, Buffer.concat(parts))
-}
-
-/** A folder with a model the stand-in router lists, its projector, and one it doesn't. */
-function ggufFolder(dir: string) {
-  mkdirSync(dir, { recursive: true })
-  writeGguf(join(dir, 'gemma-4-26B-A4B-it-Q4_K_M.gguf'), {
-    'general.architecture': 'gemma4',
-    'general.name': 'Gemma 4 26B A4B',
-    'general.basename': 'gemma-4',
-    'general.size_label': '26B-A4B',
-  })
-  writeGguf(join(dir, 'mmproj-gemma-4-BF16.gguf'), {
-    'general.architecture': 'clip',
-    'general.type': 'mmproj',
-  })
-  writeGguf(join(dir, 'Tiny-Coder.gguf'), { 'general.architecture': 'llama' })
-  return dir
-}
+import { ggufFolder } from './gguf'
 
 async function openLlamaSection(page: Page, app: string) {
   await page.goto(app + '/#models')

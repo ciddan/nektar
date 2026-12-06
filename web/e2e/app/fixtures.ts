@@ -3,7 +3,7 @@
 // its own config, data and temporary folders, so it shares nothing with another test or with a
 // Nektar the developer has open.
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test as base } from '@playwright/test'
 import { REPO, freePort, writeCatalog } from '../backend'
@@ -73,6 +73,12 @@ export const test = base.extend<Fixtures>({
       XDG_STATE_HOME: folder('state'),
       TMPDIR: folder('tmp'),
     }
+    // the app starts llama-server: the stand-in, never one the developer has installed
+    const fakeLlama = join(REPO, 'target', 'debug', 'fake-llama-server')
+    writeFileSync(
+      join(folder('config/nektar'), 'config.toml'),
+      `[llama_server]\ncommand = "${fakeLlama}"\nextra_args = "--load-time 0.3"\n`,
+    )
 
     const driver = await startDriver(env)
     const url = `http://127.0.0.1:${port}`

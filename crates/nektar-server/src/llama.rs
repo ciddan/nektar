@@ -6,6 +6,14 @@
 //! - `POST /llama/models/add {"id", "name", "model", "projector", "draft"}`: registers files on
 //!   this computer where they are
 //! - `POST /llama/models/remove {"id"}`: forgets a model, after freeing it from memory
+//!
+//! A change to the models starts the router nektar runs again, so it reads them. The Settings
+//! card's routes are here too:
+//!
+//! - `GET /llama/serve`: llama-server's settings, whether it runs, and who started it
+//! - `POST /llama/serve/settings {"start", "command", "models_dir", "idle_minutes",
+//!   "extra_args", "url"}`: saves them, and starts the router nektar runs again to apply them
+//! - `POST /llama/serve/restart`: starts it again, or starts it
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
@@ -22,6 +30,9 @@ use crate::App;
 use crate::guards::{has_page_header, is_from_page, is_page_change, not_from_page};
 use crate::json::{error, reply};
 use crate::llama_models::{self, LocalModel};
+use crate::llama_serve;
+use crate::serve_settings::LlamaSettings;
+use crate::supervisor::StartError;
 
 /// The largest request body these routes read: paths and names.
 const MAX_PAYLOAD: usize = 16 << 10;
@@ -49,9 +60,10 @@ pub async fn models(
     }
     let configured = app.runners.llama().is_some();
     let (router, router_error) = if configured {
+        app.llama_serve.wait_ready().await;
         match app.runners.list_llama().await {
             Ok(list) => (list, None),
-            Err(why) => (Vec::new(), Some(why)),
+            Err(why) => (Vec::new(), Some(app.llama_serve.trouble().unwrap_or(why))),
         }
     } else {
         (Vec::new(), None)
@@ -75,6 +87,7 @@ pub async fn models(
         StatusCode::OK,
         json!({
             "configured": configured,
+            "managed": app.llama_serve.is_managed(),
             "store": app.llama_models.store(),
             "presets": app.llama_models.presets(),
             "presets_current": app.llama_models.presets_current(),
@@ -157,7 +170,10 @@ pub async fn add(
     })
     .await;
     match added {
-        Ok(Ok(model)) => reply(StatusCode::OK, json!({"model": model})),
+        Ok(Ok(model)) => {
+            reload(&app).await;
+            reply(StatusCode::OK, json!({"model": model}))
+        }
         Ok(Err(why)) => error(StatusCode::BAD_REQUEST, why),
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "adding the model failed"),
     }
@@ -199,7 +215,100 @@ pub async fn remove(
         );
     }
     match app.llama_models.remove(&id) {
-        Ok(model) => reply(StatusCode::OK, json!({"model": model})),
+        Ok(model) => {
+            drop(_reservation);
+            reload(&app).await;
+            reply(StatusCode::OK, json!({"model": model}))
+        }
         Err(why) => error(StatusCode::INTERNAL_SERVER_ERROR, why),
     }
+}
+
+/// Starts the router nektar runs again, so it reads the models as they are now. Why it
+/// couldn't shows on the Settings card, and as the Models page's router error.
+async fn reload(app: &App) {
+    if let Err(StartError::Failed(why)) = llama_serve::reload(app, false).await {
+        eprintln!("nektar: {why}");
+    }
+}
+
+/// `GET /llama/serve`.
+pub async fn serve_status(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): Caller,
+    headers: HeaderMap,
+) -> Response {
+    if !is_from_page(&app, &headers, peer) {
+        return not_from_page();
+    }
+    reply(StatusCode::OK, app.llama_serve.status().await)
+}
+
+/// `POST /llama/serve/settings`: saves them in the config file. A change to how llama-server
+/// runs starts the router nektar runs again, once no reply is in flight; a new models folder
+/// lists the models there.
+pub async fn save_serve_settings(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): Caller,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_from_page(&app, &headers, peer) || !is_page_change(&headers) {
+        return not_from_page();
+    }
+    let settings = serde_json::from_slice::<Value>(&body)
+        .map_err(|_| "Expected the settings as JSON.".to_owned())
+        .and_then(|json| LlamaSettings::from_json(&json));
+    let settings = match settings {
+        Ok(settings) => settings,
+        Err(why) => return error(StatusCode::BAD_REQUEST, why),
+    };
+    let changed = match app.llama_serve.save(settings) {
+        Ok(changed) => changed,
+        Err(why) => return error(StatusCode::INTERNAL_SERVER_ERROR, why),
+    };
+    let models_dir = app.llama_serve.models_dir();
+    if models_dir != app.llama_models.store() {
+        app.llama_models.set_store(models_dir);
+        if let Err(why) = app.llama_models.write_presets() {
+            eprintln!("nektar: {why}");
+        }
+    }
+    if changed {
+        reload(&app).await;
+    }
+    reply(StatusCode::OK, app.llama_serve.status().await)
+}
+
+/// `POST /llama/serve/restart`: starts the router nektar runs again with the saved settings,
+/// once no reply is in flight, or starts it. It answers once it has started, before it answers
+/// on its port.
+pub async fn restart_serve(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): Caller,
+    headers: HeaderMap,
+) -> Response {
+    if !is_from_page(&app, &headers, peer) || !is_page_change(&headers) {
+        return not_from_page();
+    }
+    if !app.llama_serve.is_managed() {
+        let why = match app.llama_serve.status().await["reason"].as_str() {
+            Some(why) => why.to_owned(),
+            None => "This llama-server was started outside Nektar, so Nektar leaves it alone."
+                .to_owned(),
+        };
+        return error(StatusCode::CONFLICT, why);
+    }
+    let (status, why) = match llama_serve::reload(&app, true).await {
+        Ok(()) => return reply(StatusCode::OK, app.llama_serve.status().await),
+        Err(StartError::Unavailable(why)) => (StatusCode::CONFLICT, why),
+        Err(StartError::Running) => (
+            StatusCode::CONFLICT,
+            "Something else answers on llama-server's port, so Nektar can't start it there. \
+             Restart Nektar to pick another."
+                .to_owned(),
+        ),
+        Err(StartError::Failed(why)) => (StatusCode::INTERNAL_SERVER_ERROR, why),
+    };
+    error(status, why)
 }

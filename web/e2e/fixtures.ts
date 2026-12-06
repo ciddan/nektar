@@ -16,6 +16,10 @@ interface Fixtures {
   appStartingFlm: string
   /** the page's address, served by a backend with the stand-in llama.cpp router beside `flm` */
   appWithLlama: string
+  /** the page's address, served by a backend beside `flm` that starts the stand-in router
+   * itself, as the desktop app starts llama-server; its config file and log are in backend/ in
+   * the test's output folder */
+  appStartingLlama: string
   /** how long the stand-in router takes to load a model, in seconds */
   llamaLoadTime: number
 }
@@ -61,6 +65,14 @@ export const test = base.extend<Fixtures>({
     await use(backend.url)
     await backend.stop()
     await llama.stop()
+  },
+
+  appStartingLlama: async ({ flm }, use, testInfo) => {
+    const backend = await startBackend(flm.url, testInfo.outputPath('backend'), {
+      startLlama: true,
+    })
+    await use(backend.url)
+    await backend.stop()
   },
 })
 

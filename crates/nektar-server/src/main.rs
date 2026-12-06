@@ -20,8 +20,9 @@ struct Args {
     #[arg(long = "backend", visible_alias = "flm", value_name = "URL")]
     backend: Option<String>,
 
-    /// llama.cpp's llama-server, best a router (--models-preset or --models-dir), whose models
-    /// are listed beside FLM's (default: none).
+    /// llama.cpp's llama-server, started elsewhere: best a router (--models-preset or
+    /// --models-dir), whose models are listed beside FLM's. Nektar leaves it alone (default:
+    /// [llama_server] url in nektar's config file, else the one --start-llama starts, else none).
     #[arg(long = "llama-url", value_name = "URL")]
     llama_url: Option<String>,
 
@@ -56,6 +57,11 @@ struct Args {
     /// (~/.config/nektar/config.toml), and stop it on exit. The desktop app does this.
     #[arg(long)]
     start_flm: bool,
+
+    /// Start llama.cpp's llama-server as a router with Nektar's models, with the settings in
+    /// nektar's config file, and stop it on exit. The desktop app does this.
+    #[arg(long)]
+    start_llama: bool,
 
     /// Serve the page from this directory (default: web/dist in debug, embedded in release).
     #[arg(long = "static", value_name = "DIR")]
@@ -97,6 +103,7 @@ async fn main() {
     config.ctx = args.ctx;
     config.all_models = args.all_models;
     config.start_flm = args.start_flm;
+    config.start_llama = args.start_llama;
 
     let flm_url = config.flm_url.clone();
     let llama = config

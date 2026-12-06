@@ -1,5 +1,5 @@
-//! The settings nektar starts `flm serve` with. They live in nektar's config file
-//! (`~/.config/nektar/config.toml`), in its `[flm_serve]` table:
+//! The settings nektar starts the model runners' servers with, `flm serve` and llama.cpp's
+//! `llama-server`. They live in nektar's config file (`~/.config/nektar/config.toml`):
 //!
 //! ```toml
 //! [flm_serve]
@@ -8,17 +8,25 @@
 //! ctx_len = 32768                    # --ctx-len; absent: the model's own
 //! power_mode = "balanced"            # --pmode; absent: FLM's default, performance
 //! extra_args = "--prefix-slots 16"   # any other options, as a shell would split them
+//!
+//! [llama_server]
+//! start = true                       # start llama-server with nektar
+//! command = "/opt/llama/llama-server"  # absent: llama-server, wherever PATH finds it
+//! models_dir = "/data/llama-models"  # nektar's llama.cpp models; absent: ~/.local/share/nektar/models
+//! idle_minutes = 30                  # free a model's memory after this long unused; absent: never
+//! extra_args = "-ngl 99"             # any other options, as a shell would split them
+//! url = "http://127.0.0.1:18080"     # a llama-server started elsewhere, which nektar leaves alone
 //! ```
 //!
-//! Saving rewrites only that table, so the file's other tables and comments stay.
+//! Saving rewrites only the one table, so the file's other tables and comments stay.
 
 use std::fs;
 use std::io;
 use std::path::Path;
 
 use serde::Serialize;
-use serde_json::Value;
-use toml_edit::{DocumentMut, Item, value};
+use serde_json::{Map, Value};
+use toml_edit::{DocumentMut, Item, TableLike, value};
 
 /// FLM's power modes (`--pmode`).
 pub const POWER_MODES: [&str; 4] = ["powersaver", "balanced", "performance", "turbo"];
@@ -26,6 +34,17 @@ pub const POWER_MODES: [&str; 4] = ["powersaver", "balanced", "performance", "tu
 const MAX_CTX_LEN: u32 = 1 << 20;
 const TABLE: &str = "flm_serve";
 const KEYS: [&str; 5] = ["start", "model", "ctx_len", "power_mode", "extra_args"];
+const LLAMA_TABLE: &str = "llama_server";
+const LLAMA_KEYS: [&str; 6] = [
+    "start",
+    "command",
+    "models_dir",
+    "idle_minutes",
+    "extra_args",
+    "url",
+];
+/// The longest idle time, in minutes: a week.
+const MAX_IDLE_MINUTES: u32 = 7 * 24 * 60;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ServeSettings {
@@ -57,34 +76,13 @@ impl ServeSettings {
     /// The settings the page sent, checked. A field left out keeps its default; `null` or an
     /// empty string means none.
     pub fn from_json(json: &Value) -> Result<Self, String> {
-        let Some(fields) = json.as_object() else {
-            return Err("Expected the settings as a JSON object.".into());
-        };
-        let text = |key: &str| match fields.get(key) {
-            None | Some(Value::Null) => Ok(None),
-            Some(Value::String(s)) => Ok(Some(s.trim().to_owned()).filter(|s| !s.is_empty())),
-            Some(_) => Err(format!("{key} must be text")),
-        };
-        let start = match fields.get("start") {
-            None => true,
-            Some(Value::Bool(start)) => *start,
-            Some(_) => return Err("start must be true or false".into()),
-        };
-        let ctx_len = match fields.get("ctx_len") {
-            None | Some(Value::Null) => None,
-            Some(number) => Some(
-                number
-                    .as_u64()
-                    .and_then(|n| u32::try_from(n).ok())
-                    .ok_or("ctx_len must be a whole number")?,
-            ),
-        };
+        let fields = JsonFields::of(json)?;
         let settings = Self {
-            start,
-            model: text("model")?,
-            ctx_len,
-            power_mode: text("power_mode")?,
-            extra_args: text("extra_args")?.unwrap_or_default(),
+            start: fields.flag("start", true)?,
+            model: fields.text("model")?,
+            ctx_len: fields.number("ctx_len")?,
+            power_mode: fields.text("power_mode")?,
+            extra_args: fields.text("extra_args")?.unwrap_or_default(),
         };
         settings.check()?;
         Ok(settings)
@@ -119,19 +117,12 @@ impl ServeSettings {
     /// The extra arguments, split as a shell would. Options nektar sets itself (the port, and
     /// those the settings have fields for) aren't allowed.
     fn extra_words(&self) -> Result<Vec<String>, String> {
-        let words = shell_words::split(&self.extra_args)
-            .map_err(|_| "The extra arguments have an unclosed quote.".to_owned())?;
-        for word in &words {
-            let option = word.split('=').next().unwrap_or_default();
-            let field = match option {
-                "-p" | "--port" => "Nektar sets the port, from FLM's address",
-                "-c" | "--ctx-len" => "Set the context length above instead",
-                "--pmode" => "Set the power mode above instead",
-                _ => continue,
-            };
-            return Err(format!("{option} can't be an extra argument. {field}."));
-        }
-        Ok(words)
+        extra_words(&self.extra_args, |option| match option {
+            "-p" | "--port" => Some("Nektar sets the port, from FLM's address"),
+            "-c" | "--ctx-len" => Some("Set the context length above instead"),
+            "--pmode" => Some("Set the power mode above instead"),
+            _ => None,
+        })
     }
 
     /// The `flm` command's arguments for flm serve on `port`.
@@ -153,44 +144,16 @@ impl ServeSettings {
 
 /// The settings in the config file at `path`; the defaults while there is none.
 pub fn read(path: &Path) -> Result<ServeSettings, String> {
-    let Some(doc) = read_document(path)? else {
-        return Ok(ServeSettings::default());
-    };
-    let Some(table) = doc.get(TABLE) else {
-        return Ok(ServeSettings::default());
-    };
-    let wrong = |key: &str, kind: &str| format!("{}: {TABLE}.{key} must be {kind}", path.display());
-    let table = table
-        .as_table_like()
-        .ok_or_else(|| format!("{}: {TABLE} must be a table", path.display()))?;
-    let text = |key: &str| match table.get(key) {
-        None => Ok(None),
-        Some(item) => item
-            .as_str()
-            .map(|s| Some(s.trim().to_owned()).filter(|s| !s.is_empty()))
-            .ok_or_else(|| wrong(key, "text")),
-    };
-    let start = match table.get("start") {
-        None => true,
-        Some(item) => item
-            .as_bool()
-            .ok_or_else(|| wrong("start", "true or false"))?,
-    };
-    let ctx_len = match table.get("ctx_len") {
-        None => None,
-        Some(item) => Some(
-            item.as_integer()
-                .and_then(|n| u32::try_from(n).ok())
-                .ok_or_else(|| wrong("ctx_len", "a whole number"))?,
-        ),
-    };
-    let settings = ServeSettings {
-        start,
-        model: text("model")?,
-        ctx_len,
-        power_mode: text("power_mode")?,
-        extra_args: text("extra_args")?.unwrap_or_default(),
-    };
+    let settings = read_table(path, TABLE, |fields| {
+        Ok(ServeSettings {
+            start: fields.flag("start", true)?,
+            model: fields.text("model")?,
+            ctx_len: fields.number("ctx_len")?,
+            power_mode: fields.text("power_mode")?,
+            extra_args: fields.text("extra_args")?.unwrap_or_default(),
+        })
+    })?
+    .unwrap_or_default();
     settings
         .check()
         .map_err(|why| format!("{}: {why}", path.display()))?;
@@ -199,29 +162,330 @@ pub fn read(path: &Path) -> Result<ServeSettings, String> {
 
 /// Saves the settings in the config file at `path`, leaving the rest of the file as it is.
 pub fn write(path: &Path, settings: &ServeSettings) -> Result<(), String> {
-    let name = path.display();
+    write_table(
+        path,
+        TABLE,
+        &KEYS,
+        vec![
+            ("start", Some(value(settings.start))),
+            ("model", settings.model.as_deref().map(value)),
+            ("ctx_len", settings.ctx_len.map(|n| value(i64::from(n)))),
+            ("power_mode", settings.power_mode.as_deref().map(value)),
+            ("extra_args", non_empty(&settings.extra_args).map(value)),
+        ],
+    )
+}
+
+/// The settings nektar starts llama.cpp's `llama-server` with, as a router.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LlamaSettings {
+    /// start llama-server with nektar
+    pub start: bool,
+    /// the `llama-server` command; none: llama-server, wherever PATH finds it
+    pub command: Option<String>,
+    /// where nektar keeps its llama.cpp models; none: the default folder
+    pub models_dir: Option<String>,
+    /// `--sleep-idle-seconds`, in minutes: a model unused this long leaves memory; none: never
+    pub idle_minutes: Option<u32>,
+    /// any other options for llama-server, as a shell would split them
+    pub extra_args: String,
+    /// a llama-server started elsewhere, which nektar uses and leaves alone; read at start
+    pub url: Option<String>,
+}
+
+impl Default for LlamaSettings {
+    fn default() -> Self {
+        Self {
+            start: true,
+            command: None,
+            models_dir: None,
+            idle_minutes: None,
+            extra_args: String::new(),
+            url: None,
+        }
+    }
+}
+
+/// The command when the settings name none.
+pub const LLAMA_SERVER: &str = "llama-server";
+
+impl LlamaSettings {
+    /// The settings the page sent, checked, as [`ServeSettings::from_json`] reads them.
+    pub fn from_json(json: &Value) -> Result<Self, String> {
+        let fields = JsonFields::of(json)?;
+        let settings = Self {
+            start: fields.flag("start", true)?,
+            command: fields.text("command")?,
+            models_dir: fields.text("models_dir")?,
+            idle_minutes: fields.number("idle_minutes")?,
+            extra_args: fields.text("extra_args")?.unwrap_or_default(),
+            url: fields.text("url")?,
+        };
+        settings.check()?;
+        Ok(settings)
+    }
+
+    /// Whether the settings make sense; if not, why not.
+    pub fn check(&self) -> Result<(), String> {
+        if let Some(dir) = &self.models_dir
+            && !Path::new(dir).is_absolute()
+        {
+            return Err(format!(
+                "The models folder must be a full path, from /: {dir:?}"
+            ));
+        }
+        if let Some(minutes) = self.idle_minutes
+            && !(1..=MAX_IDLE_MINUTES).contains(&minutes)
+        {
+            return Err(format!(
+                "The idle time must be between 1 and {MAX_IDLE_MINUTES} minutes."
+            ));
+        }
+        if let Some(url) = &self.url {
+            let parsed = url::Url::parse(url).map_err(|e| format!("{url:?} is not a URL: {e}"))?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return Err(format!("{url:?} is not an http:// or https:// address"));
+            }
+        }
+        self.extra_words()?;
+        Ok(())
+    }
+
+    /// The command: the settings', else llama-server.
+    pub fn command(&self) -> &str {
+        self.command.as_deref().unwrap_or(LLAMA_SERVER)
+    }
+
+    /// The extra arguments, split as a shell would. Options nektar sets itself, which make the
+    /// server the router nektar talks to, aren't allowed.
+    fn extra_words(&self) -> Result<Vec<String>, String> {
+        extra_words(&self.extra_args, |option| match option {
+            "--port" | "--host" => Some("Nektar sets the address it answers on"),
+            "-m" | "--model" | "-hf" | "-hfr" | "--hf-repo" | "--no-models-autoload" => {
+                Some("Nektar gives llama-server its models")
+            }
+            "--api-key" | "--api-key-file" => Some("Nektar talks to llama-server without a key"),
+            "--sleep-idle-seconds" => Some("Set the idle time above instead"),
+            _ if option.starts_with("--models-") => Some("Nektar gives llama-server its models"),
+            _ => None,
+        })
+    }
+
+    /// llama-server's arguments for a router on `port`, with nektar's presets.
+    pub fn args(&self, port: u16, presets: &Path) -> Vec<String> {
+        let mut args: Vec<String> = [
+            "--models-preset",
+            &presets.to_string_lossy(),
+            "--models-max",
+            "1",
+            "--no-models-autoload",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+        ]
+        .map(str::to_owned)
+        .into();
+        if let Some(minutes) = self.idle_minutes {
+            let seconds = u64::from(minutes) * 60;
+            args.extend(["--sleep-idle-seconds".to_owned(), seconds.to_string()]);
+        }
+        // checked when the settings were read
+        args.extend(self.extra_words().unwrap_or_default());
+        args
+    }
+}
+
+/// llama-server's settings in the config file at `path`; the defaults while there are none.
+pub fn read_llama(path: &Path) -> Result<LlamaSettings, String> {
+    let settings = read_table(path, LLAMA_TABLE, |fields| {
+        Ok(LlamaSettings {
+            start: fields.flag("start", true)?,
+            command: fields.text("command")?,
+            models_dir: fields.text("models_dir")?,
+            idle_minutes: fields.number("idle_minutes")?,
+            extra_args: fields.text("extra_args")?.unwrap_or_default(),
+            url: fields.text("url")?,
+        })
+    })?
+    .unwrap_or_default();
+    settings
+        .check()
+        .map_err(|why| format!("{}: {why}", path.display()))?;
+    Ok(settings)
+}
+
+/// Saves llama-server's settings in the config file at `path`, leaving the rest as it is.
+pub fn write_llama(path: &Path, settings: &LlamaSettings) -> Result<(), String> {
+    write_table(
+        path,
+        LLAMA_TABLE,
+        &LLAMA_KEYS,
+        vec![
+            ("start", Some(value(settings.start))),
+            ("command", settings.command.as_deref().map(value)),
+            ("models_dir", settings.models_dir.as_deref().map(value)),
+            (
+                "idle_minutes",
+                settings.idle_minutes.map(|n| value(i64::from(n))),
+            ),
+            ("extra_args", non_empty(&settings.extra_args).map(value)),
+            ("url", settings.url.as_deref().map(value)),
+        ],
+    )
+}
+
+fn non_empty(text: &str) -> Option<&str> {
+    Some(text).filter(|s| !s.is_empty())
+}
+
+/// Extra arguments, split as a shell would; `refused` says why an option can't be one.
+fn extra_words(
+    extra_args: &str,
+    refused: impl Fn(&str) -> Option<&'static str>,
+) -> Result<Vec<String>, String> {
+    let words = shell_words::split(extra_args)
+        .map_err(|_| "The extra arguments have an unclosed quote.".to_owned())?;
+    for word in &words {
+        let option = word.split('=').next().unwrap_or_default();
+        if let Some(why) = refused(option) {
+            return Err(format!("{option} can't be an extra argument. {why}."));
+        }
+    }
+    Ok(words)
+}
+
+/// The settings the page sent: a field left out keeps its default; `null` or an empty string
+/// means none.
+struct JsonFields<'a>(&'a Map<String, Value>);
+
+impl<'a> JsonFields<'a> {
+    fn of(json: &'a Value) -> Result<Self, String> {
+        json.as_object()
+            .map(Self)
+            .ok_or_else(|| "Expected the settings as a JSON object.".to_owned())
+    }
+
+    fn text(&self, key: &str) -> Result<Option<String>, String> {
+        match self.0.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s.trim().to_owned()).filter(|s| !s.is_empty())),
+            Some(_) => Err(format!("{key} must be text")),
+        }
+    }
+
+    fn flag(&self, key: &str, default: bool) -> Result<bool, String> {
+        match self.0.get(key) {
+            None => Ok(default),
+            Some(Value::Bool(flag)) => Ok(*flag),
+            Some(_) => Err(format!("{key} must be true or false")),
+        }
+    }
+
+    fn number(&self, key: &str) -> Result<Option<u32>, String> {
+        match self.0.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(number) => number
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .map(Some)
+                .ok_or_else(|| format!("{key} must be a whole number")),
+        }
+    }
+}
+
+/// A table of the config file, as it was read.
+struct TomlFields<'a> {
+    table: &'a dyn TableLike,
+    /// `path: table`, for messages
+    at: String,
+}
+
+impl TomlFields<'_> {
+    fn wrong(&self, key: &str, kind: &str) -> String {
+        format!("{}.{key} must be {kind}", self.at)
+    }
+
+    fn text(&self, key: &str) -> Result<Option<String>, String> {
+        match self.table.get(key) {
+            None => Ok(None),
+            Some(item) => item
+                .as_str()
+                .map(|s| Some(s.trim().to_owned()).filter(|s| !s.is_empty()))
+                .ok_or_else(|| self.wrong(key, "text")),
+        }
+    }
+
+    fn flag(&self, key: &str, default: bool) -> Result<bool, String> {
+        match self.table.get(key) {
+            None => Ok(default),
+            Some(item) => item
+                .as_bool()
+                .ok_or_else(|| self.wrong(key, "true or false")),
+        }
+    }
+
+    fn number(&self, key: &str) -> Result<Option<u32>, String> {
+        match self.table.get(key) {
+            None => Ok(None),
+            Some(item) => item
+                .as_integer()
+                .and_then(|n| u32::try_from(n).ok())
+                .map(Some)
+                .ok_or_else(|| self.wrong(key, "a whole number")),
+        }
+    }
+}
+
+/// Reads table `name` of the config file at `path`; None when there is no file or no table.
+fn read_table<T>(
+    path: &Path,
+    name: &str,
+    read: impl FnOnce(&TomlFields) -> Result<T, String>,
+) -> Result<Option<T>, String> {
+    let Some(doc) = read_document(path)? else {
+        return Ok(None);
+    };
+    let Some(table) = doc.get(name) else {
+        return Ok(None);
+    };
+    let table = table
+        .as_table_like()
+        .ok_or_else(|| format!("{}: {name} must be a table", path.display()))?;
+    read(&TomlFields {
+        table,
+        at: format!("{}: {name}", path.display()),
+    })
+    .map(Some)
+}
+
+/// Sets table `name`'s values in the config file at `path` (None takes a key away), in the
+/// order of `keys`, and leaves the rest of the file as it is.
+fn write_table(
+    path: &Path,
+    name: &str,
+    keys: &[&str],
+    values: Vec<(&str, Option<Item>)>,
+) -> Result<(), String> {
+    let shown = path.display();
     let mut doc = read_document(path)?.unwrap_or_default();
     let table = doc
-        .entry(TABLE)
+        .entry(name)
         .or_insert(toml_edit::table())
         .as_table_mut()
-        .ok_or_else(|| format!("{name}: {TABLE} must be a table"))?;
-    table["start"] = value(settings.start);
-    let mut set = |key: &str, item: Option<Item>| match item {
-        Some(item) => table[key] = item,
-        None => drop(table.remove(key)),
-    };
-    set("model", settings.model.as_deref().map(value));
-    set("ctx_len", settings.ctx_len.map(|n| value(i64::from(n))));
-    set("power_mode", settings.power_mode.as_deref().map(value));
-    let extra = Some(settings.extra_args.as_str()).filter(|s| !s.is_empty());
-    set("extra_args", extra.map(value));
+        .ok_or_else(|| format!("{shown}: {name} must be a table"))?;
+    for (key, item) in values {
+        match item {
+            Some(item) => table[key] = item,
+            None => drop(table.remove(key)),
+        }
+    }
     // in the settings' order, whichever was set first (keys nektar doesn't know go last)
-    let rank = |key: &toml_edit::Key| KEYS.iter().position(|k| *k == key.get());
+    let rank = |key: &toml_edit::Key| keys.iter().position(|k| *k == key.get());
     table.sort_values_by(|a, _, b, _| {
         rank(a)
-            .unwrap_or(KEYS.len())
-            .cmp(&rank(b).unwrap_or(KEYS.len()))
+            .unwrap_or(keys.len())
+            .cmp(&rank(b).unwrap_or(keys.len()))
     });
 
     let folder = path.parent().unwrap_or(Path::new("."));
@@ -229,8 +493,8 @@ pub fn write(path: &Path, settings: &ServeSettings) -> Result<(), String> {
     // a new file in place of the old, so a crash can't leave half of one
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".new");
-    fs::write(&temporary, doc.to_string()).map_err(|e| format!("{name}: {e}"))?;
-    fs::rename(&temporary, path).map_err(|e| format!("{name}: {e}"))
+    fs::write(&temporary, doc.to_string()).map_err(|e| format!("{shown}: {e}"))?;
+    fs::rename(&temporary, path).map_err(|e| format!("{shown}: {e}"))
 }
 
 fn read_document(path: &Path) -> Result<Option<DocumentMut>, String> {
@@ -380,5 +644,106 @@ mod tests {
             ServeSettings::default().args(1234),
             ["serve", "--port", "1234"]
         );
+    }
+
+    fn llama_settings() -> LlamaSettings {
+        LlamaSettings {
+            start: false,
+            command: Some("/opt/llama/bin/llama-server".into()),
+            models_dir: Some("/data/llama models".into()),
+            idle_minutes: Some(30),
+            extra_args: "-ngl 99 --flash-attn on".into(),
+            url: None,
+        }
+    }
+
+    #[test]
+    fn llama_server_s_settings_read_back_beside_flm_serve_s() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        assert_eq!(read_llama(&path).unwrap(), LlamaSettings::default());
+        write(&path, &settings()).unwrap();
+        write_llama(&path, &llama_settings()).unwrap();
+        assert_eq!(read(&path).unwrap(), settings());
+        assert_eq!(read_llama(&path).unwrap(), llama_settings());
+
+        write_llama(&path, &LlamaSettings::default()).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.ends_with("[llama_server]\nstart = true\n"), "{text}");
+        assert_eq!(read(&path).unwrap(), settings());
+
+        std::fs::write(&path, "[llama_server]\nurl = \"http://127.0.0.1:18080\"\n").unwrap();
+        let external = read_llama(&path).unwrap();
+        assert_eq!(external.url.as_deref(), Some("http://127.0.0.1:18080"));
+        std::fs::write(&path, "[llama_server]\nidle_minutes = 0\n").unwrap();
+        assert!(read_llama(&path).unwrap_err().contains("idle time"));
+    }
+
+    #[test]
+    fn the_page_s_llama_settings_are_checked() {
+        let from = |v: Value| LlamaSettings::from_json(&v);
+        assert_eq!(
+            from(
+                json!({"start": false, "command": "/opt/llama/bin/llama-server",
+                        "models_dir": "/data/llama models", "idle_minutes": 30,
+                        "extra_args": "-ngl 99 --flash-attn on"})
+            ),
+            Ok(llama_settings())
+        );
+        assert_eq!(
+            from(json!({"command": "", "models_dir": null})),
+            Ok(LlamaSettings::default())
+        );
+        assert!(
+            from(json!({"models_dir": "models"}))
+                .unwrap_err()
+                .contains("full path")
+        );
+        assert!(from(json!({"idle_minutes": 0})).is_err());
+        assert!(from(json!({"url": "ftp://x"})).is_err());
+        for refused in [
+            "--port 9",
+            "--host=0.0.0.0",
+            "--models-max 2",
+            "--models-preset x.ini",
+            "--no-models-autoload",
+            "-m model.gguf",
+            "--api-key k",
+            "--sleep-idle-seconds 5",
+        ] {
+            let why = from(json!({ "extra_args": refused })).unwrap_err();
+            assert!(
+                why.contains("can't be an extra argument"),
+                "{refused}: {why}"
+            );
+        }
+    }
+
+    #[test]
+    fn llama_server_s_arguments() {
+        let presets = Path::new("/state/llama-models.ini");
+        assert_eq!(
+            llama_settings().args(41000, presets),
+            [
+                "--models-preset",
+                "/state/llama-models.ini",
+                "--models-max",
+                "1",
+                "--no-models-autoload",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "41000",
+                "--sleep-idle-seconds",
+                "1800",
+                "-ngl",
+                "99",
+                "--flash-attn",
+                "on"
+            ]
+        );
+        assert_eq!(LlamaSettings::default().args(1, presets).len(), 9);
+        assert_eq!(LlamaSettings::default().command(), "llama-server");
+        assert_eq!(llama_settings().command(), "/opt/llama/bin/llama-server");
     }
 }

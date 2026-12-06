@@ -93,6 +93,12 @@ impl Runners {
         self.llama.as_ref()
     }
 
+    /// Holds back requests that would switch between the runners, or load a model, while the
+    /// guard lives: as llama-server starts again.
+    pub async fn hold(&self) -> tokio::sync::MutexGuard<'_, Option<Runner>> {
+        self.active.lock().await
+    }
+
     /// llama.cpp's models, listed now, as the page sees them.
     pub async fn list_llama(&self) -> Result<Vec<Value>, String> {
         let raw = self.raw_llama_models().await?;
@@ -150,6 +156,8 @@ impl Runners {
                 Ok(0.0)
             }
             Runner::Llama => {
+                // after a restart, llama-server takes a moment to answer
+                app.llama_serve.wait_ready().await;
                 if app.flm_serve.holds_model() == Some(true)
                     && let Err(why) = app.flm_serve.empty(&app.library).await
                 {
@@ -190,7 +198,10 @@ impl Runners {
         };
         let held = models.iter().any(|m| {
             m["id"] == model
-                && matches!(load_state(m), Some(LoadState::Loaded | LoadState::Loading))
+                && matches!(
+                    load_state(m),
+                    Some(LoadState::Loaded | LoadState::Loading | LoadState::Sleeping)
+                )
         });
         if held {
             self.unload_llama(None).await
@@ -220,7 +231,7 @@ impl Runners {
             .raw_llama_models()
             .await
             .map_err(|why| upstream.unreachable_message(why))?;
-        let Some(state) = models
+        let Some(mut state) = models
             .iter()
             .find(|m| m["id"] == model)
             .and_then(load_state)
@@ -229,6 +240,11 @@ impl Runners {
         };
         if state == LoadState::Loaded {
             return Ok(0.0);
+        }
+        if state == LoadState::Sleeping {
+            // it wakes by itself on a request, but untimed: it's stopped and loaded instead
+            self.unload_llama(None).await?;
+            state = LoadState::Unloaded;
         }
         self.unload_llama(Some(model)).await?;
 
@@ -285,7 +301,12 @@ impl Runners {
         let in_memory = |models: &[Value]| -> Vec<String> {
             models
                 .iter()
-                .filter(|m| matches!(load_state(m), Some(LoadState::Loaded | LoadState::Loading)))
+                .filter(|m| {
+                    matches!(
+                        load_state(m),
+                        Some(LoadState::Loaded | LoadState::Loading | LoadState::Sleeping)
+                    )
+                })
                 .filter_map(|m| m["id"].as_str())
                 .filter(|id| Some(*id) != keep)
                 .map(str::to_owned)
@@ -325,6 +346,9 @@ enum LoadState {
     Unloaded,
     Loading,
     Loaded,
+    /// loaded, then idle long enough (`--sleep-idle-seconds`) that its memory was freed; a
+    /// request wakes it
+    Sleeping,
     /// unloaded, after a load that failed
     Failed,
 }
@@ -335,6 +359,7 @@ fn load_state(model: &Value) -> Option<LoadState> {
     Some(match status["value"].as_str()? {
         "loaded" => LoadState::Loaded,
         "loading" => LoadState::Loading,
+        "sleeping" => LoadState::Sleeping,
         _ if status["failed"] == true => LoadState::Failed,
         _ => LoadState::Unloaded,
     })
@@ -477,6 +502,10 @@ mod tests {
         assert_eq!(
             load_state(&router_model("a", "unloaded", "")),
             Some(LoadState::Unloaded)
+        );
+        assert_eq!(
+            load_state(&router_model("a", "sleeping", "")),
+            Some(LoadState::Sleeping)
         );
         let mut failed = router_model("a", "unloaded", "");
         failed["status"]["failed"] = json!(true);
