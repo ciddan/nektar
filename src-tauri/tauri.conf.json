@@ -18,12 +18,39 @@
     "windows": []
   },
   "bundle": {
+    "active": true,
+    "targets": [
+      "rpm",
+      "appimage"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/64x64.png",
       "icons/128x128.png",
       "icons/256x256.png",
       "icons/512x512.png"
-    ]
+    ],
+    "category": "Utility",
+    "shortDescription": "A light chat app for FastFlowLM",
+    "longDescription": "Nektar chats with the models FastFlowLM runs on AMD Ryzen AI NPUs. It talks to flm serve, which runs separately, and manages FastFlowLM's models with the flm command.",
+    "publisher": "Mikael Selander",
+    "copyright": "Copyright 2026 Mikael Selander",
+    "license": "Apache-2.0",
+    "licenseFile": "../LICENSE",
+    "homepage": "https://github.com/ciddan/nektar",
+    "resources": {
+      "../LICENSE": "LICENSE",
+      "../NOTICE": "NOTICE",
+      "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
+      "../licenses/RUST-DEPENDENCIES.md": "licenses/RUST-DEPENDENCIES.md",
+      "../licenses/AWS-LC.txt": "licenses/AWS-LC.txt",
+      "../licenses/OFL-1.1-Bytesized.txt": "licenses/OFL-1.1-Bytesized.txt",
+      "../licenses/OFL-1.1-Figtree.txt": "licenses/OFL-1.1-Figtree.txt"
+    },
+    "linux": {
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    }
   }
 }

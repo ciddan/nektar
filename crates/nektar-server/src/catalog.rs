@@ -19,6 +19,9 @@ pub const BUILTIN_MODEL_LIST: &str = "/opt/fastflowlm/share/flm/model_list.json"
 /// Catalog entries by tag (`family:size`).
 pub type Entries = Map<String, Value>;
 
+/// The user catalog's usual place, under the home folder: where `flm-add` keeps it.
+const USER_MODEL_LIST: &str = ".config/flm/model_list.json";
+
 /// Where the `flm` command looks for its catalog and its models: `FLM_CONFIG_PATH` and
 /// `FLM_MODEL_PATH`. nektar reads the same ones, and passes them on to the commands it runs.
 #[derive(Clone, Debug, Default)]
@@ -36,11 +39,39 @@ impl FlmPaths {
                 .filter(|p| !p.is_empty())
                 .map(PathBuf::from)
         };
+        Self::from_vars(
+            var("FLM_CONFIG_PATH"),
+            var("FLM_MODEL_PATH"),
+            var("HOME").as_deref(),
+        )
+    }
+
+    /// FLM reads a user catalog only when `FLM_CONFIG_PATH` names it, which a shell's startup
+    /// files usually do. An app started from the desktop menu reads none of them, and FLM's
+    /// built-in catalog doesn't name the models added to the user's. So without the variable,
+    /// a catalog in the usual place is the one nektar uses and gives the `flm` commands.
+    fn from_vars(
+        config: Option<PathBuf>,
+        model_root: Option<PathBuf>,
+        home: Option<&Path>,
+    ) -> Self {
+        let usual = || {
+            home.map(|home| home.join(USER_MODEL_LIST))
+                .filter(|path| is_catalog(path))
+        };
         Self {
-            config: var("FLM_CONFIG_PATH"),
-            model_root: var("FLM_MODEL_PATH"),
+            config: config.or_else(usual),
+            model_root,
         }
     }
+}
+
+/// The file is a catalog: JSON with its models by family.
+fn is_catalog(path: &Path) -> bool {
+    fs::read(path)
+        .ok()
+        .and_then(|data| serde_json::from_slice::<Value>(&data).ok())
+        .is_some_and(|catalog| catalog.get("models").is_some_and(Value::is_object))
 }
 
 /// FLM's built-in catalog, then the user catalog `flm-add` writes (FLM reads it only when
@@ -268,5 +299,28 @@ mod tests {
         fs::write(&list, r#"{"models": {"b": {"2b": {"name": "B"}}}}"#).unwrap();
         let read = catalog.entries();
         assert!(read.contains_key("b:2b") && !read.contains_key("a:1b"));
+    }
+
+    #[test]
+    fn the_user_catalog_in_its_usual_place_stands_in_for_flm_config_path() {
+        let home = std::env::temp_dir().join(format!("nektar-home-{}", std::process::id()));
+        let list = home.join(USER_MODEL_LIST);
+        fs::create_dir_all(list.parent().unwrap()).unwrap();
+
+        // nothing there: FLM's built-in catalog
+        assert_eq!(FlmPaths::from_vars(None, None, Some(&home)).config, None);
+        // not a catalog
+        fs::write(&list, "{\"model_path\": \"models\"}").unwrap();
+        assert_eq!(FlmPaths::from_vars(None, None, Some(&home)).config, None);
+
+        fs::write(&list, r#"{"model_path": "models", "models": {}}"#).unwrap();
+        assert_eq!(
+            FlmPaths::from_vars(None, None, Some(&home)).config,
+            Some(list)
+        );
+        // the variable, when set, wins
+        let named = PathBuf::from("/elsewhere/model_list.json");
+        let paths = FlmPaths::from_vars(Some(named.clone()), None, Some(&home));
+        assert_eq!(paths.config, Some(named));
     }
 }

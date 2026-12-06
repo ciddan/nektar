@@ -30,6 +30,8 @@ pub type Inventory = Map<String, Value>;
 pub struct ModelLibrary {
     executable: String,
     paths: FlmPaths,
+    /// XRT's setup, where this process's environment lacks it (xrt.rs)
+    xrt: Vec<(&'static str, std::ffi::OsString)>,
     cache: Mutex<Cache>,
     /// what `flm version` last printed
     version: std::sync::Mutex<Option<String>>,
@@ -49,6 +51,7 @@ impl ModelLibrary {
         Self {
             executable: executable.into(),
             paths,
+            xrt: crate::xrt::setup(),
             cache: Mutex::new(cache),
             version: std::sync::Mutex::new(None),
         }
@@ -62,10 +65,12 @@ impl ModelLibrary {
         &self.paths
     }
 
-    /// The `flm` command with ARGS, seeing the catalog and models nektar sees.
+    /// The `flm` command with ARGS, seeing the catalog and models nektar sees, and XRT's
+    /// libraries.
     pub fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(&self.executable);
         command.args(args).stdin(Stdio::null());
+        command.envs(self.xrt.iter().map(|(name, value)| (name, value)));
         if let Some(config) = &self.paths.config {
             command.env("FLM_CONFIG_PATH", config);
         }

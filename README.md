@@ -38,6 +38,26 @@ cargo run --release -p nektar-server
 Both release binaries embed the page built into `web/dist/`. The desktop app runs one instance
 per port. Starting it again on the same port brings the existing window forward.
 
+To install the desktop app, build its RPM and AppImage, then install the RPM (or run the
+AppImage as it is). FastFlowLM is a separate install that the app finds; it isn't bundled.
+
+```bash
+pnpm --dir web tauri build                 # target/release/bundle/rpm/ and appimage/
+sudo dnf install target/release/bundle/rpm/Nektar-0.1.0-1.x86_64.rpm
+```
+
+`flm` needs XRT's libraries, which a terminal gets from XRT's `setup.sh` or the shell's startup
+files, but an app started from the desktop menu doesn't. Where they're missing, Nektar does
+what `setup.sh` does for the `flm` commands it runs: it sets `XILINX_XRT` to `/opt/xilinx/xrt`
+and puts its `lib` folder first in `LD_LIBRARY_PATH`. To use XRT from elsewhere, set
+`XILINX_XRT`.
+
+The same goes for `FLM_CONFIG_PATH`, which names the user catalog (`~/.config/flm/model_list.json`,
+where `flm-add` keeps added models). Without it, FLM reads only its built-in catalog and doesn't
+see the models added to yours. When it isn't set and that file is a catalog, Nektar uses it,
+and passes it to the `flm` commands it runs. `flm serve` is yours to start, so start it with the
+same `FLM_CONFIG_PATH`, as a shell that sets it does.
+
 The following flags apply to `nektar-server`. Both binaries read the environment variables
 listed here and `NEKTAR_API_KEY` if `flm serve` requires a key.
 

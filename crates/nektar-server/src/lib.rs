@@ -24,6 +24,7 @@ mod routes;
 mod system;
 mod upstream;
 mod web;
+mod xrt;
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
