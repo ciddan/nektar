@@ -30,7 +30,12 @@ const IDENTIFIER: &str = "io.github.ciddan.nektar";
 struct Server(Mutex<Option<Running>>);
 
 fn main() {
-    let config = Config::from_env();
+    // The app starts flm serve when it isn't running (as the user's settings say), and stops it
+    // on exit if it started it.
+    let config = Config::from_env().map(|config| Config {
+        start_flm: true,
+        ..config
+    });
     // One app for each port: a second launch on the same one brings this window forward and
     // goes, before it starts anything. (On another port, it's a separate app.)
     let instance = format!("{IDENTIFIER}.Port{}", config.as_ref().map_or(0, |c| c.port));
@@ -61,6 +66,7 @@ fn main() {
                 Ok(server) => {
                     open_window(app.handle(), &server)?;
                     app.manage(Server(Mutex::new(Some(server))));
+                    quit_when_asked(app.handle());
                 }
                 Err(message) => cannot_start(app.handle(), message),
             }
@@ -71,7 +77,8 @@ fn main() {
 
     app.run(|app, event| {
         if let RunEvent::Exit = event {
-            // Stop a model download cleanly, so flm leaves no half-written files behind.
+            // Stop a model download cleanly, so flm leaves no half-written files behind; and stop
+            // flm serve, if the app started it.
             let server = app
                 .try_state::<Server>()
                 .and_then(|s| s.0.lock().unwrap().take());
@@ -79,6 +86,26 @@ fn main() {
                 tauri::async_runtime::block_on(server.shutdown());
             }
         }
+    });
+}
+
+/// Quits as the window's close button does, on SIGTERM (as when the user logs out) or SIGINT, so
+/// the server stops what it started.
+fn quit_when_asked(app: &AppHandle) {
+    use tokio::signal::unix::{SignalKind, signal};
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let (Ok(mut terminate), Ok(mut interrupt)) = (
+            signal(SignalKind::terminate()),
+            signal(SignalKind::interrupt()),
+        ) else {
+            return;
+        };
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+        app.exit(0);
     });
 }
 

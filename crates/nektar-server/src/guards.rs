@@ -138,6 +138,15 @@ pub fn has_page_header(headers: &HeaderMap) -> bool {
     headers.get("x-nektar-ui").is_some_and(|v| v == "1")
 }
 
+/// A change from the page: its own header, with a JSON body.
+pub fn is_page_change(headers: &HeaderMap) -> bool {
+    let json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("application/json"));
+    has_page_header(headers) && json
+}
+
 /// The 403 for a request that isn't from the page.
 pub fn not_from_page() -> Response {
     reply(

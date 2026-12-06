@@ -6,19 +6,21 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::chat::chat;
 use crate::flm::{context_tokens, filter_models};
-use crate::guards::{check_api_caller, is_from_page, not_from_page, session_auth};
+use crate::flm_serve::StartError;
+use crate::guards::{check_api_caller, is_from_page, is_page_change, not_from_page, session_auth};
 use crate::json::{self, reply};
 use crate::responses::responses;
+use crate::serve_settings::ServeSettings;
 use crate::upstream::relay;
 use crate::web::WebError;
 use crate::{App, models, page, system};
@@ -42,6 +44,9 @@ pub fn router(app: Arc<App>) -> Router {
             get(models::pull).post(models::pull).delete(models::pull),
         )
         .route("/flm/remove", get(models::remove).post(models::remove))
+        .route("/flm/serve", get(serve_status))
+        .route("/flm/serve/settings", post(save_serve_settings))
+        .route("/flm/serve/restart", post(restart_flm_serve))
         .fallback(static_page)
         .layer(middleware::from_fn(check_api_caller))
         // Each route sets its own limit.
@@ -130,7 +135,8 @@ async fn health(
     }
 
     let model = app.activity.model();
-    let context = context_tokens(app.config.ctx, model.as_deref(), &app.catalog.entries());
+    let ctx = app.flm_serve.ctx_len().map_or(app.config.ctx, u64::from);
+    let context = context_tokens(ctx, model.as_deref(), &app.catalog.entries());
     let mut health = json!({
         "status": "ok", "arch": "FastFlowLM", "model": model, "context_tokens": context,
         "kv_slots": 1, "context_compaction": false, "scheduler": app.activity.scheduler(),
@@ -151,6 +157,80 @@ async fn health(
 /// `/profile`: the finished turns, with FLM's timings.
 async fn profile(State(app): State<Arc<App>>) -> Response {
     reply(StatusCode::OK, json!({"turns": app.activity.turns()}))
+}
+
+/// `GET /flm/serve`: the settings flm serve starts with, whether it runs, and who started it;
+/// and the installed models, to load one at start.
+async fn serve_status(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): Caller,
+    headers: HeaderMap,
+) -> Response {
+    if !is_from_page(&app, &headers, peer) {
+        return not_from_page();
+    }
+    let mut status = app.flm_serve.status().await;
+    if status["available"] == true {
+        let mut models: Vec<String> = app
+            .library
+            .ready_models()
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
+        models.sort();
+        status["models"] = json!(models);
+    }
+    reply(StatusCode::OK, status)
+}
+
+/// `POST /flm/serve/settings {"start", "model", "ctx_len", "power_mode", "extra_args"}`: saves
+/// them in the config file. They apply the next time nektar starts flm serve.
+async fn save_serve_settings(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): Caller,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_from_page(&app, &headers, peer) || !is_page_change(&headers) {
+        return not_from_page();
+    }
+    let settings = serde_json::from_slice::<Value>(&body)
+        .map_err(|_| "Expected the settings as JSON.".to_owned())
+        .and_then(|json| ServeSettings::from_json(&json));
+    let settings = match settings {
+        Ok(settings) => settings,
+        Err(why) => return reply(StatusCode::BAD_REQUEST, json!({"error": why})),
+    };
+    if let Err(why) = app.flm_serve.save(settings) {
+        return reply(StatusCode::INTERNAL_SERVER_ERROR, json!({"error": why}));
+    }
+    reply(StatusCode::OK, app.flm_serve.status().await)
+}
+
+/// `POST /flm/serve/restart`: starts flm serve again with the saved settings, if nektar started
+/// it, or starts it if nothing runs. It answers once it has started, before it answers on its
+/// port.
+async fn restart_flm_serve(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): Caller,
+    headers: HeaderMap,
+) -> Response {
+    if !is_from_page(&app, &headers, peer) || !is_page_change(&headers) {
+        return not_from_page();
+    }
+    let (status, why) = match app.flm_serve.restart(&app.library).await {
+        Ok(()) => return reply(StatusCode::OK, app.flm_serve.status().await),
+        Err(StartError::Unavailable(why)) => (StatusCode::CONFLICT, why),
+        Err(StartError::Running) => (
+            StatusCode::CONFLICT,
+            "flm serve was started outside Nektar, so Nektar leaves it alone. Stop it there, \
+             and Nektar can start it with these settings."
+                .to_owned(),
+        ),
+        Err(StartError::Failed(why)) => (StatusCode::INTERNAL_SERVER_ERROR, why),
+    };
+    reply(status, json!({"error": why}))
 }
 
 /// The chat's web search: `/web/status`, `/web/search?q=&n=`, `/web/page?url=&max=`.

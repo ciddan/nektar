@@ -216,3 +216,40 @@ test('a port another program holds is refused with a reason', async ({ app }) =>
     holder.close()
   }
 })
+
+test.describe('without flm serve running', () => {
+  test.use({ appStartsFlm: true })
+
+  test('the app starts flm serve, and stops it on quitting', async ({ app }) => {
+    await app.session.goto(`${app.url}/#settings`)
+    await expect
+      .poll(() => app.session.text('#flm-serve .status'))
+      .toBe('Running, started by Nektar')
+    expect(await answers(app.flmUrl)).toBe(true)
+    // as when the user logs out (ending the WebDriver session kills the app outright)
+    process.kill(appProcess(app), 'SIGTERM')
+    await expect.poll(() => answers(app.flmUrl)).toBe(false)
+  })
+})
+
+/** The app's process: the one running its binary on its port. */
+function appProcess(app: App): number {
+  const port = `NEKTAR_PORT=${new URL(app.url).port}`
+  for (const pid of readdirSync('/proc').filter((name) => /^\d+$/.test(name))) {
+    try {
+      const command = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0')[0]
+      const env = readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0')
+      if (command === APP_BINARY && env.includes(port)) return Number(pid)
+    } catch {
+      // gone, or not ours to read
+    }
+  }
+  throw new Error(`no app on ${app.url}`)
+}
+
+/** Something answers at the address. */
+const answers = (url: string) =>
+  fetch(url + '/v1/version').then(
+    () => true,
+    () => false,
+  )

@@ -11,6 +11,7 @@
 mod catalog;
 mod chat;
 mod flm;
+mod flm_serve;
 mod guards;
 mod json;
 mod library;
@@ -21,6 +22,7 @@ mod pulls;
 mod removal;
 mod responses;
 mod routes;
+mod serve_settings;
 mod system;
 mod upstream;
 mod web;
@@ -60,6 +62,13 @@ pub struct Config {
     pub static_dir: Option<PathBuf>,
     /// a SearXNG instance for web search; empty: DuckDuckGo
     pub searx: String,
+    /// start `flm serve` when it isn't running, as the settings say (the desktop app does)
+    pub start_flm: bool,
+    /// nektar's config file, with the settings flm serve starts with; none: the settings last
+    /// only while nektar runs
+    pub config_file: Option<PathBuf>,
+    /// where the output of an flm serve nektar starts goes
+    pub flm_log: PathBuf,
 }
 
 /// FLM's address when nothing names another.
@@ -73,6 +82,8 @@ impl Config {
     /// - `NEKTAR_PORT` (8790), `NEKTAR_BACKEND` (FLM's address), `NEKTAR_API_KEY`
     /// - `NEKTAR_FLM_BIN` (`flm`), `FLM_CONFIG_PATH` and `FLM_MODEL_PATH`, as FLM reads them
     /// - `NEKTAR_SEARX` (none: DuckDuckGo), `NEKTAR_STATIC` (optional page directory override)
+    /// - `NEKTAR_CONFIG`, the config file (`$XDG_CONFIG_HOME/nektar/config.toml`); flm serve's
+    ///   log goes to `$XDG_STATE_HOME/nektar/flm-serve.log`
     ///
     /// An unset or empty variable takes the default; a port that isn't a number is an error.
     pub fn from_env() -> Result<Self, String> {
@@ -99,8 +110,23 @@ impl Config {
             api_key: var("NEKTAR_API_KEY").unwrap_or_default(),
             static_dir: var("NEKTAR_STATIC").map(PathBuf::from),
             searx: var("NEKTAR_SEARX").unwrap_or_default(),
+            start_flm: false,
+            config_file: var("NEKTAR_CONFIG").map(PathBuf::from).or_else(|| {
+                xdg_dir("XDG_CONFIG_HOME", ".config").map(|dir| dir.join("nektar/config.toml"))
+            }),
+            flm_log: xdg_dir("XDG_STATE_HOME", ".local/state")
+                .unwrap_or_else(std::env::temp_dir)
+                .join("nektar/flm-serve.log"),
         })
     }
+}
+
+/// An XDG base directory: the variable's, else HOME's `default`.
+fn xdg_dir(variable: &str, default: &str) -> Option<PathBuf> {
+    let set = std::env::var_os(variable).map(PathBuf::from);
+    // the spec says to ignore a relative path
+    set.filter(|dir| dir.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(default)))
 }
 
 /// What the routes share.
@@ -113,6 +139,7 @@ pub struct App {
     web: web::WebSearch,
     removal: removal::Removal,
     pulls: pulls::Pulls,
+    flm_serve: flm_serve::FlmServe,
     /// the port this server answers on
     port: u16,
     flm_usage: system::FlmUsage,
@@ -137,21 +164,26 @@ impl Running {
         (&mut self.task).await.map_err(io::Error::other)?
     }
 
-    /// Stops a download, and waits a moment for it to end.
+    /// Stops a download, and flm serve if nektar started it, and waits a moment for them to
+    /// end.
     pub async fn shutdown(self) {
         self.app.pulls.close();
-        self.app.pulls.wait_idle(Duration::from_secs(5)).await;
+        tokio::join!(
+            self.app.pulls.wait_idle(Duration::from_secs(5)),
+            self.app.flm_serve.stop(),
+        );
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
         self.app.pulls.close();
+        self.app.flm_serve.stop_now();
         self.task.abort();
     }
 }
 
-/// Binds the port on loopback and starts answering.
+/// Binds the port on loopback and starts answering; starts flm serve, if it should.
 pub async fn start(config: Config) -> io::Result<Running> {
     let upstream = upstream::Upstream::new(&config.flm_url).map_err(io::Error::other)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port)).await?;
@@ -164,6 +196,12 @@ pub async fn start(config: Config) -> io::Result<Running> {
         web: web::WebSearch::new(config.searx.clone()),
         removal: removal::Removal::default(),
         pulls: pulls::Pulls::default(),
+        flm_serve: flm_serve::FlmServe::new(
+            config.start_flm,
+            &config.flm_url,
+            config.config_file.clone(),
+            config.flm_log.clone(),
+        ),
         flm_usage: system::FlmUsage::default(),
         session_token: new_session_token(),
         port: addr.port(),
@@ -171,6 +209,8 @@ pub async fn start(config: Config) -> io::Result<Running> {
     });
     let service = routes::router(app.clone()).into_make_service_with_connect_info::<SocketAddr>();
     let task = tokio::spawn(async move { axum::serve(listener, service).await });
+    let starting = app.clone();
+    tokio::spawn(async move { starting.flm_serve.start_at_launch(&starting.library).await });
     Ok(Running { addr, app, task })
 }
 

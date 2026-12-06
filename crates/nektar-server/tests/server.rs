@@ -59,6 +59,10 @@ struct Options {
     searx: Option<String>,
     /// the stand-in `flm` command (fake-flm-cli), over the test's catalog and models
     flm_cli: bool,
+    /// start flm serve when it isn't running
+    start_flm: bool,
+    /// the config file's text
+    config_file: Option<&'static str>,
 }
 
 async fn nektar_with(options: Options) -> Nektar {
@@ -91,7 +95,13 @@ async fn nektar_with(options: Options) -> Nektar {
                 .unwrap_or_else(|| dir.path().join("static")),
         ),
         searx: options.searx.unwrap_or_default(),
+        start_flm: options.start_flm,
+        config_file: Some(dir.path().join("config.toml")),
+        flm_log: dir.path().join("flm-serve.log"),
     };
+    if let Some(text) = options.config_file {
+        fs::write(dir.path().join("config.toml"), text).unwrap();
+    }
     let server = nektar_server::start(config).await.unwrap();
     Nektar { server, flm, dir }
 }
@@ -1562,4 +1572,223 @@ async fn model_removal_reports_a_folder_left_behind() {
             .join("Qwen3-0.6B-NPU2/config.json")
             .is_file()
     );
+}
+
+// ------------------------------------------------------------------ flm serve
+
+/// An address on this machine where nothing answers.
+fn nowhere() -> String {
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    format!("http://{}", probe.local_addr().unwrap())
+}
+
+/// A nektar that starts flm serve (the stand-in) at `flm_url`, with `config` in its config file.
+async fn nektar_starting_flm(flm_url: String, config: Option<&'static str>) -> Nektar {
+    nektar_with(Options {
+        flm_cli: true,
+        start_flm: true,
+        flm_url: Some(flm_url),
+        config_file: config,
+        ..Options::default()
+    })
+    .await
+}
+
+impl Nektar {
+    async fn serve_status(&self) -> Value {
+        let reply = call(self, "GET", "/flm/serve", None, &[]).await;
+        assert_eq!(reply.status, 200, "{}", reply.text());
+        reply.json()
+    }
+
+    /// flm serve's status, once it's in `state`.
+    async fn serve_state(&self, state: &str) -> Value {
+        for _ in 0..100 {
+            let status = self.serve_status().await;
+            if status["state"] == state {
+                return status;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("flm serve isn't {state}: {}", self.serve_status().await);
+    }
+
+    fn serve_log(&self) -> String {
+        fs::read_to_string(self.dir.path().join("flm-serve.log")).unwrap_or_default()
+    }
+}
+
+async fn answers(url: &str) -> bool {
+    let address = url.trim_start_matches("http://");
+    TcpStream::connect(address).await.is_ok()
+}
+
+#[tokio::test]
+async fn starts_flm_serve_with_the_settings_and_stops_it_on_exit() {
+    let flm_url = nowhere();
+    let config = "[flm_serve]\nmodel = \"qwen3:0.6b\"\nctx_len = 4096\npower_mode = \"turbo\"\n";
+    let nektar = nektar_starting_flm(flm_url.clone(), Some(config)).await;
+    let status = nektar.serve_state("running").await;
+    assert_eq!(status["applied"], true);
+    assert_eq!(status["settings"]["ctx_len"], 4096);
+    assert_eq!(
+        status["models"],
+        json!(["qwen3.6-hauhau:35b-a3b", "qwen3:0.6b"])
+    );
+    let port = flm_url.rsplit(':').next().unwrap();
+    assert!(
+        nektar.serve_log().contains(&format!(
+            "serve qwen3:0.6b --port {port} --ctx-len 4096 --pmode turbo"
+        )),
+        "{}",
+        nektar.serve_log()
+    );
+    // the chat reaches it, and /health tells the context it was started with
+    let health = call(&nektar, "GET", "/health", None, &[]).await;
+    assert_eq!(health.status, 200);
+    assert_eq!(health.json()["context_tokens"], 4096);
+
+    let Nektar { server, dir, .. } = nektar;
+    server.shutdown().await;
+    assert!(!answers(&flm_url).await);
+    assert!(
+        fs::read_to_string(dir.path().join("flm-serve.log"))
+            .unwrap()
+            .ends_with("[FLM]  Stopped\n")
+    );
+}
+
+#[tokio::test]
+async fn leaves_an_flm_serve_it_did_not_start() {
+    let nektar = nektar_with(Options {
+        flm_cli: true,
+        start_flm: true,
+        ..Options::default()
+    })
+    .await;
+    let flm_url = nektar.flm.url();
+    let status = nektar.serve_state("external").await;
+    assert_eq!(status["applied"], false);
+    let restart = call(
+        &nektar,
+        "POST",
+        "/flm/serve/restart",
+        Some(json!({})),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(restart.status, 409);
+    assert!(
+        restart.json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("started outside Nektar")
+    );
+    assert_eq!(nektar.serve_log(), "");
+
+    let Nektar { server, flm, .. } = nektar;
+    server.shutdown().await;
+    assert!(answers(&flm_url).await);
+    drop(flm);
+}
+
+#[tokio::test]
+async fn new_settings_are_saved_and_a_restart_applies_them() {
+    let nektar = nektar_starting_flm(nowhere(), None).await;
+    nektar.serve_state("running").await;
+    let settings = json!({"start": true, "model": null, "ctx_len": 8192, "power_mode": "balanced",
+                          "extra_args": "--prefix-slots 4"});
+    let saved = call(
+        &nektar,
+        "POST",
+        "/flm/serve/settings",
+        Some(settings),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(saved.status, 200, "{}", saved.text());
+    assert_eq!(saved.json()["applied"], false);
+    let file = fs::read_to_string(nektar.dir.path().join("config.toml")).unwrap();
+    assert!(file.contains("ctx_len = 8192"), "{file}");
+
+    let restart = call(
+        &nektar,
+        "POST",
+        "/flm/serve/restart",
+        Some(json!({})),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(restart.status, 200, "{}", restart.text());
+    let status = nektar.serve_state("running").await;
+    assert_eq!(status["applied"], true);
+    assert!(
+        nektar
+            .serve_log()
+            .contains("--ctx-len 8192 --pmode balanced --prefix-slots 4")
+    );
+
+    let wrong = json!({"extra_args": "--port 1"});
+    let refused = call(&nektar, "POST", "/flm/serve/settings", Some(wrong), &PAGE).await;
+    assert_eq!(refused.status, 400);
+}
+
+#[tokio::test]
+async fn a_failed_start_says_why() {
+    let config = "[flm_serve]\nextra_args = \"--fake-fail\"\n";
+    let nektar = nektar_starting_flm(nowhere(), Some(config)).await;
+    let status = nektar.serve_state("failed").await;
+    let error = status["error"].as_str().unwrap();
+    assert!(
+        error.starts_with("flm serve stopped (exit status: 1)."),
+        "{error}"
+    );
+    assert!(error.ends_with("[FLM]  Error: the NPU is busy"), "{error}");
+}
+
+#[tokio::test]
+async fn flm_serve_waits_when_its_settings_say_so() {
+    let nektar = nektar_starting_flm(nowhere(), Some("[flm_serve]\nstart = false\n")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(nektar.serve_status().await["state"], "stopped");
+    // the page's button starts it
+    let start = call(
+        &nektar,
+        "POST",
+        "/flm/serve/restart",
+        Some(json!({})),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(start.status, 200, "{}", start.text());
+    nektar.serve_state("running").await;
+}
+
+#[tokio::test]
+async fn flm_serve_is_the_page_s_to_manage_and_only_where_it_may_be() {
+    let nektar = nektar_with_cli().await;
+    let status = nektar.serve_status().await;
+    assert_eq!(status["available"], false);
+    assert!(status["reason"].as_str().unwrap().contains("--start-flm"));
+    let restart = call(
+        &nektar,
+        "POST",
+        "/flm/serve/restart",
+        Some(json!({})),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(restart.status, 409);
+
+    let foreign = [("Host", "example.com")];
+    assert_eq!(
+        call(&nektar, "GET", "/flm/serve", None, &foreign)
+            .await
+            .status,
+        403
+    );
+    for path in ["/flm/serve/settings", "/flm/serve/restart"] {
+        let reply = call(&nektar, "POST", path, Some(json!({})), &[]).await;
+        assert_eq!(reply.status, 403, "{path}");
+    }
 }

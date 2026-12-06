@@ -66,8 +66,13 @@ function servingAt(server: ChildProcess, log: () => string): Promise<string> {
   })
 }
 
-/** Starts the backend in front of `flmUrl`, its catalog files in `dir`. */
-export async function startBackend(flmUrl: string, dir: string): Promise<Backend> {
+/** Starts the backend in front of `flmUrl`, its catalog files, config file and logs in `dir`.
+ * With `startFlm`, it starts flm serve (the stand-in) there when nothing answers. */
+export async function startBackend(
+  flmUrl: string,
+  dir: string,
+  { startFlm = false } = {},
+): Promise<Backend> {
   const { modelList, modelsDir } = writeCatalog(dir)
   // the developer's own NEKTAR_* settings must not reach the server under test
   const env = Object.fromEntries(
@@ -75,10 +80,13 @@ export async function startBackend(flmUrl: string, dir: string): Promise<Backend
   )
   env.FLM_CONFIG_PATH = modelList
   env.FLM_MODEL_PATH = dir
+  env.NEKTAR_CONFIG = join(dir, 'config.toml')
+  env.XDG_STATE_HOME = join(dir, 'state')
   // port 0: the system picks a free one, and the backend names it in its startup line
   const args = ['--port', '0', '--backend', flmUrl]
   args.push('--model-list', modelList, '--models-dir', modelsDir)
   args.push('--flm-bin', join(REPO, 'target', 'debug', 'fake-flm-cli'))
+  if (startFlm) args.push('--start-flm')
   const command = join(REPO, 'target', 'debug', 'nektar-server')
   const server = spawn(command, args, { cwd: REPO, env, stdio: ['ignore', 'pipe', 'pipe'] })
   let output = ''

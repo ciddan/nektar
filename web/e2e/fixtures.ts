@@ -11,6 +11,9 @@ interface Fixtures {
   app: string
   /** the page's address, served by a backend whose FLM is not running */
   appWithoutFlm: string
+  /** the page's address, served by a backend that starts flm serve (the stand-in), as the
+   * desktop app does; its config file is backend/config.toml in the test's output folder */
+  appStartingFlm: string
 }
 
 export const test = base.extend<Fixtures>({
@@ -32,6 +35,14 @@ export const test = base.extend<Fixtures>({
   appWithoutFlm: async ({}, use, testInfo) => {
     const nobody = `http://127.0.0.1:${await freePort()}`
     const backend = await startBackend(nobody, testInfo.outputPath('backend'))
+    await use(backend.url)
+    await backend.stop()
+  },
+
+  // oxlint-disable-next-line no-empty-pattern -- Playwright reads a fixture's dependencies from this pattern
+  appStartingFlm: async ({}, use, testInfo) => {
+    const nobody = `http://127.0.0.1:${await freePort()}`
+    const backend = await startBackend(nobody, testInfo.outputPath('backend'), { startFlm: true })
     await use(backend.url)
     await backend.stop()
   },

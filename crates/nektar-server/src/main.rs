@@ -46,6 +46,11 @@ struct Args {
     #[arg(long, value_name = "URL")]
     searx: Option<String>,
 
+    /// Start flm serve when it isn't running, with the settings in nektar's config file
+    /// (~/.config/nektar/config.toml), and stop it on exit. The desktop app does this.
+    #[arg(long)]
+    start_flm: bool,
+
     /// Serve the page from this directory (default: web/dist in debug, embedded in release).
     #[arg(long = "static", value_name = "DIR")]
     static_dir: Option<PathBuf>,
@@ -82,6 +87,7 @@ async fn main() {
     }
     config.ctx = args.ctx;
     config.all_models = args.all_models;
+    config.start_flm = args.start_flm;
 
     let flm_url = config.flm_url.clone();
     let catalogs: Vec<String> = config
@@ -106,6 +112,7 @@ async fn main() {
         result = server.wait() => {
             if let Err(error) = result {
                 eprintln!("nektar: {error}");
+                server.shutdown().await;
                 std::process::exit(1);
             }
         }

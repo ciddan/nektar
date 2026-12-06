@@ -5,6 +5,10 @@
 //!     fake-flm-cli list --json --filter all
 //!     fake-flm-cli pull TAG
 //!     fake-flm-cli remove TAG
+//!     fake-flm-cli serve [TAG] --port PORT [OPTION VALUE]...
+//!
+//! `serve` runs the stand-in flm serve (the fake-flm crate's) on PORT, after printing the
+//! arguments it was given. With `--fake-fail` among them, it fails at once instead.
 //!
 //! A model is installed when every file its entry lists (else config.json) is in its folder, and
 //! its base model's too. A pull writes the missing files slowly (4 KiB every 80 ms; 128 KiB a
@@ -41,6 +45,9 @@ fn main() -> ExitCode {
         println!("FLM v1.0.14");
         return ExitCode::SUCCESS;
     }
+    if args.first() == Some(&"serve") {
+        return serve(&args[1..]);
+    }
     let catalog = match read_catalog() {
         Ok(catalog) => catalog,
         Err(error) => {
@@ -57,6 +64,41 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// The stand-in flm serve on the port the arguments name, until it is stopped.
+fn serve(args: &[&str]) -> ExitCode {
+    println!("[FLM]  serve {}", args.join(" "));
+    if args.contains(&"--fake-fail") {
+        println!("[FLM]  Error: the NPU is busy");
+        return ExitCode::FAILURE;
+    }
+    let port = args
+        .iter()
+        .position(|a| *a == "--port")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|p| p.parse::<u16>().ok());
+    let Some(port) = port else {
+        eprintln!("serve needs --port");
+        return ExitCode::from(2);
+    };
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    runtime.block_on(async {
+        let flm = match fake_flm::FakeFlm::start(port).await {
+            Ok(flm) => flm,
+            Err(error) => {
+                println!("[FLM]  Error: port {port}: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        println!("[FLM]  Listening on {}", flm.url());
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                .expect("a SIGTERM handler");
+        terminate.recv().await;
+        println!("[FLM]  Stopped");
+        ExitCode::SUCCESS
+    })
 }
 
 struct Catalog {

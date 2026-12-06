@@ -22,14 +22,24 @@ pnpm --dir web install
 pnpm --dir web build
 ```
 
-Start `flm serve <model tag>` in its own terminal. It listens on `127.0.0.1:52625` by default.
-Then launch Nektar.
+Launch Nektar. When nothing answers at FLM's address (`127.0.0.1:52625` by default), the app
+starts `flm serve` there, and stops it when it quits. An `flm serve` you started yourself is
+left alone: it keeps running when Nektar quits.
 
 ```bash
 cargo run --release -p nektar
 ```
 
-For browser or API use, start `nektar-server` and open `http://127.0.0.1:8790`.
+Settings → flm serve says whether it runs and who started it, and sets what Nektar starts it
+with: whether to start it at all, a model to load at start (without one, FLM loads a model on the
+first chat), the context length (`--ctx-len`), the power mode (`--pmode`), and any other
+options. They are saved in `~/.config/nektar/config.toml` (`$XDG_CONFIG_HOME`, or the file
+`NEKTAR_CONFIG` names), in its `[flm_serve]` table. A change applies when Nektar next starts
+`flm serve`; for one Nektar started, the section's Restart button applies it now. The output of
+the `flm serve` Nektar starts goes to `~/.local/state/nektar/flm-serve.log`.
+
+For browser or API use, start `nektar-server` and open `http://127.0.0.1:8790`. It starts
+`flm serve` only with `--start-flm`; otherwise, start `flm serve <model tag>` in its own terminal.
 
 ```bash
 cargo run --release -p nektar-server
@@ -38,13 +48,7 @@ cargo run --release -p nektar-server
 Both release binaries embed the page built into `web/dist/`. The desktop app runs one instance
 per port. Starting it again on the same port brings the existing window forward.
 
-To install the desktop app, build its RPM and AppImage, then install the RPM (or run the
-AppImage as it is). FastFlowLM is a separate install that the app finds; it isn't bundled.
-
-```bash
-pnpm --dir web tauri build                 # target/release/bundle/rpm/ and appimage/
-sudo dnf install target/release/bundle/rpm/Nektar-0.1.0-1.x86_64.rpm
-```
+To install the desktop app, build its packages (see [Packages](#packages)).
 
 `flm` needs XRT's libraries, which a terminal gets from XRT's `setup.sh` or the shell's startup
 files, but an app started from the desktop menu doesn't. Where they're missing, Nektar does
@@ -55,8 +59,8 @@ and puts its `lib` folder first in `LD_LIBRARY_PATH`. To use XRT from elsewhere,
 The same goes for `FLM_CONFIG_PATH`, which names the user catalog (`~/.config/flm/model_list.json`,
 where `flm-add` keeps added models). Without it, FLM reads only its built-in catalog and doesn't
 see the models added to yours. When it isn't set and that file is a catalog, Nektar uses it,
-and passes it to the `flm` commands it runs. `flm serve` is yours to start, so start it with the
-same `FLM_CONFIG_PATH`, as a shell that sets it does.
+and passes it to the `flm` commands it runs, `flm serve` included. An `flm serve` you start
+yourself needs the same `FLM_CONFIG_PATH`, as a shell that sets it has.
 
 The following flags apply to `nektar-server`. Both binaries read the environment variables
 listed here and `NEKTAR_API_KEY` if `flm serve` requires a key.
@@ -68,10 +72,62 @@ listed here and `NEKTAR_API_KEY` if `flm serve` requires a key.
 | `--models-dir DIR` | `$FLM_MODEL_PATH`, else `~/.config/flm/models` | where FLM keeps model folders (repeatable) |
 | `--flm-bin PATH` | `flm` on `PATH` (`NEKTAR_FLM_BIN`) | the command used to list and download models |
 | `--ctx N` | the model's catalog default | the `--ctx-len` flm serve was started with, to show it |
+| `--start-flm` | off (on in the desktop app) | start `flm serve` when it isn't running, with the settings in the config file, and stop it on exit |
 | `--all-models` | off | list every catalog model, not only installed ones (choosing one makes FLM download it) |
 | `--port N` | `8790` (`NEKTAR_PORT`) | the loopback port, or `0` to choose a free port |
 | `--searx URL` | DuckDuckGo (`NEKTAR_SEARX`) | a SearXNG instance for the chat's web search |
 | `--static DIR` | embedded in release builds, `web/dist/` in debug builds | serve the page from a different directory (`NEKTAR_STATIC`) |
+
+## Packages
+
+The desktop app comes as an RPM and an AppImage. Building them needs what [Run](#run) lists,
+with the page's dependencies installed (`pnpm --dir web install`). Tauri's bundler writes the
+RPM itself, so `rpm-build` isn't needed. The first build downloads what the bundler adds into
+`~/.cache/tauri`, so it needs a network connection: Tauri's GStreamer plugin for the RPM, and
+AppImage's tools (AppRun, linuxdeploy and its AppImage plugin). Later builds reuse them.
+
+```bash
+pnpm --dir web tauri build
+```
+
+This builds the page, then the app in release mode with the page embedded, then both packages:
+
+- `target/release/bundle/rpm/Nektar-0.1.0-1.x86_64.rpm`
+- `target/release/bundle/appimage/Nektar_0.1.0_amd64.AppImage`
+
+To build only one, name it:
+
+```bash
+pnpm --dir web tauri build --bundles rpm
+```
+
+The version comes from `src-tauri/tauri.conf.json` (`version`). The package settings (targets,
+icons, description, the files shipped with it) are in the same file, under `bundle`.
+
+Install the RPM with dnf. It puts the app in `/usr/bin/nektar`, a menu entry in
+`/usr/share/applications/`, its icons in `/usr/share/icons/hicolor/`, and the license files and
+Tauri's GStreamer plugin in `/usr/lib/Nektar/`. It depends only on WebKitGTK (`webkit2gtk4.1`) and GTK 3.
+
+```bash
+sudo dnf install ./target/release/bundle/rpm/Nektar-0.1.0-1.x86_64.rpm
+```
+
+dnf skips a package whose version is already installed. To install a new build of the same
+version, reinstall it:
+
+```bash
+sudo dnf reinstall ./target/release/bundle/rpm/Nektar-0.1.0-1.x86_64.rpm
+```
+
+The AppImage needs no install. Make it executable and run it.
+
+```bash
+chmod +x target/release/bundle/appimage/Nektar_0.1.0_amd64.AppImage
+./target/release/bundle/appimage/Nektar_0.1.0_amd64.AppImage
+```
+
+FastFlowLM isn't bundled. Neither package includes it; install it separately, and the app finds
+the `flm` command on `PATH` (or wherever `NEKTAR_FLM_BIN` names).
 
 ## What it does
 
@@ -133,8 +189,9 @@ pnpm --dir web verify
 `pnpm --dir web fmt` formats with oxfmt. Oxlint checks the scripts in `.svelte` files.
 
 `crates/fake-flm` also has a stand-in `flm` command, `fake-flm-cli` (its `version`, `list`,
-`pull` and `remove`, over the catalog `FLM_CONFIG_PATH` names). The browser and Rust tests use it
-to exercise the Models section without an NPU.
+`pull` and `remove`, over the catalog `FLM_CONFIG_PATH` names, and a `serve` that runs the
+stand-in FLM). The browser and Rust tests use it to exercise the Models section, and starting
+`flm serve`, without an NPU.
 
 Browser tests ([Playwright](https://playwright.dev), in `web/e2e/`) drive the built page in a real
 browser. Each test starts its own stand-in FLM (`e2e/fake-flm.ts`) and its own `nektar-server`

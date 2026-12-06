@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
 use crate::App;
-use crate::guards::{has_page_header, is_from_page, not_from_page, session_auth};
+use crate::guards::{has_page_header, is_from_page, is_page_change, not_from_page, session_auth};
 use crate::json::reply;
 use crate::pulls::{ModelError, is_active_snapshot, store_error};
 use crate::removal::FlmStatus;
@@ -40,15 +40,6 @@ fn query(uri: &Uri) -> HashMap<String, String> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-/// A change from the page: its own header, with a JSON body.
-fn is_page_change(headers: &HeaderMap) -> bool {
-    let json = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.starts_with("application/json"));
-    has_page_header(headers) && json
 }
 
 /// The request's JSON object, which must name a model.

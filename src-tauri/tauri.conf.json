@@ -32,7 +32,7 @@
     ],
     "category": "Utility",
     "shortDescription": "A light chat app for FastFlowLM",
-    "longDescription": "Nektar chats with the models FastFlowLM runs on AMD Ryzen AI NPUs. It talks to flm serve, which runs separately, and manages FastFlowLM's models with the flm command.",
+    "longDescription": "Nektar chats with the models FastFlowLM runs on AMD Ryzen AI NPUs. It starts flm serve when it isn't running, and manages FastFlowLM's models with the flm command.",
     "publisher": "Mikael Selander",
     "copyright": "Copyright 2026 Mikael Selander",
     "license": "Apache-2.0",

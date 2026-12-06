@@ -6838,6 +6838,7 @@ limitations under the License.
 - [serde_path_to_error 0.1.20](https://crates.io/crates/serde_path_to_error/0.1.20)
 - [serde_repr 0.1.21](https://crates.io/crates/serde_repr/0.1.21)
 - [serde_urlencoded 0.7.1](https://crates.io/crates/serde_urlencoded/0.7.1)
+- [shell-words 1.1.1](https://crates.io/crates/shell-words/1.1.1)
 - [shlex 2.0.1](https://crates.io/crates/shlex/2.0.1)
 - [simdutf8 0.1.5](https://crates.io/crates/simdutf8/0.1.5)
 - [syn 2.0.119](https://crates.io/crates/syn/2.0.119)

@@ -23,6 +23,8 @@ export interface App {
   env: NodeJS.ProcessEnv
   /** the app's temporary folder */
   tmp: string
+  /** the app's FLM address */
+  flmUrl: string
   /** Quits the app and starts it again, with the same folders. */
   restart(): Promise<void>
 }
@@ -30,6 +32,8 @@ export interface App {
 interface Fixtures {
   /** the stand-in flm serve, with the chat requests it received */
   flm: FakeFlm
+  /** no flm serve runs, so the app starts its own (the stand-in), as the user's would */
+  appStartsFlm: boolean
   app: App
 }
 
@@ -42,7 +46,9 @@ export const test = base.extend<Fixtures>({
     await flm.stop()
   },
 
-  app: async ({ flm }, use, testInfo) => {
+  appStartsFlm: [false, { option: true }],
+
+  app: async ({ flm, appStartsFlm }, use, testInfo) => {
     const dir = testInfo.outputPath('app')
     const { modelList } = writeCatalog(dir)
     const port = await freePort()
@@ -57,13 +63,14 @@ export const test = base.extend<Fixtures>({
       ),
       TAURI_WEBVIEW_AUTOMATION: 'true', // lets the driver control the window
       NEKTAR_PORT: String(port),
-      NEKTAR_BACKEND: flm.url,
+      NEKTAR_BACKEND: appStartsFlm ? `http://127.0.0.1:${await freePort()}` : flm.url,
       NEKTAR_FLM_BIN: join(REPO, 'target', 'debug', 'fake-flm-cli'),
       FLM_CONFIG_PATH: modelList,
       FLM_MODEL_PATH: dir,
       XDG_CONFIG_HOME: folder('config'),
       XDG_DATA_HOME: folder('data'),
       XDG_CACHE_HOME: folder('cache'),
+      XDG_STATE_HOME: folder('state'),
       TMPDIR: folder('tmp'),
     }
 
@@ -81,6 +88,7 @@ export const test = base.extend<Fixtures>({
       url,
       env,
       tmp: env.TMPDIR!,
+      flmUrl: env.NEKTAR_BACKEND!,
       async restart() {
         await app.session.end()
         app.session = await open()

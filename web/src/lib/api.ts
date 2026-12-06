@@ -227,6 +227,54 @@ export async function cancelPull(id: string): Promise<void> {
   if (!response.ok) throw new Error(await errorText(response))
 }
 
+export interface ServeSettings {
+  /** start flm serve with Nektar, when it isn't running */
+  start: boolean
+  /** the model to load at start; null: FLM loads one on the first chat */
+  model: string | null
+  /** --ctx-len; null: the model's own */
+  ctx_len: number | null
+  /** --pmode; null: FLM's default */
+  power_mode: string | null
+  extra_args: string
+}
+
+/** flm serve as Nektar sees it. Only the desktop app (or the server with --start-flm) starts it. */
+export interface ServeStatus {
+  available: boolean
+  /** why Nektar can't start flm serve, when it can't */
+  reason?: string
+  settings: ServeSettings
+  /** why the config file couldn't be read */
+  settings_error: string | null
+  /** where the output of an flm serve Nektar starts goes */
+  log: string
+  /** starting, running: Nektar started it; external: something else did */
+  state?: 'starting' | 'running' | 'failed' | 'stopped' | 'external'
+  /** it runs with the saved settings */
+  applied?: boolean
+  error?: string | null
+  /** the installed models */
+  models?: string[]
+}
+
+export const serveStatus = () => getJson<ServeStatus>('/flm/serve', PAGE)
+
+async function postJson<T>(path: string, body: unknown): Promise<T> {
+  const response = await fetch(path, {
+    method: 'POST',
+    headers: { ...PAGE, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (!response.ok) throw new Error(await errorText(response))
+  return response.json()
+}
+
+export const saveServeSettings = (settings: ServeSettings) =>
+  postJson<ServeStatus>('/flm/serve/settings', settings)
+
+export const restartServe = () => postJson<ServeStatus>('/flm/serve/restart', {})
+
 export const profile = async () => (await getJson<{ turns: Turn[] }>('/profile')).turns
 
 export const webStatus = () => getJson<{ search: boolean; engine?: string }>('/web/status', PAGE)

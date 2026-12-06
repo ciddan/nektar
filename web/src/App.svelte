@@ -3,6 +3,7 @@
   import { chat } from './lib/chat.svelte'
   import { newConv, store } from './lib/convs.svelte'
   import { refresh } from './lib/engine.svelte'
+  import { loadServe } from './lib/flm-serve.svelte'
   import { resumePull } from './lib/model-library.svelte'
   import Rail from './lib/Rail.svelte'
   import PreviewPanel from './lib/PreviewPanel.svelte'
@@ -30,6 +31,7 @@
 
   onMount(() => {
     refresh()
+    void loadServe() // the app may be starting flm serve
     void resumePull()
     // every 8 s, but not while a reply streams: FLM serves one request at a time
     const timer = setInterval(() => {
