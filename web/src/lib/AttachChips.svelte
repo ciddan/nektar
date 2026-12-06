@@ -26,3 +26,48 @@
     {/if}
   </div>
 {/if}
+
+<style>
+  .composer-chips {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    max-width: 930px;
+    margin: 0 auto 8px;
+  }
+  .cchip {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 34px;
+    padding: 0 6px 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+    font-size: 13px;
+    color: var(--ink-soft);
+  }
+  .thumb {
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    object-fit: cover;
+    background: linear-gradient(135deg, #d43fce, #00a8be);
+  }
+  .dlab {
+    color: var(--ink-muted);
+    font-size: 11.5px;
+    margin-left: 2px;
+  }
+  .cchip button {
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink-muted);
+    cursor: pointer;
+  }
+</style>

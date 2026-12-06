@@ -388,6 +388,30 @@
 </div>
 
 <style>
+  .range {
+    width: 100%;
+    accent-color: var(--accent);
+  }
+  .kv {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .kv div {
+    padding: 12px;
+    border: 1px solid var(--line-soft);
+    border-radius: 12px;
+    background: var(--surface-2);
+  }
+  .kv b {
+    display: block;
+    font-size: 22px;
+    font-weight: 900;
+  }
+  .kv span {
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
   .settings-link {
     color: var(--accent-text);
     text-underline-offset: 3px;

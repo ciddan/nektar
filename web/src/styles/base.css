@@ -1,0 +1,66 @@
+/* The page itself: the reset, the body's type, focus rings, and the icons every view uses. */
+@font-face {
+  font-family: 'Bytesized';
+  src: url('../assets/fonts/Bytesized.ttf') format('truetype');
+  font-display: block;
+}
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+* {
+  scrollbar-color: var(--line) transparent;
+}
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 15.5px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+button {
+  font: inherit;
+  color: inherit;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.muted {
+  color: var(--ink-muted);
+}
+
+/* Icon.svelte's icons. They stay global and as weak as a class can be, because the components
+   around them size and colour them (`.navitem .ic`, `.metric__label .ic`). */
+.ic {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ic--sm {
+  width: 16px;
+  height: 16px;
+}
+.ic--xs {
+  width: 14px;
+  height: 14px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+  }
+}

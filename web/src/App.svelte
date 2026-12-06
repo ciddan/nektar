@@ -89,6 +89,43 @@
 </div>
 
 <style>
+  /* the rail, the sidebar, the page and the preview panel; the sidebar and the panel slide in */
+  .app {
+    display: grid;
+    grid-template-columns: var(--rail) 0 minmax(0, 1fr) 0;
+    height: 100vh;
+    transition: grid-template-columns 240ms cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  .app[data-nav='open'] {
+    grid-template-columns: var(--rail) var(--nav-w) minmax(0, 1fr) 0;
+  }
+  .app[data-preview='open'] {
+    grid-template-columns: var(--rail) 0 minmax(0, 1fr) minmax(420px, 46%);
+  }
+  .app[data-nav='open'][data-preview='open'] {
+    grid-template-columns: var(--rail) var(--nav-w) minmax(0, 1fr) minmax(420px, 42%);
+  }
+  @media (max-width: 900px) {
+    .app[data-preview='open'] {
+      grid-template-columns: var(--rail) 0 minmax(0, 1fr) 0;
+    }
+  }
+  .main {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    position: relative;
+  }
+  .view {
+    display: none;
+    flex: 1;
+    min-height: 0;
+    flex-direction: column;
+  }
+  .view.is-active {
+    display: flex;
+  }
   .store-notice {
     margin: 0.5rem 1rem;
     display: flex;

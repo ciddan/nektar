@@ -123,3 +123,202 @@
     {/if}
   {/if}
 </div>
+
+<style>
+  .msg-asst {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+    max-width: 100%;
+    color: var(--ink-soft);
+  }
+  /* bold text in the reply and its reasoning (Markdown.svelte's and Reasoning.svelte's) */
+  .msg-asst :global(strong) {
+    color: var(--ink);
+  }
+  .status-line {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 13.5px;
+    color: var(--ink-muted);
+  }
+  .dots i {
+    display: inline-block;
+    width: 5px;
+    height: 5px;
+    margin-right: 3px;
+    border-radius: 50%;
+    background: currentColor;
+    animation: dot 1s infinite;
+  }
+  .dots i:nth-child(2) {
+    animation-delay: 0.15s;
+  }
+  .dots i:nth-child(3) {
+    animation-delay: 0.3s;
+  }
+  @keyframes dot {
+    50% {
+      opacity: 0.2;
+    }
+  }
+
+  /* web search: the steps, and the sources */
+  .wsteps {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .wstep {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--ink-muted);
+    min-width: 0;
+  }
+  .wstep span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .wstep b {
+    color: var(--ink-soft);
+    font-weight: 600;
+  }
+  .wstep small {
+    margin-left: auto;
+    flex: none;
+    font-size: 11.5px;
+  }
+  .wstep.is-err small {
+    color: var(--del);
+  }
+  .wsrc {
+    border: 1px solid var(--line-soft);
+    border-radius: 12px;
+    padding: 0 12px;
+    font-size: 13px;
+  }
+  .wsrc > summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 0;
+    cursor: pointer;
+    list-style: none;
+    color: var(--ink-muted);
+    font-weight: 600;
+  }
+  .wsrc > summary::-webkit-details-marker {
+    display: none;
+  }
+  .wsrc ol {
+    margin: 0 0 10px;
+    padding-left: 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .wsrc li a {
+    color: var(--accent-text);
+    overflow-wrap: anywhere;
+  }
+  .wsrc li small {
+    margin-left: 8px;
+    color: var(--ink-muted);
+  }
+
+  /* a web page in the reply, to open in the side panel */
+  .artifact-card {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-width: 0;
+    max-width: 100%;
+    padding: 13px 13px 13px 16px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--surface);
+  }
+  .artifact-card:hover {
+    border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
+  }
+  .filetag {
+    display: grid;
+    place-items: center;
+    min-width: 50px;
+    height: 32px;
+    padding: 0 8px;
+    border-radius: 9px;
+    border: 1px solid var(--line);
+    background: var(--surface-2);
+    font-size: 11px;
+    font-weight: 900;
+    letter-spacing: 0.04em;
+  }
+  .artifact-card__text {
+    flex: 1;
+    min-width: 0;
+  }
+  .artifact-card__text b {
+    display: block;
+  }
+  .artifact-card__text small {
+    color: var(--ink-muted);
+    font-size: 13px;
+  }
+  .openbtn {
+    height: 36px;
+    padding: 0 16px;
+    border-radius: 11px;
+    border: 1.5px solid var(--line);
+    background: var(--surface);
+    font-weight: 700;
+    font-size: 14px;
+    cursor: pointer;
+  }
+  .openbtn:hover {
+    background: var(--surface-2);
+  }
+
+  .trunc {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    padding: 0 9px;
+    border-radius: 999px;
+    background: var(--warn-tint);
+    color: var(--warn-text);
+    font-size: 12px;
+    font-weight: 700;
+    cursor: help;
+    align-self: flex-start;
+  }
+  .msg-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: -8px;
+  }
+  .msg-actions .btn-icon {
+    width: 32px;
+    height: 32px;
+  }
+  .msg-stats {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    color: var(--ink-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .msg-stats b {
+    color: var(--ink-soft);
+    font-weight: 600;
+  }
+</style>

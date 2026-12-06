@@ -42,3 +42,59 @@
   </summary>
   <div class="thinking__body" bind:this={body}>{@html mdBlock(msg.reasoning ?? '')}</div>
 </details>
+
+<style>
+  .thinking {
+    min-width: 0;
+    max-width: 100%;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface);
+  }
+  .thinking > summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 13px;
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--ink-muted);
+  }
+  .thinking > summary::-webkit-details-marker {
+    display: none;
+  }
+  .thinking > summary:hover {
+    color: var(--ink);
+  }
+  .tcount {
+    margin-left: 6px;
+    font-size: 11.5px;
+    color: var(--ink-muted);
+    opacity: 0.8;
+    font-variant-numeric: tabular-nums;
+  }
+  .thinking__body {
+    padding: 0 13px 12px;
+    font-size: 13px;
+    color: var(--ink-muted);
+    line-height: 1.6;
+    max-height: 42vh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    overflow-wrap: anywhere;
+  }
+  /* the HTML markdown.ts writes */
+  .thinking__body :global(p) {
+    margin: 0 0 8px;
+  }
+  .thinking__body :global(ul) {
+    margin: 0;
+    padding-left: 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+</style>

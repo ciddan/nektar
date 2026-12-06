@@ -317,6 +317,25 @@
 </dialog>
 
 <style>
+  .hfbox {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 8px 8px 14px;
+    border: 1.5px solid var(--line);
+    border-radius: 14px;
+    background: var(--surface);
+  }
+  .hfbox input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: 14.5px;
+  }
   .page__body {
     container-type: inline-size;
   }

@@ -3,7 +3,13 @@ import '@fontsource/figtree/500.css'
 import '@fontsource/figtree/600.css'
 import '@fontsource/figtree/700.css'
 import '@fontsource/figtree/900.css'
-import './app.css'
+// the global layer: the theme, the page, and the controls many components share; each
+// component's own styles are in its <style>
+import './styles/tokens.css'
+import './styles/base.css'
+import './styles/page.css'
+import './styles/controls.css'
+import './styles/markdown.css'
 import { mount } from 'svelte'
 import App from './App.svelte'
 

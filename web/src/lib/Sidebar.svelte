@@ -96,3 +96,164 @@
     </button>
   </div>
 </aside>
+
+<style>
+  .nav {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    overflow: hidden;
+    background: var(--surface);
+    border-right: 1px solid var(--line);
+  }
+  :global(.app:not([data-nav='open'])) .nav {
+    border-right: 0;
+  }
+  .nav__top {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 60px;
+    padding: 0 14px 0 18px;
+    flex: none;
+  }
+  .nav__brand {
+    font-family: 'Bytesized', var(--mono);
+    font-size: 28px;
+    line-height: 1;
+    flex: 1;
+    margin-top: -3px;
+    white-space: nowrap;
+  }
+  .nav__scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 6px 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: var(--nav-w);
+  }
+  .nav-new {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 44px;
+    border: 0;
+    border-radius: 13px;
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-weight: 700;
+    font-size: 14px;
+    cursor: pointer;
+    margin-bottom: 12px;
+    white-space: nowrap;
+  }
+  .nav-new:hover {
+    background: var(--accent-hover);
+  }
+  .navlabel {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 10px 4px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink-muted);
+    white-space: nowrap;
+  }
+  .navsession {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 36px;
+    padding: 0 10px;
+    border-radius: 10px;
+    font-size: 13.5px;
+    color: var(--ink-soft);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .navsession:hover {
+    background: var(--surface-2);
+  }
+  .navsession.is-current {
+    background: var(--surface-2);
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .navsession span:first-child {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .navsession small {
+    color: var(--ink-muted);
+    font-size: 11.5px;
+  }
+  .navsession:hover small {
+    visibility: hidden;
+  }
+  .convdel {
+    display: none;
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 22px;
+    height: 22px;
+    border: 0;
+    border-radius: 6px;
+    background: var(--surface-3);
+    color: var(--ink-muted);
+    cursor: pointer;
+    font-size: 15px;
+    line-height: 1;
+  }
+  .navsession:hover .convdel {
+    display: block;
+  }
+  .nav__foot {
+    flex: none;
+    padding: 10px 12px 12px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: var(--nav-w);
+  }
+  .navitem {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    width: 100%;
+    height: 40px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 11px;
+    background: transparent;
+    color: var(--ink-soft);
+    font-weight: 500;
+    font-size: 14px;
+    cursor: pointer;
+    text-align: left;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .navitem:hover {
+    background: var(--surface-2);
+    color: var(--ink);
+  }
+  /* Icon.svelte's svg */
+  .navitem :global(.ic) {
+    color: var(--icon);
+  }
+  .navitem__text {
+    flex: 1;
+  }
+</style>

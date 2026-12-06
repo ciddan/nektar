@@ -42,6 +42,91 @@
 </nav>
 
 <style>
+  .rail {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 12px 0;
+    background: var(--bg);
+    border-right: 1px solid #1d1d1d;
+    z-index: 20;
+  }
+  .rail__logo {
+    display: grid;
+    place-items: center;
+    width: 42px;
+    height: 42px;
+    margin-bottom: 12px;
+    border-radius: 12px;
+  }
+  /* PoseCanvas.svelte's canvas */
+  .rail__logo :global(canvas) {
+    width: 40px;
+    height: 40px;
+    image-rendering: pixelated;
+  }
+  .railbtn {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 42px;
+    height: 42px;
+    border: 0;
+    border-radius: 12px;
+    background: transparent;
+    color: var(--ink-muted);
+    cursor: pointer;
+    transition:
+      background var(--dur),
+      color var(--dur);
+  }
+  .railbtn:hover {
+    background: var(--surface-2);
+    color: var(--ink);
+  }
+  .railbtn[aria-current='page'] {
+    background: var(--surface-2);
+    color: var(--accent-text);
+  }
+  .railbtn[aria-current='page']::before {
+    content: '';
+    position: absolute;
+    left: -7px;
+    top: 10px;
+    bottom: 10px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--accent-text);
+  }
+  /* the button's name, shown beside it on hover */
+  .railbtn::after {
+    content: attr(data-tip);
+    position: absolute;
+    left: calc(100% + 12px);
+    top: 50%;
+    transform: translateY(-50%) translateX(-4px);
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: #f0f0f0;
+    color: #111;
+    font-size: 12.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    transition:
+      opacity 0.12s,
+      transform 0.12s;
+    z-index: 40;
+  }
+  .railbtn:hover::after {
+    opacity: 1;
+    transform: translateY(-50%);
+  }
+  .rail__spacer {
+    flex: 1;
+  }
   .rail-progress {
     position: absolute;
     right: -3px;

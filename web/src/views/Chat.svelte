@@ -320,3 +320,252 @@
 {#if enlarged}
   <Lightbox images={enlarged.images} bind:index={enlarged.index} onclose={() => (enlarged = null)} />
 {/if}
+
+<style>
+  .stage {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    /* nothing in a message may be wider than the column: the conversation never scrolls
+       sideways, code blocks and tables scroll inside themselves */
+    overflow-x: hidden;
+    position: relative;
+  }
+
+  /* the empty chat: the model and prompt pickers in the middle */
+  .empty {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    container-type: inline-size;
+    padding: 0 20px 90px;
+  }
+  :global(.app[data-chat='on']) .empty {
+    display: none;
+  }
+  .pickers {
+    --pickers-width: min(660px, 100cqw);
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    gap: 16px;
+    width: var(--pickers-width);
+  }
+  /* this view's model picker and PromptPicker.svelte's, with the menus under them
+     (ModelMenu.svelte's and PromptPicker.svelte's) */
+  .pickers :global(.picker__btn) {
+    width: 100%;
+  }
+  .pickers :global(.picker__btn span) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pickers :global(.menu) {
+    left: 0;
+    transform: none;
+    max-width: var(--pickers-width);
+  }
+  .pickers :global(.prompt-picker .menu) {
+    width: 380px;
+    left: auto;
+    right: 0;
+  }
+  .pickers :global(.menu.open) {
+    animation: none;
+  }
+  @container (max-width: 440px) {
+    .pickers {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 12px;
+    }
+  }
+
+  .thread {
+    max-width: 820px;
+    min-width: 0;
+    margin: 0 auto;
+    padding: 18px 28px 40px;
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+  }
+  :global(.app:not([data-chat='on'])) .thread {
+    display: none;
+  }
+  .msg-user {
+    align-self: flex-end;
+    max-width: 85%;
+    padding: 11px 16px;
+    border-radius: 18px 18px 6px 18px;
+    background: var(--surface-2);
+    border: 1px solid var(--line-soft);
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+  .msg-user__text {
+    white-space: pre-wrap;
+  }
+  .msgimg {
+    display: block;
+    padding: 0;
+    margin-bottom: 8px;
+    border: 0;
+    background: none;
+    cursor: zoom-in;
+  }
+  .msgimg img {
+    display: block;
+    max-width: 240px;
+    max-height: 200px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+  }
+  .msgimg:hover img,
+  .msgimg:focus-visible img {
+    border-color: var(--accent);
+  }
+  .msgdocs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 8px;
+    white-space: normal;
+  }
+  .msgdoc {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    padding: 4px 9px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+    font-size: 12.5px;
+    color: var(--ink-soft);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* the message box */
+  .dock {
+    z-index: 1;
+    flex: none;
+    padding: 0 24px 18px;
+    position: relative;
+  }
+  .composer-wrap {
+    position: relative;
+    max-width: 930px;
+    margin: 0 auto;
+  }
+  .composer {
+    position: relative;
+    z-index: 4;
+    display: flex;
+    align-items: flex-end;
+    gap: 10px;
+    min-height: 58px;
+    padding: 10px 10px 10px 14px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--surface);
+    box-shadow: var(--sh-bar);
+    transition: border-color var(--dur);
+  }
+  .composer:focus-within {
+    border-color: color-mix(in srgb, var(--ink) 28%, var(--line));
+  }
+  .composer textarea {
+    flex: 1;
+    border: 0;
+    outline: 0;
+    resize: none;
+    background: transparent;
+    color: var(--ink);
+    font: 400 16px/1.5 var(--font);
+    padding: 6px 4px;
+    max-height: 200px;
+    min-height: 24px;
+  }
+  .composer textarea::placeholder {
+    color: var(--ink-muted);
+  }
+  .composer .btn-icon {
+    color: var(--ink-soft);
+  }
+  .pop--up {
+    top: auto;
+    bottom: calc(100% + 10px);
+    left: 0;
+    right: auto;
+  }
+  .send {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border: 0;
+    border-radius: 50%;
+    background: var(--surface-3);
+    color: var(--ink-muted);
+    cursor: pointer;
+    transition:
+      background var(--dur),
+      color var(--dur);
+  }
+  .send.ready,
+  .send.stop {
+    background: var(--ink);
+    color: var(--bg);
+  }
+  .jumpdown {
+    position: absolute;
+    left: 50%;
+    bottom: calc(100% + 12px);
+    transform: translateX(-50%);
+    z-index: 5;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--ink-muted);
+    box-shadow: var(--sh-bar);
+    cursor: pointer;
+  }
+  .jumpdown:hover {
+    color: var(--ink);
+  }
+  /* Icon.svelte's arrow, turned to point down */
+  .jumpdown :global(svg) {
+    transform: rotate(180deg);
+  }
+  .hint {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+    max-width: 930px;
+    margin: 8px auto 0;
+    font-size: 13px;
+    color: var(--ink-muted);
+  }
+  .webchip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    padding: 0 8px 0 10px;
+    margin: 0;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    background: var(--accent-tint);
+    color: var(--accent-text);
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+</style>

@@ -1,0 +1,40 @@
+/* The pages beside the chat (Prompts, Models, Monitor, Settings): the scrolling body, the
+   centred column, cards and their headings, and rows of controls. */
+.page__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.wrap {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 14px 28px 60px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 20px;
+}
+.h2 {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 700;
+}
+.sub {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.spacer {
+  flex: 1;
+}

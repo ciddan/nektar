@@ -1,0 +1,95 @@
+/* The theme: fonts, timings and sizes, and each theme's colours. The page's styles came from
+   colibri's page (ui/index.html, Apache-2.0); its chat components were adapted from Strata (MIT,
+   see THIRD_PARTY_NOTICES.md). */
+:root {
+  --font: 'Figtree', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --mono: 'Cascadia Code', 'SF Mono', ui-monospace, Consolas, monospace;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --dur: 160ms;
+  --nav-w: 272px;
+  --rail: 62px;
+}
+[data-theme='dark'] {
+  --bg: #141414;
+  --surface: #1a1a1a;
+  --surface-2: #222222;
+  --surface-3: #2a2a2a;
+  --line: #333333;
+  --line-soft: #262626;
+  --ink: #ececec;
+  --ink-soft: #c8c8c8;
+  --ink-muted: #8b8b8b;
+  --icon: #c8c8c8;
+  --accent: #38c6c6;
+  --accent-hover: #5fd7d7;
+  --accent-ink: #062222;
+  --accent-tint: rgba(56, 198, 198, 0.13);
+  --accent-text: #5fd7d7;
+  --plum: #e07ae0;
+  --plum-tint: rgba(224, 122, 224, 0.14);
+  --plum-text: #eaa0ea;
+  --info: #3aa9ff;
+  --info-tint: rgba(58, 169, 255, 0.12);
+  --info-text: #7cc4ff;
+  --warn-tint: rgba(245, 181, 61, 0.12);
+  --warn-text: #f8c96a;
+  --add: #4ad08a;
+  --del: #ff7a88;
+  --code-bg: #0c0c0c;
+  --sh-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 1px 3px rgba(0, 0, 0, 0.4);
+  --sh-bar: 0 10px 30px rgba(0, 0, 0, 0.35);
+  color-scheme: dark;
+}
+[data-theme='light'] {
+  --bg: #f7f7f6;
+  --surface: #ffffff;
+  --surface-2: #f1f1ef;
+  --surface-3: #e9e9e6;
+  --line: #dcdcd8;
+  --line-soft: #ececea;
+  --ink: #1b1b1b;
+  --ink-soft: #333333;
+  --ink-muted: #6e6e6e;
+  --icon: #333333;
+  --accent: #0a8c8c;
+  --accent-hover: #077171;
+  --accent-ink: #ffffff;
+  --accent-tint: #e2f5f5;
+  --accent-text: #067070;
+  --plum: #b440b4;
+  --plum-tint: #f8e8f8;
+  --plum-text: #8e2a8e;
+  --info: #0f8ff0;
+  --info-tint: #e6f3ff;
+  --info-text: #0666bd;
+  --warn-tint: #fff6e0;
+  --warn-text: #8a5a00;
+  --add: #108a4a;
+  --del: #c42a3a;
+  --code-bg: #15191d;
+  --sh-pop: 0 10px 40px rgba(15, 23, 42, 0.12), 0 1px 3px rgba(15, 23, 42, 0.06);
+  --sh-bar: 0 10px 26px rgba(0, 0, 0, 0.06);
+  color-scheme: light;
+}
+
+/* Profiling's phases: slots 1-3 of the validated categorical palette (dataviz skill, checked
+   against these surfaces in both themes) and a neutral for "other". Light-theme orange and aqua
+   sit under 3:1 on white, so every chart that uses them has a legend and a table view. */
+[data-theme='dark'] {
+  --ph-load: #338ced;
+  --ph-prompt: #e76624;
+  --ph-write: #00a888;
+  --ph-other: #5c5c5c;
+  --ph-other-ink: #ffffff;
+  --chart-grid: #303030;
+  --chart-axis: #474747;
+}
+[data-theme='light'] {
+  --ph-load: #257de0;
+  --ph-prompt: #f47230;
+  --ph-write: #00b894;
+  --ph-other: #b4b4b4;
+  --ph-other-ink: #0b0b0b;
+  --chart-grid: #e7e7e7;
+  --chart-axis: #c2c2c2;
+}

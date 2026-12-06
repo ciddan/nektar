@@ -167,3 +167,93 @@
     </div>
   </div>
 {/if}
+
+<style>
+  .legend {
+    display: flex;
+    gap: 14px;
+    flex-wrap: wrap;
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--ink-muted);
+  }
+  .legend span {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .legend i {
+    width: 9px;
+    height: 9px;
+    border-radius: 3px;
+  }
+  .tiles {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px;
+  }
+  .tile {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .tile span {
+    font-size: 12px;
+    color: var(--ink-muted);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .tile strong {
+    font-size: 28px;
+    font-weight: 900;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.1;
+  }
+  .tile small {
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
+  .share {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .share__head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 13px;
+  }
+  .charts {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+  }
+  /* Columns.svelte's chart */
+  .chart :global(svg) {
+    display: block;
+    width: 100%;
+    height: 130px;
+  }
+  .chart__title {
+    font-size: 13px;
+    font-weight: 700;
+    margin-bottom: 10px;
+  }
+  .table i.sw {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+    margin-right: 6px;
+  }
+  @media (max-width: 1100px) {
+    .tiles {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .charts {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

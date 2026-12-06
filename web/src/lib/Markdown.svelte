@@ -24,3 +24,53 @@
   {/each}
   {#if streaming && text}<span class="caret"></span>{/if}
 </div>
+
+<style>
+  .md {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+    max-width: 100%;
+    line-height: 1.65;
+  }
+  /* the HTML markdown.ts writes for the text between code blocks */
+  .md :global(p) {
+    margin: 0;
+  }
+  .md :global(ul),
+  .md :global(ol) {
+    margin: 0;
+    padding-left: 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .md :global(p),
+  .md :global(li) {
+    overflow-wrap: anywhere;
+  }
+  .md :global(a) {
+    color: var(--accent-text);
+    overflow-wrap: anywhere;
+    word-break: break-all;
+  }
+  .mdseg {
+    display: contents;
+  }
+  /* the end of a reply that is still coming */
+  .caret {
+    display: inline-block;
+    width: 8px;
+    height: 16px;
+    margin-left: 2px;
+    vertical-align: -2px;
+    background: var(--accent);
+    animation: blink 0.8s infinite;
+  }
+  @keyframes blink {
+    50% {
+      opacity: 0.2;
+    }
+  }
+</style>

@@ -1,0 +1,59 @@
+/* What markdown.ts and math.js write into a reply or its reasoning (Markdown.svelte and
+   Reasoning.svelte show both): inline code, headings, tables, citations and math. */
+code.inl {
+  font-family: var(--mono);
+  font-size: 0.86em;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.mdh {
+  margin: 6px 0 0;
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+h3.mdh {
+  font-size: 18px;
+}
+.table.mdtable {
+  min-width: 0;
+}
+.mdtable th,
+.mdtable td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+a.cite {
+  display: inline-grid;
+  place-items: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  margin: 0 1px;
+  border-radius: 6px;
+  background: var(--accent-tint);
+  color: var(--accent-text);
+  font-size: 10.5px;
+  font-weight: 800;
+  text-decoration: none;
+  vertical-align: 2px;
+}
+math {
+  font-family: math, 'Cambria Math', 'STIX Two Math', 'Latin Modern Math', serif;
+  font-size: 1.08em;
+}
+.mathblock {
+  display: block;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.15em 0;
+}
+.mathunk {
+  color: var(--del);
+}
