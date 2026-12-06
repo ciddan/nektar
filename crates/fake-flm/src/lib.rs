@@ -12,7 +12,7 @@
 
 mod llama;
 
-pub use llama::{FakeLlama, LLAMA_MODELS, llama_usage, presets_from, timings};
+pub use llama::{FakeLlama, LLAMA_HELP, LLAMA_MODELS, llama_usage, presets_from, timings};
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};

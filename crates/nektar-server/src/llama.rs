@@ -6,9 +6,11 @@
 //! - `POST /llama/models/add {"id", "name", "model", "projector", "draft"}`: registers files on
 //!   this computer where they are
 //! - `POST /llama/models/remove {"id"}`: forgets a model, after freeing it from memory
+//! - `POST /llama/models/options {"id", "context", "kv_cache", "device", "speculative",
+//!   "extra_args"}`: sets a model's run options, while no reply uses it
 //!
-//! A change to the models starts the router nektar runs again, so it reads them. The Settings
-//! card's routes are here too:
+//! After a change to the models the router reads their presets again; one nektar runs that
+//! doesn't answer is started again. The Settings card's routes are here too:
 //!
 //! - `GET /llama/serve`: llama-server's settings, whether it runs, and who started it
 //! - `POST /llama/serve/settings {"start", "command", "models_dir", "idle_minutes",
@@ -24,15 +26,17 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::App;
 use crate::guards::{has_page_header, is_from_page, is_page_change, not_from_page};
 use crate::json::{error, reply};
-use crate::llama_models::{self, LocalModel};
+use crate::llama_models::{self, Device, KvCache, LocalModel, RunOptions};
 use crate::llama_serve;
 use crate::serve_settings::LlamaSettings;
 use crate::supervisor::StartError;
+use crate::system;
 
 /// The largest request body these routes read: paths and names.
 const MAX_PAYLOAD: usize = 16 << 10;
@@ -94,6 +98,7 @@ pub async fn models(
             "models": models,
             "router_models": router_models,
             "router_error": router_error,
+            "gpu_memory": system::gpu(&app.config.drm_dir).map(|gpu| gpu.mem_total_gb * 1e9),
         }),
     )
 }
@@ -171,7 +176,9 @@ pub async fn add(
     .await;
     match added {
         Ok(Ok(model)) => {
-            reload(&app).await;
+            if let Err(why) = apply_presets(&app).await {
+                eprintln!("nektar: {why}");
+            }
             reply(StatusCode::OK, json!({"model": model}))
         }
         Ok(Err(why)) => error(StatusCode::BAD_REQUEST, why),
@@ -217,18 +224,132 @@ pub async fn remove(
     match app.llama_models.remove(&id) {
         Ok(model) => {
             drop(_reservation);
-            reload(&app).await;
+            if let Err(why) = apply_presets(&app).await {
+                eprintln!("nektar: {why}");
+            }
             reply(StatusCode::OK, json!({"model": model}))
         }
         Err(why) => error(StatusCode::INTERNAL_SERVER_ERROR, why),
     }
 }
 
-/// Starts the router nektar runs again, so it reads the models as they are now. Why it
-/// couldn't shows on the Settings card, and as the Models page's router error.
-async fn reload(app: &App) {
-    if let Err(StartError::Failed(why)) = llama_serve::reload(app, false).await {
-        eprintln!("nektar: {why}");
+/// What `POST /llama/models/options` asks for.
+#[derive(Deserialize)]
+struct OptionsRequest {
+    id: String,
+    context: u64,
+    kv_cache: KvCache,
+    device: Device,
+    speculative: bool,
+    #[serde(default)]
+    extra_args: String,
+}
+
+/// `POST /llama/models/options`. The router reads the new preset at once, unloading the model
+/// if it has it, so it's refused while a reply uses the model. Options the router refuses are
+/// put back.
+pub async fn options(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): Caller,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_from_page(&app, &headers, peer) || !is_page_change(&headers) {
+        return not_from_page();
+    }
+    let request = serde_json::from_slice::<OptionsRequest>(&body)
+        .ok()
+        .filter(|_| body.len() <= MAX_PAYLOAD);
+    let Some(request) = request else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "Expected a JSON body with an id, a context, a KV cache (f16, q8_0 or q4_0), a \
+             device (gpu or cpu), whether to draft, and extra arguments.",
+        );
+    };
+    let Some(model) = app.llama_models.get(&request.id) else {
+        return error(
+            StatusCode::NOT_FOUND,
+            format!("There is no llama.cpp model called {}.", request.id),
+        );
+    };
+    let extra = if request.extra_args.trim().is_empty() {
+        Vec::new()
+    } else {
+        match app.llama_serve.options().await {
+            Ok(known) => match known.extra(&request.extra_args) {
+                Ok(extra) => extra,
+                Err(why) => return error(StatusCode::BAD_REQUEST, why),
+            },
+            Err(why) => {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "Nektar checks extra arguments against llama-server's own, and \
+                         couldn't read them: {why}"
+                    ),
+                );
+            }
+        }
+    };
+    let options = RunOptions {
+        context: request.context,
+        kv_cache: request.kv_cache,
+        device: request.device,
+        speculative: request.speculative,
+        extra,
+    };
+    if let Err(why) = llama_models::check_options(&model, &options) {
+        return error(StatusCode::BAD_REQUEST, why);
+    }
+    if options == model.options {
+        return reply(StatusCode::OK, json!({"model": listed(&app, &request.id)}));
+    }
+
+    // no reply from it while the router unloads it, and none in flight
+    let _reservation = match app.removal.reserve(&HashSet::from([request.id.clone()])) {
+        Ok(reservation) => reservation,
+        Err(refused) => return refused.into_response(),
+    };
+    let old = match app.llama_models.set_options(&request.id, options) {
+        Ok(old) => old,
+        Err(why) => return error(StatusCode::BAD_REQUEST, why),
+    };
+    if let Err(why) = apply_presets(&app).await {
+        // back to what it had, which the router read before
+        if app
+            .llama_models
+            .set_options(&request.id, old.options)
+            .is_ok()
+        {
+            let _ = apply_presets(&app).await;
+        }
+        return error(StatusCode::BAD_GATEWAY, why);
+    }
+    reply(StatusCode::OK, json!({"model": listed(&app, &request.id)}))
+}
+
+/// A registered model as `GET /llama/models` lists it, without the router's part.
+fn listed(app: &App, id: &str) -> Option<Value> {
+    let model = app.llama_models.get(id)?;
+    llama_models::page_listing(std::slice::from_ref(&model)).pop()
+}
+
+/// Has the router read the models' presets as they are now. One that answers reads them
+/// again; one nektar runs that doesn't answer is started again, if it runs or should, and reads
+/// them as it starts. Why it couldn't start shows on the Settings card, and as the Models
+/// page's router error.
+async fn apply_presets(app: &App) -> Result<(), String> {
+    if app.runners.llama().is_none() {
+        return Ok(());
+    }
+    app.llama_serve.wait_ready().await;
+    if app.runners.reload_llama_presets().await? {
+        return Ok(());
+    }
+    match llama_serve::reload(app, false).await {
+        Err(StartError::Failed(why)) => Err(why),
+        _ => Ok(()),
     }
 }
 
@@ -274,8 +395,10 @@ pub async fn save_serve_settings(
             eprintln!("nektar: {why}");
         }
     }
-    if changed {
-        reload(&app).await;
+    // the router's own options are read only at start; why it couldn't start shows in the
+    // status
+    if changed && let Err(StartError::Failed(why)) = llama_serve::reload(&app, false).await {
+        eprintln!("nektar: {why}");
     }
     reply(StatusCode::OK, app.llama_serve.status().await)
 }

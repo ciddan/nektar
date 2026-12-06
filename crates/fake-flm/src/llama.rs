@@ -5,7 +5,9 @@
 //! - `GET /v1/models` (and `/models`): each model with its status (`unloaded`, `loading`,
 //!   `loaded`, `sleeping`, or `unloaded` with `failed` and an `exit_code`) and its preset. The
 //!   models are [`LLAMA_MODELS`], or a preset file's ([`FakeLlama::start_with`]); one with a
-//!   projector (`mmproj`) reads pictures
+//!   projector (`mmproj`) reads pictures. With `?reload=1` it reads its preset file again
+//!   ([`FakeLlama::read_presets_from`]), as llama.cpp does: a loaded model whose preset changed
+//!   is unloaded
 //! - `POST /models/load`, `/models/unload` `{"model"}`: a load takes [`FakeLlama::set_load_time`];
 //!   "broken" fails to load
 //! - `POST /v1/chat/completions`: refused unless the model is loaded; streamed reasoning (unless
@@ -14,13 +16,14 @@
 
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::{StatusCode, header};
+use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use bytes::Bytes;
@@ -38,6 +41,41 @@ fn preset(model: &str) -> String {
         other => format!("[{other}]\nmodel = /models/{other}.gguf\n"),
     }
 }
+
+/// What `fake-llama-server --help` prints: some of llama-server's options, as it lists them.
+pub const LLAMA_HELP: &str = "\
+----- common params -----
+
+-h,    --help, --usage                  print usage and exit
+--version                               show version and build info
+-c,    --ctx-size N                     size of the prompt context (default: 0, 0 = loaded from model)
+                                        (env: LLAMA_ARG_CTX_SIZE)
+-fa,   --flash-attn [on|off|auto]       set Flash Attention use ('on', 'off', or 'auto', default: 'auto')
+-ctk,  --cache-type-k TYPE              KV cache data type for K
+-ctv,  --cache-type-v TYPE              KV cache data type for V
+-dev,  --device <dev1,dev2,..>          comma-separated list of devices to use for offloading
+-ngl,  --gpu-layers, --n-gpu-layers N   max. number of layers to store in VRAM
+-m,    --model FNAME                    model path to load
+-mm,   --mmproj FILE                    path to a multimodal projector file
+--host HOST                             IP addresses to listen on
+--port PORT                             port to listen (default: 8080)
+--models-preset PATH                    path to INI file containing model presets for the router server
+--models-max N                          for router server, maximum number of models to load simultaneously
+--models-autoload, --no-models-autoload
+--sleep-idle-seconds SECONDS            number of seconds of idleness after which the server will sleep
+
+----- sampling params -----
+
+--temp N                                temperature (default: 0.80)
+--top-k N                               top-k sampling (default: 40, 0 = disabled)
+--jinja, --no-jinja                     whether to use jinja templates
+
+----- speculative params -----
+
+--spec-draft-model, -md, --model-draft FNAME
+                                        draft model for speculative decoding (default: unused)
+--spec-type none,draft-simple,draft-mtp comma-separated list of types of speculative decoding
+";
 
 /// The default models, each with its preset.
 fn default_models() -> Vec<(String, String)> {
@@ -100,6 +138,9 @@ struct Recorded {
     unloads: Vec<String>,
     status: HashMap<String, Status>,
     load_time: Duration,
+    /// the preset file `?reload=1` reads again, and how many times it did
+    presets_file: Option<PathBuf>,
+    reloads: usize,
 }
 
 /// The stand-in, answering in the background until dropped.
@@ -129,6 +170,8 @@ impl FakeLlama {
             loads: Vec::new(),
             unloads: Vec::new(),
             load_time: Duration::from_millis(300),
+            presets_file: None,
+            reloads: 0,
         }));
         let app = Router::new()
             .route("/health", get(|| async { axum::Json(json!({"status": "ok"})) }))
@@ -204,6 +247,16 @@ impl FakeLlama {
     pub fn set_load_time(&self, time: Duration) {
         self.state.lock().unwrap().load_time = time;
     }
+
+    /// The preset file `GET /models?reload=1` reads again.
+    pub fn read_presets_from(&self, file: PathBuf) {
+        self.state.lock().unwrap().presets_file = Some(file);
+    }
+
+    /// How many times it read its preset file again.
+    pub fn reloads(&self) -> usize {
+        self.state.lock().unwrap().reloads
+    }
 }
 
 impl Drop for FakeLlama {
@@ -214,8 +267,41 @@ impl Drop for FakeLlama {
 
 type Shared = Arc<Mutex<Recorded>>;
 
-async fn list(State(state): State<Shared>) -> axum::Json<Value> {
-    let state = state.lock().unwrap();
+/// Reads the preset file again: the models added are listed, those removed forgotten, and a
+/// model in memory whose preset changed is unloaded.
+fn reload(state: &mut Recorded) -> Result<(), String> {
+    let Some(file) = &state.presets_file else {
+        return Ok(());
+    };
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let models = presets_from(&text);
+    let mut status = HashMap::new();
+    for (id, preset) in &models {
+        let before = state.models.iter().find(|(old, _)| old == id);
+        let mut now = state.status.get(id).copied().unwrap_or(Status::Unloaded);
+        if before.is_some_and(|(_, old)| old != preset) && now != Status::Unloaded {
+            state.unloads.push(id.clone());
+            now = Status::Unloaded;
+        }
+        status.insert(id.clone(), now);
+    }
+    state.models = models;
+    state.status = status;
+    state.reloads += 1;
+    Ok(())
+}
+
+async fn list(State(state): State<Shared>, uri: Uri) -> Response {
+    let mut state = state.lock().unwrap();
+    let reloading = uri.query().is_some_and(|query| {
+        query
+            .split('&')
+            .any(|pair| pair.strip_prefix("reload=").is_some_and(|v| !v.is_empty()))
+    });
+    if reloading && let Err(why) = reload(&mut state) {
+        let error = json!({"error": {"code": 500, "message": why, "type": "server_error"}});
+        return (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(error)).into_response();
+    }
     let models: Vec<Value> = state
         .models
         .iter()
@@ -251,7 +337,7 @@ async fn list(State(state): State<Shared>) -> axum::Json<Value> {
             entry
         })
         .collect();
-    axum::Json(json!({"object": "list", "data": models}))
+    axum::Json(json!({"object": "list", "data": models})).into_response()
 }
 
 fn model_of(body: &Bytes) -> Option<String> {
@@ -279,7 +365,7 @@ async fn load(State(state): State<Shared>, body: Bytes) -> Response {
     tokio::spawn(async move {
         tokio::time::sleep(load_time).await;
         let mut state = state.lock().unwrap();
-        if state.status[&model] == Status::Loading {
+        if state.status.get(&model) == Some(&Status::Loading) {
             let done = if model == "broken" {
                 Status::Failed
             } else {

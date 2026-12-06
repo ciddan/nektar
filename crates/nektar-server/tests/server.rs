@@ -2485,6 +2485,115 @@ async fn starts_llama_server_with_the_presets_and_stops_it_on_exit() {
 }
 
 #[tokio::test]
+async fn a_model_s_run_options_go_into_its_preset_and_the_router_reads_them() {
+    let nektar = nektar_starting_llama("").await;
+    nektar.llama_serve_state("running").await;
+    let folder = nektar.gguf_folder();
+    let reply = nektar
+        .add_llama_model(json!({
+            "id": "gemma", "model": folder.join("gemma-4-26B-A4B-it-Q4_K_M.gguf"),
+            "draft": folder.join("mtp-gemma-4.gguf"),
+        }))
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    // read by the router without starting it again
+    let started = |log: &str| log.matches("started with").count();
+    assert_eq!(started(&nektar.llama_log()), 1);
+    let listing = nektar.llama_listing().await;
+    assert_eq!(listing["models"][0]["in_router"], true, "{listing}");
+    assert_eq!(
+        listing["models"][0]["options"],
+        json!({"context": 16384, "kv_cache": "f16", "device": "gpu", "speculative": false,
+               "extra": [], "extra_args": ""})
+    );
+
+    // loaded, so the new options unload it
+    let reply = call(
+        &nektar,
+        "POST",
+        "/v1/chat/completions",
+        Some(llama_chat("gemma")),
+        &[],
+    )
+    .await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    let set = |options: Value| {
+        let mut body = json!({"id": "gemma", "context": 8192, "kv_cache": "q8_0",
+                              "device": "cpu", "speculative": true, "extra_args": ""});
+        body.as_object_mut()
+            .unwrap()
+            .extend(options.as_object().unwrap().clone());
+        call(&nektar, "POST", "/llama/models/options", Some(body), &PAGE)
+    };
+    let reply = set(json!({"extra_args": "--temp=0.6 -ngl 99 --no-jinja"})).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    assert_eq!(
+        reply.json()["model"]["options"]["extra_args"],
+        "--temp 0.6 -ngl 99 --no-jinja"
+    );
+    let presets = fs::read_to_string(nektar.dir.path().join("llama-models.ini")).unwrap();
+    let section = format!(
+        "[gemma]\nmodel = {}\nctx-size = 8192\ncache-type-k = q8_0\ncache-type-v = q8_0\n\
+         device = none\nspec-type = draft-mtp\nspec-draft-model = {}\ntemp = 0.6\nngl = 99\n\
+         no-jinja = true\n",
+        folder.join("gemma-4-26B-A4B-it-Q4_K_M.gguf").display(),
+        folder.join("mtp-gemma-4.gguf").display(),
+    );
+    assert!(presets.ends_with(&section), "{presets}");
+    let api = call(&nektar, "GET", "/v1/models", None, &[]).await.json();
+    let gemma = api["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "gemma")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        gemma["context_length"], 8192,
+        "the router's preset: {gemma}"
+    );
+    assert_eq!(gemma["loaded"], false, "unloaded for its new preset");
+    assert_eq!(started(&nektar.llama_log()), 1);
+
+    // refused, and nothing changes
+    for (options, why) in [
+        (json!({"extra_args": "--top-z 3"}), "no option --top-z"),
+        (json!({"extra_args": "-c 4096"}), "context size above"),
+        (
+            json!({"extra_args": "--port 1"}),
+            "how it talks to llama-server",
+        ),
+        (json!({"context": 100}), "between 512"),
+    ] {
+        let reply = set(options).await;
+        assert_eq!(reply.status, 400, "{}", reply.text());
+        assert!(reply.text().contains(why), "{}", reply.text());
+    }
+    assert_eq!(
+        fs::read_to_string(nektar.dir.path().join("llama-models.ini")).unwrap(),
+        presets
+    );
+    let body = json!({"id": "nobody", "context": 8192, "kv_cache": "f16", "device": "gpu",
+                      "speculative": false});
+    let reply = call(
+        &nektar,
+        "POST",
+        "/llama/models/options",
+        Some(body.clone()),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(reply.status, 404);
+    let reply = call(&nektar, "POST", "/llama/models/options", Some(body), &[]).await;
+    assert_eq!(reply.status, 403, "the page's only");
+    let body = json!({"id": "gemma", "context": 8192, "kv_cache": "q2", "device": "gpu",
+                      "speculative": false});
+    let reply = call(&nektar, "POST", "/llama/models/options", Some(body), &PAGE).await;
+    assert_eq!(reply.status, 400);
+    nektar.server.shutdown().await;
+}
+
+#[tokio::test]
 async fn new_llama_settings_start_it_again_and_move_the_models() {
     let nektar = nektar_starting_llama("").await;
     let status = nektar.llama_serve_state("running").await;

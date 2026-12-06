@@ -44,3 +44,10 @@ export function ggufFolder(dir: string) {
   writeGguf(join(dir, 'Tiny-Coder.gguf'), { 'general.architecture': 'llama' })
   return dir
 }
+
+/** An MTP draft for the folder's Gemma, for speculative decoding. */
+export function addDraft(dir: string) {
+  const path = join(dir, 'mtp-gemma-4-26B-A4B-it.gguf')
+  writeGguf(path, { 'general.architecture': 'gemma4-assistant' })
+  return path
+}

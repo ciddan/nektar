@@ -4,6 +4,7 @@
   import { onMount } from 'svelte'
   import type { LlamaModel, Model } from './api'
   import AddLlamaModel from './AddLlamaModel.svelte'
+  import LlamaRunOptions from './LlamaRunOptions.svelte'
   import { engine } from './engine.svelte'
   import Icon from './Icon.svelte'
   import { llama, loadLlama, removeModel } from './llama-models.svelte'
@@ -26,16 +27,24 @@
   let removing = $state<LlamaModel | null>(null)
   let removeError = $state('')
 
+  const kvNames = { f16: '', q8_0: '8-bit KV cache', q4_0: '4-bit KV cache' }
+
   function details(m: LlamaModel): string {
     return [
       m.facts.size_label,
       m.facts.quantization,
       nf(m.options.context) + ' context',
+      kvNames[m.options.kv_cache],
+      m.options.device === 'cpu' ? 'on the CPU' : '',
       m.facts.architecture,
     ]
       .filter(Boolean)
       .join(' · ')
   }
+
+  /** The GPU can't map all of a model meant to run on it. */
+  const tooBigForGpu = (m: LlamaModel) =>
+    m.options.device === 'gpu' && listing?.gpu_memory != null && m.size > listing.gpu_memory
 
   function folderOf(m: LlamaModel): string {
     const path = m.files[0]?.path ?? ''
@@ -140,7 +149,11 @@
               {#if has(m, 'projector')}<span class="badge badge--plain">Reads images</span>{/if}
               {#if m.facts.thinks}<span class="badge badge--plain">Reasons</span>{/if}
               {#if m.facts.experts}<span class="badge badge--plain">MoE</span>{/if}
-              {#if has(m, 'draft')}<span class="badge badge--plain">Draft</span>{/if}
+              {#if has(m, 'draft')}
+                <span class="badge badge--plain" title={m.options.speculative ? 'Speculative decoding is on' : 'Turn speculative decoding on in its run options'}>
+                  {m.options.speculative ? 'Drafting' : 'Draft'}
+                </span>
+              {/if}
             </div>
             <div class="mrow__size">{byteSize(m.size)}</div>
             <div class="mrow__act model-actions">
@@ -166,7 +179,14 @@
               <p class="notice pull-result--row" role="status">
                 Not found: {m.missing.join(', ')}
               </p>
+            {:else if tooBigForGpu(m)}
+              <p class="notice pull-result--row gpu-too-small" role="status">
+                Its files are {byteSize(m.size)}, more than the {byteSize(listing.gpu_memory ?? 0)} the
+                GPU can map. Run it on the CPU in its run options, or let the GPU map more memory
+                (see the README).
+              </p>
             {/if}
+            <LlamaRunOptions model={m} />
           </li>
         {/each}
       </ul>

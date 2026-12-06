@@ -29,6 +29,9 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(5);
 const LOAD_TIMEOUT: Duration = Duration::from_secs(600);
 /// How long freeing a model may take.
 const UNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the router may take to read its presets again, unloading a model whose preset
+/// changed.
+const RELOAD_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long an flm serve nektar is starting may take to answer.
 const FLM_START_TIMEOUT: Duration = Duration::from_secs(60);
 /// How often a load or unload is checked on.
@@ -208,6 +211,27 @@ impl Runners {
         } else {
             Ok(())
         }
+    }
+
+    /// Has the router read its presets again (`GET /models?reload=1`, llama.cpp b9023 on). It
+    /// lists the models added and forgets those removed, and unloads a loaded one whose preset
+    /// changed. Answers false when it doesn't answer.
+    pub async fn reload_llama_presets(&self) -> Result<bool, String> {
+        let upstream = self.llama.as_ref().ok_or("no llama-server")?;
+        let Ok((status, answer)) = upstream
+            .get_json("/models?reload=1", RELOAD_TIMEOUT, None)
+            .await
+        else {
+            return Ok(false);
+        };
+        if status != StatusCode::OK {
+            let why = error_message(&answer).unwrap_or_else(|| format!("HTTP {status}"));
+            return Err(format!("llama-server couldn't read its presets: {why}"));
+        }
+        if let Some(Value::Array(models)) = answer.get("data") {
+            *self.llama_models.lock().unwrap() = models.iter().map(page_entry).collect();
+        }
+        Ok(true)
     }
 
     /// The router's model list, as it gives it.

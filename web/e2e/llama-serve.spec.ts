@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from './fixtures'
-import { ggufFolder } from './gguf'
+import { addDraft, ggufFolder } from './gguf'
 import { lastReply, send } from './helpers'
 
 test('a model added is given to the llama-server Nektar runs, and answers', async ({
@@ -77,4 +77,63 @@ test('the llama.cpp card is only where Nektar runs llama-server', async ({ page,
   await page.goto(app + '/#settings')
   await expect(page.locator('.status', { hasText: 'flm serve answers' })).toBeVisible()
   await expect(page.locator('#llama-serve')).toHaveCount(0)
+})
+
+test('a model’s run options go into its preset, which llama-server reads at once', async ({
+  page,
+  appStartingLlama,
+}, testInfo) => {
+  const folder = ggufFolder(testInfo.outputPath('gguf'))
+  const draft = addDraft(folder)
+  await page.goto(appStartingLlama + '/#models')
+  await page.getByRole('button', { name: 'llama.cpp', exact: true }).click()
+  await page.getByRole('button', { name: 'Add a model' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Add a llama.cpp model' })
+  await dialog.getByLabel('Folder').fill(folder)
+  await dialog.getByRole('button', { name: 'Open' }).click()
+  await dialog.getByLabel('Draft model').selectOption(draft)
+  await dialog.getByRole('button', { name: 'Add model' }).click()
+  await expect(dialog).toBeHidden()
+
+  const row = page.locator('.llama .model-row', { hasText: 'Gemma 4 26B A4B' })
+  await expect(row.locator('.badge', { hasText: /^Draft$/ })).toBeVisible()
+  await row.getByText('Run options').click()
+  const form = row.getByRole('form', { name: 'Run options of Gemma 4 26B A4B' })
+  await expect(form.getByRole('spinbutton', { name: /^Context/ })).toHaveValue('16384')
+  const save = form.getByRole('button', { name: 'Save' })
+  await expect(save).toBeDisabled()
+
+  // one llama-server doesn't know is refused, with its reason
+  await form.getByLabel('Extra arguments').fill('--top-z 3')
+  await save.click()
+  await expect(form.getByRole('alert')).toHaveText('llama-server has no option --top-z.')
+
+  await form.getByRole('spinbutton', { name: /^Context/ }).fill('8192')
+  await form.getByLabel('KV cache').selectOption('q8_0')
+  await form.getByLabel('Runs on').selectOption('cpu')
+  await form.getByLabel(/Speculative decoding with mtp-gemma-4-26B-A4B-it.gguf/).check()
+  await form.getByLabel('Extra arguments').fill('--temp=0.6')
+  await save.click()
+  await expect(form).toContainText('Saved.')
+  await expect(form.getByRole('alert')).toHaveCount(0)
+  // as Nektar keeps them
+  await expect(form.getByLabel('Extra arguments')).toHaveValue('--temp 0.6')
+  await expect(save).toBeDisabled()
+  await expect(row).toContainText('8,192 context · 8-bit KV cache · on the CPU')
+  await expect(row.locator('.badge', { hasText: 'Drafting' })).toBeVisible()
+
+  const presets = readFileSync(
+    testInfo.outputPath('backend', 'state', 'nektar', 'llama-models.ini'),
+    'utf8',
+  )
+  expect(presets).toContain(
+    'ctx-size = 8192\ncache-type-k = q8_0\ncache-type-v = q8_0\ndevice = none\n' +
+      `spec-type = draft-mtp\nspec-draft-model = ${draft}\ntemp = 0.6\n`,
+  )
+  // read without starting llama-server again
+  const log = readFileSync(
+    testInfo.outputPath('backend', 'state', 'nektar', 'llama-server.log'),
+    'utf8',
+  )
+  expect(log.match(/started with/g)).toHaveLength(1)
 })

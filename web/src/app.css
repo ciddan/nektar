@@ -1653,6 +1653,18 @@ code.inl {
 .sbtn--primary:hover {
   background: var(--accent-hover);
 }
+.sbtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.sbtn:disabled:hover {
+  background: var(--surface);
+  color: var(--ink-soft);
+}
+.sbtn--primary:disabled:hover {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
 
 /* ---------------- pages */
 .page__body {

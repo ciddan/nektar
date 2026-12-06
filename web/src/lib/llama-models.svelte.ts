@@ -36,3 +36,7 @@ async function change<T>(action: () => Promise<T>): Promise<T> {
 export const addModel = (model: api.LocalLlamaModel) => change(() => api.addLlamaModel(model))
 
 export const removeModel = (id: string) => change(() => api.removeLlamaModel(id))
+
+/** Saves a model's run options; llama-server reads them at once. Answers the model as saved. */
+export const setOptions = (id: string, options: api.LlamaRunOptions) =>
+  change(() => api.setLlamaOptions(id, options)).then((r) => r.model)

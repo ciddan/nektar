@@ -148,7 +148,9 @@ the `flm` command on `PATH` (or wherever `NEKTAR_FLM_BIN` names).
 - **Models**: browse and filter the local FastFlowLM catalog, see which models are installed or
   loaded, and select an installed model for chat. Download models with progress and stop a pull
   to retry later. Remove models after reviewing the disk size and any shared or dependent models.
-  The catalog, downloads, and removal also work with `flm serve` stopped.
+  The catalog, downloads, and removal also work with `flm serve` stopped. llama.cpp's models are
+  registered from GGUF files on this computer, each with its run options (context, KV cache,
+  GPU or CPU, speculative decoding, other llama-server options).
 - **Responses API** translates `/v1/responses` to chat completions for agents such as Codex.
 
 ## llama.cpp beside FastFlowLM
@@ -184,15 +186,30 @@ models folder, `~/.local/share/nektar/models` (the card's setting, else `NEKTAR_
 names another), holding a `model.json`. Removing a model forgets it and leaves its files.
 
 From those, Nektar writes the router's presets to `~/.local/state/nektar/llama-models.ini`, with
-each model's files and a context of 16,384 (or its trained one, when smaller), and starts the
-router with them:
+each model's files and run options, and starts the router with them:
 
 ```bash
 llama-server --models-preset ~/.local/state/nektar/llama-models.ini --models-max 1 --no-models-autoload --host 127.0.0.1 --port <free port>
 ```
 
-The router reads its presets only when it starts, so Nektar starts it again after a model is
-added or removed. Nektar loads a model when a chat asks for it, and its load time shows in the
+Each model has **Run options** under its row:
+
+- its context: 16,384 tokens when added (or its trained context, when smaller), up to the
+  trained one;
+- its KV cache: 16-bit, or 8-bit or 4-bit, which take a half or a quarter of the memory
+  (`cache-type-k`, `cache-type-v`; llama.cpp turns flash attention on for them);
+- the GPU, or only the CPU (`device = none`), for a model the GPU can't map. The row warns when
+  a model's files are more than the GPU can map;
+- speculative decoding with its draft model, off by default. With Gemma 4's MTP draft, a short
+  code reply came at 35 tokens a second here, against 15–18 without; prose gains little;
+- extra arguments: any other `llama-server` option, such as `--temp 0.6`. Nektar checks them
+  against what `llama-server --help` lists, as a preset with an option llama.cpp doesn't know
+  stops the router, and refuses those it sets itself.
+
+They are kept in the model's `model.json`. After a model is added or removed, or its options
+change, Nektar has the router read its presets again (`GET /models?reload=1`, in llama.cpp
+b9023 and later), without starting it again. A loaded model whose options changed is unloaded,
+so a change waits for its replies to finish. Nektar loads a model when a chat asks for it, and its load time shows in the
 Monitor's Profiling. The Monitor names the runner of the model in use and samples its processes
 (`llama-server` rather than `flm`). A model llama.cpp runs on the GPU sits in memory the GPU
 maps, which the process's RAM leaves out: the Monitor's GPU tile shows it, from the amdgpu
@@ -203,8 +220,9 @@ too, so no model stays in memory without it.
 
 A router started elsewhere works too: give its address with `--llama-url`, `NEKTAR_LLAMA_URL` or
 `url` in `[llama_server]`, and Nektar uses it as it is and leaves it running. Start it with
-Nektar's presets (start Nektar first, which writes them) and restart it yourself after adding or
-removing a model; the Models view says when a model is waiting for that. A router started with
+Nektar's presets (start Nektar first, which writes them), and Nektar has it read them again
+after a change. Started with others, it has to be restarted with Nektar's to run Nektar's
+models; the Models view says when a model is waiting for that. A router started with
 presets of your own lists its models under "From llama-server's own presets"; they can be used
 but not removed from Nektar.
 
@@ -243,9 +261,9 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   arrives as an event with an `error`. Stopping a reply closes the
   connection to FLM, which stops it.
 - `/api/ps` (the loaded model) is passed through; FLM's other `/api/` routes are not reachable.
-- `/llama/models`, `/llama/files`, `/llama/models/add` and `/llama/models/remove` are the Models
-  view's llama.cpp section, for the page only: the registry, a folder's GGUF files, and adding
-  and removing a model. `/llama/serve`, `/llama/serve/settings` and `/llama/serve/restart` are
+- `/llama/models`, `/llama/files`, `/llama/models/add`, `/llama/models/remove` and
+  `/llama/models/options` are the Models view's llama.cpp section, for the page only: the
+  registry, a folder's GGUF files, adding and removing a model, and its run options. `/llama/serve`, `/llama/serve/settings` and `/llama/serve/restart` are
   the Settings card's, like `/flm/serve`'s.
 
 ## Development
@@ -282,8 +300,9 @@ stand-in FLM). The browser and Rust tests use it to exercise the Models section,
 
 It also has a stand-in llama.cpp router, `fake-llama-server`, with three models: one that reads
 pictures, one that reads text, and one that fails to load. Given `--models-preset`, it lists
-that file's models instead, so the tests can have Nektar start it as it starts `llama-server`.
-The tests use it for the two runners together.
+that file's models instead, and reads it again on `GET /models?reload=1`, so the tests can have
+Nektar start it as it starts `llama-server`. `--help` lists some of llama-server's options, in
+its format. The tests use it for the two runners together.
 
 ```bash
 cargo run -p fake-flm --bin fake-llama-server -- --port 18080

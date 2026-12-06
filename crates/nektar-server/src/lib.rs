@@ -19,6 +19,7 @@ mod json;
 mod library;
 mod llama;
 mod llama_models;
+mod llama_options;
 mod llama_serve;
 mod models;
 mod page;

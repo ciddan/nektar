@@ -3,14 +3,14 @@
 //! `--start-llama`) does this.
 //!
 //! A router started elsewhere (`--llama-url`, `NEKTAR_LLAMA_URL` or `[llama_server] url`) is
-//! used as it is and left alone. The router reads its presets only when it starts, so nektar
-//! starts the one it runs again after a model is added or removed, and after its settings
-//! change, once no reply is in flight. [`Supervisor`] runs the process.
+//! used as it is and left alone. A router reads its own options only when it starts, so nektar
+//! starts the one it runs again after its settings change, once no reply is in flight. It reads
+//! the models' presets again when asked (`/models?reload=1`). [`Supervisor`] runs the process.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -18,6 +18,7 @@ use tokio::time::{sleep, timeout};
 
 use crate::App;
 use crate::llama_models::LlamaModels;
+use crate::llama_options::Options;
 use crate::serve_settings::{self, LlamaSettings};
 use crate::supervisor::{StartError, State, Supervisor, Target, answers, free_port};
 
@@ -27,6 +28,8 @@ const START_TIMEOUT: Duration = Duration::from_secs(30);
 const BUSY_LIMIT: Duration = Duration::from_secs(300);
 /// How often a restart checks on the replies in flight.
 const POLL: Duration = Duration::from_millis(250);
+/// How long `llama-server --help` may take.
+const HELP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How nektar reaches llama-server.
 enum Mode {
@@ -50,6 +53,8 @@ pub struct LlamaServe {
     supervisor: Supervisor<LlamaSettings>,
     /// one start, restart or stop at a time
     busy: tokio::sync::Mutex<()>,
+    /// the options the command's `--help` listed, for the command and its modification time
+    options: Mutex<Option<(PathBuf, SystemTime, Arc<Options>)>>,
 }
 
 impl LlamaServe {
@@ -87,6 +92,7 @@ impl LlamaServe {
             default_models_dir,
             supervisor: Supervisor::new("llama-server", log_file),
             busy: tokio::sync::Mutex::new(()),
+            options: Mutex::new(None),
         }
     }
 
@@ -233,6 +239,38 @@ impl LlamaServe {
     /// Asks llama-server to stop, if nektar started it, without waiting: for when nektar can't.
     pub fn stop_now(&self) {
         self.supervisor.stop_now();
+    }
+
+    /// The options the settings' llama-server knows, as its `--help` lists them; read again
+    /// when the command or its file changes.
+    pub async fn options(&self) -> Result<Arc<Options>, String> {
+        let command = self.settings().command().to_owned();
+        let path = find_command(&command)?;
+        let modified = path
+            .metadata()
+            .and_then(|m| m.modified())
+            .map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+        if let Some((known, when, options)) = &*self.options.lock().unwrap()
+            && *known == path
+            && *when == modified
+        {
+            return Ok(options.clone());
+        }
+        let help = Command::new(&path)
+            .arg("--help")
+            .kill_on_drop(true)
+            .output();
+        let output = timeout(HELP_TIMEOUT, help)
+            .await
+            .map_err(|_| format!("{command} --help didn't finish."))?
+            .map_err(|e| format!("Couldn't run {command} --help: {e}"))?;
+        let options = Options::from_help(&String::from_utf8_lossy(&output.stdout));
+        if options.is_empty() {
+            return Err(format!("{command} --help listed no options."));
+        }
+        let options = Arc::new(options);
+        *self.options.lock().unwrap() = Some((path, modified, options.clone()));
+        Ok(options)
     }
 
     async fn start(&self, models: &LlamaModels) -> Result<(), StartError> {

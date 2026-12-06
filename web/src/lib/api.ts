@@ -36,13 +36,28 @@ export interface LlamaFacts {
   thinks: boolean
 }
 
+/** What a KV cache holds each number in: 16 bits, or quantized to 8 or 4. */
+export type KvCache = 'f16' | 'q8_0' | 'q4_0'
+
+/** How a llama.cpp model runs. */
+export interface LlamaRunOptions {
+  context: number
+  kv_cache: KvCache
+  /** where it runs: the CPU for a model the GPU can't map */
+  device: 'gpu' | 'cpu'
+  /** speculative decoding with its draft model */
+  speculative: boolean
+  /** any other llama-server options, as they're typed */
+  extra_args: string
+}
+
 export interface LlamaModel {
   id: string
   name: string
   files: { role: LlamaRole; path: string; size: number }[]
   source: { kind: 'local' }
   facts: LlamaFacts
-  options: { context: number }
+  options: LlamaRunOptions
   added: number
   /** its files are there, at their sizes */
   installed: boolean
@@ -65,6 +80,8 @@ export interface LlamaListing {
   /** the router's own models, from presets nektar didn't write */
   router_models: Model[]
   router_error: string | null
+  /** the memory the GPU can map, in bytes, when it says */
+  gpu_memory: number | null
 }
 
 /** A GGUF file in a folder, for adding a model. */
@@ -335,6 +352,9 @@ export const addLlamaModel = (model: LocalLlamaModel) =>
 
 export const removeLlamaModel = (id: string) =>
   postJson<{ model: LlamaModel }>('/llama/models/remove', { id })
+
+export const setLlamaOptions = (id: string, options: LlamaRunOptions) =>
+  postJson<{ model: LlamaModel }>('/llama/models/options', { id, ...options })
 
 const pullUrl = (id: string) => '/flm/pull?' + new URLSearchParams({ id })
 

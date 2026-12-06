@@ -12,8 +12,8 @@
 //! with one that doesn't read, are left alone and not listed.
 //!
 //! The router reads its models from a preset file, which Nektar writes from the installed
-//! models after each change (`$XDG_STATE_HOME/nektar/llama-models.ini`). The router reads it
-//! only when it starts.
+//! models after each change (`$XDG_STATE_HOME/nektar/llama-models.ini`), with each model's run
+//! options. The router reads it when it starts, and again when asked.
 
 use std::fs;
 use std::io::{self, Write};
@@ -24,6 +24,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::gguf::{self, Header};
+use crate::llama_options::{self, ExtraOption};
 
 /// The registration's file name in a model's folder.
 const MODEL_FILE: &str = "model.json";
@@ -49,6 +50,26 @@ pub struct ModelFile {
     pub size: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// its header's architecture: a draft's says how it drafts
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub architecture: Option<String>,
+}
+
+impl ModelFile {
+    /// How llama.cpp drafts with this draft model (`spec-type`): a multi-token-prediction head
+    /// made for its model (Gemma 4's `gemma4-assistant`), or a small model of the same family.
+    fn spec_type(&self) -> &'static str {
+        let named_mtp = || {
+            self.path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().contains("mtp"))
+        };
+        match &self.architecture {
+            Some(architecture) if architecture.ends_with("-assistant") => "draft-mtp",
+            None if named_mtp() => "draft-mtp",
+            _ => "draft-simple",
+        }
+    }
 }
 
 /// Where a model's files came from.
@@ -89,12 +110,78 @@ pub struct Facts {
     pub thinks: bool,
 }
 
-/// How a model runs. More come with the Models view's run options.
+/// How a model runs, set in the Models view. Those a `model.json` leaves out are the defaults.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunOptions {
     /// the context size the router gives it (`ctx-size`)
     pub context: u64,
+    /// what its KV cache holds each number in
+    #[serde(default)]
+    pub kv_cache: KvCache,
+    /// where it runs
+    #[serde(default)]
+    pub device: Device,
+    /// speculative decoding with its draft model
+    #[serde(default)]
+    pub speculative: bool,
+    /// any other llama-server options, checked against its `--help`
+    #[serde(default)]
+    pub extra: Vec<ExtraOption>,
 }
+
+impl RunOptions {
+    /// A new model's: its trained context, or [`DEFAULT_CONTEXT`] when that's larger.
+    fn for_model(facts: &Facts) -> Self {
+        Self {
+            context: facts
+                .context_length
+                .map_or(DEFAULT_CONTEXT, |trained| trained.min(DEFAULT_CONTEXT)),
+            kv_cache: KvCache::default(),
+            device: Device::default(),
+            speculative: false,
+            extra: Vec::new(),
+        }
+    }
+}
+
+/// A KV cache's numbers: 16 bits, or quantized to 8 or 4, which takes a half or a quarter of
+/// the memory. llama.cpp turns flash attention on for a quantized one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KvCache {
+    #[default]
+    #[serde(rename = "f16")]
+    F16,
+    #[serde(rename = "q8_0")]
+    Q8,
+    #[serde(rename = "q4_0")]
+    Q4,
+}
+
+impl KvCache {
+    /// llama.cpp's name for it (`cache-type-k`, `cache-type-v`).
+    fn name(self) -> &'static str {
+        match self {
+            KvCache::F16 => "f16",
+            KvCache::Q8 => "q8_0",
+            KvCache::Q4 => "q4_0",
+        }
+    }
+}
+
+/// Where a model runs: on the GPU, or all on the CPU (`device = none`), for one the GPU
+/// can't map.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Device {
+    #[default]
+    Gpu,
+    Cpu,
+}
+
+/// The smallest context a model can be given.
+pub const MIN_CONTEXT: u64 = 512;
+/// The largest, for a model whose header doesn't say what it was trained with.
+const MAX_CONTEXT: u64 = 1 << 20;
 
 /// A model's `model.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -264,6 +351,7 @@ impl LlamaModels {
                 path,
                 size,
                 sha256: None,
+                architecture: model.facts.architecture.clone(),
             });
         }
         if let Some(path) = &request.projector {
@@ -279,6 +367,7 @@ impl LlamaModels {
                 path: projector.path,
                 size: projector.size,
                 sha256: None,
+                architecture: projector.facts.architecture,
             });
         }
         if let Some(path) = &request.draft {
@@ -291,6 +380,7 @@ impl LlamaModels {
                 path: draft.path,
                 size: draft.size,
                 sha256: None,
+                architecture: draft.facts.architecture,
             });
         }
 
@@ -302,17 +392,13 @@ impl LlamaModels {
             .map(str::to_owned)
             .or_else(|| model.facts.name.clone())
             .unwrap_or_else(|| request.id.clone());
-        let context = model
-            .facts
-            .context_length
-            .map_or(DEFAULT_CONTEXT, |trained| trained.min(DEFAULT_CONTEXT));
         let registration = Registration {
             id: request.id.clone(),
             name,
             files,
             source: Source::Local,
+            options: RunOptions::for_model(&model.facts),
             facts: model.facts,
-            options: RunOptions { context },
             added: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
@@ -340,11 +426,27 @@ impl LlamaModels {
         Ok(model)
     }
 
+    /// Gives a model new run options, checked against its files, and writes the presets.
+    /// Answers its registration as it was.
+    pub fn set_options(&self, id: &str, options: RunOptions) -> Result<Registration, String> {
+        let mut model = self
+            .get(id)
+            .ok_or_else(|| format!("There is no llama.cpp model called {id}."))?;
+        check_options(&model, &options)?;
+        let old = model.clone();
+        model.options = options;
+        let file = self.store().join(id).join(MODEL_FILE);
+        let json = serde_json::to_vec_pretty(&model).expect("a registration serializes");
+        write_atomically(&file, &json).map_err(|e| unwritable(&file, &e))?;
+        self.write_presets()?;
+        Ok(old)
+    }
+
     /// The router's presets: a section per installed model, named by its id.
     pub fn presets_text(&self) -> String {
         let mut text = String::from(
             "; llama-server's models, written by Nektar from its models folder.\n\
-             ; Nektar rewrites this file when a model is added or removed: change models there.\n",
+             ; Nektar rewrites this file when its models or their run options change: change them there.\n",
         );
         for model in self.list() {
             if !model.missing().is_empty() {
@@ -359,6 +461,7 @@ impl LlamaModels {
                 text.push_str(&format!("mmproj = {}\n", projector.path.display()));
             }
             text.push_str(&format!("ctx-size = {}\n", model.options.context));
+            text.push_str(&options_text(&model));
         }
         text
     }
@@ -376,6 +479,58 @@ impl LlamaModels {
     pub fn presets_current(&self) -> bool {
         fs::read_to_string(&self.presets).is_ok_and(|text| text == self.presets_text())
     }
+}
+
+/// The preset lines for a model's run options, past its context: those that aren't
+/// llama.cpp's defaults.
+fn options_text(model: &Registration) -> String {
+    let options = &model.options;
+    let mut lines = Vec::new();
+    if options.kv_cache != KvCache::F16 {
+        let kind = options.kv_cache.name();
+        lines.push(format!("cache-type-k = {kind}"));
+        lines.push(format!("cache-type-v = {kind}"));
+    }
+    if options.device == Device::Cpu {
+        lines.push("device = none".to_owned());
+    }
+    if options.speculative
+        && let Some(draft) = model.file(Role::Draft)
+    {
+        lines.push(format!("spec-type = {}", draft.spec_type()));
+        lines.push(format!("spec-draft-model = {}", draft.path.display()));
+    }
+    lines.extend(
+        options
+            .extra
+            .iter()
+            // checked when they were set; a model.json changed by hand could have anything
+            .filter(|o| o.fits_a_preset())
+            .map(ExtraOption::preset_line),
+    );
+    lines.iter().map(|line| format!("{line}\n")).collect()
+}
+
+/// Whether a model can run with `options`; if not, why not. The extra options were checked
+/// against llama-server's when they were read.
+pub fn check_options(model: &Registration, options: &RunOptions) -> Result<(), String> {
+    let largest = model.facts.context_length.unwrap_or(MAX_CONTEXT);
+    if !(MIN_CONTEXT..=largest).contains(&options.context) {
+        return Err(format!(
+            "The context must be between {MIN_CONTEXT} and {largest} tokens{}.",
+            if model.facts.context_length.is_some() {
+                ", the one it was trained with"
+            } else {
+                ""
+            }
+        ));
+    }
+    if options.speculative && model.file(Role::Draft).is_none() {
+        return Err(
+            "Speculative decoding needs a draft model, and this model has none.".to_owned(),
+        );
+    }
+    Ok(())
 }
 
 /// An id is its folder's name and its section in the presets: lower case letters, digits and
@@ -613,6 +768,9 @@ pub fn page_listing(models: &[Registration]) -> Vec<serde_json::Value> {
             entry["installed"] = serde_json::json!(missing.is_empty());
             entry["missing"] = serde_json::json!(missing);
             entry["size"] = serde_json::json!(model.size());
+            // the extra options as they're typed in the page
+            entry["options"]["extra_args"] =
+                serde_json::json!(llama_options::command_line(&model.options.extra));
             entry
         })
         .collect()
@@ -748,6 +906,101 @@ mod tests {
         assert!(!models.presets_text().contains("[gemma4-26b]"));
         assert!(!models.presets_current());
         assert_eq!(models.list()[0].missing(), [model.as_path()]);
+    }
+
+    #[test]
+    fn run_options_go_into_the_preset() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = registry(dir.path());
+        let mut add = request("gemma", gemma(dir.path()));
+        add.draft = Some(mtp(dir.path()));
+        let added = models.add_local(&add, |_| false).unwrap();
+        assert_eq!(
+            added.file(Role::Draft).unwrap().architecture.as_deref(),
+            Some("gemma4-assistant")
+        );
+        let options = RunOptions {
+            context: 32_768,
+            kv_cache: KvCache::Q4,
+            device: Device::Cpu,
+            speculative: true,
+            extra: vec![ExtraOption {
+                option: "--temp".into(),
+                value: Some("0.6".into()),
+            }],
+        };
+        let old = models.set_options("gemma", options.clone()).unwrap();
+        assert_eq!(old.options, added.options);
+        assert_eq!(models.get("gemma").unwrap().options, options);
+        let presets = fs::read_to_string(models.presets()).unwrap();
+        assert!(
+            presets.ends_with(&format!(
+                "ctx-size = 32768\ncache-type-k = q4_0\ncache-type-v = q4_0\ndevice = none\n\
+                 spec-type = draft-mtp\nspec-draft-model = {}\ntemp = 0.6\n",
+                dir.path().join("mtp-gemma-4-26B-A4B-it.gguf").display()
+            )),
+            "{presets}"
+        );
+
+        // a model.json from before the run options reads with their defaults
+        let file = dir.path().join("store/gemma/model.json");
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        json["options"] = json!({"context": 4096});
+        fs::write(&file, json.to_string()).unwrap();
+        let read = models.get("gemma").unwrap();
+        assert_eq!(read.options.kv_cache, KvCache::F16);
+        assert!(!read.options.speculative && read.options.extra.is_empty());
+        assert!(models.presets_text().ends_with("ctx-size = 4096\n"));
+    }
+
+    #[test]
+    fn run_options_are_checked_against_the_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = registry(dir.path());
+        let added = models
+            .add_local(&request("gemma", gemma(dir.path())), |_| false)
+            .unwrap();
+        let with = |change: fn(&mut RunOptions)| {
+            let mut options = added.options.clone();
+            change(&mut options);
+            models.set_options("gemma", options)
+        };
+        assert!(with(|o| o.context = 262_144).is_ok(), "as trained");
+        let refused = with(|o| o.context = 262_145).unwrap_err();
+        assert!(refused.contains("the one it was trained with"), "{refused}");
+        assert!(
+            with(|o| o.context = 100)
+                .unwrap_err()
+                .contains("between 512")
+        );
+        let refused = with(|o| o.speculative = true).unwrap_err();
+        assert!(refused.contains("has none"), "{refused}");
+        assert!(models.set_options("nobody", added.options.clone()).is_err());
+    }
+
+    #[test]
+    fn a_draft_drafts_as_its_architecture_says() {
+        let draft = |name: &str, architecture: Option<&str>| ModelFile {
+            role: Role::Draft,
+            path: PathBuf::from("/models").join(name),
+            size: 1,
+            sha256: None,
+            architecture: architecture.map(str::to_owned),
+        };
+        assert_eq!(
+            draft("a.gguf", Some("gemma4-assistant")).spec_type(),
+            "draft-mtp"
+        );
+        assert_eq!(
+            draft("mtp-x.gguf", None).spec_type(),
+            "draft-mtp",
+            "added before"
+        );
+        assert_eq!(
+            draft("qwen3-0.6b.gguf", Some("qwen3")).spec_type(),
+            "draft-simple"
+        );
     }
 
     #[test]

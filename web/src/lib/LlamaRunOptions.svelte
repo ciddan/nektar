@@ -1,0 +1,190 @@
+<script lang="ts">
+  // A llama.cpp model's run options, under its row in the Models view: its context, its KV
+  // cache, the GPU or the CPU, speculative decoding with its draft, and other llama-server
+  // options. Saving rewrites its preset, which llama-server reads at once.
+  import type { KvCache, LlamaModel, LlamaRunOptions } from './api'
+  import { llama, setOptions } from './llama-models.svelte'
+  import { nf } from './util'
+
+  let { model }: { model: LlamaModel } = $props()
+
+  /** The options this form sets: the server's listing has more. */
+  const fields = ['context', 'kv_cache', 'device', 'speculative', 'extra_args'] as const
+
+  const copy = (options: LlamaRunOptions): LlamaRunOptions => ({
+    context: options.context,
+    kv_cache: options.kv_cache,
+    device: options.device,
+    speculative: options.speculative,
+    extra_args: options.extra_args,
+  })
+  const initial = () => copy(model.options)
+
+  let form = $state(initial())
+  let error = $state('')
+  let saved = $state(false)
+
+  const draft = $derived(model.files.find((f) => f.role === 'draft'))
+  const draftName = $derived(draft?.path.split('/').pop() ?? '')
+  const largest = $derived(model.facts.context_length ?? 1 << 20)
+  const changed = $derived(fields.some((field) => form[field] !== model.options[field]))
+
+  const kvCaches: { value: KvCache; label: string }[] = [
+    { value: 'f16', label: '16-bit' },
+    { value: 'q8_0', label: '8-bit, half the memory' },
+    { value: 'q4_0', label: '4-bit, a quarter' },
+  ]
+
+  async function save(event: SubmitEvent) {
+    event.preventDefault()
+    error = ''
+    saved = false
+    try {
+      const now = await setOptions(model.id, copy(form))
+      form = copy(now.options)
+      saved = true
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e)
+    }
+  }
+
+  function reset() {
+    form = initial()
+    error = ''
+    saved = false
+  }
+</script>
+
+<details class="run-options">
+  <summary>Run options</summary>
+  <form class="options-form" aria-label={'Run options of ' + model.name} onsubmit={save}>
+    <div class="field">
+      <label for="{model.id}-context">
+        Context <small>tokens, up to {nf(largest)}</small>
+      </label>
+      <input
+        id="{model.id}-context"
+        class="input"
+        type="number"
+        min="512"
+        max={largest}
+        step="1"
+        required
+        bind:value={form.context}
+        oninput={() => (saved = false)}
+      />
+    </div>
+    <div class="field">
+      <label for="{model.id}-kv">KV cache <small>for the context</small></label>
+      <select
+        id="{model.id}-kv"
+        class="select"
+        bind:value={form.kv_cache}
+        onchange={() => (saved = false)}
+      >
+        {#each kvCaches as kv (kv.value)}
+          <option value={kv.value}>{kv.label}</option>
+        {/each}
+      </select>
+    </div>
+    <div class="field">
+      <label for="{model.id}-device">Runs on</label>
+      <select
+        id="{model.id}-device"
+        class="select"
+        bind:value={form.device}
+        onchange={() => (saved = false)}
+      >
+        <option value="gpu">The GPU</option>
+        <option value="cpu">The CPU only</option>
+      </select>
+    </div>
+    {#if draft}
+      <label class="check speculative">
+        <input type="checkbox" bind:checked={form.speculative} onchange={() => (saved = false)} />
+        <span>
+          Speculative decoding with {draftName}
+          <small>Its guesses speed up writing code; prose gains little.</small>
+        </span>
+      </label>
+    {/if}
+    <div class="field extra">
+      <label for="{model.id}-extra">
+        Extra arguments <small>other llama-server options, as in a shell</small>
+      </label>
+      <input
+        id="{model.id}-extra"
+        class="input"
+        spellcheck="false"
+        placeholder="--temp 0.6 --top-k 20"
+        bind:value={form.extra_args}
+        oninput={() => (saved = false)}
+      />
+    </div>
+    {#if error}<p class="notice" role="alert">{error}</p>{/if}
+    <div class="row controls">
+      <span class="sub">
+        {#if saved}
+          Saved. llama-server runs it this way from its next load.
+        {:else}
+          Saving unloads the model if it's loaded.
+        {/if}
+      </span>
+      <button type="button" class="sbtn" disabled={!changed || llama.working} onclick={reset}>
+        Reset
+      </button>
+      <button class="sbtn sbtn--primary" disabled={!changed || llama.working}>
+        {llama.working ? 'Saving…' : 'Save'}
+      </button>
+    </div>
+  </form>
+</details>
+
+<style>
+  .run-options {
+    grid-column: 2 / -1;
+  }
+  .run-options > summary {
+    cursor: pointer;
+    width: fit-content;
+    color: var(--ink-soft);
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .options-form {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+    margin-top: 12px;
+  }
+  .speculative,
+  .extra,
+  .options-form > .notice,
+  .controls {
+    grid-column: 1 / -1;
+  }
+  .check {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    font-size: 14px;
+  }
+  .check small {
+    display: block;
+    color: var(--ink-muted);
+    font-size: 12px;
+  }
+  .controls {
+    justify-content: flex-end;
+    align-items: center;
+    gap: 8px;
+  }
+  .controls .sub {
+    margin-right: auto;
+  }
+  @media (max-width: 720px) {
+    .options-form {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

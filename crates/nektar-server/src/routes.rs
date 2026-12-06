@@ -56,6 +56,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/llama/files", get(llama::files))
         .route("/llama/models/add", post(llama::add))
         .route("/llama/models/remove", post(llama::remove))
+        .route("/llama/models/options", post(llama::options))
         .fallback(static_page)
         .layer(middleware::from_fn(check_api_caller))
         // Each route sets its own limit.
