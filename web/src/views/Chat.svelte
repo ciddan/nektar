@@ -16,6 +16,7 @@
   import { inApp, onDroppedFiles, pastedFiles, pastesFileAddresses } from '../lib/desktop'
   import { engine, readsImages, refresh } from '../lib/engine.svelte'
   import Icon from '../lib/Icon.svelte'
+  import Lightbox from '../lib/Lightbox.svelte'
   import Mascot from '../lib/mascot/Mascot.svelte'
   import ModelMenu from '../lib/ModelMenu.svelte'
   import PromptPicker from '../lib/PromptPicker.svelte'
@@ -160,6 +161,9 @@
     stickToEnd = true
     requestAnimationFrame(toEnd)
   })
+
+  /** the pictures shown large: a message's, from the one clicked */
+  let enlarged = $state<{ images: string[]; index: number } | null>(null)
 </script>
 
 <svelte:window
@@ -209,7 +213,12 @@
             </div>
           {/if}
           {#each m.images ?? [] as src, k (k)}
-            <img class="msgimg" {src} alt="Attached" />
+            <button
+              class="msgimg"
+              title="Show the picture larger"
+              onclick={() => (enlarged = { images: m.images ?? [], index: k })}
+              ><img {src} alt="Attached" /></button
+            >
           {/each}
           {#if m.content}<div class="msg-user__text">{m.content}</div>{/if}
         </div>
@@ -304,3 +313,7 @@
   bind:this={docPicker}
   onchange={(e) => picked(e, addDocs)}
 />
+
+{#if enlarged}
+  <Lightbox images={enlarged.images} bind:index={enlarged.index} onclose={() => (enlarged = null)} />
+{/if}

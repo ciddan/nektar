@@ -111,13 +111,49 @@ test('an image goes to a model that reads images', async ({ page, app, flm }) =>
   })
   await expect(page.locator('.cchip img.thumb')).toHaveCount(1)
   await send(page, 'what colour?')
-  await expect(page.locator('.msg-user img.msgimg')).toHaveCount(1)
+  await expect(page.locator('.msg-user .msgimg img')).toHaveCount(1)
 
   const parts = flm.last.messages.at(-1)?.content
   expect(parts).toEqual([
     { type: 'text', text: 'what colour?' },
     { type: 'image_url', image_url: { url: expect.stringMatching(/^data:image\/jpeg;base64,/) } },
   ])
+})
+
+test("a message's pictures open large, one at a time", async ({ page, app }) => {
+  await chooseModel(page, VISION_MODEL)
+  await page.goto(app)
+  await page.locator(imagePicker).setInputFiles([
+    { name: 'orange.png', mimeType: 'image/png', buffer: png(64, 48) },
+    { name: 'blue.png', mimeType: 'image/png', buffer: png(64, 48, [30, 90, 220]) },
+  ])
+  await expect(page.locator('.cchip img.thumb')).toHaveCount(2)
+  await send(page, 'compare them')
+  const pictures = page.locator('.msg-user .msgimg')
+  await expect(pictures).toHaveCount(2)
+  const sources = await pictures
+    .locator('img')
+    .evaluateAll((imgs) => imgs.map((img) => (img as HTMLImageElement).src))
+
+  const lightbox = page.locator('dialog.lightbox')
+  const shown = lightbox.locator('img')
+  await pictures.nth(1).click()
+  await expect(lightbox).toBeVisible()
+  await expect(shown).toHaveAttribute('src', sources[1]!)
+  await expect(lightbox.locator('.lightbox__count')).toHaveText('2 / 2')
+  await page.keyboard.press('ArrowRight') // past the last, back to the first
+  await expect(shown).toHaveAttribute('src', sources[0]!)
+  await lightbox.getByTitle('Previous picture').click()
+  await expect(lightbox.locator('.lightbox__count')).toHaveText('2 / 2')
+  await page.keyboard.press('Escape')
+  await expect(lightbox).toHaveCount(0)
+
+  // a click beside the picture closes it; a click on it doesn't
+  await pictures.first().click()
+  await shown.click()
+  await expect(lightbox).toBeVisible()
+  await lightbox.click({ position: { x: 80, y: 80 } })
+  await expect(lightbox).toHaveCount(0)
 })
 
 test('a text-only model offers no image attach', async ({ page, app }) => {

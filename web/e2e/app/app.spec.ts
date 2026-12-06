@@ -110,6 +110,27 @@ test("a reply's web page runs sandboxed in the side panel", async ({ app }) => {
   await app.session.enterFrame(null)
 })
 
+test("a message's picture opens large in the window", async ({ app }) => {
+  const picture = `data:image/png;base64,${png(64, 48).toString('base64')}`
+  await seed(app, {
+    'nektar.convs': [
+      {
+        id: 'c1',
+        title: 'A picture',
+        t: 0,
+        messages: [{ role: 'user', content: 'look', images: [picture] }],
+      },
+    ],
+  })
+  await openConversation(app, 'A picture')
+  await app.session.click('.msgimg')
+  const open = () =>
+    app.session.run<boolean>('return !!document.querySelector("dialog.lightbox")?.open')
+  await expect.poll(open).toBe(true)
+  await app.session.click('dialog.lightbox [title="Close"]')
+  await expect.poll(open).toBe(false)
+})
+
 test('the window stays on the page', async ({ app }) => {
   await app.session.run('location.href = "https://example.com/"')
   await new Promise((resolve) => setTimeout(resolve, 500))

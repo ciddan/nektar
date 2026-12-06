@@ -2583,11 +2583,22 @@ math {
 }
 .msgimg {
   display: block;
+  padding: 0;
+  margin-bottom: 8px;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+.msgimg img {
+  display: block;
   max-width: 240px;
   max-height: 200px;
   border-radius: 10px;
-  margin-bottom: 8px;
   border: 1px solid var(--line);
+}
+.msgimg:hover img,
+.msgimg:focus-visible img {
+  border-color: var(--accent);
 }
 .genimg {
   margin: 2px 0 10px;
