@@ -8,7 +8,7 @@ import { COLORS } from '../src/lib/mascot/palette.ts'
 import { POSES } from '../src/lib/mascot/poses.ts'
 
 const SIZE = 1024
-const TILE = '#1a1a1a' // the dark theme's surface
+const TILE = '#171a20' // the dark theme's surface
 const RADIUS = 225 // the tile's corners
 const BIRD = 0.7 // of the tile, at most
 

@@ -199,8 +199,8 @@
     animation: pulse 1.4s infinite;
   }
   .pill[data-s='tool'] i {
-    background: var(--plum);
-    box-shadow: 0 0 0 4px var(--plum-tint);
+    background: var(--violet);
+    box-shadow: 0 0 0 4px var(--violet-tint);
   }
   @keyframes pulse {
     50% {

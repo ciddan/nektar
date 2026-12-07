@@ -52,7 +52,7 @@
     height: 22px;
     border-radius: 5px;
     object-fit: cover;
-    background: linear-gradient(135deg, #d43fce, #00a8be);
+    background: linear-gradient(135deg, var(--accent), var(--violet));
   }
   .dlab {
     color: var(--ink-muted);

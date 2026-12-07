@@ -1,13 +1,15 @@
 // The hummingbird's colours, by the letters its poses (poses.ts) use.
 
 export const COLORS: Record<string, string> = {
-  D: '#00808f', // dark teal
-  M: '#d43fce', // magenta crown
-  O: '#fd8c21', // orange beak
-  W: '#f6fcfc', // eye white
-  T: '#00a8be', // teal body
-  L: '#72daeb', // light wing
-  R: '#6e1e3c', // dark red
-  Y: '#f0a528', // yellow
-  G: '#969696', // grey ground
+  O: '#f2801f', // orange body
+  C: '#fbefdc', // cream belly
+  K: '#e2462f', // red crest and throat
+  B: '#8a7262', // bill and legs
+  W: '#ffffff', // eye white
+  E: '#1d1a18', // pupil
+  D: '#2f8a52', // green wing and tail
+  L: '#7fd49a', // light wingtip
+  G: '#8b92a0', // ground and pole
+  R: '#5b57d6', // skateboard, book cover
+  Y: '#f0a528', // wheels
 }

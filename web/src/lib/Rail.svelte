@@ -49,7 +49,7 @@
     gap: 6px;
     padding: 12px 0;
     background: var(--bg);
-    border-right: 1px solid #1d1d1d;
+    border-right: 1px solid var(--line-soft);
     z-index: 20;
   }
   .rail__logo {
@@ -108,8 +108,8 @@
     transform: translateY(-50%) translateX(-4px);
     padding: 6px 10px;
     border-radius: 8px;
-    background: #f0f0f0;
-    color: #111;
+    background: var(--ink);
+    color: var(--bg);
     font-size: 12.5px;
     font-weight: 600;
     white-space: nowrap;

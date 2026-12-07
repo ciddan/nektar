@@ -38,9 +38,9 @@
     { key: 'idle', text: 'Idle', tone: '' },
     { key: 'loading', text: 'Loading', tone: '' },
     { key: 'reading', text: 'Reading', tone: 'badge--info' },
-    { key: 'thinking', text: 'Thinking', tone: 'badge--plum' },
+    { key: 'thinking', text: 'Thinking', tone: 'badge--violet' },
     { key: 'writing', text: 'Writing', tone: 'badge--accent' },
-    { key: 'searching', text: 'Searching', tone: 'badge--plum' },
+    { key: 'searching', text: 'Searching', tone: 'badge--violet' },
     { key: 'error', text: 'Error', tone: '' },
   ]
   const FROM_PHASE: Record<Phase, Activity> = {
@@ -287,7 +287,7 @@
       <div class="barread">
         <span>{runner.process} RAM</span><span class="muted">{fmt(sys.engine_rss_gb)} GB</span>
       </div>
-      <div class="progress" data-tone="plum"><i style:width="{(100 * sys.engine_rss_gb) / sys.ram_total_gb}%"></i></div>
+      <div class="progress" data-tone="violet"><i style:width="{(100 * sys.engine_rss_gb) / sys.ram_total_gb}%"></i></div>
       <div class="barread">
         <span>Machine RAM in use</span><span class="muted"
           >{fmt(sys.ram_total_gb - sys.ram_avail_gb)} of {fmt(sys.ram_total_gb)} GB</span
@@ -509,8 +509,8 @@
   .progress[data-tone='info'] > i {
     background: var(--info);
   }
-  .progress[data-tone='plum'] > i {
-    background: var(--plum);
+  .progress[data-tone='violet'] > i {
+    background: var(--violet);
   }
   .progress[data-tone='sun'] > i {
     background: #f5a524;

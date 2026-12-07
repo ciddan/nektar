@@ -49,9 +49,9 @@
   color: var(--info-text);
   border-color: transparent;
 }
-.badge--plum {
-  background: var(--plum-tint);
-  color: var(--plum-text);
+.badge--violet {
+  background: var(--violet-tint);
+  color: var(--violet-text);
   border-color: transparent;
 }
 .badge--plain::before {

@@ -2,11 +2,16 @@
 import { COLORS } from './palette'
 import { POSES, type Pose } from './poses'
 
-/** A pose with its eyes shut: an eye-white pixel under the crown becomes body. */
+const isEye = (pixel: string | undefined) => pixel === 'W' || pixel === 'E'
+
+/** A pose with its eye shut: the eye's top row becomes body and its bottom row a dark line. */
 function blinking(rows: string[]): string[] {
   return rows.map((row, y) =>
     [...row]
-      .map((pixel, x) => (y > 0 && pixel === 'W' && rows[y - 1]![x] === 'M' ? 'T' : pixel))
+      .map((pixel, x) => {
+        if (!isEye(pixel)) return pixel
+        return isEye(rows[y + 1]?.[x]) ? 'O' : 'E'
+      })
       .join(''),
   )
 }
