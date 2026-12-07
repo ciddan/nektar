@@ -31,6 +31,8 @@ export interface Stats {
   /** prompt tokens read per second, and tokens written per second */
   pps?: number | null
   tps?: number | null
+  /** where the request began: the message holding the summary it was sent with, or 0 */
+  from?: number
 }
 
 export interface WebStep {
@@ -63,6 +65,9 @@ export interface Msg {
   thinkOpen?: boolean
   steps?: WebStep[]
   sources?: Source[]
+  /** On the first message kept when the conversation was compacted: what the messages before it
+   * said. The model is sent this in their place. */
+  summary?: string
 }
 
 export interface ConvSummary {

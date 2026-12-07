@@ -21,6 +21,7 @@
   import Mascot from '../lib/mascot/Mascot.svelte'
   import ModelMenu from '../lib/ModelMenu.svelte'
   import PromptPicker from '../lib/PromptPicker.svelte'
+  import SummaryDivider from '../lib/SummaryDivider.svelte'
   import { settings } from '../lib/settings.svelte'
 
   let text = $state('')
@@ -212,6 +213,7 @@
   <div class="thread" aria-busy={store.loading}>
     {#if store.loading}<p role="status">Loading conversation…</p>{/if}
     {#each messages as m, i (i)}
+      {#if m.summary}<SummaryDivider summary={m.summary} />{/if}
       {#if m.role === 'user'}
         <div class="msg-user">
           {#if m.docs?.length}
@@ -239,10 +241,17 @@
         <AssistantMessage
           msg={m}
           last={i === messages.length - 1}
-          streaming={answeringHere() && i === messages.length - 1}
+          streaming={answeringHere() && chat.replying && i === messages.length - 1}
         />
       {/if}
     {/each}
+    {#if answeringHere() && !chat.replying}
+      <p class="status-line" role="status">
+        <span class="dots"><i></i><i></i><i></i></span>Summarizing the earlier messages
+      </p>
+    {:else if chat.compactFailed?.conv === store.cur?.id}
+      <p class="notice" role="alert">Couldn't summarize the earlier messages: {chat.compactFailed?.message}</p>
+    {/if}
   </div>
 </div>
 

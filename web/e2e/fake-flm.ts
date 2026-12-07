@@ -7,6 +7,8 @@
 //                                chunk, a usage chunk with FLM's timings, and [DONE]
 //
 // A message containing "slow" streams 200 pieces `delay` ms apart, so a test can stop it midway.
+// A request ending in a message containing "long one" is cut off (finish_reason "length"); one
+// asking for a summary of the conversation is answered with SUMMARY.
 // Every chat request is kept in `requests`; `disconnects` counts streams the client left early.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -111,6 +113,9 @@ export const USAGE = {
   },
 }
 
+/** what a request for a summary of the conversation gets */
+export const SUMMARY = 'Notes: the user is planning a garden.'
+
 export interface ChatMessage {
   role: string
   content: string | { type: string; text?: string; image_url?: { url: string } }[]
@@ -181,6 +186,7 @@ export class FakeFlm {
     this.requests.push(body)
     this.loaded = body.model
     const slow = JSON.stringify(body.messages).includes('slow')
+    const asked = JSON.stringify(body.messages.at(-1)?.content ?? '')
     if (!body.stream) {
       const message = { role: 'assistant', content: 'Hello there', reasoning_content: 'thinking' }
       const choice = { index: 0, finish_reason: 'stop', message }
@@ -191,10 +197,21 @@ export class FakeFlm {
         usage: USAGE,
       })
     }
-    await this.stream(res, body, slow)
+    const words = asked.includes('Summarize the conversation')
+      ? [SUMMARY]
+      : slow
+        ? Array<string>(200).fill('x')
+        : ['Hello', ' there', '!']
+    await this.stream(res, body, words, slow, asked.includes('long one') ? 'length' : 'stop')
   }
 
-  private async stream(res: ServerResponse, body: ChatBody, slow: boolean) {
+  private async stream(
+    res: ServerResponse,
+    body: ChatBody,
+    words: string[],
+    slow: boolean,
+    ending: string,
+  ) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     let left = false
     res.on('close', () => {
@@ -213,12 +230,12 @@ export class FakeFlm {
     })
 
     if (body.think !== false) send(chunk({ role: 'assistant', reasoning_content: 'Let me think.' }))
-    for (const word of slow ? Array<string>(200).fill('x') : ['Hello', ' there', '!']) {
+    for (const word of words) {
       if (left) return
       send(chunk({ content: word }))
       if (slow) await sleep(this.delay)
     }
-    send(chunk({}, 'stop'))
+    send(chunk({}, ending))
     if (body.stream_options?.include_usage)
       send({ id: 'c1', object: 'chat.completion.chunk', choices: [], usage: USAGE })
     send('[DONE]')

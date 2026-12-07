@@ -51,6 +51,8 @@
     thinking: 'thinking',
     writing: 'writing',
     searching: 'searching',
+    // the model writes the summary of a conversation's earlier messages
+    summarizing: 'writing',
     error: 'error',
   }
   // this page's own reply, else a request from another client that the runner is serving

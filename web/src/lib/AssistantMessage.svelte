@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { chat, regenerate } from './chat.svelte'
+  import { chat, continueReply, regenerate } from './chat.svelte'
   import type { Msg } from './convs.svelte'
   import Icon from './Icon.svelte'
   import Markdown from './Markdown.svelte'
@@ -59,7 +59,9 @@
     <div class="status-line">
       <span class="dots"><i></i><i></i><i></i></span>{chat.phase === 'searching'
         ? 'Searching the web'
-        : chat.phase === 'loading'
+        : chat.phase === 'summarizing'
+          ? 'Summarizing the earlier messages'
+          : chat.phase === 'loading'
           ? 'Loading the model'
           : 'Reading the prompt'}
     </div>
@@ -76,9 +78,19 @@
   {/each}
 
   {#if msg.finish === 'length'}
-    <span class="trunc" title="The reply reached the output limit (or the end of the model's context) and was cut off."
-      >Cut off</span
-    >
+    <div class="cut-off">
+      <span class="trunc" title="The reply reached the output limit (or the end of the model's context) and was cut off."
+        >Cut off</span
+      >
+      {#if last && !streaming}
+        <button
+          class="sbtn"
+          disabled={chat.busy}
+          title="Go on from where the reply stopped. When the context is full, the earlier messages are summarized first."
+          onclick={continueReply}><Icon name="cont" size="sm" />Continue</button
+        >
+      {/if}
+    </div>
   {:else if msg.finish === 'aborted'}
     <p class="muted" style="font-size:13.5px;margin:0">Stopped.</p>
   {:else if msg.finish === 'incomplete'}
@@ -142,34 +154,6 @@
   .msg-asst :global(strong) {
     color: var(--ink);
   }
-  .status-line {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-size: 13.5px;
-    color: var(--ink-muted);
-  }
-  .dots i {
-    display: inline-block;
-    width: 5px;
-    height: 5px;
-    margin-right: 3px;
-    border-radius: 50%;
-    background: currentColor;
-    animation: dot 1s infinite;
-  }
-  .dots i:nth-child(2) {
-    animation-delay: 0.15s;
-  }
-  .dots i:nth-child(3) {
-    animation-delay: 0.3s;
-  }
-  @keyframes dot {
-    50% {
-      opacity: 0.2;
-    }
-  }
-
   /* web search: the steps, and the sources */
   .wsteps {
     display: flex;
@@ -303,6 +287,16 @@
     font-weight: 700;
     cursor: help;
     align-self: flex-start;
+  }
+  .cut-off {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .cut-off .sbtn {
+    height: 28px;
+    padding: 0 10px;
+    font-size: 12.5px;
   }
   .msg-actions {
     display: flex;

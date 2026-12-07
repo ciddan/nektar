@@ -1,19 +1,28 @@
 // A chat turn: the request built from the conversation, the reply streamed into it.
 import * as api from './api'
-import type { ApiMessage, ChatRequest, ToolCall } from './api'
+import type { ChatRequest, ToolCall } from './api'
+import {
+  COMPACT_AT,
+  contextSize,
+  cutFor,
+  guessMessages,
+  guessTokens,
+  sentFrom,
+  tokensUsed,
+} from './context.svelte'
 import {
   keepCur,
   newConv,
   saveTurn,
   store,
+  type Conv,
   type Msg,
   type Stats,
   type WebStep,
 } from './convs.svelte'
-import { readsImages } from './engine.svelte'
 import { findPrompt } from './prompts.svelte'
+import { apiMsg, withSystemPrompt } from './request'
 import { settings } from './settings.svelte'
-import { attachmentPath } from './store-api'
 
 export type Phase =
   | 'idle'
@@ -22,11 +31,14 @@ export type Phase =
   | 'thinking'
   | 'writing'
   | 'searching'
+  | 'summarizing'
   | 'error'
   | 'stopped'
 
 export const chat = $state({
   busy: false,
+  /** the busy work is a reply, not only a summary of the earlier messages */
+  replying: false,
   phase: 'idle' as Phase,
   /** while a reply streams: when it started, when the first token came, tokens counted */
   t0: 0,
@@ -34,11 +46,13 @@ export const chat = $state({
   tRead: 0,
   tFirst: 0,
   tokens: 0,
+  /** why the earlier messages of a conversation couldn't be summarized when asked */
+  compactFailed: null as { conv: string; message: string } | null,
 })
 
 let abort: AbortController | null = null
 
-/** A reply is being written in the open conversation. */
+/** A reply, or a summary, is being written in the open conversation. */
 export const answeringHere = () => chat.busy && store.answering?.id === store.cur?.id
 
 /** How many times one answer may search or open pages. */
@@ -83,52 +97,6 @@ const webSystem = () =>
   'You have two tools: search (a web search) and open (reads a page). Your memory is old and can be wrong: for people, projects, companies, products, numbers, dates, news or any fact worth checking, call search before answering, with a query you choose. Do not search for greetings, questions about yourself, calculations, creative writing or general explanations. ' +
   'Cite a source by its number in square brackets, for example [1], only if that number is among the results you received; with no results write no numbers. ' +
   "Always answer in the language of the user's last message, whatever language the search results are in."
-
-/** A user turn with documents: their text first, each with its name, then what the user wrote. */
-function msgText(m: Msg): string {
-  if (!m.docs?.length) return m.content || ''
-  return (
-    m.docs
-      .map(
-        (d) =>
-          `Attached document "${d.name}"` +
-          (d.pages ? ` (${d.pages} ${d.pages === 1 ? 'page' : 'pages'})` : '') +
-          ':\n\n' +
-          (d.text || '(no text: the pages are attached as images)'),
-      )
-      .join('\n\n---\n\n') +
-    '\n\n---\n\n' +
-    (m.content || '')
-  )
-}
-
-function apiMsg(m: Msg): ApiMessage {
-  const t = msgText(m)
-  const content =
-    m.images?.length && readsImages()
-      ? [
-          ...(t ? [{ type: 'text' as const, text: t }] : []),
-          ...m.images.map((hash) => ({
-            type: 'image_url' as const,
-            image_url: { url: attachmentPath(hash) },
-          })),
-        ]
-      : t
-  const out: ApiMessage = { role: m.role, content }
-  if (m.role === 'assistant' && m.reasoning?.trim()) out.reasoning_content = m.reasoning
-  return out
-}
-
-/** The system prompt goes first. Qwen's chat templates take one system message, at the start,
- * so it is merged into one that is already there (web search's) rather than added beside it. */
-export function withSystemPrompt(msgs: ApiMessage[], sys: string): ApiMessage[] {
-  const sp = sys.trim()
-  if (!sp) return msgs
-  const first = msgs[0]
-  if (first?.role === 'system')
-    return [{ ...first, content: sp + '\n\n' + String(first.content) }, ...msgs.slice(1)]
-  return [{ role: 'system', content: sp }, ...msgs]
-}
 
 async function runWebTool(call: { name: string; args: string }, a: Msg, signal: AbortSignal) {
   let args: { query?: string; q?: string; url?: string } = {}
@@ -201,6 +169,110 @@ async function runWebTool(call: { name: string; args: string }, a: Msg, signal: 
   }
 }
 
+/** Where the summary goes in the system prompt. */
+const SUMMARY_INTRO =
+  'The earlier part of this conversation is no longer shown to you. This is a summary of it:'
+
+const SUMMARIZE =
+  'Summarize the conversation so far, so that it can go on without it. Keep what matters for ' +
+  'going on: what the user wants and asked for, what was decided, and the facts, names, ' +
+  'numbers, code, commands and file names involved, and what is still open. Write it as short ' +
+  "notes in the conversation's language, with no introduction or comment."
+
+/** Added when the conversation was summarized before. */
+const SUMMARIZE_AGAIN = ' Include what the earlier summary says that still matters.'
+
+/** Sent after a reply that was cut off, to have it go on. */
+const CONTINUE =
+  'Your last reply was cut off. Continue it from exactly where it stopped, without repeating anything.'
+
+/** The system prompt a request is sent with: the conversation's own, and the summary of what
+ * came before message `from`. */
+function systemText(cur: Conv, from: number): string {
+  const prompt = findPrompt(cur.promptId)?.text.trim() ?? ''
+  const summary = from > 0 ? cur.messages[from]?.summary : undefined
+  if (!summary) return prompt
+  return [prompt, SUMMARY_INTRO + '\n\n' + summary].filter(Boolean).join('\n\n')
+}
+
+/**
+ * Has the model summarize the messages before `cut`, with the summary already made of those
+ * before them, and keeps the new summary on the message at `cut`. The request begins as the
+ * conversation's last one did, so the runner's cache of that prompt spares reading it again.
+ * Throws when it couldn't.
+ */
+async function summarize(cur: Conv, cut: number, model: string, size: number, signal: AbortSignal) {
+  chat.phase = 'summarizing'
+  const from = sentFrom(cur.messages)
+  const system = systemText(cur, from)
+  const longest = Math.min(2000, Math.round(size / 10))
+  // what doesn't fit in the context is left out, oldest first, so the rest can still be read
+  const room = size * 0.9 - longest - guessTokens(system + SUMMARIZE)
+  let older = cur.messages.slice(from, cut).filter((m) => m.role === 'user' || m.content.trim())
+  while (older.length > 1 && guessMessages(older) > room) {
+    older = older.slice(1)
+    while (older[0]?.role === 'assistant') older = older.slice(1)
+  }
+  const body: ChatRequest = {
+    model,
+    messages: withSystemPrompt(
+      [
+        ...older.map(apiMsg),
+        { role: 'user', content: SUMMARIZE + (from > 0 ? SUMMARIZE_AGAIN : '') },
+      ],
+      system,
+    ),
+    temperature: 0.2,
+    enable_thinking: false,
+    stream: true,
+    max_completion_tokens: longest,
+  }
+  let summary = ''
+  for await (const ev of api.chat(body, signal)) {
+    if (ev.object === 'nektar.load') {
+      chat.phase = ev.state === 'loading' ? 'loading' : 'summarizing'
+      continue
+    }
+    summary += ev.choices?.[0]?.delta?.content ?? ''
+  }
+  summary = summary.trim()
+  if (!summary) throw new Error('the model wrote nothing')
+  cur.messages[cut]!.summary = summary
+}
+
+const failure = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+/** Summarizes everything before the last question, to free up the open conversation's context. */
+export async function compactNow() {
+  const cur = store.cur
+  const model = settings.model
+  const size = contextSize(model)
+  if (chat.busy || store.loading || !cur || !model || !size) return
+  const cut = cutFor(cur.messages, cur.messages.length, size, true)
+  if (cut === null) return
+  chat.busy = true
+  chat.replying = false
+  chat.compactFailed = null
+  store.answering = cur
+  const ctl = new AbortController()
+  abort = ctl
+  chat.t0 = performance.now()
+  chat.tFirst = 0
+  chat.tokens = 0
+  let failed = ''
+  try {
+    await summarize(cur, cut, model, size, ctl.signal)
+  } catch (e) {
+    if (!ctl.signal.aborted) failed = failure(e)
+  }
+  chat.busy = false
+  chat.phase = failed ? 'error' : ctl.signal.aborted ? 'stopped' : 'idle'
+  abort = null
+  if (failed) chat.compactFailed = { conv: cur.id, message: failed }
+  else if (!ctl.signal.aborted) saveTurn(cur, cut)
+  store.answering = null
+}
+
 /** Sends what the user wrote and streams the answer. */
 export async function submit(text: string, extra?: Pick<Msg, 'images' | 'docs'>) {
   if (chat.busy || store.loading || !settings.model) return
@@ -209,6 +281,13 @@ export async function submit(text: string, extra?: Pick<Msg, 'images' | 'docs'>)
   keepCur(extra?.docs?.[0]?.name || text || 'Image')
   cur.messages.push(um)
   await generate(false, cur.messages.length - 1)
+}
+
+/** Has a reply that was cut off go on, in the same message. */
+export async function continueReply() {
+  const cur = store.cur
+  if (chat.busy || !cur || cur.messages.at(-1)?.role !== 'assistant') return
+  await generate(true, cur.messages.length - 1)
 }
 
 /** Writes the answer again: the last assistant turn is replaced. */
@@ -228,11 +307,15 @@ async function generate(cont: boolean, start: number) {
   const model = settings.model
   if (!cur || !model) return
   chat.busy = true
+  chat.replying = true
+  chat.compactFailed = null
   // the reply goes on in this conversation when another is opened
   store.answering = cur
   const ctl = new AbortController()
   abort = ctl
 
+  // what the request is made of: every message so far (a cut-off reply's too), less the new reply
+  const end = cur.messages.length
   let a: Msg
   if (cont && cur.messages.at(-1)?.role === 'assistant') {
     a = cur.messages.at(-1)!
@@ -244,19 +327,40 @@ async function generate(cont: boolean, start: number) {
   }
   delete a.finish
   delete a.error
+  chat.tFirst = 0
+  chat.tokens = 0
+
+  // Too full a context leaves the reply no room: the older messages are summarized first.
+  let saveFrom = start
+  const size = contextSize(model)
+  const prompt = findPrompt(cur.promptId)?.text ?? ''
+  if (size && tokensUsed(cur.messages, end, prompt) > COMPACT_AT * size) {
+    const cut = cutFor(cur.messages, end, size)
+    if (cut !== null) {
+      chat.t0 = performance.now()
+      try {
+        await summarize(cur, cut, model, size, ctl.signal)
+        saveFrom = Math.min(saveFrom, cut)
+      } catch (e) {
+        if (!ctl.signal.aborted) a.error = "Couldn't summarize the earlier messages: " + failure(e)
+      }
+    }
+  }
 
   chat.phase = 'reading'
   chat.t0 = performance.now()
   chat.tRead = chat.t0
-  chat.tFirst = 0
-  chat.tokens = 0
 
-  // A past turn with no answer text (stopped while reasoning) is not sent back: the model never
-  // saw a turn that is all reasoning, and answers it by thinking out loud.
-  const hist = (cont ? cur.messages : cur.messages.slice(0, -1)).filter(
-    (m, k, arr) =>
-      !(m.role === 'assistant' && !m.content.trim() && !(cont && k === arr.length - 1)),
-  )
+  // From the latest summary on. A past turn with no answer text (stopped while reasoning) is not
+  // sent back: the model never saw a turn that is all reasoning, and answers it by thinking out
+  // loud.
+  const from = sentFrom(cur.messages.slice(0, end))
+  const hist = cur.messages
+    .slice(from, end)
+    .filter(
+      (m, k, arr) =>
+        !(m.role === 'assistant' && !m.content.trim() && !(cont && k === arr.length - 1)),
+    )
   // Web search: the model gets two tools; each round the page runs its calls against /web/* and
   // sends the results back. The tools stay in every request, so FLM's prefix cache still matches.
   const webOn = settings.web && !cont
@@ -266,7 +370,8 @@ async function generate(cont: boolean, start: number) {
     a.steps = []
     a.sources = []
   }
-  msgs = withSystemPrompt(msgs, findPrompt(cur.promptId)?.text ?? '')
+  msgs = withSystemPrompt(msgs, systemText(cur, from))
+  if (cont) msgs.push({ role: 'user', content: CONTINUE })
 
   const body: ChatRequest = {
     model,
@@ -401,11 +506,12 @@ async function generate(cont: boolean, start: number) {
       (out && chat.tFirst && t1 - chat.tFirst > 2000
         ? (out > 1 ? out - 1 : out) / ((t1 - chat.tFirst) / 1000)
         : null),
+    from,
   }
   a.stats = stats
   chat.busy = false
   chat.phase = a.finish === 'error' ? 'error' : a.finish === 'aborted' ? 'stopped' : 'idle'
   abort = null
-  saveTurn(cur, start)
+  saveTurn(cur, saveFrom)
   store.answering = null
 }

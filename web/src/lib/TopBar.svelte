@@ -1,6 +1,7 @@
 <script lang="ts">
   import { answeringHere, chat, type Phase } from './chat.svelte'
   import { modelName } from './engine.svelte'
+  import ContextMeter from './ContextMeter.svelte'
   import ConversationTitle from './ConversationTitle.svelte'
   import { store } from './convs.svelte'
   import ExportMenu from './ExportMenu.svelte'
@@ -28,6 +29,7 @@
     thinking: { s: 'tool', text: 'Thinking' },
     writing: { s: 'gen', text: 'Writing' },
     searching: { s: 'tool', text: 'Searching the web' },
+    summarizing: { s: 'tool', text: 'Summarizing' },
     error: { s: 'idle', text: 'Error' },
     stopped: { s: 'idle', text: 'Stopped' },
   }
@@ -80,6 +82,7 @@
     </span>
     <PromptPicker top />
   {/if}
+  {#if conv}<ContextMeter {conv} />{/if}
   <span class="pill" data-s={pill.s}><i></i><span>{pill.text}</span></span>
   <span class="top__meta chat-only">
     {#if answeringHere()}
@@ -89,6 +92,8 @@
       {:else}
         {#if chat.phase === 'loading'}
           <span>loading the model · <b>{fmt((now - chat.t0) / 1000)} s</b></span>
+        {:else if chat.phase === 'summarizing'}
+          <span>summarizing the earlier messages · <b>{fmt((now - chat.t0) / 1000)} s</b></span>
         {:else}
           <span>reading the prompt · <b>{fmt((now - chat.tRead) / 1000)} s</b></span>
         {/if}
