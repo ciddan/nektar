@@ -152,7 +152,8 @@ the `flm` command on `PATH`, in `~/.local/bin` or `~/bin` (or wherever `NEKTAR_F
 
 - **Chat**: streaming, the model's reasoning in its own collapsible block, Markdown, LaTeX
   math, copy and regenerate, conversations kept on this computer, shared by the app and
-  browsers, and exported as Markdown or JSON. HTML code blocks open as a page in a side panel.
+  browsers, and exported as Markdown or JSON. After the first reply, the model gives the
+  conversation a short title, unless it has been renamed. HTML code blocks open as a page in a side panel.
 - **Long conversations**: the top bar shows how much of the model's context the conversation
   fills. Before a turn that would fill more than 70% of it, the model summarizes the older
   messages, and is sent the summary in their place; the messages stay on screen, with the cut

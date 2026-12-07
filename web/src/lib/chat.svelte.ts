@@ -13,6 +13,7 @@ import {
 import {
   keepCur,
   newConv,
+  renameConversation,
   saveTurn,
   store,
   type Conv,
@@ -21,7 +22,7 @@ import {
   type WebStep,
 } from './convs.svelte'
 import { findPrompt } from './prompts.svelte'
-import { apiMsg, withSystemPrompt } from './request'
+import { apiMsg, msgText, withSystemPrompt } from './request'
 import { settings } from './settings.svelte'
 
 export type Phase =
@@ -182,6 +183,11 @@ const SUMMARIZE =
 /** Added when the conversation was summarized before. */
 const SUMMARIZE_AGAIN = ' Include what the earlier summary says that still matters.'
 
+/** Asks for a conversation's title, after its first reply. */
+const TITLE =
+  'Write a title for this conversation: two to six words, in its language. Reply with the ' +
+  'title alone, without quotes or a full stop.'
+
 /** Sent after a reply that was cut off, to have it go on. */
 const CONTINUE =
   'Your last reply was cut off. Continue it from exactly where it stopped, without repeating anything.'
@@ -240,6 +246,56 @@ async function summarize(cur: Conv, cut: number, model: string, size: number, si
   cur.messages[cut]!.summary = summary
 }
 
+/** A title as a model may write it, made plain: its first line, without a "Title:" label,
+ * Markdown, quotes or a full stop, and not too long. */
+export function cleanTitle(text: string): string {
+  const line = text.trim().split('\n')[0] ?? ''
+  const title = line
+    .replace(/^title\s*:\s*/i, '')
+    .replace(/[*_#`]/g, '')
+    .trim()
+    .replace(/^["'“”‘’«»]+|["'“”‘’«»]+$/g, '')
+    .replace(/[.。]+$/, '')
+    .trim()
+  return title.length > 60 ? title.slice(0, 57).trimEnd() + '…' : title
+}
+
+/** A title being asked for: the next turn needs the runner, so it stops it. */
+let naming: AbortController | null = null
+
+/**
+ * Has the model name a conversation from its first exchange, unless it has been renamed. The
+ * request begins as the turn's did, so the runner's cache of that prompt spares reading it again.
+ * Pictures stay out. When no title comes, the start of the first message stays the title.
+ */
+async function nameConversation(cur: Conv, model: string, given: string) {
+  const ctl = new AbortController()
+  naming = ctl
+  const first = cur.messages
+    .slice(0, 2)
+    .map((m) => (m.images?.length ? { role: m.role, content: msgText(m) } : apiMsg(m)))
+  const body: ChatRequest = {
+    model,
+    messages: withSystemPrompt([...first, { role: 'user', content: TITLE }], systemText(cur, 0)),
+    temperature: 0.3,
+    enable_thinking: false,
+    stream: true,
+    max_completion_tokens: 24,
+  }
+  let text = ''
+  try {
+    for await (const ev of api.chat(body, ctl.signal, true))
+      text += ev.choices?.[0]?.delta?.content ?? ''
+  } catch {
+    return
+  } finally {
+    if (naming === ctl) naming = null
+  }
+  const title = cleanTitle(text)
+  // renamed meanwhile: the user's name stays
+  if (title && cur.title === given) renameConversation(title, cur)
+}
+
 const failure = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /** Summarizes everything before the last question, to free up the open conversation's context. */
@@ -250,6 +306,7 @@ export async function compactNow() {
   if (chat.busy || store.loading || !cur || !model || !size) return
   const cut = cutFor(cur.messages, cur.messages.length, size, true)
   if (cut === null) return
+  naming?.abort()
   chat.busy = true
   chat.replying = false
   chat.compactFailed = null
@@ -306,6 +363,9 @@ async function generate(cont: boolean, start: number) {
   const cur = store.cur
   const model = settings.model
   if (!cur || !model) return
+  naming?.abort()
+  // the first message's start, which a title from the model replaces
+  const given = cur.title
   chat.busy = true
   chat.replying = true
   chat.compactFailed = null
@@ -514,4 +574,7 @@ async function generate(cont: boolean, start: number) {
   abort = null
   saveTurn(cur, saveFrom)
   store.answering = null
+  // a first reply names the conversation, unless the user already has
+  if (start === 0 && a.finish === 'stop' && cur.title === given)
+    void nameConversation(cur, model, given)
 }

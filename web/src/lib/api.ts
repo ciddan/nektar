@@ -550,11 +550,21 @@ export const profile = async () => (await getJson<{ turns: Turn[] }>('/profile')
 
 export const webStatus = () => getJson<{ search: boolean; engine?: string }>('/web/status', PAGE)
 
-/** A streamed chat completion: yields each event until [DONE] or the end of the stream. */
-export async function* chat(body: ChatRequest, signal: AbortSignal): AsyncGenerator<ChatChunk> {
+/** A streamed chat completion: yields each event until [DONE] or the end of the stream.
+ * `aside`: a request on the side, such as a conversation's title, which the server doesn't
+ * record as a turn. */
+export async function* chat(
+  body: ChatRequest,
+  signal: AbortSignal,
+  aside = false,
+): AsyncGenerator<ChatChunk> {
   const r = await fetch('/v1/chat/completions', {
     method: 'POST',
-    headers: { ...PAGE, 'Content-Type': 'application/json' },
+    headers: {
+      ...PAGE,
+      'Content-Type': 'application/json',
+      ...(aside ? { 'X-Nektar-Aside': '1' } : {}),
+    },
     body: JSON.stringify(body),
     signal,
   })

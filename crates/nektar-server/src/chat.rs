@@ -8,6 +8,9 @@
 //! load from the prompt reading. A failure after that can't be an HTTP error any more: it's an
 //! event with an `error` in it, as OpenAI's API sends one mid-stream.
 //!
+//! A request with `X-Nektar-Aside: 1` is one the page makes on the side, such as a conversation's
+//! title: it is counted, but not recorded as a turn, so the Monitor's turns stay the chat's.
+//!
 //! Stopping a reply needs nothing special: when the page goes away, the server drops the reply
 //! it was sending, which drops the runner's reply, which closes its connection, and it stops.
 
@@ -80,6 +83,10 @@ pub async fn chat(
     let body = Bytes::from(serde_json::to_vec(&request).expect("a JSON object serializes"));
     let started = Instant::now();
     let auth = session_auth(&app, &parts.headers, peer);
+    let aside = parts
+        .headers
+        .get("x-nektar-aside")
+        .is_some_and(|value| value == "1");
     let path = parts
         .uri
         .path_and_query()
@@ -95,6 +102,7 @@ pub async fn chat(
         headers: parts.headers,
         body,
         auth,
+        aside,
     };
     if streamed && app.runners.will_load(runner, call.model.as_str()).await {
         return loading_reply(call);
@@ -124,6 +132,8 @@ struct Call {
     headers: HeaderMap,
     body: Bytes,
     auth: Option<String>,
+    /// not recorded as a turn
+    aside: bool,
 }
 
 /// The runner's answer, read for usage as it streams.
@@ -146,6 +156,7 @@ impl Call {
             self.admission,
             self.started,
             load_s,
+            self.aside,
         );
         let upstream = self.app.upstream_for(self.runner);
         match upstream
@@ -248,6 +259,8 @@ struct Turn {
     load_s: f64,
     usage: UsageSniffer,
     ended: bool,
+    /// counted, but not recorded
+    aside: bool,
 }
 
 impl Turn {
@@ -258,6 +271,7 @@ impl Turn {
         admission: Admission,
         started: Instant,
         load_s: f64,
+        aside: bool,
     ) -> Self {
         app.activity.begin(model.as_str(), runner);
         Self {
@@ -269,6 +283,7 @@ impl Turn {
             load_s,
             usage: UsageSniffer::default(),
             ended: false,
+            aside,
         }
     }
 
@@ -287,9 +302,8 @@ impl Turn {
             wall_s: self.started.elapsed().as_secs_f64(),
             load_s: self.load_s,
         };
-        self.app
-            .activity
-            .end(outcome, turn_record(&measured, &facts));
+        let record = turn_record(&measured, &facts).filter(|_| !self.aside);
+        self.app.activity.end(outcome, record);
     }
 }
 

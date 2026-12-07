@@ -4,6 +4,7 @@ import {
   chooseModel,
   lastReply,
   openConversation,
+  savedConversations,
   savedMessages,
   seedConversations,
   send,
@@ -133,4 +134,44 @@ test('says so when flm serve is not answering', async ({ page, appWithoutFlm }) 
   await send(page, 'anyone there?')
   await expect(page.locator('.hint')).toContainText('flm serve is not answering')
   await expect(page.locator('.msg-user')).toHaveCount(0)
+})
+
+test('the first reply has the model name the conversation', async ({ page, app, flm }) => {
+  flm.title = 'Title: "Saying hello."'
+  await chooseModel(app, TEXT_MODEL)
+  await page.goto(app)
+  await send(page, 'hello, how are you today?')
+  await expect(page.locator('.top__title')).toHaveText('Saying hello')
+  await page.getByTitle('Conversations').click()
+  await expect(page.locator('.navsession.is-current')).toContainText('Saying hello')
+
+  // asked once, without thinking, after the first exchange as the turn sent it
+  expect(flm.titleRequests).toHaveLength(1)
+  const asked = flm.titleRequests[0]!
+  expect(asked.think).toBe(false)
+  expect(asked.messages.map((m) => m.role)).toEqual(['user', 'assistant', 'user'])
+  expect(asked.messages[0]).toEqual({ role: 'user', content: 'hello, how are you today?' })
+  expect(String(asked.messages[2]!.content)).toContain('Write a title for this conversation')
+  await expect
+    .poll(async () => (await savedConversations(app)).map((c) => c.title))
+    .toEqual(['Saying hello'])
+
+  // only the first reply names it
+  await send(page, 'and a second question')
+  await expect(page.locator('.msg-asst .msg-stats')).toHaveCount(2)
+  expect(flm.titleRequests).toHaveLength(1)
+})
+
+test('a name the user gives while the first reply is written stays', async ({ page, app, flm }) => {
+  flm.title = 'A model title'
+  await chooseModel(app, TEXT_MODEL)
+  await page.goto(app)
+  await send(page, 'a slow one')
+  await expect(lastReply(page).locator('.md')).toContainText('xxx')
+  await page.getByTitle('Rename the conversation').click()
+  await page.getByLabel('Conversation title').fill('My own name')
+  await page.getByLabel('Conversation title').press('Enter')
+  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect(page.locator('.top__title')).toHaveText('My own name')
+  expect(flm.titleRequests).toHaveLength(0)
 })

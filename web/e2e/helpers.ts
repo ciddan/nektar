@@ -40,12 +40,16 @@ export async function seedConversations(
   }
 }
 
-export async function savedMessages(base: string, title: string) {
-  const list = (await (await storeRequest(base, '/conversations')).json()) as {
+/** The conversations the server has, newest first. */
+export async function savedConversations(base: string) {
+  return (await (await storeRequest(base, '/conversations')).json()) as {
     id: string
     title: string
   }[]
-  const saved = list.find((conv) => conv.title === title)
+}
+
+export async function savedMessages(base: string, title: string) {
+  const saved = (await savedConversations(base)).find((conv) => conv.title === title)
   if (!saved) return []
   const detail = await storeRequest(base, '/conversations/' + encodeURIComponent(saved.id))
   return (await detail.json()).messages as object[]

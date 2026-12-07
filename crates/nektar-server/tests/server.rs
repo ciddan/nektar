@@ -530,6 +530,34 @@ async fn chat_streams_reasoning_content_and_usage() {
 }
 
 #[tokio::test]
+async fn a_request_on_the_side_is_counted_but_not_recorded() {
+    let nektar = nektar().await;
+    let aside = [("X-Nektar-Aside", "1")];
+    call(
+        &nektar,
+        "POST",
+        "/v1/chat/completions",
+        Some(chat_body("a title")),
+        &aside,
+    )
+    .await;
+    let mut completed = 0;
+    for _ in 0..100 {
+        completed =
+            call(&nektar, "GET", "/health", None, &[]).await.json()["scheduler"]["completed"]
+                .as_u64()
+                .unwrap_or(0);
+        if completed == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(completed, 1);
+    let turns = call(&nektar, "GET", "/profile", None, &[]).await.json()["turns"].clone();
+    assert_eq!(turns, json!([]));
+}
+
+#[tokio::test]
 async fn chat_turn_is_recorded_for_profile() {
     let nektar = nektar().await;
     call(

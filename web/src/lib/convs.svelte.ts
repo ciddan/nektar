@@ -236,8 +236,8 @@ export function choosePrompt(id: string | null) {
   if (conv.messages.length && !store.loading) saveSummary(conv)
 }
 
-export function renameConversation(title: string) {
-  const conv = store.cur
+/** Renames a conversation: the open one, unless another is given. */
+export function renameConversation(title: string, conv = store.cur) {
   const name = title.trim()
   if (!conv?.messages.length || !name || name === conv.title) return
   conv.title = name

@@ -8,7 +8,9 @@
 //
 // A message containing "slow" streams 200 pieces `delay` ms apart, so a test can stop it midway.
 // A request ending in a message containing "long one" is cut off (finish_reason "length"); one
-// asking for a summary of the conversation is answered with SUMMARY.
+// asking for a summary of the conversation is answered with SUMMARY. A request for a
+// conversation's title goes in `titleRequests` instead, and gets `title`: nothing, unless a test
+// sets one.
 // Every chat request is kept in `requests`; `disconnects` counts streams the client left early.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -136,6 +138,9 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 export class FakeFlm {
   readonly requests: ChatBody[] = []
+  readonly titleRequests: ChatBody[] = []
+  /** the answer to a request for a title */
+  title = ''
   disconnects = 0
   /** ms between the pieces of a "slow" reply */
   delay = 20
@@ -183,10 +188,11 @@ export class FakeFlm {
     let raw = ''
     for await (const piece of req) raw += piece
     const body = JSON.parse(raw) as ChatBody
-    this.requests.push(body)
-    this.loaded = body.model
-    const slow = JSON.stringify(body.messages).includes('slow')
     const asked = JSON.stringify(body.messages.at(-1)?.content ?? '')
+    const naming = asked.includes('Write a title for this conversation')
+    ;(naming ? this.titleRequests : this.requests).push(body)
+    this.loaded = body.model
+    const slow = !naming && JSON.stringify(body.messages).includes('slow')
     if (!body.stream) {
       const message = { role: 'assistant', content: 'Hello there', reasoning_content: 'thinking' }
       const choice = { index: 0, finish_reason: 'stop', message }
@@ -197,11 +203,13 @@ export class FakeFlm {
         usage: USAGE,
       })
     }
-    const words = asked.includes('Summarize the conversation')
-      ? [SUMMARY]
-      : slow
-        ? Array<string>(200).fill('x')
-        : ['Hello', ' there', '!']
+    const words = naming
+      ? [this.title].filter(Boolean)
+      : asked.includes('Summarize the conversation')
+        ? [SUMMARY]
+        : slow
+          ? Array<string>(200).fill('x')
+          : ['Hello', ' there', '!']
     await this.stream(res, body, words, slow, asked.includes('long one') ? 'length' : 'stop')
   }
 
