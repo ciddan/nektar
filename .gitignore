@@ -7,3 +7,5 @@ node_modules/
 /plans/
 /target/
 /src-tauri/gen/
+# a debug build's chats, pictures and settings
+/.dev-data/

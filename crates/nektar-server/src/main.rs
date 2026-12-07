@@ -13,7 +13,9 @@ use nektar_server::{BUILTIN_MODEL_LIST, Config, default_models_dirs};
 #[derive(Parser)]
 #[command(version)]
 struct Args {
-    /// Where chats, pictures, prompts and page settings live (default: $XDG_DATA_HOME/nektar).
+    /// Where chats, pictures, prompts and page settings live, and llama.cpp's models unless
+    /// NEKTAR_LLAMA_MODELS names their folder (default: $XDG_DATA_HOME/nektar; in a debug build,
+    /// .dev-data in the checkout).
     #[arg(long, value_name = "DIR")]
     data_dir: Option<PathBuf>,
 
@@ -106,11 +108,7 @@ async fn main() {
         config.static_dir = args.static_dir;
     }
     if let Some(data_dir) = args.data_dir {
-        // llama.cpp's models go with the rest of the data, unless they have their own folder
-        if config.llama_store == config.data_dir.join("models") {
-            config.llama_store = data_dir.join("models");
-        }
-        config.data_dir = data_dir;
+        config.set_data_dir(data_dir);
     }
     config.ctx = args.ctx;
     config.all_models = args.all_models;

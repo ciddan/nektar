@@ -69,6 +69,8 @@ export const test = base.extend<Fixtures>({
       FLM_CONFIG_PATH: modelList,
       FLM_MODEL_PATH: dir,
       XDG_CONFIG_HOME: folder('config'),
+      // a debug build would otherwise keep its data in the checkout's .dev-data
+      NEKTAR_DATA: folder('data/nektar'),
       XDG_DATA_HOME: folder('data'),
       XDG_CACHE_HOME: folder('cache'),
       XDG_STATE_HOME: folder('state'),

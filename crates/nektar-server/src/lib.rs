@@ -43,7 +43,7 @@ mod xrt;
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -116,8 +116,11 @@ impl Config {
     /// - `NEKTAR_PORT` (8790), `NEKTAR_BACKEND` (FLM's address), `NEKTAR_API_KEY`
     /// - `NEKTAR_LLAMA_URL`, llama.cpp's `llama-server` (none)
     /// - `NEKTAR_FLM_BIN` (`flm`), `FLM_CONFIG_PATH` and `FLM_MODEL_PATH`, as FLM reads them
-    /// - `NEKTAR_DATA`, Nektar's data folder (`$XDG_DATA_HOME/nektar`): the page's database,
-    ///   its pictures, and llama.cpp's models
+    /// - `NEKTAR_DATA`, Nektar's data folder: the page's database, its pictures, and llama.cpp's
+    ///   models. The installed app's is `$XDG_DATA_HOME/nektar`; a debug build's is `.dev-data` in
+    ///   the checkout it was built from, so developing never touches the installed app's chats.
+    ///   A debug build still shares the installed app's llama.cpp models, which are large to
+    ///   download twice.
     /// - `NEKTAR_SEARX` (none: DuckDuckGo), `NEKTAR_STATIC` (optional page directory override)
     /// - `NEKTAR_CONFIG`, the config file (`$XDG_CONFIG_HOME/nektar/config.toml`); the logs of
     ///   flm serve and llama-server go to `$XDG_STATE_HOME/nektar/flm-serve.log` and
@@ -147,10 +150,17 @@ impl Config {
         let flm_paths = FlmPaths::from_env();
         let model_lists = default_model_lists(&flm_paths);
         let models_dirs = default_models_dirs(&model_lists, &flm_paths);
-        let data_dir = var("NEKTAR_DATA")
-            .map(PathBuf::from)
-            .or_else(|| xdg_dir("XDG_DATA_HOME", ".local/share").map(|dir| dir.join("nektar")))
-            .ok_or("Set NEKTAR_DATA, XDG_DATA_HOME or HOME to locate Nektar's data.")?;
+        let dev_data = cfg!(debug_assertions).then(dev_data_dir);
+        let installed_data = xdg_dir("XDG_DATA_HOME", ".local/share").map(|dir| dir.join("nektar"));
+        let DataFolders {
+            data_dir,
+            models_dir,
+        } = data_folders(
+            var("NEKTAR_DATA").map(PathBuf::from),
+            dev_data,
+            installed_data,
+        )
+        .ok_or("Set NEKTAR_DATA, XDG_DATA_HOME or HOME to locate Nektar's data.")?;
         let state_dir = xdg_dir("XDG_STATE_HOME", ".local/state")
             .unwrap_or_else(std::env::temp_dir)
             .join("nektar");
@@ -174,8 +184,7 @@ impl Config {
             }),
             flm_log: state_dir.join("flm-serve.log"),
             llama_log: state_dir.join("llama-server.log"),
-            llama_store: var("NEKTAR_LLAMA_MODELS")
-                .map_or_else(|| data_dir.join("models"), PathBuf::from),
+            llama_store: var("NEKTAR_LLAMA_MODELS").map_or(models_dir, PathBuf::from),
             llama_presets: state_dir.join("llama-models.ini"),
             drm_dir: var("NEKTAR_DRM_DIR").map_or_else(|| "/sys/class/drm".into(), PathBuf::from),
             hf_url: var("NEKTAR_HF_URL").unwrap_or_else(|| hf::HUGGING_FACE.to_owned()),
@@ -183,6 +192,55 @@ impl Config {
             data_dir,
         })
     }
+}
+
+impl Config {
+    /// Puts Nektar's data in `dir`, as NEKTAR_DATA does: llama.cpp's models go with it unless
+    /// NEKTAR_LLAMA_MODELS names their folder.
+    pub fn set_data_dir(&mut self, dir: PathBuf) {
+        let named_models = std::env::var("NEKTAR_LLAMA_MODELS").is_ok_and(|v| !v.trim().is_empty());
+        if !named_models {
+            self.llama_store = dir.join("models");
+        }
+        self.data_dir = dir;
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct DataFolders {
+    data_dir: PathBuf,
+    /// llama.cpp's models, unless NEKTAR_LLAMA_MODELS names their folder
+    models_dir: PathBuf,
+}
+
+/// Where Nektar keeps its data: the folder NEKTAR_DATA `named`, with its models; else a debug
+/// build's `dev` folder, which shares the installed app's models; else the `installed` app's.
+fn data_folders(
+    named: Option<PathBuf>,
+    dev: Option<PathBuf>,
+    installed: Option<PathBuf>,
+) -> Option<DataFolders> {
+    let own = |dir: PathBuf| DataFolders {
+        models_dir: dir.join("models"),
+        data_dir: dir,
+    };
+    match (named, dev, installed) {
+        (Some(dir), _, _) => Some(own(dir)),
+        (None, Some(dev), Some(installed)) => Some(DataFolders {
+            data_dir: dev,
+            models_dir: installed.join("models"),
+        }),
+        (None, dev, installed) => dev.or(installed).map(own),
+    }
+}
+
+/// A debug build's data folder: `.dev-data` in the checkout it was built from.
+fn dev_data_dir() -> PathBuf {
+    // this crate is crates/nektar-server in the checkout
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2);
+    checkout
+        .expect("the crate is in a checkout")
+        .join(".dev-data")
 }
 
 /// An XDG base directory: the variable's, else HOME's `default`.
@@ -362,4 +420,49 @@ fn random_hex(digits: usize) -> String {
     (0..digits)
         .map(|_| char::from_digit(u32::from(rand::random::<u8>() & 15), 16).expect("a hex digit"))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_debug_build_keeps_its_data_apart_from_the_installed_app_s() {
+        let folders = |named: Option<&str>, dev: Option<&str>, installed: Option<&str>| {
+            data_folders(
+                named.map(PathBuf::from),
+                dev.map(PathBuf::from),
+                installed.map(PathBuf::from),
+            )
+            .map(|f| (f.data_dir, f.models_dir))
+        };
+        let at = |data: &str, models: &str| Some((PathBuf::from(data), PathBuf::from(models)));
+        let installed = Some("/home/me/.local/share/nektar");
+        // the installed app
+        assert_eq!(
+            folders(None, None, installed),
+            at(
+                "/home/me/.local/share/nektar",
+                "/home/me/.local/share/nektar/models"
+            )
+        );
+        // a debug build: its own data, the installed app's models
+        assert_eq!(
+            folders(None, Some("/src/nektar/.dev-data"), installed),
+            at(
+                "/src/nektar/.dev-data",
+                "/home/me/.local/share/nektar/models"
+            )
+        );
+        assert_eq!(
+            folders(None, Some("/src/nektar/.dev-data"), None),
+            at("/src/nektar/.dev-data", "/src/nektar/.dev-data/models")
+        );
+        // NEKTAR_DATA wins, and its models go with it
+        assert_eq!(
+            folders(Some("/tmp/test"), Some("/src/nektar/.dev-data"), installed),
+            at("/tmp/test", "/tmp/test/models")
+        );
+        assert_eq!(folders(None, None, None), None);
+    }
 }

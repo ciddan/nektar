@@ -59,6 +59,11 @@ another folder with either binary, or pass `--data-dir` to `nektar-server`; llam
 go with it unless `NEKTAR_LLAMA_MODELS` or Settings name their own folder. The app starts with
 a fresh store when upgrading from a version that kept chats and preferences in browser storage.
 
+A debug build, as `cargo run`, `pnpm --dir web tauri dev` and the tests build, keeps its data in
+`.dev-data/` in the checkout instead, so developing never reads or changes the installed app's
+chats. It shares the installed app's llama.cpp models. `NEKTAR_DATA` and `--data-dir` still
+choose another folder.
+
 To install the desktop app, build its packages (see [Packages](#packages)).
 
 `flm` needs XRT's libraries, which a terminal gets from XRT's `setup.sh` or the shell's startup
@@ -87,7 +92,7 @@ listed here and `NEKTAR_API_KEY` if `flm serve` requires a key.
 | `--start-flm` | off (on in the desktop app) | start `flm serve` when it isn't running, with the settings in the config file, and stop it on exit |
 | `--start-llama` | off (on in the desktop app) | start llama.cpp's `llama-server` with Nektar's models, with the settings in the config file, and stop it on exit |
 | `--all-models` | off | list every catalog model, not only installed ones (choosing one makes FLM download it) |
-| `--data-dir DIR` | `$XDG_DATA_HOME/nektar` or `~/.local/share/nektar` (`NEKTAR_DATA`) | the data folder: the database, pictures and llama.cpp's models |
+| `--data-dir DIR` | `$XDG_DATA_HOME/nektar` or `~/.local/share/nektar`; `.dev-data` in a debug build (`NEKTAR_DATA`) | the data folder: the database, pictures and llama.cpp's models |
 | `--port N` | `8790` (`NEKTAR_PORT`) | the loopback port, or `0` to choose a free port |
 | `--searx URL` | DuckDuckGo (`NEKTAR_SEARX`) | a SearXNG instance for the chat's web search |
 | `--static DIR` | embedded in release builds, `web/dist/` in debug builds | serve the page from a different directory (`NEKTAR_STATIC`) |
