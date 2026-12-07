@@ -82,7 +82,7 @@ listed here and `NEKTAR_API_KEY` if `flm serve` requires a key.
 | `--llama-url URL` | none (`NEKTAR_LLAMA_URL`) | a llama.cpp `llama-server` started elsewhere, which Nektar uses as it is; see [llama.cpp beside FastFlowLM](#llamacpp-beside-fastflowlm) |
 | `--model-list PATH` | FLM's built-in catalog, then `$FLM_CONFIG_PATH` | FLM catalogs, to know which models are installed (repeatable) |
 | `--models-dir DIR` | `$FLM_MODEL_PATH`, else `~/.config/flm/models` | where FLM keeps model folders (repeatable) |
-| `--flm-bin PATH` | `flm` on `PATH` (`NEKTAR_FLM_BIN`) | the command used to list and download models |
+| `--flm-bin PATH` | `flm` on `PATH`, else in `~/.local/bin` or `~/bin` (`NEKTAR_FLM_BIN`) | the command used to list and download models |
 | `--ctx N` | the model's catalog default | the `--ctx-len` flm serve was started with, to show it |
 | `--start-flm` | off (on in the desktop app) | start `flm serve` when it isn't running, with the settings in the config file, and stop it on exit |
 | `--start-llama` | off (on in the desktop app) | start llama.cpp's `llama-server` with Nektar's models, with the settings in the config file, and stop it on exit |
@@ -141,7 +141,7 @@ chmod +x target/release/bundle/appimage/Nektar_0.1.0_amd64.AppImage
 ```
 
 FastFlowLM isn't bundled. Neither package includes it; install it separately, and the app finds
-the `flm` command on `PATH` (or wherever `NEKTAR_FLM_BIN` names).
+the `flm` command on `PATH`, in `~/.local/bin` or `~/bin` (or wherever `NEKTAR_FLM_BIN` names).
 
 ## What it does
 
@@ -175,9 +175,9 @@ The desktop app (or `nektar-server --start-llama`) runs `llama-server` itself, a
 free loopback port, and stops it on exit. Settings → llama.cpp says whether it runs, and sets:
 
 - whether to start it with Nektar;
-- the command: `llama-server` wherever `PATH` finds it, or a full path. The card shows the
-  program it runs. An app started from the desktop may not have `~/.local/bin` on its `PATH`, so
-  give the full path to a build of your own;
+- the command: `llama-server` on `PATH`, or a full path. The card shows the program it runs.
+  An app started from the desktop has the desktop's `PATH`, without the folders a shell adds,
+  so Nektar also looks in `~/.local/bin` and `~/bin`, where a build of your own usually goes;
 - Nektar's models folder (below);
 - how long a model may go unused before llama.cpp frees its memory (`--sleep-idle-seconds`);
   the next chat loads it again;

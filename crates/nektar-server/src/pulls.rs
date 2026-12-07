@@ -589,7 +589,9 @@ fn failure_message(message: String, tail: &VecDeque<Vec<u8>>) -> String {
 /// The catalog the `flm` command reads: `FLM_CONFIG_PATH`, else one beside the command, in the
 /// working folder, or in its installation's `share/flm`, else the built-in one.
 pub fn catalog_path(library: &ModelLibrary) -> Option<PathBuf> {
-    let executable = which(library.executable()).and_then(|path| std::fs::canonicalize(path).ok());
+    let executable = crate::commands::find(library.executable())
+        .ok()
+        .and_then(|path| std::fs::canonicalize(path).ok());
     let directory = executable
         .as_ref()
         .and_then(|path| path.parent().map(Path::to_owned))
@@ -605,17 +607,6 @@ pub fn catalog_path(library: &ModelLibrary) -> Option<PathBuf> {
     }
     candidates.push(PathBuf::from(BUILTIN_MODEL_LIST));
     candidates.into_iter().find(|path| path.is_file())
-}
-
-/// Where a command would be run from: a path as it is, a name looked up in `PATH`.
-fn which(command: &str) -> Option<PathBuf> {
-    if command.contains('/') {
-        let path = PathBuf::from(command);
-        return path.is_file().then_some(path);
-    }
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join(command))
-        .find(|path| path.is_file())
 }
 
 /// Why nektar can't download or remove models here, if it can't.

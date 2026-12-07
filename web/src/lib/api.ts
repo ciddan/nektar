@@ -502,7 +502,7 @@ export const restartServe = () => postJson<ServeStatus>('/flm/serve/restart', {}
 export interface LlamaServeSettings {
   /** start llama-server with Nektar */
   start: boolean
-  /** the llama-server command; null: llama-server, wherever PATH finds it */
+  /** the llama-server command; null: llama-server, on PATH or in ~/.local/bin */
   command: string | null
   /** where Nektar keeps its llama.cpp models; null: the default folder */
   models_dir: string | null

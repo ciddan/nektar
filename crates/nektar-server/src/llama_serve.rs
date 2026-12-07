@@ -7,8 +7,7 @@
 //! starts the one it runs again after its settings change, once no reply is in flight. It reads
 //! the models' presets again when asked (`/models?reload=1`). [`Supervisor`] runs the process.
 
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -164,7 +163,7 @@ impl LlamaServe {
                 return status;
             }
         };
-        match find_command(settings.command()) {
+        match crate::commands::find(settings.command()) {
             Ok(path) => status["command"] = json!(path),
             Err(why) => status["command_error"] = json!(why),
         }
@@ -245,7 +244,7 @@ impl LlamaServe {
     /// when the command or its file changes.
     pub async fn options(&self) -> Result<Arc<Options>, String> {
         let command = self.settings().command().to_owned();
-        let path = find_command(&command)?;
+        let path = crate::commands::find(&command)?;
         let modified = path
             .metadata()
             .and_then(|m| m.modified())
@@ -294,7 +293,7 @@ impl LlamaServe {
             self.supervisor.fail(why.clone());
             StartError::Failed(why)
         };
-        let program = find_command(settings.command()).map_err(failed)?;
+        let program = crate::commands::find(settings.command()).map_err(failed)?;
         models.write_presets().map_err(failed)?;
         let mut command = Command::new(program);
         command.args(settings.args(target.port, models.presets()));
@@ -328,53 +327,9 @@ pub async fn reload(app: &App, even_stopped: bool) -> Result<(), StartError> {
     }
 }
 
-/// Where `command` is: the file it names, or the first in PATH.
-fn find_command(command: &str) -> Result<PathBuf, String> {
-    let runnable = |path: &Path| {
-        path.metadata()
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    };
-    if command.contains('/') {
-        let path = PathBuf::from(command);
-        return if runnable(&path) {
-            Ok(path)
-        } else {
-            Err(format!("{command} isn't a program on this computer."))
-        };
-    }
-    std::env::var_os("PATH")
-        .iter()
-        .flat_map(std::env::split_paths)
-        .map(|dir| dir.join(command))
-        .find(|path| runnable(path))
-        .ok_or_else(|| {
-            format!("{command} isn't installed, or isn't on PATH. Set the command's full path.")
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_command_is_found_on_path_or_where_it_says() {
-        let sh = find_command("sh").unwrap();
-        assert!(sh.is_absolute() && sh.ends_with("sh"), "{sh:?}");
-        assert_eq!(find_command(sh.to_str().unwrap()).unwrap(), sh);
-        assert!(
-            find_command("no-such-llama-server")
-                .unwrap_err()
-                .contains("isn't on PATH")
-        );
-        let dir = tempfile::tempdir().unwrap();
-        let plain = dir.path().join("llama-server");
-        std::fs::write(&plain, "").unwrap();
-        assert!(
-            find_command(plain.to_str().unwrap())
-                .unwrap_err()
-                .contains("isn't a program")
-        );
-    }
 
     #[test]
     fn a_router_started_elsewhere_wins() {

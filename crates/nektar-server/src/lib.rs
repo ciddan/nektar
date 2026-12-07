@@ -11,6 +11,7 @@
 
 mod catalog;
 mod chat;
+mod commands;
 mod flm;
 mod flm_serve;
 mod gguf;

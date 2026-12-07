@@ -11,7 +11,7 @@
 //!
 //! [llama_server]
 //! start = true                       # start llama-server with nektar
-//! command = "/opt/llama/llama-server"  # absent: llama-server, wherever PATH finds it
+//! command = "/opt/llama/llama-server"  # absent: llama-server, on PATH or in ~/.local/bin
 //! models_dir = "/data/llama-models"  # nektar's llama.cpp models; absent: models in the data folder
 //! idle_minutes = 30                  # free a model's memory after this long unused; absent: never
 //! extra_args = "-ngl 99"             # any other options, as a shell would split them
@@ -181,7 +181,7 @@ pub fn write(path: &Path, settings: &ServeSettings) -> Result<(), String> {
 pub struct LlamaSettings {
     /// start llama-server with nektar
     pub start: bool,
-    /// the `llama-server` command; none: llama-server, wherever PATH finds it
+    /// the `llama-server` command; none: llama-server, on PATH or in ~/.local/bin (commands.rs)
     pub command: Option<String>,
     /// where nektar keeps its llama.cpp models; none: the default folder
     pub models_dir: Option<String>,

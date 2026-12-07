@@ -68,7 +68,12 @@ impl ModelLibrary {
     /// The `flm` command with ARGS, seeing the catalog and models nektar sees, and XRT's
     /// libraries.
     pub fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(&self.executable);
+        // as a shell would find it, the app's PATH being the desktop's (see commands.rs)
+        let program = crate::commands::find(&self.executable).map_or_else(
+            |_| self.executable.clone().into(),
+            |path| path.into_os_string(),
+        );
+        let mut command = Command::new(program);
         command.args(args).stdin(Stdio::null());
         command.envs(self.xrt.iter().map(|(name, value)| (name, value)));
         if let Some(config) = &self.paths.config {
