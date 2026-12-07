@@ -35,7 +35,9 @@
       use:selectAll
       onblur={() => (editing = false)}
       onkeydown={(event) => {
-        if (event.key === 'Escape') editing = false
+        if (event.key !== 'Escape') return
+        event.preventDefault() // it doesn't stop a reply too
+        editing = false
       }}
     />
   </form>

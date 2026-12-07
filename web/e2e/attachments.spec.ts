@@ -186,3 +186,36 @@ test('a text-only model offers no image attach', async ({ page, app }) => {
   await expect(page.getByRole('button', { name: 'Attach a document' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Attach an image' })).toHaveCount(0)
 })
+
+test('Escape that closes something leaves the reply going', async ({ page, app, flm }) => {
+  await chooseModel(app, VISION_MODEL)
+  await page.goto(app)
+  await page
+    .locator(imagePicker)
+    .setInputFiles([{ name: 'orange.png', mimeType: 'image/png', buffer: png() }])
+  await expect(page.locator('.cchip img.thumb')).toHaveCount(1)
+  await send(page, 'a slow one')
+  await expect(lastReply(page).locator('.md')).toContainText('xxx')
+
+  const lightbox = page.locator('dialog.lightbox')
+  await page.locator('.msg-user .msgimg').click()
+  await expect(lightbox).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(lightbox).toHaveCount(0)
+
+  await page.getByTitle('Rename the conversation').click()
+  await page.getByLabel('Conversation title').press('Escape')
+  await expect(page.getByLabel('Conversation title')).toHaveCount(0)
+
+  await page
+    .getByRole('button', { name: /^System prompt/ })
+    .first()
+    .click()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.send')).toHaveAttribute('title', 'Stop')
+  expect(flm.disconnects).toBe(0)
+
+  // with nothing to close, it stops the reply
+  await page.keyboard.press('Escape')
+  await expect(lastReply(page)).toContainText('Stopped.')
+})

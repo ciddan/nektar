@@ -26,8 +26,10 @@
   onclickcapture={(e) => {
     if (e.target instanceof Node && !root.contains(e.target)) open = false
   }}
-  onkeydown={(e) => {
+  onkeydowncapture={(e) => {
+    // before the page's own Escape, which would stop a reply
     if (open && e.key === 'Escape') {
+      e.preventDefault()
       open = false
       trigger.focus()
     }

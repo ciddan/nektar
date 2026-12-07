@@ -169,10 +169,17 @@
 
   /** the pictures shown large: a message's, from the one clicked */
   let enlarged = $state<{ images: string[]; index: number } | null>(null)
+
+  /** Escape stops the reply, unless it closes something: the pictures shown large, a menu, the
+   * title being edited */
+  function stopOnEscape(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || e.defaultPrevented || enlarged) return
+    if (answeringHere()) stop()
+  }
 </script>
 
 <svelte:window
-  onkeydown={(e) => e.key === 'Escape' && answeringHere() && stop()}
+  onkeydown={stopOnEscape}
   {ondragover}
   {ondrop}
   onclick={() => {
