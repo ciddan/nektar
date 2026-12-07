@@ -143,11 +143,12 @@
         <div class="mrow__size">{byteSize(pull.bytes_total)}</div>
         <div class="mrow__act model-actions">
           <div class="pull-row">
-            <span class="sub">
+            <!-- the size column beside it has the total -->
+            <span class="sub pull-text" title="{byteSize(pull.bytes_done)} of {byteSize(pull.bytes_total)}">
               {#if pull.phase === 'cancelling'}Stopping…
               {:else if pull.phase === 'verifying'}Checking {pull.file ?? 'the files'}…
               {:else if percent === null}Downloading…
-              {:else}{percent}% · {byteSize(pull.bytes_done)} / {byteSize(pull.bytes_total)}
+              {:else}{percent}% · {byteSize(pull.bytes_done)}
               {/if}
             </span>
             <progress aria-label={'Downloading ' + pull.model} max="100" value={percent ?? undefined}
@@ -351,6 +352,13 @@
     gap: 4px;
     flex: 1;
     min-width: 120px;
+  }
+  /* one line, whatever the numbers, so the row doesn't change height as they grow */
+  .pull-text {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums;
   }
   progress {
     display: block;

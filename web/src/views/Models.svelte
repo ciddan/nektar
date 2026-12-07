@@ -219,11 +219,12 @@
                       {#if job}
                         {@const percent = pullPercent(job)}
                         <div class="pull-row">
-                          <span class="sub">
+                          <!-- the size column beside it has the total -->
+                          <span class="sub pull-text" title={job.bytes_total ? `${bytes(job.bytes_done)} of ${bytes(job.bytes_total)}` : undefined}>
                             {#if job.phase === 'cancelling'}Stopping…
                             {:else if job.phase === 'verifying'}Verifying…
                             {:else if percent === null}{job.bytes_done ? bytes(job.bytes_done) + ' downloaded' : 'Downloading…'}
-                            {:else}{percent}% · {bytes(job.bytes_done)} / {bytes(job.bytes_total!)}
+                            {:else}{percent}% · {bytes(job.bytes_done)}
                             {/if}
                           </span>
                           <progress aria-label={'Downloading ' + name} max="100" value={percent ?? undefined}></progress>
@@ -414,6 +415,13 @@
     gap: 4px;
     flex: 1;
     min-width: 90px;
+  }
+  /* one line, whatever the numbers, so the row doesn't change height as they grow */
+  .pull-text {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums;
   }
   progress {
     display: block;
