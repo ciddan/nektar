@@ -82,6 +82,9 @@ export const store = $state({
   convs: [] as ConvSummary[],
   /** the open conversation */
   cur: null as Conv | null,
+  /** the conversation a reply is being written in, which may not be the open one, until the
+   * reply is saved */
+  answering: null as Conv | null,
   /** the sidebar's search */
   query: '',
   /** a conversation is being opened */
@@ -118,15 +121,17 @@ function matches(conv: Conv, query: string): boolean {
 }
 
 /** The sidebar's list: the server's, with this page's changes on top, newest first. The open
- * conversation is listed until the server has it, at the top. */
+ * conversation, and the one being answered, are listed until the server has them, at the top. */
 export function shownConversations(): ConvSummary[] {
   const listed = store.convs.filter((c) => !pending.has(c.id) && !deleting.has(c.id))
   const changed = [...pending.values()].filter((c) => matches(c, store.query))
   const shown = [...listed, ...changed].toSorted(
     (a, b) => b.updated - a.updated || a.id.localeCompare(b.id),
   )
-  const cur = store.cur
-  if (cur && !shown.some((c) => c.id === cur.id) && matches(cur, store.query)) shown.unshift(cur)
+  for (const conv of [store.answering, store.cur]) {
+    if (conv && !shown.some((c) => c.id === conv.id) && matches(conv, store.query))
+      shown.unshift(conv)
+  }
   return shown
 }
 
@@ -171,9 +176,10 @@ export async function openConv(id: string) {
   const request = ++openRequest
   store.loading = false
   if (store.cur?.id === id) return
-  const changed = pending.get(id)
-  if (changed) {
-    store.cur = changed
+  // the conversation as this page has it: with the reply being written, or changes not yet saved
+  const here = store.answering?.id === id ? store.answering : pending.get(id)
+  if (here) {
+    store.cur = here
     return
   }
   store.loading = true
@@ -233,7 +239,9 @@ export function renameConversation(title: string) {
   saveSummary(conv)
 }
 
+/** Deletes a conversation, unless a reply is being written in it. */
 export function deleteConv(id: string) {
+  if (store.answering?.id === id) return
   deleting.add(id)
   pending.delete(id)
   writing.delete(id)

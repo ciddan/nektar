@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { chat, type Phase } from './chat.svelte'
+  import { answeringHere, chat, type Phase } from './chat.svelte'
   import { modelName } from './engine.svelte'
   import ConversationTitle from './ConversationTitle.svelte'
   import { store } from './convs.svelte'
@@ -82,7 +82,7 @@
   {/if}
   <span class="pill" data-s={pill.s}><i></i><span>{pill.text}</span></span>
   <span class="top__meta chat-only">
-    {#if chat.busy}
+    {#if answeringHere()}
       {#if chat.tFirst}
         <span title="Live estimate: counts the pieces of text received"><b>~{nf(chat.tokens)}</b> tokens</span>
         <span><b>{liveTps ? '~' + fmt(liveTps) : '-'}</b> tok/s</span>

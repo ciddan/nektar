@@ -1,5 +1,13 @@
 import { expect, test } from './fixtures'
-import { TEXT_MODEL, chooseModel, lastReply, openConversation, send } from './helpers'
+import {
+  TEXT_MODEL,
+  chooseModel,
+  lastReply,
+  openConversation,
+  savedMessages,
+  seedConversations,
+  send,
+} from './helpers'
 
 test('choose a model and chat', async ({ page, app, flm }) => {
   await page.goto(app)
@@ -27,6 +35,53 @@ test('Escape stops a reply', async ({ page, app, flm }) => {
   await page.keyboard.press('Escape')
   await expect(lastReply(page)).toContainText('Stopped.')
   await expect.poll(() => flm.disconnects).toBe(1) // FLM saw the reply end
+})
+
+test('another chat can be read while a reply is written, and the reply goes on in its own', async ({
+  page,
+  app,
+  flm,
+}) => {
+  await chooseModel(app, TEXT_MODEL)
+  await seedConversations(app, [
+    {
+      id: 'older',
+      title: 'An older chat',
+      created: 1,
+      messages: [{ role: 'user', content: 'Earlier message' }],
+    },
+  ])
+  await page.goto(app)
+  await send(page, 'a slow one')
+  await expect(lastReply(page).locator('.md')).toContainText('xxx')
+
+  await page.getByTitle('Conversations').click()
+  // the chat being answered is marked, and can't be deleted until the reply is saved
+  const answered = page.locator('.navsession', { hasText: 'a slow one' })
+  await expect(answered.getByTitle('Nektar is answering in this chat')).toBeVisible()
+  await expect(answered.getByTitle('Delete')).toHaveCount(0)
+  await page.locator('.navsession', { hasText: 'An older chat' }).click()
+  await expect(page.locator('.msg-user')).toHaveText('Earlier message')
+  await expect(page.locator('.msg-asst')).toHaveCount(0)
+
+  // here nothing can be sent or stopped
+  await expect(page.locator('.send')).toHaveAttribute('title', 'Send')
+  await expect(page.locator('.dock .hint')).toContainText('still answering in another chat')
+  await page.keyboard.press('Escape')
+  await send(page, 'not yet')
+  await expect(page.locator('.msg-user')).toHaveCount(1)
+
+  // a new chat can be started too
+  await page.locator('.nav-new').click()
+  await expect(page.locator('.msg-user')).toHaveCount(0)
+
+  // the reply went on, and is all there when its chat is opened again
+  await expect.poll(() => savedMessages(app, 'a slow one'), { timeout: 15_000 }).toHaveLength(2)
+  expect(flm.disconnects).toBe(0)
+  expect(flm.requests).toHaveLength(1)
+  await answered.click()
+  await expect(lastReply(page).locator('.md')).toHaveText('x'.repeat(200))
+  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
 })
 
 test('regenerate replaces the reply', async ({ page, app, flm }) => {

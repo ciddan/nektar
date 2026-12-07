@@ -38,6 +38,9 @@ export const chat = $state({
 
 let abort: AbortController | null = null
 
+/** A reply is being written in the open conversation. */
+export const answeringHere = () => chat.busy && store.answering?.id === store.cur?.id
+
 /** How many times one answer may search or open pages. */
 const WEB_ROUNDS = 3
 
@@ -225,6 +228,8 @@ async function generate(cont: boolean, start: number) {
   const model = settings.model
   if (!cur || !model) return
   chat.busy = true
+  // the reply goes on in this conversation when another is opened
+  store.answering = cur
   const ctl = new AbortController()
   abort = ctl
 
@@ -402,4 +407,5 @@ async function generate(cont: boolean, start: number) {
   chat.phase = a.finish === 'error' ? 'error' : a.finish === 'aborted' ? 'stopped' : 'idle'
   abort = null
   saveTurn(cur, start)
+  store.answering = null
 }

@@ -33,18 +33,19 @@
   })
 
   function open(c: ConvSummary) {
-    if (chat.busy) return
     void openConv(c.id)
     go('chat')
   }
 
   function remove(e: Event, c: ConvSummary) {
     e.stopPropagation()
-    if (!chat.busy) deleteConv(c.id)
+    deleteConv(c.id)
   }
 
+  /** a reply is being written in it, so it can't be deleted yet */
+  const answering = (c: ConvSummary) => chat.busy && store.answering?.id === c.id
+
   function startNew() {
-    if (chat.busy) return
     newConv()
     go('chat')
     mascotAct('flap')
@@ -77,7 +78,9 @@
         >
           <span>{c.title}</span>
           <small>{when(c)}</small>
-          {#if c.id !== store.cur?.id || store.cur.messages.length || store.convs.some((entry) => entry.id === c.id)}
+          {#if answering(c)}
+            <i class="nav-answering" title="Nektar is answering in this chat"></i>
+          {:else if c.id !== store.cur?.id || store.cur.messages.length || store.convs.some((entry) => entry.id === c.id)}
             <button class="convdel" title="Delete" onclick={(e) => remove(e, c)}>×</button>
           {/if}
         </div>
@@ -217,6 +220,27 @@
   }
   .navsession:hover .convdel {
     display: block;
+  }
+  .nav-answering {
+    position: absolute;
+    right: 10px;
+    top: 50%;
+    width: 7px;
+    height: 7px;
+    margin-top: -3.5px;
+    border-radius: 50%;
+    background: var(--accent);
+    animation: answering 1.2s ease-in-out infinite;
+  }
+  @keyframes answering {
+    50% {
+      opacity: 0.3;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .nav-answering {
+      animation: none;
+    }
   }
   .nav__foot {
     flex: none;

@@ -11,7 +11,7 @@
     stillReading,
     take,
   } from '../lib/attachments.svelte'
-  import { chat, stop, submit } from '../lib/chat.svelte'
+  import { answeringHere, chat, stop, submit } from '../lib/chat.svelte'
   import { store } from '../lib/convs.svelte'
   import { inApp, onDroppedFiles, pastedFiles, pastesFileAddresses } from '../lib/desktop'
   import { engine, modelName, readsImages, refresh } from '../lib/engine.svelte'
@@ -35,6 +35,8 @@
   const messages = $derived(store.cur?.messages ?? [])
   const canSend = $derived(!chat.busy && !store.loading && !stillReading() && (text.trim().length > 0 || hasAttachments()))
 
+  const ELSEWHERE = 'Nektar is still answering in another chat.'
+
   function say(message: string) {
     hint = message
     setTimeout(() => {
@@ -43,7 +45,8 @@
   }
 
   async function send() {
-    if (chat.busy) return stop()
+    if (answeringHere()) return stop()
+    if (chat.busy) return say(ELSEWHERE)
     if (store.loading) return
     if (!engine.online && !engine.error) {
       const current = store.cur
@@ -169,7 +172,7 @@
 </script>
 
 <svelte:window
-  onkeydown={(e) => e.key === 'Escape' && stop()}
+  onkeydown={(e) => e.key === 'Escape' && answeringHere() && stop()}
   {ondragover}
   {ondrop}
   onclick={() => {
@@ -229,7 +232,7 @@
         <AssistantMessage
           msg={m}
           last={i === messages.length - 1}
-          streaming={chat.busy && i === messages.length - 1}
+          streaming={answeringHere() && i === messages.length - 1}
         />
       {/if}
     {/each}
@@ -283,9 +286,9 @@
       <button
         class="send"
         class:ready={canSend}
-        class:stop={chat.busy}
-        title={chat.busy ? 'Stop' : 'Send'}
-        onclick={send}><Icon name={chat.busy ? 'stop' : 'up'} size="sm" /></button
+        class:stop={answeringHere()}
+        title={answeringHere() ? 'Stop' : 'Send'}
+        onclick={send}><Icon name={answeringHere() ? 'stop' : 'up'} size="sm" /></button
       >
     </div>
   </div>
@@ -296,7 +299,10 @@
       </button>
       <span class="spacer"></span>
     {/if}
-    <span>{hint || (chat.busy ? 'Esc to stop' : 'Enter to send · Shift+Enter for a new line')}</span>
+    <span
+      >{hint ||
+        (answeringHere() ? 'Esc to stop' : chat.busy ? ELSEWHERE : 'Enter to send · Shift+Enter for a new line')}</span
+    >
   </div>
 </div>
 

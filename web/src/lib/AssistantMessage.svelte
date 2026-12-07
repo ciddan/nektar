@@ -106,7 +106,12 @@
     <div class="msg-actions">
       <button class="btn-icon" title="Copy reply" onclick={copy}><Icon name={copied ? 'check' : 'copy'} size="sm" /></button>
       {#if last}
-        <button class="btn-icon" title="Write the reply again" onclick={regenerate}><Icon name="retry" size="sm" /></button>
+        <button
+          class="btn-icon"
+          title={chat.busy ? 'Nektar is answering in another chat' : 'Write the reply again'}
+          disabled={chat.busy}
+          onclick={regenerate}><Icon name="retry" size="sm" /></button
+        >
       {/if}
     </div>
     {#if s}
