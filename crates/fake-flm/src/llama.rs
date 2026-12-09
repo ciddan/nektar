@@ -13,6 +13,7 @@
 //! - `POST /v1/chat/completions`: refused unless the model is loaded; streamed reasoning (unless
 //!   `chat_template_kwargs.enable_thinking` is false), content, a finish chunk, and a last chunk
 //!   with usage and timings; or one JSON reply when `stream` is false. Each request body is kept.
+//!   A streamed reply can be slowed, a pause before each piece ([`FakeLlama::set_reply_pause`]).
 
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -27,6 +28,7 @@ use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use bytes::Bytes;
+use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -141,6 +143,8 @@ struct Recorded {
     unloads: Vec<String>,
     status: HashMap<String, Status>,
     load_time: Duration,
+    /// before each piece of a streamed reply
+    reply_pause: Duration,
     /// the preset file `?reload=1` reads again, and how many times it did
     presets_file: Option<PathBuf>,
     reloads: usize,
@@ -173,6 +177,7 @@ impl FakeLlama {
             loads: Vec::new(),
             unloads: Vec::new(),
             load_time: Duration::from_millis(300),
+            reply_pause: Duration::ZERO,
             presets_file: None,
             reloads: 0,
         }));
@@ -249,6 +254,11 @@ impl FakeLlama {
     /// How long a load takes.
     pub fn set_load_time(&self, time: Duration) {
         self.state.lock().unwrap().load_time = time;
+    }
+
+    /// How long a streamed reply pauses before each piece.
+    pub fn set_reply_pause(&self, pause: Duration) {
+        self.state.lock().unwrap().reply_pause = pause;
     }
 
     /// The preset file `GET /models?reload=1` reads again.
@@ -450,11 +460,11 @@ async fn chat(State(state): State<Shared>, body: Bytes) -> Response {
     data.push(last);
     let mut events: Vec<String> = data.iter().map(|d| format!("data: {d}\n\n")).collect();
     events.push("data: [DONE]\n\n".to_owned());
-    let stream = futures_util::stream::iter(
-        events
-            .into_iter()
-            .map(|e| Ok::<_, std::convert::Infallible>(Bytes::from(e))),
-    );
+    let pause = state.lock().unwrap().reply_pause;
+    let stream = futures_util::stream::iter(events).then(move |e| async move {
+        tokio::time::sleep(pause).await;
+        Ok::<_, std::convert::Infallible>(Bytes::from(e))
+    });
     (
         [(header::CONTENT_TYPE, "text/event-stream")],
         Body::from_stream(stream),

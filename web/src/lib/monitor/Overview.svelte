@@ -46,6 +46,8 @@
   const FROM_PHASE: Record<Phase, Activity> = {
     idle: 'idle',
     stopped: 'idle',
+    // ComfyUI has the GPU: the model is out of memory until it's done
+    waiting: 'loading',
     loading: 'loading',
     reading: 'reading',
     thinking: 'thinking',

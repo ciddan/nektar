@@ -24,6 +24,7 @@
 
   const PILL: Record<Phase, { s: string; text: string }> = {
     idle: { s: 'idle', text: 'Ready' },
+    waiting: { s: 'loading', text: 'Waiting for ComfyUI' },
     loading: { s: 'loading', text: 'Loading the model' },
     reading: { s: 'reading', text: 'Reading the prompt' },
     thinking: { s: 'tool', text: 'Thinking' },
@@ -90,8 +91,10 @@
         <span title="Live estimate: counts the pieces of text received"><b>~{nf(chat.tokens)}</b> tokens</span>
         <span><b>{liveTps ? '~' + fmt(liveTps) : '-'}</b> tok/s</span>
       {:else}
-        {#if chat.phase === 'loading'}
-          <span>loading the model · <b>{fmt((now - chat.t0) / 1000)} s</b></span>
+        {#if chat.phase === 'waiting'}
+          <span>ComfyUI has the GPU · <b>{fmt((now - chat.t0) / 1000)} s</b></span>
+        {:else if chat.phase === 'loading'}
+          <span>loading the model · <b>{fmt((now - chat.tLoad) / 1000)} s</b></span>
         {:else if chat.phase === 'summarizing'}
           <span>summarizing the earlier messages · <b>{fmt((now - chat.t0) / 1000)} s</b></span>
         {:else}

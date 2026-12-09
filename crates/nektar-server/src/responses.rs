@@ -78,13 +78,12 @@ pub async fn responses(
         Err(refusal) => return refusal,
     };
     let runner = app.runner_for(chat["model"].as_str()).await;
-    if let Err(why) = app
-        .runners
-        .prepare(&app, runner, chat["model"].as_str())
-        .await
-    {
-        return error(StatusCode::BAD_GATEWAY, why);
-    }
+    // the reply's share of the GPU goes with the admission, as long as the reply
+    let share = match app.prepare(runner, chat["model"].as_str()).await {
+        Ok((_, share)) => share,
+        Err(why) => return error(StatusCode::BAD_GATEWAY, why),
+    };
+    let admitted = (admitted, share);
     let upstream = app.upstream_for(runner);
 
     // Only the request's own key, or the page's: none of Codex's other headers.

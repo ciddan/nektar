@@ -235,6 +235,16 @@ impl Runners {
             .is_some_and(|state| state != LoadState::Loaded)
     }
 
+    /// Frees whatever model the router has in memory, as before ComfyUI takes the GPU. A router
+    /// that doesn't answer, or none, holds nothing.
+    pub async fn free_llama(&self) -> Result<(), String> {
+        let _switch = self.active.lock().await;
+        if self.llama.is_none() || self.raw_llama_models().await.is_err() {
+            return Ok(());
+        }
+        self.unload_llama(None).await
+    }
+
     /// Frees `model` from the router's memory when it has it there, as before its registration
     /// goes.
     pub async fn free_llama_model(&self, model: &str) -> Result<(), String> {

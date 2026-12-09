@@ -37,6 +37,7 @@ import { findSkill, skills, usableSkills, type Skill, type UsedSkill } from './s
 
 export type Phase =
   | 'idle'
+  | 'waiting'
   | 'loading'
   | 'reading'
   | 'thinking'
@@ -53,6 +54,8 @@ export const chat = $state({
   phase: 'idle' as Phase,
   /** while a reply streams: when it started, when the first token came, tokens counted */
   t0: 0,
+  /** when the model's load began: after the wait for ComfyUI, if there was one */
+  tLoad: 0,
   /** when the prompt reading began: t0, or the end of the model's load */
   tRead: 0,
   tFirst: 0,
@@ -62,6 +65,14 @@ export const chat = $state({
 })
 
 let abort: AbortController | null = null
+
+/** The phase before a model's load ends: the wait for ComfyUI to be done with the GPU, then the
+ * load, whose start is noted. */
+function loadPhase(state: 'waiting' | 'loading' | undefined): Phase {
+  if (state === 'waiting') return 'waiting'
+  chat.tLoad = performance.now()
+  return 'loading'
+}
 
 /** A reply, or a summary, is being written in the open conversation. */
 export const answeringHere = () => chat.busy && store.answering?.id === store.cur?.id
@@ -299,7 +310,7 @@ async function summarize(cur: Conv, cut: number, model: string, size: number, si
   let summary = ''
   for await (const ev of api.chat(body, signal)) {
     if (ev.object === 'nektar.load') {
-      chat.phase = ev.state === 'loading' ? 'loading' : 'summarizing'
+      chat.phase = ev.state === 'loaded' ? 'summarizing' : loadPhase(ev.state)
       continue
     }
     summary += ev.choices?.[0]?.delta?.content ?? ''
@@ -548,7 +559,7 @@ async function generate(cont: boolean, start: number) {
       if (round && a.reasoning && !a.reasoning.endsWith('\n\n')) a.reasoning += '\n\n'
       for await (const ev of api.chat(body, ctl.signal)) {
         if (ev.object === 'nektar.load') {
-          if (ev.state === 'loading') chat.phase = 'loading'
+          if (ev.state !== 'loaded') chat.phase = loadPhase(ev.state)
           else {
             chat.phase = 'reading'
             chat.tRead = performance.now()

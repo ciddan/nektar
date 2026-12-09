@@ -1,0 +1,100 @@
+// ComfyUI on the same GPU as llama.cpp's models: side by side, or handing the GPU over, from
+// Settings' llama.cpp card; and a chat that waits while ComfyUI has work.
+import { readFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { Page } from '@playwright/test'
+import { expect, test } from './fixtures'
+import { chooseModel, lastReply, send } from './helpers'
+
+/** A stand-in ComfyUI: a workflow running until `busy` is false, and the frees it was asked for. */
+async function fakeComfy() {
+  const comfy = { busy: true, frees: 0, url: '', close: () => {} }
+  const server = createServer((req, res) => {
+    res.setHeader('content-type', 'application/json')
+    if (req.url === '/queue') {
+      const running = comfy.busy ? [[0, 'a-prompt', {}, {}, []]] : []
+      res.end(JSON.stringify({ queue_running: running, queue_pending: [] }))
+    } else if (req.url === '/free') {
+      comfy.frees++
+      res.end()
+    } else if (req.url === '/system_stats') {
+      res.end(JSON.stringify({ devices: [{ name: 'cuda:0', torch_vram_total: 0 }] }))
+    } else {
+      res.statusCode = 404
+      res.end('{}')
+    }
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('no address')
+  comfy.url = `http://127.0.0.1:${address.port}`
+  comfy.close = () => server.close()
+  return comfy
+}
+
+async function handOverTo(page: Page, app: string, comfyUrl: string) {
+  await page.goto(app + '/#settings')
+  const card = page.locator('#llama-serve')
+  await card.getByLabel('ComfyUI').fill(comfyUrl)
+  await card.getByLabel('ComfyUI').blur()
+  await card.getByRole('button', { name: 'Hand over' }).click()
+  await expect(card.getByRole('button', { name: 'Hand over' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  return card
+}
+
+test('the llama.cpp card shares the GPU side by side, or hands it over to ComfyUI', async ({
+  page,
+  appWithLlama,
+}, testInfo) => {
+  await page.goto(appWithLlama + '/#settings')
+  const card = page.locator('#llama-serve')
+  await expect(card.getByRole('button', { name: 'Side by side' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  // nothing to hand over to without ComfyUI's address
+  await expect(card.getByRole('button', { name: 'Hand over' })).toBeDisabled()
+
+  await handOverTo(page, appWithLlama, 'http://127.0.0.1:8188')
+  await expect(card).toContainText('nektar_gpu extension')
+  const config = () => readFileSync(testInfo.outputPath('backend', 'config.toml'), 'utf8')
+  await expect.poll(config).toContain('hand_over = true')
+  expect(config()).toContain('comfyui = "http://127.0.0.1:8188"')
+
+  // without the address, side by side again
+  await card.getByLabel('ComfyUI').fill('')
+  await card.getByLabel('ComfyUI').blur()
+  await expect(card.getByRole('button', { name: 'Side by side' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  await expect.poll(config).not.toContain('hand_over')
+})
+
+test('handing over, a chat waits while ComfyUI has work, and says so', async ({
+  page,
+  appWithLlama,
+}) => {
+  const comfy = await fakeComfy()
+  try {
+    await handOverTo(page, appWithLlama, comfy.url)
+    await chooseModel(appWithLlama, 'gemma-4-26b-a4b')
+    await page.goto(appWithLlama)
+    await send(page, 'hello')
+    await expect(lastReply(page).locator('.status-line')).toHaveText(
+      'Waiting for ComfyUI to finish its images',
+    )
+    await expect(page.locator('.pill')).toContainText('Waiting for ComfyUI')
+    expect(comfy.frees).toBe(0)
+
+    comfy.busy = false
+    await expect(lastReply(page).locator('.md')).toHaveText('Hello from llama')
+    // ComfyUI's models left the card before the chat's loaded
+    expect(comfy.frees).toBe(1)
+  } finally {
+    comfy.close()
+  }
+})

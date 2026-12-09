@@ -15,6 +15,7 @@ mod commands;
 mod flm;
 mod flm_serve;
 mod gguf;
+mod gpu;
 mod guards;
 mod hf;
 mod json;
@@ -306,6 +307,8 @@ pub struct App {
     upstream: Arc<upstream::Upstream>,
     /// which runner has a model, and llama.cpp's server
     runners: runner::Runners,
+    /// the GPU, as llama.cpp's replies share it with ComfyUI
+    gpu: gpu::Gpu,
     catalog: catalog::Catalog,
     library: library::ModelLibrary,
     activity: flm::Activity,
@@ -332,6 +335,52 @@ impl App {
     async fn runner_for(&self, model: Option<&str>) -> runner::Runner {
         self.llama_serve.wait_ready().await;
         self.runners.runner_for(model).await
+    }
+
+    /// ComfyUI's address, when llama.cpp's models hand the GPU over to it and back, as the
+    /// settings say; none when they share it side by side.
+    fn hands_over_to(&self) -> Option<String> {
+        let settings = self.llama_serve.settings();
+        settings.comfyui.filter(|_| settings.hand_over)
+    }
+
+    /// A reply's share of the GPU, for one from llama.cpp that hands it over, once ComfyUI has no
+    /// work (see [`gpu`]). When the reply's model has to load, ComfyUI frees its models first.
+    async fn share_gpu(
+        &self,
+        runner: runner::Runner,
+        model: Option<&str>,
+    ) -> Option<gpu::GpuShare> {
+        if runner != runner::Runner::Llama {
+            return None;
+        }
+        let comfy = self.hands_over_to()?;
+        let share = self.gpu.share(&comfy).await;
+        if self.runners.will_load(runner, model).await {
+            self.gpu.free_comfy(&comfy).await;
+        }
+        Some(share)
+    }
+
+    /// Whether ComfyUI has the GPU now, so a reply from llama.cpp would wait for it.
+    async fn comfy_has_gpu(&self, runner: runner::Runner) -> bool {
+        match self.hands_over_to() {
+            Some(comfy) if runner == runner::Runner::Llama => self.gpu.comfy_busy(&comfy).await,
+            _ => false,
+        }
+    }
+
+    /// Makes room for `model` on `runner` (see [`runner::Runners::prepare`]), its share of the
+    /// GPU first, to hold while the reply streams. Answers how long the load took, in seconds,
+    /// and the share.
+    async fn prepare(
+        &self,
+        runner: runner::Runner,
+        model: Option<&str>,
+    ) -> Result<(f64, Option<gpu::GpuShare>), String> {
+        let share = self.share_gpu(runner, model).await;
+        let load_s = self.runners.prepare(self, runner, model).await?;
+        Ok((load_s, share))
     }
 
     /// Where a request for one of `runner`'s models goes.
@@ -425,6 +474,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
         library: library::ModelLibrary::new(config.flm_bin.clone(), config.flm_paths.clone()),
         activity: flm::Activity::default(),
         web: web::WebSearch::new(config.searx.clone(), config.duckduckgo.clone()),
+        gpu: gpu::Gpu::default(),
         removal: removal::Removal::default(),
         pulls: pulls::Pulls::default(),
         hf_pulls: hf::HfPulls::new(hf::Hub::new(&config.hf_url, config.hf_token.clone())),

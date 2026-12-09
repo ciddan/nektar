@@ -879,6 +879,195 @@ async fn static_files_cannot_escape_their_folder() {
     }
 }
 
+// ------------------------------------------------------------------ the GPU, shared with ComfyUI
+
+/// A stand-in ComfyUI: its queue, busy or not, and the GPU memory its models hold, which
+/// `POST /free` gives back.
+#[derive(Clone, Default)]
+struct FakeComfy {
+    state: std::sync::Arc<std::sync::Mutex<ComfyState>>,
+    url: String,
+}
+
+#[derive(Default)]
+struct ComfyState {
+    busy: bool,
+    vram: u64,
+    frees: usize,
+}
+
+impl FakeComfy {
+    async fn start() -> (Self, tokio::task::JoinHandle<()>) {
+        use axum::extract::State;
+        use axum::routing::{get, post};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let comfy = Self {
+            url: format!("http://{}", listener.local_addr().unwrap()),
+            ..Self::default()
+        };
+        let app = axum::Router::new()
+            .route(
+                "/queue",
+                get(|State(comfy): State<Self>| async move {
+                    let running = if comfy.state.lock().unwrap().busy {
+                        json!([[0, "a-prompt", {}, {}, []]])
+                    } else {
+                        json!([])
+                    };
+                    axum::Json(json!({"queue_running": running, "queue_pending": []}))
+                }),
+            )
+            .route(
+                "/free",
+                post(|State(comfy): State<Self>| async move {
+                    let mut state = comfy.state.lock().unwrap();
+                    state.frees += 1;
+                    state.vram = 0;
+                }),
+            )
+            .route(
+                "/system_stats",
+                get(|State(comfy): State<Self>| async move {
+                    let vram = comfy.state.lock().unwrap().vram;
+                    axum::Json(json!({"devices": [{"name": "cuda:0", "torch_vram_total": vram}]}))
+                }),
+            )
+            .with_state(comfy.clone());
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (comfy, task)
+    }
+
+    fn set_busy(&self, busy: bool, vram: u64) {
+        let mut state = self.state.lock().unwrap();
+        state.busy = busy;
+        state.vram = vram;
+    }
+
+    fn frees(&self) -> usize {
+        self.state.lock().unwrap().frees
+    }
+}
+
+/// A nektar with llama.cpp and ComfyUI sharing the GPU, as `sharing` (the config's lines) says.
+async fn nektar_sharing_the_gpu(sharing: &str) -> (Nektar, FakeLlama, FakeComfy) {
+    let (comfy, _task) = FakeComfy::start().await;
+    let config = format!("[llama_server]\ncomfyui = \"{}\"\n{sharing}", comfy.url);
+    let (nektar, llama) = nektar_with_llama(Options {
+        config_file: Some(Box::leak(config.into_boxed_str())),
+        ..Options::default()
+    })
+    .await;
+    (nektar, llama, comfy)
+}
+
+#[tokio::test]
+async fn handing_over_a_chat_waits_for_comfyui_s_work_then_frees_its_models() {
+    let (nektar, llama, comfy) = nektar_sharing_the_gpu("hand_over = true\n").await;
+    comfy.set_busy(true, 8 << 30);
+    let (reply, ()) = tokio::join!(
+        call(
+            &nektar,
+            "POST",
+            "/v1/chat/completions",
+            Some(llama_chat("gemma-4-26b-a4b")),
+            &[],
+        ),
+        async {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            assert!(llama.loads().is_empty(), "no load while ComfyUI works");
+            assert_eq!(comfy.frees(), 0);
+            comfy.set_busy(false, 8 << 30);
+        }
+    );
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    assert_eq!(content_of(&reply), "Hello from llama");
+    let states: Vec<Value> = sse_events(&reply)
+        .iter()
+        .filter(|event| event["object"] == "nektar.load")
+        .map(|event| event["state"].clone())
+        .collect();
+    assert_eq!(states, ["waiting", "loading", "loaded"]);
+    assert_eq!(sse_events(&reply)[0]["for"], "ComfyUI");
+    assert_eq!(comfy.frees(), 1, "ComfyUI freed its models before the load");
+    assert_eq!(llama.loads(), ["gemma-4-26b-a4b"]);
+
+    // loaded, and ComfyUI idle: the next chat neither waits nor frees anything
+    let reply = call(
+        &nektar,
+        "POST",
+        "/v1/chat/completions",
+        Some(llama_chat("gemma-4-26b-a4b")),
+        &[],
+    )
+    .await;
+    assert_eq!(content_of(&reply), "Hello from llama");
+    assert_eq!(comfy.frees(), 1);
+}
+
+#[tokio::test]
+async fn handing_over_comfyui_gets_the_gpu_once_the_reply_being_written_ends() {
+    let (nektar, llama, _comfy) = nektar_sharing_the_gpu("hand_over = true\n").await;
+    llama.set_loaded("gemma-4-26b-a4b");
+    llama.set_reply_pause(Duration::from_millis(200));
+    let (chat_ended, (freed, free_ended)) = tokio::join!(
+        async {
+            let reply = call(
+                &nektar,
+                "POST",
+                "/v1/chat/completions",
+                Some(llama_chat("gemma-4-26b-a4b")),
+                &[],
+            )
+            .await;
+            assert_eq!(content_of(&reply), "Hello from llama");
+            std::time::Instant::now()
+        },
+        async {
+            // once the reply is on its way
+            while llama.requests().is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let freed = call(&nektar, "POST", "/gpu/free", None, &[]).await;
+            (freed, std::time::Instant::now())
+        }
+    );
+    assert_eq!(freed.status, 200, "{}", freed.text());
+    assert_eq!(freed.json(), json!({"freed": true}));
+    assert!(free_ended >= chat_ended, "the reply ended first");
+    assert_eq!(llama.unloads(), ["gemma-4-26b-a4b"]);
+    assert!(llama.loaded().is_empty());
+}
+
+#[tokio::test]
+async fn side_by_side_neither_waits_for_the_other() {
+    let (nektar, llama, comfy) = nektar_sharing_the_gpu("").await;
+    comfy.set_busy(true, 8 << 30);
+    let reply = call(
+        &nektar,
+        "POST",
+        "/v1/chat/completions",
+        Some(llama_chat("gemma-4-26b-a4b")),
+        &[],
+    )
+    .await;
+    assert_eq!(content_of(&reply), "Hello from llama");
+    assert!(
+        sse_events(&reply)
+            .iter()
+            .all(|event| event["state"] != "waiting"),
+        "{}",
+        reply.text()
+    );
+    assert_eq!(comfy.frees(), 0);
+
+    let freed = call(&nektar, "POST", "/gpu/free", None, &[]).await;
+    assert_eq!(freed.json(), json!({"freed": false}));
+    assert!(llama.unloads().is_empty());
+    assert_eq!(llama.loaded(), ["gemma-4-26b-a4b"]);
+}
+
 // ------------------------------------------------------------------ web search
 
 /// A stand-in SearXNG: healthy, with one answer, a duplicate result and a non-web link.

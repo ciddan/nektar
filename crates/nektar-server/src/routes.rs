@@ -12,6 +12,7 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
+use futures_util::StreamExt;
 use serde_json::{Value, json};
 
 use crate::chat::chat;
@@ -39,6 +40,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/ps", get(proxy)) // the model FLM has loaded
         .route("/health", get(health))
         .route("/profile", get(profile))
+        .route("/gpu/free", post(free_gpu))
         .route("/web/{*rest}", get(web_search))
         .route("/flm/models", get(models::library))
         .route(
@@ -92,15 +94,15 @@ async fn proxy(
         .ok()
         .and_then(|request| request.get("model")?.as_str().map(str::to_owned))
         .filter(|model| !model.is_empty());
-    let runner = match &model {
+    let (runner, share) = match &model {
         Some(model) => {
             let runner = app.runner_for(Some(model)).await;
-            if let Err(why) = app.runners.prepare(&app, runner, Some(model)).await {
-                return json::error(StatusCode::BAD_GATEWAY, why);
+            match app.prepare(runner, Some(model)).await {
+                Ok((_, share)) => (runner, share),
+                Err(why) => return json::error(StatusCode::BAD_GATEWAY, why),
             }
-            runner
         }
-        None => Runner::Flm,
+        None => (Runner::Flm, None),
     };
     let upstream = app.upstream_for(runner);
     let auth = session_auth(&app, &parts.headers, peer);
@@ -112,9 +114,29 @@ async fn proxy(
         Ok(reply) => {
             let status = reply.status();
             let headers = reply.headers().clone();
-            relay(status, &headers, Body::from_stream(reply.bytes_stream()))
+            // the reply's share of the GPU goes with it, until it ends
+            let stream = reply.bytes_stream().map(move |piece| {
+                let _held = &share;
+                piece
+            });
+            relay(status, &headers, Body::from_stream(stream))
         }
         Err(error) => upstream.unreachable(error),
+    }
+}
+
+/// `POST /gpu/free`: the whole GPU for ComfyUI, which asks before it runs a workflow. When the
+/// settings say to hand it over, waits for the replies from llama.cpp in flight to end, then
+/// frees its model; a chat that comes later waits for ComfyUI's work to finish (see
+/// [`crate::gpu`]). Side by side, it frees nothing.
+async fn free_gpu(State(app): State<Arc<App>>) -> Response {
+    if app.hands_over_to().is_none() {
+        return reply(StatusCode::OK, json!({"freed": false}));
+    }
+    let _all = app.gpu.take().await;
+    match app.runners.free_llama().await {
+        Ok(()) => reply(StatusCode::OK, json!({"freed": true})),
+        Err(why) => json::error(StatusCode::BAD_GATEWAY, why),
     }
 }
 

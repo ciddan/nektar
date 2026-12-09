@@ -501,6 +501,41 @@
               </div>
             </div>
           {/if}
+
+          <div class="field">
+            <label for="comfyui">ComfyUI <small>on this machine, sharing the GPU</small></label>
+            <input
+              id="comfyui"
+              class="input"
+              spellcheck="false"
+              placeholder="http://127.0.0.1:8188"
+              value={router.settings.comfyui ?? ''}
+              onchange={(e) => {
+                const comfyui = textOrNull(e.currentTarget.value)
+                void saveLlamaServe({ comfyui, hand_over: comfyui !== null && router!.settings.hand_over })
+              }}
+            />
+          </div>
+          <div class="field">
+            <span>Sharing the GPU</span>
+            <div class="seg">
+              <button
+                aria-pressed={!router.settings.hand_over}
+                disabled={llamaServe.busy}
+                onclick={() => saveLlamaServe({ hand_over: false })}>Side by side</button
+              >
+              <button
+                aria-pressed={router.settings.hand_over}
+                disabled={llamaServe.busy || !router.settings.comfyui}
+                onclick={() => saveLlamaServe({ hand_over: true })}>Hand over</button
+              >
+            </div>
+            <small class="sub"
+              >{router.settings.hand_over
+                ? "One at a time: a ComfyUI workflow waits for the reply being written, then the model leaves the card; a chat waits for ComfyUI's work, then ComfyUI's models leave. ComfyUI needs Nektar's nektar_gpu extension."
+                : 'Both keep their models on the card, which has to hold them together.'}</small
+            >
+          </div>
         </div>
       {/if}
 

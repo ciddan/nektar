@@ -45,13 +45,15 @@ const MAX_CTX_LEN: u32 = 1 << 20;
 const TABLE: &str = "flm_serve";
 const KEYS: [&str; 5] = ["start", "model", "ctx_len", "power_mode", "extra_args"];
 const LLAMA_TABLE: &str = "llama_server";
-const LLAMA_KEYS: [&str; 6] = [
+const LLAMA_KEYS: [&str; 8] = [
     "start",
     "command",
     "models_dir",
     "idle_minutes",
     "extra_args",
     "url",
+    "comfyui",
+    "hand_over",
 ];
 const REMOTE_TABLE: &str = "remote_api";
 const REMOTE_KEYS: [&str; 5] = ["url", "name", "models", "context", "pictures"];
@@ -205,6 +207,11 @@ pub struct LlamaSettings {
     pub extra_args: String,
     /// a llama-server started elsewhere, which nektar uses and leaves alone; read at start
     pub url: Option<String>,
+    /// ComfyUI on this machine, which llama.cpp's models share the GPU with
+    pub comfyui: Option<String>,
+    /// how they share it: hand it over, one at a time (see [`crate::gpu`]), or side by side,
+    /// each keeping its models on the card
+    pub hand_over: bool,
 }
 
 impl Default for LlamaSettings {
@@ -216,6 +223,8 @@ impl Default for LlamaSettings {
             idle_minutes: None,
             extra_args: String::new(),
             url: None,
+            comfyui: None,
+            hand_over: false,
         }
     }
 }
@@ -234,6 +243,8 @@ impl LlamaSettings {
             idle_minutes: fields.number("idle_minutes")?,
             extra_args: fields.text("extra_args")?.unwrap_or_default(),
             url: fields.text("url")?,
+            comfyui: fields.text("comfyui")?,
+            hand_over: fields.flag("hand_over", false)?,
         };
         settings.check()?;
         Ok(settings)
@@ -255,11 +266,14 @@ impl LlamaSettings {
                 "The idle time must be between 1 and {MAX_IDLE_MINUTES} minutes."
             ));
         }
-        if let Some(url) = &self.url {
+        for url in [&self.url, &self.comfyui].into_iter().flatten() {
             let parsed = url::Url::parse(url).map_err(|e| format!("{url:?} is not a URL: {e}"))?;
             if !matches!(parsed.scheme(), "http" | "https") {
                 return Err(format!("{url:?} is not an http:// or https:// address"));
             }
+        }
+        if self.hand_over && self.comfyui.is_none() {
+            return Err("Handing the GPU over needs ComfyUI's address.".into());
         }
         self.extra_words()?;
         Ok(())
@@ -320,6 +334,8 @@ pub fn read_llama(path: &Path) -> Result<LlamaSettings, String> {
             idle_minutes: fields.number("idle_minutes")?,
             extra_args: fields.text("extra_args")?.unwrap_or_default(),
             url: fields.text("url")?,
+            comfyui: fields.text("comfyui")?,
+            hand_over: fields.flag("hand_over", false)?,
         })
     })?
     .unwrap_or_default();
@@ -345,6 +361,9 @@ pub fn write_llama(path: &Path, settings: &LlamaSettings) -> Result<(), String> 
             ),
             ("extra_args", non_empty(&settings.extra_args).map(value)),
             ("url", settings.url.as_deref().map(value)),
+            ("comfyui", settings.comfyui.as_deref().map(value)),
+            // side by side unless it says so
+            ("hand_over", settings.hand_over.then(|| value(true))),
         ],
     )
 }
@@ -833,6 +852,8 @@ mod tests {
             idle_minutes: Some(30),
             extra_args: "-ngl 99 --flash-attn on".into(),
             url: None,
+            comfyui: Some("http://127.0.0.1:8188".into()),
+            hand_over: true,
         }
     }
 
@@ -865,9 +886,20 @@ mod tests {
             from(
                 json!({"start": false, "command": "/opt/llama/bin/llama-server",
                         "models_dir": "/data/llama models", "idle_minutes": 30,
-                        "extra_args": "-ngl 99 --flash-attn on"})
+                        "extra_args": "-ngl 99 --flash-attn on",
+                        "comfyui": "http://127.0.0.1:8188", "hand_over": true})
             ),
             Ok(llama_settings())
+        );
+        assert!(
+            from(json!({"hand_over": true}))
+                .unwrap_err()
+                .contains("ComfyUI's address")
+        );
+        assert!(
+            from(json!({"comfyui": "comfy"}))
+                .unwrap_err()
+                .contains("not a URL")
         );
         assert_eq!(
             from(json!({"command": "", "models_dir": null})),

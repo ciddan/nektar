@@ -360,9 +360,10 @@ export interface ChatChunk {
   }[]
   usage?: Usage
   timings?: Timings
-  /** "nektar.load": nektar is loading the model (state "loading"), or has (state "loaded") */
+  /** "nektar.load": nektar waits for ComfyUI to be done with the GPU (state "waiting"), is
+   * loading the model ("loading"), or has ("loaded") */
   object?: string
-  state?: 'loading' | 'loaded'
+  state?: 'waiting' | 'loading' | 'loaded'
   load_s?: number
   /** a failure after the reply began, such as a model that couldn't load */
   error?: { message?: string }
@@ -526,6 +527,10 @@ export interface LlamaServeSettings {
   extra_args: string
   /** a llama-server started elsewhere, which Nektar uses as it is; read when Nektar starts */
   url: string | null
+  /** ComfyUI on this machine, which llama.cpp's models share the GPU with */
+  comfyui: string | null
+  /** they hand the GPU over, one at a time; false: side by side, each keeping its models there */
+  hand_over: boolean
 }
 
 /** llama-server as Nektar sees it. Only the desktop app (or the server with --start-llama)

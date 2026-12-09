@@ -8,6 +8,10 @@
 //! load from the prompt reading. A failure after that can't be an HTTP error any more: it's an
 //! event with an `error` in it, as OpenAI's API sends one mid-stream.
 //!
+//! A llama.cpp model shares the GPU with ComfyUI (see [`crate::gpu`]). While ComfyUI has work,
+//! a streamed reply starts with `{"object": "nektar.load", "state": "waiting", "for": "ComfyUI"}`,
+//! and goes on once it's done.
+//!
 //! A request with `X-Nektar-Aside: 1` is one the page makes on the side, such as a conversation's
 //! title: it is counted, but not recorded as a turn, so the Monitor's turns stay the chat's.
 //!
@@ -33,6 +37,7 @@ use futures_util::{Stream, StreamExt};
 use serde_json::{Map, Value, json};
 
 use crate::flm::{Outcome, TurnFacts, UsageSniffer, translate, turn_record};
+use crate::gpu::GpuShare;
 use crate::guards::session_auth;
 use crate::removal::Admission;
 use crate::runner::Runner;
@@ -114,14 +119,17 @@ pub async fn chat(
         auth,
         aside,
     };
-    if streamed && app.runners.will_load(runner, call.model.as_str()).await {
-        return loading_reply(call);
+    if streamed {
+        let waits = app.comfy_has_gpu(runner).await;
+        if waits || app.runners.will_load(runner, call.model.as_str()).await {
+            return loading_reply(call, waits);
+        }
     }
-    let load_s = match app.runners.prepare(&app, runner, call.model.as_str()).await {
-        Ok(load_s) => load_s,
+    let (load_s, share) = match app.prepare(runner, call.model.as_str()).await {
+        Ok(prepared) => prepared,
         Err(why) => return json::error(StatusCode::BAD_GATEWAY, why),
     };
-    match call.forward(load_s).await {
+    match call.forward(load_s, share).await {
         Ok(reply) => relay(
             reply.status,
             &reply.headers,
@@ -154,16 +162,21 @@ struct Forwarded<S> {
 }
 
 impl Call {
-    /// Sends the request on, its model ready (`load_s`: the load nektar waited for).
+    /// Sends the request on, its model ready (`load_s`: the load nektar waited for), with its
+    /// share of the GPU to hold while it streams.
     async fn forward(
         self,
         load_s: f64,
+        share: Option<GpuShare>,
     ) -> Result<Forwarded<impl Stream<Item = io::Result<Bytes>> + Send + 'static>, String> {
         let turn = Turn::begin(
             self.app.clone(),
             self.model.clone(),
             self.runner,
-            self.admission,
+            Held {
+                _admission: self.admission,
+                _gpu: share,
+            },
             self.started,
             load_s,
             self.aside,
@@ -239,44 +252,37 @@ fn without_refused_field(app: &App, model: &Value, body: &Bytes, answer: &Bytes)
 
 type Events = BoxStream<'static, io::Result<Bytes>>;
 
-/// A streamed reply that starts before the model's load: the load's events, then the runner's
-/// reply, or an error event.
-fn loading_reply(call: Call) -> Response {
+/// A streamed reply that starts before the model's load, or before ComfyUI is done with the GPU
+/// (`waits`): their events, then the runner's reply, or an error event.
+fn loading_reply(call: Call, waits: bool) -> Response {
     let model = call.model.clone();
     let runner = call.runner;
     let loading = event(&json!({"object": LOAD_EVENT, "model": model, "state": "loading"}));
+    let first = if waits {
+        event(&json!({
+            "object": LOAD_EVENT, "model": model, "state": "waiting", "for": "ComfyUI",
+        }))
+    } else {
+        loading.clone()
+    };
     let rest = stream::once(async move {
         let app = call.app.clone();
-        let load_s = match app.runners.prepare(&app, runner, model.as_str()).await {
-            Ok(load_s) => load_s,
-            Err(why) => return error_event(&why),
-        };
-        let loaded = event(&json!({
-            "object": LOAD_EVENT, "model": model, "state": "loaded", "load_s": load_s,
-        }));
-        match call.forward(load_s).await {
-            Ok(reply) if reply.status == StatusCode::OK => {
-                stream::once(ready(Ok(loaded))).chain(reply.stream).boxed()
-            }
-            Ok(reply) => {
-                let status = reply.status;
-                let pieces: Vec<Bytes> = reply.stream.filter_map(|p| ready(p.ok())).collect().await;
-                let answer: Option<Value> = serde_json::from_slice(&pieces.concat()).ok();
-                let message = answer
-                    .as_ref()
-                    .and_then(|a| a.pointer("/error/message")?.as_str())
-                    .map_or_else(
-                        || format!("{} answered HTTP {status}", runner.server()),
-                        str::to_owned,
-                    );
-                error_event(&message)
-            }
-            Err(why) => error_event(&why),
-        }
+        let share = app.share_gpu(runner, model.as_str()).await;
+        // once ComfyUI is done, the load, if there is one
+        let loads = waits && app.runners.will_load(runner, model.as_str()).await;
+        let reply = stream::once(async move {
+            let load_s = match app.runners.prepare(&app, runner, model.as_str()).await {
+                Ok(load_s) => load_s,
+                Err(why) => return error_event(&why),
+            };
+            reply_after_load(call, load_s, share).await
+        })
+        .flatten();
+        stream::iter(loads.then_some(Ok(loading))).chain(reply)
     })
     .flatten();
     let mut response = Response::new(Body::from_stream(
-        stream::once(ready(Ok(loading))).chain(rest),
+        stream::once(ready(Ok(first))).chain(rest),
     ));
     let headers = response.headers_mut();
     headers.insert(
@@ -285,6 +291,34 @@ fn loading_reply(call: Call) -> Response {
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+/// The rest of a [`loading_reply`], its model ready: the event saying so, then the runner's
+/// reply, or an error event.
+async fn reply_after_load(call: Call, load_s: f64, share: Option<GpuShare>) -> Events {
+    let runner = call.runner;
+    let loaded = event(&json!({
+        "object": LOAD_EVENT, "model": call.model, "state": "loaded", "load_s": load_s,
+    }));
+    match call.forward(load_s, share).await {
+        Ok(reply) if reply.status == StatusCode::OK => {
+            stream::once(ready(Ok(loaded))).chain(reply.stream).boxed()
+        }
+        Ok(reply) => {
+            let status = reply.status;
+            let pieces: Vec<Bytes> = reply.stream.filter_map(|p| ready(p.ok())).collect().await;
+            let answer: Option<Value> = serde_json::from_slice(&pieces.concat()).ok();
+            let message = answer
+                .as_ref()
+                .and_then(|a| a.pointer("/error/message")?.as_str())
+                .map_or_else(
+                    || format!("{} answered HTTP {status}", runner.server()),
+                    str::to_owned,
+                );
+            error_event(&message)
+        }
+        Err(why) => error_event(&why),
+    }
 }
 
 fn event(data: &Value) -> Bytes {
@@ -296,11 +330,17 @@ fn error_event(message: &str) -> Events {
     stream::once(ready(Ok(event(&error)))).boxed()
 }
 
+/// What a reply holds while it's in flight: its admission, so a removal can't take its model
+/// away, and a reply from llama.cpp its share of the GPU.
+struct Held {
+    _admission: Admission,
+    _gpu: Option<GpuShare>,
+}
+
 /// One chat request in flight. Dropped before it ends, it ends as cancelled: the page went away.
 struct Turn {
     app: Arc<App>,
-    /// held while the reply is in flight, so a removal can't take its model away
-    _admission: Admission,
+    _held: Held,
     model: Value,
     runner: Runner,
     /// when the request came in, the model's load included
@@ -318,7 +358,7 @@ impl Turn {
         app: Arc<App>,
         model: Value,
         runner: Runner,
-        admission: Admission,
+        held: Held,
         started: Instant,
         load_s: f64,
         aside: bool,
@@ -326,7 +366,7 @@ impl Turn {
         app.activity.begin(model.as_str(), runner);
         Self {
             app,
-            _admission: admission,
+            _held: held,
             model,
             runner,
             started,

@@ -28,7 +28,7 @@ pub const LOOPBACK: [&str; 3] = ["127.0.0.1", "localhost", "::1"];
 pub const SESSION_COOKIE: &str = "nektar_session";
 
 /// Paths answered here or by FLM: the API, behind the Host and Origin checks.
-const API_PATHS: [&str; 4] = ["/v1/", "/health", "/profile", "/api/ps"];
+const API_PATHS: [&str; 5] = ["/v1/", "/health", "/profile", "/api/ps", "/gpu/"];
 
 /// The name in a Host header (or an origin's authority), lower case: `name`, `name:port`,
 /// `ipv4:port` or `[ipv6]:port`.

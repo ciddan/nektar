@@ -73,6 +73,8 @@
         ? 'Searching the web'
         : chat.phase === 'summarizing'
           ? 'Summarizing the earlier messages'
+          : chat.phase === 'waiting'
+          ? 'Waiting for ComfyUI to finish its images'
           : chat.phase === 'loading'
           ? 'Loading the model'
           : 'Reading the prompt'}

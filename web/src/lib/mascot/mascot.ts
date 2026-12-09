@@ -52,6 +52,7 @@ const SITTING_ACTIONS: Action[] = ['look', 'swing']
 
 const pick = <T>(list: T[]): T => list[Math.floor(Math.random() * list.length)]!
 const BUSY_PHASES: Phase[] = [
+  'waiting',
   'loading',
   'reading',
   'thinking',
@@ -138,6 +139,7 @@ export class Mascot {
   /** The reply's phase changed: he shows what the model is doing, and how it ended. */
   onPhase(phase: Phase, previous: Phase) {
     if (
+      phase === 'waiting' ||
       phase === 'loading' ||
       phase === 'reading' ||
       phase === 'searching' ||
