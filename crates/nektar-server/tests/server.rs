@@ -76,6 +76,8 @@ struct Options {
     nvml: Option<String>,
     /// names besides this machine's own that nektar answers to
     allowed_hosts: Vec<String>,
+    /// DuckDuckGo's result pages; by default none, so no test asks the real one
+    duckduckgo: Vec<String>,
 }
 
 async fn nektar_with(options: Options) -> Nektar {
@@ -109,6 +111,7 @@ async fn nektar_with(options: Options) -> Nektar {
                 .unwrap_or_else(|| dir.path().join("static")),
         ),
         searx: options.searx.unwrap_or_default(),
+        duckduckgo: options.duckduckgo,
         start_flm: options.start_flm,
         start_llama: options.start_llama,
         config_file: Some(dir.path().join("config.toml")),
@@ -933,6 +936,97 @@ async fn web_search_uses_searxng_when_it_answers() {
     assert_eq!(urls, ["https://example.com/a", "https://example.org/b"]);
     assert_eq!(found["results"][0]["date"], "2026-11-30");
     assert_eq!(found["results"][1]["date"], Value::Null);
+}
+
+/// A stand-in DuckDuckGo at `{url}/html/` and `{url}/lite/`: results, or only its bot check.
+/// It counts the searches it is sent.
+async fn fake_duckduckgo(
+    bot_check: bool,
+) -> (
+    Vec<String>,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    tokio::task::JoinHandle<()>,
+) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::http::StatusCode;
+    use axum::response::Html;
+    use axum::routing::post;
+    let searches = Arc::new(AtomicUsize::new(0));
+    let counted = searches.clone();
+    let answer = move || {
+        let counted = counted.clone();
+        async move {
+            counted.fetch_add(1, Ordering::SeqCst);
+            if bot_check {
+                let page =
+                    r#"<div class="anomaly-modal">Unfortunately, bots use DuckDuckGo too.</div>"#;
+                (StatusCode::ACCEPTED, Html(page))
+            } else {
+                let page = r##"<div class="result">
+                    <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa">A result</a>
+                    <a class="result__snippet" href="#">About a</a></div>"##;
+                (StatusCode::OK, Html(page))
+            }
+        }
+    };
+    let app = axum::Router::new()
+        .route("/html/", post(answer.clone()))
+        .route("/lite/", post(answer));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (
+        vec![format!("{url}/html/"), format!("{url}/lite/")],
+        searches,
+        task,
+    )
+}
+
+#[tokio::test]
+async fn web_search_reads_duckduckgo_without_searxng() {
+    let (pages, searches, _task) = fake_duckduckgo(false).await;
+    let nektar = nektar_with(Options {
+        duckduckgo: pages,
+        ..Options::default()
+    })
+    .await;
+    let found = call(&nektar, "GET", "/web/search?q=a&n=5", None, &[]).await;
+    assert_eq!(found.status, 200, "{}", found.text());
+    assert_eq!(found.json()["results"][0]["url"], "https://example.com/a");
+    assert_eq!(found.json()["results"][0]["snippet"], "About a");
+    assert_eq!(searches.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn after_duckduckgos_bot_check_search_is_off_for_a_while() {
+    let (pages, searches, _task) = fake_duckduckgo(true).await;
+    let nektar = nektar_with(Options {
+        duckduckgo: pages,
+        ..Options::default()
+    })
+    .await;
+    // both pages are asked, and both answer with the bot check
+    let first = call(&nektar, "GET", "/web/search?q=a", None, &[]).await;
+    assert_eq!(first.status, 502);
+    let error = first.json()["error"].as_str().unwrap().to_owned();
+    assert!(error.contains("bot check"), "{error}");
+    assert!(error.contains("web search is off for 5 minutes"), "{error}");
+    assert_eq!(searches.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+    // the next search doesn't ask again
+    let second = call(&nektar, "GET", "/web/search?q=b", None, &[]).await;
+    assert_eq!(second.status, 502);
+    assert!(
+        second.json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("web search is off")
+    );
+    assert_eq!(searches.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
 
 #[tokio::test]

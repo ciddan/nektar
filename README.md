@@ -168,7 +168,9 @@ the `flm` command on `PATH`, in `~/.local/bin` or `~/bin` (or wherever `NEKTAR_F
   in the page itself (`web/src/lib/documents.ts`, with pdf.js). Scanned PDF pages come as
   pictures.
 - **Web search** lets the model search and read pages before it answers. The server uses
-  SearXNG with `--searx` and DuckDuckGo's HTML results by default.
+  SearXNG with `--searx` and DuckDuckGo's HTML results by default. DuckDuckGo answers searches
+  that come too often with a bot check instead of results; then web search is off for five
+  minutes, and the reply says so. SearXNG doesn't stop that way.
 - **Monitor and Profiling**: the turn in flight, the memory and CPU of the runner in use, the
   GPU, and where each turn's time went, with each turn's runner.
 - **Models**: browse and filter the local FastFlowLM catalog, see which models are installed or

@@ -195,7 +195,14 @@
     flex: none;
     font-size: 11.5px;
   }
+  /* a failed step keeps its query, and says why on the line below, as long as it takes */
+  .wstep.is-err {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
   .wstep.is-err small {
+    flex: 1 1 100%;
+    margin-left: 24px; /* under the query, past the icon and the gap */
     color: var(--del);
   }
   .wsrc {

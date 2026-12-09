@@ -80,6 +80,8 @@ pub struct Config {
     pub static_dir: Option<PathBuf>,
     /// a SearXNG instance for web search; empty: DuckDuckGo
     pub searx: String,
+    /// DuckDuckGo's result pages, tried in turn: its own, unless the tests name a stand-in
+    pub duckduckgo: Vec<String>,
     /// start `flm serve` when it isn't running, as the settings say (the desktop app does)
     pub start_flm: bool,
     /// start llama.cpp's `llama-server`, as the settings say (the desktop app does)
@@ -133,6 +135,7 @@ impl Config {
     ///   A debug build still shares the installed app's llama.cpp models, which are large to
     ///   download twice.
     /// - `NEKTAR_SEARX` (none: DuckDuckGo), `NEKTAR_STATIC` (optional page directory override)
+    /// - `NEKTAR_DUCKDUCKGO`, DuckDuckGo's result pages, comma separated, for the tests
     /// - `NEKTAR_CONFIG`, the config file (`$XDG_CONFIG_HOME/nektar/config.toml`); the logs of
     ///   flm serve and llama-server go to `$XDG_STATE_HOME/nektar/flm-serve.log` and
     ///   `llama-server.log`
@@ -192,6 +195,10 @@ impl Config {
             api_key: var("NEKTAR_API_KEY").unwrap_or_default(),
             static_dir: var("NEKTAR_STATIC").map(PathBuf::from),
             searx: var("NEKTAR_SEARX").unwrap_or_default(),
+            duckduckgo: var("NEKTAR_DUCKDUCKGO").map_or_else(
+                || web::DUCKDUCKGO_PAGES.map(str::to_owned).to_vec(),
+                |pages| pages.split(',').map(|p| p.trim().to_owned()).collect(),
+            ),
             start_flm: false,
             start_llama: false,
             config_file: var("NEKTAR_CONFIG").map(PathBuf::from).or_else(|| {
@@ -417,7 +424,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
         catalog: catalog::Catalog::new(config.model_lists.clone(), config.models_dirs.clone()),
         library: library::ModelLibrary::new(config.flm_bin.clone(), config.flm_paths.clone()),
         activity: flm::Activity::default(),
-        web: web::WebSearch::new(config.searx.clone()),
+        web: web::WebSearch::new(config.searx.clone(), config.duckduckgo.clone()),
         removal: removal::Removal::default(),
         pulls: pulls::Pulls::default(),
         hf_pulls: hf::HfPulls::new(hf::Hub::new(&config.hf_url, config.hf_token.clone())),

@@ -5,6 +5,10 @@
 //! DuckDuckGo's plain HTML page, which needs no key. What the model reads is short on purpose:
 //! every character is prompt FLM has to read.
 //!
+//! DuckDuckGo answers searches that come too often with a bot check instead of results. Then
+//! nektar leaves it alone for a while, and says so, rather than asking again with every search
+//! the model tries.
+//!
 //! A page is opened only at a public address: no loopback, private, link-local or reserved one,
 //! and redirects are checked the same way. So a page the model asks for can't reach this
 //! machine's own services or its network. The check happens in the resolver the connection
@@ -13,8 +17,8 @@
 
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
@@ -27,10 +31,13 @@ const USER_AGENT: &str = "Mozilla/5.0 (nektar local search)";
 
 /// DuckDuckGo's two plain pages, the second for when the first answers with its bot check:
 /// from some addresses html.duckduckgo.com returns 202 and a challenge page instead of results.
-const DUCKDUCKGO_PAGES: [&str; 2] = [
+pub const DUCKDUCKGO_PAGES: [&str; 2] = [
     "https://html.duckduckgo.com/html/",
     "https://lite.duckduckgo.com/lite/",
 ];
+
+/// How long DuckDuckGo is left alone after it answers with its bot check.
+const BOT_CHECK_PAUSE: Duration = Duration::from_secs(5 * 60);
 
 /// The most of a page read.
 const PAGE_MAX_BYTES: usize = 3 << 20;
@@ -53,6 +60,10 @@ impl WebError {
 pub struct WebSearch {
     /// SearXNG's address; empty: DuckDuckGo
     searx: String,
+    /// DuckDuckGo's result pages, tried in turn
+    duckduckgo: Vec<String>,
+    /// until when DuckDuckGo is left alone, after its bot check
+    paused_until: Mutex<Option<Instant>>,
     /// for the search engines
     client: reqwest::Client,
     /// for the pages the model opens: public addresses only
@@ -60,7 +71,7 @@ pub struct WebSearch {
 }
 
 impl WebSearch {
-    pub fn new(searx: String) -> Self {
+    pub fn new(searx: String, duckduckgo: Vec<String>) -> Self {
         let client = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .build()
@@ -84,6 +95,8 @@ impl WebSearch {
             .expect("an HTTP client");
         Self {
             searx: searx.trim_end_matches('/').to_owned(),
+            duckduckgo,
+            paused_until: Mutex::new(None),
             client,
             pages,
         }
@@ -189,19 +202,19 @@ impl WebSearch {
         query: &str,
         n: usize,
     ) -> Result<(Vec<Value>, Vec<Value>), WebError> {
+        if let Some(left) = self.pause_left() {
+            return Err(paused(left));
+        }
         let mut rows = None;
-        for page in DUCKDUCKGO_PAGES {
+        for page in &self.duckduckgo {
             rows = self.duckduckgo_page(page, query).await?;
             if rows.as_ref().is_some_and(|r| !r.is_empty()) {
                 break;
             }
         }
         let Some(rows) = rows else {
-            return Err(WebError::Failed(
-                "DuckDuckGo answered with its bot check instead of results; give the chat a \
-                 SearXNG instance (NEKTAR_SEARX=URL, or --searx URL)"
-                    .into(),
-            ));
+            *self.paused_until.lock().unwrap() = Some(Instant::now() + BOT_CHECK_PAUSE);
+            return Err(paused(BOT_CHECK_PAUSE));
         };
 
         let mut seen = HashSet::new();
@@ -228,6 +241,14 @@ impl WebSearch {
             }
         }
         Ok((results, Vec::new()))
+    }
+
+    /// How long DuckDuckGo is still left alone after its bot check, if it is.
+    fn pause_left(&self) -> Option<Duration> {
+        let until = (*self.paused_until.lock().unwrap())?;
+        until
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
     }
 
     /// The rows of one DuckDuckGo page; None when it answered with its bot check.
@@ -314,6 +335,20 @@ impl WebSearch {
 }
 
 /// An http or https address.
+/// DuckDuckGo's bot check, for the chat and the model: search is off for a while.
+fn paused(left: Duration) -> WebError {
+    let minutes = left.as_secs().div_ceil(60);
+    let minutes = if minutes == 1 {
+        "1 minute".to_owned()
+    } else {
+        format!("{minutes} minutes")
+    };
+    WebError::Failed(format!(
+        "DuckDuckGo answered with its bot check, so web search is off for {minutes}. For search \
+         that keeps working, give the chat a SearXNG instance (NEKTAR_SEARX=URL, or --searx URL)"
+    ))
+}
+
 fn is_web_address(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://")
 }

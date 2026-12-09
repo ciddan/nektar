@@ -155,6 +155,9 @@ export class FakeFlm {
   /** a skill to load: a request that offers use_skill and ends with the user's message gets a
    * call to it, as a model that chose the skill would make */
   skillCall: string | null = null
+  /** a query to search for: a request that offers the search tool and ends with the user's
+   * message gets a call to it */
+  searchCall: string | null = null
   disconnects = 0
   /** ms between the pieces of a "slow" reply */
   delay = 20
@@ -218,8 +221,13 @@ export class FakeFlm {
       })
     }
     const offersSkills = body.tools?.some((t) => t.function.name === 'use_skill')
-    if (this.skillCall && offersSkills && !naming && body.messages.at(-1)?.role === 'user') {
-      return this.callSkill(res, body, this.skillCall)
+    const fromUser = !naming && body.messages.at(-1)?.role === 'user'
+    if (this.skillCall && offersSkills && fromUser) {
+      return this.callTool(res, body, 'use_skill', { name: this.skillCall })
+    }
+    const offersSearch = body.tools?.some((t) => t.function.name === 'search')
+    if (this.searchCall && offersSearch && fromUser) {
+      return this.callTool(res, body, 'search', { query: this.searchCall })
     }
     const words = naming
       ? [this.title].filter(Boolean)
@@ -231,8 +239,8 @@ export class FakeFlm {
     await this.stream(res, body, words, slow, asked.includes('long one') ? 'length' : 'stop')
   }
 
-  /** A reply that only calls use_skill, as FLM streams a tool call. */
-  private callSkill(res: ServerResponse, body: ChatBody, name: string) {
+  /** A reply that only calls a tool, as FLM streams a tool call. */
+  private callTool(res: ServerResponse, body: ChatBody, tool: string, args: object) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     const send = (data: unknown) =>
       res.write(`data: ${typeof data === 'string' ? data : JSON.stringify(data)}\n\n`)
@@ -246,7 +254,7 @@ export class FakeFlm {
       index: 0,
       id: 'call_1',
       type: 'function',
-      function: { name: 'use_skill', arguments: JSON.stringify({ name }) },
+      function: { name: tool, arguments: JSON.stringify(args) },
     }
     send(chunk({ role: 'assistant', tool_calls: [call] }))
     send(chunk({}, 'tool_calls'))
