@@ -44,6 +44,15 @@ export function createPrompt(copy?: Prompt): string {
   return id
 }
 
+/** Keeps a prompt that came with an imported conversation. */
+export function addPrompt(name: string, text: string): string {
+  const id = crypto.getRandomValues(new Uint32Array(2)).join('-')
+  const prompt = { id, name: name.trim() || 'Imported prompt', text, updated: Date.now() }
+  prompts.items.unshift(prompt)
+  persist(prompt)
+  return id
+}
+
 export function editPrompt(p: Prompt, field: 'name' | 'text', value: string) {
   p[field] = value
   p.updated = Date.now()

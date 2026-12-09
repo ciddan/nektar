@@ -297,6 +297,14 @@ export function saveTurn(conv: Conv, start: number) {
   })
 }
 
+/** Opens a conversation made elsewhere, such as one imported, and saves it whole. */
+export function addConversation(conv: Conv) {
+  openRequest++ // one being opened isn't wanted any more
+  store.loading = false
+  store.cur = conv
+  saveTurn(store.cur, 0)
+}
+
 /** Keeps a reply's Reasoning block open or closed, as the reader left it. */
 export function saveReasoningOpen(message: Msg, open: boolean) {
   const conv = store.cur

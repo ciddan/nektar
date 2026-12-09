@@ -56,7 +56,9 @@ export async function exportJson(conv: Conv, model: string | null) {
       role: m.role,
       content: m.content,
       ...(m.reasoning ? { reasoning: m.reasoning } : {}),
-      ...(m.docs?.length ? { documents: m.docs.map((d) => d.name) } : {}),
+      ...(m.docs?.length
+        ? { documents: m.docs.map(({ name, pages, text }) => ({ name, pages, text })) }
+        : {}),
       ...(m.images?.length ? { images: await Promise.all(m.images.map(pictureData)) } : {}),
     })),
   )

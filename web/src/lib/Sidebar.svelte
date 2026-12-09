@@ -1,8 +1,9 @@
 <script lang="ts">
   import { mascotAct } from './mascot/mascot'
   import { chat } from './chat.svelte'
-  import { deleteConv, newConv, openConv, refreshConversations, shownConversations, store, type ConvSummary } from './convs.svelte'
+  import { addConversation, deleteConv, newConv, openConv, refreshConversations, shownConversations, store, type ConvSummary } from './convs.svelte'
   import Icon from './Icon.svelte'
+  import { ImportError, importJson } from './import'
   import { go } from './router.svelte'
   import { settings } from './settings.svelte'
 
@@ -44,6 +45,28 @@
 
   /** a reply is being written in it, so it can't be deleted yet */
   const answering = (c: ConvSummary) => chat.busy && store.answering?.id === c.id
+
+  let picker: HTMLInputElement
+  let importing = $state(false)
+  let importError = $state('')
+
+  /** Makes a new conversation from an exported JSON file, and opens it. */
+  async function importFile(event: Event & { currentTarget: HTMLInputElement }) {
+    const file = event.currentTarget.files?.[0]
+    event.currentTarget.value = '' // the same file can be picked again
+    if (!file) return
+    importing = true
+    importError = ''
+    try {
+      addConversation(await importJson(file))
+      go('chat')
+    } catch (error) {
+      importError =
+        error instanceof ImportError ? error.message : 'Couldn’t import the conversation.'
+    } finally {
+      importing = false
+    }
+  }
 
   function startNew() {
     newConv()
@@ -90,6 +113,18 @@
     </div>
   </div>
   <div class="nav__foot">
+    {#if importError}<p class="notice import-error" role="alert">{importError}</p>{/if}
+    <input
+      bind:this={picker}
+      type="file"
+      accept=".json,application/json"
+      hidden
+      onchange={importFile}
+    />
+    <button class="navitem" disabled={importing} onclick={() => picker.click()}>
+      <Icon name="upload" />
+      <span class="navitem__text">{importing ? 'Importing…' : 'Import a chat'}</span>
+    </button>
     <button
       class="navitem"
       onclick={() => (settings.theme = settings.theme === 'dark' ? 'light' : 'dark')}
@@ -268,6 +303,14 @@
     text-align: left;
     text-decoration: none;
     white-space: nowrap;
+  }
+  .navitem:disabled {
+    cursor: progress;
+    opacity: 0.6;
+  }
+  .import-error {
+    margin: 0 0 6px;
+    white-space: normal;
   }
   .navitem:hover {
     background: var(--surface-2);
