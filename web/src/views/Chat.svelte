@@ -122,8 +122,14 @@
     )
   })
 
+  /** A touchscreen's keyboard has no Shift+Enter: there Enter makes a new line, and the send
+   * button sends. */
+  const touch = matchMedia('(pointer: coarse)').matches
+
+  const keysHint = touch ? '' : 'Enter to send · Shift+Enter for a new line'
+
   function onkeydown(e: KeyboardEvent) {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !touch) {
       e.preventDefault()
       send()
     }
@@ -348,7 +354,7 @@
     {/if}
     <span
       >{hint ||
-        (answeringHere() ? 'Esc to stop' : chat.busy ? ELSEWHERE : 'Enter to send · Shift+Enter for a new line')}</span
+        (answeringHere() ? (touch ? '' : 'Esc to stop') : chat.busy ? ELSEWHERE : keysHint)}</span
     >
   </div>
 </div>

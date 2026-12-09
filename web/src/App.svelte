@@ -23,12 +23,30 @@
   let navOpen = $state(false)
   const toggleNav = () => (navOpen = !navOpen)
 
+  /** A phone's width: the conversation list covers the page instead of pushing it aside. */
+  const NARROW = '(max-width: 700px)'
+  let narrow = $state(matchMedia(NARROW).matches)
+
+  // there, choosing a conversation or another view closes the list
+  $effect(() => {
+    void store.cur?.id
+    void route.view
+    if (narrow) navOpen = false
+  })
+
   if (!store.cur) newConv()
 
   // a page belongs to its conversation: another one closes the panel
   $effect(() => {
     void store.cur?.id
     closePreview()
+  })
+
+  onMount(() => {
+    const query = matchMedia(NARROW)
+    const follow = () => (narrow = query.matches)
+    query.addEventListener('change', follow)
+    return () => query.removeEventListener('change', follow)
   })
 
   onMount(() => {
@@ -61,6 +79,9 @@
 >
   <Rail />
   <Sidebar onclose={toggleNav} />
+  {#if narrow && navOpen}
+    <button class="nav-backdrop" aria-label="Close the conversations" onclick={toggleNav}></button>
+  {/if}
   <main class="main">
     <TopBar ontogglenav={toggleNav} />
     {#if saveErrors.size || store.error}
@@ -113,6 +134,41 @@
     .app[data-preview='open'] {
       grid-template-columns: var(--rail) 0 minmax(0, 1fr) 0;
     }
+  }
+  /* a phone's width (NARROW): the list covers the page, beside the rail, over a backdrop */
+  @media (max-width: 700px) {
+    .app[data-nav='open'],
+    .app[data-nav='open'][data-preview='open'] {
+      grid-template-columns: var(--rail) 0 minmax(0, 1fr) 0;
+    }
+    .app :global(.nav) {
+      position: fixed;
+      z-index: 41;
+      top: 0;
+      bottom: 0;
+      left: var(--rail);
+      width: min(var(--nav-w), calc(100vw - var(--rail) - 48px));
+      border-right: 1px solid var(--line);
+      box-shadow: var(--sh-pop);
+    }
+    .app:not([data-nav='open']) :global(.nav) {
+      visibility: hidden;
+    }
+    /* out of the grid, the list leaves its column empty: the page and the panel keep theirs */
+    .main {
+      grid-column: 3;
+    }
+    .app :global(.artifact-panel) {
+      grid-column: 4;
+    }
+  }
+  .nav-backdrop {
+    position: fixed;
+    z-index: 40;
+    inset: 0 0 0 var(--rail);
+    border: 0;
+    background: rgb(0 0 0 / 45%);
+    cursor: pointer;
   }
   .main {
     display: flex;

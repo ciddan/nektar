@@ -39,6 +39,12 @@ struct Args {
     #[arg(long = "remote-url", value_name = "URL")]
     remote_url: Option<String>,
 
+    /// A name besides this machine's own that nektar answers to, repeatable: a reverse proxy's
+    /// on this machine, such as nektar.example.dev, for the page and the API from elsewhere
+    /// (default: NEKTAR_ALLOW_HOSTS, comma separated).
+    #[arg(long = "allow-host", value_name = "NAME")]
+    allow_hosts: Vec<String>,
+
     /// An FLM catalog (model_list.json), repeatable; later ones override earlier ones.
     #[arg(long = "model-list", value_name = "PATH",
           long_help = format!("An FLM catalog (model_list.json), repeatable; later ones override earlier ones. \
@@ -99,6 +105,10 @@ async fn main() {
     }
     if args.remote_url.is_some() {
         config.remote_url = args.remote_url;
+    }
+    if !args.allow_hosts.is_empty() {
+        config.allowed_hosts =
+            nektar_server::allowed_hosts(args.allow_hosts.iter().map(String::as_str));
     }
     if !args.model_lists.is_empty() {
         config.models_dirs = default_models_dirs(&args.model_lists, &config.flm_paths);

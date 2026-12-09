@@ -1,0 +1,24 @@
+# Nektar and ComfyUI over Tailscale, each under its own name with a certificate of its own.
+#
+# The names point at this machine's tailnet address (100.x.y.z), which Let's Encrypt can't
+# reach, so the certificates come by a DNS challenge at DigitalOcean: a Caddy built with the
+# caddy-dns/digitalocean module, and a token in DO_AUTH_TOKEN. Caddy listens only on the tailnet
+# address, TAILNET_IP, so neither page is reachable from the LAN or the internet.
+#
+# Both come from the environment: see caddy.env.example.
+
+{
+	acme_dns digitalocean {env.DO_AUTH_TOKEN}
+}
+
+nektar.ciddan.dev {
+	bind {$TAILNET_IP}
+	# nektar-server --allow-host nektar.ciddan.dev; Caddy passes the name on as the Host
+	reverse_proxy 127.0.0.1:8790
+}
+
+comfy.ciddan.dev {
+	bind {$TAILNET_IP}
+	# ComfyUI, when it runs; until then, 502
+	reverse_proxy 127.0.0.1:9200
+}

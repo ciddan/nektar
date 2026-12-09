@@ -66,7 +66,10 @@ pub fn router(app: Arc<App>) -> Router {
         )
         .nest("/store", crate::store_routes::router(app.clone()))
         .fallback(static_page)
-        .layer(middleware::from_fn(check_api_caller))
+        .layer(middleware::from_fn_with_state(
+            app.clone(),
+            check_api_caller,
+        ))
         // Each route sets its own limit.
         .layer(DefaultBodyLimit::disable())
         .with_state(app)

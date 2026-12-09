@@ -100,6 +100,9 @@ pub struct Config {
     pub drm_dir: PathBuf,
     /// NVIDIA's NVML library, `libnvidia-ml.so.1`, read before `drm_dir`; none: not read
     pub nvml: Option<String>,
+    /// names besides this machine's own that nektar answers to, lower case: a reverse proxy's,
+    /// such as `nektar.example.dev`, which forwards to it from this machine
+    pub allowed_hosts: Vec<String>,
     /// Hugging Face, where llama.cpp's models are downloaded from, or a stand-in
     pub hf_url: String,
     /// a Hugging Face access token, for gated and private repositories
@@ -136,6 +139,8 @@ impl Config {
     /// - `NEKTAR_LLAMA_MODELS`, the registry of llama.cpp's models when the config file names no
     ///   other (`models` in the data folder); the router's presets are written to
     ///   `$XDG_STATE_HOME/nektar/llama-models.ini`
+    /// - `NEKTAR_ALLOW_HOSTS`, names besides this machine's own that nektar answers to, comma
+    ///   separated, for a reverse proxy on this machine (none)
     /// - `NEKTAR_DRM_DIR`, where the GPUs are listed (`/sys/class/drm`), for the tests
     /// - `NEKTAR_HF_URL`, Hugging Face's address (`https://huggingface.co`), for the tests, and
     ///   `HF_TOKEN`, an access token for gated and private repositories
@@ -197,6 +202,9 @@ impl Config {
             llama_store: var("NEKTAR_LLAMA_MODELS").map_or(models_dir, PathBuf::from),
             llama_presets: state_dir.join("llama-models.ini"),
             drm_dir: var("NEKTAR_DRM_DIR").map_or_else(|| "/sys/class/drm".into(), PathBuf::from),
+            allowed_hosts: var("NEKTAR_ALLOW_HOSTS")
+                .map(|names| allowed_hosts(names.split(',')))
+                .unwrap_or_default(),
             // empty: don't read NVIDIA's GPUs
             nvml: match std::env::var("NEKTAR_NVML") {
                 Ok(name) if name.is_empty() => None,
@@ -210,6 +218,16 @@ impl Config {
             data_dir,
         })
     }
+}
+
+/// Host names as nektar compares them: trimmed, lower case, without a port or a trailing dot,
+/// and without the empty ones.
+pub fn allowed_hosts<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    names
+        .into_iter()
+        .map(|name| guards::host_name(name).trim_end_matches('.').to_owned())
+        .filter(|name| !name.is_empty())
+        .collect()
 }
 
 impl Config {

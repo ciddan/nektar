@@ -19,7 +19,7 @@ use rust_embed::RustEmbed;
 use crate::App;
 use crate::guards::{SESSION_COOKIE, gets_session_cookie};
 
-const CONTENT_TYPES: [(&str, &str); 13] = [
+const CONTENT_TYPES: [(&str, &str); 14] = [
     ("html", "text/html; charset=utf-8"),
     ("js", "text/javascript; charset=utf-8"),
     ("mjs", "text/javascript; charset=utf-8"),
@@ -33,6 +33,7 @@ const CONTENT_TYPES: [(&str, &str); 13] = [
     ("woff", "font/woff"),
     ("woff2", "font/woff2"),
     ("map", "application/json"),
+    ("webmanifest", "application/manifest+json"),
 ];
 
 #[cfg(not(debug_assertions))]

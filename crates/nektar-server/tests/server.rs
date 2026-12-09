@@ -74,6 +74,8 @@ struct Options {
     remote_key: Option<String>,
     /// NVIDIA's NVML library; by default none
     nvml: Option<String>,
+    /// names besides this machine's own that nektar answers to
+    allowed_hosts: Vec<String>,
 }
 
 async fn nektar_with(options: Options) -> Nektar {
@@ -116,6 +118,7 @@ async fn nektar_with(options: Options) -> Nektar {
         llama_presets: dir.path().join("llama-models.ini"),
         drm_dir: dir.path().join("drm"),
         nvml: options.nvml,
+        allowed_hosts: options.allowed_hosts,
         hf_url: options
             .hf_url
             .unwrap_or_else(|| "http://127.0.0.1:9".to_owned()),
@@ -1000,6 +1003,80 @@ async fn web_search_is_only_for_the_page() {
     )
     .await;
     assert_eq!(reply.status, 200);
+}
+
+#[tokio::test]
+async fn a_name_the_config_allows_reaches_the_page_and_the_api_as_a_proxy_forwards_it() {
+    let nektar = nektar_with(Options {
+        allowed_hosts: vec!["nektar.example.dev".to_owned()],
+        ..Options::default()
+    })
+    .await;
+    // as a reverse proxy on this machine forwards the page's requests: over https, port 443
+    let proxied = [
+        ("Host", "nektar.example.dev"),
+        ("Origin", "https://nektar.example.dev"),
+        ("X-Nektar-UI", "1"),
+    ];
+    let reply = call(&nektar, "GET", "/store/settings", None, &proxied).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    let reply = call(&nektar, "GET", "/web/status", None, &proxied).await;
+    assert_eq!(reply.status, 200);
+    let reply = call(&nektar, "GET", "/v1/models", None, &proxied).await;
+    assert_eq!(reply.status, 200);
+    // the page itself (not built in the tests: 503, not refused)
+    let page = call(&nektar, "GET", "/", None, &[("Host", "nektar.example.dev")]).await;
+    assert_ne!(page.status, 403);
+
+    // another name, another site's page, or the allowed name under another one, still not
+    let refused: [&[(&str, &str)]; 4] = [
+        &[("Host", "evil.example"), ("X-Nektar-UI", "1")],
+        &[
+            ("Host", "nektar.example.dev"),
+            ("Origin", "https://evil.example"),
+            ("X-Nektar-UI", "1"),
+        ],
+        &[
+            ("Host", "nektar.example.dev.evil.example"),
+            ("X-Nektar-UI", "1"),
+        ],
+        &[
+            ("Host", "nektar.example.dev"),
+            ("Origin", "https://nektar.example.dev:8443"),
+            ("X-Nektar-UI", "1"),
+        ],
+    ];
+    for headers in refused {
+        let reply = call(&nektar, "GET", "/store/settings", None, headers).await;
+        assert_eq!(reply.status, 403, "{headers:?}");
+    }
+    let reply = call(
+        &nektar,
+        "GET",
+        "/v1/models",
+        None,
+        &[("Host", "evil.example")],
+    )
+    .await;
+    assert_eq!(reply.status, 403);
+    let chat = json!({"model": "qwen3:0.6b", "messages": [{"role": "user", "content": "hi"}]});
+    let reply = call(
+        &nektar,
+        "POST",
+        "/v1/chat/completions",
+        Some(chat),
+        &[
+            ("Host", "nektar.example.dev"),
+            ("Origin", "https://evil.example"),
+        ],
+    )
+    .await;
+    assert_eq!(reply.status, 403);
+
+    // without the setting, the name is refused as any other
+    let plain = nektar_with(Options::default()).await;
+    let reply = call(&plain, "GET", "/store/settings", None, &proxied).await;
+    assert_eq!(reply.status, 403);
 }
 
 // ------------------------------------------------------------------ the Responses API

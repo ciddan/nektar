@@ -1,19 +1,21 @@
-//! Who may use nektar's API: callers on this machine, under this machine's own names.
+//! Who may use nektar's API: callers on this machine, under this machine's own names, or under
+//! a name the config allows (`--allow-host`), which a reverse proxy here forwards from.
 //!
 //! nektar listens on loopback only, but any web page open in a browser here can still send it
 //! requests. Two checks keep those out of the API paths:
 //!
-//! - The Host header must be a loopback name. A page on another site that re-points its own
-//!   name at 127.0.0.1 (DNS rebinding) sends its own name, and is refused.
-//! - A request that changes something and names an Origin must come from a loopback origin.
+//! - The Host header must be a loopback name or an allowed one. A page on another site that
+//!   re-points its own name at 127.0.0.1 (DNS rebinding) sends its own name, and is refused.
+//! - A request that changes something and names an Origin must come from one of those names.
 //!   Another site can send a POST without a CORS preflight; its Origin gives it away.
 //!
 //! When FLM needs an API key (`NEKTAR_API_KEY`), the page never sees it: the page gets a session
 //! cookie, and requests carrying it get the key added on their way to FLM.
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 
-use axum::extract::Request;
+use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -59,9 +61,22 @@ pub fn peer_is_local(peer: SocketAddr) -> bool {
     }
 }
 
-/// The request's Host is one of this machine's names.
-pub fn host_is_loopback(headers: &HeaderMap) -> bool {
-    is_loopback_name(&host_name(header_str(headers, header::HOST).unwrap_or("")))
+/// One of the names nektar answers to: this machine's own, or one of `allowed`, the names the
+/// config allows (`--allow-host`).
+fn is_own_name(allowed: &[String], name: &str) -> bool {
+    is_loopback_name(name) || is_allowed_name(allowed, name)
+}
+
+fn is_allowed_name(allowed: &[String], name: &str) -> bool {
+    !name.is_empty() && allowed.iter().any(|a| a == name)
+}
+
+/// The request's Host is one of the names nektar answers to.
+fn host_is_own(allowed: &[String], headers: &HeaderMap) -> bool {
+    is_own_name(
+        allowed,
+        &host_name(header_str(headers, header::HOST).unwrap_or("")),
+    )
 }
 
 /// The authority of an origin (`http://host:port`), as written.
@@ -70,19 +85,23 @@ fn origin_authority(origin: &str) -> &str {
     rest.split(['/', '?', '#']).next().unwrap_or("")
 }
 
-/// No Origin, or a loopback one: not a page on another site.
-fn origin_is_local(headers: &HeaderMap) -> bool {
+/// No Origin, or one under a name nektar answers to: not a page on another site.
+fn origin_is_own(allowed: &[String], headers: &HeaderMap) -> bool {
     match header_str(headers, header::ORIGIN) {
         None => true,
         Some(origin) => {
             let name = host_name(origin_authority(origin));
-            !name.is_empty() && is_loopback_name(&name)
+            !name.is_empty() && is_own_name(allowed, &name)
         }
     }
 }
 
 /// Answers a preflight, and refuses API requests from other names or other sites.
-pub async fn check_api_caller(request: Request, next: Next) -> Response {
+pub async fn check_api_caller(
+    State(app): State<Arc<App>>,
+    request: Request,
+    next: Next,
+) -> Response {
     if request.method() == Method::OPTIONS {
         return (StatusCode::NO_CONTENT, [(header::CONTENT_LENGTH, "0")]).into_response();
     }
@@ -90,16 +109,17 @@ pub async fn check_api_caller(request: Request, next: Next) -> Response {
     let is_api = API_PATHS.iter().any(|p| path.starts_with(p)) || path == "/v1/responses";
     if is_api {
         let headers = request.headers();
-        if !host_is_loopback(headers) {
+        let allowed = &app.config.allowed_hosts;
+        if !host_is_own(allowed, headers) {
             let name = host_name(header_str(headers, header::HOST).unwrap_or(""));
             let message = format!(
                 "Host header {name:?} not allowed: nektar answers only to this machine's own names \
-                 (127.0.0.1, localhost, [::1])"
+                 (127.0.0.1, localhost, [::1]) and those --allow-host names"
             );
             return reply(StatusCode::FORBIDDEN, json!({"error": message}));
         }
         let changes_something = !matches!(*request.method(), Method::GET | Method::HEAD);
-        if changes_something && !origin_is_local(headers) {
+        if changes_something && !origin_is_own(allowed, headers) {
             let origin = header_str(headers, header::ORIGIN).unwrap_or("");
             let message =
                 format!("Origin {origin:?} not allowed: only nektar's own page may call it");
@@ -109,26 +129,32 @@ pub async fn check_api_caller(request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
-/// A request from nektar's own page on this machine: the caller is local, and it names this
-/// server exactly as the page does, in its Host and in its Origin when it sends one. For the
-/// routes that fetch web pages and manage FLM's models, which only the page may use.
+/// A request from nektar's own page: the caller is on this machine (a browser here, or a
+/// reverse proxy here forwarding from elsewhere), and it names this server exactly as the page
+/// does, in its Host and in its Origin when it sends one. That name is `127.0.0.1` or
+/// `localhost` with this server's port, over http; or a name the config allows, over http or
+/// https, as the proxy serves it. For the routes only the page may use.
 pub fn is_from_page(app: &App, headers: &HeaderMap, peer: SocketAddr) -> bool {
     if !peer_is_local(peer) {
         return false;
     }
-    let hosts = [
+    let Some(host) = header_str(headers, header::HOST).map(str::trim) else {
+        return false;
+    };
+    let loopback = [
         format!("127.0.0.1:{}", app.port),
         format!("localhost:{}", app.port),
     ];
-    let Some(host) = header_str(headers, header::HOST) else {
-        return false;
-    };
-    if !hosts.iter().any(|h| h == host) {
+    let allowed = is_allowed_name(&app.config.allowed_hosts, &host_name(host));
+    if !allowed && !loopback.iter().any(|h| h == host) {
         return false;
     }
     match header_str(headers, header::ORIGIN) {
         None => true,
-        Some(origin) => hosts.iter().any(|h| origin == format!("http://{h}")),
+        Some(origin) if allowed => ["http", "https"]
+            .iter()
+            .any(|scheme| origin.eq_ignore_ascii_case(&format!("{scheme}://{host}"))),
+        Some(origin) => origin == format!("http://{host}"),
     }
 }
 
@@ -156,8 +182,8 @@ pub fn not_from_page() -> Response {
 }
 
 /// The Authorization header for FLM, from the page's session cookie: only for a caller on this
-/// machine, under a loopback name, from a loopback origin that matches its Host. A request that
-/// brings its own credentials keeps them.
+/// machine, under a name nektar answers to, from an origin under that name that matches its
+/// Host. A request that brings its own credentials keeps them.
 pub fn session_auth(app: &App, headers: &HeaderMap, peer: SocketAddr) -> Option<String> {
     if app.config.api_key.is_empty()
         || headers.contains_key(header::AUTHORIZATION)
@@ -165,13 +191,14 @@ pub fn session_auth(app: &App, headers: &HeaderMap, peer: SocketAddr) -> Option<
     {
         return None;
     }
-    if !peer_is_local(peer) || !host_is_loopback(headers) {
+    let allowed = &app.config.allowed_hosts;
+    if !peer_is_local(peer) || !host_is_own(allowed, headers) {
         return None;
     }
     if let Some(origin) = header_str(headers, header::ORIGIN) {
         let authority = origin_authority(origin);
         let host = header_str(headers, header::HOST).unwrap_or("").trim();
-        if !is_loopback_name(&host_name(authority)) || !authority.eq_ignore_ascii_case(host) {
+        if !is_own_name(allowed, &host_name(authority)) || !authority.eq_ignore_ascii_case(host) {
             return None;
         }
     }
@@ -182,7 +209,9 @@ pub fn session_auth(app: &App, headers: &HeaderMap, peer: SocketAddr) -> Option<
 
 /// Whether the page served to this caller gets the session cookie.
 pub fn gets_session_cookie(app: &App, headers: &HeaderMap, peer: SocketAddr) -> bool {
-    !app.config.api_key.is_empty() && peer_is_local(peer) && host_is_loopback(headers)
+    !app.config.api_key.is_empty()
+        && peer_is_local(peer)
+        && host_is_own(&app.config.allowed_hosts, headers)
 }
 
 fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -216,15 +245,37 @@ mod tests {
 
     #[test]
     fn origins() {
-        let with_origin = |origin: &str| {
+        let allowed = ["nektar.example.dev".to_owned()];
+        let with_origin = |origin: &str, allowed: &[String]| {
             let mut headers = HeaderMap::new();
             headers.insert(header::ORIGIN, origin.parse().unwrap());
-            origin_is_local(&headers)
+            origin_is_own(allowed, &headers)
         };
-        assert!(origin_is_local(&HeaderMap::new()));
-        assert!(with_origin("http://127.0.0.1:8790"));
-        assert!(with_origin("http://[::1]:5173"));
-        assert!(!with_origin("http://evil.example"));
-        assert!(!with_origin("null"));
+        assert!(origin_is_own(&[], &HeaderMap::new()));
+        assert!(with_origin("http://127.0.0.1:8790", &[]));
+        assert!(with_origin("http://[::1]:5173", &[]));
+        assert!(!with_origin("http://evil.example", &[]));
+        assert!(!with_origin("null", &[]));
+        // a name the config allows, and only that one
+        assert!(!with_origin("https://nektar.example.dev", &[]));
+        assert!(with_origin("https://nektar.example.dev", &allowed));
+        assert!(!with_origin(
+            "https://nektar.example.dev.evil.example",
+            &allowed
+        ));
+        assert!(!with_origin("https://evil.example", &allowed));
+    }
+
+    #[test]
+    fn allowed_names_are_compared_as_names() {
+        assert_eq!(
+            crate::allowed_hosts([
+                " Nektar.Example.Dev ",
+                "comfy.example.dev:443",
+                "",
+                "x.dev."
+            ]),
+            ["nektar.example.dev", "comfy.example.dev", "x.dev"]
+        );
     }
 }
