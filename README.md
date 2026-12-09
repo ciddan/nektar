@@ -212,9 +212,12 @@ ways in:
 - **Hugging Face.** Give a repository, `unsloth/gemma-4-26B-A4B-it-GGUF` or its address, and
   Nektar lists its GGUF files at the repository's current commit: each quantization (a model in
   parts counts as one), the projectors (`mmproj` files, which let a model read pictures) and the
-  drafts (`mtp` or `draft` in the name). It picks the largest quantization that leaves 2 GB of
-  what the GPU can map, and a 16-bit projector; the dialog shows the total against that memory
-  and the disk's free space. Nektar downloads the files into the models folder, from that
+  drafts (`mtp` or `draft` in the name); a quantization of the same name in two folders shows
+  its folder, and LoRA adapters are left out. It picks the largest quantization that leaves
+  2 GB of what the GPU can map, and a 16-bit projector; the dialog shows the total against that
+  memory and the disk's free space. On a card with memory of its own, such as an NVIDIA card,
+  that memory is the card's and the machine's together, as llama.cpp can keep what doesn't fit
+  on the card in system memory; the dialog says so when the card alone won't hold the model. Nektar downloads the files into the models folder, from that
   commit, one download at a time (FastFlowLM's included). A broken connection is picked up from
   where it stopped, each file's SHA-256 is checked against Hugging Face's, and the model is
   added when all are in. **Stop** keeps the files so far, and downloading the same model again
@@ -242,7 +245,10 @@ Each model has **Run options** under its row:
 - its KV cache: 16-bit, or 8-bit or 4-bit, which take a half or a quarter of the memory
   (`cache-type-k`, `cache-type-v`; llama.cpp turns flash attention on for them);
 - the GPU, or only the CPU (`device = none`), for a model the GPU can't map. The row warns when
-  a model's files are more than the GPU can map;
+  a model's files are more than the GPU can map. On a card with memory of its own, it says to
+  keep part of the model in system memory instead, with `--cpu-moe` (a mixture-of-experts
+  model's experts) or `--n-cpu-moe N` (those of N layers) in its extra arguments, until it has
+  one of them;
 - speculative decoding with its draft model, off by default. With Gemma 4's MTP draft, a short
   code reply came at 35 tokens a second here, against 15–18 without; prose gains little;
 - extra arguments: any other `llama-server` option, such as `--temp 0.6`. Nektar checks them
@@ -256,7 +262,10 @@ so a change waits for its replies to finish. Nektar loads a model when a chat as
 Monitor's Profiling. The Monitor names the runner of the model in use and samples its processes
 (`llama-server` rather than `flm`). A model llama.cpp runs on the GPU sits in memory the GPU
 maps, which the process's RAM leaves out: the Monitor's GPU tile shows it, from the amdgpu
-driver. With a draft model, it also shows how many drafted tokens were kept.
+driver, or from NVIDIA's NVML library (`libnvidia-ml.so.1`, which comes with NVIDIA's driver)
+when there is an NVIDIA card. That card is then the GPU Nektar reports, even beside the
+processor's own graphics drawing the screen. With a draft model, it also shows how many drafted
+tokens were kept.
 
 If Nektar is killed or crashes, the `flm serve` and `llama-server` it started are told to stop
 too, so no model stays in memory without it.
@@ -342,8 +351,10 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
 
 - `/health` is answered here once `flm serve` (or `llama-server`) answers, with the context size
   and the memory and CPU of the runner in use (from `/proc`), how busy the GPU is and the memory
-  it holds (from `/sys/class/drm`, which `NEKTAR_DRM_DIR` replaces in the tests), and which
-  runners answer.
+  it holds, and which runners answer. The GPU is an NVIDIA card through NVML when there is one
+  (`NEKTAR_NVML` names another library, or none when empty, as in the tests, which use
+  `fake-nvml`), else the first under `/sys/class/drm` that says how busy it is (which
+  `NEKTAR_DRM_DIR` replaces in the tests).
 - `/profile` lists recent turns with the runner's own timings (load, prompt reading, decoding,
   tok/s, prefix-cache use), taken from the usage chunk FLM sends at the end of each reply, or
   from llama.cpp's `timings`, which also count a draft model's accepted tokens.

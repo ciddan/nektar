@@ -60,6 +60,13 @@
   const tooBigForGpu = (m: LlamaModel) =>
     m.options.device === 'gpu' && listing?.gpu_memory != null && m.size > listing.gpu_memory
 
+  /** Whether a card's own memory, beside the machine's, is what the GPU has. */
+  const ownMemory = $derived(!!listing?.gpu_own_memory)
+
+  /** Whether a model already keeps part of itself in system memory, by its extra arguments. */
+  const keepsSomeInRam = (m: LlamaModel) =>
+    /(^|\s)(--cpu-moe|-cmoe|--n-cpu-moe|-ncmoe|--override-tensor|-ot)\b/.test(m.options.extra_args)
+
   const huggingFace = (repo: string) => 'https://huggingface.co/' + repo
 
   function folderOf(m: LlamaModel): string {
@@ -255,6 +262,16 @@
               <p class="notice pull-result--row" role="status">
                 Not found: {m.missing.join(', ')}
               </p>
+            {:else if tooBigForGpu(m) && ownMemory}
+              {#if !keepsSomeInRam(m)}
+                <p class="notice pull-result--row gpu-too-small" role="status">
+                  Its files are {byteSize(m.size)}, more than the GPU's own {byteSize(
+                    listing.gpu_memory ?? 0,
+                  )}. Keep part of it in system memory: for a mixture-of-experts model, add
+                  <code>--cpu-moe</code> to its extra arguments, or <code>--n-cpu-moe N</code> to keep
+                  the experts of N layers there.
+                </p>
+              {/if}
             {:else if tooBigForGpu(m)}
               <p class="notice pull-result--row gpu-too-small" role="status">
                 Its files are {byteSize(m.size)}, more than the {byteSize(listing.gpu_memory ?? 0)} the

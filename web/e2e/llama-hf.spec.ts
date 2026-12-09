@@ -100,3 +100,37 @@ test.describe('with a connection that breaks', () => {
     expect(existsSync(partial)).toBe(false)
   })
 })
+
+test.describe('on a GPU with memory of its own', () => {
+  // an NVIDIA card smaller than the stand-in's models, beside the machine's own memory
+  test.use({ nvidiaMemory: 100_000 })
+
+  test('a model bigger than the card fits with system memory, kept there with --cpu-moe', async ({
+    page,
+    appStartingLlama,
+  }) => {
+    const dialog = await lookUp(page, appStartingLlama, 'unsloth/tiny-GGUF')
+    // the card and the machine's memory together are the room
+    await expect(dialog.getByLabel('Quantization')).toHaveValue('Q8_0')
+    const status = dialog.getByRole('status')
+    await expect(status).toContainText('the GPU and this computer have together')
+    await expect(status).toContainText("won't hold all of it")
+    await expect(status).toContainText('--cpu-moe')
+    await dialog.getByRole('button', { name: 'Download' }).click()
+    await expect(dialog).toBeHidden()
+
+    const row = page
+      .locator('.llama .model-row')
+      .filter({ has: page.locator('.mrow__name', { hasText: /^Tiny$/ }) })
+    const notice = row.locator('.gpu-too-small')
+    await expect(notice).toContainText("more than the GPU's own")
+    await expect(notice).toContainText('--cpu-moe')
+
+    await row.getByText('Run options').click()
+    const form = row.getByRole('form', { name: 'Run options of Tiny' })
+    await form.getByLabel('Extra arguments').fill('--cpu-moe')
+    await form.getByRole('button', { name: 'Save' }).click()
+    await expect(form).toContainText('Saved.')
+    await expect(notice).toHaveCount(0)
+  })
+})

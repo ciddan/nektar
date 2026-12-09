@@ -177,11 +177,12 @@ export async function startFakeHf(root: string, breakAfter = 0, pace = 0): Promi
  * With `startFlm`, it starts flm serve (the stand-in) there when nothing answers; with
  * `llamaUrl`, llama.cpp's models are listed beside FLM's; with `startLlama`, it starts the
  * stand-in router itself, as the desktop app starts llama-server; with `hfUrl`, it downloads
- * from that stand-in Hugging Face (without, from nowhere). */
+ * from that stand-in Hugging Face (without, from nowhere); with `nvidiaMemory`, it has an NVIDIA
+ * card of that many bytes, through the stand-in NVML library. */
 export async function startBackend(
   flmUrl: string,
   dir: string,
-  { startFlm = false, llamaUrl = '', startLlama = false, hfUrl = '' } = {},
+  { startFlm = false, llamaUrl = '', startLlama = false, hfUrl = '', nvidiaMemory = 0 } = {},
 ): Promise<Backend> {
   const { modelList, modelsDir } = writeCatalog(dir)
   if (startLlama) {
@@ -204,6 +205,8 @@ export async function startBackend(
   env.NEKTAR_LLAMA_MODELS = join(dir, 'llama-store')
   // the machine's own GPU would make the Monitor's numbers vary
   env.NEKTAR_DRM_DIR = writeGpu(dir)
+  env.NEKTAR_NVML = nvidiaMemory ? join(REPO, 'target', 'debug', 'libfake_nvml.so') : ''
+  env.FAKE_NVML_TOTAL = String(nvidiaMemory)
   // port 0: the system picks a free one, and the backend names it in its startup line
   const args = ['--port', '0', '--backend', flmUrl]
   args.push('--data-dir', join(dir, 'data'))

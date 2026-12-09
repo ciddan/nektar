@@ -94,3 +94,14 @@ test('a conversation exports as Markdown and JSON', async ({ page, app }) => {
     ],
   })
 })
+
+test.describe('with an NVIDIA card', () => {
+  test.use({ nvidiaMemory: 16_000_000_000 })
+
+  test('the Monitor shows the card, not the GPU that draws the screen', async ({ page, app }) => {
+    await page.goto(app + '/#monitor')
+    // the stand-in NVML's card: 42% busy, 3 of its own 16 GB in use; the amdgpu one is 37%
+    await expect(page.locator('.livenum', { hasText: 'GPU' })).toContainText('42%')
+    await expect(page.getByText('3.0 of 16.0 GB of its own')).toBeVisible()
+  })
+})

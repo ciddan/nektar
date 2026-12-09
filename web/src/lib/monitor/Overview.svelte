@@ -319,7 +319,9 @@
       {#if gpu?.gpu_mem_total_gb}
         <div class="barread">
           <span>GPU memory</span><span class="muted"
-            >{fmt(gpu.gpu_mem_gb ?? 0)} of {fmt(gpu.gpu_mem_total_gb)} GB it can map</span
+            >{fmt(gpu.gpu_mem_gb ?? 0)} of {fmt(gpu.gpu_mem_total_gb)} GB {gpu.gpu_own_memory
+              ? 'of its own'
+              : 'it can map'}</span
           >
         </div>
         <div class="progress" data-tone="info">

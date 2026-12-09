@@ -89,17 +89,36 @@ fn clock_ticks_per_second() -> f64 {
     if ticks > 0 { ticks as f64 } else { 100.0 }
 }
 
-/// The GPU as the amdgpu driver reports it: how busy it is, and the memory it holds.
+/// NVIDIA's NVML library, as the driver installs it.
+pub const NVML: &str = "libnvidia-ml.so.1";
+
+/// The GPU models run on: how busy it is, and the memory it holds.
 #[derive(Debug, PartialEq)]
 pub struct Gpu {
     pub busy_pct: f64,
-    /// in GB: its own memory (a laptop's small carve-out) and the system memory it maps (GTT)
+    /// in GB: a card's own memory; or, for a GPU that shares the system's memory (amdgpu, as in
+    /// a laptop), its small carve-out and the system memory it maps (GTT)
     pub mem_gb: f64,
     pub mem_total_gb: f64,
+    /// whether that memory is the GPU's own, beside the system's, rather than the system's
+    pub own_memory: bool,
+}
+
+/// The GPU models run on: NVIDIA's, from the NVML library `nvml` names, when there is one; else
+/// the first under `drm` that says how busy it is. A desktop that draws its screen with the
+/// processor's own graphics and runs models on an NVIDIA card has both: the card is the one.
+pub fn gpu(drm: &Path, nvml: Option<&str>) -> Option<Gpu> {
+    let nvidia = nvml.and_then(crate::nvml::read).map(|reading| Gpu {
+        busy_pct: reading.busy_pct,
+        mem_gb: reading.used_bytes as f64 / 1e9,
+        mem_total_gb: reading.total_bytes as f64 / 1e9,
+        own_memory: true,
+    });
+    nvidia.or_else(|| drm_gpu(drm))
 }
 
 /// The first GPU under `drm` (`/sys/class/drm`) that says how busy it is, or None.
-pub fn gpu(drm: &Path) -> Option<Gpu> {
+fn drm_gpu(drm: &Path) -> Option<Gpu> {
     let mut cards: Vec<_> = fs::read_dir(drm)
         .ok()?
         .flatten()
@@ -124,6 +143,7 @@ pub fn gpu(drm: &Path) -> Option<Gpu> {
             busy_pct: number("gpu_busy_percent")?,
             mem_gb: (bytes("gtt_used") + bytes("vram_used")) / 1e9,
             mem_total_gb: (bytes("gtt_total") + bytes("vram_total")) / 1e9,
+            own_memory: false,
         })
     })
 }
@@ -135,7 +155,7 @@ mod tests {
     #[test]
     fn the_gpu_is_the_first_card_that_says_how_busy_it_is() {
         let drm = tempfile::tempdir().unwrap();
-        assert_eq!(gpu(drm.path()), None);
+        assert_eq!(gpu(drm.path(), None), None);
         let card = |name: &str, files: &[(&str, &str)]| {
             let device = drm.path().join(name).join("device");
             fs::create_dir_all(&device).unwrap();
@@ -156,12 +176,18 @@ mod tests {
             ],
         );
         assert_eq!(
-            gpu(drm.path()),
+            gpu(drm.path(), None),
             Some(Gpu {
                 busy_pct: 37.0,
                 mem_gb: 12.5,
-                mem_total_gb: 24.5
+                mem_total_gb: 24.5,
+                own_memory: false,
             })
+        );
+        // without NVIDIA's library, the card under drm still
+        assert_eq!(
+            gpu(drm.path(), Some("libnvidia-ml-that-isnt-there.so.1")).map(|g| g.busy_pct),
+            Some(37.0)
         );
     }
 }

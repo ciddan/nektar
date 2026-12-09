@@ -85,6 +85,10 @@ export interface LlamaListing {
   router_error: string | null
   /** the memory the GPU can map, in bytes, when it says */
   gpu_memory: number | null
+  /** whether that is the GPU's own memory (a card's), not the system's it maps (a laptop's) */
+  gpu_own_memory: boolean | null
+  /** the machine's memory, in bytes */
+  ram: number | null
   /** the last download from Hugging Face */
   pull: LlamaPull | null
 }
@@ -115,6 +119,8 @@ export interface HfRepo {
   /** bytes: the machine's memory, what the GPU can map, the models folder's free disk */
   ram: number | null
   gpu_memory: number | null
+  /** whether the GPU's memory is its own (a card's), beside the machine's */
+  gpu_own_memory: boolean | null
   disk_free: number | null
 }
 
@@ -256,6 +262,8 @@ export interface Health {
     gpu_busy_pct?: number
     gpu_mem_gb?: number
     gpu_mem_total_gb?: number
+    /** whether that memory is the GPU's own (a card's), not the system's it maps */
+    gpu_own_memory?: boolean
   }
 }
 

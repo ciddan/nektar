@@ -55,6 +55,9 @@ pub const LLAMA_HELP: &str = "\
 -ctv,  --cache-type-v TYPE              KV cache data type for V
 -dev,  --device <dev1,dev2,..>          comma-separated list of devices to use for offloading
 -ngl,  --gpu-layers, --n-gpu-layers N   max. number of layers to store in VRAM
+-cmoe, --cpu-moe                        keep all Mixture of Experts (MoE) weights in the CPU
+-ncmoe, --n-cpu-moe N                   keep the Mixture of Experts (MoE) weights of the first N layers
+                                        in the CPU
 -m,    --model FNAME                    model path to load
 -mm,   --mmproj FILE                    path to a multimodal projector file
 --host HOST                             IP addresses to listen on

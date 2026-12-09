@@ -72,6 +72,8 @@ struct Options {
     /// an OpenAI-compatible API elsewhere, and its key, as the environment gives them
     remote_url: Option<String>,
     remote_key: Option<String>,
+    /// NVIDIA's NVML library; by default none
+    nvml: Option<String>,
 }
 
 async fn nektar_with(options: Options) -> Nektar {
@@ -113,6 +115,7 @@ async fn nektar_with(options: Options) -> Nektar {
         llama_store: dir.path().join("llama-store"),
         llama_presets: dir.path().join("llama-models.ini"),
         drm_dir: dir.path().join("drm"),
+        nvml: options.nvml,
         hf_url: options
             .hf_url
             .unwrap_or_else(|| "http://127.0.0.1:9".to_owned()),
@@ -138,6 +141,38 @@ fn fake_flm_cli() -> PathBuf {
 fn fake_llama_server() -> PathBuf {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
     PATH.get_or_init(|| fake_bin("fake-llama-server")).clone()
+}
+
+/// The stand-in NVML library (fake-nvml), built once.
+fn fake_nvml() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let output = std::process::Command::new(env!("CARGO"))
+            .args([
+                "build",
+                "--quiet",
+                "--message-format=json",
+                "-p",
+                "fake-nvml",
+            ])
+            .output()
+            .expect("cargo runs");
+        assert!(output.status.success(), "fake-nvml builds");
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|message| message["target"]["name"] == "fake_nvml")
+            .find_map(|message| {
+                let files = message["filenames"].as_array()?.clone();
+                files
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .find(|file| file.ends_with(".so"))
+                    .map(PathBuf::from)
+            })
+            .expect("cargo names the library")
+    })
+    .clone()
 }
 
 /// One of the fake-flm crate's commands, built.
@@ -390,6 +425,40 @@ async fn health_answers_when_flm_does() {
     assert_eq!(health["system"]["gpu_busy_pct"], 37.0);
     assert_eq!(health["system"]["gpu_mem_gb"], 12.0);
     assert_eq!(health["system"]["gpu_mem_total_gb"], 24.0);
+    assert_eq!(health["system"]["gpu_own_memory"], false);
+}
+
+#[tokio::test]
+async fn an_nvidia_card_is_the_gpu_even_beside_one_that_draws_the_screen() {
+    let nektar = nektar_with(Options {
+        nvml: Some(fake_nvml().display().to_string()),
+        ..Options::default()
+    })
+    .await;
+    // the processor's own graphics, as amdgpu lists them, drawing the screen
+    let device = nektar.dir.path().join("drm/card0/device");
+    fs::create_dir_all(&device).unwrap();
+    for (file, text) in [
+        ("gpu_busy_percent", "5"),
+        ("mem_info_gtt_total", "33000000000"),
+        ("mem_info_vram_total", "500000000"),
+    ] {
+        fs::write(device.join(file), text).unwrap();
+    }
+
+    // the card, through the stand-in NVML: 3 GB of its own 16 in use, 42% busy
+    let health = call(&nektar, "GET", "/health", None, &[]).await.json();
+    assert_eq!(health["system"]["gpu_busy_pct"], 42.0);
+    assert_eq!(health["system"]["gpu_mem_gb"], 3.0);
+    assert_eq!(health["system"]["gpu_mem_total_gb"], 16.0);
+    assert_eq!(health["system"]["gpu_own_memory"], true);
+
+    let listing = call(&nektar, "GET", "/llama/models", None, &PAGE).await;
+    assert_eq!(listing.status, 200);
+    let listing = listing.json();
+    assert_eq!(listing["gpu_memory"], 16e9);
+    assert_eq!(listing["gpu_own_memory"], true);
+    assert!(listing["ram"].as_f64().unwrap() > 0.0);
 }
 
 #[tokio::test]

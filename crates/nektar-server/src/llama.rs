@@ -93,6 +93,7 @@ pub async fn models(
         .filter(|m| m["id"].as_str().is_some_and(|id| !ids.contains(id)))
         .cloned()
         .collect();
+    let gpu = app.config.gpu();
     reply(
         StatusCode::OK,
         json!({
@@ -104,7 +105,9 @@ pub async fn models(
             "models": models,
             "router_models": router_models,
             "router_error": router_error,
-            "gpu_memory": system::gpu(&app.config.drm_dir).map(|gpu| gpu.mem_total_gb * 1e9),
+            "gpu_memory": gpu.as_ref().map(|gpu| gpu.mem_total_gb * 1e9),
+            "gpu_own_memory": gpu.as_ref().map(|gpu| gpu.own_memory),
+            "ram": system::meminfo().map(|(total, _)| total * 1e9),
             "pull": app.hf_pulls.snapshot(),
         }),
     )
@@ -471,13 +474,14 @@ pub async fn hf_lookup(
         );
     }
     let ram = system::meminfo().map(|(total, _)| total * 1e9);
-    let gpu = system::gpu(&app.config.drm_dir).map(|gpu| gpu.mem_total_gb * 1e9);
+    let gpu = app.config.gpu();
     let mut answer = serde_json::to_value(&grouped).expect("a grouping serializes");
     answer["repo"] = json!(found.name);
     answer["revision"] = json!(found.revision);
     answer["suggested_id"] = json!(hf::suggested_id_base(&found.name));
     answer["ram"] = json!(ram);
-    answer["gpu_memory"] = json!(gpu);
+    answer["gpu_memory"] = json!(gpu.as_ref().map(|gpu| gpu.mem_total_gb * 1e9));
+    answer["gpu_own_memory"] = json!(gpu.as_ref().map(|gpu| gpu.own_memory));
     answer["disk_free"] = json!(hf::disk_free(&app.llama_models.store()));
     reply(StatusCode::OK, answer)
 }

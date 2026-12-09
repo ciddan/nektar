@@ -31,18 +31,31 @@
   const total = $derived(
     (quantization?.size ?? 0) + (projector?.size ?? 0) + (draft?.size ?? 0),
   )
-  /** What the model has to fit in: what the GPU can map, else the machine's memory. */
-  const room = $derived(
-    repo?.gpu_memory != null
-      ? { bytes: repo.gpu_memory, what: 'the GPU can map' }
-      : repo?.ram != null
-        ? { bytes: repo.ram, what: 'this computer has' }
-        : null,
+  const room = $derived(roomIn(repo))
+  /** A card with memory of its own holds less than the model: the rest goes in system memory. */
+  const spills = $derived(
+    !!repo?.gpu_own_memory && repo.gpu_memory != null && total > repo.gpu_memory,
   )
   /** Under this much left over, the context and the rest of the system get little. */
   const LITTLE = 2e9
   const fits = (size: number) => !room || size + LITTLE <= room.bytes
   const diskShort = $derived(repo?.disk_free != null && total > repo.disk_free)
+
+  /**
+   * What the model has to fit in. A GPU that maps the machine's memory, as a laptop's does: what
+   * it can map. A card with memory of its own: that and the machine's together, as llama.cpp can
+   * keep what doesn't fit on the card in system memory. Without a GPU: the machine's memory.
+   */
+  function roomIn(found: HfRepo | null): { bytes: number; what: string } | null {
+    if (!found) return null
+    const { gpu_memory: gpu, ram } = found
+    if (gpu != null && found.gpu_own_memory && ram != null) {
+      return { bytes: gpu + ram, what: 'the GPU and this computer have together' }
+    }
+    if (gpu != null) return { bytes: gpu, what: 'the GPU can map' }
+    if (ram != null) return { bytes: ram, what: 'this computer has' }
+    return null
+  }
 
   async function lookUp(e: SubmitEvent) {
     e.preventDefault()
@@ -151,7 +164,7 @@
         value={label}
         onchange={(e) => choose(e.currentTarget.value)}
       >
-        {#each repo.quantizations as q (q.label)}
+        {#each repo.quantizations as q (q.files[0]?.path ?? q.label)}
           <option value={q.label}>{describe(q)}{fits(q.size) ? '' : ' · too big'}</option>
         {/each}
       </select>
@@ -214,6 +227,11 @@
         {:else}
           Of the {byteSize(room.bytes)} {room.what}, it leaves {byteSize(room.bytes - total)} for its
           context and the rest.
+        {/if}
+        {#if spills && total <= room.bytes}
+          The GPU's own {byteSize(repo.gpu_memory ?? 0)} won't hold all of it: keep part of it in
+          system memory, as its run options' <code>--cpu-moe</code> does for a mixture-of-experts
+          model.
         {/if}
       {/if}
       {#if repo.disk_free != null}

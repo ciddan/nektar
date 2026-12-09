@@ -24,6 +24,7 @@ mod llama_models;
 mod llama_options;
 mod llama_serve;
 mod models;
+mod nvml;
 mod page;
 mod pull_progress;
 mod pulls;
@@ -97,6 +98,8 @@ pub struct Config {
     pub llama_presets: PathBuf,
     /// where Linux lists the GPUs, `/sys/class/drm`, for `/health`'s GPU numbers
     pub drm_dir: PathBuf,
+    /// NVIDIA's NVML library, `libnvidia-ml.so.1`, read before `drm_dir`; none: not read
+    pub nvml: Option<String>,
     /// Hugging Face, where llama.cpp's models are downloaded from, or a stand-in
     pub hf_url: String,
     /// a Hugging Face access token, for gated and private repositories
@@ -194,6 +197,12 @@ impl Config {
             llama_store: var("NEKTAR_LLAMA_MODELS").map_or(models_dir, PathBuf::from),
             llama_presets: state_dir.join("llama-models.ini"),
             drm_dir: var("NEKTAR_DRM_DIR").map_or_else(|| "/sys/class/drm".into(), PathBuf::from),
+            // empty: don't read NVIDIA's GPUs
+            nvml: match std::env::var("NEKTAR_NVML") {
+                Ok(name) if name.is_empty() => None,
+                Ok(name) => Some(name),
+                Err(_) => Some(system::NVML.to_owned()),
+            },
             hf_url: var("NEKTAR_HF_URL").unwrap_or_else(|| hf::HUGGING_FACE.to_owned()),
             hf_token: var("HF_TOKEN"),
             remote_url: var("NEKTAR_REMOTE_URL"),
@@ -204,6 +213,11 @@ impl Config {
 }
 
 impl Config {
+    /// The GPU models run on, as now.
+    pub fn gpu(&self) -> Option<system::Gpu> {
+        system::gpu(&self.drm_dir, self.nvml.as_deref())
+    }
+
     /// Puts Nektar's data in `dir`, as NEKTAR_DATA does: llama.cpp's models go with it unless
     /// NEKTAR_LLAMA_MODELS names their folder.
     pub fn set_data_dir(&mut self, dir: PathBuf) {

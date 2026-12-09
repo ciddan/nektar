@@ -30,6 +30,9 @@ interface Fixtures {
   hfBreakAfter: number
   /** bytes a second the stand-in Hugging Face sends files at (0: as fast as it goes) */
   hfPace: number
+  /** the memory of an NVIDIA card the backends have, in bytes, through the stand-in NVML
+   * library (0: none, only the stand-in amdgpu GPU) */
+  nvidiaMemory: number
   /** the stand-in OpenAI-compatible API's address, for Settings to set up */
   remoteApi: string
 }
@@ -38,6 +41,7 @@ export const test = base.extend<Fixtures>({
   llamaLoadTime: [0.3, { option: true }],
   hfBreakAfter: [0, { option: true }],
   hfPace: [0, { option: true }],
+  nvidiaMemory: [0, { option: true }],
 
   hf: async ({ hfBreakAfter, hfPace }, use, testInfo) => {
     const root = testInfo.outputPath('hf')
@@ -62,8 +66,8 @@ export const test = base.extend<Fixtures>({
     await flm.stop()
   },
 
-  app: async ({ flm }, use, testInfo) => {
-    const backend = await startBackend(flm.url, testInfo.outputPath('backend'))
+  app: async ({ flm, nvidiaMemory }, use, testInfo) => {
+    const backend = await startBackend(flm.url, testInfo.outputPath('backend'), { nvidiaMemory })
     await use(backend.url)
     await backend.stop()
   },
@@ -95,10 +99,11 @@ export const test = base.extend<Fixtures>({
     await llama.stop()
   },
 
-  appStartingLlama: async ({ flm, hf }, use, testInfo) => {
+  appStartingLlama: async ({ flm, hf, nvidiaMemory }, use, testInfo) => {
     const backend = await startBackend(flm.url, testInfo.outputPath('backend'), {
       startLlama: true,
       hfUrl: hf,
+      nvidiaMemory,
     })
     await use(backend.url)
     await backend.stop()

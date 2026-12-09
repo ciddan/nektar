@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/nektar-server", "crates/fake-flm", "src-tauri"]
+members = ["crates/nektar-server", "crates/fake-flm", "crates/fake-nvml", "src-tauri"]
 
 [workspace.package]
 edition = "2024"

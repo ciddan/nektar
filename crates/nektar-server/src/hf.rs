@@ -107,7 +107,9 @@ pub struct Grouped {
 }
 
 /// Groups a repository's GGUF files by what their names say: projectors, drafts, and the
-/// quantizations of the model, smallest first, a model in parts counted once.
+/// quantizations of the model, smallest first, a model in parts counted once. LoRA adapters
+/// aren't models, and are left out. Quantizations of the same name in different folders are
+/// told apart by their folder.
 pub fn group(entries: &[TreeEntry]) -> Grouped {
     let mut projectors = Vec::new();
     let mut drafts = Vec::new();
@@ -123,6 +125,9 @@ pub fn group(entries: &[TreeEntry]) -> Grouped {
             sha256: entry.lfs.as_ref().map(|lfs| lfs.oid.to_ascii_lowercase()),
         };
         let lower = file.name().to_ascii_lowercase();
+        if is_lora(&lower) {
+            continue;
+        }
         if lower.contains("mmproj") {
             projectors.push(file);
         } else if lower.contains("mtp") || lower.contains("draft") {
@@ -158,6 +163,7 @@ pub fn group(entries: &[TreeEntry]) -> Grouped {
             }
         })
         .collect();
+    name_folders_of_twins(&mut quantizations);
     quantizations.sort_by_key(|q| q.size);
     for list in [&mut projectors, &mut drafts] {
         list.sort_by_key(|f| f.size);
@@ -166,6 +172,25 @@ pub fn group(entries: &[TreeEntry]) -> Grouped {
         quantizations,
         projectors,
         drafts,
+    }
+}
+
+/// Whether a file name (lower case) is a LoRA adapter's: `lora` as a word of it.
+fn is_lora(name: &str) -> bool {
+    name.split(['-', '_', '.', ' ']).any(|word| word == "lora")
+}
+
+/// Labels that more than one quantization has: those in a folder get the folder in front, as
+/// `folder · label`, so each label names one quantization.
+fn name_folders_of_twins(quantizations: &mut [Quantization]) {
+    let labels: Vec<String> = quantizations.iter().map(|q| q.label.clone()).collect();
+    for q in quantizations.iter_mut() {
+        if labels.iter().filter(|label| **label == q.label).count() < 2 {
+            continue;
+        }
+        if let Some((folder, _)) = q.files[0].path.rsplit_once('/') {
+            q.label = format!("{folder} · {}", q.label);
+        }
     }
 }
 
@@ -1069,6 +1094,40 @@ mod tests {
         // one quantization keeps its whole name
         let one = group(&[entry("Qwen3-4B-Q4_K_M.gguf", 3)]);
         assert_eq!(one.quantizations[0].label, "Qwen3-4B-Q4_K_M");
+    }
+
+    #[test]
+    fn quantizations_of_one_name_in_two_folders_are_told_apart_and_lora_is_left_out() {
+        // as AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF has them: a second set in a folder
+        let entries = [
+            entry("Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf", 24),
+            entry("Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00002-of-00002.gguf", 14),
+            entry("Qwen4-35B-A3B-Uncensored-AD-IQ4_XS-00001-of-00002.gguf", 22),
+            entry("Qwen4-35B-A3B-Uncensored-AD-IQ4_XS-00002-of-00002.gguf", 12),
+            entry(
+                "recompute-20261205/gguf/Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf",
+                39,
+            ),
+            entry("Qwen4-35B-A3B-Uncensored-LoRA.gguf", 1),
+            entry("recompute-20261205/Qwen4-35B-A3B-Uncensored-LoRA.gguf", 1),
+            entry("mmproj-Qwen4-35B-A3B-BF16.gguf", 1),
+        ];
+        let grouped = group(&entries);
+        let labels: Vec<&str> = grouped
+            .quantizations
+            .iter()
+            .map(|q| q.label.as_str())
+            .collect();
+        assert_eq!(
+            labels,
+            ["IQ4_XS", "Q4_K_M", "recompute-20261205/gguf · Q4_K_M"]
+        );
+        assert_eq!(grouped.quantizations[1].files.len(), 2);
+        assert_eq!(grouped.projectors.len(), 1);
+
+        // a word in a name, not a part of one
+        assert!(is_lora("model-lora-f16.gguf"));
+        assert!(!is_lora("flora-7b-q4_k_m.gguf"));
     }
 
     #[test]
