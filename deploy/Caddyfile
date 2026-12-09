@@ -6,7 +6,6 @@
 # address, TAILNET_IP, so neither page is reachable from the LAN or the internet.
 #
 # Both come from the environment: see caddy.env.example.
-
 {
 	acme_dns digitalocean {env.DO_AUTH_TOKEN}
 }
