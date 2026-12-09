@@ -27,6 +27,7 @@ mod models;
 mod page;
 mod pull_progress;
 mod pulls;
+mod remote;
 mod removal;
 mod responses;
 mod routes;
@@ -100,6 +101,10 @@ pub struct Config {
     pub hf_url: String,
     /// a Hugging Face access token, for gated and private repositories
     pub hf_token: Option<String>,
+    /// an OpenAI-compatible API elsewhere, in place of the one the config file names
+    pub remote_url: Option<String>,
+    /// its key, in place of the one beside the config file
+    pub remote_key: Option<String>,
     /// Nektar's data: the page's database and its pictures, and llama.cpp's models unless
     /// `llama_store` names another folder
     pub data_dir: PathBuf,
@@ -131,6 +136,8 @@ impl Config {
     /// - `NEKTAR_DRM_DIR`, where the GPUs are listed (`/sys/class/drm`), for the tests
     /// - `NEKTAR_HF_URL`, Hugging Face's address (`https://huggingface.co`), for the tests, and
     ///   `HF_TOKEN`, an access token for gated and private repositories
+    /// - `NEKTAR_REMOTE_URL` and `NEKTAR_REMOTE_KEY`, an OpenAI-compatible API elsewhere and its
+    ///   key, in place of those the config file and Settings name
     ///
     /// An unset or empty variable takes the default; a port that isn't a number is an error.
     pub fn from_env() -> Result<Self, String> {
@@ -189,6 +196,8 @@ impl Config {
             drm_dir: var("NEKTAR_DRM_DIR").map_or_else(|| "/sys/class/drm".into(), PathBuf::from),
             hf_url: var("NEKTAR_HF_URL").unwrap_or_else(|| hf::HUGGING_FACE.to_owned()),
             hf_token: var("HF_TOKEN"),
+            remote_url: var("NEKTAR_REMOTE_URL"),
+            remote_key: var("NEKTAR_REMOTE_KEY"),
             data_dir,
         })
     }
@@ -255,7 +264,7 @@ fn xdg_dir(variable: &str, default: &str) -> Option<PathBuf> {
 pub struct App {
     config: Config,
     /// FLM's flm serve
-    upstream: upstream::Upstream,
+    upstream: Arc<upstream::Upstream>,
     /// which runner has a model, and llama.cpp's server
     runners: runner::Runners,
     catalog: catalog::Catalog,
@@ -287,11 +296,13 @@ impl App {
     }
 
     /// Where a request for one of `runner`'s models goes.
-    fn upstream_for(&self, runner: runner::Runner) -> &upstream::Upstream {
-        match (runner, self.runners.llama()) {
-            (runner::Runner::Llama, Some(llama)) => llama,
-            _ => &self.upstream,
-        }
+    fn upstream_for(&self, runner: runner::Runner) -> Arc<upstream::Upstream> {
+        let other = match runner {
+            runner::Runner::Flm => None,
+            runner::Runner::Llama => self.runners.llama_upstream(),
+            runner::Runner::Remote => self.runners.remote().map(|r| r.upstream.clone()),
+        };
+        other.unwrap_or_else(|| self.upstream.clone())
     }
 }
 
@@ -339,8 +350,9 @@ impl Drop for Running {
 /// Binds the port on loopback and starts answering; starts flm serve and llama-server, if it
 /// should.
 pub async fn start(config: Config) -> io::Result<Running> {
-    let upstream =
-        upstream::Upstream::new(&config.flm_url, "flm serve").map_err(io::Error::other)?;
+    let upstream = upstream::Upstream::new(&config.flm_url, "flm serve")
+        .map(Arc::new)
+        .map_err(io::Error::other)?;
     let llama_serve = llama_serve::LlamaServe::new(
         config.start_llama,
         config.llama_url.clone(),
@@ -348,7 +360,12 @@ pub async fn start(config: Config) -> io::Result<Running> {
         config.llama_log.clone(),
         config.llama_store.clone(),
     );
-    let runners = runner::Runners::new(llama_serve.url().as_deref()).map_err(io::Error::other)?;
+    let remote = remote::Remote::from_config(&config).unwrap_or_else(|why| {
+        eprintln!("nektar: no remote API: {why}");
+        None
+    });
+    let runners =
+        runner::Runners::new(llama_serve.url().as_deref(), remote).map_err(io::Error::other)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port)).await?;
     let addr = listener.local_addr()?;
     let data_dir = config.data_dir.clone();

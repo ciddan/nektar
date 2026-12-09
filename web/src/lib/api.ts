@@ -1,8 +1,9 @@
 // Every call the page makes to its backend goes through here, so the transport can change
 // (today HTTP to nektar's Python server; later Tauri's core) without touching the views.
 
-/** The runner a model is on: FastFlowLM on the NPU, or llama.cpp. */
-export type Runner = 'flm' | 'llama.cpp'
+/** The runner a model is on: FastFlowLM on the NPU, llama.cpp, or an OpenAI-compatible API
+ * elsewhere. */
+export type Runner = 'flm' | 'llama.cpp' | 'remote'
 
 export interface Model {
   id: string
@@ -12,8 +13,10 @@ export interface Model {
   runner?: Runner
   /** llama.cpp's: in memory now */
   loaded?: boolean
-  /** llama.cpp's: the name it was registered under */
+  /** llama.cpp's: the name it was registered under; the remote API's: the name it lists */
   name?: string
+  /** the remote API's: what the settings call the API */
+  runner_name?: string
 }
 
 // ---- llama.cpp's models, as Nektar registered them (/llama/)
@@ -229,8 +232,10 @@ export interface Health {
   status: string
   arch: string
   runner?: Runner
-  /** which runners answer; llama.cpp's is null when there is none */
-  runners?: { flm: boolean; 'llama.cpp': boolean | null }
+  /** which runners answer; llama.cpp's and the remote API's are null when there is none */
+  runners?: { flm: boolean; 'llama.cpp': boolean | null; remote?: boolean | null }
+  /** what the settings call the remote API */
+  remote_name?: string
   model: string | null
   context_tokens: number
   scheduler: {
@@ -335,6 +340,8 @@ export interface ChatChunk {
     delta?: {
       content?: string
       reasoning_content?: string
+      /** OpenRouter's name for it */
+      reasoning?: string
       tool_calls?: {
         index?: number
         id?: string
@@ -545,6 +552,44 @@ export const saveLlamaServeSettings = (settings: LlamaServeSettings) =>
   postJson<LlamaServeStatus>('/llama/serve/settings', settings)
 
 export const restartLlamaServe = () => postJson<LlamaServeStatus>('/llama/serve/restart', {})
+
+/** An OpenAI-compatible API elsewhere, as nektar's config file keeps it. Its key is kept
+ * apart, and never comes back to the page. */
+export interface RemoteSettings {
+  /** its address, as its documentation gives it: https://api.openai.com/v1 */
+  url: string | null
+  /** the heading of its models; null: its host */
+  name: string | null
+  /** the models to offer; empty: all it lists that can chat */
+  models: string[]
+  /** the context of a model its list gives none for */
+  context: number | null
+  /** whether a model its list says nothing of reads pictures */
+  pictures: boolean
+}
+
+export interface RemoteStatus {
+  settings: RemoteSettings
+  /** a key is saved */
+  has_key: boolean
+  /** the address NEKTAR_REMOTE_URL or --remote-url sets in place of the saved one */
+  url_from_env: string | null
+  /** NEKTAR_REMOTE_KEY sets the key in place of the saved one */
+  key_from_env: boolean
+  /** Nektar has a config file to save the settings in */
+  can_save: boolean
+  /** why the API isn't used or doesn't answer */
+  error: string | null
+  /** the API in use: its heading, and the models it offers */
+  name?: string
+  models?: string[]
+}
+
+export const remoteStatus = () => getJson<RemoteStatus>('/remote', PAGE)
+
+/** Saves the settings; `key` left out keeps the saved key, null or '' takes it away. */
+export const saveRemoteSettings = (settings: RemoteSettings & { key?: string | null }) =>
+  postJson<RemoteStatus>('/remote/settings', settings)
 
 export const profile = async () => (await getJson<{ turns: Turn[] }>('/profile')).turns
 

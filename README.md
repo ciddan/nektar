@@ -85,6 +85,7 @@ listed here and `NEKTAR_API_KEY` if `flm serve` requires a key.
 |---|---|---|
 | `--backend URL` (or `--flm`) | `http://127.0.0.1:52625` (`NEKTAR_BACKEND`) | where `flm serve` listens |
 | `--llama-url URL` | none (`NEKTAR_LLAMA_URL`) | a llama.cpp `llama-server` started elsewhere, which Nektar uses as it is; see [llama.cpp beside FastFlowLM](#llamacpp-beside-fastflowlm) |
+| `--remote-url URL` | none (`NEKTAR_REMOTE_URL`) | an OpenAI-compatible API elsewhere, in place of the one Settings names; its key comes from `NEKTAR_REMOTE_KEY`. See [A remote API](#a-remote-api) |
 | `--model-list PATH` | FLM's built-in catalog, then `$FLM_CONFIG_PATH` | FLM catalogs, to know which models are installed (repeatable) |
 | `--models-dir DIR` | `$FLM_MODEL_PATH`, else `~/.config/flm/models` | where FLM keeps model folders (repeatable) |
 | `--flm-bin PATH` | `flm` on `PATH`, else in `~/.local/bin` or `~/bin` (`NEKTAR_FLM_BIN`) | the command used to list and download models |
@@ -173,6 +174,8 @@ the `flm` command on `PATH`, in `~/.local/bin` or `~/bin` (or wherever `NEKTAR_F
   The catalog, downloads, and removal also work with `flm serve` stopped. llama.cpp's models are
   downloaded from Hugging Face or registered from GGUF files on this computer, each with its
   run options (context, KV cache, GPU or CPU, speculative decoding, other llama-server options).
+- **Remote API**: models from an OpenAI-compatible API elsewhere, listed beside the ones on
+  this computer.
 - **Responses API** translates `/v1/responses` to chat completions for agents such as Codex.
 
 ## llama.cpp beside FastFlowLM
@@ -275,6 +278,43 @@ the RAM, too little for a model of 16 GB or more. The kernel parameter `ttm.page
 that, in 4 KiB pages: `sudo grubby --update-kernel=ALL --args="ttm.pages_limit=6291456
 ttm.page_pool_size=6291456"` allows 24 GiB, after a reboot.
 
+## A remote API
+
+Nektar can also chat with the models of an OpenAI-compatible API elsewhere, such as OpenAI,
+OpenRouter, or a vLLM, Ollama or LM Studio server on another machine. Set it up in Settings
+under Remote API: its address as its documentation gives it (`https://api.openai.com/v1`,
+`https://openrouter.ai/api/v1`, `http://gpu-box:8000/v1`) and its key. Its models are listed
+beside the ones here, under its own heading, and a chat with one of them goes there. With
+`flm serve` and `llama-server` both stopped, they are the only ones, so the server works
+without either.
+
+The settings are kept in `[remote_api]` in the config file, and the key in `remote-api-key`
+beside it, which only its owner can read. The page never sees the key; the server adds it to
+the requests it sends there, which carry nothing else of the page's, neither its cookie nor
+Nektar's own key. `--remote-url` (or `NEKTAR_REMOTE_URL`) and `NEKTAR_REMOTE_KEY` take the
+place of the saved address and key, for the server run on its own.
+
+```toml
+[remote_api]
+url = "https://openrouter.ai/api/v1"
+name = "OpenRouter"                # its models' heading; absent: its host
+models = ["openai/gpt-4.1"]        # the ones to offer; absent: all it lists that can chat
+context = 131072                   # the context of a model its list doesn't give one for
+pictures = true                    # whether such a model reads pictures
+```
+
+A model list that says nothing of a model's context (OpenAI's) leaves the context meter and
+the summarizing of long conversations to `context`, 32,768 when it isn't set; lists that do
+(OpenRouter's `context_length`, vLLM's `max_model_len`) are used as they are, and so is
+OpenRouter's list of what a model reads. The list is asked for at most every 30 seconds.
+
+A request there goes with OpenAI's field names: no `enable_thinking`, which isn't one of them
+(whether its model thinks is the model's), and none of its models' earlier reasoning, which
+some refuse. A model that refuses a field it can do without, such as `temperature` for
+OpenAI's reasoning models, is asked again without it, and from then on its requests go
+without it. Its usage has no timings, so the Monitor times its turns as they stream:
+reading the prompt until the first token, writing after it, both over the network.
+
 ## How it talks to FastFlowLM
 
 The Rust server adapts FastFlowLM's OpenAI API for the page.
@@ -303,6 +343,8 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   its run options, a Hugging Face repository's files, and the download from it (started,
   followed as server-sent events, stopped). `/llama/serve`, `/llama/serve/settings` and
   `/llama/serve/restart` are the Settings card's, like `/flm/serve`'s.
+- `/remote` and `/remote/settings` are the Remote API card's, for the page only: the settings,
+  whether there is a key (never the key), and whether the API answers.
 
 ## Development
 
@@ -356,6 +398,15 @@ stops after that many bytes, as a broken connection does. Point Nektar at it wit
 cargo run -p fake-flm --bin fake-hf -- --root DIR --port 18081
 ```
 
+And a stand-in OpenAI-compatible API, `fake-openai`, at `http://127.0.0.1:PORT/api/v1` with the
+key `sk-fake-key`, as OpenRouter's routes are laid out. It lists a model as OpenAI does, one as
+OpenRouter does (with a context and pictures), one that refuses `temperature`, and an embedding
+model that can't chat.
+
+```bash
+cargo run -p fake-flm --bin fake-openai -- --port 18090
+```
+
 Browser tests ([Playwright](https://playwright.dev), in `web/e2e/`) drive the built page in a real
 browser. Each test starts its own stand-in FLM (`e2e/fake-flm.ts`) and its own `nektar-server`
 (`e2e/backend.ts`). Install Chromium once, then run the suite.
@@ -382,7 +433,8 @@ pnpm --dir web e2e:app
 ## Security
 
 The server listens on `127.0.0.1`. API routes require a loopback `Host` and reject write
-requests with an `Origin` from another site. The page-only routes (`/web/`, `/flm/`) also
+requests with an `Origin` from another site. The page-only routes (`/web/`, `/flm/`, `/llama/`,
+`/remote`) also
 check the caller's address, the page's request header and, when present, its exact `Origin`.
 
 ## License

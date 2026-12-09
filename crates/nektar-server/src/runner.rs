@@ -1,5 +1,6 @@
-//! The two model runners: FastFlowLM's `flm serve` on the NPU, and llama.cpp's `llama-server`
-//! on the GPU or CPU. A chat goes to the runner that lists its model.
+//! The model runners: FastFlowLM's `flm serve` on the NPU, llama.cpp's `llama-server` on the
+//! GPU or CPU, and an OpenAI-compatible API elsewhere ([`crate::remote`]). A chat goes to the
+//! runner that lists its model.
 //!
 //! The NPU and the GPU are separate, but they share the machine's memory, so one model stays in
 //! memory across both. Before a request for one runner's model, the other's is freed:
@@ -11,9 +12,12 @@
 //!
 //! nektar also loads a llama.cpp model itself (`POST /models/load`), rather than leaving it to
 //! the router, to time the load for `/profile`.
+//!
+//! The API elsewhere takes no memory here: a request for one of its models frees nothing, and
+//! doesn't wait for a switch between the others.
 
 use std::collections::HashSet;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
@@ -21,6 +25,7 @@ use serde_json::{Value, json};
 use tokio::time::sleep;
 
 use crate::App;
+use crate::remote::Remote;
 use crate::upstream::Upstream;
 
 /// How long the router's model list may take.
@@ -43,6 +48,8 @@ const STALE_FAILURE: Duration = Duration::from_secs(3);
 pub enum Runner {
     Flm,
     Llama,
+    /// an OpenAI-compatible API elsewhere
+    Remote,
 }
 
 impl Runner {
@@ -51,6 +58,7 @@ impl Runner {
         match self {
             Runner::Flm => "flm",
             Runner::Llama => "llama.cpp",
+            Runner::Remote => "remote",
         }
     }
 
@@ -59,21 +67,30 @@ impl Runner {
         match self {
             Runner::Flm => "FastFlowLM",
             Runner::Llama => "llama.cpp",
+            Runner::Remote => "remote API",
         }
     }
 
-    /// The name of its processes, to sample their memory and CPU.
-    pub fn process(self) -> &'static str {
+    /// The name of its processes, to sample their memory and CPU; none for an API elsewhere.
+    pub fn process(self) -> Option<&'static str> {
         match self {
-            Runner::Flm => "flm",
-            Runner::Llama => "llama-server",
+            Runner::Flm => Some("flm"),
+            Runner::Llama => Some("llama-server"),
+            Runner::Remote => None,
         }
+    }
+
+    /// Its server, for messages.
+    pub fn server(self) -> &'static str {
+        self.process().unwrap_or("the remote API")
     }
 }
 
 pub struct Runners {
     /// llama.cpp's server, when nektar has one
-    llama: Option<Upstream>,
+    llama: Option<Arc<Upstream>>,
+    /// the API elsewhere, when the settings name one; replaced when they change
+    remote: RwLock<Option<Arc<Remote>>>,
     /// its models as last listed, as `/v1/models` gives them to the page
     llama_models: Mutex<Vec<Value>>,
     /// held while making room for a model; the runner of the last model asked for
@@ -81,19 +98,34 @@ pub struct Runners {
 }
 
 impl Runners {
-    pub fn new(llama_url: Option<&str>) -> Result<Self, String> {
+    pub fn new(llama_url: Option<&str>, remote: Option<Remote>) -> Result<Self, String> {
         let llama = llama_url
-            .map(|url| Upstream::new(url, "llama-server"))
+            .map(|url| Upstream::new(url, "llama-server").map(Arc::new))
             .transpose()?;
         Ok(Self {
             llama,
+            remote: RwLock::new(remote.map(Arc::new)),
             llama_models: Mutex::default(),
             active: tokio::sync::Mutex::new(None),
         })
     }
 
     pub fn llama(&self) -> Option<&Upstream> {
-        self.llama.as_ref()
+        self.llama.as_deref()
+    }
+
+    pub fn llama_upstream(&self) -> Option<Arc<Upstream>> {
+        self.llama.clone()
+    }
+
+    /// The API elsewhere, as the settings name it now.
+    pub fn remote(&self) -> Option<Arc<Remote>> {
+        self.remote.read().unwrap().clone()
+    }
+
+    /// Uses the API the settings name now, or none.
+    pub fn set_remote(&self, remote: Option<Remote>) {
+        *self.remote.write().unwrap() = remote.map(Arc::new);
     }
 
     /// Holds back requests that would switch between the runners, or load a model, while the
@@ -116,23 +148,31 @@ impl Runners {
         models.iter().find(|m| m["id"] == model).cloned()
     }
 
-    /// The runner that has `model`: llama.cpp's when it lists it, else FLM's. A request that
+    /// The runner that has `model`: llama.cpp's when it lists it, else the remote API's when it
+    /// lists it, else FLM's. A request that
     /// names no model goes to the runner of the last one asked for.
     pub async fn runner_for(&self, model: Option<&str>) -> Runner {
         let Some(model) = model.filter(|m| !m.is_empty()) else {
             return self.active.lock().await.unwrap_or(Runner::Flm);
         };
-        if self.llama.is_none() {
-            return Runner::Flm;
+        if self.llama.is_some() {
+            if self.llama_model(model).is_none() {
+                // a model added since the last list, or one another runner has
+                let _ = self.list_llama().await;
+            }
+            if self.llama_model(model).is_some() {
+                return Runner::Llama;
+            }
         }
-        if self.llama_model(model).is_none() {
-            // a model added since the last list, or one FLM has
-            let _ = self.list_llama().await;
+        if let Some(remote) = self.remote() {
+            if remote.model(model).is_none() {
+                let _ = remote.list().await;
+            }
+            if remote.model(model).is_some() {
+                return Runner::Remote;
+            }
         }
-        match self.llama_model(model) {
-            Some(_) => Runner::Llama,
-            None => Runner::Flm,
-        }
+        Runner::Flm
     }
 
     /// Makes room for `model` on `runner`: frees the other runner's model and, on llama.cpp,
@@ -143,8 +183,12 @@ impl Runners {
         runner: Runner,
         model: Option<&str>,
     ) -> Result<f64, String> {
+        if runner == Runner::Remote {
+            return Ok(0.0);
+        }
         let mut active = self.active.lock().await;
         match runner {
+            Runner::Remote => unreachable!("answered above"),
             Runner::Flm => {
                 if *active != Some(Runner::Flm)
                     && self.llama.is_some()

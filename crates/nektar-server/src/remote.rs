@@ -1,0 +1,457 @@
+//! An OpenAI-compatible API elsewhere, the third runner: OpenAI's own, OpenRouter's, or a vLLM,
+//! Ollama or LM Studio server on another machine. It needs no loading or freeing; its models are
+//! the ones its `/v1/models` lists (or the settings name), and a chat for one of them goes there.
+//!
+//! Its list says less than the local runners' do. Some lists give a model's context and whether
+//! it reads pictures (OpenRouter's, vLLM's); for the rest, the settings say.
+//!
+//! Its settings are in nektar's config file, and its key in a file beside it that only its owner
+//! can read; the page reads and saves them, but never the key, only whether there is one:
+//!
+//! - `GET /remote`: the settings, whether there is a key, what the environment sets in their
+//!   place, and whether the API answers, with its models or why not
+//! - `POST /remote/settings {"url", "name", "models", "context", "pictures", "key"}`: saves them
+//!   and uses the API they name from then on. A `key` left out keeps the one there is; null or
+//!   `""` takes it away.
+//!
+//! APIs differ in the request fields they take. One that refuses a field by name (OpenAI's
+//! reasoning models refuse `temperature`) gets the request again without it, and that model's
+//! requests go without it from then on.
+
+use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use serde_json::{Map, Value, json};
+
+use crate::guards::{is_from_page, is_page_change, not_from_page};
+use crate::json::reply;
+use crate::serve_settings::{self, RemoteSettings};
+use crate::upstream::Upstream;
+use crate::{App, Config};
+
+/// How long its model list may take.
+const LIST_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a list stays fresh: the page asks every few seconds, and the API is elsewhere.
+const FRESH: Duration = Duration::from_secs(30);
+/// The context of a model neither its list nor the settings give one for.
+const DEFAULT_CONTEXT: u64 = 32768;
+/// Request fields an API may refuse, which a request can do without.
+const DROPPABLE: [&str; 7] = [
+    "temperature",
+    "top_p",
+    "max_completion_tokens",
+    "max_tokens",
+    "stream_options",
+    "presence_penalty",
+    "frequency_penalty",
+];
+/// Words in the names of models that don't chat: embeddings, speech, pictures, moderation.
+const NOT_CHAT: [&str; 10] = [
+    "embed",
+    "whisper",
+    "tts",
+    "dall-e",
+    "moderation",
+    "transcribe",
+    "realtime",
+    "davinci",
+    "babbage",
+    "sora",
+];
+
+/// A model list, as the page sees it, or why there is none.
+type Listed = Result<Vec<Value>, String>;
+
+pub struct Remote {
+    pub upstream: Arc<Upstream>,
+    settings: RemoteSettings,
+    /// the heading of its models
+    name: String,
+    /// its models as last listed, for the page, and when
+    listed: Mutex<Option<(Instant, Listed)>>,
+    /// per model, the request fields it refused
+    refused: Mutex<HashMap<String, HashSet<String>>>,
+}
+
+impl Remote {
+    /// The API the config file names, or the environment or command line in its place, with
+    /// its key; none when nothing names one.
+    pub fn from_config(config: &Config) -> Result<Option<Self>, String> {
+        let file = config.config_file.as_deref();
+        let mut settings = match file {
+            Some(file) => serve_settings::read_remote(file)?,
+            None => RemoteSettings::default(),
+        };
+        if let Some(url) = &config.remote_url {
+            settings.url = Some(url.clone());
+        }
+        let key = config
+            .remote_key
+            .clone()
+            .or_else(|| file.and_then(serve_settings::read_remote_key));
+        Self::new(settings, key)
+    }
+
+    /// The API the settings name, with `key`; none when they name none.
+    pub fn new(settings: RemoteSettings, key: Option<String>) -> Result<Option<Self>, String> {
+        let Some(url) = settings.url.clone() else {
+            return Ok(None);
+        };
+        let host = url::Url::parse(&url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .unwrap_or_else(|| url.clone());
+        let name = settings.name.clone().unwrap_or(host);
+        let upstream = Upstream::outside(&url, name.clone(), key)?;
+        Ok(Some(Self {
+            upstream: Arc::new(upstream),
+            settings,
+            name,
+            listed: Mutex::default(),
+            refused: Mutex::default(),
+        }))
+    }
+
+    /// The heading of its models.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Its models, as the page sees them: the list of a moment ago, or a new one.
+    pub async fn list(&self) -> Result<Vec<Value>, String> {
+        if let Some((when, list)) = &*self.listed.lock().unwrap()
+            && when.elapsed() < FRESH
+        {
+            return list.clone();
+        }
+        let list = self.fetch().await;
+        *self.listed.lock().unwrap() = Some((Instant::now(), list.clone()));
+        list
+    }
+
+    /// One of its models, as last listed.
+    pub fn model(&self, id: &str) -> Option<Value> {
+        let listed = self.listed.lock().unwrap();
+        let (_, Ok(models)) = listed.as_ref()? else {
+            return None;
+        };
+        models.iter().find(|m| m["id"] == id).cloned()
+    }
+
+    /// Takes away the fields `model` refused before.
+    pub fn without_refused(&self, model: &str, request: &mut Map<String, Value>) {
+        if let Some(fields) = self.refused.lock().unwrap().get(model) {
+            for field in fields {
+                request.remove(field);
+            }
+        }
+    }
+
+    /// The field an error answer says `model` refused, when the request can do without it, now
+    /// left out of its requests.
+    pub fn refusal(
+        &self,
+        model: &str,
+        request: &Map<String, Value>,
+        answer: &Value,
+    ) -> Option<String> {
+        let field = refused_field(answer)?;
+        if !request.contains_key(&field) {
+            return None;
+        }
+        self.refused
+            .lock()
+            .unwrap()
+            .entry(model.to_owned())
+            .or_default()
+            .insert(field.clone());
+        Some(field)
+    }
+
+    async fn fetch(&self) -> Result<Vec<Value>, String> {
+        let (status, list) = self
+            .upstream
+            .get_json("/v1/models", LIST_TIMEOUT, None)
+            .await
+            .map_err(|why| self.upstream.unreachable_message(why))?;
+        if status != StatusCode::OK {
+            let why = list["error"]["message"]
+                .as_str()
+                .map_or_else(|| format!("HTTP {status}"), str::to_owned);
+            return Err(format!("{} answered: {why}", self.name));
+        }
+        let listed = list["data"].as_array().cloned().unwrap_or_default();
+        Ok(offered(&listed, &self.settings, &self.name))
+    }
+}
+
+/// `GET /remote`.
+pub async fn status(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_from_page(&app, &headers, peer) {
+        return not_from_page();
+    }
+    reply(StatusCode::OK, status_of(&app).await)
+}
+
+/// `POST /remote/settings`.
+pub async fn save(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_from_page(&app, &headers, peer) || !is_page_change(&headers) {
+        return not_from_page();
+    }
+    let error = |status, why: String| reply(status, json!({"error": why}));
+    let Some(file) = app.config.config_file.as_deref() else {
+        let why = "Nektar has no config file to keep the settings in.".to_owned();
+        return error(StatusCode::CONFLICT, why);
+    };
+    let Ok(json) = serde_json::from_slice::<Value>(&body) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "Expected the settings as JSON.".to_owned(),
+        );
+    };
+    let settings = match RemoteSettings::from_json(&json) {
+        Ok(settings) => settings,
+        Err(why) => return error(StatusCode::BAD_REQUEST, why),
+    };
+    let key = match json.get("key") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(key)) => Some(Some(key.as_str())),
+        Some(_) => return error(StatusCode::BAD_REQUEST, "key must be text".to_owned()),
+    };
+    let saved = serve_settings::write_remote(file, &settings).and_then(|()| match key {
+        Some(key) => serve_settings::write_remote_key(file, key),
+        None => Ok(()),
+    });
+    if let Err(why) = saved {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, why);
+    }
+    match Remote::from_config(&app.config) {
+        Ok(remote) => app.runners.set_remote(remote),
+        Err(why) => return error(StatusCode::INTERNAL_SERVER_ERROR, why),
+    }
+    reply(StatusCode::OK, status_of(&app).await)
+}
+
+/// What `GET /remote` answers: the settings as saved (with what the environment sets in their
+/// place), and the API's state.
+async fn status_of(app: &App) -> Value {
+    let file = app.config.config_file.as_deref();
+    let (settings, trouble) = match file.map(serve_settings::read_remote).transpose() {
+        Ok(settings) => (settings.unwrap_or_default(), None),
+        Err(why) => (RemoteSettings::default(), Some(why)),
+    };
+    let saved_key = file.and_then(serve_settings::read_remote_key).is_some();
+    let mut status = json!({
+        "settings": settings,
+        "has_key": saved_key,
+        "url_from_env": app.config.remote_url,
+        "key_from_env": app.config.remote_key.is_some(),
+        "can_save": file.is_some(),
+        "error": trouble,
+    });
+    if let Some(remote) = app.runners.remote() {
+        status["name"] = json!(remote.name());
+        match remote.list().await {
+            Ok(models) => {
+                let ids: Vec<&Value> = models.iter().map(|m| &m["id"]).collect();
+                status["models"] = json!(ids);
+            }
+            Err(why) => status["error"] = json!(why),
+        }
+    }
+    status
+}
+
+/// The models to offer, as the page sees them: those the settings name (listed or not, as some
+/// APIs list few), or else every listed one that can chat.
+fn offered(listed: &[Value], settings: &RemoteSettings, name: &str) -> Vec<Value> {
+    let entry = |id: &str| {
+        let raw = listed.iter().find(|m| m["id"] == id).cloned();
+        page_entry(id, raw.as_ref(), settings, name)
+    };
+    if settings.models.is_empty() {
+        listed
+            .iter()
+            .filter_map(|m| m["id"].as_str())
+            .filter(|id| can_chat(id))
+            .map(entry)
+            .collect()
+    } else {
+        settings.models.iter().map(|id| entry(id)).collect()
+    }
+}
+
+/// Whether a model's name says it chats.
+fn can_chat(id: &str) -> bool {
+    let id = id.to_ascii_lowercase();
+    !NOT_CHAT.iter().any(|word| id.contains(word))
+}
+
+/// A model as `/v1/models` gives it to the page: its runner, its context, and what it reads.
+fn page_entry(id: &str, raw: Option<&Value>, settings: &RemoteSettings, name: &str) -> Value {
+    let raw = raw.unwrap_or(&Value::Null);
+    let context = [
+        "/context_length",
+        "/max_model_len",
+        "/context_window",
+        "/top_provider/context_length",
+    ]
+    .iter()
+    .find_map(|at| raw.pointer(at).and_then(Value::as_u64).filter(|&n| n > 0))
+    .or(settings.context.map(u64::from))
+    .unwrap_or(DEFAULT_CONTEXT);
+    let modalities = raw
+        .pointer("/architecture/input_modalities")
+        .filter(|m| m.is_array())
+        .cloned()
+        .unwrap_or_else(|| {
+            if settings.pictures {
+                json!(["text", "image"])
+            } else {
+                json!(["text"])
+            }
+        });
+    let mut entry = json!({
+        "id": id, "object": "model", "owned_by": "remote", "runner": "remote",
+        "runner_name": name, "context_length": context, "input_modalities": modalities,
+    });
+    if let Some(title) = raw["name"].as_str().filter(|t| !t.is_empty() && *t != id) {
+        entry["name"] = json!(title);
+    }
+    entry
+}
+
+/// The request field an OpenAI-style error answer names as refused, when a request can do
+/// without it: `{"error": {"param": "temperature", "code": "unsupported_value", ...}}`, or a
+/// message that quotes it.
+fn refused_field(answer: &Value) -> Option<String> {
+    let error = answer.get("error")?;
+    if let Some(param) = error["param"].as_str()
+        && DROPPABLE.contains(&param)
+    {
+        return Some(param.to_owned());
+    }
+    let message = error["message"].as_str()?.to_ascii_lowercase();
+    if !message.contains("unsupported")
+        && !message.contains("unrecognized")
+        && !message.contains("not supported")
+    {
+        return None;
+    }
+    DROPPABLE
+        .iter()
+        .find(|field| {
+            message.contains(&format!("'{field}'")) || message.contains(&format!("\"{field}\""))
+        })
+        .map(|field| (*field).to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings() -> RemoteSettings {
+        RemoteSettings {
+            url: Some("https://api.example.com/v1".into()),
+            ..RemoteSettings::default()
+        }
+    }
+
+    #[test]
+    fn every_listed_model_that_chats_is_offered_with_what_its_list_says() {
+        let listed = [
+            json!({"id": "gpt-4.1", "object": "model"}),
+            json!({"id": "text-embedding-3-small", "object": "model"}),
+            json!({"id": "vision/m", "name": "Vision M", "context_length": 200000,
+                   "architecture": {"input_modalities": ["text", "image"]}}),
+            json!({"id": "served", "max_model_len": 8192}),
+        ];
+        let offered = offered(&listed, &settings(), "Example");
+        let ids: Vec<&str> = offered.iter().filter_map(|m| m["id"].as_str()).collect();
+        assert_eq!(ids, ["gpt-4.1", "vision/m", "served"]);
+        assert_eq!(offered[0]["context_length"], 32768);
+        assert_eq!(offered[0]["input_modalities"], json!(["text"]));
+        assert_eq!(offered[0]["runner"], "remote");
+        assert_eq!(offered[0]["runner_name"], "Example");
+        assert_eq!(offered[1]["context_length"], 200000);
+        assert_eq!(offered[1]["input_modalities"], json!(["text", "image"]));
+        assert_eq!(offered[1]["name"], "Vision M");
+        assert_eq!(offered[2]["context_length"], 8192);
+    }
+
+    #[test]
+    fn the_settings_name_the_models_and_fill_in_what_the_list_lacks() {
+        let listed = [
+            json!({"id": "a"}),
+            json!({"id": "b", "context_length": 1000}),
+        ];
+        let settings = RemoteSettings {
+            models: vec!["b".into(), "unlisted".into()],
+            context: Some(128_000),
+            pictures: true,
+            ..settings()
+        };
+        let offered = offered(&listed, &settings, "Example");
+        let ids: Vec<&str> = offered.iter().filter_map(|m| m["id"].as_str()).collect();
+        assert_eq!(ids, ["b", "unlisted"]);
+        assert_eq!(offered[0]["context_length"], 1000);
+        assert_eq!(offered[1]["context_length"], 128_000);
+        assert_eq!(offered[1]["input_modalities"], json!(["text", "image"]));
+    }
+
+    #[test]
+    fn a_refused_field_is_found_by_its_name_or_in_the_message() {
+        let named = json!({"error": {"message": "Unsupported value: 'temperature' does not support 0.7 with this model.",
+                                     "type": "invalid_request_error", "param": "temperature", "code": "unsupported_value"}});
+        assert_eq!(refused_field(&named).as_deref(), Some("temperature"));
+        let quoted = json!({"error": {"message": "Unrecognized request argument supplied: 'stream_options'"}});
+        assert_eq!(refused_field(&quoted).as_deref(), Some("stream_options"));
+        // what a request can't do without, or another error, isn't dropped
+        let messages =
+            json!({"error": {"message": "Unsupported value: 'messages'", "param": "messages"}});
+        assert_eq!(refused_field(&messages), None);
+        let quota = json!({"error": {"message": "You exceeded your current quota"}});
+        assert_eq!(refused_field(&quota), None);
+    }
+
+    #[test]
+    fn a_model_s_requests_go_without_what_it_refused() {
+        let remote = Remote::new(settings(), None).unwrap().unwrap();
+        let mut request: Map<String, Value> =
+            serde_json::from_value(json!({"model": "o3", "temperature": 0.7, "stream": true}))
+                .unwrap();
+        let answer = json!({"error": {"param": "temperature", "code": "unsupported_value"}});
+        assert_eq!(
+            remote.refusal("o3", &request, &answer).as_deref(),
+            Some("temperature")
+        );
+        // a field the request didn't have can't have been the trouble
+        let other = json!({"error": {"param": "top_p", "code": "unsupported_value"}});
+        assert_eq!(remote.refusal("o3", &request, &other), None);
+        remote.without_refused("o3", &mut request);
+        assert_eq!(
+            Value::Object(request.clone()),
+            json!({"model": "o3", "stream": true})
+        );
+        let mut another: Map<String, Value> =
+            serde_json::from_value(json!({"model": "gpt-4.1", "temperature": 0.7})).unwrap();
+        remote.without_refused("gpt-4.1", &mut another);
+        assert_eq!(another["temperature"], 0.7);
+    }
+}

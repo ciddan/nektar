@@ -11,6 +11,9 @@
 //! A request with `X-Nektar-Aside: 1` is one the page makes on the side, such as a conversation's
 //! title: it is counted, but not recorded as a turn, so the Monitor's turns stay the chat's.
 //!
+//! A model of the remote API that refuses a field it can do without, such as `temperature`, is
+//! asked again without it (see [`crate::remote`]).
+//!
 //! Stopping a reply needs nothing special: when the page goes away, the server drops the reply
 //! it was sending, which drops the runner's reply, which closes its connection, and it stops.
 
@@ -27,7 +30,7 @@ use bytes::Bytes;
 use futures_util::future::ready;
 use futures_util::stream::{self, BoxStream};
 use futures_util::{Stream, StreamExt};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::flm::{Outcome, TurnFacts, UsageSniffer, translate, turn_record};
 use crate::guards::session_auth;
@@ -41,6 +44,8 @@ const MAX_CHAT_BODY: usize = 64 << 20;
 
 /// The `object` of the events that tell the page about a model's load.
 const LOAD_EVENT: &str = "nektar.load";
+/// How many fields a request to the remote API may go without.
+const MAX_REFUSED: usize = 3;
 
 pub async fn chat(
     State(app): State<Arc<App>>,
@@ -75,7 +80,12 @@ pub async fn chat(
     let model = request.get("model").cloned().unwrap_or(Value::Null);
     let runner = app.runner_for(model.as_str()).await;
     let streamed = request.get("stream") == Some(&Value::Bool(true));
-    let request = translate(request, runner);
+    let mut request = translate(request, runner);
+    if runner == Runner::Remote
+        && let (Some(remote), Some(model)) = (app.runners.remote(), model.as_str())
+    {
+        remote.without_refused(model, &mut request);
+    }
     let admission = match app.removal.admit(model.as_str()) {
         Ok(admission) => admission,
         Err(refusal) => return refusal,
@@ -151,7 +161,7 @@ impl Call {
     ) -> Result<Forwarded<impl Stream<Item = io::Result<Bytes>> + Send + 'static>, String> {
         let turn = Turn::begin(
             self.app.clone(),
-            self.model,
+            self.model.clone(),
             self.runner,
             self.admission,
             self.started,
@@ -159,32 +169,72 @@ impl Call {
             self.aside,
         );
         let upstream = self.app.upstream_for(self.runner);
-        match upstream
-            .send(
-                Method::POST,
-                &self.path,
-                &self.headers,
-                self.body,
-                self.auth,
-            )
-            .await
-        {
-            Ok(reply) => {
-                let status = reply.status();
-                let headers = reply.headers().clone();
-                let stream = record_turn(reply.bytes_stream(), turn, status == StatusCode::OK);
-                Ok(Forwarded {
+        let mut body = self.body;
+        let mut refused = 0;
+        loop {
+            let sent = upstream
+                .send(
+                    Method::POST,
+                    &self.path,
+                    &self.headers,
+                    body.clone(),
+                    self.auth.clone(),
+                )
+                .await;
+            let reply = match sent {
+                Ok(reply) => reply,
+                Err(error) => {
+                    turn.end(Outcome::Failed);
+                    return Err(upstream.unreachable_message(error));
+                }
+            };
+            let status = reply.status();
+            let headers = reply.headers().clone();
+            let may_retry = self.runner == Runner::Remote
+                && status == StatusCode::BAD_REQUEST
+                && refused < MAX_REFUSED;
+            if !may_retry {
+                let stream =
+                    record_turn(reply.bytes_stream().boxed(), turn, status == StatusCode::OK);
+                return Ok(Forwarded {
                     status,
                     headers,
                     stream,
-                })
+                });
             }
-            Err(error) => {
-                turn.end(Outcome::Failed);
-                Err(upstream.unreachable_message(error))
+            // the API's answer, read to see whether it refused a field
+            let answer = reply.bytes().await.unwrap_or_default();
+            if let Some(retry) = without_refused_field(&self.app, &self.model, &body, &answer) {
+                body = retry;
+                refused += 1;
+                continue;
             }
+            let stream = stream::once(ready(Ok(answer))).boxed();
+            return Ok(Forwarded {
+                status,
+                headers,
+                stream: record_turn(stream, turn, false),
+            });
         }
     }
+}
+
+/// The request again without the field the remote API's error `answer` says its model refused;
+/// none when it refused none it can do without.
+fn without_refused_field(app: &App, model: &Value, body: &Bytes, answer: &Bytes) -> Option<Bytes> {
+    let remote = app.runners.remote()?;
+    let model = model.as_str()?;
+    let answer: Value = serde_json::from_slice(answer).ok()?;
+    let mut request: Map<String, Value> = serde_json::from_slice(body).ok()?;
+    let field = remote.refusal(model, &request, &answer)?;
+    eprintln!(
+        "nektar: {} refused {field} for {model}; asking without it",
+        remote.name()
+    );
+    request.remove(&field);
+    Some(Bytes::from(
+        serde_json::to_vec(&request).expect("a JSON object serializes"),
+    ))
 }
 
 type Events = BoxStream<'static, io::Result<Bytes>>;
@@ -216,7 +266,7 @@ fn loading_reply(call: Call) -> Response {
                     .as_ref()
                     .and_then(|a| a.pointer("/error/message")?.as_str())
                     .map_or_else(
-                        || format!("{} answered HTTP {status}", runner.process()),
+                        || format!("{} answered HTTP {status}", runner.server()),
                         str::to_owned,
                     );
                 error_event(&message)
@@ -301,6 +351,9 @@ impl Turn {
             runner: self.runner,
             wall_s: self.started.elapsed().as_secs_f64(),
             load_s: self.load_s,
+            first_token_s: measured
+                .first_token
+                .map(|at| at.duration_since(self.started).as_secs_f64()),
         };
         let record = turn_record(&measured, &facts).filter(|_| !self.aside);
         self.app.activity.end(outcome, record);

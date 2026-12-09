@@ -12,9 +12,11 @@
 
 mod hf;
 mod llama;
+mod openai;
 
 pub use hf::{FakeHf, HF_COMMIT};
 pub use llama::{FakeLlama, LLAMA_HELP, LLAMA_MODELS, llama_usage, presets_from, timings};
+pub use openai::{FakeOpenAi, OPENAI_KEY, OPENAI_MODELS, OPENAI_REPLY};
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};

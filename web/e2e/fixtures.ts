@@ -1,7 +1,7 @@
 // What every browser test gets: its own stand-in FLM and its own backend in front of it, so no
 // test sees another's conversations, settings or recorded requests.
 import { test as base } from '@playwright/test'
-import { freePort, startBackend, startFakeHf, startFakeLlama } from './backend'
+import { freePort, startBackend, startFakeHf, startFakeLlama, startFakeOpenAi } from './backend'
 import { FakeFlm } from './fake-flm'
 import { hfRepo } from './gguf'
 
@@ -28,6 +28,8 @@ interface Fixtures {
   hf: string
   /** where the stand-in Hugging Face stops each file's first transfer, in bytes (0: it doesn't) */
   hfBreakAfter: number
+  /** the stand-in OpenAI-compatible API's address, for Settings to set up */
+  remoteApi: string
 }
 
 export const test = base.extend<Fixtures>({
@@ -40,6 +42,13 @@ export const test = base.extend<Fixtures>({
     const hf = await startFakeHf(root, hfBreakAfter)
     await use(hf.url)
     await hf.stop()
+  },
+
+  // oxlint-disable-next-line no-empty-pattern -- Playwright reads a fixture's dependencies from this pattern
+  remoteApi: async ({}, use) => {
+    const api = await startFakeOpenAi()
+    await use(api.url)
+    await api.stop()
   },
 
   // oxlint-disable-next-line no-empty-pattern -- Playwright reads a fixture's dependencies from this pattern

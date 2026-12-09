@@ -16,7 +16,17 @@
 //! idle_minutes = 30                  # free a model's memory after this long unused; absent: never
 //! extra_args = "-ngl 99"             # any other options, as a shell would split them
 //! url = "http://127.0.0.1:18080"     # a llama-server started elsewhere, which nektar leaves alone
+//!
+//! [remote_api]
+//! url = "https://openrouter.ai/api/v1"  # an OpenAI-compatible API elsewhere
+//! name = "OpenRouter"                # the heading of its models; absent: its host
+//! models = ["openai/gpt-4.1"]        # the models to offer; absent: all that can chat
+//! context = 131072                   # the context of a model its list says nothing of
+//! pictures = true                    # whether such a model reads pictures
 //! ```
+//!
+//! The remote API's key isn't in the file, which is easily shared, but in `remote-api-key`
+//! beside it, which only its owner can read.
 //!
 //! Saving rewrites only the one table, so the file's other tables and comments stay.
 
@@ -43,6 +53,10 @@ const LLAMA_KEYS: [&str; 6] = [
     "extra_args",
     "url",
 ];
+const REMOTE_TABLE: &str = "remote_api";
+const REMOTE_KEYS: [&str; 5] = ["url", "name", "models", "context", "pictures"];
+/// The remote API's key file, beside the config file.
+const REMOTE_KEY_FILE: &str = "remote-api-key";
 /// The longest idle time, in minutes: a week.
 const MAX_IDLE_MINUTES: u32 = 7 * 24 * 60;
 
@@ -335,6 +349,133 @@ pub fn write_llama(path: &Path, settings: &LlamaSettings) -> Result<(), String> 
     )
 }
 
+/// An OpenAI-compatible API elsewhere, such as OpenAI's, OpenRouter's, or a vLLM server's.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct RemoteSettings {
+    /// its address, as its documentation gives it: `https://api.openai.com/v1`
+    pub url: Option<String>,
+    /// the heading of its models; none: its host
+    pub name: Option<String>,
+    /// the models to offer; empty: all it lists that can chat
+    pub models: Vec<String>,
+    /// the context of a model its list gives none for
+    pub context: Option<u32>,
+    /// whether a model its list says nothing of reads pictures
+    pub pictures: bool,
+}
+
+impl RemoteSettings {
+    /// The settings the page sent, checked, as [`ServeSettings::from_json`] reads them.
+    pub fn from_json(json: &Value) -> Result<Self, String> {
+        let fields = JsonFields::of(json)?;
+        let settings = Self {
+            url: fields.text("url")?,
+            name: fields.text("name")?,
+            models: fields.list("models")?,
+            context: fields.number("context")?,
+            pictures: fields.flag("pictures", false)?,
+        };
+        settings.check()?;
+        Ok(settings)
+    }
+
+    /// Whether the settings make sense; if not, why not.
+    pub fn check(&self) -> Result<(), String> {
+        if let Some(url) = &self.url {
+            let parsed = url::Url::parse(url).map_err(|e| format!("{url:?} is not a URL: {e}"))?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return Err(format!("{url:?} is not an http:// or https:// address"));
+            }
+        }
+        if let Some(context) = self.context
+            && !(1..=MAX_CTX_LEN).contains(&context)
+        {
+            return Err(format!("The context must be between 1 and {MAX_CTX_LEN}."));
+        }
+        Ok(())
+    }
+}
+
+/// The remote API's settings in the config file at `path`; none while there are none.
+pub fn read_remote(path: &Path) -> Result<RemoteSettings, String> {
+    let settings = read_table(path, REMOTE_TABLE, |fields| {
+        Ok(RemoteSettings {
+            url: fields.text("url")?,
+            name: fields.text("name")?,
+            models: fields.list("models")?,
+            context: fields.number("context")?,
+            pictures: fields.flag("pictures", false)?,
+        })
+    })?
+    .unwrap_or_default();
+    settings
+        .check()
+        .map_err(|why| format!("{}: {why}", path.display()))?;
+    Ok(settings)
+}
+
+/// Saves the remote API's settings in the config file at `path`, leaving the rest as it is.
+pub fn write_remote(path: &Path, settings: &RemoteSettings) -> Result<(), String> {
+    let models = (!settings.models.is_empty()).then(|| {
+        let mut list = toml_edit::Array::new();
+        list.extend(settings.models.iter().map(String::as_str));
+        value(list)
+    });
+    write_table(
+        path,
+        REMOTE_TABLE,
+        &REMOTE_KEYS,
+        vec![
+            ("url", settings.url.as_deref().map(value)),
+            ("name", settings.name.as_deref().map(value)),
+            ("models", models),
+            ("context", settings.context.map(|n| value(i64::from(n)))),
+            ("pictures", settings.pictures.then(|| value(true))),
+        ],
+    )
+}
+
+/// The remote API's key file, beside the config file at `config`.
+pub fn remote_key_file(config: &Path) -> std::path::PathBuf {
+    config.with_file_name(REMOTE_KEY_FILE)
+}
+
+/// The remote API's key, from its file beside the config file at `config`; none without one.
+pub fn read_remote_key(config: &Path) -> Option<String> {
+    let text = fs::read_to_string(remote_key_file(config)).ok()?;
+    Some(text.trim().to_owned()).filter(|key| !key.is_empty())
+}
+
+/// Keeps the remote API's key in its file beside the config file at `config`, which only its
+/// owner can read; none takes the file away.
+pub fn write_remote_key(config: &Path, key: Option<&str>) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let path = remote_key_file(config);
+    let shown = path.display();
+    let Some(key) = key.map(str::trim).filter(|key| !key.is_empty()) else {
+        return match fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!("{shown}: {e}")),
+            _ => Ok(()),
+        };
+    };
+    let folder = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".new");
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&temporary)
+        .map_err(|e| format!("{shown}: {e}"))?;
+    file.write_all(format!("{key}\n").as_bytes())
+        .map_err(|e| format!("{shown}: {e}"))?;
+    fs::rename(&temporary, &path).map_err(|e| format!("{shown}: {e}"))
+}
+
 fn non_empty(text: &str) -> Option<&str> {
     Some(text).filter(|s| !s.is_empty())
 }
@@ -382,6 +523,21 @@ impl<'a> JsonFields<'a> {
         }
     }
 
+    /// A list of texts, or one text of them separated by commas or new lines.
+    fn list(&self, key: &str) -> Result<Vec<String>, String> {
+        let items: Vec<String> = match self.0.get(key) {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::String(text)) => text.split([',', '\n']).map(str::to_owned).collect(),
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|item| item.as_str().map(str::to_owned))
+                .collect::<Option<_>>()
+                .ok_or_else(|| format!("{key} must be a list of texts"))?,
+            Some(_) => return Err(format!("{key} must be a list of texts")),
+        };
+        Ok(tidy(items))
+    }
+
     fn number(&self, key: &str) -> Result<Option<u32>, String> {
         match self.0.get(key) {
             None | Some(Value::Null) => Ok(None),
@@ -392,6 +548,18 @@ impl<'a> JsonFields<'a> {
                 .ok_or_else(|| format!("{key} must be a whole number")),
         }
     }
+}
+
+/// A list's items trimmed, without empty ones or one twice.
+fn tidy(items: Vec<String>) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    for item in items {
+        let item = item.trim();
+        if !item.is_empty() && !kept.iter().any(|k| k == item) {
+            kept.push(item.to_owned());
+        }
+    }
+    kept
 }
 
 /// A table of the config file, as it was read.
@@ -423,6 +591,17 @@ impl TomlFields<'_> {
                 .as_bool()
                 .ok_or_else(|| self.wrong(key, "true or false")),
         }
+    }
+
+    fn list(&self, key: &str) -> Result<Vec<String>, String> {
+        let Some(item) = self.table.get(key) else {
+            return Ok(Vec::new());
+        };
+        let items = item
+            .as_array()
+            .and_then(|list| list.iter().map(|v| v.as_str().map(str::to_owned)).collect())
+            .ok_or_else(|| self.wrong(key, "a list of texts"))?;
+        Ok(tidy(items))
     }
 
     fn number(&self, key: &str) -> Result<Option<u32>, String> {

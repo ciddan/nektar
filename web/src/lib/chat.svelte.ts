@@ -484,11 +484,12 @@ async function generate(cont: boolean, start: number) {
           if (tc.function?.name) c.name += tc.function.name
           if (tc.function?.arguments) c.args += tc.function.arguments
         }
-        if (d.reasoning_content) {
+        const reasoning = d.reasoning_content ?? d.reasoning
+        if (reasoning) {
           chat.tFirst ||= performance.now()
           chat.tokens++
-          roundReason += d.reasoning_content
-          a.reasoning = (a.reasoning ?? '') + d.reasoning_content
+          roundReason += reasoning
+          a.reasoning = (a.reasoning ?? '') + reasoning
           if (chat.phase !== 'writing') chat.phase = 'thinking'
         }
         if (d.content) {

@@ -109,6 +109,37 @@ export async function startFakeLlama(loadTime = 0.3): Promise<Backend> {
   }
 }
 
+/** The stand-in OpenAI-compatible API, on a free port; its key is `FAKE_OPENAI_KEY`. */
+export async function startFakeOpenAi(): Promise<Backend> {
+  const command = join(REPO, 'target', 'debug', 'fake-openai')
+  const api = spawn(command, ['--port', '0'], { stdio: ['ignore', 'pipe', 'pipe'] })
+  let output = ''
+  const url = await new Promise<string>((found, reject) => {
+    const timer = setTimeout(() => reject(new Error(`no fake openai:\n${output}`)), READY_WITHIN_MS)
+    api.stdout?.on('data', (piece) => {
+      output += piece
+      const announced = /fake openai on (http:\/\/\S+)/.exec(output)?.[1]
+      if (announced) {
+        clearTimeout(timer)
+        found(announced)
+      }
+    })
+    api.stderr?.on('data', (piece) => (output += piece))
+  })
+  return {
+    url,
+    stop: () =>
+      new Promise((done) => {
+        if (api.exitCode !== null) return done()
+        api.once('exit', () => done())
+        api.kill()
+      }),
+  }
+}
+
+/** The key the stand-in OpenAI-compatible API takes. */
+export const FAKE_OPENAI_KEY = 'sk-fake-key'
+
 /** The stand-in Hugging Face, serving the repositories in `root`, on a free port. With
  * `breakAfter`, each file's first transfer stops after that many bytes, and Nektar tries again a
  * second later. */

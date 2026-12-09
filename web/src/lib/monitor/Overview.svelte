@@ -156,16 +156,20 @@
       >
     </div>
     <div class="livenum" title={runner.offloaded}>
-      <span>{runner.process} CPU</span>
+      <span>{runner.process ?? 'Runner'} CPU</span>
       <b>{sys?.engine_cpu_pct != null && sys.cores ? Math.round(sys.engine_cpu_pct / sys.cores) + '%' : '-'}</b>
       <small>{sys?.engine_cpu_pct != null ? `${fmt(sys.engine_cpu_pct / 100)} of ${sys.cores} cores` : ''}</small>
     </div>
     <div class="livenum">
-      <span>{runner.process} RAM</span><b>{sys ? fmt(sys.engine_rss_gb) + ' GB' : '-'}</b>
+      <span>{runner.process ?? 'Runner'} RAM</span><b
+        >{sys && runner.process ? fmt(sys.engine_rss_gb) + ' GB' : '-'}</b
+      >
       <small
-        >{gpu && h?.runner === 'llama.cpp'
-          ? "its model's weights are in GPU memory"
-          : sys
+        >{!runner.process
+          ? 'it runs on another machine'
+          : gpu && h?.runner === 'llama.cpp'
+            ? "its model's weights are in GPU memory"
+            : sys
             ? `${fmt(sys.ram_avail_gb)} of ${fmt(sys.ram_total_gb)} GB free`
             : ''}</small
       >
@@ -286,10 +290,14 @@
   <div class="card">
     <h2 class="h2">Machine and cache</h2>
     {#if sys}
-      <div class="barread">
-        <span>{runner.process} RAM</span><span class="muted">{fmt(sys.engine_rss_gb)} GB</span>
-      </div>
-      <div class="progress" data-tone="violet"><i style:width="{(100 * sys.engine_rss_gb) / sys.ram_total_gb}%"></i></div>
+      {#if runner.process}
+        <div class="barread">
+          <span>{runner.process} RAM</span><span class="muted">{fmt(sys.engine_rss_gb)} GB</span>
+        </div>
+        <div class="progress" data-tone="violet">
+          <i style:width="{(100 * sys.engine_rss_gb) / sys.ram_total_gb}%"></i>
+        </div>
+      {/if}
       <div class="barread">
         <span>Machine RAM in use</span><span class="muted"
           >{fmt(sys.ram_total_gb - sys.ram_avail_gb)} of {fmt(sys.ram_total_gb)} GB</span

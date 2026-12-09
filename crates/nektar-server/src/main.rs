@@ -8,7 +8,7 @@ use nektar_server::{BUILTIN_MODEL_LIST, Config, default_models_dirs};
 ///
 /// Without a flag, each setting comes from the environment, as in the app: NEKTAR_PORT,
 /// NEKTAR_BACKEND, NEKTAR_LLAMA_URL, NEKTAR_FLM_BIN, NEKTAR_SEARX, NEKTAR_STATIC, NEKTAR_API_KEY,
-/// NEKTAR_DATA, and FLM's own
+/// NEKTAR_DATA, NEKTAR_REMOTE_URL and NEKTAR_REMOTE_KEY, and FLM's own
 /// FLM_CONFIG_PATH and FLM_MODEL_PATH.
 #[derive(Parser)]
 #[command(version)]
@@ -32,6 +32,12 @@ struct Args {
     /// [llama_server] url in nektar's config file, else the one --start-llama starts, else none).
     #[arg(long = "llama-url", value_name = "URL")]
     llama_url: Option<String>,
+
+    /// An OpenAI-compatible API elsewhere, such as https://api.openai.com/v1 or a vLLM server's
+    /// http://host:8000/v1, whose models are listed beside the others. Its key comes from
+    /// NEKTAR_REMOTE_KEY, else from Settings (default: [remote_api] url in nektar's config file).
+    #[arg(long = "remote-url", value_name = "URL")]
+    remote_url: Option<String>,
 
     /// An FLM catalog (model_list.json), repeatable; later ones override earlier ones.
     #[arg(long = "model-list", value_name = "PATH",
@@ -91,6 +97,9 @@ async fn main() {
     if args.llama_url.is_some() {
         config.llama_url = args.llama_url;
     }
+    if args.remote_url.is_some() {
+        config.remote_url = args.remote_url;
+    }
     if !args.model_lists.is_empty() {
         config.models_dirs = default_models_dirs(&args.model_lists, &config.flm_paths);
         config.model_lists = args.model_lists;
@@ -120,6 +129,10 @@ async fn main() {
         .llama_url
         .as_ref()
         .map_or(String::new(), |url| format!("; llama-server: {url}"));
+    let remote = config
+        .remote_url
+        .as_ref()
+        .map_or(String::new(), |url| format!("; remote API: {url}"));
     let catalogs: Vec<String> = config
         .model_lists
         .iter()
@@ -133,7 +146,7 @@ async fn main() {
         }
     };
     println!(
-        "nektar: {}  (flm serve: {flm_url}{llama}; catalog: {})",
+        "nektar: {}  (flm serve: {flm_url}{llama}{remote}; catalog: {})",
         server.url(),
         catalogs.join(", ")
     );

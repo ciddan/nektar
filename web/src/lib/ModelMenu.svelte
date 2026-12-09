@@ -1,6 +1,6 @@
 <script lang="ts">
   // The installed models, to pick one. Shown under the empty chat's picker and under the top bar's chip.
-  // With models on both runners, each runner's are under its own heading.
+  // With models on more than one runner, each runner's are under its own heading.
   import type { Model, Runner } from './api'
   import { engine, modelName } from './engine.svelte'
   import { go } from './router.svelte'
@@ -10,13 +10,15 @@
 
   let { open, top = false, onpick }: { open: boolean; top?: boolean; onpick: () => void } = $props()
 
-  const RUNNERS: { key: Runner; title: string }[] = [
-    { key: 'flm', title: 'NPU · FastFlowLM' },
-    { key: 'llama.cpp', title: 'llama.cpp' },
-  ]
   const modelsOf = (key: Runner) => engine.models.filter((m) => (m.runner ?? 'flm') === key)
   const groups = $derived.by(() => {
-    const all = RUNNERS.map((r) => ({ ...r, models: modelsOf(r.key) })).filter((g) => g.models.length)
+    const remoteName = modelsOf('remote')[0]?.runner_name ?? 'Remote API'
+    const runners: { key: Runner; title: string }[] = [
+      { key: 'flm', title: 'NPU · FastFlowLM' },
+      { key: 'llama.cpp', title: 'llama.cpp' },
+      { key: 'remote', title: `${remoteName} · remote` },
+    ]
+    const all = runners.map((r) => ({ ...r, models: modelsOf(r.key) })).filter((g) => g.models.length)
     // one runner: no headings
     return all.length > 1 ? all : [{ key: 'flm' as Runner, title: '', models: engine.models }]
   })

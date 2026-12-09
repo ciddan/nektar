@@ -49,6 +49,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/flm/serve", get(serve_status))
         .route("/flm/serve/settings", post(save_serve_settings))
         .route("/flm/serve/restart", post(restart_flm_serve))
+        .route("/remote", get(crate::remote::status))
+        .route("/remote/settings", post(crate::remote::save))
         .route("/llama/serve", get(llama::serve_status))
         .route("/llama/serve/settings", post(llama::save_serve_settings))
         .route("/llama/serve/restart", post(llama::restart_serve))
@@ -114,42 +116,54 @@ async fn proxy(
 }
 
 /// `/v1/models`: FLM's list, only the installed models (unless `--all-models`), then
-/// llama.cpp's. Each says its runner. When one runner answers, its models are the list.
+/// llama.cpp's, then the remote API's. Each says its runner. The runners that answer make the
+/// list; when none does, FLM's answer is the reply.
 async fn models(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): Caller,
     headers: HeaderMap,
 ) -> Response {
-    let (flm, llama) = tokio::join!(flm_models(&app, &headers, peer), async {
-        app.runners.llama()?;
-        app.llama_serve.wait_ready().await;
-        let mut listed = app.runners.list_llama().await;
-        if let Ok(models) = &mut listed {
-            // the name it was registered under
-            let registered = app.llama_models.list();
-            for model in models {
-                let name = registered.iter().find(|r| model["id"] == r.id.as_str());
-                if let Some(registration) = name {
-                    model["name"] = json!(registration.name);
+    let remote = async {
+        let remote = app.runners.remote()?;
+        Some(remote.list().await)
+    };
+    let (flm, llama, remote) = tokio::join!(
+        flm_models(&app, &headers, peer),
+        async {
+            app.runners.llama()?;
+            app.llama_serve.wait_ready().await;
+            let mut listed = app.runners.list_llama().await;
+            if let Ok(models) = &mut listed {
+                // the name it was registered under
+                let registered = app.llama_models.list();
+                for model in models {
+                    let name = registered.iter().find(|r| model["id"] == r.id.as_str());
+                    if let Some(registration) = name {
+                        model["name"] = json!(registration.name);
+                    }
                 }
             }
-        }
-        Some(listed)
-    });
-    match (flm, llama) {
-        (Ok(mut list), llama) => {
+            Some(listed)
+        },
+        remote
+    );
+    let others: Vec<Vec<Value>> = [llama, remote]
+        .into_iter()
+        .filter_map(|listed| listed?.ok())
+        .collect();
+    match flm {
+        Ok(mut list) => {
             if let Some(models) = list.get_mut("data").and_then(Value::as_array_mut) {
                 mark_flm(models);
-                if let Some(Ok(llama)) = llama {
-                    models.extend(llama);
-                }
+                models.extend(others.into_iter().flatten());
             }
             reply(StatusCode::OK, list)
         }
-        (Err(_), Some(Ok(llama))) => {
-            reply(StatusCode::OK, json!({"object": "list", "data": llama}))
+        Err(_) if !others.is_empty() => {
+            let models: Vec<Value> = others.into_iter().flatten().collect();
+            reply(StatusCode::OK, json!({"object": "list", "data": models}))
         }
-        (Err(refusal), _) => refusal,
+        Err(refusal) => refusal,
     }
 }
 
@@ -186,15 +200,16 @@ async fn flm_models(app: &App, headers: &HeaderMap, peer: SocketAddr) -> Result<
     ))
 }
 
-/// `/health`: FLM has none. Answered here once FLM answers `/v1/version`, or llama.cpp its
-/// `/health`.
+/// `/health`: FLM has none. Answered here once FLM answers `/v1/version`, llama.cpp its
+/// `/health`, or the remote API its model list (as listed a moment ago).
 async fn health(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): Caller,
     headers: HeaderMap,
 ) -> Response {
     let auth = session_auth(&app, &headers, peer);
-    let (flm, llama) = tokio::join!(
+    let remote = app.runners.remote();
+    let (flm, llama, remote_ok) = tokio::join!(
         app.upstream
             .get_json("/v1/version", Duration::from_secs(5), auth),
         async {
@@ -207,6 +222,12 @@ async fn health(
                 ),
                 None => None,
             }
+        },
+        async {
+            match &remote {
+                Some(remote) => Some(remote.list().await.is_ok()),
+                None => None,
+            }
         }
     );
     let flm = match flm {
@@ -216,6 +237,7 @@ async fn health(
     };
     if let Err(error) = &flm
         && llama != Some(true)
+        && remote_ok != Some(true)
     {
         return app.upstream.unreachable(error);
     }
@@ -232,15 +254,26 @@ async fn health(
             .and_then(|model| app.runners.llama_model(model))
             .and_then(|model| llama_context(&model))
             .unwrap_or(32768),
+        Runner::Remote => model
+            .as_deref()
+            .zip(remote.as_ref())
+            .and_then(|(model, remote)| remote.model(model))
+            .and_then(|model| model["context_length"].as_u64())
+            .unwrap_or(32768),
     };
     let mut health = json!({
         "status": "ok", "arch": runner.engine(), "runner": runner.id(), "model": model,
         "context_tokens": context, "kv_slots": 1, "context_compaction": false,
         "scheduler": app.activity.scheduler(),
-        "runners": {"flm": flm.is_ok(), "llama.cpp": llama},
+        "runners": {"flm": flm.is_ok(), "llama.cpp": llama, "remote": remote_ok},
     });
+    if let Some(remote) = &remote {
+        health["remote_name"] = json!(remote.name());
+    }
     if let Some((total_gb, available_gb)) = system::meminfo() {
-        let (rss_gb, cpu) = app.flm_usage.sample(runner.process());
+        let (rss_gb, cpu) = runner
+            .process()
+            .map_or((0.0, None), |process| app.flm_usage.sample(process));
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         health["system"] = json!({
             "ram_total_gb": total_gb, "ram_avail_gb": available_gb, "engine_rss_gb": rss_gb, "cores": cores,

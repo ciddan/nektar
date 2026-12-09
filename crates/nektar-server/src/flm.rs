@@ -12,7 +12,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 
@@ -28,7 +28,10 @@ const PAGE_ONLY_FIELDS: [&str; 2] = ["cache_slot", "context_compaction"];
 
 /// The page's chat request in the names the runner reads: `enable_thinking` is FLM's `think`,
 /// and llama.cpp's chat template's `enable_thinking`; `max_completion_tokens` is `max_tokens`.
-/// A streamed reply always ends with usage, which `/profile` is made of.
+/// An API elsewhere gets OpenAI's own names, and no `enable_thinking`, which isn't one of them:
+/// whether its model thinks is the model's. Nor does it get its models' earlier reasoning back,
+/// which some refuse (DeepSeek's). A streamed reply always ends with usage, which
+/// `/profile` is made of.
 pub fn translate(mut request: Map<String, Value>, runner: Runner) -> Map<String, Value> {
     if let Some(thinking) = request.remove("enable_thinking") {
         let thinking = Value::Bool(is_truthy(&thinking));
@@ -44,10 +47,20 @@ pub fn translate(mut request: Map<String, Value>, runner: Runner) -> Map<String,
                     kwargs.entry("enable_thinking").or_insert(thinking);
                 }
             }
+            Runner::Remote => {}
         }
     }
-    if let Some(limit) = request.remove("max_completion_tokens") {
+    if runner != Runner::Remote
+        && let Some(limit) = request.remove("max_completion_tokens")
+    {
         request.entry("max_tokens").or_insert(limit);
+    }
+    if runner == Runner::Remote
+        && let Some(Value::Array(messages)) = request.get_mut("messages")
+    {
+        for message in messages.iter_mut().filter_map(Value::as_object_mut) {
+            message.remove("reasoning_content");
+        }
     }
     for field in PAGE_ONLY_FIELDS {
         request.remove(field);
@@ -124,6 +137,8 @@ pub struct UsageSniffer {
     /// the reply from its start, in case it is plain JSON
     plain: Vec<u8>,
     is_stream: bool,
+    /// when the first of the reply's text came, reasoning or content
+    first_token: Option<Instant>,
 }
 
 impl UsageSniffer {
@@ -148,6 +163,9 @@ impl UsageSniffer {
                 continue;
             };
             self.is_stream = true;
+            if self.first_token.is_none() && writes(data) {
+                self.first_token = Some(Instant::now());
+            }
             if !data
                 .windows(7)
                 .any(|w| w == b"\"usage\"" || w == b"timings")
@@ -184,8 +202,24 @@ impl UsageSniffer {
         Measured {
             usage: self.usage.clone(),
             timings: self.timings.clone(),
+            first_token: self.first_token,
         }
     }
+}
+
+/// Whether a streamed event has some of the reply's text in it: a content or reasoning that
+/// isn't empty.
+fn writes(data: &[u8]) -> bool {
+    let fields: [&[u8]; 3] = [
+        b"\"content\":\"",
+        b"\"reasoning_content\":\"",
+        b"\"reasoning\":\"",
+    ];
+    fields.iter().any(|field| {
+        data.windows(field.len())
+            .position(|w| w == *field)
+            .is_some_and(|at| data.get(at + field.len()).is_some_and(|&b| b != b'"'))
+    })
 }
 
 /// What a reply said about itself: the usage object, and llama.cpp's timings.
@@ -193,6 +227,8 @@ impl UsageSniffer {
 pub struct Measured {
     pub usage: Option<Map<String, Value>>,
     pub timings: Option<Map<String, Value>>,
+    /// when the first of the reply's text came, for a runner that doesn't time itself
+    pub first_token: Option<Instant>,
 }
 
 /// The non-empty object at `key` of a JSON object.
@@ -289,10 +325,14 @@ pub struct TurnFacts<'a> {
     pub wall_s: f64,
     /// the load nektar waited for before the request went out, in seconds
     pub load_s: f64,
+    /// when the first of the reply's text came, in seconds from the start
+    pub first_token_s: Option<f64>,
 }
 
 /// One `/profile` turn, from FLM's usage object or llama.cpp's usage and timings; its durations
-/// are in seconds. None when the reply said nothing about itself.
+/// are in seconds. A remote API's usage has no timings, so its turn is timed as it streamed:
+/// reading the prompt until the first token, writing from then on. None when the reply said
+/// nothing about itself.
 pub fn turn_record(measured: &Measured, facts: &TurnFacts) -> Option<Value> {
     let empty = Map::new();
     let usage = measured.usage.as_ref();
@@ -332,7 +372,22 @@ pub fn turn_record(measured: &Measured, facts: &TurnFacts) -> Option<Value> {
         "cached_tokens": cached,
         "prefix_cache": prefix_cache,
     });
-    if timings.is_some() {
+    if facts.runner == Runner::Remote {
+        let first = facts.first_token_s.unwrap_or(facts.wall_s);
+        let writing = facts.wall_s - first;
+        let rate = |tokens: u64, seconds: f64| {
+            if seconds > 0.0 {
+                tokens as f64 / seconds
+            } else {
+                0.0
+            }
+        };
+        turn["load_s"] = json!(0.0);
+        turn["prefill_s"] = json!(first);
+        turn["decode_s"] = json!(writing);
+        turn["prefill_tps"] = json!(rate(prompt.saturating_sub(cached), first));
+        turn["decode_tps"] = json!(rate(completion, writing));
+    } else if timings.is_some() {
         turn["load_s"] = json!(facts.load_s);
         turn["prefill_s"] = json!(time("prompt_ms") / 1000.0);
         turn["decode_s"] = json!(time("predicted_ms") / 1000.0);
@@ -447,6 +502,7 @@ mod tests {
             runner,
             wall_s: 1.5,
             load_s: 2.0,
+            first_token_s: None,
         }
     }
 
@@ -457,7 +513,7 @@ mod tests {
                 "prompt_tokens": 42, "completion_tokens": "3", "load_duration": 0.5,
                 "prompt_tokens_details": {"cached_tokens": 30}, "flm_prefix_cache": {"lookup": "hit"},
             }))),
-            timings: None,
+            ..Measured::default()
         };
         let model = json!("qwen3:0.6b");
         let turn = turn_record(
@@ -487,6 +543,7 @@ mod tests {
                 "predicted_n": 6, "predicted_ms": 340.0, "predicted_per_second": 14.8,
                 "draft_n": 10, "draft_n_accepted": 7,
             }))),
+            ..Measured::default()
         };
         let model = json!("gemma");
         let turn = turn_record(&measured, &facts(&model, Runner::Llama)).unwrap();
@@ -502,12 +559,51 @@ mod tests {
     }
 
     #[test]
+    fn a_remote_turn_is_timed_as_it_streamed() {
+        let measured = Measured {
+            usage: Some(object(
+                json!({"prompt_tokens": 120, "completion_tokens": 40,
+                                      "prompt_tokens_details": {"cached_tokens": 20}}),
+            )),
+            ..Measured::default()
+        };
+        let model = json!("gpt-4.1");
+        let facts = TurnFacts {
+            wall_s: 2.5,
+            first_token_s: Some(0.5),
+            ..facts(&model, Runner::Remote)
+        };
+        let turn = turn_record(&measured, &facts).unwrap();
+        assert_eq!(turn["runner"], "remote");
+        assert_eq!(turn["load_s"], 0.0);
+        assert_eq!(turn["prefill_s"], 0.5);
+        assert_eq!(turn["prefill_tps"], 200.0);
+        assert_eq!(turn["decode_s"], 2.0);
+        assert_eq!(turn["decode_tps"], 20.0);
+    }
+
+    #[test]
+    fn the_first_token_is_the_first_text_of_the_reply() {
+        let mut sniffer = UsageSniffer::default();
+        sniffer.feed(
+            b"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n",
+        );
+        assert!(sniffer.finish().first_token.is_none());
+        sniffer.feed(b"data: {\"choices\":[{\"delta\":{\"reasoning\":\"Hm\"}}]}\n\n");
+        let first = sniffer.finish().first_token;
+        assert!(first.is_some());
+        sniffer.feed(b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n");
+        assert_eq!(sniffer.finish().first_token, first);
+    }
+
+    #[test]
     fn turn_record_counts_from_timings_without_usage() {
         let measured = Measured {
             usage: None,
             timings: Some(object(
                 json!({"cache_n": 4, "prompt_n": 5, "predicted_n": 6}),
             )),
+            ..Measured::default()
         };
         let model = json!("gemma");
         let turn = turn_record(&measured, &facts(&model, Runner::Llama)).unwrap();
