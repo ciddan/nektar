@@ -469,10 +469,11 @@ llama.cpp, and choose how they share it:
   chat's loads.
 
 Handing over takes Nektar's extension in ComfyUI, which asks Nektar for the GPU before each
-workflow (`POST /gpu/free`). Copy it into ComfyUI's `custom_nodes`, and start ComfyUI again:
+workflow (`POST /gpu/free`). Link it into ComfyUI's `custom_nodes` from the checkout, so a pull
+updates it too, and start ComfyUI again:
 
 ```bash
-cp -r deploy/comfyui/nektar_gpu ~/ComfyUI/custom_nodes/
+ln -s "$PWD/deploy/comfyui/nektar_gpu" ~/ComfyUI/custom_nodes/nektar_gpu
 ```
 
 It finds Nektar at `http://127.0.0.1:8790`, or at `NEKTAR_URL` in ComfyUI's environment. When

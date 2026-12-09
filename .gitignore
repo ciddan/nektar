@@ -9,3 +9,5 @@ node_modules/
 /src-tauri/gen/
 # a debug build's chats, pictures and settings
 /.dev-data/
+# Python, as ComfyUI runs the extension in deploy/comfyui from the checkout
+__pycache__/

@@ -10,7 +10,7 @@ once and frees nothing.
 Nektar's address is NEKTAR_URL, by default http://127.0.0.1:8790. When Nektar doesn't answer,
 the workflow runs at once: then it holds nothing on the GPU.
 
-Install: copy this folder into ComfyUI's custom_nodes, and start ComfyUI again.
+Install: link this folder into ComfyUI's custom_nodes, and start ComfyUI again.
 """
 
 import asyncio
