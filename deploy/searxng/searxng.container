@@ -7,6 +7,8 @@
 
 [Unit]
 Description=SearXNG, the web search for Nektar's chat
+# a start that fails, as before the network is up, is tried again every 10 s, without end
+StartLimitIntervalSec=0
 
 [Container]
 Image=docker.io/searxng/searxng:latest
@@ -18,6 +20,9 @@ Environment=SEARXNG_BASE_URL=http://127.0.0.1:8888/
 
 [Service]
 Restart=on-failure
+RestartSec=10
+# the first start downloads the image
+TimeoutStartSec=300
 
 [Install]
 WantedBy=default.target
