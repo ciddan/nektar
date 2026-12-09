@@ -118,7 +118,9 @@
   .app {
     display: grid;
     grid-template-columns: var(--rail) 0 minmax(0, 1fr) 0;
+    /* the height a phone shows, past its browser's bars and above its keyboard */
     height: 100vh;
+    height: 100dvh;
     transition: grid-template-columns 240ms cubic-bezier(0.4, 0, 0.2, 1);
   }
   .app[data-nav='open'] {
@@ -135,26 +137,38 @@
       grid-template-columns: var(--rail) 0 minmax(0, 1fr) 0;
     }
   }
-  /* a phone's width (NARROW): the list covers the page, beside the rail, over a backdrop */
+  /* A phone's width (NARROW): the page takes all of it. The rail and the conversation list
+     slide in together over it, as one drawer, from the page's button for them. */
   @media (max-width: 700px) {
+    .app,
     .app[data-nav='open'],
+    .app[data-preview='open'],
     .app[data-nav='open'][data-preview='open'] {
-      grid-template-columns: var(--rail) 0 minmax(0, 1fr) 0;
+      grid-template-columns: 0 0 minmax(0, 1fr) 0;
     }
+    .app :global(.rail),
     .app :global(.nav) {
       position: fixed;
       z-index: 41;
       top: 0;
       bottom: 0;
+    }
+    .app :global(.rail) {
+      left: 0;
+      width: var(--rail);
+    }
+    .app :global(.nav) {
       left: var(--rail);
       width: min(var(--nav-w), calc(100vw - var(--rail) - 48px));
       border-right: 1px solid var(--line);
       box-shadow: var(--sh-pop);
     }
+    .app:not([data-nav='open']) :global(.rail),
     .app:not([data-nav='open']) :global(.nav) {
       visibility: hidden;
     }
-    /* out of the grid, the list leaves its column empty: the page and the panel keep theirs */
+    /* out of the grid, the rail and the list leave their columns empty: the page and the panel
+       keep theirs */
     .main {
       grid-column: 3;
     }
@@ -165,7 +179,7 @@
   .nav-backdrop {
     position: fixed;
     z-index: 40;
-    inset: 0 0 0 var(--rail);
+    inset: 0;
     border: 0;
     background: rgb(0 0 0 / 45%);
     cursor: pointer;

@@ -24,10 +24,15 @@ h3.mdh {
 .table.mdtable {
   min-width: 0;
 }
+/* A column is as narrow as its longest word, never narrower: a table too wide for the column
+   scrolls sideways in its frame rather than breaking its words letter by letter. */
 .mdtable th,
 .mdtable td {
   white-space: normal;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+}
+.mdtable th {
+  white-space: nowrap;
 }
 a.cite {
   display: inline-grid;

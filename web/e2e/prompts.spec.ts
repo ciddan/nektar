@@ -42,6 +42,8 @@ test('the new-chat selectors have room side by side and when stacked', async ({ 
   expect(widePrompt.x - (wideModel.x + wideModel.width)).toBeGreaterThanOrEqual(12)
 
   await page.setViewportSize({ width: 400, height: 780 })
+  // at a phone's width the rail leaves the page, which slides over to the edge
+  await expect.poll(async () => (await page.locator('main.main').boundingBox())!.x).toBe(0)
   const narrowModel = (await model.boundingBox())!
   const narrowPrompt = (await picker(page).boundingBox())!
   const stage = (await page.locator('.stage').boundingBox())!

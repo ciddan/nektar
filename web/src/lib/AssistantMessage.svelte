@@ -200,6 +200,10 @@
     flex-wrap: wrap;
     row-gap: 2px;
   }
+  /* beside its icon, however narrow: the reason takes the next line */
+  .wstep.is-err span {
+    flex: 1 1 0;
+  }
   .wstep.is-err small {
     flex: 1 1 100%;
     margin-left: 24px; /* under the query, past the icon and the gap */

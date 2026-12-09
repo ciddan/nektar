@@ -388,6 +388,8 @@
     /* nothing in a message may be wider than the column: the conversation never scrolls
        sideways, code blocks and tables scroll inside themselves */
     overflow-x: hidden;
+    /* on a phone, scrolling past the end doesn't move the page behind */
+    overscroll-behavior: contain;
     position: relative;
   }
 
@@ -547,6 +549,9 @@
     padding: 6px 4px;
     max-height: 200px;
     min-height: 24px;
+    /* a text field's own width, about 20 characters, would push the send button out of a narrow
+       box: it takes what is left beside the buttons instead */
+    min-width: 0;
   }
   .composer textarea::placeholder {
     color: var(--ink-muted);
@@ -602,6 +607,24 @@
   /* Icon.svelte's arrow, turned to point down */
   .jumpdown :global(svg) {
     transform: rotate(180deg);
+  }
+  /* a phone's width: the column and the message box come closer to its edges */
+  @media (max-width: 700px) {
+    .thread {
+      padding: 14px 14px 32px;
+    }
+    .dock {
+      padding: 0 10px 10px;
+    }
+    .composer {
+      gap: 6px;
+      min-height: 52px;
+      padding: 7px 7px 7px 8px;
+    }
+    /* the hummingbird would stand on the reply's last lines: there's no margin beside them */
+    .composer-wrap :global(.mascot) {
+      display: none;
+    }
   }
   .hint {
     display: flex;
