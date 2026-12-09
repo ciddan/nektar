@@ -66,8 +66,9 @@ test('a repository Hugging Face doesn’t have is named in the dialog', async ({
 })
 
 test.describe('with a connection that breaks', () => {
-  // each file's first transfer stops early, and Nektar tries again a second later
-  test.use({ hfBreakAfter: 1000 })
+  // each file's first transfer stops early, and Nektar tries again a second later. Files come at
+  // 64 KiB a second, so what is left after the stop still takes long enough to watch.
+  test.use({ hfBreakAfter: 1000, hfPace: 64 * 1024 })
 
   test('a download shows its progress, stops when asked, and goes on from where it stopped', async ({
     page,

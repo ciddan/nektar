@@ -143,10 +143,11 @@ export const FAKE_OPENAI_KEY = 'sk-fake-key'
 /** The stand-in Hugging Face, serving the repositories in `root`, on a free port. With
  * `breakAfter`, each file's first transfer stops after that many bytes, and Nektar tries again a
  * second later. */
-export async function startFakeHf(root: string, breakAfter = 0): Promise<Backend> {
+export async function startFakeHf(root: string, breakAfter = 0, pace = 0): Promise<Backend> {
   const command = join(REPO, 'target', 'debug', 'fake-hf')
   const args = ['--root', root, '--port', '0']
   if (breakAfter) args.push('--break-after', String(breakAfter))
+  if (pace) args.push('--pace', String(pace))
   const hf = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] })
   let output = ''
   const url = await new Promise<string>((found, reject) => {

@@ -10,7 +10,8 @@
 //!
 //! [`FakeHf::break_after`] makes each file's first transfer stop after that many bytes, as a
 //! broken connection does; [`FakeHf::corrupt`] serves a file with a byte changed, so it doesn't
-//! match its checksum.
+//! match its checksum; [`FakeHf::pace`] sends files at a set speed, so a download lasts long
+//! enough to watch.
 
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -34,6 +35,8 @@ pub const HF_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 struct Shared {
     root: PathBuf,
     break_after: Option<u64>,
+    /// bytes a second a file is sent at (`None`: as fast as it goes)
+    pace: Option<u64>,
     /// the files whose first transfer was broken
     broken: HashSet<String>,
     corrupt: HashSet<String>,
@@ -56,6 +59,7 @@ impl FakeHf {
         let state = Arc::new(Mutex::new(Shared {
             root,
             break_after: None,
+            pace: None,
             broken: HashSet::new(),
             corrupt: HashSet::new(),
             downloads: Vec::new(),
@@ -76,6 +80,11 @@ impl FakeHf {
     /// Each file's first transfer stops after `bytes`.
     pub fn break_after(&self, bytes: u64) {
         self.state.lock().unwrap().break_after = Some(bytes);
+    }
+
+    /// Sends files at `bytes_per_second`.
+    pub fn pace(&self, bytes_per_second: u64) {
+        self.state.lock().unwrap().pace = Some(bytes_per_second.max(1));
     }
 
     /// Serves `path` (`owner/name/file`) with a byte changed.
@@ -199,6 +208,7 @@ fn serve(state: &Hf, path: &Path, key: &str, headers: &HeaderMap) -> Response {
     let break_at = state
         .break_after
         .filter(|&n| (n as usize) < length && state.broken.insert(key.to_owned()));
+    let pace = state.pace;
     drop(state);
 
     let status = if start.is_some() {
@@ -219,7 +229,12 @@ fn serve(state: &Hf, path: &Path, key: &str, headers: &HeaderMap) -> Response {
                 }));
             Response::new(Body::from_stream(pieces))
         }
-        None => Response::new(Body::from(body)),
+        None => match pace {
+            Some(bytes_per_second) => {
+                Response::new(Body::from_stream(paced(body, bytes_per_second)))
+            }
+            None => Response::new(Body::from(body)),
+        },
     };
     *response.status_mut() = status;
     let headers = response.headers_mut();
@@ -229,6 +244,21 @@ fn serve(state: &Hf, path: &Path, key: &str, headers: &HeaderMap) -> Response {
         headers.insert(header::CONTENT_RANGE, range.parse().unwrap());
     }
     response
+}
+
+/// `body` in pieces, each sent when `bytes_per_second` allows.
+fn paced(
+    body: Vec<u8>,
+    bytes_per_second: u64,
+) -> impl futures_util::Stream<Item = std::io::Result<Bytes>> {
+    use futures_util::StreamExt;
+    const PIECE: usize = 8 * 1024;
+    let wait = std::time::Duration::from_secs_f64(PIECE as f64 / bytes_per_second as f64);
+    let pieces: Vec<Bytes> = body.chunks(PIECE).map(Bytes::copy_from_slice).collect();
+    futures_util::stream::iter(pieces).then(move |piece| async move {
+        tokio::time::sleep(wait).await;
+        Ok(piece)
+    })
 }
 
 /// A path with its `%XX` escapes decoded.

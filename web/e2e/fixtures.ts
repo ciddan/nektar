@@ -28,6 +28,8 @@ interface Fixtures {
   hf: string
   /** where the stand-in Hugging Face stops each file's first transfer, in bytes (0: it doesn't) */
   hfBreakAfter: number
+  /** bytes a second the stand-in Hugging Face sends files at (0: as fast as it goes) */
+  hfPace: number
   /** the stand-in OpenAI-compatible API's address, for Settings to set up */
   remoteApi: string
 }
@@ -35,11 +37,12 @@ interface Fixtures {
 export const test = base.extend<Fixtures>({
   llamaLoadTime: [0.3, { option: true }],
   hfBreakAfter: [0, { option: true }],
+  hfPace: [0, { option: true }],
 
-  hf: async ({ hfBreakAfter }, use, testInfo) => {
+  hf: async ({ hfBreakAfter, hfPace }, use, testInfo) => {
     const root = testInfo.outputPath('hf')
     hfRepo(root)
-    const hf = await startFakeHf(root, hfBreakAfter)
+    const hf = await startFakeHf(root, hfBreakAfter, hfPace)
     await use(hf.url)
     await hf.stop()
   },
