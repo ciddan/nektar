@@ -1,0 +1,24 @@
+# ~/.config/searxng/settings.yml: SearXNG as the chat's web search, for this machine only.
+#
+# Everything not set here is SearXNG's default (use_default_settings), so updates of the image
+# keep their engines and fixes. Replace the secret before the first start:
+#     sed -i "s/ultrasecretkey/$(openssl rand -hex 32)/" ~/.config/searxng/settings.yml
+
+use_default_settings: true
+
+general:
+  instance_name: "Nektar's search"
+
+server:
+  secret_key: "ultrasecretkey"
+  # it listens on 127.0.0.1 only, for Nektar: no need to hold back callers, nor a Valkey for it
+  limiter: false
+  public_instance: false
+  image_proxy: false
+
+search:
+  # Nektar asks for JSON results; the HTML page stays for trying a search in a browser
+  formats:
+    - html
+    - json
+  safe_search: 0

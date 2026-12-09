@@ -1,0 +1,23 @@
+# ~/.config/containers/systemd/searxng.container: SearXNG in a Podman container, as a user
+# service (systemctl --user start searxng), at 127.0.0.1:8888 only.
+#
+# Its settings come from ~/.config/searxng/settings.yml. podman-auto-update.timer pulls a new
+# image when there is one: SearXNG reads other sites' result pages, and its updates follow
+# their changes.
+
+[Unit]
+Description=SearXNG, the web search for Nektar's chat
+
+[Container]
+Image=docker.io/searxng/searxng:latest
+AutoUpdate=registry
+PublishPort=127.0.0.1:8888:8080
+Volume=%h/.config/searxng/settings.yml:/etc/searxng/settings.yml:ro
+Volume=searxng-cache:/var/cache/searxng
+Environment=SEARXNG_BASE_URL=http://127.0.0.1:8888/
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

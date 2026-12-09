@@ -2,14 +2,15 @@
 #
 # Nektar's server for this machine's GPU, answering on 127.0.0.1:8790 and, through Caddy, as
 # nektar.ciddan.dev. It starts llama.cpp's llama-server with Nektar's models and stops it when
-# it stops. `loginctl enable-linger` keeps it running without a login.
+# it stops. The chat searches the web through SearXNG (searxng/), when it answers; else through
+# DuckDuckGo. `loginctl enable-linger` keeps it running without a login.
 
 [Unit]
 Description=Nektar's server, with llama.cpp
 After=network.target
 
 [Service]
-ExecStart=%h/Development/nektar/target/release/nektar-server --start-llama --allow-host nektar.ciddan.dev
+ExecStart=%h/Development/nektar/target/release/nektar-server --start-llama --allow-host nektar.ciddan.dev --searx http://127.0.0.1:8888
 Restart=on-failure
 RestartSec=5
 
