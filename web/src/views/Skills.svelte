@@ -1,0 +1,141 @@
+<script lang="ts">
+  import { tick } from 'svelte'
+  import Icon from '../lib/Icon.svelte'
+  import {
+    createSkill,
+    deleteSkill,
+    editSkill,
+    findSkill,
+    skillName,
+    skillPreview,
+    skills,
+    type Skill,
+  } from '../lib/skills.svelte'
+  import { nf } from '../lib/util'
+
+  let selectedId = $state(skills.items[0]?.id)
+  let query = $state('')
+  let pending = $state<Skill | null>(null)
+  let nameInput = $state<HTMLInputElement>()
+  let deleteDialog: HTMLDialogElement
+
+  const selected = $derived(findSkill(selectedId))
+  const filtered = $derived.by(() => {
+    const needle = query.trim().toLowerCase()
+    return skills.items.filter((s) =>
+      [skillName(s), s.description, s.text].some((t) => t.toLowerCase().includes(needle)),
+    )
+  })
+  /** estimated at four characters per token, as the prompts are */
+  const tokensOf = (text: string) => Math.ceil(text.trim().length / 4)
+  /** what every request carries: each skill's name and description */
+  const listTokens = $derived(
+    skills.items.reduce((sum, s) => sum + tokensOf(s.name + s.description) + 8, 0),
+  )
+
+  async function add(copy?: Skill) {
+    selectedId = createSkill(copy)
+    query = ''
+    await tick()
+    nameInput?.focus()
+    nameInput?.select()
+  }
+
+  function askDelete(s: Skill) {
+    pending = s
+    deleteDialog.showModal()
+  }
+
+  function remove() {
+    if (!pending) return
+    deleteSkill(pending.id)
+    if (selectedId === pending.id) selectedId = skills.items[0]?.id
+    deleteDialog.close()
+  }
+</script>
+
+<div class="page__body library-page">
+  <div class="wrap">
+    {#if skills.items.length}
+      <div class="library">
+        <section class="card library-list" aria-label="Skills">
+          <div class="library-list__tools">
+            <label class="navsearch">
+              <Icon name="search" size="sm" />
+              <input type="search" aria-label="Search skills" placeholder="Search skills" bind:value={query} />
+            </label>
+            <button class="sbtn sbtn--primary" onclick={() => add()}><Icon name="plus" size="sm" />New skill</button>
+          </div>
+          {#each filtered as s (s.id)}
+            {@const name = skillName(s)}
+            <div class="library-row" class:current={s.id === selectedId}>
+              <button class="menu__item" aria-pressed={s.id === selectedId} onclick={() => (selectedId = s.id)}>
+                <span class="menu__icon"><Icon name="spark2" size="sm" /></span>
+                <span class="menu__text">
+                  <b title={name}>{name}</b>
+                  <small title={skillPreview(s)}>{skillPreview(s)}</small>
+                </span>
+              </button>
+              <button class="btn-icon" aria-label={'Duplicate ' + name} title="Duplicate" onclick={() => add(s)}>
+                <Icon name="copy" size="sm" />
+              </button>
+              <button class="btn-icon library-row__delete" aria-label={'Delete ' + name} title="Delete" onclick={() => askDelete(s)}>
+                <Icon name="x" size="sm" />
+              </button>
+            </div>
+          {:else}
+            <p class="sub library-list__empty">No matching skills.</p>
+          {/each}
+          <p class="sub library-list__note" title="Estimated at four characters per token">
+            Every request carries the names and descriptions, ~{nf(listTokens)} tokens.
+          </p>
+        </section>
+
+        {#if selected}
+          {@const s = selected}
+          <section class="card form library-editor" aria-label="Skill editor">
+            <label class="field">
+              <span>Name</span>
+              <input class="input" placeholder="Untitled skill" value={s.name} bind:this={nameInput} oninput={(e) => editSkill(s, 'name', e.currentTarget.value)} />
+            </label>
+            <label class="field">
+              <span>When to use it <small>the model reads this for every request, to choose a skill</small></span>
+              <textarea class="area area--short" rows="3" placeholder="When the user wants a prompt for an image generator…" value={s.description} oninput={(e) => editSkill(s, 'description', e.currentTarget.value)}></textarea>
+            </label>
+            <label class="field">
+              <span>Instructions <small>what the model reads once it uses the skill</small></span>
+              <textarea class="area" rows="14" placeholder="How to do the task: steps, rules, a format, examples…" value={s.text} oninput={(e) => editSkill(s, 'text', e.currentTarget.value)}></textarea>
+            </label>
+            {#if !s.name.trim() || !s.text.trim()}
+              <p class="sub" style="margin:0">A skill needs a name and instructions before the model can use it.</p>
+            {/if}
+            <p class="sub library-editor__count" title="Estimated at four characters per token">
+              ~{nf(tokensOf(s.text))} tokens when used
+            </p>
+          </section>
+        {/if}
+      </div>
+    {:else}
+      <section class="card library-empty">
+        <span class="menu__icon"><Icon name="spark2" /></span>
+        <h1 class="h2">Skills</h1>
+        <p class="sub">
+          A skill holds instructions for one kind of task, such as writing image prompts or technical documentation. The
+          model sees each skill's name and when to use it, and loads the one that fits your message. You can also pick one
+          for a message beside the message box.
+        </p>
+        <button class="sbtn sbtn--primary" onclick={() => add()}><Icon name="plus" size="sm" />New skill</button>
+      </section>
+    {/if}
+  </div>
+</div>
+
+<dialog class="card library-delete" aria-labelledby="skill-delete-title" bind:this={deleteDialog}>
+  <h2 class="h2" id="skill-delete-title">Delete {pending ? skillName(pending) : 'skill'}?</h2>
+  <p class="sub">Replies that used it keep what it said; the model can't choose it from now on.</p>
+  <div class="row">
+    <form method="dialog"><button class="sbtn">Cancel</button></form>
+    <button class="sbtn library-row__delete" onclick={remove}>Delete skill</button>
+  </div>
+</dialog>
+

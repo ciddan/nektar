@@ -10,23 +10,25 @@ import './styles/base.css'
 import './styles/page.css'
 import './styles/controls.css'
 import './styles/markdown.css'
+import './styles/library.css'
 import { mount } from 'svelte'
 import App from './App.svelte'
 
 import { refreshConversations } from './lib/convs.svelte'
 import { loadPrompts } from './lib/prompts.svelte'
 import { loadSettings, watchSettings } from './lib/settings.svelte'
+import { loadSkills } from './lib/skills.svelte'
 
 const target = document.getElementById('app')!
 
 async function start() {
   try {
-    await Promise.all([loadSettings(), loadPrompts(), refreshConversations()])
+    await Promise.all([loadSettings(), loadPrompts(), loadSkills(), refreshConversations()])
   } catch {
     const notice = document.createElement('p')
     notice.className = 'notice'
     notice.setAttribute('role', 'alert')
-    notice.textContent = 'Couldn’t load settings or prompts. '
+    notice.textContent = 'Couldn’t load settings, prompts or skills. '
     const retry = document.createElement('button')
     retry.type = 'button'
     retry.className = 'sbtn'

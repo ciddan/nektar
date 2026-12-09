@@ -22,8 +22,18 @@ import {
   type WebStep,
 } from './convs.svelte'
 import { findPrompt } from './prompts.svelte'
-import { apiMsg, msgText, withSystemPrompt } from './request'
+import {
+  apiMsg,
+  apiMsgs,
+  msgText,
+  SKILL_TOOL,
+  skillExchange,
+  skillsIn,
+  skillText,
+  withSystemPrompt,
+} from './request'
 import { settings } from './settings.svelte'
+import { findSkill, skills, usableSkills, type Skill, type UsedSkill } from './skills.svelte'
 
 export type Phase =
   | 'idle'
@@ -58,6 +68,8 @@ export const answeringHere = () => chat.busy && store.answering?.id === store.cu
 
 /** How many times one answer may search or open pages. */
 const WEB_ROUNDS = 3
+/** How many times one answer may call tools at all: the searches, and loading skills. */
+const MAX_ROUNDS = WEB_ROUNDS + 3
 
 const WEB_TOOLS = [
   {
@@ -98,6 +110,52 @@ const webSystem = () =>
   'You have two tools: search (a web search) and open (reads a page). Your memory is old and can be wrong: for people, projects, companies, products, numbers, dates, news or any fact worth checking, call search before answering, with a query you choose. Do not search for greetings, questions about yourself, calculations, creative writing or general explanations. ' +
   'Cite a source by its number in square brackets, for example [1], only if that number is among the results you received; with no results write no numbers. ' +
   "Always answer in the language of the user's last message, whatever language the search results are in."
+
+/** The tool that loads a skill, naming the skills the model can choose from. */
+const skillTool = (list: Skill[]) => ({
+  type: 'function',
+  function: {
+    name: SKILL_TOOL,
+    description:
+      "Load a skill's instructions. Call it before answering when one of the skills fits the request, then follow what it says.",
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', enum: list.map((s) => s.name.trim()), description: 'the skill' },
+      },
+      required: ['name'],
+    },
+  },
+})
+
+/** What the model is told of its skills: each one's name and when to use it. */
+const skillsSystem = (list: Skill[]) =>
+  'You have skills: instructions for particular kinds of tasks. When the request fits one of them, ' +
+  `call ${SKILL_TOOL} with its name before you answer, and follow its instructions. Use a skill ` +
+  'only when it fits; for anything else, answer as usual.\n\nSkills:\n' +
+  list.map((s) => `- ${s.name.trim()}: ${s.description.trim() || 'no description'}`).join('\n')
+
+/** Loads the skill a call names into the reply; answers what the model is given. */
+function useSkill(call: { args: string }, a: Msg, loaded: UsedSkill[]): string {
+  let name = ''
+  try {
+    name = String(JSON.parse(call.args || '{}').name ?? '').trim()
+  } catch {
+    // arguments that are not JSON: no skill is named
+  }
+  const sameName = (s: { name: string }) => s.name.trim().toLowerCase() === name.toLowerCase()
+  if (loaded.some(sameName))
+    return `The skill "${name}" is already loaded: follow its instructions.`
+  const skill = usableSkills().find(sameName)
+  if (!skill) {
+    const names = usableSkills().map((s) => `"${s.name.trim()}"`)
+    return `There is no skill named "${name}". The skills are ${names.join(', ')}.`
+  }
+  const used: UsedSkill = { name: skill.name.trim(), text: skill.text }
+  a.skills = [...(a.skills ?? []), used]
+  loaded.push(used)
+  return skillText(used)
+}
 
 async function runWebTool(call: { name: string; args: string }, a: Msg, signal: AbortSignal) {
   let args: { query?: string; q?: string; url?: string } = {}
@@ -192,13 +250,21 @@ const TITLE =
 const CONTINUE =
   'Your last reply was cut off. Continue it from exactly where it stopped, without repeating anything.'
 
+/** Where the skills loaded before a summary go in the system prompt. */
+const SKILLS_INTRO =
+  'These skills were loaded earlier in the conversation; keep following them where they apply:'
+
 /** The system prompt a request is sent with: the conversation's own, and the summary of what
- * came before message `from`. */
+ * came before message `from`, with the skills loaded there. */
 function systemText(cur: Conv, from: number): string {
   const prompt = findPrompt(cur.promptId)?.text.trim() ?? ''
   const summary = from > 0 ? cur.messages[from]?.summary : undefined
   if (!summary) return prompt
-  return [prompt, SUMMARY_INTRO + '\n\n' + summary].filter(Boolean).join('\n\n')
+  const earlier = skillsIn(cur.messages.slice(0, from))
+  const carried = earlier.length
+    ? SKILLS_INTRO + '\n\n' + earlier.map((s) => `## ${s.name}\n\n${s.text.trim()}`).join('\n\n')
+    : ''
+  return [prompt, SUMMARY_INTRO + '\n\n' + summary, carried].filter(Boolean).join('\n\n')
 }
 
 /**
@@ -222,10 +288,7 @@ async function summarize(cur: Conv, cut: number, model: string, size: number, si
   const body: ChatRequest = {
     model,
     messages: withSystemPrompt(
-      [
-        ...older.map(apiMsg),
-        { role: 'user', content: SUMMARIZE + (from > 0 ? SUMMARIZE_AGAIN : '') },
-      ],
+      [...apiMsgs(older), { role: 'user', content: SUMMARIZE + (from > 0 ? SUMMARIZE_AGAIN : '') }],
       system,
     ),
     temperature: 0.2,
@@ -421,17 +484,37 @@ async function generate(cont: boolean, start: number) {
       (m, k, arr) =>
         !(m.role === 'assistant' && !m.content.trim() && !(cont && k === arr.length - 1)),
     )
-  // Web search: the model gets two tools; each round the page runs its calls against /web/* and
-  // sends the results back. The tools stay in every request, so FLM's prefix cache still matches.
+  // Tools: web search's two, whose calls the page runs against /web/*, and use_skill, which loads
+  // a skill. Each round the page runs the model's calls and sends the results back. The tools
+  // stay in every request, so FLM's prefix cache still matches.
   const webOn = settings.web && !cont
-  let msgs = hist.map(apiMsg)
+  const choices = cont ? [] : usableSkills()
+  const skillsOn = choices.length > 0
+  const toolsOn = webOn || skillsOn
+  let msgs = apiMsgs(hist, from)
+  const toolSystem = [webOn ? webSystem() : '', skillsOn ? skillsSystem(choices) : '']
+    .filter(Boolean)
+    .join('\n\n')
+  if (toolSystem) msgs.unshift({ role: 'system', content: toolSystem })
   if (webOn) {
-    msgs.unshift({ role: 'system', content: webSystem() })
     a.steps = []
     a.sources = []
   }
   msgs = withSystemPrompt(msgs, systemText(cur, from))
   if (cont) msgs.push({ role: 'user', content: CONTINUE })
+  // the skills the conversation has loaded, which needn't load again; and the one the user chose
+  const loaded = skillsIn(cur.messages.slice(0, end))
+  const chosen = cont ? undefined : findSkill(skills.next)
+  if (!cont) {
+    delete a.skills
+    skills.next = null
+  }
+  if (chosen?.name.trim() && chosen.text.trim()) {
+    const used: UsedSkill = { name: chosen.name.trim(), text: chosen.text, chosen: true }
+    a.skills = [used]
+    loaded.push(used)
+    msgs.push(...skillExchange([used], String(end - 1)))
+  }
 
   const body: ChatRequest = {
     model,
@@ -442,8 +525,8 @@ async function generate(cont: boolean, start: number) {
     stream_options: { include_usage: true },
   }
   if (settings.maxTok) body.max_completion_tokens = settings.maxTok
-  if (webOn) {
-    body.tools = WEB_TOOLS
+  if (toolsOn) {
+    body.tools = [...(webOn ? WEB_TOOLS : []), ...(skillsOn ? [skillTool(choices)] : [])]
     body.tool_choice = 'auto'
   }
 
@@ -453,6 +536,7 @@ async function generate(cont: boolean, start: number) {
   let loadS: number | null = null
   let outTotal = 0
   let sawUsage = false
+  let searches = 0
   try {
     for (let round = 0; ; round++) {
       const calls: { id: string; name: string; args: string }[] = []
@@ -506,7 +590,7 @@ async function generate(cont: boolean, start: number) {
         outTotal += usage.completion_tokens ?? 0
       }
       const live = calls.filter((c) => c?.name)
-      if (!(webOn && live.length) || round >= WEB_ROUNDS + 1) break
+      if (!(toolsOn && live.length) || round >= MAX_ROUNDS) break
       // the round as the model wrote it (so FLM's cached prefix still matches), then the results
       body.messages.push({
         role: 'assistant',
@@ -518,12 +602,16 @@ async function generate(cont: boolean, start: number) {
           function: { name: c.name, arguments: c.args || '{}' },
         })),
       })
-      chat.phase = 'searching'
+      const searching = live.some((c) => c.name !== SKILL_TOOL)
+      if (searching) chat.phase = 'searching'
       for (const [i, c] of live.entries()) {
-        const res =
-          round < WEB_ROUNDS
-            ? await runWebTool(c, a, ctl.signal)
-            : 'Search limit reached for this answer: answer now with what you found, citing the sources.'
+        let res: string
+        if (c.name === SKILL_TOOL && skillsOn) res = useSkill(c, a, loaded)
+        else if (!webOn || c.name === SKILL_TOOL) res = `There is no tool named ${c.name}.`
+        else if (searches < WEB_ROUNDS) res = await runWebTool(c, a, ctl.signal)
+        else
+          res =
+            'Search limit reached for this answer: answer now with what you found, citing the sources.'
         body.messages.push({
           role: 'tool',
           tool_call_id: c.id || `call_${round}_${i}`,
@@ -531,6 +619,7 @@ async function generate(cont: boolean, start: number) {
           content: res,
         })
       }
+      if (searching) searches++
       if (a.content && !a.content.endsWith('\n')) a.content += '\n\n'
       chat.phase = 'reading'
     }

@@ -3227,6 +3227,30 @@ async fn store_settings_and_prompts_are_page_only_and_theme_is_in_html() {
         call(&nektar, "GET", prompts, None, &PAGE).await.json(),
         json!([])
     );
+
+    let skills = "/store/skills";
+    let skill = "/store/skills/s";
+    assert_eq!(call(&nektar, "GET", skills, None, &[]).await.status, 403);
+    let body = json!({"name": "Image prompts", "description": "for an image generator",
+                      "text": "Describe the subject, then the light.", "updated": 7});
+    assert_eq!(
+        call(&nektar, "PUT", skill, Some(body.clone()), &PAGE)
+            .await
+            .status,
+        204
+    );
+    assert_eq!(
+        call(&nektar, "GET", skills, None, &PAGE).await.json(),
+        json!([with(body, json!({"id": "s"}))])
+    );
+    assert_eq!(
+        call(&nektar, "DELETE", skill, None, &PAGE).await.status,
+        204
+    );
+    assert_eq!(
+        call(&nektar, "GET", skills, None, &PAGE).await.json(),
+        json!([])
+    );
 }
 
 #[tokio::test]

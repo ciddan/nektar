@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 /// How long a picture may wait for a message that names it: one attached and never sent goes
 /// after this, when a server next opens the store.
 const ABANDONED_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
@@ -36,6 +36,15 @@ const SCHEMA: &str = "
     CREATE TABLE attachment_deletions (hash TEXT PRIMARY KEY NOT NULL);
     CREATE TABLE prompts (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, text TEXT NOT NULL, updated INTEGER NOT NULL);
     CREATE TABLE settings (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+";
+/// From each version to the next: index 0 takes version 1 to 2.
+const MIGRATIONS: [&str; 1] = [SKILLS];
+/// Version 2: the skills a model may load when one fits.
+const SKILLS: &str = "
+    CREATE TABLE skills (
+        id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL,
+        text TEXT NOT NULL, updated INTEGER NOT NULL
+    );
 ";
 
 #[derive(Debug)]
@@ -97,6 +106,18 @@ pub struct Message {
     pub body: Map<String, Value>,
 }
 
+/// What a model may load when a request fits it: its name and when to use it, which the model
+/// always sees, and its instructions, which it reads when it loads it.
+#[derive(Deserialize, Serialize)]
+pub struct Skill {
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub text: String,
+    pub updated: i64,
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct Prompt {
     #[serde(default)]
@@ -144,6 +165,15 @@ impl Store {
         match version {
             0 => {
                 tx.execute_batch(SCHEMA)?;
+                for migration in MIGRATIONS {
+                    tx.execute_batch(migration)?;
+                }
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            }
+            1..SCHEMA_VERSION => {
+                for migration in &MIGRATIONS[(version - 1) as usize..] {
+                    tx.execute_batch(migration)?;
+                }
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
             SCHEMA_VERSION => {}
@@ -496,6 +526,46 @@ impl Store {
         Ok(())
     }
 
+    pub fn skills(&self) -> Result<Vec<Skill>> {
+        let db = self.connect()?;
+        let mut stmt = db.prepare(
+            "SELECT id, name, description, text, updated FROM skills ORDER BY updated DESC, id",
+        )?;
+        Ok(stmt
+            .query_map([], |row| {
+                Ok(Skill {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    description: row.get(2)?,
+                    text: row.get(3)?,
+                    updated: row.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn save_skill(&self, skill: Skill) -> Result<()> {
+        self.connect()?.execute(
+            "INSERT INTO skills (id, name, description, text, updated) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description,
+                 text = excluded.text, updated = excluded.updated",
+            params![
+                skill.id,
+                skill.name,
+                skill.description,
+                skill.text,
+                skill.updated
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_skill(&self, id: &str) -> Result<()> {
+        self.connect()?
+            .execute("DELETE FROM skills WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
     pub fn settings(&self) -> Result<Map<String, Value>> {
         let value: Option<String> = self
             .connect()?
@@ -574,6 +644,41 @@ mod tests {
                 .unwrap(),
             SCHEMA_VERSION + 1
         );
+    }
+
+    #[test]
+    fn a_version_1_store_gains_the_skills_table_and_keeps_its_prompts() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let db = Connection::open(dir.path().join("nektar.db")).unwrap();
+            db.execute_batch(SCHEMA).unwrap();
+            db.execute(
+                "INSERT INTO prompts (id, name, text, updated) VALUES ('p', 'Short', 'Be brief.', 1)",
+                [],
+            )
+            .unwrap();
+            db.pragma_update(None, "user_version", 1).unwrap();
+        }
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(store.prompts().unwrap()[0].text, "Be brief.");
+        store
+            .save_skill(Skill {
+                id: "s".into(),
+                name: "Technical writing".into(),
+                description: "documentation".into(),
+                text: "Write plainly.".into(),
+                updated: 2,
+            })
+            .unwrap();
+        assert_eq!(store.skills().unwrap()[0].name, "Technical writing");
+        let db = store.connect().unwrap();
+        let version: i64 = db
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        // opened again, it is as it was
+        drop(Store::open(dir.path()).unwrap());
+        assert_eq!(store.skills().unwrap().len(), 1);
     }
 
     #[test]

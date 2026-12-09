@@ -1,10 +1,12 @@
 import { PAGE, errorText } from './api'
 import type { Conv, ConvSummary, Msg } from './convs.svelte'
 import type { Prompt } from './prompts.svelte'
+import type { Skill } from './skills.svelte'
 import type { Settings } from './settings.svelte'
 
 export const conversationPath = (id: string) => '/store/conversations/' + encodeURIComponent(id)
 const promptPath = (id: string) => '/store/prompts/' + encodeURIComponent(id)
+const skillPath = (id: string) => '/store/skills/' + encodeURIComponent(id)
 const messagePath = (id: string, position: number) => conversationPath(id) + '/messages/' + position
 export const attachmentPath = (hash: string) => '/store/attachments/' + encodeURIComponent(hash)
 
@@ -45,6 +47,12 @@ export const getPrompts = async (): Promise<Prompt[]> => (await request('/store/
 export const putPrompt = (prompt: Prompt) => write(promptPath(prompt.id), 'PUT', prompt)
 
 export const removePrompt = (id: string) => write(promptPath(id), 'DELETE')
+
+export const getSkills = async (): Promise<Skill[]> => (await request('/store/skills')).json()
+
+export const putSkill = (skill: Skill) => write(skillPath(skill.id), 'PUT', skill)
+
+export const removeSkill = (id: string) => write(skillPath(id), 'DELETE')
 
 export const getSettings = async (): Promise<Partial<Settings>> =>
   (await request('/store/settings')).json()

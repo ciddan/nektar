@@ -17,7 +17,7 @@ use serde_json::json;
 use crate::App;
 use crate::guards::{has_page_header, is_from_page, not_from_page};
 use crate::json::reply;
-use crate::store::{Conversation, Error, Message, Prompt, Store};
+use crate::store::{Conversation, Error, Message, Prompt, Skill, Store};
 
 const MAX_JSON: usize = 64 << 20;
 const MAX_PICTURE: usize = 16 << 20;
@@ -39,6 +39,8 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         .route("/attachments/{hash}", get(attachment))
         .route("/prompts", get(prompts))
         .route("/prompts/{id}", put(save_prompt).delete(delete_prompt))
+        .route("/skills", get(skills))
+        .route("/skills/{id}", put(save_skill).delete(delete_skill))
         .route("/settings", get(settings).put(save_settings))
         .layer(middleware::from_fn_with_state(app, check_page))
 }
@@ -287,6 +289,26 @@ async fn save_prompt(
 
 async fn delete_prompt(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
     saved(app.store.run(move |store| store.delete_prompt(&id)).await)
+}
+
+async fn skills(State(app): State<Arc<App>>) -> Response {
+    result(app.store.run(Store::skills).await)
+}
+
+async fn save_skill(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    write(&app, request, move |store, mut skill: Skill| {
+        skill.id = id;
+        store.save_skill(skill)
+    })
+    .await
+}
+
+async fn delete_skill(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    saved(app.store.run(move |store| store.delete_skill(&id)).await)
 }
 
 async fn settings(State(app): State<Arc<App>>) -> Response {

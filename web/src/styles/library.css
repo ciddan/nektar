@@ -1,0 +1,103 @@
+/* The prompt and skill libraries: a list to search and pick from, and an editor beside it. */
+.library-page {
+  container-type: inline-size;
+}
+.library {
+  display: grid;
+  grid-template-columns: minmax(280px, 2fr) minmax(0, 3fr);
+  gap: 16px;
+  align-items: start;
+}
+.library-list {
+  padding: 8px;
+}
+.library-list__tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px;
+  align-items: center;
+}
+.library-list__tools .navsearch {
+  flex: 1 1 150px;
+  margin: 0;
+}
+.library-list__tools .sbtn {
+  height: 38px;
+}
+.library-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 6px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+}
+.library-row.current {
+  background: var(--surface-2);
+  border-color: var(--line);
+}
+.library-row.current .menu__icon {
+  background: var(--accent-tint);
+  color: var(--accent-text);
+}
+.library-row .menu__item {
+  min-width: 0;
+}
+.library-row .btn-icon {
+  flex: none;
+  width: 30px;
+  height: 30px;
+}
+.library-row__delete:hover {
+  color: var(--del);
+}
+.library-row .menu__text :is(b, small) {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.library-list__empty {
+  margin: 12px;
+}
+.library-list__note {
+  margin: 8px 12px 4px;
+  font-size: 12px;
+}
+.library-editor textarea.area {
+  min-height: 220px;
+}
+.library-editor textarea.area--short {
+  min-height: 0;
+}
+.library-editor__count {
+  margin: 0;
+  text-align: right;
+}
+.library-empty {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 12px;
+  padding: 56px 24px;
+}
+.library-empty p {
+  max-width: 44ch;
+  margin: 0 0 4px;
+}
+.library-delete {
+  color: var(--ink);
+  max-width: min(440px, calc(100vw - 32px));
+  overflow-wrap: anywhere;
+}
+.library-delete::backdrop {
+  background: #0008;
+}
+.library-delete .row {
+  justify-content: flex-end;
+}
+@container (max-width: 730px) {
+  .library {
+    grid-template-columns: 1fr;
+  }
+}

@@ -2,6 +2,7 @@
 // only the open conversation, and those with changes still on their way to the server, hold
 // their messages here. Each change is saved as it's made, in order, and one that fails stays
 // queued until it can be saved (store-writes.svelte.ts).
+import type { UsedSkill } from './skills.svelte'
 import { SvelteMap, SvelteSet } from 'svelte/reactivity'
 import type { Source } from './markdown'
 import { findPrompt } from './prompts.svelte'
@@ -68,6 +69,9 @@ export interface Msg {
   /** On the first message kept when the conversation was compacted: what the messages before it
    * said. The model is sent this in their place. */
   summary?: string
+  /** The skills loaded for this reply, as they were then: the model is sent them again with the
+   * conversation's later turns, and after a summary in its system prompt. */
+  skills?: UsedSkill[]
 }
 
 export interface ConvSummary {

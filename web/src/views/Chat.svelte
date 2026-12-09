@@ -23,10 +23,13 @@
   import PromptPicker from '../lib/PromptPicker.svelte'
   import SummaryDivider from '../lib/SummaryDivider.svelte'
   import { settings } from '../lib/settings.svelte'
+  import { findSkill, skills, usableSkills } from '../lib/skills.svelte'
 
   let text = $state('')
   let pickerOpen = $state(false)
   let plusOpen = $state(false)
+  /** the skill the user chose for the next message */
+  const nextSkill = $derived(findSkill(skills.next))
   let hint = $state('')
   let input: HTMLTextAreaElement | undefined = $state()
   let stage: HTMLDivElement | undefined = $state()
@@ -289,6 +292,24 @@
           <button onclick={() => (settings.reason = !settings.reason)}>
             <Icon name="bulb" size="sm" />Reasoning<small>{settings.reason ? 'On' : 'Off'}</small>
           </button>
+          {#if usableSkills().length}
+            <div class="pop__label">Skill for this message</div>
+            <div class="pop__skills">
+              {#each usableSkills() as skill (skill.id)}
+                <button
+                  aria-pressed={skills.next === skill.id}
+                  title={skill.description}
+                  onclick={() => {
+                    skills.next = skills.next === skill.id ? null : skill.id
+                    input?.focus()
+                  }}
+                >
+                  <Icon name="spark2" size="sm" /><span class="pop__name">{skill.name}</span>
+                  {#if skills.next === skill.id}<Icon name="check" size="sm" />{/if}
+                </button>
+              {/each}
+            </div>
+          {/if}
         </div>
       </span>
       <textarea
@@ -309,6 +330,16 @@
     </div>
   </div>
   <div class="hint">
+    {#if nextSkill}
+      <button
+        class="webchip"
+        title="The reply follows this skill: click to let the model choose"
+        onclick={() => (skills.next = null)}
+      >
+        <Icon name="spark2" size="xs" />{nextSkill.name}<Icon name="x" size="xs" />
+      </button>
+      {#if !(settings.web && engine.webOk)}<span class="spacer"></span>{/if}
+    {/if}
     {#if settings.web && engine.webOk}
       <button class="webchip" title="Web search is on: click to turn it off" onclick={() => (settings.web = false)}>
         <Icon name="search" size="xs" />Web search<Icon name="x" size="xs" />
@@ -574,6 +605,25 @@
     margin: 8px auto 0;
     font-size: 13px;
     color: var(--ink-muted);
+  }
+  .pop__label {
+    padding: 10px 12px 4px;
+    border-top: 1px solid var(--line-soft);
+    margin-top: 4px;
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
+  .pop__skills {
+    max-height: 220px;
+    overflow-y: auto;
+  }
+  .pop__skills button[aria-pressed='true'] {
+    color: var(--accent-text);
+  }
+  .pop__name {
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .webchip {
     display: inline-flex;

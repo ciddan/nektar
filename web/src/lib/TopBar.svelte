@@ -19,7 +19,7 @@
   // a conversation with something in it can be renamed and exported
   const conv = $derived(route.view === 'chat' && store.cur?.messages.length ? store.cur : null)
 
-  const TITLES = { chat: '', prompts: 'Prompts', models: 'Models', monitor: 'Monitor', settings: 'Settings' }
+  const TITLES = { chat: '', prompts: 'Prompts', skills: 'Skills', models: 'Models', monitor: 'Monitor', settings: 'Settings' }
   const title = $derived(route.view === 'chat' ? (store.cur?.title ?? 'New chat') : TITLES[route.view])
 
   const PILL: Record<Phase, { s: string; text: string }> = {

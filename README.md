@@ -51,13 +51,15 @@ loopback port on each launch. Starting it a second time brings the existing wind
 Set `NEKTAR_PORT` when launching the desktop app if an API client such as Codex needs a fixed
 address. The headless server defaults to port 8790.
 
-The desktop app and local browsers share chats, prompts and page preferences through the
+The desktop app and local browsers share chats, prompts, skills and page preferences through the
 server. They live in Nektar's data folder, `$XDG_DATA_HOME/nektar` (`~/.local/share/nektar`):
 `nektar.db`, with pictures in `attachments/`, and llama.cpp's models, each with its run options,
 in `models/`. A picture attached but never sent is deleted a day later. Set `NEKTAR_DATA` to use
 another folder with either binary, or pass `--data-dir` to `nektar-server`; llama.cpp's models
 go with it unless `NEKTAR_LLAMA_MODELS` or Settings name their own folder. The app starts with
 a fresh store when upgrading from a version that kept chats and preferences in browser storage.
+A store this version has opened, which it gave a table for skills, is one an older version
+refuses to open.
 
 A debug build, as `cargo run`, `pnpm --dir web tauri dev` and the tests build, keeps its data in
 `.dev-data/` in the checkout instead, so developing never reads or changes the installed app's
@@ -174,6 +176,8 @@ the `flm` command on `PATH`, in `~/.local/bin` or `~/bin` (or wherever `NEKTAR_F
   The catalog, downloads, and removal also work with `flm serve` stopped. llama.cpp's models are
   downloaded from Hugging Face or registered from GGUF files on this computer, each with its
   run options (context, KV cache, GPU or CPU, speculative decoding, other llama-server options).
+- **Skills**: instructions for one kind of task each, such as writing image prompts or
+  technical documentation, kept in a library beside the system prompts. See [Skills](#skills).
 - **Remote API**: models from an OpenAI-compatible API elsewhere, listed beside the ones on
   this computer.
 - **Responses API** translates `/v1/responses` to chat completions for agents such as Codex.
@@ -277,6 +281,23 @@ On an AMD laptop, a Vulkan build of llama.cpp worked better than ROCm. Build one
 the RAM, too little for a model of 16 GB or more. The kernel parameter `ttm.pages_limit` raises
 that, in 4 KiB pages: `sudo grubby --update-kernel=ALL --args="ttm.pages_limit=6291456
 ttm.page_pool_size=6291456"` allows 24 GiB, after a reboot.
+
+## Skills
+
+A system prompt applies to a whole chat; a skill applies when a message calls for it. Each skill
+has a name, a description of when to use it, and instructions. Every request tells the model
+each skill's name and description, about a line each, and gives it a `use_skill` tool. When a
+message fits a skill, the model calls the tool with its name and gets the instructions back,
+then answers following them. A dozen long skills cost little until one is used.
+
+The reply says which skill it used, and whether the model or you chose it. To choose one
+yourself, which suits a small model that chooses poorly, pick it under "Skill for this message"
+in the message box's **+** menu; it applies to that message.
+
+A loaded skill stays with the conversation: later turns are sent the call that loaded it and
+its instructions, as they were then, before the reply that followed them. When the older
+messages are summarized, the skills loaded in them go into the system prompt after the
+summary. The model needs to handle tool calls, as it does for web search.
 
 ## A remote API
 

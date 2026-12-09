@@ -35,6 +35,18 @@
     <Reasoning {msg} {streaming} />
   {/if}
 
+  {#if msg.skills?.length}
+    <div class="wsteps">
+      {#each msg.skills as skill (skill.name)}
+        <div class="wstep is-ok used-skill">
+          <Icon name="spark2" size="sm" />
+          <span>Uses the skill <b>{skill.name}</b></span>
+          <small>{skill.chosen ? 'chosen by you' : 'chosen by the model'}</small>
+        </div>
+      {/each}
+    </div>
+  {/if}
+
   {#if msg.steps?.length}
     <div class="wsteps">
       {#each msg.steps as step, i (i)}

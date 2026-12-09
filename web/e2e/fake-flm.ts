@@ -122,6 +122,16 @@ export interface ChatMessage {
   role: string
   content: string | { type: string; text?: string; image_url?: { url: string } }[]
   reasoning_content?: string
+  tool_calls?: { id: string; function: { name: string; arguments: string } }[]
+  tool_call_id?: string
+}
+
+/** a tool as a request offers it */
+export interface ChatTool {
+  function: {
+    name: string
+    parameters?: { properties?: Record<string, { enum?: string[] }> }
+  }
 }
 
 /** a chat request as FLM received it, after the backend translated it */
@@ -132,6 +142,7 @@ export interface ChatBody {
   max_tokens?: number
   messages: ChatMessage[]
   stream_options?: { include_usage?: boolean }
+  tools?: ChatTool[]
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -141,6 +152,9 @@ export class FakeFlm {
   readonly titleRequests: ChatBody[] = []
   /** the answer to a request for a title */
   title = ''
+  /** a skill to load: a request that offers use_skill and ends with the user's message gets a
+   * call to it, as a model that chose the skill would make */
+  skillCall: string | null = null
   disconnects = 0
   /** ms between the pieces of a "slow" reply */
   delay = 20
@@ -203,6 +217,10 @@ export class FakeFlm {
         usage: USAGE,
       })
     }
+    const offersSkills = body.tools?.some((t) => t.function.name === 'use_skill')
+    if (this.skillCall && offersSkills && !naming && body.messages.at(-1)?.role === 'user') {
+      return this.callSkill(res, body, this.skillCall)
+    }
     const words = naming
       ? [this.title].filter(Boolean)
       : asked.includes('Summarize the conversation')
@@ -211,6 +229,31 @@ export class FakeFlm {
           ? Array<string>(200).fill('x')
           : ['Hello', ' there', '!']
     await this.stream(res, body, words, slow, asked.includes('long one') ? 'length' : 'stop')
+  }
+
+  /** A reply that only calls use_skill, as FLM streams a tool call. */
+  private callSkill(res: ServerResponse, body: ChatBody, name: string) {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    const send = (data: unknown) =>
+      res.write(`data: ${typeof data === 'string' ? data : JSON.stringify(data)}\n\n`)
+    const chunk = (delta: object, finish: string | null = null) => ({
+      id: 'c1',
+      object: 'chat.completion.chunk',
+      model: body.model,
+      choices: [{ index: 0, delta, finish_reason: finish }],
+    })
+    const call = {
+      index: 0,
+      id: 'call_1',
+      type: 'function',
+      function: { name: 'use_skill', arguments: JSON.stringify({ name }) },
+    }
+    send(chunk({ role: 'assistant', tool_calls: [call] }))
+    send(chunk({}, 'tool_calls'))
+    if (body.stream_options?.include_usage)
+      send({ id: 'c1', object: 'chat.completion.chunk', choices: [], usage: USAGE })
+    send('[DONE]')
+    res.end()
   }
 
   private async stream(

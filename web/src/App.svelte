@@ -17,6 +17,7 @@
   import Models from './views/Models.svelte'
   import Monitor from './views/Monitor.svelte'
   import Prompts from './views/Prompts.svelte'
+  import Skills from './views/Skills.svelte'
   import Settings from './views/Settings.svelte'
 
   let navOpen = $state(false)
@@ -74,6 +75,9 @@
     <section class="view" class:is-active={route.view === 'chat'}><Chat /></section>
     {#if route.view === 'prompts'}
       <section class="view is-active"><Prompts /></section>
+    {/if}
+    {#if route.view === 'skills'}
+      <section class="view is-active"><Skills /></section>
     {/if}
     {#if route.view === 'models'}
       <section class="view is-active"><Models /></section>

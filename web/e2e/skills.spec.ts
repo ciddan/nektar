@@ -1,0 +1,192 @@
+// Skills: instructions for one kind of task each, kept in a library. The model sees their names
+// and descriptions, and loads the one that fits with use_skill; or the user picks one for a
+// message. A loaded skill goes with the conversation's later turns, and survives a summary.
+import { SUMMARY, type ChatBody, type ChatMessage } from './fake-flm'
+import { expect, test } from './fixtures'
+import {
+  TEXT_MODEL,
+  chooseModel,
+  lastReply,
+  openConversation,
+  savedMessages,
+  seedConversations,
+  send,
+  storeRequest,
+} from './helpers'
+
+const IMAGE_SKILL = {
+  name: 'Image prompts',
+  description: 'when the user wants a prompt for an image generator',
+  text: 'Describe the subject first, then the light, then the lens.',
+  updated: 2,
+}
+const WRITING_SKILL = {
+  name: 'Technical writing',
+  description: 'for documentation and how-to guides',
+  text: 'Write short sentences. Name every step.',
+  updated: 1,
+}
+
+/** A question of about 6,700 tokens, by the page's guess: a fifth of the fake models' context. */
+const question = (n: number) => `Question ${n}: ` + 'grow '.repeat(4000)
+
+async function seedSkills(app: string) {
+  await storeRequest(app, '/skills/image', 'PUT', IMAGE_SKILL)
+  await storeRequest(app, '/skills/writing', 'PUT', WRITING_SKILL)
+}
+
+const text = (m: ChatMessage | undefined) => (typeof m?.content === 'string' ? m.content : '')
+const skillTool = (body: ChatBody) => body.tools?.find((t) => t.function.name === 'use_skill')
+/** the messages that load a skill: the call, and the instructions it answered with */
+const loads = (body: ChatBody) =>
+  body.messages.filter(
+    (m) => m.tool_calls?.some((c) => c.function.name === 'use_skill') || m.role === 'tool',
+  )
+
+test('a skill is written in the library and offered to the model', async ({ page, app, flm }) => {
+  await chooseModel(app, TEXT_MODEL)
+  await page.goto(app + '#skills')
+  await page.getByRole('button', { name: 'New skill' }).click()
+  const editor = page.getByRole('region', { name: 'Skill editor' })
+  await editor.getByLabel('Name').fill('Image prompts')
+  // without instructions, the model can't use it
+  await expect(editor).toContainText('needs a name and instructions')
+  await editor.getByLabel('When to use it').fill(IMAGE_SKILL.description)
+  await editor.getByLabel('Instructions').fill(IMAGE_SKILL.text)
+  await expect(editor).not.toContainText('needs a name and instructions')
+  await expect(page.getByRole('region', { name: 'Skills' })).toContainText(IMAGE_SKILL.description)
+
+  // kept on the server
+  await page.reload()
+  await expect(
+    page.getByRole('region', { name: 'Skill editor' }).getByLabel('Instructions'),
+  ).toHaveValue(IMAGE_SKILL.text)
+
+  await page.goto(app)
+  await send(page, 'hello')
+  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  const request = flm.last
+  expect(skillTool(request)?.function.parameters?.properties?.name?.enum).toEqual(['Image prompts'])
+  // the model sees the name and when to use it, not the instructions
+  const system = text(request.messages[0])
+  expect(system).toContain('- Image prompts: when the user wants a prompt for an image generator')
+  expect(JSON.stringify(request.messages)).not.toContain(IMAGE_SKILL.text)
+  await expect(lastReply(page).locator('.used-skill')).toHaveCount(0)
+})
+
+test('the model loads the skill that fits, and later turns keep it', async ({ page, app, flm }) => {
+  await chooseModel(app, TEXT_MODEL)
+  await seedSkills(app)
+  flm.skillCall = 'Image prompts'
+  await page.goto(app)
+  await send(page, 'a cat in the rain')
+  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(lastReply(page).locator('.used-skill')).toHaveText(
+    /Uses the skill Image prompts\s*chosen by the model/,
+  )
+
+  // the call, then the request again with the instructions as its result
+  expect(flm.requests).toHaveLength(2)
+  const answer = flm.requests[1]!.messages.at(-1)!
+  expect(answer.role).toBe('tool')
+  expect(text(answer)).toContain(IMAGE_SKILL.text)
+
+  // the next turn is sent the load again, before the reply that followed it
+  flm.skillCall = null
+  await send(page, 'now a dog')
+  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  const later = flm.last
+  const [call, result] = loads(later)
+  expect(call!.tool_calls![0]!.function.arguments).toBe('{"name":"Image prompts"}')
+  expect(text(result)).toContain(IMAGE_SKILL.text)
+  const roles = later.messages.map((m) => m.role)
+  expect(roles.slice(1)).toEqual(['user', 'assistant', 'tool', 'assistant', 'user'])
+
+  // asked to load it again, the model is told it has it
+  flm.skillCall = 'Image prompts'
+  await send(page, 'and a bird')
+  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  expect(text(flm.last.messages.at(-1))).toContain('already loaded')
+  await expect(lastReply(page).locator('.used-skill')).toHaveCount(0)
+
+  // saved with its reply
+  await page.reload()
+  await openConversation(page, 'a cat in the rain')
+  await expect(page.locator('.used-skill')).toHaveCount(1)
+})
+
+test('a skill picked for a message is loaded before the model answers', async ({
+  page,
+  app,
+  flm,
+}) => {
+  await chooseModel(app, TEXT_MODEL)
+  await seedSkills(app)
+  await page.goto(app)
+  await page.getByRole('button', { name: 'Options' }).click()
+  await page.locator('.pop.open').getByRole('button', { name: 'Technical writing' }).click()
+  const chip = page.locator('.hint .webchip', { hasText: 'Technical writing' })
+  await expect(chip).toBeVisible()
+
+  await send(page, 'How do I install it?')
+  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(lastReply(page).locator('.used-skill')).toHaveText(
+    /Uses the skill Technical writing\s*chosen by you/,
+  )
+  // one request, with the load already in it, after the question
+  expect(flm.requests).toHaveLength(1)
+  const roles = flm.last.messages.map((m) => m.role)
+  expect(roles.slice(-3)).toEqual(['user', 'assistant', 'tool'])
+  expect(text(flm.last.messages.at(-1))).toContain(WRITING_SKILL.text)
+  // for that message only
+  await expect(chip).toHaveCount(0)
+})
+
+test('a skill loaded before a summary goes on in the system prompt', async ({ page, app, flm }) => {
+  await chooseModel(app, TEXT_MODEL)
+  await seedSkills(app)
+  // four questions of about 6,700 tokens each, by the page's guess: the next turn summarizes
+  const used = { name: IMAGE_SKILL.name, text: IMAGE_SKILL.text }
+  await seedConversations(app, [
+    {
+      id: 'posters',
+      title: 'Posters',
+      created: 1,
+      messages: [1, 2, 3, 4].flatMap((n) => [
+        { role: 'user', content: question(n) },
+        {
+          role: 'assistant',
+          content: `Answer ${n}`,
+          finish: 'stop',
+          ...(n === 1 ? { skills: [used] } : {}),
+        },
+      ]),
+    },
+  ])
+  await page.goto(app)
+  await openConversation(page, 'Posters')
+  await send(page, 'One more?')
+  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+
+  const [summary, turn] = flm.requests
+  // the summary is asked for with the load where it happened
+  expect(text(loads(summary!)[1])).toContain(IMAGE_SKILL.text)
+  // and the turn, without that message, has it in the system prompt
+  const system = text(turn!.messages[0])
+  expect(system).toContain(SUMMARY)
+  expect(system).toContain('These skills were loaded earlier in the conversation')
+  expect(system).toContain(`## Image prompts\n\n${IMAGE_SKILL.text}`)
+  expect(loads(turn!)).toHaveLength(0)
+  const saved = (await savedMessages(app, 'Posters')) as { skills?: unknown }[]
+  expect(saved[1]!.skills).toEqual([used])
+})
+
+test('without skills, the model is offered no tools', async ({ page, app, flm }) => {
+  await chooseModel(app, TEXT_MODEL)
+  await page.goto(app)
+  await send(page, 'hello')
+  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  expect(flm.last.tools).toBeUndefined()
+  await page.getByRole('button', { name: 'Options' }).click()
+  await expect(page.locator('.pop.open')).not.toContainText('Skill for this message')
+})

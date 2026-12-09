@@ -42,7 +42,9 @@ export const guessTokens = (text: string) => Math.ceil(text.length / CHARS_PER_T
 function guessMessage(m: Msg): number {
   const reasoning = m.role === 'assistant' ? (m.reasoning ?? '') : ''
   const pictures = m.images?.length && readsImages() ? m.images.length * IMAGE_TOKENS : 0
-  return guessTokens(msgText(m) + reasoning) + pictures
+  // the skills it loaded go with it
+  const skills = m.skills?.map((s) => s.name + s.text).join('') ?? ''
+  return guessTokens(msgText(m) + reasoning + skills) + pictures
 }
 
 /** A guess at the tokens messages take when they are sent. */
