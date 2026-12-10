@@ -31,11 +31,14 @@ function docFrom(value: unknown): Doc | null {
   return { name: value.name, text: text(value.text) ?? NO_TEXT, ...(pages ? { pages } : {}) }
 }
 
-/** The messages of the file, checked, with their pictures still as data URLs. */
+/** The messages of the file, checked, each following the one before, with their pictures still
+ * as data URLs. */
 function messagesFrom(value: unknown): { msg: Msg; pictures: unknown[] }[] {
   if (!Array.isArray(value) || !value.length)
     throw new ImportError('The file has no messages to import.')
-  return value.map((m) => {
+  const now = Date.now()
+  let parent: string | null = null
+  return value.map((m, i) => {
     const content = isRecord(m) ? text(m.content) : undefined
     if (!isRecord(m) || (m.role !== 'user' && m.role !== 'assistant') || content === undefined)
       throw new ImportError('The file has a message Nektar can’t read.')
@@ -44,11 +47,15 @@ function messagesFrom(value: unknown): { msg: Msg; pictures: unknown[] }[] {
       ? m.documents.map(docFrom).filter((d): d is Doc => d !== null)
       : []
     const msg: Msg = {
+      id: crypto.randomUUID(),
+      parent,
+      created: now + i,
       role: m.role,
       content,
       ...(reasoning ? { reasoning } : {}),
       ...(docs.length ? { docs } : {}),
     }
+    parent = msg.id
     return { msg, pictures: Array.isArray(m.images) ? m.images : [] }
   })
 }
@@ -89,5 +96,6 @@ export async function importJson(file: File): Promise<Conv> {
     updated: now,
     promptId: promptFrom(body.systemPrompt),
     messages,
+    branches: [],
   }
 }

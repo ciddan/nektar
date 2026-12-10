@@ -10,42 +10,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-const SCHEMA_VERSION: i64 = 2;
+/// The migrations, in migrations/, each taking the store from one version to the next: the
+/// first makes version 1 of an empty database. SQLite's `user_version` holds the version a store
+/// is at, and opening it runs the ones it hasn't had, in one transaction. A migration, once
+/// released, is never changed: a new one follows it.
+const MIGRATIONS: [&str; 3] = [
+    include_str!("../migrations/001_initial.sql"),
+    include_str!("../migrations/002_skills.sql"),
+    include_str!("../migrations/003_tree.sql"),
+];
+const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 /// How long a picture may wait for a message that names it: one attached and never sent goes
 /// after this, when a server next opens the store.
 const ABANDONED_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
-const SCHEMA: &str = "
-    CREATE TABLE conversations (
-        id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, created INTEGER NOT NULL,
-        updated INTEGER NOT NULL, prompt_id TEXT
-    );
-    CREATE INDEX conversations_updated ON conversations(updated DESC, id);
-    CREATE TABLE messages (
-        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-        position INTEGER NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, body TEXT NOT NULL,
-        PRIMARY KEY (conversation_id, position)
-    );
-    CREATE TABLE attachments (hash TEXT PRIMARY KEY NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL);
-    CREATE TABLE message_attachments (
-        conversation_id TEXT NOT NULL, position INTEGER NOT NULL,
-        hash TEXT NOT NULL REFERENCES attachments(hash),
-        PRIMARY KEY (conversation_id, position, hash),
-        FOREIGN KEY (conversation_id, position) REFERENCES messages(conversation_id, position) ON DELETE CASCADE
-    );
-    CREATE INDEX message_attachments_hash ON message_attachments(hash);
-    CREATE TABLE attachment_deletions (hash TEXT PRIMARY KEY NOT NULL);
-    CREATE TABLE prompts (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, text TEXT NOT NULL, updated INTEGER NOT NULL);
-    CREATE TABLE settings (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
-";
-/// From each version to the next: index 0 takes version 1 to 2.
-const MIGRATIONS: [&str; 1] = [SKILLS];
-/// Version 2: the skills a model may load when one fits.
-const SKILLS: &str = "
-    CREATE TABLE skills (
-        id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL,
-        text TEXT NOT NULL, updated INTEGER NOT NULL
-    );
-";
 
 #[derive(Debug)]
 pub enum Error {
@@ -96,10 +73,21 @@ pub struct Conversation {
     pub created: i64,
     pub updated: i64,
     pub prompt_id: Option<String>,
+    /// the last message of the branch shown
+    #[serde(default)]
+    pub leaf: Option<String>,
 }
 
+/// A message in a conversation's tree: `parent` is the message it follows, None for a first one.
 #[derive(Deserialize, Serialize)]
 pub struct Message {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// when it was first saved, in milliseconds: siblings are in this order
+    #[serde(default)]
+    pub created: i64,
     pub role: String,
     pub content: String,
     #[serde(flatten)]
@@ -134,6 +122,7 @@ fn conversation(row: &Row<'_>) -> rusqlite::Result<Conversation> {
         created: row.get(2)?,
         updated: row.get(3)?,
         prompt_id: row.get(4)?,
+        leaf: row.get(5)?,
     })
 }
 
@@ -142,6 +131,87 @@ pub fn valid_hash(hash: &str) -> bool {
         && hash
             .bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+/// A message id the page made: a UUID, or `m<position>` from before conversations were trees.
+fn valid_message_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+}
+
+fn images_of(body: &Map<String, Value>) -> Result<Vec<&str>> {
+    match body.get("images") {
+        None => Ok(Vec::new()),
+        Some(Value::Array(images)) => images
+            .iter()
+            .map(|image| {
+                image
+                    .as_str()
+                    .filter(|hash| valid_hash(hash))
+                    .ok_or(Error::Invalid("Invalid attachment hash."))
+            })
+            .collect(),
+        _ => Err(Error::Invalid("Expected an array of attachment hashes.")),
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+/// The branch from the first message to `leaf`, taken out of `messages`. Without a leaf that is
+/// one of them: the branch to the newest message.
+fn branch(messages: &mut Vec<Message>, leaf: Option<&str>) -> Vec<Message> {
+    let newest = messages
+        .iter()
+        .max_by_key(|m| m.created)
+        .map(|m| m.id.clone());
+    let mut next = leaf
+        .filter(|leaf| messages.iter().any(|m| m.id == *leaf))
+        .map(str::to_owned)
+        .or(newest);
+    let mut path = Vec::new();
+    while let Some(id) = next {
+        let Some(at) = messages.iter().position(|m| m.id == id) else {
+            break;
+        };
+        let message = messages.swap_remove(at);
+        next = message.parent.clone();
+        path.push(message);
+    }
+    path.reverse();
+    path
+}
+
+/// Which part of the shown branch a fork copies.
+#[derive(Deserialize, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum ForkMode {
+    /// from the first message to the chosen one
+    To,
+    /// from the chosen message to the branch's last
+    From,
+}
+
+#[derive(Deserialize)]
+pub struct Fork {
+    /// the new conversation's id, which the page makes
+    pub into: String,
+    pub title: String,
+    /// the message the fork is made at
+    pub message: String,
+    /// the shown branch's last message, as the page has it
+    #[serde(default)]
+    pub leaf: Option<String>,
+    pub mode: ForkMode,
+    /// for "from": what the messages before it said, to start the new conversation with
+    #[serde(default)]
+    pub summary: Option<String>,
 }
 
 impl Store {
@@ -160,18 +230,12 @@ impl Store {
             attachments,
         };
         let mut db = store.connect()?;
+        store.back_up_before_migrating(&db)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
         match version {
-            0 => {
-                tx.execute_batch(SCHEMA)?;
-                for migration in MIGRATIONS {
-                    tx.execute_batch(migration)?;
-                }
-                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-            }
-            1..SCHEMA_VERSION => {
-                for migration in &MIGRATIONS[(version - 1) as usize..] {
+            0..SCHEMA_VERSION => {
+                for migration in &MIGRATIONS[version as usize..] {
                     tx.execute_batch(migration)?;
                 }
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -193,6 +257,27 @@ impl Store {
         Ok(store)
     }
 
+    /// Before a store that has data is migrated, a copy of it as it was, beside it: `nektar.db.v2`
+    /// before version 2 becomes 3. Made once; a later start leaves it. A copy another server
+    /// made meanwhile will do. Without a copy, the store isn't migrated.
+    fn back_up_before_migrating(&self, db: &Connection) -> Result<()> {
+        let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version == 0 || version >= SCHEMA_VERSION {
+            return Ok(());
+        }
+        let backup = self.database.with_extension(format!("db.v{version}"));
+        if backup.exists() {
+            return Ok(());
+        }
+        let path = backup
+            .to_str()
+            .ok_or_else(|| io::Error::other("the data folder's path isn't UTF-8"))?;
+        match db.execute("VACUUM INTO ?1", [path]) {
+            Err(_) if backup.exists() => Ok(()),
+            result => Ok(result.map(drop)?),
+        }
+    }
+
     fn connect(&self) -> Result<Connection> {
         let db = Connection::open(&self.database)?;
         db.busy_timeout(Duration::from_secs(5))?;
@@ -211,7 +296,7 @@ impl Store {
     pub fn conversations(&self, query: Option<&str>) -> Result<Vec<Conversation>> {
         let db = self.connect()?;
         let mut stmt = db.prepare(
-            "SELECT id, title, created, updated, prompt_id FROM conversations AS c
+            "SELECT id, title, created, updated, prompt_id, leaf_id FROM conversations AS c
              WHERE ?1 IS NULL OR c.title LIKE ?1 ESCAPE '!'
                 OR EXISTS (SELECT 1 FROM messages AS m WHERE m.conversation_id = c.id
                            AND m.content LIKE ?1 ESCAPE '!')
@@ -233,97 +318,125 @@ impl Store {
         let tx = db.transaction()?;
         let conversation = tx
             .query_row(
-                "SELECT id, title, created, updated, prompt_id FROM conversations WHERE id = ?1",
+                "SELECT id, title, created, updated, prompt_id, leaf_id FROM conversations WHERE id = ?1",
                 [id],
                 conversation,
             )
             .optional()?
             .ok_or(Error::Missing("Conversation not found."))?;
-        let mut stmt = tx.prepare(
-            "SELECT role, content, body FROM messages WHERE conversation_id = ?1 ORDER BY position",
-        )?;
-        let messages = stmt
-            .query_map([id], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
-            })?
-            .map(|row| {
-                let (role, content, body) = row?;
-                Ok(Message {
-                    role,
-                    content,
-                    body: serde_json::from_str(&body)?,
-                })
-            })
-            .collect::<Result<_>>()?;
+        let messages = Self::messages(&tx, id)?;
         Ok((conversation, messages))
+    }
+
+    /// A conversation's messages, every branch's, oldest first.
+    fn messages(db: &Connection, id: &str) -> Result<Vec<Message>> {
+        let mut stmt = db.prepare(
+            "SELECT id, parent_id, created, role, content, body FROM messages
+             WHERE conversation_id = ?1 ORDER BY created, id",
+        )?;
+        stmt.query_map([id], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        })?
+        .map(|row| {
+            let (id, parent, created, role, content, body) = row?;
+            Ok(Message {
+                id,
+                parent,
+                created,
+                role,
+                content,
+                body: serde_json::from_str(&body)?,
+            })
+        })
+        .collect()
     }
 
     pub fn save_conversation(&self, entry: Conversation) -> Result<()> {
         self.connect()?.execute(
-            "INSERT INTO conversations (id, title, created, updated, prompt_id) VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO conversations (id, title, created, updated, prompt_id, leaf_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(id) DO UPDATE SET title = excluded.title,
-                 updated = MAX(conversations.updated, excluded.updated), prompt_id = excluded.prompt_id",
-            params![entry.id, entry.title, entry.created, entry.updated, entry.prompt_id],
+                 updated = MAX(conversations.updated, excluded.updated), prompt_id = excluded.prompt_id,
+                 leaf_id = excluded.leaf_id",
+            params![entry.id, entry.title, entry.created, entry.updated, entry.prompt_id, entry.leaf],
         )?;
         Ok(())
     }
 
-    /// Replaces a position and truncates its suffix. An append must follow the existing turns.
-    pub fn save_message(&self, id: &str, position: i64, message: Message) -> Result<()> {
-        if position < 0 || !matches!(message.role.as_str(), "user" | "assistant") {
-            return Err(Error::Invalid("Invalid message role or position."));
+    /// Saves a message, new or edited, under its parent. Nothing else in the tree changes. A
+    /// message keeps the parent it was first saved with.
+    pub fn save_message(&self, id: &str, message: Message) -> Result<()> {
+        if !matches!(message.role.as_str(), "user" | "assistant") {
+            return Err(Error::Invalid("Invalid message role."));
         }
-        let images = match message.body.get("images") {
-            None => Vec::new(),
-            Some(Value::Array(images)) => images
-                .iter()
-                .map(|image| {
-                    image
-                        .as_str()
-                        .filter(|hash| valid_hash(hash))
-                        .ok_or(Error::Invalid("Invalid attachment hash."))
-                })
-                .collect::<Result<Vec<_>>>()?,
-            _ => return Err(Error::Invalid("Expected an array of attachment hashes.")),
-        };
+        if !valid_message_id(&message.id) {
+            return Err(Error::Invalid("Invalid message id."));
+        }
+        let images = images_of(&message.body)?;
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let updated = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as i64;
-        if tx.execute(
-            "UPDATE conversations SET updated = MAX(updated, ?1) WHERE id = ?2",
-            params![updated, id],
-        )? == 0
+        let now = now_ms();
+        Self::touch(&tx, id, now)?;
+        if let Some(parent) = &message.parent
+            && (parent == &message.id || !Self::has_message(&tx, id, parent)?)
         {
-            return Err(Error::Missing("Conversation not found."));
-        }
-        if position > 0 && !tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM messages WHERE conversation_id = ?1 AND position = ?2)",
-            params![id, position - 1], |row| row.get::<_, bool>(0),
-        )? {
-            return Err(Error::Invalid("Message positions must be consecutive."));
+            return Err(Error::Missing("The message's parent was not found."));
         }
         for hash in &images {
             if !Self::has_attachment(&tx, hash)? {
                 return Err(Error::Missing("Attachment not found."));
             }
         }
+        let parent: Option<Option<String>> = tx
+            .query_row(
+                "SELECT parent_id FROM messages WHERE conversation_id = ?1 AND id = ?2",
+                params![id, message.id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if parent.is_some_and(|parent| parent != message.parent) {
+            return Err(Error::Invalid(
+                "A message keeps the parent it was saved with.",
+            ));
+        }
 
-        let old_images = Self::message_attachments(&tx, id, position)?;
+        let old_images = Self::message_attachments(&tx, id, Some(&message.id))?;
+        let created = if message.created > 0 {
+            message.created
+        } else {
+            now
+        };
         tx.execute(
-            "DELETE FROM messages WHERE conversation_id = ?1 AND position >= ?2",
-            params![id, position],
+            "INSERT INTO messages (conversation_id, id, parent_id, created, role, content, body)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(conversation_id, id) DO UPDATE SET
+                 role = excluded.role, content = excluded.content, body = excluded.body",
+            params![
+                id,
+                message.id,
+                message.parent,
+                created,
+                message.role,
+                message.content,
+                serde_json::to_string(&message.body)?
+            ],
         )?;
         tx.execute(
-            "INSERT INTO messages (conversation_id, position, role, content, body) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id, position, message.role, message.content, serde_json::to_string(&message.body)?],
+            "DELETE FROM message_attachments WHERE conversation_id = ?1 AND message_id = ?2",
+            params![id, message.id],
         )?;
         for hash in images {
             tx.execute(
-                "INSERT OR IGNORE INTO message_attachments (conversation_id, position, hash) VALUES (?1, ?2, ?3)",
-                params![id, position, hash],
+                "INSERT OR IGNORE INTO message_attachments (conversation_id, message_id, hash)
+                 VALUES (?1, ?2, ?3)",
+                params![id, message.id, hash],
             )?;
         }
         Self::queue_unused_files(&tx, &old_images)?;
@@ -334,12 +447,12 @@ impl Store {
         Ok(())
     }
 
-    /// Saves the reader's preference without rewriting the turn or deleting its suffix.
-    pub fn save_reasoning_open(&self, id: &str, position: i64, open: bool) -> Result<()> {
+    /// Saves the reader's preference without rewriting the turn.
+    pub fn save_reasoning_open(&self, id: &str, message: &str, open: bool) -> Result<()> {
         let count = self.connect()?.execute(
             "UPDATE messages SET body = json_set(body, '$.thinkOpen', json(?1))
-             WHERE conversation_id = ?2 AND position = ?3 AND role = 'assistant'",
-            params![if open { "true" } else { "false" }, id, position],
+             WHERE conversation_id = ?2 AND id = ?3 AND role = 'assistant'",
+            params![if open { "true" } else { "false" }, id, message],
         )?;
         if count == 0 {
             return Err(Error::Missing("Message not found."));
@@ -347,10 +460,142 @@ impl Store {
         Ok(())
     }
 
+    /// Deletes one message. The messages that followed it follow its parent instead, and a
+    /// summary on it, of the messages before it, goes to each of them that has none. When it was
+    /// the shown branch's last message, the branch shown ends at its parent.
+    pub fn delete_message(&self, id: &str, message: &str) -> Result<()> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (parent, body): (Option<String>, String) = tx
+            .query_row(
+                "SELECT parent_id, body FROM messages WHERE conversation_id = ?1 AND id = ?2",
+                params![id, message],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or(Error::Missing("Message not found."))?;
+        let body: Map<String, Value> = serde_json::from_str(&body)?;
+        if let Some(summary) = body.get("summary").filter(|summary| summary.is_string()) {
+            tx.execute(
+                "UPDATE messages SET body = json_set(body, '$.summary', ?1)
+                 WHERE conversation_id = ?2 AND parent_id = ?3
+                     AND json_extract(body, '$.summary') IS NULL",
+                params![summary.as_str(), id, message],
+            )?;
+        }
+        tx.execute(
+            "UPDATE messages SET parent_id = ?1 WHERE conversation_id = ?2 AND parent_id = ?3",
+            params![parent, id, message],
+        )?;
+        tx.execute(
+            "UPDATE conversations SET leaf_id = ?1 WHERE id = ?2 AND leaf_id = ?3",
+            params![parent, id, message],
+        )?;
+        let old_images = Self::message_attachments(&tx, id, Some(message))?;
+        tx.execute(
+            "DELETE FROM messages WHERE conversation_id = ?1 AND id = ?2",
+            params![id, message],
+        )?;
+        Self::touch(&tx, id, now_ms())?;
+        Self::queue_unused_files(&tx, &old_images)?;
+        tx.commit()?;
+        if !old_images.is_empty() {
+            self.remove_files(&mut db);
+        }
+        Ok(())
+    }
+
+    /// Copies part of a conversation's shown branch into a new conversation, `fork.into`, and
+    /// answers it. "to": from the first message to `fork.message`; "from": from `fork.message`
+    /// to the branch's last, with `fork.summary` of what came before it, or none. Pictures are
+    /// shared, not copied.
+    pub fn fork(&self, id: &str, fork: Fork) -> Result<(Conversation, Vec<Message>)> {
+        if fork.into.is_empty() || fork.into == id {
+            return Err(Error::Invalid("A fork needs a new conversation id."));
+        }
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let source = tx
+            .query_row(
+                "SELECT id, title, created, updated, prompt_id, leaf_id FROM conversations WHERE id = ?1",
+                [id],
+                conversation,
+            )
+            .optional()?
+            .ok_or(Error::Missing("Conversation not found."))?;
+        if Self::has_conversation(&tx, &fork.into)? {
+            return Err(Error::Invalid("That conversation already exists."));
+        }
+        let mut messages = Self::messages(&tx, id)?;
+        let leaf = fork.leaf.or(source.leaf);
+        let path = branch(&mut messages, leaf.as_deref());
+        let at = path
+            .iter()
+            .position(|m| m.id == fork.message)
+            .ok_or(Error::Missing("The message isn't on the shown branch."))?;
+        let mut kept = match fork.mode {
+            ForkMode::To => path.into_iter().take(at + 1).collect::<Vec<_>>(),
+            ForkMode::From => path.into_iter().skip(at).collect(),
+        };
+        if fork.mode == ForkMode::From {
+            let first = &mut kept[0];
+            first.parent = None;
+            match fork.summary.filter(|summary| !summary.trim().is_empty()) {
+                Some(summary) => first.body.insert("summary".into(), summary.into()),
+                None => first.body.remove("summary"),
+            };
+        }
+
+        let now = now_ms();
+        let copy = Conversation {
+            id: fork.into,
+            title: fork.title,
+            created: now,
+            updated: now,
+            prompt_id: source.prompt_id,
+            leaf: kept.last().map(|m| m.id.clone()),
+        };
+        tx.execute(
+            "INSERT INTO conversations (id, title, created, updated, prompt_id, leaf_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                copy.id,
+                copy.title,
+                copy.created,
+                copy.updated,
+                copy.prompt_id,
+                copy.leaf
+            ],
+        )?;
+        for message in &kept {
+            tx.execute(
+                "INSERT INTO messages (conversation_id, id, parent_id, created, role, content, body)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    copy.id,
+                    message.id,
+                    message.parent,
+                    message.created,
+                    message.role,
+                    message.content,
+                    serde_json::to_string(&message.body)?
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO message_attachments (conversation_id, message_id, hash)
+                 SELECT ?1, message_id, hash FROM message_attachments
+                 WHERE conversation_id = ?2 AND message_id = ?3",
+                params![copy.id, id, message.id],
+            )?;
+        }
+        tx.commit()?;
+        Ok((copy, kept))
+    }
+
     pub fn delete_conversation(&self, id: &str) -> Result<()> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let old_images = Self::message_attachments(&tx, id, 0)?;
+        let old_images = Self::message_attachments(&tx, id, None)?;
         tx.execute("DELETE FROM conversations WHERE id = ?1", [id])?;
         Self::queue_unused_files(&tx, &old_images)?;
         tx.commit()?;
@@ -358,12 +603,46 @@ impl Store {
         Ok(())
     }
 
-    fn message_attachments(db: &Connection, id: &str, from: i64) -> Result<Vec<String>> {
+    /// Marks a conversation changed, or answers that there is none.
+    fn touch(db: &Connection, id: &str, now: i64) -> Result<()> {
+        if db.execute(
+            "UPDATE conversations SET updated = MAX(updated, ?1) WHERE id = ?2",
+            params![now, id],
+        )? == 0
+        {
+            return Err(Error::Missing("Conversation not found."));
+        }
+        Ok(())
+    }
+
+    fn has_conversation(db: &Connection, id: &str) -> Result<bool> {
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversations WHERE id = ?1)",
+            [id],
+            |row| row.get(0),
+        )?)
+    }
+
+    fn has_message(db: &Connection, id: &str, message: &str) -> Result<bool> {
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE conversation_id = ?1 AND id = ?2)",
+            params![id, message],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// The pictures a conversation's messages name: one message's, or all of them.
+    fn message_attachments(
+        db: &Connection,
+        id: &str,
+        message: Option<&str>,
+    ) -> Result<Vec<String>> {
         let mut stmt = db.prepare(
-            "SELECT DISTINCT hash FROM message_attachments WHERE conversation_id = ?1 AND position >= ?2",
+            "SELECT DISTINCT hash FROM message_attachments
+             WHERE conversation_id = ?1 AND (?2 IS NULL OR message_id = ?2)",
         )?;
         Ok(stmt
-            .query_map(params![id, from], |row| row.get(0))?
+            .query_map(params![id, message], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?)
     }
 
@@ -603,12 +882,30 @@ mod tests {
             created: 1,
             updated: 1,
             prompt_id: None,
+            leaf: None,
         }
     }
 
-    fn message(content: &str, images: &[&str]) -> Message {
-        serde_json::from_value(json!({"role": "user", "content": content, "images": images}))
-            .unwrap()
+    fn message(id: &str, parent: Option<&str>, content: &str, images: &[&str]) -> Message {
+        serde_json::from_value(json!({"id": id, "parent": parent, "role": "user",
+                                      "content": content, "images": images}))
+        .unwrap()
+    }
+
+    /// Saves messages each following the one before.
+    fn save_line(store: &Store, id: &str, contents: &[&str]) {
+        let mut parent = None;
+        for (i, content) in contents.iter().enumerate() {
+            let mid = format!("{id}-{i}");
+            store
+                .save_message(id, message(&mid, parent.as_deref(), content, &[]))
+                .unwrap();
+            parent = Some(mid);
+        }
+    }
+
+    fn contents(messages: &[Message]) -> Vec<&str> {
+        messages.iter().map(|m| m.content.as_str()).collect()
     }
 
     #[test]
@@ -651,7 +948,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         {
             let db = Connection::open(dir.path().join("nektar.db")).unwrap();
-            db.execute_batch(SCHEMA).unwrap();
+            db.execute_batch(MIGRATIONS[0]).unwrap();
             db.execute(
                 "INSERT INTO prompts (id, name, text, updated) VALUES ('p', 'Short', 'Be brief.', 1)",
                 [],
@@ -661,6 +958,7 @@ mod tests {
         }
         let store = Store::open(dir.path()).unwrap();
         assert_eq!(store.prompts().unwrap()[0].text, "Be brief.");
+        assert!(dir.path().join("nektar.db.v1").exists(), "a copy from before");
         store
             .save_skill(Skill {
                 id: "s".into(),
@@ -682,37 +980,250 @@ mod tests {
     }
 
     #[test]
-    fn replacing_a_position_drops_only_its_suffix() {
+    fn a_version_2_store_becomes_a_tree_and_keeps_a_copy_of_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let hash = "a".repeat(64);
+        {
+            let db = Connection::open(dir.path().join("nektar.db")).unwrap();
+            db.execute_batch(MIGRATIONS[0]).unwrap();
+            db.execute_batch(MIGRATIONS[1]).unwrap();
+            db.execute_batch(&format!(
+                "INSERT INTO conversations VALUES ('chat', 'Chat', 1000, 1000, NULL);
+                 INSERT INTO conversations VALUES ('empty', 'Empty', 1000, 1000, NULL);
+                 INSERT INTO messages VALUES ('chat', 0, 'user', 'Look', '{{\"images\":[\"{hash}\"]}}');
+                 INSERT INTO messages VALUES ('chat', 1, 'assistant', 'A bird', '{{}}');
+                 INSERT INTO messages VALUES ('chat', 2, 'user', 'Which?', '{{\"summary\":\"Before\"}}');
+                 INSERT INTO attachments VALUES ('{hash}', 'image/jpeg', 4);
+                 INSERT INTO message_attachments VALUES ('chat', 0, '{hash}');"
+            ))
+            .unwrap();
+            fs::create_dir_all(dir.path().join("attachments")).unwrap();
+            fs::write(dir.path().join("attachments").join(&hash), b"bird").unwrap();
+            db.pragma_update(None, "user_version", 2).unwrap();
+        }
+
+        let store = Store::open(dir.path()).unwrap();
+        let (chat, messages) = store.conversation("chat").unwrap();
+        assert_eq!(chat.leaf.as_deref(), Some("m2"));
+        let tree: Vec<_> = messages
+            .iter()
+            .map(|m| (m.id.as_str(), m.parent.as_deref(), m.content.as_str()))
+            .collect();
+        assert_eq!(
+            tree,
+            [
+                ("m0", None, "Look"),
+                ("m1", Some("m0"), "A bird"),
+                ("m2", Some("m1"), "Which?")
+            ]
+        );
+        assert_eq!(messages[2].body["summary"], "Before");
+        assert_eq!(store.conversation("empty").unwrap().0.leaf, None);
+        // the picture is still named by its message
+        let reopened = Store::open(dir.path()).unwrap();
+        assert_eq!(reopened.attachment(&hash).unwrap().1, b"bird");
+
+        // the copy is the database as it was, and a later start leaves it
+        let copy = dir.path().join("nektar.db.v2");
+        let old = Connection::open(&copy).unwrap();
+        let version: i64 = old
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+        let count: i64 = old
+            .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 3);
+        drop(old);
+        assert!(copy.exists());
+        let fresh = tempfile::tempdir().unwrap();
+        Store::open(fresh.path()).unwrap();
+        assert!(
+            !fresh.path().join("nektar.db.v2").exists(),
+            "a new store has nothing to copy"
+        );
+    }
+
+    #[test]
+    fn a_message_is_saved_and_edited_in_its_place_in_the_tree() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store.save_conversation(chat("chat")).unwrap();
-        let hash = store.upload("image/jpeg", b"picture one").unwrap();
-        let images = [hash.as_str()];
-        for (i, text) in ["keep", "replace", "drop"].into_iter().enumerate() {
-            store
-                .save_message(
-                    "chat",
-                    i as i64,
-                    message(text, if i == 2 { &images } else { &[] }),
-                )
-                .unwrap();
-        }
-        let missing: &str = &"1".repeat(64);
-        assert!(matches!(
-            store.save_message("chat", 1, message("invalid", &[missing])),
-            Err(Error::Missing(_))
-        ));
-        assert_eq!(store.conversation("chat").unwrap().1.len(), 3);
-        store.save_message("chat", 1, message("new", &[])).unwrap();
+        save_line(&store, "chat", &["question", "answer", "next"]);
+        // another answer beside the first, and the first edited: nothing else changes
+        store
+            .save_message(
+                "chat",
+                message("again", Some("chat-0"), "answer again", &[]),
+            )
+            .unwrap();
+        store
+            .save_message(
+                "chat",
+                message("chat-1", Some("chat-0"), "answer, edited", &[]),
+            )
+            .unwrap();
         let (_, messages) = store.conversation("chat").unwrap();
         assert_eq!(
-            messages
-                .iter()
-                .map(|m| m.content.as_str())
-                .collect::<Vec<_>>(),
-            ["keep", "new"]
+            contents(&messages),
+            ["question", "answer, edited", "next", "answer again"]
         );
-        assert!(!store.attachments.join(hash).exists());
+
+        let invalid = |message: Message| store.save_message("chat", message).err().unwrap();
+        let moved = message("chat-2", Some("again"), "x", &[]);
+        assert!(
+            matches!(invalid(moved), Error::Invalid(_)),
+            "keeps its parent"
+        );
+        assert!(matches!(
+            invalid(message("orphan", Some("nowhere"), "x", &[])),
+            Error::Missing(_)
+        ));
+        assert!(matches!(
+            invalid(message("bad id!", None, "x", &[])),
+            Error::Invalid(_)
+        ));
+        let missing: &str = &"1".repeat(64);
+        assert!(matches!(
+            invalid(message("chat-0", None, "x", &[missing])),
+            Error::Missing(_)
+        ));
+    }
+
+    #[test]
+    fn deleting_a_message_keeps_the_ones_after_it_and_its_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store.save_conversation(chat("chat")).unwrap();
+        let hash = store.upload("image/jpeg", b"picture").unwrap();
+        store
+            .save_message("chat", message("q1", None, "first", &[]))
+            .unwrap();
+        let mut summarized = message("a1", Some("q1"), "answer", &[&hash]);
+        summarized.body.insert("summary".into(), "Earlier".into());
+        store.save_message("chat", summarized).unwrap();
+        // two branches after it
+        store
+            .save_message("chat", message("q2", Some("a1"), "second", &[]))
+            .unwrap();
+        let mut own = message("q2b", Some("a1"), "second, again", &[]);
+        own.body.insert("summary".into(), "Its own".into());
+        store.save_message("chat", own).unwrap();
+        let mut entry = chat("chat");
+        entry.leaf = Some("q2".into());
+        store.save_conversation(entry).unwrap();
+
+        store.delete_message("chat", "a1").unwrap();
+        let (chat_now, messages) = store.conversation("chat").unwrap();
+        let tree: Vec<_> = messages
+            .iter()
+            .map(|m| {
+                (
+                    m.id.as_str(),
+                    m.parent.as_deref(),
+                    m.body.get("summary").and_then(Value::as_str),
+                )
+            })
+            .collect();
+        assert_eq!(
+            tree,
+            [
+                ("q1", None, None),
+                ("q2", Some("q1"), Some("Earlier")),
+                ("q2b", Some("q1"), Some("Its own"))
+            ]
+        );
+        assert_eq!(chat_now.leaf.as_deref(), Some("q2"));
+        assert!(
+            !store.attachments.join(&hash).exists(),
+            "its picture went with it"
+        );
+
+        // the shown branch's last message: the branch ends at its parent
+        store.delete_message("chat", "q2").unwrap();
+        assert_eq!(
+            store.conversation("chat").unwrap().0.leaf.as_deref(),
+            Some("q1")
+        );
+        assert!(matches!(
+            store.delete_message("chat", "q2"),
+            Err(Error::Missing(_))
+        ));
+    }
+
+    #[test]
+    fn a_fork_copies_the_shown_branch_up_to_or_from_a_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let mut entry = chat("chat");
+        entry.prompt_id = Some("plain".into());
+        store.save_conversation(entry).unwrap();
+        let hash = store.upload("image/jpeg", b"picture").unwrap();
+        store
+            .save_message("chat", message("q1", None, "look", &[&hash]))
+            .unwrap();
+        for (id, parent, content) in [
+            ("a1", "q1", "a bird"),
+            ("q2", "a1", "which?"),
+            ("a2", "q2", "a robin"),
+            ("a2b", "q2", "a wren"),
+        ] {
+            store
+                .save_message("chat", message(id, Some(parent), content, &[]))
+                .unwrap();
+        }
+        let fork = |into: &str, message: &str, mode, summary: Option<&str>| Fork {
+            into: into.into(),
+            title: "Chat (fork)".into(),
+            message: message.into(),
+            leaf: Some("a2".into()),
+            mode,
+            summary: summary.map(Into::into),
+        };
+
+        let (copy, messages) = store
+            .fork("chat", fork("to", "q2", ForkMode::To, None))
+            .unwrap();
+        assert_eq!(contents(&messages), ["look", "a bird", "which?"]);
+        assert_eq!(copy.leaf.as_deref(), Some("q2"));
+        assert_eq!(copy.prompt_id.as_deref(), Some("plain"));
+        assert_eq!(
+            contents(&store.conversation("to").unwrap().1),
+            ["look", "a bird", "which?"]
+        );
+
+        let (copy, messages) = store
+            .fork(
+                "chat",
+                fork(
+                    "from",
+                    "a1",
+                    ForkMode::From,
+                    Some("They looked at a picture."),
+                ),
+            )
+            .unwrap();
+        assert_eq!(contents(&messages), ["a bird", "which?", "a robin"]);
+        assert_eq!(messages[0].parent, None);
+        assert_eq!(messages[0].body["summary"], "They looked at a picture.");
+        assert_eq!(copy.leaf.as_deref(), Some("a2"));
+        assert_eq!(store.conversation("from").unwrap().1[0].parent, None);
+
+        // not on the shown branch, or into a conversation that exists
+        assert!(matches!(
+            store.fork("chat", fork("other", "a2b", ForkMode::To, None)),
+            Err(Error::Missing(_))
+        ));
+        assert!(matches!(
+            store.fork("chat", fork("to", "q1", ForkMode::To, None)),
+            Err(Error::Invalid(_))
+        ));
+
+        // the picture is shared, and stays until its last conversation goes
+        store.delete_conversation("chat").unwrap();
+        assert_eq!(store.attachment(&hash).unwrap().1, b"picture");
+        store.delete_conversation("to").unwrap();
+        assert!(matches!(store.attachment(&hash), Err(Error::Missing(_))));
     }
 
     #[test]
@@ -725,7 +1236,9 @@ mod tests {
         assert_eq!(fs::read_dir(&first.attachments).unwrap().count(), 1);
         for (store, id) in [(&first, "first"), (&second, "second")] {
             store.save_conversation(chat(id)).unwrap();
-            store.save_message(id, 0, message("see", &[&hash])).unwrap();
+            store
+                .save_message(id, message("see", None, "see", &[&hash]))
+                .unwrap();
         }
         assert_eq!(second.conversations(None).unwrap().len(), 2);
         first.delete_conversation("first").unwrap();
@@ -742,7 +1255,7 @@ mod tests {
         store.save_conversation(chat("chat")).unwrap();
         let sent = store.upload("image/jpeg", b"sent long ago").unwrap();
         store
-            .save_message("chat", 0, message("see", &[&sent]))
+            .save_message("chat", message("see", None, "see", &[&sent]))
             .unwrap();
         let abandoned = store.upload("image/jpeg", b"never sent").unwrap();
         let fresh = store.upload("image/jpeg", b"being written").unwrap();

@@ -2,6 +2,11 @@
 // only the open conversation, and those with changes still on their way to the server, hold
 // their messages here. Each change is saved as it's made, in order, and one that fails stays
 // queued until it can be saved (store-writes.svelte.ts).
+//
+// A conversation is a tree: a question sent again, or a reply written again, goes beside the old
+// one, and each message names the one it follows. The page shows one branch, from the first
+// message to the conversation's leaf: `messages` holds that branch, in order, and `branches` the
+// messages of the others.
 import type { UsedSkill } from './skills.svelte'
 import { SvelteMap, SvelteSet } from 'svelte/reactivity'
 import type { Source } from './markdown'
@@ -53,6 +58,12 @@ export interface Doc {
 }
 
 export interface Msg {
+  /** made by the page; `m<position>` for a message from before conversations were trees */
+  id: string
+  /** the message it follows, or null for a first message */
+  parent: string | null
+  /** when it was first saved, in milliseconds: siblings are in this order */
+  created: number
   role: 'user' | 'assistant'
   content: string
   reasoning?: string
@@ -83,7 +94,50 @@ export interface ConvSummary {
 }
 
 export interface Conv extends ConvSummary {
+  /** the branch shown, from the first message to its last */
   messages: Msg[]
+  /** the messages of the other branches */
+  branches: Msg[]
+}
+
+/** A conversation as the server keeps it: every branch's messages, and the shown one's last. */
+export interface StoredConv extends ConvSummary {
+  leaf?: string | null
+  messages: Msg[]
+}
+
+/** A new message, to follow the shown branch's last. */
+export function newMsg(conv: Conv, fields: Pick<Msg, 'role' | 'content'> & Partial<Msg>): Msg {
+  return {
+    id: crypto.randomUUID(),
+    parent: conv.messages.at(-1)?.id ?? null,
+    created: Date.now(),
+    ...fields,
+  }
+}
+
+/** The branch to `leaf` out of all of a conversation's messages, and the others. Without a
+ * leaf that is one of them, the branch to the newest message. */
+export function splitBranch(all: Msg[], leaf: string | null | undefined) {
+  const byId = new Map(all.map((m) => [m.id, m]))
+  const newest = all.reduce<Msg | undefined>(
+    (n, m) => (!n || m.created >= n.created ? m : n),
+    undefined,
+  )
+  let at = (leaf ? byId.get(leaf) : undefined) ?? newest
+  const shown: Msg[] = []
+  while (at && !shown.includes(at)) {
+    shown.push(at)
+    at = at.parent ? byId.get(at.parent) : undefined
+  }
+  shown.reverse()
+  const on = new Set(shown)
+  return { messages: shown, branches: all.filter((m) => !on.has(m)) }
+}
+
+/** The page's conversation from the server's. */
+export function fromStored({ leaf, messages, ...summary }: StoredConv): Conv {
+  return { ...summary, ...splitBranch(messages, leaf) }
 }
 
 export const store = $state({
@@ -112,12 +166,13 @@ const deleting = new SvelteSet<string>()
 let listRequest = 0
 let openRequest = 0
 
-const summaryOf = ({ id, title, created, updated, promptId }: Conv): ConvSummary => ({
+const summaryOf = ({ id, title, created, updated, promptId, messages }: Conv) => ({
   id,
   title,
   created,
   updated,
   promptId,
+  leaf: messages.at(-1)?.id ?? null,
 })
 
 /** The conversation has `query` in its title or a message, as the server's search finds it. */
@@ -125,7 +180,7 @@ function matches(conv: Conv, query: string): boolean {
   const q = query.toLowerCase()
   return (
     conv.title.toLowerCase().includes(q) ||
-    conv.messages.some((m) => m.content.toLowerCase().includes(q))
+    [...conv.messages, ...conv.branches].some((m) => m.content.toLowerCase().includes(q))
   )
 }
 
@@ -176,6 +231,7 @@ export function newConv(): Conv {
     created: now,
     updated: now,
     messages: [],
+    branches: [],
     promptId: findPrompt(settings.promptId)?.id ?? null,
   }
   return store.cur
@@ -193,7 +249,7 @@ export async function openConv(id: string) {
   }
   store.loading = true
   try {
-    const conv = await getConversation(id)
+    const conv = fromStored(await getConversation(id))
     if (request === openRequest && !deleting.has(id)) {
       store.cur = conv
       store.error = ''
@@ -278,21 +334,22 @@ export function keepCur(firstText: string) {
   conv.title = firstText.length > 42 ? firstText.slice(0, 40) + '...' : firstText || 'New chat'
 }
 
-/** Saves what a turn wrote: its messages from position `start` on, and the conversation itself
- * when the turn began it. A write that fails goes on from the message it stopped at. */
+/** Saves what a turn wrote: the shown branch's messages from position `start` on, and the
+ * conversation itself, whose shown branch now ends with them. A write that fails goes on from the
+ * message it stopped at. */
 export function saveTurn(conv: Conv, start: number) {
   conv.updated = Date.now()
   const summary = summaryOf(conv)
   const messages = $state.snapshot(conv.messages.slice(start))
-  let isNew = start === 0
+  let summarySaved = false
   let saved = 0
   save(conv, async () => {
-    if (isNew) {
+    if (!summarySaved) {
       await putConversation(summary)
-      isNew = false
+      summarySaved = true
     }
     for (; saved < messages.length; saved++) {
-      await putMessage(conv.id, start + saved, messages[saved]!)
+      await putMessage(conv.id, messages[saved]!)
     }
   })
 }
@@ -305,10 +362,17 @@ export function addConversation(conv: Conv) {
   saveTurn(store.cur, 0)
 }
 
+/** Sets the shown branch's last reply aside, as another branch, for one written again. */
+export function setReplyAside(conv: Conv) {
+  const reply = conv.messages.at(-1)
+  if (reply?.role !== 'assistant') return
+  conv.messages.pop()
+  conv.branches.push(reply)
+}
+
 /** Keeps a reply's Reasoning block open or closed, as the reader left it. */
 export function saveReasoningOpen(message: Msg, open: boolean) {
   const conv = store.cur
-  const position = conv?.messages.indexOf(message) ?? -1
-  if (!conv || position < 0) return
-  save(conv, () => putReasoningOpen(conv.id, position, open))
+  if (!conv?.messages.includes(message)) return
+  save(conv, () => putReasoningOpen(conv.id, message.id, open))
 }

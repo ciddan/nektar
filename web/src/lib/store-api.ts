@@ -1,5 +1,5 @@
 import { PAGE, errorText } from './api'
-import type { Conv, ConvSummary, Msg } from './convs.svelte'
+import type { ConvSummary, Msg, StoredConv } from './convs.svelte'
 import type { Prompt } from './prompts.svelte'
 import type { Skill } from './skills.svelte'
 import type { Settings } from './settings.svelte'
@@ -7,7 +7,8 @@ import type { Settings } from './settings.svelte'
 export const conversationPath = (id: string) => '/store/conversations/' + encodeURIComponent(id)
 const promptPath = (id: string) => '/store/prompts/' + encodeURIComponent(id)
 const skillPath = (id: string) => '/store/skills/' + encodeURIComponent(id)
-const messagePath = (id: string, position: number) => conversationPath(id) + '/messages/' + position
+const messagePath = (id: string, message: string) =>
+  conversationPath(id) + '/messages/' + encodeURIComponent(message)
 export const attachmentPath = (hash: string) => '/store/attachments/' + encodeURIComponent(hash)
 
 async function request(path: string, init?: RequestInit): Promise<Response> {
@@ -29,16 +30,17 @@ async function write(path: string, method: 'PUT' | 'PATCH' | 'DELETE', value?: u
 export const getConversations = async (q = ''): Promise<ConvSummary[]> =>
   (await request('/store/conversations' + (q ? '?' + new URLSearchParams({ q }) : ''))).json()
 
-export const getConversation = async (id: string): Promise<Conv> =>
+export const getConversation = async (id: string): Promise<StoredConv> =>
   (await request(conversationPath(id))).json()
 
-export const putConversation = (conv: ConvSummary) => write(conversationPath(conv.id), 'PUT', conv)
+export const putConversation = (conv: ConvSummary & { leaf: string | null }) =>
+  write(conversationPath(conv.id), 'PUT', conv)
 
-export const putMessage = (id: string, position: number, message: Msg) =>
-  write(messagePath(id, position), 'PUT', message)
+export const putMessage = (id: string, message: Msg) =>
+  write(messagePath(id, message.id), 'PUT', message)
 
-export const putReasoningOpen = (id: string, position: number, thinkOpen: boolean) =>
-  write(messagePath(id, position), 'PATCH', { thinkOpen })
+export const putReasoningOpen = (id: string, message: string, thinkOpen: boolean) =>
+  write(messagePath(id, message), 'PATCH', { thinkOpen })
 
 export const removeConversation = (id: string) => write(conversationPath(id), 'DELETE')
 

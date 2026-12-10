@@ -85,7 +85,11 @@ test('another chat can be read while a reply is written, and the reply goes on i
   await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
 })
 
-test('regenerate replaces the reply', async ({ page, app, flm }) => {
+test('a reply written again takes the old one’s place, which is kept as a branch', async ({
+  page,
+  app,
+  flm,
+}) => {
   await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'hello')
@@ -94,6 +98,17 @@ test('regenerate replaces the reply', async ({ page, app, flm }) => {
   await expect.poll(() => flm.requests.length).toBe(2)
   await expect(page.locator('.msg-asst .msg-stats')).toHaveCount(1)
   expect(flm.last.messages.map((m) => m.role)).toEqual(['user'])
+
+  // both replies follow the question; the new one is shown, after a reload too
+  await expect.poll(async () => (await savedMessages(app, 'hello')).length).toBe(3)
+  const [question, ...replies] = (await savedMessages(app, 'hello')) as {
+    id: string
+    parent: string | null
+  }[]
+  expect(replies.map((r) => r.parent)).toEqual([question!.id, question!.id])
+  await page.reload()
+  await openConversation(page, 'hello')
+  await expect(page.locator('.msg-asst')).toHaveCount(1)
 })
 
 test('a second turn sends the first, with its reasoning', async ({ page, app, flm }) => {

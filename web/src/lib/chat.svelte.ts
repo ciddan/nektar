@@ -13,8 +13,10 @@ import {
 import {
   keepCur,
   newConv,
+  newMsg,
   renameConversation,
   saveTurn,
+  setReplyAside,
   store,
   type Conv,
   type Msg,
@@ -408,9 +410,8 @@ export async function compactNow() {
 export async function submit(text: string, extra?: Pick<Msg, 'images' | 'docs'>) {
   if (chat.busy || store.loading || !settings.model) return
   const cur = store.cur ?? newConv()
-  const um: Msg = { role: 'user', content: text, ...extra }
   keepCur(extra?.docs?.[0]?.name || text || 'Image')
-  cur.messages.push(um)
+  cur.messages.push(newMsg(cur, { role: 'user', content: text, ...extra }))
   await generate(false, cur.messages.length - 1)
 }
 
@@ -421,11 +422,11 @@ export async function continueReply() {
   await generate(true, cur.messages.length - 1)
 }
 
-/** Writes the answer again: the last assistant turn is replaced. */
+/** Writes the answer again, beside the last one, which is kept as another branch. */
 export async function regenerate() {
   const cur = store.cur
   if (chat.busy || !cur) return
-  if (cur.messages.at(-1)?.role === 'assistant') cur.messages.pop()
+  setReplyAside(cur)
   await generate(false, cur.messages.length)
 }
 
@@ -456,7 +457,7 @@ async function generate(cont: boolean, start: number) {
     a.content = a.content.replace(/\s+$/, '')
   } else {
     cont = false
-    cur.messages.push({ role: 'assistant', content: '', reasoning: '' })
+    cur.messages.push(newMsg(cur, { role: 'assistant', content: '', reasoning: '' }))
     a = cur.messages.at(-1)! // the reactive copy
   }
   delete a.finish

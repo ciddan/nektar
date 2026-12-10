@@ -33,9 +33,16 @@ export async function seedConversations(
 ) {
   for (const { id, title, created, promptId, messages } of conversations) {
     const path = '/conversations/' + encodeURIComponent(id)
-    await storeRequest(base, path, 'PUT', { title, created, updated: created, promptId })
+    const leaf = messages.length ? 'm' + (messages.length - 1) : null
+    await storeRequest(base, path, 'PUT', { title, created, updated: created, promptId, leaf })
+    // a line of messages, each following the one before, as a conversation from before branches
     for (const [position, message] of messages.entries()) {
-      await storeRequest(base, path + '/messages/' + position, 'PUT', message)
+      const parent = position ? 'm' + (position - 1) : null
+      await storeRequest(base, path + '/messages/m' + position, 'PUT', {
+        ...message,
+        parent,
+        created: created + position,
+      })
     }
   }
 }

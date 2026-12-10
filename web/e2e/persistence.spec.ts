@@ -52,7 +52,9 @@ test('a failed save stays in the page and can be retried', async ({ page, app })
   await page.goto(app)
   let fail = true
   await page.route('**/store/conversations/*/messages/*', async (route) => {
-    if (fail && route.request().method() === 'PUT' && route.request().url().endsWith('/1')) {
+    const request = route.request()
+    // the reply's save fails
+    if (fail && request.method() === 'PUT' && request.postDataJSON()?.role === 'assistant') {
       await route.fulfill({ status: 500, json: { error: 'Could not write the message.' } })
     } else await route.continue()
   })

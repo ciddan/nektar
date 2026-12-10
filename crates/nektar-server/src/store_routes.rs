@@ -31,9 +31,12 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
                 .put(save_conversation)
                 .delete(delete_conversation),
         )
+        .route("/conversations/{id}/fork", post(fork))
         .route(
-            "/conversations/{id}/messages/{position}",
-            put(save_message).patch(save_reasoning_open),
+            "/conversations/{id}/messages/{message}",
+            put(save_message)
+                .patch(save_reasoning_open)
+                .delete(delete_message),
         )
         .route("/attachments", post(upload))
         .route("/attachments/{hash}", get(attachment))
@@ -91,32 +94,39 @@ async fn write<T: DeserializeOwned + Send + 'static>(
     request: Request,
     save: impl FnOnce(&Store, T) -> Result<(), Error> + Send + 'static,
 ) -> Response {
+    match json_body(request).await {
+        Ok(bytes) => saved(
+            app.store
+                .run(move |store| save(store, parse(&bytes)?))
+                .await,
+        ),
+        Err(response) => response,
+    }
+}
+
+fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
+    serde_json::from_slice(bytes).map_err(|_| Error::Invalid("Invalid JSON body."))
+}
+
+/// A request's JSON body, or the answer that it has none.
+async fn json_body(request: Request) -> Result<axum::body::Bytes, Response> {
     let is_json = request
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.split(';').next() == Some("application/json"));
     if !is_json {
-        return reply(
+        return Err(reply(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             json!({"error": "Expected JSON."}),
-        );
+        ));
     }
-    let Ok(bytes) = to_bytes(request.into_body(), MAX_JSON).await else {
-        return reply(
+    to_bytes(request.into_body(), MAX_JSON).await.map_err(|_| {
+        reply(
             StatusCode::PAYLOAD_TOO_LARGE,
             json!({"error": "Request too large."}),
-        );
-    };
-    saved(
-        app.store
-            .run(move |store| {
-                let value = serde_json::from_slice(&bytes)
-                    .map_err(|_| Error::Invalid("Invalid JSON body."))?;
-                save(store, value)
-            })
-            .await,
-    )
+        )
+    })
 }
 
 #[derive(Deserialize)]
@@ -132,25 +142,41 @@ async fn conversations(State(app): State<Arc<App>>, Query(search): Query<Search>
     )
 }
 
-async fn conversation(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
-    #[derive(Serialize)]
-    struct Detail {
-        #[serde(flatten)]
-        conversation: Conversation,
-        messages: Vec<Message>,
-    }
+/// A conversation with all its messages, every branch's.
+#[derive(Serialize)]
+struct Detail {
+    #[serde(flatten)]
+    conversation: Conversation,
+    messages: Vec<Message>,
+}
 
+impl From<(Conversation, Vec<Message>)> for Detail {
+    fn from((conversation, messages): (Conversation, Vec<Message>)) -> Self {
+        Self {
+            conversation,
+            messages,
+        }
+    }
+}
+
+async fn conversation(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
     result(
         app.store
-            .run(move |store| {
-                let (conversation, messages) = store.conversation(&id)?;
-                Ok(Detail {
-                    conversation,
-                    messages,
-                })
-            })
+            .run(move |store| store.conversation(&id).map(Detail::from))
             .await,
     )
+}
+
+/// Copies part of a conversation's shown branch into a new one, and answers it as GET would.
+async fn fork(State(app): State<Arc<App>>, Path(id): Path<String>, request: Request) -> Response {
+    match json_body(request).await {
+        Ok(bytes) => result(
+            app.store
+                .run(move |store| store.fork(&id, parse(&bytes)?).map(Detail::from))
+                .await,
+        ),
+        Err(response) => response,
+    }
 }
 
 async fn save_conversation(
@@ -179,18 +205,30 @@ async fn delete_conversation(State(app): State<Arc<App>>, Path(id): Path<String>
 
 async fn save_message(
     State(app): State<Arc<App>>,
-    Path((id, position)): Path<(String, i64)>,
+    Path((id, message_id)): Path<(String, String)>,
     request: Request,
 ) -> Response {
-    write(&app, request, move |store, message| {
-        store.save_message(&id, position, message)
+    write(&app, request, move |store, mut message: Message| {
+        message.id = message_id;
+        store.save_message(&id, message)
     })
     .await
 }
 
+async fn delete_message(
+    State(app): State<Arc<App>>,
+    Path((id, message)): Path<(String, String)>,
+) -> Response {
+    saved(
+        app.store
+            .run(move |store| store.delete_message(&id, &message))
+            .await,
+    )
+}
+
 async fn save_reasoning_open(
     State(app): State<Arc<App>>,
-    Path((id, position)): Path<(String, i64)>,
+    Path((id, message)): Path<(String, String)>,
     request: Request,
 ) -> Response {
     #[derive(Deserialize)]
@@ -200,7 +238,7 @@ async fn save_reasoning_open(
     }
 
     write(&app, request, move |store, value: Preference| {
-        store.save_reasoning_open(&id, position, value.think_open)
+        store.save_reasoning_open(&id, &message, value.think_open)
     })
     .await
 }

@@ -3683,13 +3683,13 @@ async fn store_settings_and_prompts_are_page_only_and_theme_is_in_html() {
 }
 
 #[tokio::test]
-async fn store_conversation_search_and_replace() {
+async fn store_conversation_search_edit_delete_and_fork() {
     let nektar = nektar().await;
     let path = "/store/conversations/chat";
     let positions = [
-        "/store/conversations/chat/messages/0",
-        "/store/conversations/chat/messages/1",
-        "/store/conversations/chat/messages/2",
+        "/store/conversations/chat/messages/q1",
+        "/store/conversations/chat/messages/a1",
+        "/store/conversations/chat/messages/q2",
     ];
     let meta =
         json!({"title": "Project notebook", "created": 10, "updated": 10, "promptId": "plain"});
@@ -3710,11 +3710,13 @@ async fn store_conversation_search_and_replace() {
     assert_eq!(list[0]["promptId"], "plain");
     assert!(list[0].get("messages").is_none());
 
-    let user = json!({"role": "user", "content": "The ratio was 10% at phase_2.",
+    let user = json!({"id": "q1", "parent": null, "created": 1, "role": "user",
+                      "content": "The ratio was 10% at phase_2.",
                       "docs": [{"name": "notes", "text": "extracted document"}]});
-    let assistant = json!({"role": "assistant", "content": "Answer", "reasoning": "Thought", "finish": "stop",
+    let assistant = json!({"id": "a1", "parent": "q1", "created": 2, "role": "assistant",
+                           "content": "Answer", "reasoning": "Thought", "finish": "stop",
                            "stats": {"out": 44}, "sources": [{"url": "https://example.com", "title": "Example"}]});
-    let next = json!({"role": "user", "content": "A later turn"});
+    let next = json!({"id": "q2", "parent": "a1", "created": 3, "role": "user", "content": "A later turn"});
     for (position, message) in
         positions
             .into_iter()
@@ -3775,7 +3777,9 @@ async fn store_conversation_search_and_replace() {
         json!([])
     );
 
-    let replacement = json!({"role": "assistant", "content": "Replaced"});
+    // an edit leaves the messages after it
+    let replacement =
+        json!({"id": "a1", "parent": "q1", "created": 2, "role": "assistant", "content": "Edited"});
     assert_eq!(
         call(
             &nektar,
@@ -3788,7 +3792,8 @@ async fn store_conversation_search_and_replace() {
         .status,
         204
     );
-    let rename = json!({"title": "Renamed", "created": 20, "updated": 20, "promptId": null});
+    let rename =
+        json!({"title": "Renamed", "created": 20, "updated": 20, "promptId": null, "leaf": "q2"});
     assert_eq!(
         call(&nektar, "PUT", path, Some(rename), &PAGE).await.status,
         204
@@ -3797,7 +3802,46 @@ async fn store_conversation_search_and_replace() {
     assert_eq!(detail["title"], "Renamed");
     assert_eq!(detail["created"], 10);
     assert_eq!(detail["promptId"], Value::Null);
-    assert_eq!(detail["messages"], json!([user, replacement]));
+    assert_eq!(detail["leaf"], "q2");
+    assert_eq!(
+        detail["messages"],
+        json!([user, replacement.clone(), next.clone()])
+    );
+
+    // a fork up to the edited answer, as a new conversation
+    let fork = json!({"into": "copy", "title": "Renamed (fork)", "message": "a1", "leaf": "q2", "mode": "to"});
+    let copy = call(
+        &nektar,
+        "POST",
+        "/store/conversations/chat/fork",
+        Some(fork),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(copy.status, 200);
+    let copy = copy.json();
+    assert_eq!(copy["id"], "copy");
+    assert_eq!(copy["leaf"], "a1");
+    assert_eq!(copy["messages"], json!([user, replacement]));
+
+    // the answer deleted: the later question follows the first
+    assert_eq!(
+        call(&nektar, "DELETE", positions[1], None, &PAGE)
+            .await
+            .status,
+        204
+    );
+    let detail = call(&nektar, "GET", path, None, &PAGE).await.json();
+    assert_eq!(
+        detail["messages"],
+        json!([user, with(next, json!({"parent": "q1"}))])
+    );
+    assert_eq!(
+        call(&nektar, "DELETE", "/store/conversations/copy", None, &PAGE)
+            .await
+            .status,
+        204
+    );
     assert_eq!(call(&nektar, "DELETE", path, None, &PAGE).await.status, 204);
     assert_eq!(call(&nektar, "GET", path, None, &PAGE).await.status, 404);
     assert_eq!(
