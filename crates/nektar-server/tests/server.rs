@@ -4208,7 +4208,7 @@ async fn the_model_runs_code_on_the_attached_files_and_the_user_gets_what_it_wri
         .expect("the run tool offered");
     let description = tool["function"]["description"].as_str().unwrap();
     assert!(
-        description.contains("- /work/in/notes.txt: a document (text/plain, 16 bytes)"),
+        description.contains("- /work/in/notes.txt: a document the user attached (text/plain, 16 bytes)"),
         "{description}"
     );
     assert!(description.contains("Python 3.13 (fake), with Pillow."));
@@ -4230,6 +4230,55 @@ async fn the_model_runs_code_on_the_attached_files_and_the_user_gets_what_it_wri
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(!folder.exists());
+
+    // the next question's code finds the file written, and the model what it ran
+    nektar.flm.call_tool(
+        "run",
+        json!({"language": "bash", "code": "cat in/answer.txt; ls in"}),
+    );
+    let next = turn_request(
+        "chat",
+        question("q2", Some("r1"), "And now?"),
+        "r2",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    let started = call(&nektar, "POST", "/turns", Some(next), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let reply = finished_reply(&nektar, "chat", "r2").await;
+    assert_eq!(reply["steps"][0]["stdout"], "42answer.txt\nnotes.txt\n");
+    let sent = nektar
+        .flm
+        .requests()
+        .into_iter()
+        .rfind(|r| r["messages"].as_array().unwrap().last().unwrap()["content"] == "And now?")
+        .unwrap();
+    let tool = sent["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["function"]["name"] == "run")
+        .unwrap();
+    let description = tool["function"]["description"].as_str().unwrap();
+    assert!(
+        description.contains(
+            "- /work/in/answer.txt: a file your code wrote in an earlier answer (text/plain, 2 bytes)"
+        ),
+        "{description}"
+    );
+    let messages = sent["messages"].as_array().unwrap();
+    let ran = messages
+        .iter()
+        .position(|m| m["tool_calls"][0]["id"] == "call_run_1_0")
+        .expect("the first answer's run, sent again");
+    assert_eq!(
+        messages[ran]["tool_calls"][0]["function"]["arguments"],
+        json!({"language": "python", "code": code}).to_string()
+    );
+    assert_eq!(
+        messages[ran + 1]["content"],
+        "Exit code 0.\n\nOutput:\nThe NPU is fast.\n\n\nIt wrote: answer.txt."
+    );
+    assert_eq!(messages[ran + 2]["content"], "Hello there!");
 }
 
 #[tokio::test]

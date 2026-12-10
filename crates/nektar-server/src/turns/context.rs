@@ -8,7 +8,7 @@
 
 use serde_json::Value;
 
-use super::request::{field_text, message_text, sent_from};
+use super::request::{field_text, message_text, runs_text, sent_from};
 use crate::store::Message;
 
 /// A turn compacts the conversation first when sending it would fill more than this share of the
@@ -51,7 +51,9 @@ fn guess_message(m: &Message, pictures: bool) -> u64 {
             part("name") + &part("text")
         })
         .collect();
-    guess_tokens(&(message_text(m) + reasoning + &skills)) + images
+    // and the code it ran
+    let runs = runs_text(m);
+    guess_tokens(&(message_text(m) + reasoning + &skills + &runs)) + images
 }
 
 /// A guess at the tokens messages take when they are sent.

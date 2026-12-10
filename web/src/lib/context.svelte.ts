@@ -63,7 +63,18 @@ function guessMessage(m: Msg): number {
   const pictures = m.images?.length && readsImages() ? m.images.length * IMAGE_TOKENS : 0
   // the skills it loaded go with it
   const skills = m.skills?.map((s) => s.name + s.text).join('') ?? ''
-  return guessTokens(msgText(m) + reasoning + skills) + pictures
+  // and the code it ran, with the start of what it printed (the server's run_exchange)
+  const runs =
+    m.steps
+      ?.map((s) =>
+        s.kind === 'run' && s.state !== 'run'
+          ? s.code.slice(0, 4000) +
+            (s.stdout ?? '').slice(0, 1500) +
+            (s.stderr ?? '').slice(0, 1500)
+          : '',
+      )
+      .join('') ?? ''
+  return guessTokens(msgText(m) + reasoning + skills + runs) + pictures
 }
 
 /** A guess at the tokens messages take when they are sent. */

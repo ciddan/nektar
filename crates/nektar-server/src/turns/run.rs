@@ -16,8 +16,8 @@ use tokio::sync::watch;
 
 use super::context::{COMPACT_AT, cut_for, guess_messages, guess_tokens, tokens_used};
 use super::request::{
-    InFile, RUN_TOOL, SKILL_TOOL, UsedSkill, api_message, api_messages, field_text, run_system,
-    run_tool, sent_from, size_text, skill_exchange, skill_text, skill_tool, skills_in,
+    InFile, RUN_TOOL, SKILL_TOOL, UsedSkill, api_message, api_messages, cut, field_text,
+    run_system, run_tool, sent_from, size_text, skill_exchange, skill_text, skill_tool, skills_in,
     skills_system, system_text, today, used_skill, web_system, web_tools, with_system_prompt,
 };
 use super::{Kind, Turn, TurnSettings};
@@ -77,6 +77,8 @@ pub struct Attached {
     pub path: PathBuf,
     pub mime: String,
     pub size: u64,
+    /// written by code in an earlier answer, not attached
+    pub written: bool,
 }
 
 /// The sandbox, ready for a turn: what it has, and the files it is given.
@@ -374,6 +376,7 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
                     name,
                     mime: original.mime.clone(),
                     size: original.size,
+                    written: original.written,
                 })
                 .collect();
             tools.push(run_tool(&coding.sandboxed.inventory, &files));
@@ -1137,17 +1140,6 @@ fn run_answer(run: &sandbox::Run, given: &[String]) -> String {
     parts.join("\n\n")
 }
 
-/// `text`, cut to its first `most` characters, saying how much was left out.
-fn cut(text: &str, most: usize) -> String {
-    match text.char_indices().nth(most) {
-        None => text.to_owned(),
-        Some((end, _)) => {
-            let left = text[end..].chars().count();
-            format!("{}\n[cut: {left} more characters]", &text[..end])
-        }
-    }
-}
-
 /// Runs a web search or reads a page, with a step in the reply for it, and the results cited by
 /// number among the reply's sources; answers what the model is given.
 async fn web_tool(app: &Arc<App>, call: &Call, reply: &mut Reply) -> String {
@@ -1371,19 +1363,31 @@ mod tests {
                 name: "photo.png".into(),
                 mime: "image/png".into(),
                 size: 2_345_678,
+                written: false,
             },
             InFile {
                 name: "notes (2).md".into(),
                 mime: "text/markdown".into(),
                 size: 14_200,
+                written: false,
+            },
+            InFile {
+                name: "chart.png".into(),
+                mime: "image/png".into(),
+                size: 291,
+                written: true,
             },
         ];
         let tool = run_tool("Python 3.13.", &files);
         let description = tool["function"]["description"].as_str().unwrap();
         assert!(description.contains(
-            "read-only, as they were attached:\n\
-             - /work/in/photo.png: a picture (image/png, 2.3 MB); you were shown it, scaled down\n\
-             - /work/in/notes (2).md: a document (text/markdown, 14 kB); you were given its text\n"
+            "read-only, as they were attached or written:\n\
+             - /work/in/photo.png: a picture the user attached (image/png, 2.3 MB); you were \
+             shown it, scaled down\n\
+             - /work/in/notes (2).md: a document the user attached (text/markdown, 14 kB); you \
+             were given its text\n\
+             - /work/in/chart.png: a file your code wrote in an earlier answer (image/png, 291 \
+             bytes)\n"
         ));
         assert!(description.ends_with("The sandbox has:\nPython 3.13."));
         let none = run_tool("Python 3.13.", &[]);
@@ -1391,7 +1395,7 @@ mod tests {
             none["function"]["description"]
                 .as_str()
                 .unwrap()
-                .contains("The user has attached no files.")
+                .contains("There are no files in /work/in: the user has attached none.")
         );
     }
 

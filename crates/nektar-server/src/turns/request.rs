@@ -172,6 +172,10 @@ pub fn api_messages(messages: &[Message], first: usize, pictures: bool) -> Vec<V
         if m.role == "assistant" && !skills.is_empty() {
             out.extend(skill_exchange(&skills, &(first + k).to_string()));
         }
+        // and the code it ran, so the model knows what it did
+        if m.role == "assistant" {
+            out.extend(run_exchange(m, &(first + k).to_string()));
+        }
         out.push(api_message(m, pictures));
     }
     join_neighbours(out)
@@ -323,6 +327,8 @@ pub struct InFile {
     pub name: String,
     pub mime: String,
     pub size: u64,
+    /// written by code in an earlier answer
+    pub written: bool,
 }
 
 /// The run tool, described for this turn: the sandbox, what it has (`inventory`), and the
@@ -332,24 +338,22 @@ pub fn run_tool(inventory: &str, files: &[InFile]) -> Value {
     let listed: Vec<String> = files
         .iter()
         .map(|file| {
-            let (what, given) = if file.mime.starts_with("image/") {
-                ("a picture", "you were shown it, scaled down")
+            let kind = format!("{}, {}", file.mime, size_text(file.size));
+            let what = if file.written {
+                format!("a file your code wrote in an earlier answer ({kind})")
+            } else if file.mime.starts_with("image/") {
+                format!("a picture the user attached ({kind}); you were shown it, scaled down")
             } else {
-                ("a document", "you were given its text")
+                format!("a document the user attached ({kind}); you were given its text")
             };
-            format!(
-                "- /work/in/{}: {what} ({}, {}); {given}",
-                file.name,
-                file.mime,
-                size_text(file.size)
-            )
+            format!("- /work/in/{}: {what}", file.name)
         })
         .collect();
     let attached = if listed.is_empty() {
-        "The user has attached no files.".to_owned()
+        "There are no files in /work/in: the user has attached none.".to_owned()
     } else {
         format!(
-            "The files the user attached, read-only, as they were attached:\n{}",
+            "The conversation's files, read-only, as they were attached or written:\n{}",
             listed.join("\n")
         )
     };
@@ -390,6 +394,91 @@ pub fn run_system() -> String {
          rather than guessing. The user sees the code you run and what it prints, and gets the \
          files you write to /work/out. Don't use it for what you can answer directly."
     )
+}
+
+/// The most of an earlier run's code, and of its output and errors, sent again with the
+/// conversation, in characters.
+const EARLIER_CODE: usize = 4000;
+const EARLIER_OUTPUT: usize = 1500;
+
+/// `text`, cut to its first `most` characters, saying how much was left out.
+pub fn cut(text: &str, most: usize) -> String {
+    match text.char_indices().nth(most) {
+        None => text.to_owned(),
+        Some((end, _)) => {
+            let left = text[end..].chars().count();
+            format!("{}\n[cut: {left} more characters]", &text[..end])
+        }
+    }
+}
+
+/// The code a reply ran (its `run` steps, those that ended): its language and code, and a note
+/// of how it ended, as the conversation's later turns send it again.
+fn earlier_runs(m: &Message) -> Vec<(Value, String)> {
+    list(m, "steps")
+        .iter()
+        .filter(|s| s["kind"] == "run" && s["state"] != "run")
+        .map(|s| {
+            let text = |key: &str| s[key].as_str().unwrap_or_default();
+            let args = json!({
+                "language": text("language"),
+                "code": cut(text("code"), EARLIER_CODE),
+            });
+            let mut note = vec![if !text("err").is_empty() {
+                format!("It couldn't run: {}", text("err"))
+            } else if s["timedOut"] == true {
+                "Stopped: it ran out of time.".to_owned()
+            } else {
+                match s["exit"].as_i64() {
+                    Some(code) => format!("Exit code {code}."),
+                    None => "It ended without an exit code.".to_owned(),
+                }
+            }];
+            for (key, title) in [("stdout", "Output"), ("stderr", "Errors")] {
+                if !text(key).is_empty() {
+                    note.push(format!("{title}:\n{}", cut(text(key), EARLIER_OUTPUT)));
+                }
+            }
+            let files: Vec<&str> = s["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            if !files.is_empty() {
+                note.push(format!("It wrote: {}.", files.join(", ")));
+            }
+            (args, note.join("\n\n"))
+        })
+        .collect()
+}
+
+/// The code a reply ran, each run a call and its result, as later turns send them; `key` names
+/// the calls.
+pub fn run_exchange(m: &Message, key: &str) -> Vec<Value> {
+    earlier_runs(m)
+        .into_iter()
+        .enumerate()
+        .flat_map(|(i, (args, note))| {
+            let id = format!("call_run_{key}_{i}");
+            let call = json!({
+                "id": id, "type": "function",
+                "function": {"name": RUN_TOOL, "arguments": args.to_string()},
+            });
+            [
+                json!({"role": "assistant", "content": "", "tool_calls": [call]}),
+                json!({"role": "tool", "tool_call_id": id, "name": RUN_TOOL, "content": note}),
+            ]
+        })
+        .collect()
+}
+
+/// What a reply's runs add to what is sent, for guessing its size.
+pub fn runs_text(m: &Message) -> String {
+    earlier_runs(m)
+        .into_iter()
+        .map(|(args, note)| args.to_string() + &note)
+        .collect()
 }
 
 /// A size as "820 bytes", "14 kB" or "2.3 MB".
@@ -503,6 +592,62 @@ mod tests {
             content: content.into(),
             body: body.as_object().cloned().unwrap_or_default(),
         }
+    }
+
+    #[test]
+    fn the_code_a_reply_ran_goes_again_before_it_cut_short() {
+        let long = "x".repeat(2000);
+        let steps = json!([
+            {"kind": "search", "q": "rust", "state": "ok", "results": []},
+            {"kind": "run", "language": "python", "code": "print(6 * 7)", "state": "ok",
+             "exit": 0, "stdout": "42\n", "stderr": "", "files": ["chart.png"]},
+            {"kind": "run", "language": "bash", "code": "sleep 99", "state": "err",
+             "exit": null, "timedOut": true, "stdout": "", "stderr": long},
+            {"kind": "run", "language": "python", "code": "", "state": "err", "err": "There is no code to run."},
+            {"kind": "run", "language": "python", "code": "1", "state": "run"},
+        ]);
+        let branch = [
+            message("user", "Chart it", json!({})),
+            message("assistant", "Done.", json!({"steps": steps})),
+            message("user", "Thanks", json!({})),
+        ];
+        let sent = api_messages(&branch, 4, false);
+        let roles: Vec<&str> = sent.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(
+            roles,
+            [
+                "user",
+                "assistant",
+                "tool",
+                "assistant",
+                "tool",
+                "assistant",
+                "tool",
+                "assistant",
+                "user"
+            ]
+        );
+        let call = &sent[1]["tool_calls"][0];
+        assert_eq!(call["id"], "call_run_5_0");
+        assert_eq!(call["function"]["name"], "run");
+        assert_eq!(
+            call["function"]["arguments"],
+            json!({"language": "python", "code": "print(6 * 7)"}).to_string()
+        );
+        assert_eq!(sent[2]["tool_call_id"], "call_run_5_0");
+        assert_eq!(
+            sent[2]["content"],
+            "Exit code 0.\n\nOutput:\n42\n\n\nIt wrote: chart.png."
+        );
+        let stopped = sent[4]["content"].as_str().unwrap();
+        assert!(stopped.starts_with("Stopped: it ran out of time.\n\nErrors:\nxxx"));
+        assert!(stopped.ends_with("[cut: 500 more characters]"), "{stopped}");
+        assert_eq!(
+            sent[6]["content"],
+            "It couldn't run: There is no code to run."
+        );
+        assert_eq!(sent[7]["content"], "Done.");
+        assert!(runs_text(&branch[1]).contains("print(6 * 7)"));
     }
 
     #[test]

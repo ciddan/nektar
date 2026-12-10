@@ -282,30 +282,43 @@ struct Start {
     settings: TurnSettings,
 }
 
-/// The originals the branch's questions attached (`files`), each once, that the store has.
+/// The files the branch's messages name (`files`), each once, that the store has: the originals
+/// the questions attached, and those code wrote in earlier answers, the latest of each name.
 fn originals_in(store: &crate::store::Store, branch: &[Message]) -> Vec<run::Attached> {
     let mut originals: Vec<run::Attached> = Vec::new();
-    let files = branch
-        .iter()
-        .filter(|m| m.role == "user")
-        .filter_map(|m| m.body.get("files").and_then(Value::as_array))
-        .flatten();
-    for file in files {
+    let files = branch.iter().flat_map(|m| {
+        let written = m.role == "assistant";
+        m.body
+            .get("files")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(move |file| (file, written))
+    });
+    for (file, written) in files {
         let text = |field: &str| file.get(field).and_then(Value::as_str).unwrap_or_default();
-        let hash = text("hash");
+        let (name, hash) = (text("name"), text("hash"));
         if originals.iter().any(|o| o.hash == hash) {
             continue;
         }
         let Some(path) = store.attachment_path(hash).filter(|path| path.is_file()) else {
             continue;
         };
-        originals.push(run::Attached {
-            name: text("name").to_owned(),
+        let file = run::Attached {
+            name: name.to_owned(),
             hash: hash.to_owned(),
             path,
             mime: text("mime").to_owned(),
             size: file.get("size").and_then(Value::as_u64).unwrap_or(0),
-        });
+            written,
+        };
+        match originals
+            .iter_mut()
+            .find(|o| written && o.written && o.name == name)
+        {
+            Some(earlier) => *earlier = file,
+            None => originals.push(file),
+        }
     }
     originals
 }
