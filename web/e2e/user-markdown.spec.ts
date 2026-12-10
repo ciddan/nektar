@@ -1,6 +1,7 @@
 // The user's own messages show as Markdown, as replies do: bold, lists, code and formulas read as
 // they will to the model. The text stays as it was written: the model gets it, editing shows it,
 // and anything that looks like HTML shows as text.
+import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 import { TEXT_MODEL, chooseModel, openConversation, seedConversations, send } from './helpers'
 
@@ -17,6 +18,12 @@ const seedQuestion = (app: string, title: string, question: string) =>
       ],
     },
   ])
+
+/** On a phone the conversation list closes on a choice, so it is opened once. */
+async function openOnPhone(page: Page, title: string) {
+  await page.getByTitle('Conversations').click()
+  await page.locator('.navsession', { hasText: title }).click()
+}
 
 test.describe('with the clipboard', () => {
   test.use({ permissions: ['clipboard-read', 'clipboard-write'] })
@@ -130,8 +137,28 @@ test('editing a question shows its Markdown as written, and it renders again aft
   await expect(question.locator('.msg-user')).toHaveText('Use that one, with code')
 })
 
+test('at a desktop width, a short question stays a bubble on the right', async ({ page, app }) => {
+  await seedQuestion(app, 'Short', 'Hi')
+  await page.goto(app)
+  await openConversation(page, 'Short')
+  const question = (await page.locator('.msg-user').boundingBox())!
+  const reply = (await page.locator('.msg-asst').boundingBox())!
+  expect(question.width).toBeLessThan(reply.width / 2)
+  expect(question.x).toBeGreaterThan(reply.x + reply.width / 2)
+})
+
 test.describe('at a phone width', () => {
   test.use({ viewport: { width: 375, height: 812 } })
+
+  test("a question takes the thread's whole width, as a reply does", async ({ page, app }) => {
+    await seedQuestion(app, 'Short', 'Hi')
+    await page.goto(app)
+    await openOnPhone(page, 'Short')
+    const question = (await page.locator('.msg-user').boundingBox())!
+    const reply = (await page.locator('.msg-asst').boundingBox())!
+    expect(question.x).toBe(reply.x)
+    expect(question.width).toBe(reply.width)
+  })
 
   test('long code, a wide table and a long formula stay inside the bubble', async ({
     page,
@@ -157,7 +184,7 @@ test.describe('at a phone width', () => {
       ].join('\n'),
     )
     await page.goto(app)
-    await openConversation(page, 'Wide')
+    await openOnPhone(page, 'Wide')
     const bubble = page.locator('.msg-user')
     await expect(bubble.locator('.codeblock')).toBeVisible()
     // the right edge of each part, and the frames' widths, in the page as it is laid out

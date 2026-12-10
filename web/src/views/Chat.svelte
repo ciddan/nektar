@@ -562,8 +562,10 @@
   .msg-user--editing {
     width: 85%;
   }
+  /* On a phone, a question takes the thread's whole width, as a reply does, so its code and
+     tables have room; its background and border tell it from a reply. */
   @media (max-width: 700px) {
-    .msg-user--editing {
+    .msg-user {
       width: 100%;
       max-width: 100%;
     }
