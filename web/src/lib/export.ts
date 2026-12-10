@@ -1,6 +1,7 @@
 // A conversation saved as a file: Markdown to read, JSON to keep or process. Neither holds the
-// originals kept of attached files (Original in convs.svelte.ts): JSON names them. Each original
-// can be saved from its message.
+// originals kept of attached files (Original in convs.svelte.ts), nor the files code wrote: JSON
+// names them. Each can be saved from its message. JSON also has each reply's steps (its searches,
+// and the code it ran with what that printed), its sources and the skills it loaded.
 import type { Conv, StoredFile } from './convs.svelte'
 import { findPrompt, promptName } from './prompts.svelte'
 import { getPicture } from './store-api'
@@ -66,6 +67,9 @@ export async function exportJson(conv: Conv, model: string | null) {
       ...(m.files?.length
         ? { files: m.files.map(({ name, mime, size }) => ({ name, mime, size })) }
         : {}),
+      ...(m.steps?.length ? { steps: m.steps } : {}),
+      ...(m.sources?.length ? { sources: m.sources } : {}),
+      ...(m.skills?.length ? { skills: m.skills } : {}),
     })),
   )
   const prompt = findPrompt(conv.promptId)

@@ -27,7 +27,28 @@ const exported = {
       documents: [{ name: 'notes.txt', text: 'Bees make honey.' }, 'old.pdf'],
       images: [picture],
     },
-    { role: 'assistant', content: 'Honey, said the bees.', reasoning: 'A short reply.' },
+    {
+      role: 'assistant',
+      content: 'Honey, said the bees [1].',
+      reasoning: 'A short reply.',
+      steps: [
+        { kind: 'search', q: 'bees honey', url: '', state: 'ok', results: [1] },
+        {
+          kind: 'run',
+          language: 'python',
+          code: 'print(7 * 6)',
+          state: 'ok',
+          exit: 0,
+          timedOut: false,
+          stdout: '42\n',
+          stderr: '',
+          files: [],
+          notes: [],
+        },
+      ],
+      sources: [{ url: 'https://example.com/bees', title: 'Bees' }],
+      skills: [{ name: 'Haiku', text: 'Write in 5-7-5.', chosen: true }],
+    },
   ],
 }
 
@@ -50,7 +71,11 @@ test('an exported conversation imports as a new one, and goes on', async ({ page
 
   await expect(page.locator('.navsession.is-current')).toContainText('Imported haiku')
   await page.getByTitle('Conversations').click()
-  await expect(lastReply(page)).toContainText('Honey, said the bees.')
+  await expect(lastReply(page)).toContainText('Honey, said the bees')
+  // its steps, as they were
+  await expect(lastReply(page).locator('.wstep:not(.used-skill) b')).toHaveText('bees honey')
+  await expect(lastReply(page).locator('details.run summary small')).toHaveText('exit 0')
+  await expect(lastReply(page).locator('.used-skill')).toContainText('Haiku')
   const shown = page.locator('.msg-user .msgimg img')
   await expect.poll(() => shown.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(4)
   await expect(page.getByRole('button', { name: /^System prompt: / })).toHaveText('Haiku')
@@ -70,6 +95,9 @@ test('an exported conversation imports as a new one, and goes on', async ({ page
   await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
   expect(flm.last.messages[0]).toEqual({ role: 'system', content: 'Write a haiku in Swedish.' })
   expect(JSON.stringify(flm.last.messages[1])).toContain('Bees make honey.')
+  // the skill it loaded, and the code it ran, sent again before the reply
+  const calls = flm.last.messages.flatMap((m) => m.tool_calls ?? []).map((c) => c.function.name)
+  expect(calls).toEqual(['use_skill', 'run'])
 
   // exported again, it says what was imported
   await page.getByTitle('Export the conversation').click()

@@ -1,7 +1,10 @@
 // A conversation exported as JSON (export.ts), read back in as a new conversation: its pictures
 // go to the store again, and its system prompt is the one kept here with the same text, or a new
-// one made from it.
-import type { Conv, Doc, Msg } from './convs.svelte'
+// one made from it. A reply's steps, sources and skills come back as they were; the files named
+// on a message don't, as the export doesn't hold them.
+import type { Conv, Doc, Msg, Step } from './convs.svelte'
+import type { Source } from './markdown'
+import type { UsedSkill } from './skills.svelte'
 import { addPrompt, prompts } from './prompts.svelte'
 import { uploadPicture } from './store-api'
 
@@ -31,6 +34,18 @@ function docFrom(value: unknown): Doc | null {
   return { name: value.name, text: text(value.text) ?? NO_TEXT, ...(pages ? { pages } : {}) }
 }
 
+/** A reply's records of one kind: those `valid` accepts, as they are. */
+function records<T>(value: unknown, valid: (r: Record<string, unknown>) => boolean): T[] {
+  return Array.isArray(value) ? (value.filter((r) => isRecord(r) && valid(r)) as T[]) : []
+}
+
+const isStep = (s: Record<string, unknown>) =>
+  (s.kind === 'run' && typeof s.code === 'string') ||
+  ((s.kind === 'search' || s.kind === 'open') && Array.isArray(s.results))
+const isSource = (s: Record<string, unknown>) => typeof s.url === 'string'
+const isSkill = (s: Record<string, unknown>) =>
+  typeof s.name === 'string' && typeof s.text === 'string'
+
 /** The messages of the file, checked, each following the one before, with their pictures still
  * as data URLs. */
 function messagesFrom(value: unknown): { msg: Msg; pictures: unknown[] }[] {
@@ -46,6 +61,10 @@ function messagesFrom(value: unknown): { msg: Msg; pictures: unknown[] }[] {
     const docs = Array.isArray(m.documents)
       ? m.documents.map(docFrom).filter((d): d is Doc => d !== null)
       : []
+    const reply = m.role === 'assistant'
+    const steps = reply ? records<Step>(m.steps, isStep) : []
+    const sources = reply ? records<Source>(m.sources, isSource) : []
+    const skills = reply ? records<UsedSkill>(m.skills, isSkill) : []
     const msg: Msg = {
       id: crypto.randomUUID(),
       parent,
@@ -54,6 +73,9 @@ function messagesFrom(value: unknown): { msg: Msg; pictures: unknown[] }[] {
       content,
       ...(reasoning ? { reasoning } : {}),
       ...(docs.length ? { docs } : {}),
+      ...(steps.length ? { steps } : {}),
+      ...(sources.length ? { sources } : {}),
+      ...(skills.length ? { skills } : {}),
     }
     parent = msg.id
     return { msg, pictures: Array.isArray(m.images) ? m.images : [] }

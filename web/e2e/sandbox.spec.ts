@@ -97,6 +97,23 @@ test('code the model runs shows with what it printed, and the files it wrote can
     expect(await readFile(await (await download).path())).toEqual(bytes)
   }
 
+  // an export has the step, and names the files
+  await page.getByTitle('Export the conversation').click()
+  const exporting = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'JSON (.json)' }).click()
+  const exported = JSON.parse(await readFile(await (await exporting).path(), 'utf8'))
+  expect(exported.messages[1].steps[0]).toMatchObject({
+    kind: 'run',
+    code,
+    exit: 0,
+    stdout: 'Wrote 2 files.\n',
+    files: ['dot.png', 'sums.csv'],
+  })
+  expect(exported.messages[1].files.map((f: { name: string }) => f.name)).toEqual([
+    'dot.png',
+    'sums.csv',
+  ])
+
   // through a reload, as saved
   await page.reload()
   await openConversation(page, 'Draw a dot.')
