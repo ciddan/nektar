@@ -3853,6 +3853,44 @@ async fn store_conversation_search_edit_delete_and_fork() {
 }
 
 #[tokio::test]
+async fn a_draft_is_kept_for_the_page_only() {
+    let nektar = nektar().await;
+    let headers = [PAGE[0], ("Content-Type", "image/jpeg")];
+    let upload = call_raw(&nektar, "POST", "/store/attachments", Some(b"cat"), &headers).await;
+    let hash = upload.json()["hash"].as_str().unwrap().to_owned();
+    let draft = "/store/drafts/new";
+    assert_eq!(call(&nektar, "GET", draft, None, &PAGE).await.status, 404);
+    assert_eq!(call(&nektar, "GET", draft, None, &[]).await.status, 403);
+
+    let body = json!({"text": "Half a question", "skill": null,
+                      "images": [{"name": "cat.jpg", "hash": hash}], "docs": []});
+    assert_eq!(
+        call(&nektar, "PUT", draft, Some(body.clone()), &[]).await.status,
+        403
+    );
+    assert_eq!(
+        call(&nektar, "PUT", draft, Some(body.clone()), &PAGE)
+            .await
+            .status,
+        204
+    );
+    let saved = call(&nektar, "GET", draft, None, &PAGE).await.json();
+    assert_eq!(saved["text"], "Half a question");
+    assert_eq!(saved["images"], body["images"]);
+
+    let unknown = json!({"text": "x", "images": [{"name": "y", "hash": "0".repeat(64)}]});
+    assert_eq!(
+        call(&nektar, "PUT", draft, Some(unknown), &PAGE).await.status,
+        404
+    );
+    assert_eq!(
+        call(&nektar, "DELETE", draft, None, &PAGE).await.status,
+        204
+    );
+    assert_eq!(call(&nektar, "GET", draft, None, &PAGE).await.status, 404);
+}
+
+#[tokio::test]
 async fn store_picture_is_cached_and_expanded_only_for_a_page_chat() {
     let nektar = nektar().await;
     let bytes = b"picture";

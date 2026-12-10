@@ -11,7 +11,6 @@
     addDocs,
     addFiles,
     addImages,
-    attachments,
     DOC_TYPES,
     hasAttachments,
     stillReading,
@@ -20,6 +19,7 @@
   import { untrack } from 'svelte'
   import { answeringHere, chat, joinTurn, stop, submit } from '../lib/chat.svelte'
   import { siblingsByParent, store, type Msg } from '../lib/convs.svelte'
+  import { composer, draftKey, openDraft, saveDraftNow } from '../lib/drafts.svelte'
   import { inApp, onDroppedFiles, pastedFiles, pastesFileAddresses } from '../lib/desktop'
   import { engine, modelName, readsImages, refresh } from '../lib/engine.svelte'
   import Icon from '../lib/Icon.svelte'
@@ -30,13 +30,14 @@
   import PromptPicker from '../lib/PromptPicker.svelte'
   import SummaryDivider from '../lib/SummaryDivider.svelte'
   import { settings } from '../lib/settings.svelte'
-  import { findSkill, skills, usableSkills } from '../lib/skills.svelte'
+  import { findSkill, usableSkills } from '../lib/skills.svelte'
 
-  let text = $state('')
+  /** the open chat's draft: the message being written, and what goes with it */
+  const draft = $derived(composer.draft)
   let pickerOpen = $state(false)
   let plusOpen = $state(false)
   /** the skill the user chose for the next message */
-  const nextSkill = $derived(findSkill(skills.next))
+  const nextSkill = $derived(findSkill(draft.skill))
   let hint = $state('')
   let input: HTMLTextAreaElement | undefined = $state()
   let stage: HTMLDivElement | undefined = $state()
@@ -50,9 +51,15 @@
   /** the question whose text is being edited, in place */
   let editing = $state<string | null>(null)
   let forkDialog: ForkDialog | undefined = $state()
-  const canSend = $derived(!chat.busy && !store.loading && !stillReading() && (text.trim().length > 0 || hasAttachments()))
+  const canSend = $derived(!chat.busy && !store.loading && !stillReading() && (draft.text.trim().length > 0 || hasAttachments()))
 
   const ELSEWHERE = 'Nektar is still answering in another chat.'
+
+  // The composer shows the open chat's draft.
+  $effect(() => {
+    const key = draftKey(store.cur)
+    untrack(() => openDraft(key))
+  })
 
   // A conversation opened while the server writes its reply (this page reloaded, or another
   // started it) shows the reply being written.
@@ -77,7 +84,7 @@
       await refresh()
       if (chat.busy || store.loading || store.cur !== current) return
     }
-    let v = text.trim()
+    let v = draft.text.trim()
     if (!v && !hasAttachments()) return
     if (stillReading()) return say('Still reading the attachments.')
     if (!engine.online) return say('flm serve is not answering: see Settings.')
@@ -85,7 +92,7 @@
       pickerOpen = true
       return say('Choose a model first.')
     }
-    if (attachments.images.length && !readsImages())
+    if (draft.images.length && !readsImages())
       return say("This model doesn't read images: remove them or choose another model.")
     const extra = take()
     if (!v && extra.docs)
@@ -93,7 +100,8 @@
         extra.docs.length === 1
           ? 'Read the document and tell me what it is about.'
           : 'Read the documents and tell me what they are about.'
-    text = ''
+    draft.text = ''
+    saveDraftNow()
     stickToEnd = true
     await submit(v, extra)
   }
@@ -157,7 +165,7 @@
 
   // the box grows with its text, up to 200 px
   $effect(() => {
-    void text
+    void draft.text
     if (!input) return
     input.style.height = 'auto'
     input.style.height = Math.min(input.scrollHeight, 200) + 'px'
@@ -352,15 +360,15 @@
             <div class="pop__skills">
               {#each usableSkills() as skill (skill.id)}
                 <button
-                  aria-pressed={skills.next === skill.id}
+                  aria-pressed={draft.skill === skill.id}
                   title={skill.description}
                   onclick={() => {
-                    skills.next = skills.next === skill.id ? null : skill.id
+                    draft.skill = draft.skill === skill.id ? null : skill.id
                     input?.focus()
                   }}
                 >
                   <Icon name="spark2" size="sm" /><span class="pop__name">{skill.name}</span>
-                  {#if skills.next === skill.id}<Icon name="check" size="sm" />{/if}
+                  {#if draft.skill === skill.id}<Icon name="check" size="sm" />{/if}
                 </button>
               {/each}
             </div>
@@ -371,7 +379,7 @@
         rows="1"
         placeholder="Write a message..."
         bind:this={input}
-        bind:value={text}
+        bind:value={composer.draft.text}
         {onkeydown}
         {onpaste}
       ></textarea>
@@ -389,7 +397,7 @@
       <button
         class="webchip"
         title="The reply follows this skill: click to let the model choose"
-        onclick={() => (skills.next = null)}
+        onclick={() => (draft.skill = null)}
       >
         <Icon name="spark2" size="xs" />{nextSkill.name}<Icon name="x" size="xs" />
       </button>

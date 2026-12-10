@@ -17,7 +17,7 @@ use serde_json::json;
 use crate::App;
 use crate::guards::{has_page_header, is_from_page, not_from_page};
 use crate::json::reply;
-use crate::store::{Conversation, Error, Message, Prompt, Skill, Store};
+use crate::store::{Conversation, Draft, Error, Message, Prompt, Skill, Store};
 
 const MAX_JSON: usize = 64 << 20;
 const MAX_PICTURE: usize = 16 << 20;
@@ -40,6 +40,10 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         )
         .route("/attachments", post(upload))
         .route("/attachments/{hash}", get(attachment))
+        .route(
+            "/drafts/{id}",
+            get(draft).put(save_draft).delete(delete_draft),
+        )
         .route("/prompts", get(prompts))
         .route("/prompts/{id}", put(save_prompt).delete(delete_prompt))
         .route("/skills", get(skills))
@@ -340,6 +344,26 @@ async fn attachment(State(app): State<Arc<App>>, Path(hash): Path<String>) -> Re
         bytes,
     )
         .into_response()
+}
+
+async fn draft(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    result(app.store.run(move |store| store.draft(&id)).await)
+}
+
+/// No 409 while a reply is written: the user can go on writing the next message meanwhile.
+async fn save_draft(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    write(&app, request, move |store, draft: Draft| {
+        store.save_draft(&id, draft)
+    })
+    .await
+}
+
+async fn delete_draft(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    saved(app.store.run(move |store| store.delete_draft(&id)).await)
 }
 
 async fn prompts(State(app): State<Arc<App>>) -> Response {

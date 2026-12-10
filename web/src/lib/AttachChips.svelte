@@ -1,10 +1,12 @@
 <script lang="ts">
   // The attachments waiting above the message box, each with a button that takes it off.
-  import { attachments, docLabel, remove } from './attachments.svelte'
+  import { docLabel, remove } from './attachments.svelte'
+  import { composer } from './drafts.svelte'
   import Icon from './Icon.svelte'
   import { storedImage } from './stored-image'
 
   const short = (name: string, max: number) => (name.length > max ? name.slice(0, max - 1) + '…' : name)
+  const attachments = $derived(composer.draft)
 </script>
 
 {#if attachments.docs.length || attachments.images.length || attachments.readingImages}

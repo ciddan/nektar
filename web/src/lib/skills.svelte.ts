@@ -1,5 +1,6 @@
 // The skills library: instructions for one kind of task each, which the model loads itself when a
 // request fits one (see chat.svelte.ts), or which the user picks for a message.
+import { composer } from './drafts.svelte'
 import { getSkills, putSkill, removeSkill } from './store-api'
 import { queueWrite } from './store-writes.svelte'
 
@@ -24,8 +25,6 @@ export interface UsedSkill {
 
 export const skills = $state({
   items: [] as Skill[],
-  /** the skill the user chose for the next message; null: the model chooses */
-  next: null as string | null,
 })
 
 export async function loadSkills() {
@@ -71,7 +70,7 @@ export function editSkill(s: Skill, field: 'name' | 'description' | 'text', valu
 
 export function deleteSkill(id: string) {
   skills.items = skills.items.filter((s) => s.id !== id)
-  if (skills.next === id) skills.next = null
+  if (composer.draft.skill === id) composer.draft.skill = null
   queueWrite(
     `skill:${id}`,
     { label: 'the skill deletion', run: () => removeSkill(id) },

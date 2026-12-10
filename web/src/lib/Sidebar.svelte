@@ -2,6 +2,7 @@
   import { mascotAct } from './mascot/mascot'
   import { chat } from './chat.svelte'
   import { addConversation, deleteConv, newConv, openConv, refreshConversations, shownConversations, store, type ConvSummary } from './convs.svelte'
+  import { hasDraft } from './drafts.svelte'
   import Icon from './Icon.svelte'
   import { ImportError, importJson } from './import'
   import { go } from './router.svelte'
@@ -100,6 +101,7 @@
           onkeydown={(e) => e.key === 'Enter' && open(c)}
         >
           <span>{c.title}</span>
+          {#if hasDraft(c)}<em class="navdraft" title="A message written here, not sent yet">Draft</em>{/if}
           <small>{when(c)}</small>
           {#if answering(c)}
             <i class="nav-answering" title="Nektar is answering in this chat"></i>
@@ -234,6 +236,13 @@
   .navsession small {
     color: var(--ink-muted);
     font-size: 11.5px;
+  }
+  /* a chat with a message written and not sent, as messaging apps mark one */
+  .navdraft {
+    color: var(--accent-text);
+    font-size: 11.5px;
+    font-style: normal;
+    font-weight: 600;
   }
   .navsession:hover small {
     visibility: hidden;

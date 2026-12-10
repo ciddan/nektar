@@ -14,12 +14,17 @@ use sha2::{Digest, Sha256};
 /// first makes version 1 of an empty database. SQLite's `user_version` holds the version a store
 /// is at, and opening it runs the ones it hasn't had, in one transaction. A migration, once
 /// released, is never changed: a new one follows it.
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     include_str!("../migrations/001_initial.sql"),
     include_str!("../migrations/002_skills.sql"),
     include_str!("../migrations/003_tree.sql"),
+    include_str!("../migrations/004_drafts.sql"),
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
+/// The key of the new chat's draft: it has no conversation until its first message is sent.
+pub const NEW_CHAT: &str = "new";
+/// A draft not saved for this long is dropped when the store opens.
+const DRAFTS_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// How long a picture may wait for a message that names it: one attached and never sent goes
 /// after this, when a server next opens the store.
 const ABANDONED_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
@@ -76,6 +81,9 @@ pub struct Conversation {
     /// the last message of the branch shown
     #[serde(default)]
     pub leaf: Option<String>,
+    /// whether it has a draft; set by the store, not saved
+    #[serde(default)]
+    pub draft: bool,
 }
 
 /// A message in a conversation's tree: `parent` is the message it follows, None for a first one.
@@ -106,6 +114,50 @@ pub struct Skill {
     pub updated: i64,
 }
 
+/// The message being written in a conversation, or in the new chat (`NEW_CHAT`), not sent yet.
+#[derive(Deserialize, Serialize, Default, PartialEq, Debug)]
+#[serde(default)]
+pub struct Draft {
+    pub text: String,
+    /// the skill chosen for the message
+    pub skill: Option<String>,
+    pub images: Vec<DraftImage>,
+    pub docs: Vec<DraftDoc>,
+    /// when it was saved, in milliseconds; set by the store
+    pub updated: i64,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Debug)]
+pub struct DraftImage {
+    pub name: String,
+    pub hash: String,
+}
+
+/// A document read and ready to send: its text, and its scanned pages as pictures.
+#[derive(Deserialize, Serialize, Default, PartialEq, Debug)]
+#[serde(default)]
+pub struct DraftDoc {
+    pub name: String,
+    pub text: String,
+    pub pages: u32,
+    pub images: Vec<String>,
+    pub note: String,
+}
+
+impl Draft {
+    fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && self.images.is_empty() && self.docs.is_empty()
+    }
+
+    /// Every picture it names, its documents' scanned pages included.
+    fn pictures(&self) -> impl Iterator<Item = &str> {
+        self.images
+            .iter()
+            .map(|image| image.hash.as_str())
+            .chain(self.docs.iter().flat_map(|doc| doc.images.iter().map(String::as_str)))
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct Prompt {
     #[serde(default)]
@@ -123,6 +175,7 @@ fn conversation(row: &Row<'_>) -> rusqlite::Result<Conversation> {
         updated: row.get(3)?,
         prompt_id: row.get(4)?,
         leaf: row.get(5)?,
+        draft: row.get(6)?,
     })
 }
 
@@ -256,6 +309,9 @@ impl Store {
              WHERE role = 'assistant' AND json_extract(body, '$.finish') = 'running'",
             [],
         )?;
+        if let Err(error) = Self::drop_old_drafts(&db) {
+            eprintln!("nektar: could not drop old drafts: {error}");
+        }
         if let Err(error) = store.queue_abandoned_files(&mut db) {
             eprintln!("nektar: could not look for abandoned attachments: {error}");
         }
@@ -302,7 +358,8 @@ impl Store {
     pub fn conversations(&self, query: Option<&str>) -> Result<Vec<Conversation>> {
         let db = self.connect()?;
         let mut stmt = db.prepare(
-            "SELECT id, title, created, updated, prompt_id, leaf_id FROM conversations AS c
+            "SELECT id, title, created, updated, prompt_id, leaf_id,
+                 EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = c.id) FROM conversations AS c
              WHERE ?1 IS NULL OR c.title LIKE ?1 ESCAPE '!'
                 OR EXISTS (SELECT 1 FROM messages AS m WHERE m.conversation_id = c.id
                            AND m.content LIKE ?1 ESCAPE '!')
@@ -324,7 +381,9 @@ impl Store {
         let tx = db.transaction()?;
         let conversation = tx
             .query_row(
-                "SELECT id, title, created, updated, prompt_id, leaf_id FROM conversations WHERE id = ?1",
+                "SELECT id, title, created, updated, prompt_id, leaf_id,
+                 EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = conversations.id)
+                 FROM conversations WHERE id = ?1",
                 [id],
                 conversation,
             )
@@ -697,7 +756,9 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let source = tx
             .query_row(
-                "SELECT id, title, created, updated, prompt_id, leaf_id FROM conversations WHERE id = ?1",
+                "SELECT id, title, created, updated, prompt_id, leaf_id,
+                 EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = conversations.id)
+                 FROM conversations WHERE id = ?1",
                 [id],
                 conversation,
             )
@@ -734,6 +795,7 @@ impl Store {
             updated: now,
             prompt_id: source.prompt_id,
             leaf: kept.last().map(|m| m.id.clone()),
+            draft: false,
         };
         tx.execute(
             "INSERT INTO conversations (id, title, created, updated, prompt_id, leaf_id)
@@ -777,6 +839,8 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let old_images = Self::message_attachments(&tx, id, None)?;
         tx.execute("DELETE FROM conversations WHERE id = ?1", [id])?;
+        // its draft's pictures are left for the sweep, as an unsent upload is
+        tx.execute("DELETE FROM drafts WHERE conversation_id = ?1", [id])?;
         Self::queue_unused_files(&tx, &old_images)?;
         tx.commit()?;
         self.remove_files(&mut db);
@@ -829,7 +893,8 @@ impl Store {
     fn queue_unused_files(db: &Connection, candidates: &[String]) -> Result<()> {
         let mut delete = db.prepare(
             "DELETE FROM attachments WHERE hash = ?1
-             AND NOT EXISTS (SELECT 1 FROM message_attachments WHERE hash = ?1)",
+             AND NOT EXISTS (SELECT 1 FROM message_attachments WHERE hash = ?1)
+             AND NOT EXISTS (SELECT 1 FROM draft_attachments WHERE hash = ?1)",
         )?;
         let mut enqueue =
             db.prepare("INSERT OR IGNORE INTO attachment_deletions (hash) VALUES (?1)")?;
@@ -847,7 +912,8 @@ impl Store {
         let unused: Vec<String> = tx
             .prepare(
                 "SELECT hash FROM attachments AS a
-                 WHERE NOT EXISTS (SELECT 1 FROM message_attachments AS m WHERE m.hash = a.hash)",
+                 WHERE NOT EXISTS (SELECT 1 FROM message_attachments AS m WHERE m.hash = a.hash)
+                   AND NOT EXISTS (SELECT 1 FROM draft_attachments AS d WHERE d.hash = a.hash)",
             )?
             .query_map([], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
@@ -970,6 +1036,80 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The draft of a conversation, or of the new chat.
+    pub fn draft(&self, id: &str) -> Result<Draft> {
+        let body: Option<String> = self
+            .connect()?
+            .query_row(
+                "SELECT body FROM drafts WHERE conversation_id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match body {
+            Some(body) => Ok(serde_json::from_str(&body)?),
+            None => Err(Error::Missing("No draft.")),
+        }
+    }
+
+    /// Saves a draft in place of the one before; an empty one is deleted instead. A picture the
+    /// draft no longer names is left for the sweep, as an unsent upload is.
+    pub fn save_draft(&self, id: &str, mut draft: Draft) -> Result<()> {
+        if !valid_message_id(id) {
+            return Err(Error::Invalid("Invalid conversation id."));
+        }
+        if draft.is_empty() {
+            return self.delete_draft(id);
+        }
+        if draft.pictures().any(|hash| !valid_hash(hash)) {
+            return Err(Error::Invalid("Invalid attachment hash."));
+        }
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for hash in draft.pictures() {
+            if !Self::has_attachment(&tx, hash)? {
+                return Err(Error::Missing("Attachment not found."));
+            }
+        }
+        draft.updated = now_ms();
+        tx.execute(
+            "INSERT INTO drafts (conversation_id, body, updated) VALUES (?1, ?2, ?3)
+             ON CONFLICT(conversation_id) DO UPDATE SET body = excluded.body, updated = excluded.updated",
+            params![id, serde_json::to_string(&draft)?, draft.updated],
+        )?;
+        tx.execute(
+            "DELETE FROM draft_attachments WHERE conversation_id = ?1",
+            [id],
+        )?;
+        let mut name = tx.prepare(
+            "INSERT OR IGNORE INTO draft_attachments (conversation_id, hash) VALUES (?1, ?2)",
+        )?;
+        for hash in draft.pictures() {
+            name.execute(params![id, hash])?;
+        }
+        drop(name);
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn delete_draft(&self, id: &str) -> Result<()> {
+        self.connect()?
+            .execute("DELETE FROM drafts WHERE conversation_id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Drops the drafts not saved in DRAFTS_KEPT, and those of conversations that are gone.
+    fn drop_old_drafts(db: &Connection) -> Result<()> {
+        let before = now_ms() - DRAFTS_KEPT.as_millis() as i64;
+        db.execute(
+            "DELETE FROM drafts WHERE updated < ?1
+                OR (conversation_id != ?2
+                    AND NOT EXISTS (SELECT 1 FROM conversations WHERE id = conversation_id))",
+            params![before, NEW_CHAT],
+        )?;
+        Ok(())
+    }
+
     pub fn save_prompt(&self, prompt: Prompt) -> Result<()> {
         self.connect()?.execute(
             "INSERT INTO prompts (id, name, text, updated) VALUES (?1, ?2, ?3, ?4)
@@ -1063,6 +1203,7 @@ mod tests {
             updated: 1,
             prompt_id: None,
             leaf: None,
+            draft: false,
         }
     }
 
@@ -1501,6 +1642,167 @@ mod tests {
         assert!(!reopened.attachments.join(&abandoned).exists());
         assert_eq!(reopened.attachment(&sent).unwrap().1, b"sent long ago");
         assert_eq!(reopened.attachment(&fresh).unwrap().1, b"being written");
+    }
+
+    fn draft_with(text: &str, picture: &str, scan: &str) -> Draft {
+        Draft {
+            text: text.into(),
+            skill: Some("brief".into()),
+            images: vec![DraftImage {
+                name: "cat.jpg".into(),
+                hash: picture.into(),
+            }],
+            docs: vec![DraftDoc {
+                name: "notes.pdf".into(),
+                text: "The notes.".into(),
+                pages: 2,
+                images: vec![scan.into()],
+                note: String::new(),
+            }],
+            updated: 0,
+        }
+    }
+
+    fn age(store: &Store, hash: &str, by: Duration) {
+        fs::File::options()
+            .write(true)
+            .open(store.attachments.join(hash))
+            .unwrap()
+            .set_modified(SystemTime::now() - by)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_draft_round_trips_and_an_empty_one_is_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let picture = store.upload("image/jpeg", b"a cat").unwrap();
+        let scan = store.upload("image/jpeg", b"a scanned page").unwrap();
+        assert!(matches!(store.draft(NEW_CHAT), Err(Error::Missing(_))));
+
+        store
+            .save_draft(NEW_CHAT, draft_with("Half a question", &picture, &scan))
+            .unwrap();
+        let saved = store.draft(NEW_CHAT).unwrap();
+        assert!(saved.updated > 0);
+        assert_eq!(
+            saved,
+            Draft {
+                updated: saved.updated,
+                ..draft_with("Half a question", &picture, &scan)
+            }
+        );
+
+        store.save_draft(NEW_CHAT, Draft::default()).unwrap();
+        assert!(matches!(store.draft(NEW_CHAT), Err(Error::Missing(_))));
+        let blank = Draft {
+            text: "  \n".into(),
+            ..Draft::default()
+        };
+        store.save_draft(NEW_CHAT, blank).unwrap();
+        assert!(matches!(store.draft(NEW_CHAT), Err(Error::Missing(_))));
+    }
+
+    #[test]
+    fn a_draft_names_only_pictures_in_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let picture = store.upload("image/jpeg", b"a cat").unwrap();
+        let unknown = "0".repeat(64);
+        assert!(matches!(
+            store.save_draft(NEW_CHAT, draft_with("x", &picture, &unknown)),
+            Err(Error::Missing(_))
+        ));
+        assert!(matches!(
+            store.save_draft(NEW_CHAT, draft_with("x", "../nektar.db", &picture)),
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            store.save_draft("../x", Draft { text: "x".into(), ..Draft::default() }),
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(store.draft(NEW_CHAT), Err(Error::Missing(_))));
+    }
+
+    #[test]
+    fn a_draft_keeps_its_pictures_past_a_day_until_it_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let picture = store.upload("image/jpeg", b"a cat").unwrap();
+        let scan = store.upload("image/jpeg", b"a scanned page").unwrap();
+        store
+            .save_draft(NEW_CHAT, draft_with("Look", &picture, &scan))
+            .unwrap();
+        let long_ago = ABANDONED_AFTER + Duration::from_secs(60);
+        age(&store, &picture, long_ago);
+        age(&store, &scan, long_ago);
+
+        let reopened = Store::open(dir.path()).unwrap();
+        assert_eq!(reopened.attachment(&picture).unwrap().1, b"a cat");
+        assert_eq!(reopened.attachment(&scan).unwrap().1, b"a scanned page");
+
+        reopened.delete_draft(NEW_CHAT).unwrap();
+        let reopened = Store::open(dir.path()).unwrap();
+        assert!(matches!(reopened.attachment(&picture), Err(Error::Missing(_))));
+        assert!(matches!(reopened.attachment(&scan), Err(Error::Missing(_))));
+    }
+
+    #[test]
+    fn a_conversation_s_draft_shows_in_the_list_and_goes_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store.save_conversation(chat("a"), true).unwrap();
+        store.save_conversation(chat("b"), true).unwrap();
+        let text = |text: &str| Draft {
+            text: text.into(),
+            ..Draft::default()
+        };
+        store.save_draft("a", text("Next, ")).unwrap();
+        let drafts = |store: &Store| -> Vec<(String, bool)> {
+            let mut list: Vec<_> = store
+                .conversations(None)
+                .unwrap()
+                .into_iter()
+                .map(|c| (c.id, c.draft))
+                .collect();
+            list.sort();
+            list
+        };
+        assert_eq!(drafts(&store), [("a".into(), true), ("b".into(), false)]);
+        assert!(store.conversation("a").unwrap().0.draft);
+
+        store.delete_conversation("a").unwrap();
+        assert!(matches!(store.draft("a"), Err(Error::Missing(_))));
+    }
+
+    #[test]
+    fn opening_drops_old_drafts_and_those_of_conversations_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store.save_conversation(chat("kept"), true).unwrap();
+        store.save_conversation(chat("old"), true).unwrap();
+        for id in ["kept", "old", "gone", NEW_CHAT] {
+            let unsent = Draft {
+                text: "Unsent".into(),
+                ..Draft::default()
+            };
+            store.save_draft(id, unsent).unwrap();
+        }
+        let long_ago = now_ms() - DRAFTS_KEPT.as_millis() as i64 - 60_000;
+        store
+            .connect()
+            .unwrap()
+            .execute(
+                "UPDATE drafts SET updated = ?1 WHERE conversation_id = 'old'",
+                [long_ago],
+            )
+            .unwrap();
+
+        let reopened = Store::open(dir.path()).unwrap();
+        assert_eq!(reopened.draft("kept").unwrap().text, "Unsent");
+        assert_eq!(reopened.draft(NEW_CHAT).unwrap().text, "Unsent");
+        assert!(matches!(reopened.draft("old"), Err(Error::Missing(_))));
+        assert!(matches!(reopened.draft("gone"), Err(Error::Missing(_))));
     }
 
     #[test]

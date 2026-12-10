@@ -1,7 +1,10 @@
 // What the user has attached to the message they are writing: pictures and documents, both read
-// here in the page (documents.ts). Both go with the next message sent.
+// here in the page (documents.ts). Both go with the next message sent. They are part of the open
+// chat's draft (drafts.svelte.ts); one still being read when another chat is opened lands in the
+// draft it was attached to.
 import type { Doc, Msg } from './convs.svelte'
 import { readDocument } from './documents'
+import { attachmentId, composer, type Draft, type PendingDoc } from './drafts.svelte'
 import { engine, readsImages, refresh } from './engine.svelte'
 import { uploadPicture } from './store-api'
 
@@ -13,42 +16,14 @@ export const DOC_TYPES =
   '.pdf,.docx,.odt,.pptx,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.html,.htm,.xml,.log,.yaml,.yml,' +
   '.toml,.ini,.py,.js,.ts,.c,.h,.cpp,.java,.go,.rs,.sh,.sql,.tex,.rst,.srt,text/*'
 
-export interface PendingImage {
-  id: number
-  name: string
-  /** the hash of the scaled JPEG in the store */
-  hash: string
-}
-
-export interface PendingDoc {
-  id: number
-  name: string
-  state: 'reading' | 'ready' | 'failed'
-  text: string
-  pages: number
-  /** scanned pages, as pictures */
-  images: string[]
-  /** the reader's note, or why the file could not be read */
-  note: string
-}
-
-export const attachments = $state({
-  images: [] as PendingImage[],
-  docs: [] as PendingDoc[],
-  /** pictures still being read */
-  readingImages: 0,
-})
-
-let nextId = 1
-
 /** Roughly how many tokens a text is: about 3.6 characters a token. */
 export const tokenEstimate = (text: string) => Math.round(text.length / 3.6)
 
-export const hasAttachments = () =>
-  attachments.images.length > 0 || attachments.docs.some((d) => d.state === 'ready')
+export const hasAttachments = ({ images, docs } = composer.draft) =>
+  images.length > 0 || docs.some((d) => d.state === 'ready')
 
-export const stillReading = () =>
-  attachments.readingImages > 0 || attachments.docs.some((d) => d.state === 'reading')
+export const stillReading = ({ readingImages, docs } = composer.draft) =>
+  readingImages > 0 || docs.some((d) => d.state === 'reading')
 
 /** A JPEG with its longer side at most IMAGE_SIDE. */
 async function readImage(file: File): Promise<Blob> {
@@ -71,34 +46,36 @@ async function readImage(file: File): Promise<Blob> {
 /** Attaches pictures, for a model that reads them. `say` reports a problem to the user. */
 export async function addImages(files: File[], say: (message: string) => void) {
   if (!files.length) return
+  const draft = composer.draft
   if (!engine.online && !engine.error) {
-    attachments.readingImages++
+    draft.readingImages++
     try {
       await refresh()
     } finally {
-      attachments.readingImages--
+      draft.readingImages--
     }
   }
   if (!readsImages()) return say("This model doesn't read images.")
   for (const file of files) {
-    attachments.readingImages++
+    draft.readingImages++
     try {
       const hash = await uploadPicture(await readImage(file))
-      attachments.images.push({ id: nextId++, name: file.name, hash })
+      draft.images.push({ id: attachmentId(), name: file.name, hash })
     } catch (error) {
       say(`Couldn’t attach ${file.name}. ${error instanceof Error ? error.message : ''}`.trim())
     } finally {
-      attachments.readingImages--
+      draft.readingImages--
     }
   }
 }
 
 /** Attaches documents; each shows as reading until its text is read. */
 export async function addDocs(files: File[], say: (message: string) => void) {
+  const draft = composer.draft
   await Promise.all(
     files.map(async (file) => {
-      const id = nextId++
-      attachments.docs.push({
+      const id = attachmentId()
+      draft.docs.push({
         id,
         name: file.name,
         state: 'reading',
@@ -108,7 +85,7 @@ export async function addDocs(files: File[], say: (message: string) => void) {
         note: '',
       })
       // the reactive copy, to fill in once read (gone if the user removed it meanwhile)
-      const doc = () => attachments.docs.find((d) => d.id === id)
+      const doc = () => draft.docs.find((d) => d.id === id)
       try {
         const read = await readDocument(file)
         if (!doc()) return
@@ -135,7 +112,7 @@ export async function addDocs(files: File[], say: (message: string) => void) {
         d.state = 'failed'
         d.note = e instanceof Error ? e.message : String(e)
         say(`Couldn't read ${file.name}: ${d.note}`)
-        setTimeout(() => remove(id), 5000)
+        setTimeout(() => remove(id, draft), 5000)
       }
     }),
   )
@@ -149,22 +126,23 @@ export function addFiles(files: File[], say: (message: string) => void) {
   if (others.length) addDocs(others, say)
 }
 
-export function remove(id: number) {
-  attachments.images = attachments.images.filter((i) => i.id !== id)
-  attachments.docs = attachments.docs.filter((d) => d.id !== id)
+export function remove(id: number, draft: Draft = composer.draft) {
+  draft.images = draft.images.filter((i) => i.id !== id)
+  draft.docs = draft.docs.filter((d) => d.id !== id)
 }
 
 /** The attachments for the message being sent, which leave the composer. Scanned pages go as
  * pictures only to a model that reads them. */
 export function take(): Pick<Msg, 'images' | 'docs'> {
-  const ready = attachments.docs.filter((d) => d.state === 'ready')
+  const draft = composer.draft
+  const ready = draft.docs.filter((d) => d.state === 'ready')
   const docs: Doc[] = ready.map((d) => ({ name: d.name, pages: d.pages, text: d.text }))
   const images = [
-    ...attachments.images.map((i) => i.hash),
+    ...draft.images.map((i) => i.hash),
     ...(readsImages() ? ready.flatMap((d) => d.images) : []),
   ]
-  attachments.images = []
-  attachments.docs = []
+  draft.images = []
+  draft.docs = []
   return {
     ...(images.length ? { images } : {}),
     ...(docs.length ? { docs } : {}),

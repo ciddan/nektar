@@ -29,7 +29,8 @@ import {
   type TurnEvent,
 } from './turns-api'
 import { settings } from './settings.svelte'
-import { findSkill, skills } from './skills.svelte'
+import { findSkill } from './skills.svelte'
+import { composer } from './drafts.svelte'
 
 export type Phase =
   | 'idle'
@@ -363,8 +364,9 @@ async function replyTurn(kind: 'send' | 'again' | 'continue') {
   chat.tokens = 0
   // the question, which a new reply follows
   const at = cur.messages.length - 2
-  const chosen = kind === 'send' ? findSkill(skills.next) : undefined
-  if (kind === 'send') skills.next = null
+  // the skill chosen in the open chat's draft, which goes with it
+  const chosen = kind === 'send' ? findSkill(composer.draft.skill) : undefined
+  if (kind === 'send') composer.draft.skill = null
   await afterSaves()
   chat.phase = 'reading'
   chat.t0 = performance.now()

@@ -6,6 +6,7 @@ import type { Settings } from './settings.svelte'
 
 export const conversationPath = (id: string) => '/store/conversations/' + encodeURIComponent(id)
 const promptPath = (id: string) => '/store/prompts/' + encodeURIComponent(id)
+const draftPath = (id: string) => '/store/drafts/' + encodeURIComponent(id)
 const skillPath = (id: string) => '/store/skills/' + encodeURIComponent(id)
 const messagePath = (id: string, message: string) =>
   conversationPath(id) + '/messages/' + encodeURIComponent(message)
@@ -66,6 +67,27 @@ export const postFork = async (id: string, fork: Fork): Promise<StoredConv> =>
       headers: { 'Content-Type': 'application/json' },
     })
   ).json()
+
+/** A draft as the server keeps it (drafts.svelte.ts): the documents that were read. */
+export interface StoredDraft {
+  text: string
+  skill: string | null
+  images: { name: string; hash: string }[]
+  docs: { name: string; text: string; pages: number; images: string[]; note: string }[]
+}
+
+/** The draft kept under `id`, or null when there is none. */
+export async function getDraft(id: string): Promise<StoredDraft | null> {
+  const response = await fetch(draftPath(id), { headers: PAGE })
+  if (response.status === 404) return null
+  if (!response.ok) throw new Error(await errorText(response))
+  const { text, skill, images, docs }: StoredDraft = await response.json()
+  return { text, skill, images, docs }
+}
+
+export const putDraft = (id: string, draft: StoredDraft) => write(draftPath(id), 'PUT', draft)
+
+export const removeDraft = (id: string) => write(draftPath(id), 'DELETE')
 
 export const getPrompts = async (): Promise<Prompt[]> => (await request('/store/prompts')).json()
 

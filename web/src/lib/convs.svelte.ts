@@ -10,6 +10,7 @@
 import type { UsedSkill } from './skills.svelte'
 import { SvelteMap, SvelteSet } from 'svelte/reactivity'
 import type { Source } from './markdown'
+import { forgetDraft } from './drafts.svelte'
 import { findPrompt } from './prompts.svelte'
 import { settings } from './settings.svelte'
 import {
@@ -95,6 +96,8 @@ export interface ConvSummary {
   created: number
   updated: number
   promptId: string | null
+  /** in the server's list: whether it has a draft (drafts.svelte.ts) */
+  draft?: boolean
 }
 
 export interface Conv extends ConvSummary {
@@ -319,6 +322,7 @@ export function deleteConv(id: string) {
   pending.delete(id)
   writing.delete(id)
   store.convs = store.convs.filter((c) => c.id !== id)
+  forgetDraft(id)
   if (store.cur?.id === id) newConv()
   // in place of its writes not yet done
   queueWrite(
