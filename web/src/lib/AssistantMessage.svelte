@@ -5,13 +5,17 @@
   import DeleteMessage from './DeleteMessage.svelte'
   import EditedMark from './EditedMark.svelte'
   import type { Msg } from './convs.svelte'
+  import { saveOriginal } from './export'
   import Icon from './Icon.svelte'
+  import Lightbox from './Lightbox.svelte'
   import Markdown from './Markdown.svelte'
   import { isHtmlPage, splitFences } from './markdown'
   import MessageEditor from './MessageEditor.svelte'
   import { openPreview } from './preview.svelte'
   import Reasoning from './Reasoning.svelte'
-  import { fmt, host, nf, webUrl } from './util'
+  import RunStep from './RunStep.svelte'
+  import { storedImage } from './stored-image'
+  import { byteSize, fmt, host, nf, webUrl } from './util'
 
   let {
     msg,
@@ -38,6 +42,12 @@
 
   /** the reply's text is being edited, in place of the reply */
   let editing = $state(false)
+
+  // the files the code it ran wrote: pictures are shown too
+  const PICTURES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/svg+xml']
+  const pictures = $derived((msg.files ?? []).filter((f) => PICTURES.includes(f.mime)))
+  /** the picture shown large, by its place among them */
+  let enlarged = $state<number | null>(null)
 </script>
 
 <div class="msg-asst" class:live={streaming}>
@@ -60,17 +70,10 @@
   {#if msg.steps?.length}
     <div class="wsteps">
       {#each msg.steps as step, i (i)}
-        <div class="wstep is-{step.state}">
-          {#if step.kind === 'run'}
-            <Icon name="term" size="sm" />
-            <span>Runs <b>{step.language === 'bash' ? 'a shell script' : 'Python'}</b></span>
-            <small>
-              {#if step.state === 'run'}<span class="dots"><i></i><i></i><i></i></span>
-              {:else if step.err}{step.err}
-              {:else if step.timedOut}out of time
-              {:else}exit {step.exit ?? '?'}{/if}
-            </small>
-          {:else}
+        {#if step.kind === 'run'}
+          <RunStep {step} />
+        {:else}
+          <div class="wstep is-{step.state}">
             <Icon name={step.kind === 'open' ? 'link' : 'search'} size="sm" />
             <span>
               {step.kind === 'open' ? 'Reads' : 'Searches'}
@@ -82,8 +85,8 @@
               {:else if step.kind === 'search'}{step.results.length} results
               {:else}[{step.results[0]}]{/if}
             </small>
-          {/if}
-        </div>
+          </div>
+        {/if}
       {/each}
     </div>
   {/if}
@@ -108,6 +111,34 @@
     <MessageEditor {msg} onclose={() => (editing = false)} />
   {:else}
     <Markdown text={msg.content} sources={msg.sources} {streaming} />
+  {/if}
+
+  {#if msg.files?.length}
+    <div class="outfiles">
+      {#if pictures.length}
+        <div class="outpics">
+          {#each pictures as f, k (f.hash)}
+            <button class="outpic" title="Show {f.name} larger" onclick={() => (enlarged = k)}
+              ><img use:storedImage={f.hash} alt={f.name} /></button
+            >
+          {/each}
+        </div>
+      {/if}
+      <div class="outchips">
+        {#each msg.files as f (f.hash)}
+          <button class="outchip" title="Save {f.name} ({byteSize(f.size)})" onclick={() => saveOriginal(f)}
+            ><Icon name="download" size="xs" /><span>{f.name}</span><small>{byteSize(f.size)}</small></button
+          >
+        {/each}
+      </div>
+    </div>
+  {/if}
+  {#if enlarged !== null}
+    <Lightbox
+      images={pictures.map((f) => f.hash)}
+      bind:index={enlarged}
+      onclose={() => (enlarged = null)}
+    />
   {/if}
 
   {#each pages as page, k (k)}
@@ -299,6 +330,71 @@
   .wsrc li small {
     margin-left: 8px;
     color: var(--ink-muted);
+  }
+
+  /* the files the code wrote: pictures, and a chip to save each */
+  .outfiles {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .outpics {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .outpic {
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: zoom-in;
+  }
+  .outpic img {
+    display: block;
+    max-width: 320px;
+    max-height: 240px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .outpic:hover img,
+  .outpic:focus-visible img {
+    border-color: var(--accent);
+  }
+  .outchips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .outchip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    padding: 4px 9px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+    font: inherit;
+    font-size: 12.5px;
+    color: var(--ink-soft);
+    cursor: pointer;
+  }
+  .outchip span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .outchip small {
+    flex: none;
+    color: var(--ink-muted);
+    font-size: 11.5px;
+  }
+  .outchip:hover,
+  .outchip:focus-visible {
+    border-color: var(--accent);
+    color: var(--ink);
   }
 
   /* a web page in the reply, to open in the side panel */

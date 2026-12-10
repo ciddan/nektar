@@ -15,6 +15,9 @@ cp -a "$work/prev/." "$work/out/" 2>/dev/null
 # Matplotlib's font cache, made when the image was built, where it can write (MPLCONFIGDIR)
 [ -d /opt/matplotlib ] && cp -r /opt/matplotlib "$tmp/matplotlib" 2>/dev/null
 cat > "$tmp/code"
+# plain output, without a terminal's colours, for the model to read
+export NO_COLOR=1 PYTHON_COLORS=0 TERM=dumb
+unset FORCE_COLOR CLICOLOR_FORCE
 case "${1:-}" in
   python) run="python3 $tmp/code" ;;
   bash) run="bash $tmp/code" ;;

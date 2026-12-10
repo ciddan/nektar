@@ -79,7 +79,7 @@ export async function exportJson(conv: Conv, model: string | null) {
   download(fileName(conv, 'json'), JSON.stringify(body, null, 2) + '\n', 'application/json')
 }
 
-/** Saves an original kept of an attached file, as it was. */
+/** Saves a stored file as it was: an original kept of an attached file, or one code wrote. */
 export async function saveOriginal(file: StoredFile) {
   const blob = await getPicture(file.hash)
   download(file.name, blob, file.mime)

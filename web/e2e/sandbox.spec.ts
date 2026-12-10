@@ -2,9 +2,11 @@
 // the build as it goes. The server's podman is the stand-in (crates/nektar-server/tests/
 // fake-podman), whose state the tests set.
 import { writeFileSync, rmSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, test } from './fixtures'
 import { podmanState } from './backend'
+import { TEXT_MODEL, lastReply, openConversation, png, send, storeRequest } from './helpers'
 
 /** the stand-in podman's state, for the backend the `app` fixture started */
 const state = (name: string) => join(podmanState(test.info().outputPath('backend')), name)
@@ -42,4 +44,82 @@ test('a build that fails says why, and can be tried again', async ({ page, app }
   await card.getByRole('button', { name: 'Build again' }).click()
   await expect(card.locator('.status')).toHaveText('The sandbox is ready')
   await expect(card.getByRole('button', { name: 'Build again' })).toHaveCount(0)
+})
+
+/** The sandbox built, and Advanced tool calling on. */
+async function sandboxOn(app: string) {
+  writeFileSync(state('image'), '')
+  await storeRequest(app, '/settings', 'PUT', { model: TEXT_MODEL, advancedTools: true })
+}
+
+test('code the model runs shows with what it printed, and the files it wrote can be saved', async ({
+  page,
+  app,
+  flm,
+}) => {
+  await sandboxOn(app)
+  const picture = png(6, 4)
+  const code = [
+    'import base64',
+    `open('out/dot.png', 'wb').write(base64.b64decode('${picture.toString('base64')}'))`,
+    "open('out/sums.csv', 'w').write('a,b\\n1,2\\n')",
+    "print('Wrote 2 files.')",
+  ].join('\n')
+  flm.runCall = { language: 'python', code }
+  await page.goto(app)
+  await send(page, 'Draw a dot.')
+
+  const reply = lastReply(page)
+  const step = reply.locator('details.run')
+  await expect(step.locator('summary')).toContainText('Ran Python')
+  await expect(step.locator('summary small')).toHaveText(['exit 0', '2 files'])
+  await expect(step).not.toHaveClass(/is-err/)
+  await expect(reply).toContainText('Hello there!')
+  // closed, then open: the code and what it printed
+  await expect(step.locator('.codeblock')).toHaveCount(2)
+  await expect(step.locator('.codeblock').first()).toBeHidden()
+  await step.locator('summary').click()
+  await expect(step.locator('.codeblock').first()).toContainText("open('out/sums.csv', 'w')")
+  await expect(step.locator('.codeblock').nth(1)).toContainText('Wrote 2 files.')
+
+  // the picture shown, and each file saved as it was written
+  await expect(reply.locator('.outpic img')).toHaveJSProperty('naturalWidth', 6)
+  const chips = reply.locator('.outchip')
+  await expect(chips.locator('span')).toHaveText(['dot.png', 'sums.csv'])
+  await expect(chips.last().locator('small')).toHaveText('8 B')
+  for (const [name, bytes] of [
+    ['dot.png', picture],
+    ['sums.csv', Buffer.from('a,b\n1,2\n')],
+  ] as const) {
+    const download = page.waitForEvent('download')
+    await chips.filter({ hasText: name }).click()
+    expect((await download).suggestedFilename()).toBe(name)
+    expect(await readFile(await (await download).path())).toEqual(bytes)
+  }
+
+  // through a reload, as saved
+  await page.reload()
+  await openConversation(page, 'Draw a dot.')
+  await expect(lastReply(page).locator('details.run summary small')).toHaveText([
+    'exit 0',
+    '2 files',
+  ])
+  await expect(lastReply(page).locator('.outchip')).toHaveCount(2)
+})
+
+test('code that fails shows red, with its errors', async ({ page, app, flm }) => {
+  await sandboxOn(app)
+  flm.runCall = { language: 'bash', code: 'echo "no such file" >&2; exit 3' }
+  await page.goto(app)
+  await send(page, 'Try it.')
+
+  const step = lastReply(page).locator('details.run')
+  await expect(step).toHaveClass(/is-err/)
+  await expect(step.locator('summary')).toContainText('Ran a shell script')
+  await expect(step.locator('summary small')).toHaveText('exit 3')
+  await step.locator('summary').click()
+  const errors = step.locator('.errors .codeblock')
+  await expect(errors).toContainText('errors')
+  await expect(errors).toContainText('no such file')
+  await expect(lastReply(page).locator('.outchip')).toHaveCount(0)
 })

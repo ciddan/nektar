@@ -1,0 +1,134 @@
+<script lang="ts">
+  // Code the model ran in the sandbox: a line that says how it ended, opening to the code and
+  // what it printed. Red when the code failed or couldn't run.
+  import CodeBlock from './CodeBlock.svelte'
+  import type { RunStep } from './convs.svelte'
+  import Icon from './Icon.svelte'
+
+  let { step }: { step: RunStep } = $props()
+
+  const what = $derived(step.language === 'bash' ? 'a shell script' : 'Python')
+  const ending = $derived(
+    step.state === 'run'
+      ? ''
+      : step.err
+        ? "couldn't run"
+        : step.timedOut
+          ? 'out of time'
+          : `exit ${step.exit ?? '?'}`,
+  )
+</script>
+
+<details class="run is-{step.state}">
+  <summary>
+    <Icon name="term" size="sm" />
+    <span>{step.state === 'run' ? 'Runs' : 'Ran'} <b>{what}</b></span>
+    {#if step.state === 'run'}
+      <span class="dots"><i></i><i></i><i></i></span>
+    {:else}
+      <small>{ending}</small>
+    {/if}
+    {#if step.files?.length}
+      <small class="files">{step.files.length} {step.files.length === 1 ? 'file' : 'files'}</small>
+    {/if}
+    <Icon name="chev" size="sm" />
+  </summary>
+  <div class="run__body">
+    <CodeBlock code={step.code} lang={step.language} />
+    {#if step.err}
+      <p class="why">{step.err}</p>
+    {/if}
+    {#if step.stdout}
+      <CodeBlock code={step.stdout} lang="output" />
+    {/if}
+    {#if step.stderr}
+      <div class="errors"><CodeBlock code={step.stderr} lang="errors" /></div>
+    {/if}
+    {#if step.state !== 'run' && !step.err && !step.stdout && !step.stderr}
+      <p class="quiet">It printed nothing.</p>
+    {/if}
+    {#each step.notes ?? [] as note, i (i)}
+      <p class="quiet">{note}</p>
+    {/each}
+  </div>
+</details>
+
+<style>
+  .run {
+    min-width: 0;
+    max-width: 100%;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface);
+  }
+  .run.is-err {
+    border-color: color-mix(in srgb, var(--del) 45%, var(--line));
+  }
+  .run > summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 13px;
+    cursor: pointer;
+    font-size: 13px;
+    color: var(--ink-muted);
+  }
+  .run > summary::-webkit-details-marker {
+    display: none;
+  }
+  .run > summary:hover {
+    color: var(--ink);
+  }
+  .run b {
+    color: var(--ink-soft);
+    font-weight: 600;
+  }
+  .run small {
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .run.is-err > summary small:not(.files) {
+    color: var(--del);
+    font-weight: 600;
+  }
+  .files::before {
+    content: '· ';
+  }
+  /* the chevron, at the end: right while closed, down when open */
+  .run > summary > :global(.ic:last-child) {
+    margin-left: auto;
+    transform: rotate(-90deg);
+    transition: transform 0.2s ease;
+  }
+  .run[open] > summary > :global(.ic:last-child) {
+    transform: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .run > summary > :global(.ic:last-child) {
+      transition: none;
+    }
+  }
+  .run__body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 0 10px 10px;
+  }
+  .errors :global(.codeblock) {
+    border-color: color-mix(in srgb, var(--del) 45%, var(--line-soft));
+  }
+  .errors :global(.codehead span) {
+    color: #f19a9a;
+  }
+  .why {
+    margin: 0;
+    font-size: 13px;
+    color: var(--del);
+  }
+  .quiet {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--ink-muted);
+  }
+</style>

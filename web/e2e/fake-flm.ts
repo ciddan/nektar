@@ -167,6 +167,9 @@ export class FakeFlm {
   /** a query to search for: a request that offers the search tool and ends with the user's
    * message gets a call to it */
   searchCall: string | null = null
+  /** code to run: a request that offers the run tool and ends with the user's message gets a
+   * call to it */
+  runCall: { language: 'python' | 'bash'; code: string } | null = null
   disconnects = 0
   /** what the backend searched DuckDuckGo for */
   readonly searches: string[] = []
@@ -276,6 +279,10 @@ export class FakeFlm {
     const offersSearch = body.tools?.some((t) => t.function.name === 'search')
     if (this.searchCall && offersSearch && fromUser) {
       return this.callTool(res, body, 'search', { query: this.searchCall })
+    }
+    const offersRun = body.tools?.some((t) => t.function.name === 'run')
+    if (this.runCall && offersRun && fromUser) {
+      return this.callTool(res, body, 'run', this.runCall)
     }
     const words = naming
       ? [this.title].filter(Boolean)
