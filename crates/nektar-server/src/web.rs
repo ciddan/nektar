@@ -9,16 +9,19 @@
 //! nektar leaves it alone for a while, and says so, rather than asking again with every search
 //! the model tries.
 //!
+//! Settings can turn off DuckDuckGo, and each of SearXNG's engines: a search then asks only the
+//! engines left on. Nektar remembers which engines answered the last search, for Settings to show.
+//!
 //! A page is opened only at a public address: no loopback, private, link-local or reserved one,
 //! and redirects are checked the same way. So a page the model asks for can't reach this
 //! machine's own services or its network. The check happens in the resolver the connection
 //! uses, so a name can't answer a public address to the check and this machine to the
 //! connection (DNS rebinding).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::StreamExt;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
@@ -35,6 +38,20 @@ pub const DUCKDUCKGO_PAGES: [&str; 2] = [
     "https://html.duckduckgo.com/html/",
     "https://lite.duckduckgo.com/lite/",
 ];
+
+/// How Settings names DuckDuckGo, asked directly when SearXNG doesn't answer.
+pub const DUCKDUCKGO: &str = "duckduckgo";
+/// How Settings names one of SearXNG's engines: this, then the engine's name.
+pub const SEARXNG_ENGINE: &str = "searxng/";
+
+/// Where a search goes.
+enum Provider {
+    /// SearXNG, asking these engines; None: those it chooses itself
+    Searx(Option<Vec<String>>),
+    DuckDuckGo,
+    /// nothing that answers is turned on
+    Nothing,
+}
 
 /// How long DuckDuckGo is left alone after it answers with its bot check.
 const BOT_CHECK_PAUSE: Duration = Duration::from_secs(5 * 60);
@@ -64,6 +81,10 @@ pub struct WebSearch {
     duckduckgo: Vec<String>,
     /// until when DuckDuckGo is left alone, after its bot check
     paused_until: Mutex<Option<Instant>>,
+    /// what Settings turned off: DUCKDUCKGO, and SearXNG's engines as SEARXNG_ENGINE + name
+    off: Mutex<HashSet<String>>,
+    /// what the last search got: results by engine, and the engines that didn't answer
+    last: Mutex<Value>,
     /// for the search engines
     client: reqwest::Client,
     /// for the pages the model opens: public addresses only
@@ -97,19 +118,135 @@ impl WebSearch {
             searx: searx.trim_end_matches('/').to_owned(),
             duckduckgo,
             paused_until: Mutex::new(None),
+            off: Mutex::default(),
+            last: Mutex::new(Value::Null),
             client,
             pages,
         }
     }
 
-    /// `{"search": true, "engine": ...}`: SearXNG when it answers, else DuckDuckGo.
+    /// `{"search": true, "engine": ...}`: SearXNG when it answers, else DuckDuckGo; `search` is
+    /// false when neither can be asked.
     pub async fn status(&self) -> Value {
-        let engine = if self.searx_answers().await {
-            "searxng"
+        match self.provider().await {
+            Provider::Searx(_) => json!({"search": true, "engine": "searxng"}),
+            Provider::DuckDuckGo => json!({"search": true, "engine": DUCKDUCKGO}),
+            Provider::Nothing => json!({"search": false, "engine": null}),
+        }
+    }
+
+    /// What Settings has turned off.
+    pub fn off(&self) -> Vec<String> {
+        let mut off: Vec<String> = self.off.lock().unwrap().iter().cloned().collect();
+        off.sort();
+        off
+    }
+
+    pub fn set_off(&self, off: impl IntoIterator<Item = String>) {
+        *self.off.lock().unwrap() = off.into_iter().collect();
+    }
+
+    /// For Settings: SearXNG and its engines, DuckDuckGo, which is turned off, which a search
+    /// goes to now, and what the last one got.
+    pub async fn providers(&self) -> Value {
+        let off = self.off.lock().unwrap().clone();
+        let searx = if self.searx.is_empty() {
+            Value::Null
         } else {
-            "duckduckgo"
+            let engines = self.searx_engines().await;
+            let listed: Vec<Value> = engines
+                .iter()
+                .flatten()
+                .map(|name| {
+                    let on = !off.contains(&format!("{SEARXNG_ENGINE}{name}"));
+                    json!({"name": name, "on": on})
+                })
+                .collect();
+            json!({"address": self.searx, "answers": engines.is_some(), "engines": listed})
         };
-        json!({"search": true, "engine": engine})
+        let using = match self.provider().await {
+            Provider::Searx(_) => json!("searxng"),
+            Provider::DuckDuckGo => json!(DUCKDUCKGO),
+            Provider::Nothing => Value::Null,
+        };
+        json!({
+            "searxng": searx,
+            "duckduckgo": {
+                "on": !off.contains(DUCKDUCKGO),
+                "paused": self.pause_left().map(|left| left.as_secs().max(1)),
+            },
+            "using": using,
+            "off": self.off(),
+            "last": self.last.lock().unwrap().clone(),
+        })
+    }
+
+    /// Where a search goes now: SearXNG when it answers and has an engine on, else DuckDuckGo
+    /// unless it is turned off.
+    async fn provider(&self) -> Provider {
+        let off = self.off.lock().unwrap().clone();
+        if self.searx_answers().await {
+            if !off.iter().any(|name| name.starts_with(SEARXNG_ENGINE)) {
+                return Provider::Searx(None);
+            }
+            let on: Vec<String> = self
+                .searx_engines()
+                .await
+                .into_iter()
+                .flatten()
+                .filter(|name| !off.contains(&format!("{SEARXNG_ENGINE}{name}")))
+                .collect();
+            if !on.is_empty() {
+                return Provider::Searx(Some(on));
+            }
+        }
+        if off.contains(DUCKDUCKGO) {
+            Provider::Nothing
+        } else {
+            Provider::DuckDuckGo
+        }
+    }
+
+    /// The engines SearXNG asks for a general search, by name; None when it doesn't answer.
+    async fn searx_engines(&self) -> Option<Vec<String>> {
+        if self.searx.is_empty() {
+            return None;
+        }
+        let body = self
+            .client
+            .get(format!("{}/config", self.searx))
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?
+            .bytes()
+            .await
+            .ok()?;
+        let config: Value = serde_json::from_slice(&body).ok()?;
+        let mut names: Vec<String> = config["engines"]
+            .as_array()?
+            .iter()
+            .filter(|engine| engine["enabled"] == true)
+            .filter(|engine| {
+                let categories = engine["categories"].as_array();
+                categories.is_some_and(|c| c.iter().any(|c| c == "general"))
+            })
+            .filter_map(|engine| engine["name"].as_str().map(str::to_owned))
+            .collect();
+        names.sort();
+        names.dedup();
+        Some(names)
+    }
+
+    fn remember(&self, provider: &str, engines: BTreeMap<String, usize>, unresponsive: Vec<Value>) {
+        let at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as u64);
+        *self.last.lock().unwrap() = json!({
+            "provider": provider, "at": at, "engines": engines, "unresponsive": unresponsive,
+        });
     }
 
     async fn searx_answers(&self) -> bool {
@@ -132,20 +269,33 @@ impl WebSearch {
             return Err(WebError::BadRequest("an empty query".into()));
         }
         let n = n.clamp(1, 10) as usize;
-        let (results, answers) = if self.searx_answers().await {
-            self.searx(&query, n).await?
-        } else {
-            self.duckduckgo(&query, n).await?
+        let (results, answers) = match self.provider().await {
+            Provider::Searx(engines) => self.searx(&query, n, engines.as_deref()).await?,
+            Provider::DuckDuckGo => self.duckduckgo(&query, n).await?,
+            Provider::Nothing => {
+                return Err(WebError::Failed(
+                    "no search engine that answers is turned on in Settings".into(),
+                ));
+            }
         };
         Ok(json!({"q": query, "results": results, "answers": answers}))
     }
 
-    async fn searx(&self, query: &str, n: usize) -> Result<(Vec<Value>, Vec<Value>), WebError> {
+    async fn searx(
+        &self,
+        query: &str,
+        n: usize,
+        engines: Option<&[String]>,
+    ) -> Result<(Vec<Value>, Vec<Value>), WebError> {
         let mut url = Url::parse(&format!("{}/search", self.searx)).map_err(WebError::failed)?;
         url.query_pairs_mut()
             .append_pair("q", query)
             .append_pair("format", "json")
             .append_pair("language", "all");
+        if let Some(engines) = engines {
+            url.query_pairs_mut()
+                .append_pair("engines", &engines.join(","));
+        }
         let data: Value = self
             .client
             .get(url)
@@ -157,6 +307,27 @@ impl WebSearch {
             .await
             .map_err(WebError::failed)
             .and_then(|body| serde_json::from_slice(&body).map_err(WebError::failed))?;
+
+        let mut by_engine = BTreeMap::new();
+        for result in data["results"].as_array().into_iter().flatten() {
+            let named = result["engines"].as_array().cloned();
+            for engine in named.unwrap_or_else(|| vec![result["engine"].clone()]) {
+                if let Some(engine) = engine.as_str() {
+                    *by_engine.entry(engine.to_owned()).or_insert(0) += 1;
+                }
+            }
+        }
+        // each as [name, why]
+        let unresponsive = data["unresponsive_engines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|pair| {
+                let name = pair[0].as_str()?;
+                Some(json!({"name": name, "reason": pair[1].as_str().unwrap_or("")}))
+            })
+            .collect();
+        self.remember("searxng", by_engine, unresponsive);
 
         let mut seen = HashSet::new();
         let mut results = Vec::new();
@@ -214,6 +385,8 @@ impl WebSearch {
         }
         let Some(rows) = rows else {
             *self.paused_until.lock().unwrap() = Some(Instant::now() + BOT_CHECK_PAUSE);
+            let why = json!({"name": DUCKDUCKGO, "reason": "bot check"});
+            self.remember(DUCKDUCKGO, BTreeMap::new(), vec![why]);
             return Err(paused(BOT_CHECK_PAUSE));
         };
 
@@ -240,6 +413,11 @@ impl WebSearch {
                 break;
             }
         }
+        self.remember(
+            DUCKDUCKGO,
+            BTreeMap::from([(DUCKDUCKGO.to_owned(), results.len())]),
+            Vec::new(),
+        );
         Ok((results, Vec::new()))
     }
 

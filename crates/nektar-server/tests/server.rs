@@ -1071,13 +1071,33 @@ async fn side_by_side_neither_waits_for_the_other() {
 // ------------------------------------------------------------------ web search
 
 /// A stand-in SearXNG: healthy, with one answer, a duplicate result and a non-web link.
-async fn fake_searx() -> (String, tokio::task::JoinHandle<()>) {
+/// A stand-in SearXNG: its general engines are bing and brave. It keeps the query strings of the
+/// searches it is sent.
+async fn fake_searx() -> (
+    String,
+    tokio::task::JoinHandle<()>,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+) {
     use axum::routing::get;
+    let searches = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = searches.clone();
     let app = axum::Router::new()
         .route("/healthz", get(|| async { "OK" }))
         .route(
-            "/search",
+            "/config",
             get(|| async {
+                axum::Json(json!({"engines": [
+                    {"name": "brave", "categories": ["general", "web"], "enabled": true},
+                    {"name": "bing", "categories": ["general", "web"], "enabled": true},
+                    {"name": "bing images", "categories": ["images"], "enabled": true},
+                    {"name": "yahoo", "categories": ["general"], "enabled": false},
+                ]}))
+            }),
+        )
+        .route(
+            "/search",
+            get(move |uri: axum::http::Uri| async move {
+                seen.lock().unwrap().push(uri.query().unwrap_or("").to_owned());
                 axum::Json(json!({
                     "results": [
                         {"title": "First  <b>result</b>", "url": "https://example.com/a",
@@ -1087,6 +1107,7 @@ async fn fake_searx() -> (String, tokio::task::JoinHandle<()>) {
                         {"title": "Second", "url": "https://example.org/b", "content": "About b", "engine": "bing"},
                     ],
                     "answers": ["42", {"answer": "forty-two"}, "more"],
+                    "unresponsive_engines": [["duckduckgo", "CAPTCHA"]],
                 }))
             }),
         );
@@ -1095,12 +1116,12 @@ async fn fake_searx() -> (String, tokio::task::JoinHandle<()>) {
     let task = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    (url, task)
+    (url, task, searches)
 }
 
 #[tokio::test]
 async fn web_search_uses_searxng_when_it_answers() {
-    let (searx, _task) = fake_searx().await;
+    let (searx, _task, _searches) = fake_searx().await;
     let nektar = nektar_with(Options {
         searx: Some(searx),
         ..Options::default()
@@ -1125,6 +1146,76 @@ async fn web_search_uses_searxng_when_it_answers() {
     assert_eq!(urls, ["https://example.com/a", "https://example.org/b"]);
     assert_eq!(found["results"][0]["date"], "2026-11-30");
     assert_eq!(found["results"][1]["date"], Value::Null);
+}
+
+#[tokio::test]
+async fn settings_list_the_search_engines_and_turn_them_off_one_by_one() {
+    let (searx, _task, searches) = fake_searx().await;
+    let nektar = nektar_with(Options {
+        searx: Some(searx.clone()),
+        ..Options::default()
+    })
+    .await;
+    let providers = call(&nektar, "GET", "/web/providers", None, &PAGE).await.json();
+    assert_eq!(
+        providers["searxng"],
+        json!({"address": searx, "answers": true, "engines": [
+            {"name": "bing", "on": true}, {"name": "brave", "on": true},
+        ]})
+    );
+    assert_eq!(providers["duckduckgo"], json!({"on": true, "paused": null}));
+    assert_eq!(providers["using"], "searxng");
+    assert_eq!(providers["last"], Value::Null);
+
+    // all engines on: SearXNG chooses
+    call(&nektar, "GET", "/web/search?q=one", None, &[]).await;
+    assert!(!searches.lock().unwrap()[0].contains("engines="));
+    let last = call(&nektar, "GET", "/web/providers", None, &PAGE).await.json()["last"].clone();
+    assert_eq!(last["provider"], "searxng");
+    assert_eq!(last["engines"], json!({"bing": 3, "brave": 1}));
+    assert_eq!(
+        last["unresponsive"],
+        json!([{"name": "duckduckgo", "reason": "CAPTCHA"}])
+    );
+
+    let off = json!({"off": ["searxng/bing"]});
+    let saved = call(&nektar, "POST", "/web/providers", Some(off), &PAGE).await;
+    assert_eq!(saved.status, 200);
+    assert_eq!(saved.json()["searxng"]["engines"][0], json!({"name": "bing", "on": false}));
+    assert_eq!(saved.json()["off"], json!(["searxng/bing"]));
+    call(&nektar, "GET", "/web/search?q=two", None, &[]).await;
+    assert!(searches.lock().unwrap()[1].contains("engines=brave"));
+
+    // every engine off, and DuckDuckGo: nothing to search with
+    let off = json!({"off": ["searxng/bing", "searxng/brave", "duckduckgo"]});
+    call(&nektar, "POST", "/web/providers", Some(off), &PAGE).await;
+    assert_eq!(
+        call(&nektar, "GET", "/web/status", None, &[]).await.json(),
+        json!({"search": false, "engine": null})
+    );
+    let refused = call(&nektar, "GET", "/web/search?q=three", None, &[]).await;
+    assert_eq!(refused.status, 502);
+    assert!(refused.json()["error"].as_str().unwrap().contains("Settings"));
+    assert_eq!(searches.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn turning_search_providers_off_is_for_the_page_only_and_checked() {
+    let nektar = nektar().await;
+    let off = json!({"off": ["duckduckgo"]});
+    let page_change = [PAGE[0], ("Content-Type", "application/json")];
+    assert_eq!(
+        call(&nektar, "POST", "/web/providers", Some(off.clone()), &[]).await.status,
+        403
+    );
+    for wrong in [json!({"off": ["google"]}), json!({"off": "duckduckgo"}), json!({})] {
+        let answer = call(&nektar, "POST", "/web/providers", Some(wrong), &page_change).await;
+        assert_eq!(answer.status, 400);
+    }
+    let saved = call(&nektar, "POST", "/web/providers", Some(off), &page_change).await;
+    assert_eq!(saved.json()["duckduckgo"]["on"], false);
+    assert_eq!(saved.json()["searxng"], Value::Null);
+    assert_eq!(saved.json()["using"], Value::Null);
 }
 
 /// A stand-in DuckDuckGo at `{url}/html/` and `{url}/lite/`: results, or only its bot check.

@@ -36,3 +36,55 @@ test('a failed search shows its query and why, and the model is told', async ({
   expect(result?.content).toBe('Error: ' + REFUSED)
   expect(flm.searches).toEqual([QUERY])
 })
+
+test('Settings shows what each search engine answered, and turns one off', async ({
+  page,
+  appWithSearx: app,
+  flm,
+}) => {
+  await chooseModel(app, TEXT_MODEL)
+  flm.searchCall = 'hummingbirds'
+  await page.goto(app)
+  await page.getByTitle('Options').click()
+  await page.getByRole('button', { name: /Web search/ }).click()
+  await send(page, 'Tell me about hummingbirds')
+  await expect(lastReply(page).locator('.wstep')).not.toHaveClass(/is-err/)
+  expect(flm.searxSearches[0]).not.toContain('engines=')
+
+  await page.goto(app + '/#settings')
+  const card = page.locator('#web-search')
+  await expect(card.locator('.status')).toHaveText('Searches go to SearXNG, which asks 3 engines')
+  const engine = (name: string) => card.locator('li', { hasText: name }).first()
+  await expect(engine('bing')).toContainText('1 result in the last search')
+  await expect(engine('duckduckgo')).toContainText("Didn't answer the last search: CAPTCHA")
+
+  const ddg = card.getByRole('switch', { name: 'Turn off duckduckgo', exact: true })
+  await ddg.click()
+  await expect(
+    card.getByRole('switch', { name: 'Turn on duckduckgo', exact: true }),
+  ).toHaveAttribute('aria-checked', 'false')
+  await expect(card.locator('.status')).toHaveText('Searches go to SearXNG, which asks 2 engines')
+  // DuckDuckGo asked directly is another switch, still on
+  await expect(card.getByRole('switch', { name: 'Turn off DuckDuckGo', exact: true })).toBeVisible()
+
+  await page.reload()
+  await expect(card.getByRole('switch', { name: 'Turn on duckduckgo', exact: true })).toBeVisible()
+  await page.goto(app)
+  await send(page, 'More about hummingbirds')
+  await expect.poll(() => flm.searxSearches.length).toBe(2)
+  expect(flm.searxSearches[1]).toContain('engines=bing%2Cbrave')
+})
+
+test('with DuckDuckGo turned off and no SearXNG, web search is off', async ({ page, app }) => {
+  await page.goto(app + '/#settings')
+  const card = page.locator('#web-search')
+  await expect(card).toContainText('Not set up')
+  await expect(card.locator('.status')).toHaveText('Searches go to DuckDuckGo')
+  await card.getByRole('switch', { name: 'Turn off DuckDuckGo', exact: true }).click()
+  await expect(card.locator('.status')).toHaveText(
+    'Web search is off: nothing that answers is turned on',
+  )
+  await page.goto(app)
+  await page.getByTitle('Options').click()
+  await expect(page.getByRole('button', { name: /Web search/ })).toHaveCount(0)
+})

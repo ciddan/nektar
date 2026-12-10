@@ -11,6 +11,7 @@
   import { loadRemote, remoteApi, saveRemote } from '../lib/remote-api.svelte'
   import { runnerInfo } from '../lib/runners'
   import { settings } from '../lib/settings.svelte'
+  import WebSearchCard from '../lib/WebSearchCard.svelte'
   import { fmt, nf, pretty } from '../lib/util'
 
   let probing = $state(false)
@@ -188,6 +189,8 @@
           <p class="sub" style="margin:0">{engine.error}</p>
         {/if}
       </div>
+
+      <WebSearchCard />
 
       {#if remote}
         <div class="card form" id="remote-api">

@@ -1179,6 +1179,30 @@ impl Store {
             .unwrap_or_default())
     }
 
+    /// The web search providers Settings turned off (web.rs).
+    pub fn search_off(&self) -> Result<Vec<String>> {
+        let value: Option<String> = self
+            .connect()?
+            .query_row("SELECT value FROM settings WHERE key = 'search'", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let Some(value) = value else {
+            return Ok(Vec::new());
+        };
+        let search: Value = serde_json::from_str(&value)?;
+        Ok(serde_json::from_value(search["off"].clone()).unwrap_or_default())
+    }
+
+    pub fn save_search_off(&self, off: &[String]) -> Result<()> {
+        self.connect()?.execute(
+            "INSERT INTO settings (key, value) VALUES ('search', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [serde_json::to_string(&serde_json::json!({ "off": off }))?],
+        )?;
+        Ok(())
+    }
+
     pub fn save_settings(&self, settings: Map<String, Value>) -> Result<()> {
         self.connect()?.execute(
             "INSERT INTO settings (key, value) VALUES ('page', ?1)
@@ -1803,6 +1827,16 @@ mod tests {
         assert_eq!(reopened.draft(NEW_CHAT).unwrap().text, "Unsent");
         assert!(matches!(reopened.draft("old"), Err(Error::Missing(_))));
         assert!(matches!(reopened.draft("gone"), Err(Error::Missing(_))));
+    }
+
+    #[test]
+    fn the_search_providers_turned_off_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        assert!(store.search_off().unwrap().is_empty());
+        let off = ["duckduckgo".to_owned(), "searxng/bing".to_owned()];
+        store.save_search_off(&off).unwrap();
+        assert_eq!(Store::open(dir.path()).unwrap().search_off().unwrap(), off);
     }
 
     #[test]

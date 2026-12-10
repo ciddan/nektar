@@ -178,11 +178,19 @@ export async function startFakeHf(root: string, breakAfter = 0, pace = 0): Promi
  * `llamaUrl`, llama.cpp's models are listed beside FLM's; with `startLlama`, it starts the
  * stand-in router itself, as the desktop app starts llama-server; with `hfUrl`, it downloads
  * from that stand-in Hugging Face (without, from nowhere); with `nvidiaMemory`, it has an NVIDIA
- * card of that many bytes, through the stand-in NVML library. */
+ * card of that many bytes, through the stand-in NVML library; with `searx`, it searches through
+ * the stand-in SearXNG beside `flmUrl`. */
 export async function startBackend(
   flmUrl: string,
   dir: string,
-  { startFlm = false, llamaUrl = '', startLlama = false, hfUrl = '', nvidiaMemory = 0 } = {},
+  {
+    startFlm = false,
+    llamaUrl = '',
+    startLlama = false,
+    hfUrl = '',
+    nvidiaMemory = 0,
+    searx = false,
+  } = {},
 ): Promise<Backend> {
   const { modelList, modelsDir } = writeCatalog(dir)
   if (startLlama) {
@@ -200,6 +208,7 @@ export async function startBackend(
   env.NEKTAR_HF_URL = hfUrl || 'http://127.0.0.1:9'
   // nor the real DuckDuckGo: the stand-in FLM answers with its bot check
   env.NEKTAR_DUCKDUCKGO = flmUrl + '/duckduckgo'
+  if (searx) env.NEKTAR_SEARX = flmUrl + '/searx'
   env.FLM_CONFIG_PATH = modelList
   env.FLM_MODEL_PATH = dir
   env.NEKTAR_CONFIG = join(dir, 'config.toml')

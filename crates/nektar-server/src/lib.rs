@@ -459,23 +459,30 @@ pub async fn start(config: Config) -> io::Result<Running> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port)).await?;
     let addr = listener.local_addr()?;
     let data_dir = config.data_dir.clone();
-    let store = tokio::task::spawn_blocking(move || {
-        store::Store::open(&data_dir).map_err(|error| {
+    let (store, search_off) = tokio::task::spawn_blocking(move || {
+        let store = store::Store::open(&data_dir).map_err(|error| {
             io::Error::other(format!(
                 "opening Nektar data in {}: {error}",
                 data_dir.display()
             ))
-        })
+        })?;
+        let search_off = store.search_off().unwrap_or_else(|error| {
+            eprintln!("nektar: could not read the web search settings: {error}");
+            Vec::new()
+        });
+        Ok::<_, io::Error>((store, search_off))
     })
     .await
     .map_err(io::Error::other)??;
+    let web = web::WebSearch::new(config.searx.clone(), config.duckduckgo.clone());
+    web.set_off(search_off);
     let app = Arc::new(App {
         upstream,
         runners,
         catalog: catalog::Catalog::new(config.model_lists.clone(), config.models_dirs.clone()),
         library: library::ModelLibrary::new(config.flm_bin.clone(), config.flm_paths.clone()),
         activity: flm::Activity::default(),
-        web: web::WebSearch::new(config.searx.clone(), config.duckduckgo.clone()),
+        web,
         gpu: gpu::Gpu::default(),
         removal: removal::Removal::default(),
         pulls: pulls::Pulls::default(),

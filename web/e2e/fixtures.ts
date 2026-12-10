@@ -10,6 +10,9 @@ interface Fixtures {
   flm: FakeFlm
   /** the page's address, served by a backend talking to `flm` */
   app: string
+  /** the page's address, served by a backend that searches through the stand-in SearXNG beside
+   * `flm` */
+  appWithSearx: string
   /** the page's address, served by a backend whose FLM is not running */
   appWithoutFlm: string
   /** the page's address, served by a backend that starts flm serve (the stand-in), as the
@@ -68,6 +71,12 @@ export const test = base.extend<Fixtures>({
 
   app: async ({ flm, nvidiaMemory }, use, testInfo) => {
     const backend = await startBackend(flm.url, testInfo.outputPath('backend'), { nvidiaMemory })
+    await use(backend.url)
+    await backend.stop()
+  },
+
+  appWithSearx: async ({ flm }, use, testInfo) => {
+    const backend = await startBackend(flm.url, testInfo.outputPath('backend'), { searx: true })
     await use(backend.url)
     await backend.stop()
   },

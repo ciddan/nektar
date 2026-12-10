@@ -1,0 +1,197 @@
+<script lang="ts">
+  // Settings' Web search card: where the chat's searches go, what answered the last one, and a
+  // switch for SearXNG's engines and DuckDuckGo each.
+  import { onMount } from 'svelte'
+  import Switch from './Switch.svelte'
+  import { loadWebProviders, turnProvider, webProviders } from './web-providers.svelte'
+
+  onMount(() => void loadWebProviders())
+
+  const status = $derived(webProviders.status)
+  const searx = $derived(status?.searxng ?? null)
+  const last = $derived(status?.last ?? null)
+
+  const using = $derived.by(() => {
+    if (!status) return ''
+    if (status.using === 'searxng') {
+      const on = searx?.engines.filter((e) => e.on).length ?? 0
+      return `Searches go to SearXNG, which asks ${on} ${on === 1 ? 'engine' : 'engines'}`
+    }
+    if (status.using === 'duckduckgo') return 'Searches go to DuckDuckGo'
+    return 'Web search is off: nothing that answers is turned on'
+  })
+
+  const searxState = $derived.by(() => {
+    if (!searx) return 'Not set up'
+    return searx.answers ? `Answers at ${searx.address}` : `Doesn't answer at ${searx.address}`
+  })
+
+  /** What the last search got from `engine`, for its row; '' when it wasn't asked. */
+  function lastOf(engine: string, provider: 'searxng' | 'duckduckgo') {
+    if (last?.provider !== provider) return ''
+    const failed = last.unresponsive.find((u) => u.name === engine)
+    if (failed) return `Didn't answer the last search${failed.reason ? `: ${failed.reason}` : ''}`
+    const found = last.engines[engine]
+    if (found === undefined) return ''
+    return `${found} ${found === 1 ? 'result' : 'results'} in the last search`
+  }
+
+  const duckduckgoNote = $derived.by(() => {
+    const paused = status?.duckduckgo.paused
+    if (paused) return `Left alone for ${Math.ceil(paused / 60)} min after its bot check`
+    return lastOf('duckduckgo', 'duckduckgo')
+  })
+
+  /** SearXNG's engines that didn't answer the last search and aren't in its list, as its own
+   * failures name them */
+  const otherFailures = $derived(
+    last?.provider === 'searxng'
+      ? last.unresponsive.filter((u) => !searx?.engines.some((e) => e.name === u.name))
+      : [],
+  )
+</script>
+
+{#if status}
+  <div class="card form" id="web-search">
+    <h2 class="h2">Web search</h2>
+    <p class="sub" style="margin:0">
+      Where the chat's web searches go. SearXNG asks every engine left on at once; DuckDuckGo is asked
+      directly when SearXNG doesn't answer. Turn off any that refuse searches from this address.
+    </p>
+    <div class="row">
+      <span class="status" data-ok={String(status.using !== null)}><i></i>{using}</span>
+    </div>
+    {#if webProviders.error}<p class="serve-problem">{webProviders.error}</p>{/if}
+
+    <section class="provider" class:in-use={status.using === 'searxng'}>
+      <header>
+        <b>SearXNG</b>
+        {#if status.using === 'searxng'}<em>In use</em>{/if}
+        <small>{searxState}</small>
+      </header>
+      {#if !searx}
+        <p class="note">Start Nektar with <code>--searx</code> and a SearXNG address to search through it.</p>
+      {:else if searx.answers}
+        <ul>
+          {#each searx.engines as engine (engine.name)}
+            {@const note = lastOf(engine.name, 'searxng')}
+            <li class:off={!engine.on}>
+              <span>{engine.name}</span>
+              <small class:failed={note.startsWith("Didn't")}>{note}</small>
+              <Switch
+                on={engine.on}
+                label={`${engine.on ? 'Turn off' : 'Turn on'} ${engine.name}`}
+                disabled={webProviders.busy}
+                onchange={(on) => turnProvider(`searxng/${engine.name}`, on)}
+              />
+            </li>
+          {/each}
+        </ul>
+        {#each otherFailures as failure (failure.name)}
+          <p class="note failed">{failure.name} didn't answer the last search: {failure.reason}</p>
+        {/each}
+      {/if}
+    </section>
+
+    <section class="provider" class:in-use={status.using === 'duckduckgo'}>
+      <ul>
+        <li class:off={!status.duckduckgo.on}>
+          <span>
+            <b>DuckDuckGo</b>
+            {#if status.using === 'duckduckgo'}<em>In use</em>{/if}
+            <small>{searx ? "Asked directly when SearXNG doesn't answer" : 'Asked directly for every search'}</small>
+          </span>
+          <small class:failed={!!status.duckduckgo.paused || duckduckgoNote.startsWith("Didn't")}>{duckduckgoNote}</small>
+          <Switch
+            on={status.duckduckgo.on}
+            label={`${status.duckduckgo.on ? 'Turn off' : 'Turn on'} DuckDuckGo`}
+            disabled={webProviders.busy}
+            onchange={(on) => turnProvider('duckduckgo', on)}
+          />
+        </li>
+      </ul>
+    </section>
+  </div>
+{/if}
+
+<style>
+  .provider {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border: 1px solid var(--line-soft);
+    border-radius: 12px;
+    background: var(--surface-2);
+  }
+  .provider.in-use {
+    border-color: var(--accent);
+  }
+  header,
+  li > span {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+  }
+  header small,
+  li > span small {
+    color: var(--ink-muted);
+    font-size: 12px;
+  }
+  em {
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--accent-tint);
+    color: var(--accent-text);
+    font-size: 11px;
+    font-style: normal;
+    font-weight: 700;
+  }
+  ul {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  li {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 34px;
+  }
+  li + li {
+    border-top: 1px solid var(--line-soft);
+  }
+  li > span {
+    flex: 1;
+    min-width: 0;
+    font-size: 13.5px;
+  }
+  li > small {
+    color: var(--ink-muted);
+    font-size: 12px;
+    text-align: right;
+  }
+  li.off > span {
+    color: var(--ink-muted);
+    text-decoration: line-through;
+  }
+  .failed {
+    color: var(--warn-text) !important;
+  }
+  .note {
+    margin: 0;
+    color: var(--ink-muted);
+    font-size: 12.5px;
+  }
+  .serve-problem {
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: 10px;
+    background: var(--warn-tint);
+    color: var(--warn-text);
+    font-size: 13px;
+  }
+</style>

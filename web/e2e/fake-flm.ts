@@ -161,6 +161,8 @@ export class FakeFlm {
   disconnects = 0
   /** what the backend searched DuckDuckGo for */
   readonly searches: string[] = []
+  /** the query strings of the backend's searches through the stand-in SearXNG */
+  readonly searxSearches: string[] = []
   /** ms between the pieces of a "slow" reply */
   delay = 20
   private loaded: string | null = null
@@ -190,6 +192,42 @@ export class FakeFlm {
     res.end(JSON.stringify(body))
   }
 
+  /** A stand-in SearXNG under /searx/, for a backend given it: its general engines are bing,
+   * brave and duckduckgo, of which duckduckgo answers with its bot check. */
+  private searx(req: IncomingMessage, res: ServerResponse) {
+    const url = new URL(req.url ?? '/', 'http://searx')
+    if (url.pathname === '/searx/healthz') return res.end('OK')
+    if (url.pathname === '/searx/config') {
+      const engine = (name: string, categories = ['general']) => ({
+        name,
+        categories,
+        enabled: true,
+      })
+      const engines = [
+        engine('bing'),
+        engine('brave'),
+        engine('duckduckgo'),
+        engine('bing images', ['images']),
+      ]
+      return this.json(res, { engines })
+    }
+    if (url.pathname === '/searx/search') {
+      this.searxSearches.push(url.search)
+      const asked = url.searchParams.get('engines')?.split(',') ?? ['bing', 'brave', 'duckduckgo']
+      const results = ['bing', 'brave']
+        .filter((name) => asked.includes(name))
+        .map((name) => ({
+          title: `From ${name}`,
+          url: `https://${name}.example/`,
+          content: '',
+          engines: [name],
+        }))
+      const unresponsive = asked.includes('duckduckgo') ? [['duckduckgo', 'CAPTCHA']] : []
+      return this.json(res, { results, answers: [], unresponsive_engines: unresponsive })
+    }
+    return this.json(res, { error: 'not found' }, 404)
+  }
+
   private async handle(req: IncomingMessage, res: ServerResponse) {
     // DuckDuckGo's result pages, where the backend is sent for them: its bot check, so no test
     // asks the real one
@@ -201,6 +239,7 @@ export class FakeFlm {
       res.end('<html><body><div class="anomaly-modal">Select all squares</div></body></html>')
       return
     }
+    if (req.method === 'GET' && req.url?.startsWith('/searx/')) return this.searx(req, res)
     if (req.method === 'GET') {
       if (req.url === '/v1/version') return this.json(res, { version: 'v1.0.14' })
       if (req.url === '/v1/models') return this.json(res, { object: 'list', data: MODELS })

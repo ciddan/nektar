@@ -25,7 +25,7 @@ use crate::runner::{Runner, llama_context, mark_flm};
 use crate::serve_settings::ServeSettings;
 use crate::supervisor::StartError;
 use crate::upstream::relay;
-use crate::web::WebError;
+use crate::web::{DUCKDUCKGO, SEARXNG_ENGINE, WebError};
 use crate::{App, models, page, system};
 
 /// The largest request passed on to a runner.
@@ -41,6 +41,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/health", get(health))
         .route("/profile", get(profile))
         .route("/gpu/free", post(free_gpu))
+        .route(
+            "/web/providers",
+            get(web_providers).post(save_web_providers),
+        )
         .route("/web/{*rest}", get(web_search))
         .route("/flm/models", get(models::library))
         .route(
@@ -419,6 +423,50 @@ async fn restart_flm_serve(
         Err(StartError::Failed(why)) => (StatusCode::INTERNAL_SERVER_ERROR, why),
     };
     reply(status, json!({"error": why}))
+}
+
+/// `GET /web/providers`: the search providers, for Settings (web.rs).
+async fn web_providers(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): Caller,
+    headers: HeaderMap,
+) -> Response {
+    if !is_from_page(&app, &headers, peer) {
+        return not_from_page();
+    }
+    reply(StatusCode::OK, app.web.providers().await)
+}
+
+/// `POST /web/providers` `{"off": [...]}`: turns off DuckDuckGo and SearXNG's engines named,
+/// and on the others; answers as `GET`.
+async fn save_web_providers(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): Caller,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_from_page(&app, &headers, peer) || !is_page_change(&headers) {
+        return not_from_page();
+    }
+    let off: Option<Vec<String>> = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|body| serde_json::from_value(body["off"].clone()).ok());
+    let named = |name: &String| {
+        name == DUCKDUCKGO
+            || name
+                .strip_prefix(SEARXNG_ENGINE)
+                .is_some_and(|engine| (1..=100).contains(&engine.len()))
+    };
+    let Some(off) = off.filter(|off| off.len() <= 500 && off.iter().all(named)) else {
+        let why = "Expected {\"off\": [...]}, naming duckduckgo or searxng/<engine>.";
+        return reply(StatusCode::BAD_REQUEST, json!({"error": why}));
+    };
+    let saved = off.clone();
+    if let Err(error) = app.store.run(move |store| store.save_search_off(&saved)).await {
+        return crate::store_routes::failure(error);
+    }
+    app.web.set_off(off);
+    reply(StatusCode::OK, app.web.providers().await)
 }
 
 /// The chat's web search: `/web/status`, `/web/search?q=&n=`, `/web/page?url=&max=`.

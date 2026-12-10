@@ -524,3 +524,31 @@ export const saveRemoteSettings = (settings: RemoteSettings & { key?: string | n
 export const profile = async () => (await getJson<{ turns: Turn[] }>('/profile')).turns
 
 export const webStatus = () => getJson<{ search: boolean; engine?: string }>('/web/status', PAGE)
+
+/** Where the chat's web searches go (web-providers.svelte.ts). */
+export interface WebProviders {
+  /** null when Nektar wasn't given a SearXNG address */
+  searxng: {
+    address: string
+    answers: boolean
+    /** its engines for a general search, each turned on or off in Settings */
+    engines: { name: string; on: boolean }[]
+  } | null
+  /** asked directly when SearXNG doesn't answer; `paused`: seconds left after its bot check */
+  duckduckgo: { on: boolean; paused: number | null }
+  /** where a search goes now; null: nowhere, as nothing that answers is on */
+  using: 'searxng' | 'duckduckgo' | null
+  /** what is turned off: `duckduckgo`, and SearXNG's engines as `searxng/<name>` */
+  off: string[]
+  /** the last search since Nektar started: results by engine, and engines that didn't answer */
+  last: {
+    provider: 'searxng' | 'duckduckgo'
+    at: number
+    engines: Record<string, number>
+    unresponsive: { name: string; reason: string }[]
+  } | null
+}
+
+export const webProviders = () => getJson<WebProviders>('/web/providers', PAGE)
+
+export const saveWebProviders = (off: string[]) => postJson<WebProviders>('/web/providers', { off })
