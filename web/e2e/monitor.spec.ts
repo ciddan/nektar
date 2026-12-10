@@ -46,6 +46,10 @@ test('a llama.cpp turn names its runner and how many drafted tokens it kept', as
   await expect(page.locator('.livenum', { hasText: 'llama-server RAM' })).toContainText(
     "its model's weights are in GPU memory",
   )
+  // the stand-in read 12 tokens of the prompt, and had 30 in its cache
+  await expect(page.locator('.metric', { hasText: 'Prompt reading' })).toContainText(
+    '12 tokens in 0.25 s, 30 from the cache',
+  )
   // the stand-in drafted 4 tokens and the model kept 3
   const drafted = page.locator('.metric', { hasText: 'Drafted' })
   await expect(drafted).toContainText('75% kept')

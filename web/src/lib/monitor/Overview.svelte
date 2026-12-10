@@ -106,6 +106,11 @@
   const drafting = $derived(!!last && drafted(last) > 0)
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
   const gb = (bytes: number) => fmt(bytes / GB, 2)
+  /** What the prompt reading took: the tokens read, not those the cache already held. */
+  function promptRead(t: ProfiledTurn): string {
+    const read = `${nf(t.prompt_tokens - t.cached_tokens)} tokens in ${fmt(t.prefill_s, 2)} s`
+    return t.cached_tokens ? `${read}, ${nf(t.cached_tokens)} from the cache` : read
+  }
 </script>
 
 <div class="card">
@@ -222,7 +227,7 @@
       icon="file"
       value={fmt(last.prefill_tps)}
       unit="tok/s"
-      sub="{nf(last.prompt_tokens)} tokens in {fmt(last.prefill_s, 2)} s"
+      sub={promptRead(last)}
       trend={recent.map((t) => t.prefill_tps)}
       trendLabels={recentLabels}
       format={(v) => fmt(v) + ' tok/s'}
