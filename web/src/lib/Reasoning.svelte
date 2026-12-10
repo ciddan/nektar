@@ -68,6 +68,19 @@
   .thinking > summary:hover {
     color: var(--ink);
   }
+  /* the chevron points right while the block is closed, and turns down as it opens */
+  .thinking > summary > :global(.ic:last-child) {
+    transform: rotate(-90deg);
+    transition: transform 0.2s ease;
+  }
+  .thinking[open] > summary > :global(.ic:last-child) {
+    transform: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .thinking > summary > :global(.ic:last-child) {
+      transition: none;
+    }
+  }
   .tcount {
     margin-left: 6px;
     font-size: 11.5px;

@@ -259,6 +259,19 @@
   .wsrc > summary::-webkit-details-marker {
     display: none;
   }
+  /* the chevron points right while the list is closed, and turns down as it opens */
+  .wsrc > summary > :global(.ic:last-child) {
+    transform: rotate(-90deg);
+    transition: transform 0.2s ease;
+  }
+  .wsrc[open] > summary > :global(.ic:last-child) {
+    transform: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .wsrc > summary > :global(.ic:last-child) {
+      transition: none;
+    }
+  }
   .wsrc ol {
     margin: 0 0 10px;
     padding-left: 22px;
