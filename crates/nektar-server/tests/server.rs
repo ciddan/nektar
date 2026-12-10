@@ -1156,7 +1156,9 @@ async fn settings_list_the_search_engines_and_turn_them_off_one_by_one() {
         ..Options::default()
     })
     .await;
-    let providers = call(&nektar, "GET", "/web/providers", None, &PAGE).await.json();
+    let providers = call(&nektar, "GET", "/web/providers", None, &PAGE)
+        .await
+        .json();
     assert_eq!(
         providers["searxng"],
         json!({"address": searx, "answers": true, "engines": [
@@ -1172,7 +1174,10 @@ async fn settings_list_the_search_engines_and_turn_them_off_one_by_one() {
     // all engines on: SearXNG chooses
     call(&nektar, "GET", "/web/search?q=one", None, &[]).await;
     assert!(!searches.lock().unwrap()[0].contains("engines="));
-    let last = call(&nektar, "GET", "/web/providers", None, &PAGE).await.json()["last"].clone();
+    let last = call(&nektar, "GET", "/web/providers", None, &PAGE)
+        .await
+        .json()["last"]
+        .clone();
     assert_eq!(last["provider"], "searxng");
     assert_eq!(last["engines"], json!({"bing": 3, "brave": 1}));
     assert_eq!(
@@ -1211,7 +1216,12 @@ async fn settings_list_the_search_engines_and_turn_them_off_one_by_one() {
     );
     let refused = call(&nektar, "GET", "/web/search?q=four", None, &[]).await;
     assert_eq!(refused.status, 502);
-    assert!(refused.json()["error"].as_str().unwrap().contains("Settings"));
+    assert!(
+        refused.json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("Settings")
+    );
     assert_eq!(searches.lock().unwrap().len(), 3);
 }
 
@@ -1249,7 +1259,9 @@ async fn turning_search_providers_off_is_for_the_page_only_and_checked() {
     let off = json!({"off": ["duckduckgo"]});
     let page_change = [PAGE[0], ("Content-Type", "application/json")];
     assert_eq!(
-        call(&nektar, "POST", "/web/providers", Some(off.clone()), &[]).await.status,
+        call(&nektar, "POST", "/web/providers", Some(off.clone()), &[])
+            .await
+            .status,
         403
     );
     let wrong = [
@@ -3997,7 +4009,14 @@ async fn store_conversation_search_edit_delete_and_fork() {
 async fn a_draft_is_kept_for_the_page_only() {
     let nektar = nektar().await;
     let headers = [PAGE[0], ("Content-Type", "image/jpeg")];
-    let upload = call_raw(&nektar, "POST", "/store/attachments", Some(b"cat"), &headers).await;
+    let upload = call_raw(
+        &nektar,
+        "POST",
+        "/store/attachments",
+        Some(b"cat"),
+        &headers,
+    )
+    .await;
     let hash = upload.json()["hash"].as_str().unwrap().to_owned();
     let draft = "/store/drafts/new";
     assert_eq!(call(&nektar, "GET", draft, None, &PAGE).await.status, 404);
@@ -4006,7 +4025,9 @@ async fn a_draft_is_kept_for_the_page_only() {
     let body = json!({"text": "Half a question", "skill": null,
                       "images": [{"name": "cat.jpg", "hash": hash}], "docs": []});
     assert_eq!(
-        call(&nektar, "PUT", draft, Some(body.clone()), &[]).await.status,
+        call(&nektar, "PUT", draft, Some(body.clone()), &[])
+            .await
+            .status,
         403
     );
     assert_eq!(
@@ -4021,7 +4042,9 @@ async fn a_draft_is_kept_for_the_page_only() {
 
     let unknown = json!({"text": "x", "images": [{"name": "y", "hash": "0".repeat(64)}]});
     assert_eq!(
-        call(&nektar, "PUT", draft, Some(unknown), &PAGE).await.status,
+        call(&nektar, "PUT", draft, Some(unknown), &PAGE)
+            .await
+            .status,
         404
     );
     assert_eq!(
@@ -4029,6 +4052,64 @@ async fn a_draft_is_kept_for_the_page_only() {
         204
     );
     assert_eq!(call(&nektar, "GET", draft, None, &PAGE).await.status, 404);
+}
+
+#[tokio::test]
+async fn an_original_of_any_type_is_kept_and_served_only_for_saving() {
+    let nektar = nektar().await;
+    let upload = |bytes: &'static [u8], mime: &'static str| {
+        let nektar = &nektar;
+        async move {
+            let headers = [PAGE[0], ("Content-Type", mime)];
+            call_raw(nektar, "POST", "/store/files", Some(bytes), &headers).await
+        }
+    };
+    let html = b"<script>alert(1)</script>";
+    let refused = call_raw(
+        &nektar,
+        "POST",
+        "/store/files",
+        Some(html),
+        &[("Content-Type", "text/html")],
+    )
+    .await;
+    assert_eq!(refused.status, 403, "only the page keeps files");
+    assert_eq!(upload(b"", "text/plain").await.status, 400);
+
+    let stored = upload(html, "text/html").await;
+    assert_eq!(stored.status, 200);
+    let path = format!(
+        "/store/attachments/{}",
+        stored.json()["hash"].as_str().unwrap()
+    );
+    let file = call(&nektar, "GET", &path, None, &PAGE).await;
+    assert_eq!(file.body, html);
+    assert_eq!(file.header("Content-Type"), Some("text/html"));
+    assert_eq!(file.header("Content-Disposition"), Some("attachment"));
+    assert_eq!(file.header("Content-Security-Policy"), Some("sandbox"));
+
+    let typed = |reply: Reply| {
+        let path = format!(
+            "/store/attachments/{}",
+            reply.json()["hash"].as_str().unwrap()
+        );
+        let nektar = &nektar;
+        async move { call(nektar, "GET", &path, None, &PAGE).await }
+    };
+    let text = typed(upload(b"notes", "text/plain; charset=utf-8").await).await;
+    assert_eq!(text.header("Content-Type"), Some("text/plain"));
+    let unknown = typed(upload(b"bytes", "not a type").await).await;
+    assert_eq!(
+        unknown.header("Content-Type"),
+        Some("application/octet-stream")
+    );
+    let photo = typed(upload(b"a photo", "image/png").await).await;
+    assert_eq!(photo.header("Content-Type"), Some("image/png"));
+    assert_eq!(
+        photo.header("Content-Disposition"),
+        None,
+        "a picture shows as one"
+    );
 }
 
 #[tokio::test]

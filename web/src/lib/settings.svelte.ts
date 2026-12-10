@@ -24,6 +24,8 @@ export interface Settings {
   monitorTab: 'overview' | 'profiling'
   /** the runner whose models the Models view shows, when there are two */
   modelsRunner: 'flm' | 'llama'
+  /** "Advanced tool calling": the originals of attached files are kept, for the sandbox */
+  advancedTools: boolean
 }
 
 const DEFAULTS: Settings = {
@@ -38,6 +40,7 @@ const DEFAULTS: Settings = {
   mascot: true,
   monitorTab: 'overview',
   modelsRunner: 'flm',
+  advancedTools: false,
 }
 
 export const settings: Settings = $state({ ...DEFAULTS })

@@ -1,5 +1,7 @@
-// A conversation saved as a file: Markdown to read, JSON to keep or process.
-import type { Conv } from './convs.svelte'
+// A conversation saved as a file: Markdown to read, JSON to keep or process. Neither holds the
+// originals kept of attached files (Original in convs.svelte.ts): JSON names them. Each original
+// can be saved from its message.
+import type { Conv, StoredFile } from './convs.svelte'
 import { findPrompt, promptName } from './prompts.svelte'
 import { getPicture } from './store-api'
 
@@ -13,9 +15,9 @@ function fileName(conv: Conv, ext: string): string {
   return `${slug || 'conversation'}.${ext}`
 }
 
-function download(name: string, text: string, type: string) {
+function download(name: string, data: BlobPart | Blob, type: string) {
   const link = document.createElement('a')
-  link.href = URL.createObjectURL(new Blob([text], { type }))
+  link.href = URL.createObjectURL(data instanceof Blob ? data : new Blob([data], { type }))
   link.download = name
   link.click()
   setTimeout(() => URL.revokeObjectURL(link.href), 2000)
@@ -60,6 +62,10 @@ export async function exportJson(conv: Conv, model: string | null) {
         ? { documents: m.docs.map(({ name, pages, text }) => ({ name, pages, text })) }
         : {}),
       ...(m.images?.length ? { images: await Promise.all(m.images.map(pictureData)) } : {}),
+      // named only: the files themselves stay on this machine
+      ...(m.files?.length
+        ? { files: m.files.map(({ name, mime, size }) => ({ name, mime, size })) }
+        : {}),
     })),
   )
   const prompt = findPrompt(conv.promptId)
@@ -71,4 +77,10 @@ export async function exportJson(conv: Conv, model: string | null) {
     messages,
   }
   download(fileName(conv, 'json'), JSON.stringify(body, null, 2) + '\n', 'application/json')
+}
+
+/** Saves an original kept of an attached file, as it was. */
+export async function saveOriginal(file: StoredFile) {
+  const blob = await getPicture(file.hash)
+  download(file.name, blob, file.mime)
 }

@@ -5,6 +5,7 @@
   import CopyButton from '../lib/CopyButton.svelte'
   import DeleteMessage from '../lib/DeleteMessage.svelte'
   import EditedMark from '../lib/EditedMark.svelte'
+  import { saveOriginal } from '../lib/export'
   import ForkDialog from '../lib/ForkDialog.svelte'
   import MessageEditor from '../lib/MessageEditor.svelte'
   import {
@@ -18,12 +19,13 @@
   } from '../lib/attachments.svelte'
   import { untrack } from 'svelte'
   import { answeringHere, chat, joinTurn, stop, submit } from '../lib/chat.svelte'
-  import { siblingsByParent, store, type Msg } from '../lib/convs.svelte'
+  import { siblingsByParent, store, type Msg, type StoredFile } from '../lib/convs.svelte'
   import { composer, draftKey, openDraft, saveDraftNow } from '../lib/drafts.svelte'
   import { inApp, onDroppedFiles, pastedFiles, pastesFileAddresses } from '../lib/desktop'
   import { engine, modelName, readsImages, refresh } from '../lib/engine.svelte'
   import Icon from '../lib/Icon.svelte'
   import { storedImage } from '../lib/stored-image'
+  import { byteSize } from '../lib/util'
   import Lightbox from '../lib/Lightbox.svelte'
   import Markdown from '../lib/Markdown.svelte'
   import Mascot from '../lib/mascot/Mascot.svelte'
@@ -256,14 +258,20 @@
       {#if m.role === 'user'}
         <div class="turn-user">
         <div class="msg-user" class:msg-user--editing={editing === m.id}>
-          {#if m.docs?.length}
+          {#if m.docs?.length || m.files?.length}
             <div class="msgdocs">
-              {#each m.docs as d, k (k)}
-                <span class="msgdoc" title={d.name}
-                  ><Icon name="file" size="xs" />{d.name}{d.pages
-                    ? ` · ${d.pages} ${d.pages === 1 ? 'page' : 'pages'}`
-                    : ''}</span
-                >
+              {#each m.docs ?? [] as d, k (k)}
+                {@const pages = d.pages ? ` · ${d.pages} ${d.pages === 1 ? 'page' : 'pages'}` : ''}
+                {@const original = m.files?.find((f) => f.name === d.name)}
+                {#if original}
+                  {@render savable(original, pages)}
+                {:else}
+                  <span class="msgdoc" title={d.name}><Icon name="file" size="xs" />{d.name}{pages}</span>
+                {/if}
+              {/each}
+              <!-- the pictures' originals, which have no chip of their own -->
+              {#each m.files?.filter((f) => !m.docs?.some((d) => d.name === f.name)) ?? [] as f (f.hash)}
+                {@render savable(f, '')}
               {/each}
             </div>
           {/if}
@@ -440,6 +448,15 @@
 
 <ForkDialog bind:this={forkDialog} />
 
+<!-- an original kept of what was attached: a click saves it as it was -->
+{#snippet savable(file: StoredFile, detail: string)}
+  <button
+    class="msgdoc msgdoc--save"
+    title="Save {file.name} as it was attached ({byteSize(file.size)})"
+    onclick={() => saveOriginal(file)}><Icon name="download" size="xs" />{file.name}{detail}</button
+  >
+{/snippet}
+
 {#if enlarged}
   <Lightbox images={enlarged.images} bind:index={enlarged.index} onclose={() => (enlarged = null)} />
 {/if}
@@ -603,6 +620,16 @@
     gap: 6px;
     margin-bottom: 8px;
     white-space: normal;
+  }
+  .msgdoc--save {
+    font: inherit;
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+  .msgdoc--save:hover,
+  .msgdoc--save:focus-visible {
+    border-color: var(--accent);
+    color: var(--ink);
   }
   .msgdoc {
     display: inline-flex;

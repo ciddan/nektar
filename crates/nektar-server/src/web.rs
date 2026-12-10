@@ -180,7 +180,13 @@ impl WebSearch {
 
     /// Whether DuckDuckGo is asked when SearXNG doesn't answer.
     fn duckduckgo_on(&self) -> bool {
-        !self.choices.lock().unwrap().off.iter().any(|name| name == DUCKDUCKGO)
+        !self
+            .choices
+            .lock()
+            .unwrap()
+            .off
+            .iter()
+            .any(|name| name == DUCKDUCKGO)
     }
 
     /// Whether Settings turned any of SearXNG's engines off or on: if not, SearXNG chooses.

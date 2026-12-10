@@ -11,6 +11,7 @@
   import { loadRemote, remoteApi, saveRemote } from '../lib/remote-api.svelte'
   import { runnerInfo } from '../lib/runners'
   import { settings } from '../lib/settings.svelte'
+  import Switch from '../lib/Switch.svelte'
   import WebSearchCard from '../lib/WebSearchCard.svelte'
   import { fmt, nf, pretty } from '../lib/util'
 
@@ -191,6 +192,24 @@
       </div>
 
       <WebSearchCard />
+
+      <div class="card form" id="advanced-tools">
+        <h2 class="h2">Advanced tool calling</h2>
+        <label class="row">
+          <Switch
+            on={settings.advancedTools}
+            label={settings.advancedTools ? 'Turn off advanced tool calling' : 'Turn on advanced tool calling'}
+            onchange={(on) => (settings.advancedTools = on)}
+          />
+          <span>Keep the original of each file attached</span>
+        </label>
+        <p class="sub" style="margin:0">
+          Each picture and document is kept as it was attached, beside what the model reads (the picture
+          scaled down, the document's text), for the sandbox where the model will run code. The model is
+          never sent it; it can be saved from its message. Exported conversations name these files but don't
+          hold them.
+        </p>
+      </div>
 
       {#if remote}
         <div class="card form" id="remote-api">

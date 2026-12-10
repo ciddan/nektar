@@ -131,6 +131,17 @@ pub struct Draft {
 pub struct DraftImage {
     pub name: String,
     pub hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<Original>,
+}
+
+/// The file the user attached, its bytes unchanged, kept beside what the model is sent (the
+/// scaled picture, the document's text) when Settings' "Advanced tool calling" is on.
+#[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]
+pub struct Original {
+    pub hash: String,
+    pub mime: String,
+    pub size: u64,
 }
 
 /// A document read and ready to send: its text, and its scanned pages as pictures.
@@ -142,6 +153,8 @@ pub struct DraftDoc {
     pub pages: u32,
     pub images: Vec<String>,
     pub note: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original: Option<Original>,
 }
 
 impl Draft {
@@ -149,12 +162,19 @@ impl Draft {
         self.text.trim().is_empty() && self.images.is_empty() && self.docs.is_empty()
     }
 
-    /// Every picture it names, its documents' scanned pages included.
-    fn pictures(&self) -> impl Iterator<Item = &str> {
-        self.images
-            .iter()
-            .map(|image| image.hash.as_str())
-            .chain(self.docs.iter().flat_map(|doc| doc.images.iter().map(String::as_str)))
+    /// Every attachment it names: pictures, documents' scanned pages, and originals.
+    fn attachments(&self) -> impl Iterator<Item = &str> {
+        let images = self.images.iter().flat_map(|image| {
+            std::iter::once(image.hash.as_str())
+                .chain(image.original.as_ref().map(|o| o.hash.as_str()))
+        });
+        let docs = self.docs.iter().flat_map(|doc| {
+            doc.images
+                .iter()
+                .map(String::as_str)
+                .chain(doc.original.as_ref().map(|o| o.hash.as_str()))
+        });
+        images.chain(docs)
     }
 }
 
@@ -203,20 +223,30 @@ fn valid_message_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 
-fn images_of(body: &Map<String, Value>) -> Result<Vec<&str>> {
-    match body.get("images") {
-        None => Ok(Vec::new()),
-        Some(Value::Array(images)) => images
-            .iter()
-            .map(|image| {
-                image
-                    .as_str()
-                    .filter(|hash| valid_hash(hash))
-                    .ok_or(Error::Invalid("Invalid attachment hash."))
-            })
-            .collect(),
-        _ => Err(Error::Invalid("Expected an array of attachment hashes.")),
-    }
+/// The attachments a message names: its pictures (`images`, hashes) and the originals of what was
+/// attached (`files`, each `{name, hash, mime, size}`).
+fn attachments_of(body: &Map<String, Value>) -> Result<Vec<&str>> {
+    let images = match body.get("images") {
+        None => &[][..],
+        Some(Value::Array(images)) => images,
+        _ => return Err(Error::Invalid("Expected an array of attachment hashes.")),
+    };
+    let files = match body.get("files") {
+        None => &[][..],
+        Some(Value::Array(files)) => files,
+        _ => return Err(Error::Invalid("Expected an array of files.")),
+    };
+    let file_hashes = files.iter().map(|file| file.get("hash"));
+    images
+        .iter()
+        .map(Some)
+        .chain(file_hashes)
+        .map(|hash| {
+            hash.and_then(Value::as_str)
+                .filter(|hash| valid_hash(hash))
+                .ok_or(Error::Invalid("Invalid attachment hash."))
+        })
+        .collect()
 }
 
 pub fn now_ms() -> i64 {
@@ -627,7 +657,7 @@ impl Store {
         if !valid_message_id(&message.id) {
             return Err(Error::Invalid("Invalid message id."));
         }
-        let images = images_of(&message.body)?;
+        let images = attachments_of(&message.body)?;
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now_ms();
@@ -1070,12 +1100,12 @@ impl Store {
         if draft.is_empty() {
             return self.delete_draft(id);
         }
-        if draft.pictures().any(|hash| !valid_hash(hash)) {
+        if draft.attachments().any(|hash| !valid_hash(hash)) {
             return Err(Error::Invalid("Invalid attachment hash."));
         }
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        for hash in draft.pictures() {
+        for hash in draft.attachments() {
             if !Self::has_attachment(&tx, hash)? {
                 return Err(Error::Missing("Attachment not found."));
             }
@@ -1093,7 +1123,7 @@ impl Store {
         let mut name = tx.prepare(
             "INSERT OR IGNORE INTO draft_attachments (conversation_id, hash) VALUES (?1, ?2)",
         )?;
-        for hash in draft.pictures() {
+        for hash in draft.attachments() {
             name.execute(params![id, hash])?;
         }
         drop(name);
@@ -1192,9 +1222,11 @@ impl Store {
     pub fn search_choices(&self) -> Result<SearchChoices> {
         let value: Option<String> = self
             .connect()?
-            .query_row("SELECT value FROM settings WHERE key = 'search'", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'search'",
+                [],
+                |row| row.get(0),
+            )
             .optional()?;
         Ok(value
             .as_deref()
@@ -1684,6 +1716,7 @@ mod tests {
             images: vec![DraftImage {
                 name: "cat.jpg".into(),
                 hash: picture.into(),
+                original: None,
             }],
             docs: vec![DraftDoc {
                 name: "notes.pdf".into(),
@@ -1691,6 +1724,7 @@ mod tests {
                 pages: 2,
                 images: vec![scan.into()],
                 note: String::new(),
+                original: None,
             }],
             updated: 0,
         }
@@ -1751,7 +1785,13 @@ mod tests {
             Err(Error::Invalid(_))
         ));
         assert!(matches!(
-            store.save_draft("../x", Draft { text: "x".into(), ..Draft::default() }),
+            store.save_draft(
+                "../x",
+                Draft {
+                    text: "x".into(),
+                    ..Draft::default()
+                }
+            ),
             Err(Error::Invalid(_))
         ));
         assert!(matches!(store.draft(NEW_CHAT), Err(Error::Missing(_))));
@@ -1776,8 +1816,103 @@ mod tests {
 
         reopened.delete_draft(NEW_CHAT).unwrap();
         let reopened = Store::open(dir.path()).unwrap();
-        assert!(matches!(reopened.attachment(&picture), Err(Error::Missing(_))));
+        assert!(matches!(
+            reopened.attachment(&picture),
+            Err(Error::Missing(_))
+        ));
         assert!(matches!(reopened.attachment(&scan), Err(Error::Missing(_))));
+    }
+
+    fn original(hash: &str, mime: &str) -> Option<Original> {
+        Some(Original {
+            hash: hash.into(),
+            mime: mime.into(),
+            size: 7,
+        })
+    }
+
+    #[test]
+    fn a_draft_keeps_the_originals_of_what_is_attached_until_it_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let picture = store.upload("image/jpeg", b"a cat").unwrap();
+        let scan = store.upload("image/jpeg", b"a scanned page").unwrap();
+        let photo = store.upload("image/png", b"the cat, as taken").unwrap();
+        let pdf = store
+            .upload("application/pdf", b"%PDF-1.7 the notes")
+            .unwrap();
+        let mut draft = draft_with("Look", &picture, &scan);
+        draft.images[0].original = original(&photo, "image/png");
+        draft.docs[0].original = original(&pdf, "application/pdf");
+        store.save_draft(NEW_CHAT, draft).unwrap();
+        assert_eq!(
+            store.draft(NEW_CHAT).unwrap().docs[0].original,
+            original(&pdf, "application/pdf")
+        );
+        let long_ago = ABANDONED_AFTER + Duration::from_secs(60);
+        for hash in [&picture, &scan, &photo, &pdf] {
+            age(&store, hash, long_ago);
+        }
+
+        let reopened = Store::open(dir.path()).unwrap();
+        assert_eq!(
+            reopened.attachment(&photo).unwrap(),
+            ("image/png".into(), b"the cat, as taken".to_vec())
+        );
+        assert_eq!(reopened.attachment(&pdf).unwrap().0, "application/pdf");
+
+        reopened.delete_draft(NEW_CHAT).unwrap();
+        let reopened = Store::open(dir.path()).unwrap();
+        for hash in [&photo, &pdf] {
+            assert!(matches!(reopened.attachment(hash), Err(Error::Missing(_))));
+        }
+    }
+
+    #[test]
+    fn a_message_keeps_the_originals_of_what_was_attached_until_it_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store.save_conversation(chat("chat"), true).unwrap();
+        let picture = store.upload("image/jpeg", b"a cat").unwrap();
+        let photo = store.upload("image/png", b"the cat, as taken").unwrap();
+        let with_files = |files: Value| {
+            let mut question = message("q1", None, "Look", &[&picture]);
+            question.body.insert("files".into(), files);
+            question
+        };
+
+        let unknown = "0".repeat(64);
+        assert!(matches!(
+            store.save_message(
+                "chat",
+                with_files(json!([{"name": "x.png", "hash": unknown}]))
+            ),
+            Err(Error::Missing(_))
+        ));
+        assert!(matches!(
+            store.save_message("chat", with_files(json!([{"name": "x.png"}]))),
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            store.save_message("chat", with_files(json!("cat.png"))),
+            Err(Error::Invalid(_))
+        ));
+
+        let file = json!({"name": "cat.png", "hash": photo, "mime": "image/png", "size": 17});
+        store
+            .save_message("chat", with_files(json!([file])))
+            .unwrap();
+        let (_, messages) = store.conversation("chat").unwrap();
+        assert_eq!(messages[0].body["files"], json!([file]));
+        age(&store, &photo, ABANDONED_AFTER + Duration::from_secs(60));
+        let reopened = Store::open(dir.path()).unwrap();
+        assert!(reopened.attachment(&photo).is_ok(), "the message names it");
+
+        reopened.delete_message("chat", "q1").unwrap();
+        assert!(
+            !reopened.attachments.join(&photo).exists(),
+            "it went with the message"
+        );
     }
 
     #[test]

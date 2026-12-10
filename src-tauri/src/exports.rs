@@ -1,9 +1,9 @@
 //! Saving what the page exports.
 //!
-//! The page saves a conversation as a file by "downloading" one it made (`<a download>` and a
-//! blob). The webview needs to know where the file goes at once, before anyone could answer a
-//! dialog. So it goes to a folder of its own first. Then a save dialog asks where it belongs,
-//! and the file moves there.
+//! The page saves a conversation, or an attached file kept as it was, by "downloading" one it
+//! made (`<a download>` and a blob). The webview needs to know where the file goes at once,
+//! before anyone could answer a dialog. So it goes to a folder of its own first. Then a save
+//! dialog asks where it belongs, and the file moves there.
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -36,7 +36,7 @@ impl Exports {
                     true
                 }
                 Err(e) => {
-                    self.say(format!("Couldn't export the file: {e}"));
+                    self.say(format!("Couldn't save the file: {e}"));
                     false
                 }
             },
@@ -52,7 +52,7 @@ impl Exports {
                 if let Some(path) = path {
                     discard(&path);
                 }
-                self.say("Couldn't export the file.".into());
+                self.say("Couldn't save the file.".into());
                 true
             }
             _ => true,

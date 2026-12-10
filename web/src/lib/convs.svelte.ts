@@ -60,6 +60,19 @@ export interface Doc {
   text: string
 }
 
+/** A file the user attached, its bytes unchanged, kept beside what the model is sent (the scaled
+ * picture, the document's text) while "Advanced tool calling" is on. */
+export interface Original {
+  hash: string
+  mime: string
+  size: number
+}
+
+/** An original as a message names it. */
+export interface StoredFile extends Original {
+  name: string
+}
+
 export interface Msg {
   /** made by the page; `m<position>` for a message from before conversations were trees */
   id: string
@@ -71,6 +84,8 @@ export interface Msg {
   content: string
   reasoning?: string
   images?: string[]
+  /** the originals of what was attached, never sent to the model */
+  files?: StoredFile[]
   docs?: Doc[]
   /** stop, length, aborted (stopped by the user), incomplete (the stream ended early), error */
   finish?: string
@@ -443,8 +458,8 @@ export function branchQuestion(conv: Conv, m: Msg, text: string): Msg | undefine
   const at = conv.messages.indexOf(m)
   if (at < 0 || m.role !== 'user') return
   conv.branches.push(...conv.messages.splice(at))
-  const { images, docs, summary } = m
-  const question = newMsg(conv, { role: 'user', content: text, images, docs, summary })
+  const { images, docs, files, summary } = m
+  const question = newMsg(conv, { role: 'user', content: text, images, docs, files, summary })
   conv.messages.push(question)
   return question
 }

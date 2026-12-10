@@ -1,5 +1,5 @@
 import { PAGE, errorText } from './api'
-import type { ConvSummary, Msg, StoredConv } from './convs.svelte'
+import type { ConvSummary, Msg, Original, StoredConv } from './convs.svelte'
 import type { Prompt } from './prompts.svelte'
 import type { Skill } from './skills.svelte'
 import type { Settings } from './settings.svelte'
@@ -72,8 +72,15 @@ export const postFork = async (id: string, fork: Fork): Promise<StoredConv> =>
 export interface StoredDraft {
   text: string
   skill: string | null
-  images: { name: string; hash: string }[]
-  docs: { name: string; text: string; pages: number; images: string[]; note: string }[]
+  images: { name: string; hash: string; original?: Original }[]
+  docs: {
+    name: string
+    text: string
+    pages: number
+    images: string[]
+    note: string
+    original?: Original
+  }[]
 }
 
 /** The draft kept under `id`, or null when there is none. */
@@ -114,6 +121,21 @@ export async function uploadPicture(picture: Blob): Promise<string> {
   })
   const { hash } = (await response.json()) as { hash: string }
   return hash
+}
+
+/** most an original may weigh (MAX_FILE in store_routes.rs) */
+export const MAX_ORIGINAL = 100 << 20
+
+/** Keeps a file as it is, of any type, for the sandbox and for saving again. */
+export async function uploadOriginal(file: File): Promise<Original> {
+  const mime = file.type || 'application/octet-stream'
+  const response = await request('/store/files', {
+    method: 'POST',
+    headers: { 'Content-Type': mime },
+    body: file,
+  })
+  const { hash } = (await response.json()) as { hash: string }
+  return { hash, mime, size: file.size }
 }
 
 export const getPicture = async (hash: string, signal?: AbortSignal): Promise<Blob> =>

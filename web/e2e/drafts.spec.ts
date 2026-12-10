@@ -29,8 +29,18 @@ const seedTwo = (app: string) =>
   ])
 
 /** The sidebar's entry for the chat `title`, with the sidebar open. */
+/** The chat called `title` in the drawer, opened and still. */
 async function listed(page: Page, title: string) {
   await page.getByTitle('Conversations').click()
+  // the drawer slides in, and the page makes room for it
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((a) => a.effect?.getComputedTiming().endTime !== Infinity)
+        .map((a) => a.finished),
+    ),
+  )
   return page.locator('.navsession', { hasText: title })
 }
 

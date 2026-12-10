@@ -2,13 +2,15 @@
 // here in the page (documents.ts). A picture from ComfyUI brings the graph that made it as a
 // document (comfy-metadata.ts). Both go with the next message sent. They are part of the open
 // chat's draft (drafts.svelte.ts); one still being read when another chat is opened lands in the
-// draft it was attached to.
+// draft it was attached to. While "Advanced tool calling" is on, each file's original is kept
+// too, its bytes unchanged, for the sandbox and to save again; the model is never sent it.
 import { comfyDocument } from './comfy-metadata'
-import type { Doc, Msg } from './convs.svelte'
+import type { Doc, Msg, StoredFile } from './convs.svelte'
 import { readDocument } from './documents'
 import { attachmentId, composer, type Draft, type PendingDoc } from './drafts.svelte'
 import { engine, readsImages, refresh } from './engine.svelte'
-import { uploadPicture } from './store-api'
+import { settings } from './settings.svelte'
+import { MAX_ORIGINAL, uploadOriginal, uploadPicture } from './store-api'
 
 /** the longer side of an attached picture: larger ones are scaled down before sending */
 const IMAGE_SIDE = 1280
@@ -45,6 +47,24 @@ async function readImage(file: File): Promise<Blob> {
   })
 }
 
+/** The file as it is, kept in the store while "Advanced tool calling" is on; none if it is off,
+ * or the file too large or not kept, which `say` reports. */
+async function keepOriginal(file: File, say: (message: string) => void) {
+  if (!settings.advancedTools) return undefined
+  if (file.size > MAX_ORIGINAL) {
+    say(`${file.name} is too large to keep as it is (at most ${MAX_ORIGINAL >> 20} MB).`)
+    return undefined
+  }
+  try {
+    return await uploadOriginal(file)
+  } catch (error) {
+    say(
+      `Couldn’t keep ${file.name} as it is. ${error instanceof Error ? error.message : ''}`.trim(),
+    )
+    return undefined
+  }
+}
+
 /** Attaches pictures, for a model that reads them, and the ComfyUI graphs in them, for any model.
  * `say` reports a problem to the user. */
 export async function addImages(files: File[], say: (message: string) => void) {
@@ -67,8 +87,11 @@ export async function addImages(files: File[], say: (message: string) => void) {
   for (const file of files) {
     draft.readingImages++
     try {
-      const hash = await uploadPicture(await readImage(file))
-      draft.images.push({ id: attachmentId(), name: file.name, hash })
+      const [hash, original] = await Promise.all([
+        readImage(file).then(uploadPicture),
+        keepOriginal(file, say),
+      ])
+      draft.images.push({ id: attachmentId(), name: file.name, hash, original })
     } catch (error) {
       say(`Couldn’t attach ${file.name}. ${error instanceof Error ? error.message : ''}`.trim())
     } finally {
@@ -115,7 +138,7 @@ export async function addDocs(files: File[], say: (message: string) => void) {
       // the reactive copy, to fill in once read (gone if the user removed it meanwhile)
       const doc = () => draft.docs.find((d) => d.id === id)
       try {
-        const read = await readDocument(file)
+        const [read, original] = await Promise.all([readDocument(file), keepOriginal(file, say)])
         if (!doc()) return
         const images = await Promise.all(
           read.images.map(async (url) => {
@@ -131,6 +154,7 @@ export async function addDocs(files: File[], say: (message: string) => void) {
           pages: read.pages,
           images,
           note: read.note,
+          original,
         })
         if (d.images.length && !readsImages())
           say('Some pages are scans: only a model that reads images can see them.')
@@ -161,7 +185,7 @@ export function remove(id: number, draft: Draft = composer.draft) {
 
 /** The attachments for the message being sent, which leave the composer. Scanned pages go as
  * pictures only to a model that reads them. */
-export function take(): Pick<Msg, 'images' | 'docs'> {
+export function take(): Pick<Msg, 'images' | 'docs' | 'files'> {
   const draft = composer.draft
   const ready = draft.docs.filter((d) => d.state === 'ready')
   const docs: Doc[] = ready.map((d) => ({ name: d.name, pages: d.pages, text: d.text }))
@@ -169,11 +193,15 @@ export function take(): Pick<Msg, 'images' | 'docs'> {
     ...draft.images.map((i) => i.hash),
     ...(readsImages() ? ready.flatMap((d) => d.images) : []),
   ]
+  const files: StoredFile[] = [...draft.images, ...ready].flatMap(({ name, original }) =>
+    original ? [{ name, ...original }] : [],
+  )
   draft.images = []
   draft.docs = []
   return {
     ...(images.length ? { images } : {}),
     ...(docs.length ? { docs } : {}),
+    ...(files.length ? { files } : {}),
   }
 }
 

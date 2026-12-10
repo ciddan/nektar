@@ -21,6 +21,16 @@ use crate::store::{Conversation, Draft, Error, Message, Prompt, Skill, Store};
 
 const MAX_JSON: usize = 64 << 20;
 const MAX_PICTURE: usize = 16 << 20;
+/// an original kept beside what the model is sent (store.rs, `Original`)
+const MAX_FILE: usize = 100 << 20;
+/// what the page uploads as pictures, and what is served to show as one
+const PICTURE_TYPES: [&str; 5] = [
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+    "image/avif",
+];
 
 pub fn router(app: Arc<App>) -> Router<Arc<App>> {
     Router::new()
@@ -40,6 +50,7 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         )
         .route("/attachments", post(upload))
         .route("/attachments/{hash}", get(attachment))
+        .route("/files", post(upload_file))
         .route(
             "/drafts/{id}",
             get(draft).put(save_draft).delete(delete_draft),
@@ -286,12 +297,7 @@ async fn upload(State(app): State<Arc<App>>, request: Request) -> Response {
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok());
     let Some(mime) = mime
-        .filter(|mime| {
-            matches!(
-                *mime,
-                "image/jpeg" | "image/png" | "image/webp" | "image/gif" | "image/avif"
-            )
-        })
+        .filter(|mime| PICTURE_TYPES.contains(mime))
         .map(str::to_owned)
     else {
         return reply(
@@ -318,18 +324,63 @@ async fn upload(State(app): State<Arc<App>>, request: Request) -> Response {
     )
 }
 
+/// The original of a file attached, of any type: kept as pictures are, for the sandbox to read
+/// and the user to download.
+async fn upload_file(State(app): State<Arc<App>>, request: Request) -> Response {
+    let mime = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|mime| mime.split(';').next().unwrap_or_default().trim())
+        .filter(|mime| plain_mime(mime))
+        .unwrap_or("application/octet-stream")
+        .to_ascii_lowercase();
+    let Ok(bytes) = to_bytes(request.into_body(), MAX_FILE).await else {
+        return reply(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            json!({"error": format!("File too large (at most {} MB).", MAX_FILE >> 20)}),
+        );
+    };
+    if bytes.is_empty() {
+        return failure(Error::Invalid("The file is empty."));
+    }
+    result(
+        app.store
+            .run(move |store| {
+                let hash = store.upload(&mime, &bytes)?;
+                Ok(json!({"hash": hash}))
+            })
+            .await,
+    )
+}
+
+/// A media type alone, `type/subtype`, without parameters.
+fn plain_mime(mime: &str) -> bool {
+    let token = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"!#$&-^_.+".contains(&c))
+    };
+    mime.len() <= 127
+        && mime
+            .split_once('/')
+            .is_some_and(|(kind, sub)| token(kind) && token(sub))
+}
+
 async fn attachment(State(app): State<Arc<App>>, Path(hash): Path<String>) -> Response {
     let (mime, bytes) = match app.store.run(move |store| store.attachment(&hash)).await {
         Ok(picture) => picture,
         Err(error) => return failure(error),
     };
+    let picture = PICTURE_TYPES.contains(&mime.as_str());
     let Ok(mime) = HeaderValue::from_str(&mime) else {
         return reply(
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({"error": "Invalid picture type."}),
         );
     };
-    (
+    let mut response = (
         [
             (header::CONTENT_TYPE, mime),
             (
@@ -343,7 +394,20 @@ async fn attachment(State(app): State<Arc<App>>, Path(hash): Path<String>) -> Re
         ],
         bytes,
     )
-        .into_response()
+        .into_response();
+    if !picture {
+        // any other original is for saving, never to show: an HTML or SVG file can't run as a page
+        let headers = response.headers_mut();
+        headers.insert(
+            header::CONTENT_DISPOSITION,
+            HeaderValue::from_static("attachment"),
+        );
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("sandbox"),
+        );
+    }
+    response
 }
 
 async fn draft(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {

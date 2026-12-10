@@ -7,7 +7,7 @@
 // saves its draft at once. An empty draft is deleted, which is how sending one deletes it.
 import { untrack } from 'svelte'
 import { SvelteMap } from 'svelte/reactivity'
-import type { Conv } from './convs.svelte'
+import type { Conv, Original } from './convs.svelte'
 import { getDraft, putDraft, removeDraft, type StoredDraft } from './store-api'
 import { afterWrites, queueWrite } from './store-writes.svelte'
 
@@ -16,6 +16,7 @@ export interface PendingImage {
   name: string
   /** the hash of the scaled JPEG in the store */
   hash: string
+  original?: Original
 }
 
 export interface PendingDoc {
@@ -28,6 +29,7 @@ export interface PendingDoc {
   images: string[]
   /** the reader's note, or why the file could not be read */
   note: string
+  original?: Original
 }
 
 export interface Draft {
@@ -74,10 +76,17 @@ function stored(draft: Draft): StoredDraft {
   return {
     text: draft.text,
     skill: draft.skill,
-    images: draft.images.map(({ name, hash }) => ({ name, hash })),
+    images: draft.images.map(({ name, hash, original }) => ({ name, hash, original })),
     docs: draft.docs
       .filter((d) => d.state === 'ready')
-      .map(({ name, text, pages, images, note }) => ({ name, text, pages, images, note })),
+      .map(({ name, text, pages, images, note, original }) => ({
+        name,
+        text,
+        pages,
+        images,
+        note,
+        original,
+      })),
   }
 }
 

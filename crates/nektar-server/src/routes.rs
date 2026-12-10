@@ -23,9 +23,9 @@ use crate::llama;
 use crate::responses::responses;
 use crate::runner::{Runner, llama_context, mark_flm};
 use crate::serve_settings::ServeSettings;
+use crate::store::SearchChoices;
 use crate::supervisor::StartError;
 use crate::upstream::relay;
-use crate::store::SearchChoices;
 use crate::web::{DUCKDUCKGO, SEARXNG_ENGINE, WebError};
 use crate::{App, models, page, system};
 
@@ -460,7 +460,10 @@ async fn save_web_providers(
     };
     let valid = |choices: &SearchChoices| {
         choices.off.len() + choices.on.len() <= 500
-            && choices.off.iter().all(|name| name == DUCKDUCKGO || engine(name))
+            && choices
+                .off
+                .iter()
+                .all(|name| name == DUCKDUCKGO || engine(name))
             && choices.on.iter().all(engine)
     };
     let Some(choices) = choices.filter(valid) else {

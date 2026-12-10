@@ -136,7 +136,7 @@ export async function compactNow() {
 }
 
 /** Sends what the user wrote, and follows the reply. */
-export async function submit(text: string, extra?: Pick<Msg, 'images' | 'docs'>) {
+export async function submit(text: string, extra?: Pick<Msg, 'images' | 'docs' | 'files'>) {
   if (chat.busy || store.loading || !settings.model) return
   const cur = store.cur ?? newConv()
   keepCur(extra?.docs?.[0]?.name || text || 'Image')
