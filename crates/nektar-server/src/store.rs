@@ -158,6 +158,15 @@ impl Draft {
     }
 }
 
+/// What Settings changed of the web search providers (web.rs): those turned off, DuckDuckGo or
+/// SearXNG's engines as `searxng/<name>`, and SearXNG's engines turned on that it has off itself.
+#[derive(Deserialize, Serialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct SearchChoices {
+    pub off: Vec<String>,
+    pub on: Vec<String>,
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct Prompt {
     #[serde(default)]
@@ -1179,26 +1188,26 @@ impl Store {
             .unwrap_or_default())
     }
 
-    /// The web search providers Settings turned off (web.rs).
-    pub fn search_off(&self) -> Result<Vec<String>> {
+    /// What Settings changed of the web search providers.
+    pub fn search_choices(&self) -> Result<SearchChoices> {
         let value: Option<String> = self
             .connect()?
             .query_row("SELECT value FROM settings WHERE key = 'search'", [], |row| {
                 row.get(0)
             })
             .optional()?;
-        let Some(value) = value else {
-            return Ok(Vec::new());
-        };
-        let search: Value = serde_json::from_str(&value)?;
-        Ok(serde_json::from_value(search["off"].clone()).unwrap_or_default())
+        Ok(value
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?
+            .unwrap_or_default())
     }
 
-    pub fn save_search_off(&self, off: &[String]) -> Result<()> {
+    pub fn save_search_choices(&self, choices: &SearchChoices) -> Result<()> {
         self.connect()?.execute(
             "INSERT INTO settings (key, value) VALUES ('search', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            [serde_json::to_string(&serde_json::json!({ "off": off }))?],
+            [serde_json::to_string(choices)?],
         )?;
         Ok(())
     }
@@ -1833,10 +1842,14 @@ mod tests {
     fn the_search_providers_turned_off_are_kept() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        assert!(store.search_off().unwrap().is_empty());
-        let off = ["duckduckgo".to_owned(), "searxng/bing".to_owned()];
-        store.save_search_off(&off).unwrap();
-        assert_eq!(Store::open(dir.path()).unwrap().search_off().unwrap(), off);
+        assert_eq!(store.search_choices().unwrap(), SearchChoices::default());
+        let choices = SearchChoices {
+            off: vec!["duckduckgo".into(), "searxng/bing".into()],
+            on: vec!["searxng/brave".into()],
+        };
+        store.save_search_choices(&choices).unwrap();
+        let reopened = Store::open(dir.path()).unwrap();
+        assert_eq!(reopened.search_choices().unwrap(), choices);
     }
 
     #[test]

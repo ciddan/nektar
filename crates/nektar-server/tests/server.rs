@@ -1160,7 +1160,9 @@ async fn settings_list_the_search_engines_and_turn_them_off_one_by_one() {
     assert_eq!(
         providers["searxng"],
         json!({"address": searx, "answers": true, "engines": [
-            {"name": "bing", "on": true}, {"name": "brave", "on": true},
+            {"name": "bing", "on": true, "default": true},
+            {"name": "brave", "on": true, "default": true},
+            {"name": "yahoo", "on": false, "default": false},
         ]})
     );
     assert_eq!(providers["duckduckgo"], json!({"on": true, "paused": null}));
@@ -1181,10 +1183,24 @@ async fn settings_list_the_search_engines_and_turn_them_off_one_by_one() {
     let off = json!({"off": ["searxng/bing"]});
     let saved = call(&nektar, "POST", "/web/providers", Some(off), &PAGE).await;
     assert_eq!(saved.status, 200);
-    assert_eq!(saved.json()["searxng"]["engines"][0], json!({"name": "bing", "on": false}));
+    assert_eq!(
+        saved.json()["searxng"]["engines"][0],
+        json!({"name": "bing", "on": false, "default": true})
+    );
     assert_eq!(saved.json()["off"], json!(["searxng/bing"]));
     call(&nektar, "GET", "/web/search?q=two", None, &[]).await;
-    assert!(searches.lock().unwrap()[1].contains("engines=brave"));
+    assert!(searches.lock().unwrap()[1].ends_with("engines=brave"));
+
+    // an engine SearXNG has off itself, turned on: asked by name
+    let choices = json!({"off": ["searxng/bing"], "on": ["searxng/yahoo"]});
+    let saved = call(&nektar, "POST", "/web/providers", Some(choices), &PAGE).await;
+    assert_eq!(
+        saved.json()["searxng"]["engines"][2],
+        json!({"name": "yahoo", "on": true, "default": false})
+    );
+    assert_eq!(saved.json()["on"], json!(["searxng/yahoo"]));
+    call(&nektar, "GET", "/web/search?q=three", None, &[]).await;
+    assert!(searches.lock().unwrap()[2].ends_with("engines=brave%2Cyahoo"));
 
     // every engine off, and DuckDuckGo: nothing to search with
     let off = json!({"off": ["searxng/bing", "searxng/brave", "duckduckgo"]});
@@ -1193,10 +1209,10 @@ async fn settings_list_the_search_engines_and_turn_them_off_one_by_one() {
         call(&nektar, "GET", "/web/status", None, &[]).await.json(),
         json!({"search": false, "engine": null})
     );
-    let refused = call(&nektar, "GET", "/web/search?q=three", None, &[]).await;
+    let refused = call(&nektar, "GET", "/web/search?q=four", None, &[]).await;
     assert_eq!(refused.status, 502);
     assert!(refused.json()["error"].as_str().unwrap().contains("Settings"));
-    assert_eq!(searches.lock().unwrap().len(), 2);
+    assert_eq!(searches.lock().unwrap().len(), 3);
 }
 
 #[tokio::test]
@@ -1208,7 +1224,13 @@ async fn turning_search_providers_off_is_for_the_page_only_and_checked() {
         call(&nektar, "POST", "/web/providers", Some(off.clone()), &[]).await.status,
         403
     );
-    for wrong in [json!({"off": ["google"]}), json!({"off": "duckduckgo"}), json!({})] {
+    let wrong = [
+        json!({"off": ["google"]}),
+        json!({"off": "duckduckgo"}),
+        json!({}),
+        json!({"off": [], "on": ["duckduckgo"]}),
+    ];
+    for wrong in wrong {
         let answer = call(&nektar, "POST", "/web/providers", Some(wrong), &page_change).await;
         assert_eq!(answer.status, 400);
     }

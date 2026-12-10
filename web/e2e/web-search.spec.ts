@@ -67,12 +67,18 @@ test('Settings shows what each search engine answered, and turns one off', async
   // DuckDuckGo asked directly is another switch, still on
   await expect(card.getByRole('switch', { name: 'Turn off DuckDuckGo', exact: true })).toBeVisible()
 
+  // qwant, which SearXNG has off itself, listed below the others: turned on, Nektar asks it
+  await expect(card.locator('li.group')).toContainText("Off in SearXNG's own settings")
+  await card.getByRole('switch', { name: 'Turn on qwant', exact: true }).click()
+  await expect(card.locator('.status')).toHaveText('Searches go to SearXNG, which asks 3 engines')
+
   await page.reload()
   await expect(card.getByRole('switch', { name: 'Turn on duckduckgo', exact: true })).toBeVisible()
+  await expect(card.getByRole('switch', { name: 'Turn off qwant', exact: true })).toBeVisible()
   await page.goto(app)
   await send(page, 'More about hummingbirds')
   await expect.poll(() => flm.searxSearches.length).toBe(2)
-  expect(flm.searxSearches[1]).toContain('engines=bing%2Cbrave')
+  expect(flm.searxSearches[1]).toContain('engines=bing%2Cbrave%2Cqwant')
 })
 
 test('with DuckDuckGo turned off and no SearXNG, web search is off', async ({ page, app }) => {

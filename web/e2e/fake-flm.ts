@@ -147,6 +147,15 @@ export interface ChatBody {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
+/** The stand-in SearXNG's engines, as its /config lists them. */
+const SEARX_ENGINES = [
+  { name: 'bing', categories: ['general'], enabled: true },
+  { name: 'brave', categories: ['general'], enabled: true },
+  { name: 'duckduckgo', categories: ['general'], enabled: true },
+  { name: 'qwant', categories: ['general'], enabled: false },
+  { name: 'bing images', categories: ['images'], enabled: true },
+]
+
 export class FakeFlm {
   readonly requests: ChatBody[] = []
   readonly titleRequests: ChatBody[] = []
@@ -193,28 +202,16 @@ export class FakeFlm {
   }
 
   /** A stand-in SearXNG under /searx/, for a backend given it: its general engines are bing,
-   * brave and duckduckgo, of which duckduckgo answers with its bot check. */
+   * brave and duckduckgo, of which duckduckgo answers with its bot check, and qwant, which it
+   * has off itself. */
   private searx(req: IncomingMessage, res: ServerResponse) {
     const url = new URL(req.url ?? '/', 'http://searx')
     if (url.pathname === '/searx/healthz') return res.end('OK')
-    if (url.pathname === '/searx/config') {
-      const engine = (name: string, categories = ['general']) => ({
-        name,
-        categories,
-        enabled: true,
-      })
-      const engines = [
-        engine('bing'),
-        engine('brave'),
-        engine('duckduckgo'),
-        engine('bing images', ['images']),
-      ]
-      return this.json(res, { engines })
-    }
+    if (url.pathname === '/searx/config') return this.json(res, { engines: SEARX_ENGINES })
     if (url.pathname === '/searx/search') {
       this.searxSearches.push(url.search)
       const asked = url.searchParams.get('engines')?.split(',') ?? ['bing', 'brave', 'duckduckgo']
-      const results = ['bing', 'brave']
+      const results = ['bing', 'brave', 'qwant']
         .filter((name) => asked.includes(name))
         .map((name) => ({
           title: `From ${name}`,

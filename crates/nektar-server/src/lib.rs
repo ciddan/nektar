@@ -459,23 +459,23 @@ pub async fn start(config: Config) -> io::Result<Running> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port)).await?;
     let addr = listener.local_addr()?;
     let data_dir = config.data_dir.clone();
-    let (store, search_off) = tokio::task::spawn_blocking(move || {
+    let (store, search_choices) = tokio::task::spawn_blocking(move || {
         let store = store::Store::open(&data_dir).map_err(|error| {
             io::Error::other(format!(
                 "opening Nektar data in {}: {error}",
                 data_dir.display()
             ))
         })?;
-        let search_off = store.search_off().unwrap_or_else(|error| {
+        let search_choices = store.search_choices().unwrap_or_else(|error| {
             eprintln!("nektar: could not read the web search settings: {error}");
-            Vec::new()
+            store::SearchChoices::default()
         });
-        Ok::<_, io::Error>((store, search_off))
+        Ok::<_, io::Error>((store, search_choices))
     })
     .await
     .map_err(io::Error::other)??;
     let web = web::WebSearch::new(config.searx.clone(), config.duckduckgo.clone());
-    web.set_off(search_off);
+    web.set_choices(search_choices);
     let app = Arc::new(App {
         upstream,
         runners,

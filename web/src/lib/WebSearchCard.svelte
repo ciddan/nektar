@@ -9,6 +9,9 @@
 
   const status = $derived(webProviders.status)
   const searx = $derived(status?.searxng ?? null)
+  /** SearXNG's engines: those it has on itself first, then those it has off */
+  const engines = $derived(searx?.engines.filter((e) => e.default) ?? [])
+  const offInSearx = $derived(searx?.engines.filter((e) => !e.default) ?? [])
   const last = $derived(status?.last ?? null)
 
   const using = $derived.by(() => {
@@ -51,6 +54,20 @@
   )
 </script>
 
+{#snippet engineRow(engine: { name: string; on: boolean })}
+  {@const note = lastOf(engine.name, 'searxng')}
+  <li class:off={!engine.on}>
+    <Switch
+      on={engine.on}
+      label={`${engine.on ? 'Turn off' : 'Turn on'} ${engine.name}`}
+      disabled={webProviders.busy}
+      onchange={(on) => turnProvider(`searxng/${engine.name}`, on)}
+    />
+    <span><b>{engine.name}</b></span>
+    <small class:failed={note.startsWith("Didn't")}>{note}</small>
+  </li>
+{/snippet}
+
 {#if status}
   <div class="card form" id="web-search">
     <h2 class="h2">Web search</h2>
@@ -73,19 +90,15 @@
         <p class="note">Start Nektar with <code>--searx</code> and a SearXNG address to search through it.</p>
       {:else if searx.answers}
         <ul>
-          {#each searx.engines as engine (engine.name)}
-            {@const note = lastOf(engine.name, 'searxng')}
-            <li class:off={!engine.on}>
-              <span>{engine.name}</span>
-              <small class:failed={note.startsWith("Didn't")}>{note}</small>
-              <Switch
-                on={engine.on}
-                label={`${engine.on ? 'Turn off' : 'Turn on'} ${engine.name}`}
-                disabled={webProviders.busy}
-                onchange={(on) => turnProvider(`searxng/${engine.name}`, on)}
-              />
-            </li>
+          {#each engines as engine (engine.name)}
+            {@render engineRow(engine)}
           {/each}
+          {#if offInSearx.length}
+            <li class="group">Off in SearXNG's own settings: turn one on to have Nektar ask it anyway</li>
+            {#each offInSearx as engine (engine.name)}
+              {@render engineRow(engine)}
+            {/each}
+          {/if}
         </ul>
         {#each otherFailures as failure (failure.name)}
           <p class="note failed">{failure.name} didn't answer the last search: {failure.reason}</p>
@@ -96,18 +109,18 @@
     <section class="provider" class:in-use={status.using === 'duckduckgo'}>
       <ul>
         <li class:off={!status.duckduckgo.on}>
-          <span>
-            <b>DuckDuckGo</b>
-            {#if status.using === 'duckduckgo'}<em>In use</em>{/if}
-            <small>{searx ? "Asked directly when SearXNG doesn't answer" : 'Asked directly for every search'}</small>
-          </span>
-          <small class:failed={!!status.duckduckgo.paused || duckduckgoNote.startsWith("Didn't")}>{duckduckgoNote}</small>
           <Switch
             on={status.duckduckgo.on}
             label={`${status.duckduckgo.on ? 'Turn off' : 'Turn on'} DuckDuckGo`}
             disabled={webProviders.busy}
             onchange={(on) => turnProvider('duckduckgo', on)}
           />
+          <span>
+            <b>DuckDuckGo</b>
+            {#if status.using === 'duckduckgo'}<em>In use</em>{/if}
+            <small>{searx ? "Asked directly when SearXNG doesn't answer" : 'Asked directly for every search'}</small>
+          </span>
+          <small class:failed={!!status.duckduckgo.paused || duckduckgoNote.startsWith("Didn't")}>{duckduckgoNote}</small>
         </li>
       </ul>
     </section>
@@ -148,33 +161,49 @@
     font-style: normal;
     font-weight: 700;
   }
+  /* columns shared by the rows: the switches, the names, then what the last search got */
   ul {
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: auto max-content minmax(0, 1fr);
+    column-gap: 12px;
     margin: 0;
     padding: 0;
     list-style: none;
   }
   li {
-    display: flex;
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
     align-items: center;
-    gap: 12px;
     min-height: 34px;
   }
   li + li {
     border-top: 1px solid var(--line-soft);
   }
+  /* a heading across the columns, before the engines SearXNG has off itself */
+  li.group {
+    display: block;
+    padding: 12px 0 6px;
+    color: var(--ink-muted);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  li.group + li {
+    border-top: 0;
+  }
+  /* the switch first, its name beside it, then what the last search got */
   li > span {
-    flex: 1;
     min-width: 0;
     font-size: 13.5px;
+  }
+  li > span b {
+    font-weight: 500;
   }
   li > small {
     color: var(--ink-muted);
     font-size: 12px;
-    text-align: right;
   }
-  li.off > span {
+  li.off b {
     color: var(--ink-muted);
     text-decoration: line-through;
   }

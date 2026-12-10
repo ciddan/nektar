@@ -9,8 +9,9 @@
 //! nektar leaves it alone for a while, and says so, rather than asking again with every search
 //! the model tries.
 //!
-//! Settings can turn off DuckDuckGo, and each of SearXNG's engines: a search then asks only the
-//! engines left on. Nektar remembers which engines answered the last search, for Settings to show.
+//! Settings can turn off DuckDuckGo, and each of SearXNG's engines, or turn on one SearXNG has
+//! off itself: a search then names the engines to ask. Nektar remembers which engines answered
+//! the last search, for Settings to show.
 //!
 //! A page is opened only at a public address: no loopback, private, link-local or reserved one,
 //! and redirects are checked the same way. So a page the model asks for can't reach this
@@ -29,6 +30,8 @@ use reqwest::{StatusCode, redirect};
 use scraper::{ElementRef, Html, Node, Selector};
 use serde_json::{Value, json};
 use url::Url;
+
+use crate::store::SearchChoices;
 
 const USER_AGENT: &str = "Mozilla/5.0 (nektar local search)";
 
@@ -51,6 +54,18 @@ enum Provider {
     DuckDuckGo,
     /// nothing that answers is turned on
     Nothing,
+}
+
+/// Whether SearXNG's engine `name` is asked: as Settings turned it, else as SearXNG has it.
+fn is_on(choices: &SearchChoices, name: &str, default: bool) -> bool {
+    let id = format!("{SEARXNG_ENGINE}{name}");
+    if choices.off.contains(&id) {
+        false
+    } else if choices.on.contains(&id) {
+        true
+    } else {
+        default
+    }
 }
 
 /// How long DuckDuckGo is left alone after it answers with its bot check.
@@ -81,8 +96,8 @@ pub struct WebSearch {
     duckduckgo: Vec<String>,
     /// until when DuckDuckGo is left alone, after its bot check
     paused_until: Mutex<Option<Instant>>,
-    /// what Settings turned off: DUCKDUCKGO, and SearXNG's engines as SEARXNG_ENGINE + name
-    off: Mutex<HashSet<String>>,
+    /// what Settings turned off and on (store.rs)
+    choices: Mutex<SearchChoices>,
     /// what the last search got: results by engine, and the engines that didn't answer
     last: Mutex<Value>,
     /// for the search engines
@@ -118,7 +133,7 @@ impl WebSearch {
             searx: searx.trim_end_matches('/').to_owned(),
             duckduckgo,
             paused_until: Mutex::new(None),
-            off: Mutex::default(),
+            choices: Mutex::default(),
             last: Mutex::new(Value::Null),
             client,
             pages,
@@ -135,21 +150,36 @@ impl WebSearch {
         }
     }
 
-    /// What Settings has turned off.
-    pub fn off(&self) -> Vec<String> {
-        let mut off: Vec<String> = self.off.lock().unwrap().iter().cloned().collect();
-        off.sort();
-        off
+    pub fn set_choices(&self, choices: SearchChoices) {
+        *self.choices.lock().unwrap() = choices;
     }
 
-    pub fn set_off(&self, off: impl IntoIterator<Item = String>) {
-        *self.off.lock().unwrap() = off.into_iter().collect();
+    /// Whether DuckDuckGo is asked when SearXNG doesn't answer.
+    fn duckduckgo_on(&self) -> bool {
+        !self.choices.lock().unwrap().off.iter().any(|name| name == DUCKDUCKGO)
+    }
+
+    /// Whether Settings turned any of SearXNG's engines off or on: if not, SearXNG chooses.
+    fn engines_changed(&self) -> bool {
+        let choices = self.choices.lock().unwrap();
+        let mut named = choices.off.iter().chain(&choices.on);
+        named.any(|name| name.starts_with(SEARXNG_ENGINE))
+    }
+
+    /// The engines a search asks, of SearXNG's (by name, with whether SearXNG has it on itself).
+    fn engines_on(&self, engines: &[(String, bool)]) -> Vec<String> {
+        let choices = self.choices.lock().unwrap().clone();
+        engines
+            .iter()
+            .filter(|(name, default)| is_on(&choices, name, *default))
+            .map(|(name, _)| name.clone())
+            .collect()
     }
 
     /// For Settings: SearXNG and its engines, DuckDuckGo, which is turned off, which a search
     /// goes to now, and what the last one got.
     pub async fn providers(&self) -> Value {
-        let off = self.off.lock().unwrap().clone();
+        let choices = self.choices.lock().unwrap().clone();
         let searx = if self.searx.is_empty() {
             Value::Null
         } else {
@@ -157,9 +187,9 @@ impl WebSearch {
             let listed: Vec<Value> = engines
                 .iter()
                 .flatten()
-                .map(|name| {
-                    let on = !off.contains(&format!("{SEARXNG_ENGINE}{name}"));
-                    json!({"name": name, "on": on})
+                .map(|(name, default)| {
+                    let on = is_on(&choices, name, *default);
+                    json!({"name": name, "on": on, "default": default})
                 })
                 .collect();
             json!({"address": self.searx, "answers": engines.is_some(), "engines": listed})
@@ -172,11 +202,12 @@ impl WebSearch {
         json!({
             "searxng": searx,
             "duckduckgo": {
-                "on": !off.contains(DUCKDUCKGO),
+                "on": self.duckduckgo_on(),
                 "paused": self.pause_left().map(|left| left.as_secs().max(1)),
             },
             "using": using,
-            "off": self.off(),
+            "off": choices.off,
+            "on": choices.on,
             "last": self.last.lock().unwrap().clone(),
         })
     }
@@ -184,31 +215,26 @@ impl WebSearch {
     /// Where a search goes now: SearXNG when it answers and has an engine on, else DuckDuckGo
     /// unless it is turned off.
     async fn provider(&self) -> Provider {
-        let off = self.off.lock().unwrap().clone();
         if self.searx_answers().await {
-            if !off.iter().any(|name| name.starts_with(SEARXNG_ENGINE)) {
+            if !self.engines_changed() {
                 return Provider::Searx(None);
             }
-            let on: Vec<String> = self
-                .searx_engines()
-                .await
-                .into_iter()
-                .flatten()
-                .filter(|name| !off.contains(&format!("{SEARXNG_ENGINE}{name}")))
-                .collect();
+            let engines = self.searx_engines().await.unwrap_or_default();
+            let on = self.engines_on(&engines);
             if !on.is_empty() {
                 return Provider::Searx(Some(on));
             }
         }
-        if off.contains(DUCKDUCKGO) {
-            Provider::Nothing
-        } else {
+        if self.duckduckgo_on() {
             Provider::DuckDuckGo
+        } else {
+            Provider::Nothing
         }
     }
 
-    /// The engines SearXNG asks for a general search, by name; None when it doesn't answer.
-    async fn searx_engines(&self) -> Option<Vec<String>> {
+    /// SearXNG's engines for a general search, by name, each with whether SearXNG has it on
+    /// itself; None when it doesn't answer. Engines it doesn't load (`inactive`) aren't listed.
+    async fn searx_engines(&self) -> Option<Vec<(String, bool)>> {
         if self.searx.is_empty() {
             return None;
         }
@@ -225,19 +251,21 @@ impl WebSearch {
             .await
             .ok()?;
         let config: Value = serde_json::from_slice(&body).ok()?;
-        let mut names: Vec<String> = config["engines"]
+        let mut engines: Vec<(String, bool)> = config["engines"]
             .as_array()?
             .iter()
-            .filter(|engine| engine["enabled"] == true)
             .filter(|engine| {
                 let categories = engine["categories"].as_array();
                 categories.is_some_and(|c| c.iter().any(|c| c == "general"))
             })
-            .filter_map(|engine| engine["name"].as_str().map(str::to_owned))
+            .filter_map(|engine| {
+                let name = engine["name"].as_str()?.to_owned();
+                Some((name, engine["enabled"] == true))
+            })
             .collect();
-        names.sort();
-        names.dedup();
-        Some(names)
+        engines.sort();
+        engines.dedup_by(|a, b| a.0 == b.0);
+        Some(engines)
     }
 
     fn remember(&self, provider: &str, engines: BTreeMap<String, usize>, unresponsive: Vec<Value>) {

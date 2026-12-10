@@ -531,15 +531,18 @@ export interface WebProviders {
   searxng: {
     address: string
     answers: boolean
-    /** its engines for a general search, each turned on or off in Settings */
-    engines: { name: string; on: boolean }[]
+    /** its engines for a general search: whether a search asks it, and whether SearXNG has it
+     * on itself, which it is unless Settings turned it */
+    engines: { name: string; on: boolean; default: boolean }[]
   } | null
   /** asked directly when SearXNG doesn't answer; `paused`: seconds left after its bot check */
   duckduckgo: { on: boolean; paused: number | null }
   /** where a search goes now; null: nowhere, as nothing that answers is on */
   using: 'searxng' | 'duckduckgo' | null
-  /** what is turned off: `duckduckgo`, and SearXNG's engines as `searxng/<name>` */
+  /** what Settings turned off: `duckduckgo`, and SearXNG's engines as `searxng/<name>` */
   off: string[]
+  /** SearXNG's engines Settings turned on, as `searxng/<name>` */
+  on: string[]
   /** the last search since Nektar started: results by engine, and engines that didn't answer */
   last: {
     provider: 'searxng' | 'duckduckgo'
@@ -551,4 +554,5 @@ export interface WebProviders {
 
 export const webProviders = () => getJson<WebProviders>('/web/providers', PAGE)
 
-export const saveWebProviders = (off: string[]) => postJson<WebProviders>('/web/providers', { off })
+export const saveWebProviders = (choices: { off: string[]; on: string[] }) =>
+  postJson<WebProviders>('/web/providers', choices)

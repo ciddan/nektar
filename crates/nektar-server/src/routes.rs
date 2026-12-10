@@ -25,6 +25,7 @@ use crate::runner::{Runner, llama_context, mark_flm};
 use crate::serve_settings::ServeSettings;
 use crate::supervisor::StartError;
 use crate::upstream::relay;
+use crate::store::SearchChoices;
 use crate::web::{DUCKDUCKGO, SEARXNG_ENGINE, WebError};
 use crate::{App, models, page, system};
 
@@ -437,8 +438,9 @@ async fn web_providers(
     reply(StatusCode::OK, app.web.providers().await)
 }
 
-/// `POST /web/providers` `{"off": [...]}`: turns off DuckDuckGo and SearXNG's engines named,
-/// and on the others; answers as `GET`.
+/// `POST /web/providers` `{"off": [...], "on": [...]}`: turns off DuckDuckGo and SearXNG's
+/// engines named in `off`, and on SearXNG's engines in `on`, even those it has off itself; the
+/// others are as SearXNG has them. Answers as `GET`.
 async fn save_web_providers(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): Caller,
@@ -448,24 +450,33 @@ async fn save_web_providers(
     if !is_from_page(&app, &headers, peer) || !is_page_change(&headers) {
         return not_from_page();
     }
-    let off: Option<Vec<String>> = serde_json::from_slice::<Value>(&body)
+    let choices: Option<SearchChoices> = serde_json::from_slice::<Value>(&body)
         .ok()
-        .and_then(|body| serde_json::from_value(body["off"].clone()).ok());
-    let named = |name: &String| {
-        name == DUCKDUCKGO
-            || name
-                .strip_prefix(SEARXNG_ENGINE)
-                .is_some_and(|engine| (1..=100).contains(&engine.len()))
+        .filter(|body| body["off"].is_array())
+        .and_then(|body| serde_json::from_value(body).ok());
+    let engine = |name: &String| {
+        name.strip_prefix(SEARXNG_ENGINE)
+            .is_some_and(|engine| (1..=100).contains(&engine.len()))
     };
-    let Some(off) = off.filter(|off| off.len() <= 500 && off.iter().all(named)) else {
-        let why = "Expected {\"off\": [...]}, naming duckduckgo or searxng/<engine>.";
+    let valid = |choices: &SearchChoices| {
+        choices.off.len() + choices.on.len() <= 500
+            && choices.off.iter().all(|name| name == DUCKDUCKGO || engine(name))
+            && choices.on.iter().all(engine)
+    };
+    let Some(choices) = choices.filter(valid) else {
+        let why = "Expected {\"off\": [...], \"on\": [...]}, naming duckduckgo (off only) or \
+                   searxng/<engine>.";
         return reply(StatusCode::BAD_REQUEST, json!({"error": why}));
     };
-    let saved = off.clone();
-    if let Err(error) = app.store.run(move |store| store.save_search_off(&saved)).await {
+    let saved = choices.clone();
+    if let Err(error) = app
+        .store
+        .run(move |store| store.save_search_choices(&saved))
+        .await
+    {
         return crate::store_routes::failure(error);
     }
-    app.web.set_off(off);
+    app.web.set_choices(choices);
     reply(StatusCode::OK, app.web.providers().await)
 }
 
