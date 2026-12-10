@@ -287,12 +287,16 @@
     gap: 2px;
     min-width: var(--nav-w);
   }
-  /* On a phone the list is a drawer, often narrower than that, which doesn't slide: the list and
-     its foot fit its width. */
+  /* On a phone the list is a drawer as wide as the page, which doesn't slide: the list and its
+     foot fit its width, and its close button is a thumb's size. */
   @media (max-width: 700px) {
     .nav__scroll,
     .nav__foot {
       min-width: 0;
+    }
+    .nav__top .btn-icon {
+      width: 40px;
+      height: 40px;
     }
   }
   .navitem {

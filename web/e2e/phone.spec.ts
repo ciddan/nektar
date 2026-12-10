@@ -82,10 +82,20 @@ test.describe('at a phone width', () => {
     await expect(page.getByText('Earlier reply')).toBeVisible()
     expect((await main.boundingBox())!.width).toBe(pageWidth)
 
-    // a tap on the page beside it closes it too
+    // it takes the page's whole width beside the rail, and closes with its own button
     await page.getByTitle('Conversations').click()
     await expect(list).toBeVisible()
-    await page.mouse.click(PHONE.width - 10, PHONE.height / 2)
+    const drawer = (await list.boundingBox())!
+    expect(drawer.x + drawer.width).toBe(PHONE.width)
+    const close = list.getByTitle('Close')
+    expect((await close.boundingBox())!.height).toBeGreaterThanOrEqual(40)
+    await close.click()
+    await expect(list).toBeHidden()
+
+    // or Escape
+    await page.getByTitle('Conversations').click()
+    await expect(list).toBeVisible()
+    await page.keyboard.press('Escape')
     await expect(list).toBeHidden()
 
     // and another view, from the rail

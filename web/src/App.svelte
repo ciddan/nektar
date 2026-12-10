@@ -55,6 +55,12 @@
 <svelte:window
   onfocus={() => void refreshConversations()}
   onpagehide={flushWrites}
+  onkeydowncapture={(event) => {
+    // on a phone, the drawer closes before the page's own Escape would stop a reply
+    if (event.key !== 'Escape' || !viewport.narrow || !navOpen) return
+    event.preventDefault()
+    navOpen = false
+  }}
 />
 <svelte:document onvisibilitychange={() => document.hidden && flushWrites()} />
 
@@ -70,9 +76,6 @@
 >
   <Rail />
   <Sidebar onclose={toggleNav} />
-  {#if viewport.narrow && navOpen}
-    <button class="nav-backdrop" aria-label="Close the conversations" onclick={toggleNav}></button>
-  {/if}
   <main class="main">
     <TopBar ontogglenav={toggleNav} />
     {#if saveErrors.size || store.error}
@@ -129,7 +132,8 @@
     }
   }
   /* A phone's width (viewport.svelte.ts): the page takes all of it. The rail and the conversation
-     list slide in together over it, as one drawer, from the page's button for them. The columns
+     list cover it together, as one drawer as wide as the page, from the page's button for them;
+     the list's own button, Escape, or a choice in it closes it. The columns
      don't slide here: a window narrowed to this width with the list open would otherwise squeeze
      the page to almost nothing while the list's column shrank away. */
   @media (max-width: 700px) {
@@ -153,9 +157,8 @@
     }
     .app :global(.nav) {
       left: var(--rail);
-      width: min(var(--nav-w), calc(100vw - var(--rail) - 48px));
-      border-right: 1px solid var(--line);
-      box-shadow: var(--sh-pop);
+      right: 0;
+      border-right: 0;
     }
     .app:not([data-nav='open']) :global(.rail),
     .app:not([data-nav='open']) :global(.nav) {
@@ -169,14 +172,6 @@
     .app :global(.artifact-panel) {
       grid-column: 4;
     }
-  }
-  .nav-backdrop {
-    position: fixed;
-    z-index: 40;
-    inset: 0;
-    border: 0;
-    background: rgb(0 0 0 / 45%);
-    cursor: pointer;
   }
   .main {
     display: flex;
