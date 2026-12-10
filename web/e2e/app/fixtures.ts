@@ -66,6 +66,8 @@ export const test = base.extend<Fixtures>({
       TAURI_WEBVIEW_AUTOMATION: 'true', // lets the driver control the window
       NEKTAR_BACKEND: appStartsFlm ? `http://127.0.0.1:${await freePort()}` : flm.url,
       NEKTAR_FLM_BIN: join(REPO, 'target', 'debug', 'fake-flm-cli'),
+      // never the real DuckDuckGo: the stand-in FLM answers with its bot check
+      NEKTAR_DUCKDUCKGO: flm.url + '/duckduckgo',
       FLM_CONFIG_PATH: modelList,
       FLM_MODEL_PATH: dir,
       XDG_CONFIG_HOME: folder('config'),

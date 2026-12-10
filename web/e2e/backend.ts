@@ -198,6 +198,8 @@ export async function startBackend(
   )
   // never the real Hugging Face: port 9 answers nothing
   env.NEKTAR_HF_URL = hfUrl || 'http://127.0.0.1:9'
+  // nor the real DuckDuckGo: the stand-in FLM answers with its bot check
+  env.NEKTAR_DUCKDUCKGO = flmUrl + '/duckduckgo'
   env.FLM_CONFIG_PATH = modelList
   env.FLM_MODEL_PATH = dir
   env.NEKTAR_CONFIG = join(dir, 'config.toml')

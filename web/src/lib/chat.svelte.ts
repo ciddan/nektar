@@ -16,8 +16,6 @@ import {
   newConv,
   newMsg,
   refreshConversations,
-  renameConversation,
-  saveMessages,
   saveTurn,
   setReplyAside,
   store,
@@ -36,13 +34,12 @@ import {
   startTurn,
   stopTurn,
   turnEvents,
+  type TurnEnd,
   type TurnEvent,
 } from './turns-api'
 import { findPrompt } from './prompts.svelte'
 import {
-  apiMsg,
   apiMsgs,
-  msgText,
   SKILL_TOOL,
   skillExchange,
   skillsIn,
@@ -269,11 +266,6 @@ const SUMMARIZE =
 /** Added when the conversation was summarized before. */
 const SUMMARIZE_AGAIN = ' Include what the earlier summary says that still matters.'
 
-/** Asks for a conversation's title, after its first reply. */
-const TITLE =
-  'Write a title for this conversation: two to six words, in its language. Reply with the ' +
-  'title alone, without quotes or a full stop.'
-
 /** Sent after a reply that was cut off, to have it go on. */
 const CONTINUE =
   'Your last reply was cut off. Continue it from exactly where it stopped, without repeating anything.'
@@ -351,9 +343,6 @@ async function summarize(cur: Conv, cut: number, model: string, size: number, si
   cur.messages[cut]!.summary = summary
 }
 
-/** A context size to plan a summary with, when the model's isn't known. */
-const SOME_CONTEXT = 8192
-
 /**
  * A summary of the shown branch's messages before `m`, for a conversation forked from it: the
  * one on `m`, which already says it, or one the model writes now. Nothing when no message comes
@@ -363,10 +352,8 @@ export async function summaryBefore(cur: Conv, m: Msg): Promise<string> {
   const cut = cur.messages.indexOf(m)
   if (m.summary) return m.summary
   if (cut <= 0) return ''
-  const model = settings.model
   if (chat.busy) throw new Error('Nektar is answering in another chat.')
-  if (!model) throw new Error('Choose a model first.')
-  naming?.abort()
+  if (!settings.model) throw new Error('Choose a model first.')
   chat.busy = true
   chat.replying = false
   chat.compactFailed = null
@@ -376,80 +363,29 @@ export async function summaryBefore(cur: Conv, m: Msg): Promise<string> {
   chat.tFirst = 0
   chat.tokens = 0
   try {
-    const size = contextSize(model) ?? SOME_CONTEXT
-    const summary = await writeSummary(cur, cut, model, size, ctl.signal)
-    chat.phase = 'idle'
-    return summary
-  } catch (e) {
-    chat.phase = ctl.signal.aborted ? 'stopped' : 'error'
-    throw e
+    const end = await summaryTurn(cur, ctl.signal, 'summary', m.id)
+    if (end.summary) {
+      chat.phase = 'idle'
+      return end.summary
+    }
+    chat.phase = end.stopped ? 'stopped' : 'error'
+    throw new Error(end.stopped ? 'Stopped.' : (end.error ?? 'The model wrote nothing.'))
   } finally {
     chat.busy = false
     if (abort === ctl) abort = null
   }
 }
 
-/** A title as a model may write it, made plain: its first line, without a "Title:" label,
- * Markdown, quotes or a full stop, and not too long. */
-export function cleanTitle(text: string): string {
-  const line = text.trim().split('\n')[0] ?? ''
-  const title = line
-    .replace(/^title\s*:\s*/i, '')
-    .replace(/[*_#`]/g, '')
-    .trim()
-    .replace(/^["'“”‘’«»]+|["'“”‘’«»]+$/g, '')
-    .replace(/[.。]+$/, '')
-    .trim()
-  return title.length > 60 ? title.slice(0, 57).trimEnd() + '…' : title
-}
-
-/** A title being asked for: the next turn needs the runner, so it stops it. */
-let naming: AbortController | null = null
-
-/**
- * Has the model name a conversation from its first exchange, unless it has been renamed. The
- * request begins as the turn's did, so the runner's cache of that prompt spares reading it again.
- * Pictures stay out. When no title comes, the start of the first message stays the title.
- */
-async function nameConversation(cur: Conv, model: string, given: string) {
-  const ctl = new AbortController()
-  naming = ctl
-  const first = cur.messages
-    .slice(0, 2)
-    .map((m) => (m.images?.length ? { role: m.role, content: msgText(m) } : apiMsg(m)))
-  const body: ChatRequest = {
-    model,
-    messages: withSystemPrompt([...first, { role: 'user', content: TITLE }], systemText(cur, 0)),
-    temperature: 0.3,
-    enable_thinking: false,
-    stream: true,
-    max_completion_tokens: 24,
-  }
-  let text = ''
-  try {
-    for await (const ev of api.chat(body, ctl.signal, true))
-      text += ev.choices?.[0]?.delta?.content ?? ''
-  } catch {
-    return
-  } finally {
-    if (naming === ctl) naming = null
-  }
-  const title = cleanTitle(text)
-  // renamed meanwhile: the user's name stays
-  if (title && cur.title === given) renameConversation(title, cur)
-}
-
 const failure = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
-/** Summarizes everything before the last question, to free up the open conversation's context. */
+/** Summarizes everything before the last question, to free up the open conversation's context.
+ * The server writes the summary and keeps it on the question. */
 export async function compactNow() {
   const cur = store.cur
   const model = settings.model
   const size = contextSize(model)
   if (chat.busy || store.loading || !cur || !model || !size) return
-  const cut = cutFor(cur.messages, cur.messages.length, size, true)
-  if (cut === null) return
-  naming?.abort()
+  if (cutFor(cur.messages, cur.messages.length, size, true) === null) return
   chat.busy = true
   chat.replying = false
   chat.compactFailed = null
@@ -459,17 +395,12 @@ export async function compactNow() {
   chat.t0 = performance.now()
   chat.tFirst = 0
   chat.tokens = 0
-  let failed = ''
-  try {
-    await summarize(cur, cut, model, size, ctl.signal)
-  } catch (e) {
-    if (!ctl.signal.aborted) failed = failure(e)
-  }
+  const end = await summaryTurn(cur, ctl.signal, 'compact')
+  const failed = end.summary || end.stopped || ctl.signal.aborted ? '' : (end.error ?? '')
   chat.busy = false
-  chat.phase = failed ? 'error' : ctl.signal.aborted ? 'stopped' : 'idle'
-  abort = null
+  chat.phase = failed ? 'error' : end.summary ? 'idle' : 'stopped'
+  if (abort === ctl) abort = null
   if (failed) chat.compactFailed = { conv: cur.id, message: failed }
-  else if (!ctl.signal.aborted) saveTurn(cur, cut)
   store.answering = null
 }
 
@@ -542,16 +473,28 @@ function enterPhase(phase: string) {
   }
 }
 
-/** One of a turn's events, onto the reply being written. */
-function applyEvent(a: Msg, event: TurnEvent) {
+/** One of a turn's events, onto its conversation `conv` and the reply being written, `a`. */
+function applyEvent(conv: Conv, a: Msg | null, event: TurnEvent) {
+  switch (event.type) {
+    case 'phase':
+      enterPhase(event.phase)
+      return
+    case 'summary': {
+      const m = conv.messages.find((m) => m.id === event.message)
+      if (m) m.summary = event.summary
+      return
+    }
+    case 'title':
+      conv.title = event.title
+      void refreshConversations()
+      return
+  }
+  if (!a) return
   switch (event.type) {
     case 'start':
       // from the start: what the page had of it may be part of what follows
       for (const field of ['steps', 'sources', 'skills', 'error', 'stats'] as const) delete a[field]
       Object.assign(a, event.reply)
-      break
-    case 'phase':
-      enterPhase(event.phase)
       break
     case 'reasoning':
       chat.tFirst ||= performance.now()
@@ -567,18 +510,28 @@ function applyEvent(a: Msg, event: TurnEvent) {
       Object.assign(a, event.fields)
       break
     case 'end':
-      Object.assign(a, event.reply)
+      if (event.reply) Object.assign(a, event.reply)
       break
   }
 }
 
 /**
- * Follows a turn's events onto its reply, `a`, until the turn ends. A stream that drops, or goes
- * quiet, is followed again from the last event, at once when the page is shown again. A turn the
- * server no longer has (it restarted) leaves the reply as it saved it.
+ * Follows a turn's events with `apply`; answers its end, or nothing when the server no longer
+ * has the turn (it restarted). A stream that drops, or goes quiet, is followed again from the
+ * last event, at once when the page is shown again. What comes after the end (a conversation's
+ * new title) is followed on, but not again once the stream drops.
  */
-async function followTurn(conv: Conv, a: Msg, turn: string) {
+function followTurn(turn: string, apply: (event: TurnEvent) => void): Promise<TurnEnd | null> {
+  return new Promise((ended) => void follow(turn, apply, ended))
+}
+
+async function follow(
+  turn: string,
+  apply: (event: TurnEvent) => void,
+  ended: (end: TurnEnd | null) => void,
+) {
   following = turn
+  let finished = false
   let seen = 0
   let heard = Date.now()
   let stream: AbortController | null = null
@@ -596,28 +549,36 @@ async function followTurn(conv: Conv, a: Msg, turn: string) {
       try {
         for await (const { id, event } of turnEvents(turn, seen, stream.signal)) {
           heard = Date.now()
-          if (!id) continue // the server saying it's still there
           seen = id
           tries = 0
-          applyEvent(a, event)
-          if (event.type === 'end') return
+          apply(event)
+          if (event.type === 'end') {
+            finished = true
+            if (following === turn) following = null
+            ended(event)
+          }
         }
+        // the server closed the stream: there is no more
+        if (finished) return
       } catch (e) {
-        if (e instanceof TurnError && e.status === 404) {
-          const saved = await getConversation(conv.id).catch(() => null)
-          const reply = saved?.messages.find((m) => m.id === a.id)
-          if (reply) Object.assign(a, reply)
-          if (!a.finish || a.finish === 'running') a.finish = 'incomplete'
-          return
-        }
+        if (finished || (e instanceof TurnError && e.status === 404)) return
       }
       await beforeRetry(tries)
     }
   } finally {
-    following = null
+    if (following === turn) following = null
     clearInterval(watch)
     document.removeEventListener('visibilitychange', shown)
+    if (!finished) ended(null)
   }
+}
+
+/** A reply whose turn the server no longer has, as it saved it. */
+async function savedReply(conv: Conv, a: Msg) {
+  const saved = await getConversation(conv.id).catch(() => null)
+  const reply = saved?.messages.find((m) => m.id === a.id)
+  if (reply) Object.assign(a, reply)
+  if (!a.finish || a.finish === 'running') a.finish = 'incomplete'
 }
 
 /** The page's state once a turn it followed has ended. */
@@ -629,19 +590,31 @@ function turnEnded(a: Msg) {
   void refreshConversations()
 }
 
+/** The settings a turn is written with, as the page has them now. */
+const turnSettings = () => ({
+  model: settings.model!,
+  temperature: settings.temp,
+  reasoning: settings.reason,
+  web: settings.web && engine.webOk,
+  maxTokens: settings.maxTok || null,
+})
+
+/** Waits, a moment at most, for what the server reads a turn from: the conversation, its prompt,
+ * the skills. */
+const afterSaves = () =>
+  Promise.race([afterAllWrites(), new Promise((resolve) => setTimeout(resolve, 3000))])
+
 /**
  * A new question's reply, written by the server: the turn starts with the question and the ids
- * the page made, and the page follows it. A summary made just now is saved first, on its
- * message, since the server makes the request from the saved branch.
+ * the page made, and the page follows it. The server summarizes the older messages first when
+ * the context is too full, and names a new conversation after its first reply.
  */
-async function serverTurn(cur: Conv, a: Msg, start: number, saveFrom: number, signal: AbortSignal) {
-  const at = cur.messages.length - 1
-  const question = cur.messages[at - 1]!
+async function serverTurn(cur: Conv, a: Msg, signal: AbortSignal) {
+  const at = cur.messages.length - 2
+  const question = cur.messages[at]!
   const chosen = findSkill(skills.next)
   skills.next = null
-  if (saveFrom < at - 1) saveMessages(cur, [cur.messages[saveFrom]!])
-  // what the server reads the request from: the conversation, its prompt, the skills
-  await Promise.race([afterAllWrites(), new Promise((resolve) => setTimeout(resolve, 3000))])
+  await afterSaves()
   chat.phase = 'reading'
   chat.t0 = performance.now()
   chat.tRead = chat.t0
@@ -654,13 +627,7 @@ async function serverTurn(cur: Conv, a: Msg, start: number, saveFrom: number, si
       question: $state.snapshot(question) as Msg,
       reply: a.id,
       skill: chosen?.id ?? null,
-      settings: {
-        model: settings.model!,
-        temperature: settings.temp,
-        reasoning: settings.reason,
-        web: settings.web && engine.webOk,
-        maxTokens: settings.maxTok || null,
-      },
+      settings: turnSettings(),
     })
   } catch (e) {
     // not started: the page keeps the question, as it would a turn that failed
@@ -670,14 +637,45 @@ async function serverTurn(cur: Conv, a: Msg, start: number, saveFrom: number, si
       a.error = 'Error: ' + failure(e)
     }
     turnEnded(a)
-    saveTurn(cur, Math.min(saveFrom, start))
+    saveTurn(cur, at)
     return
   }
   void refreshConversations()
   // stopped while it started
   if (signal.aborted) void stopTurn(turn).catch(() => {})
-  await followTurn(cur, a, turn)
+  const end = await followTurn(turn, (event) => applyEvent(cur, a, event))
+  if (!end) await savedReply(cur, a)
   turnEnded(a)
+}
+
+/**
+ * A summary written by the server: with "compact", of everything before the last question, kept
+ * on it; with "summary", of what comes before `message`, for a fork. Answers how it ended.
+ */
+async function summaryTurn(
+  cur: Conv,
+  signal: AbortSignal,
+  kind: 'compact' | 'summary',
+  message = '',
+): Promise<TurnEnd> {
+  await afterSaves()
+  chat.phase = 'summarizing'
+  let turn: string
+  try {
+    if (signal.aborted) return { type: 'end', stopped: true }
+    const conversation = summaryOf(cur)
+    const settings = turnSettings()
+    turn = await startTurn(
+      kind === 'compact'
+        ? { conversation, settings, kind }
+        : { conversation, settings, kind, message },
+    )
+  } catch (e) {
+    return { type: 'end', error: failure(e) }
+  }
+  if (signal.aborted) void stopTurn(turn).catch(() => {})
+  const end = await followTurn(turn, (event) => applyEvent(cur, null, event))
+  return end ?? { type: 'end', error: 'Nektar stopped while it summarized.' }
 }
 
 /** Follows the reply being written in `conv`, if one is, as when the page is opened again while
@@ -689,12 +687,10 @@ export async function joinTurn(conv: Conv) {
   const a = conv.messages.find((m) => m.id === info?.reply) ?? conv.messages.at(-1)!
   if (!info) {
     // ended after the conversation was read: as the server saved it
-    if (a.finish === 'running') {
-      const saved = await getConversation(conv.id).catch(() => null)
-      Object.assign(a, saved?.messages.find((m) => m.id === a.id) ?? { finish: 'incomplete' })
-    }
+    if (a.finish === 'running') await savedReply(conv, a)
     return
   }
+  if (info.kind !== 'send') return
   chat.busy = true
   chat.replying = true
   chat.compactFailed = null
@@ -704,7 +700,8 @@ export async function joinTurn(conv: Conv) {
   chat.tFirst = 0
   chat.tokens = 0
   store.answering = conv
-  await followTurn(conv, a, info.turn)
+  const end = await followTurn(info.turn, (event) => applyEvent(conv, a, event))
+  if (!end) await savedReply(conv, a)
   turnEnded(a)
 }
 
@@ -712,9 +709,6 @@ async function generate(cont: boolean, start: number, server = false) {
   const cur = store.cur
   const model = settings.model
   if (!cur || !model) return
-  naming?.abort()
-  // the first message's start, which a title from the model replaces
-  const given = cur.title
   chat.busy = true
   chat.replying = true
   chat.compactFailed = null
@@ -739,6 +733,11 @@ async function generate(cont: boolean, start: number, server = false) {
   chat.tFirst = 0
   chat.tokens = 0
 
+  if (server) {
+    await serverTurn(cur, a, ctl.signal)
+    return
+  }
+
   // Too full a context leaves the reply no room: the older messages are summarized first.
   let saveFrom = start
   const size = contextSize(model)
@@ -754,14 +753,6 @@ async function generate(cont: boolean, start: number, server = false) {
         if (!ctl.signal.aborted) a.error = "Couldn't summarize the earlier messages: " + failure(e)
       }
     }
-  }
-
-  if (server) {
-    await serverTurn(cur, a, start, saveFrom, ctl.signal)
-    // a first reply names the conversation, unless the user already has
-    if (start === 0 && !cur.branches.length && a.finish === 'stop' && cur.title === given)
-      void nameConversation(cur, model, given)
-    return
   }
 
   chat.phase = 'reading'
@@ -958,8 +949,4 @@ async function generate(cont: boolean, start: number, server = false) {
   abort = null
   saveTurn(cur, saveFrom)
   store.answering = null
-  // a first reply names the conversation, unless the user already has; a first question sent
-  // again keeps the name
-  if (start === 0 && !cur.branches.length && a.finish === 'stop' && cur.title === given)
-    void nameConversation(cur, model, given)
 }

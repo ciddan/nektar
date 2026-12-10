@@ -1,0 +1,191 @@
+//! How full a conversation leaves the model's context, and where to cut it when it gets too full:
+//! the page's context.svelte.ts, ported exactly, so the page's context meter agrees with what the
+//! server compacts at.
+//!
+//! A conversation is compacted by having the model summarize its older messages. The messages
+//! stay; the summary is kept on the first message after the cut, and from then on the model is
+//! sent the summary in place of the messages before it.
+
+use serde_json::Value;
+
+use super::request::{field_text, message_text, sent_from};
+use crate::store::Message;
+
+/// A turn compacts the conversation first when sending it would fill more than this share of the
+/// context, which leaves the rest for the reply.
+pub const COMPACT_AT: f64 = 0.7;
+/// A compaction keeps the latest messages that fit in this share of the context.
+const KEEP: f64 = 0.25;
+/// About this many characters to a token, where the model hasn't counted.
+const CHARS_PER_TOKEN: usize = 3;
+/// About what a picture takes, where the model hasn't counted.
+const IMAGE_TOKENS: u64 = 768;
+
+/// A guess at a text's tokens, counting characters as the page does (UTF-16 code units).
+pub fn guess_tokens(text: &str) -> u64 {
+    text.encode_utf16().count().div_ceil(CHARS_PER_TOKEN) as u64
+}
+
+/// A guess at the tokens a message takes when it is sent; `pictures`: the model reads them.
+fn guess_message(m: &Message, pictures: bool) -> u64 {
+    let reasoning = if m.role == "assistant" {
+        field_text(m, "reasoning")
+    } else {
+        ""
+    };
+    let images = m
+        .body
+        .get("images")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len) as u64;
+    let images = if pictures { images * IMAGE_TOKENS } else { 0 };
+    // the skills it loaded go with it
+    let skills: String = m
+        .body
+        .get("skills")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|s| {
+            let part = |key: &str| s.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
+            part("name") + &part("text")
+        })
+        .collect();
+    guess_tokens(&(message_text(m) + reasoning + &skills)) + images
+}
+
+/// A guess at the tokens messages take when they are sent.
+pub fn guess_messages(messages: &[Message], pictures: bool) -> u64 {
+    messages.iter().map(|m| guess_message(m, pictures)).sum()
+}
+
+/// About how many tokens sending the first `end` messages takes, with the system prompt `system`.
+/// The model's own count for the latest reply sent the same way stands in for everything up to
+/// and including that reply; what came after it is guessed.
+pub fn tokens_used(messages: &[Message], end: usize, system: &str, pictures: bool) -> u64 {
+    let shown = &messages[..end.min(messages.len())];
+    let from = sent_from(shown);
+    for k in (from + 1..shown.len()).rev() {
+        let m = &shown[k];
+        let stats = m.body.get("stats");
+        let prompt = stats
+            .and_then(|s| s.get("prompt"))
+            .and_then(Value::as_u64)
+            .filter(|&p| p > 0);
+        let sent_from = stats
+            .and_then(|s| s.get("from"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let Some(prompt) = prompt.filter(|_| m.role == "assistant" && sent_from == from as u64)
+        else {
+            continue;
+        };
+        let out = stats
+            .and_then(|s| s.get("out"))
+            .and_then(Value::as_u64)
+            .unwrap_or_else(|| guess_message(m, pictures));
+        return prompt + out + guess_messages(&shown[k + 1..], pictures);
+    }
+    let summary = shown.get(from).map_or("", |m| field_text(m, "summary"));
+    guess_tokens(&format!("{system}{summary}")) + guess_messages(&shown[from..], pictures)
+}
+
+/// The last question before `end`: a turn's own, which is always kept.
+fn last_question(messages: &[Message], end: usize) -> Option<usize> {
+    (0..end).rev().find(|&i| messages[i].role == "user")
+}
+
+/// Where to cut the first `end` messages so that what is kept fits in KEEP of the context (`size`
+/// tokens): at a question, keeping at least the last one. With `all`, everything before the last
+/// question is summarized. None when there is nothing new to summarize.
+pub fn cut_for(
+    messages: &[Message],
+    end: usize,
+    size: u64,
+    all: bool,
+    pictures: bool,
+) -> Option<usize> {
+    let from = sent_from(&messages[..end]);
+    let question = last_question(messages, end).filter(|&q| q > from)?;
+    if all {
+        return Some(question);
+    }
+    let mut cut = question;
+    let mut kept = guess_messages(&messages[question..end], pictures);
+    for i in (from + 1..question).rev() {
+        kept += guess_message(&messages[i], pictures);
+        if kept as f64 > KEEP * size as f64 {
+            break;
+        }
+        if messages[i].role == "user" {
+            cut = i;
+        }
+    }
+    Some(cut)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn message(value: Value) -> Message {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn line(n: usize, size: usize) -> Vec<Message> {
+        (0..n)
+            .map(|i| {
+                let role = if i % 2 == 0 { "user" } else { "assistant" };
+                message(json!({"id": format!("m{i}"), "role": role, "content": "x".repeat(size)}))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_guess_counts_characters_as_the_page_does() {
+        assert_eq!(guess_tokens(""), 0);
+        assert_eq!(guess_tokens("abcd"), 2);
+        // one UTF-16 unit each, as JavaScript's length counts them; an emoji is two
+        assert_eq!(guess_tokens("åäö"), 1);
+        assert_eq!(guess_tokens("🐦🐦"), 2);
+        let m = message(
+            json!({"id": "a", "role": "assistant", "content": "abc", "reasoning": "def",
+            "images": ["h1"], "skills": [{"name": "N", "text": "TT"}]}),
+        );
+        assert_eq!(guess_message(&m, false), 3);
+        assert_eq!(guess_message(&m, true), 3 + IMAGE_TOKENS);
+    }
+
+    #[test]
+    fn the_model_s_count_stands_in_for_what_it_was_sent() {
+        let mut messages = line(4, 30);
+        messages[1]
+            .body
+            .insert("stats".into(), json!({"prompt": 500, "out": 40, "from": 0}));
+        // 500 + 40, then the last two guessed at 10 each
+        assert_eq!(tokens_used(&messages, 4, "system", false), 560);
+        // a count from a request that began elsewhere is not used
+        messages[1]
+            .body
+            .insert("stats".into(), json!({"prompt": 500, "out": 40, "from": 2}));
+        assert_eq!(tokens_used(&messages, 4, "sys", false), 1 + 40);
+    }
+
+    #[test]
+    fn a_cut_keeps_the_latest_exchanges_that_fit_and_always_the_question() {
+        let messages = line(9, 300); // 100 tokens each
+        // the question, then 100 more each: KEEP of 2000 is 500, which ends at a question
+        assert_eq!(cut_for(&messages, 9, 2000, false, false), Some(4));
+        // KEEP of 1000 is 250: the question and the reply before it, which is not a place to cut
+        assert_eq!(cut_for(&messages, 9, 1000, false, false), Some(8));
+        assert_eq!(cut_for(&messages, 9, 100, false, false), Some(8));
+        assert_eq!(cut_for(&messages, 9, 1000, true, false), Some(8));
+        // nothing before the question since the latest summary
+        let mut summarized = messages.clone();
+        summarized[8].body.insert("summary".into(), json!("S"));
+        assert_eq!(cut_for(&summarized, 9, 1000, false, false), None);
+        assert_eq!(cut_for(&messages[..1], 1, 1000, true, false), None);
+    }
+}

@@ -29,7 +29,7 @@ pub struct UsedSkill {
     pub text: String,
 }
 
-fn field_text<'a>(m: &'a Message, field: &str) -> &'a str {
+pub fn field_text<'a>(m: &'a Message, field: &str) -> &'a str {
     m.body.get(field).and_then(Value::as_str).unwrap_or("")
 }
 
@@ -75,7 +75,7 @@ pub fn skills_in(messages: &[Message]) -> Vec<UsedSkill> {
 }
 
 /// A question with documents: their text first, each with its name, then what the user wrote.
-fn message_text(m: &Message) -> String {
+pub fn message_text(m: &Message) -> String {
     let docs = list(m, "docs");
     if docs.is_empty() {
         return m.content.clone();
@@ -102,7 +102,7 @@ fn message_text(m: &Message) -> String {
 
 /// One message as the request sends it. Its pictures go by their address in the store, which
 /// the chat route makes into data, and only to a model that reads them (`pictures`).
-fn api_message(m: &Message, pictures: bool) -> Value {
+pub fn api_message(m: &Message, pictures: bool) -> Value {
     let text = message_text(m);
     let images: Vec<&str> = list(m, "images").iter().filter_map(Value::as_str).collect();
     let content = if pictures && !images.is_empty() {

@@ -4551,3 +4551,197 @@ async fn a_turn_sends_the_branch_from_its_summary_with_the_prompt_and_the_chosen
     assert_eq!(messages[3]["role"], "tool");
     assert_eq!(messages.len(), 4);
 }
+
+/// Starts a turn and waits for its last event; answers the events.
+async fn whole_turn(nektar: &Nektar, start: Value) -> Vec<Value> {
+    let started = call(nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let turn = started.json()["turn"].as_str().unwrap().to_owned();
+    let events = call(nektar, "GET", &format!("/turns/{turn}/events"), None, &PAGE).await;
+    turn_events(&events).into_iter().map(|(_, e)| e).collect()
+}
+
+fn summary_request(conversation: &str, kind: &str, message: Option<&str>) -> Value {
+    json!({
+        "conversation": {"id": conversation, "title": "Turns", "created": 1, "updated": 1, "promptId": null},
+        "kind": kind,
+        "message": message,
+        "settings": {"model": "qwen3:0.6b"},
+    })
+}
+
+#[tokio::test]
+async fn a_first_reply_names_the_conversation_and_summaries_are_written_on_request() {
+    let nektar = nektar().await;
+    let events = whole_turn(
+        &nektar,
+        turn_request(
+            "chat",
+            question("q1", None, "Hi"),
+            "r1",
+            json!({"model": "qwen3:0.6b"}),
+        ),
+    )
+    .await;
+    // after the reply's end: the title the model gave
+    let types: Vec<&str> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
+    assert_eq!(&types[types.len() - 2..], ["end", "title"]);
+    assert_eq!(events.last().unwrap()["title"], "Hello there!");
+    let asked = nektar.flm.last().unwrap();
+    assert!(
+        asked["messages"][2]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("Write a title")
+    );
+    let detail = call(&nektar, "GET", "/store/conversations/chat", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(detail["title"], "Hello there!");
+
+    // a second question, then "Summarize now": what comes before it, kept on it
+    let q2 = json!({"id": "q2", "parent": "r1", "created": 9, "role": "user", "content": "More"});
+    call(
+        &nektar,
+        "PUT",
+        "/store/conversations/chat/messages/q2",
+        Some(q2),
+        &PAGE,
+    )
+    .await;
+    let leaf = json!({"title": "Hello there!", "created": 1, "updated": 9, "promptId": null, "leaf": "q2"});
+    call(
+        &nektar,
+        "PUT",
+        "/store/conversations/chat",
+        Some(leaf),
+        &PAGE,
+    )
+    .await;
+    let events = whole_turn(&nektar, summary_request("chat", "compact", None)).await;
+    assert_eq!(events[0], json!({"type": "phase", "phase": "summarizing"}));
+    assert!(
+        events.contains(&json!({"type": "summary", "message": "q2", "summary": "Hello there!"}))
+    );
+    assert_eq!(
+        events.last().unwrap(),
+        &json!({"type": "end", "summary": "Hello there!"})
+    );
+    let asked = nektar.flm.last().unwrap();
+    let messages = asked["messages"].as_array().unwrap();
+    assert_eq!(messages[0], json!({"role": "user", "content": "Hi"}));
+    assert!(
+        messages[2]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("Summarize the conversation")
+    );
+    assert_eq!(asked["temperature"], 0.2);
+    assert_eq!(
+        saved_message(&nektar, "chat", "q2").await["summary"],
+        "Hello there!"
+    );
+    // and nothing new to summarize after it
+    let again = call(
+        &nektar,
+        "POST",
+        "/turns",
+        Some(summary_request("chat", "compact", None)),
+        &PAGE,
+    );
+    assert_eq!(again.await.status, 400);
+
+    // a summary for a fork is only answered
+    let events = whole_turn(&nektar, summary_request("chat", "summary", Some("r1"))).await;
+    assert_eq!(events.last().unwrap()["summary"], "Hello there!");
+    assert!(
+        saved_message(&nektar, "chat", "r1")
+            .await
+            .get("summary")
+            .is_none()
+    );
+    let first = call(
+        &nektar,
+        "POST",
+        "/turns",
+        Some(summary_request("chat", "summary", Some("q1"))),
+        &PAGE,
+    );
+    assert_eq!(first.await.status, 400);
+}
+
+#[tokio::test]
+async fn a_turn_summarizes_the_older_messages_first_when_the_context_is_too_full() {
+    let nektar = nektar().await;
+    let models = call(&nektar, "GET", "/v1/models", None, &[]).await.json();
+    let size = models["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "qwen3:0.6b")
+        .and_then(|m| m["context_length"].as_u64())
+        .unwrap() as usize;
+    // each about 0.4 of the context at three characters to a token
+    let long = |c: &str| c.repeat(size * 6 / 5);
+    let meta = json!({"title": "Long", "created": 1, "updated": 1, "promptId": null, "leaf": "a1"});
+    call(
+        &nektar,
+        "PUT",
+        "/store/conversations/long",
+        Some(meta),
+        &PAGE,
+    )
+    .await;
+    for m in [
+        json!({"id": "q1", "parent": null, "created": 1, "role": "user", "content": long("a")}),
+        json!({"id": "a1", "parent": "q1", "created": 2, "role": "assistant", "content": long("b")}),
+    ] {
+        let path = format!(
+            "/store/conversations/long/messages/{}",
+            m["id"].as_str().unwrap()
+        );
+        assert_eq!(
+            call(&nektar, "PUT", &path, Some(m), &PAGE).await.status,
+            204
+        );
+    }
+    let mut start = turn_request(
+        "long",
+        question("q2", Some("a1"), "And now?"),
+        "a2",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    start["conversation"]["title"] = json!("Long");
+    let events = whole_turn(&nektar, start).await;
+    let summary = json!({"type": "summary", "message": "q2", "summary": "Hello there!"});
+    let at = events
+        .iter()
+        .position(|e| *e == summary)
+        .expect("a summary first");
+    assert!(events[..at].contains(&json!({"type": "phase", "phase": "summarizing"})));
+    let end = events.iter().find(|e| e["type"] == "end").unwrap();
+    assert_eq!(end["reply"]["finish"], "stop");
+    assert_eq!(end["reply"]["stats"]["from"], 2);
+    // not the first exchange: not named
+    assert!(events.iter().all(|e| e["type"] != "title"));
+
+    // the summary request, then the reply's, which is sent the summary in place of the two
+    let requests = nektar.flm.requests();
+    let summarized = &requests[requests.len() - 2];
+    assert!(
+        summarized
+            .to_string()
+            .contains("Summarize the conversation")
+    );
+    let replied = &requests[requests.len() - 1];
+    let messages = replied["messages"].as_array().unwrap();
+    let system = messages[0]["content"].as_str().unwrap();
+    assert!(system.starts_with("The earlier part of this conversation is no longer shown"));
+    assert!(system.ends_with("Hello there!"));
+    assert_eq!(messages[1], json!({"role": "user", "content": "And now?"}));
+    assert_eq!(messages.len(), 2);
+    assert_eq!(
+        saved_message(&nektar, "long", "q2").await["summary"],
+        "Hello there!"
+    );
+}

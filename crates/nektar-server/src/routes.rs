@@ -158,6 +158,17 @@ pub async fn listed_models(app: &Arc<App>) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// `/health` as the page reads it.
+pub async fn health_now(app: &Arc<App>) -> Value {
+    let headers = crate::chat::page_headers(app);
+    let peer = crate::chat::own_address(app);
+    let answer = health(State(app.clone()), ConnectInfo(peer), headers).await;
+    let Ok(body) = to_bytes(answer.into_body(), MAX_BODY).await else {
+        return Value::Null;
+    };
+    serde_json::from_slice(&body).unwrap_or(Value::Null)
+}
+
 async fn models(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): Caller,

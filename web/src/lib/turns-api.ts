@@ -12,23 +12,38 @@ export interface TurnSettings {
   maxTokens: number | null
 }
 
-export interface TurnStart {
-  conversation: ConvSummary
-  kind: 'send'
-  question: Msg
-  /** the id the page made for the reply */
-  reply: string
-  /** the skill the user chose, by id */
-  skill: string | null
-  settings: TurnSettings
-}
+/** What a turn does: a new question's reply; "Summarize now", the summary kept on its message;
+ * or a summary of what comes before `message`, for a fork. */
+export type TurnStart = { conversation: ConvSummary; settings: TurnSettings } & (
+  | {
+      kind: 'send'
+      question: Msg
+      /** the id the page made for the reply */
+      reply: string
+      /** the skill the user chose, by id */
+      skill: string | null
+    }
+  | { kind: 'compact' }
+  | { kind: 'summary'; message: string }
+)
 
 /** A turn as the server lists it. */
 export interface TurnInfo {
   turn: string
+  kind: TurnStart['kind']
   conversation: string
+  /** the reply's id, for a turn that writes one */
   reply: string
   running: boolean
+}
+
+/** How a turn ended: its reply, or its summary, or why it has neither. */
+export interface TurnEnd {
+  type: 'end'
+  reply?: Msg
+  summary?: string
+  error?: string
+  stopped?: boolean
 }
 
 /** What happens to the reply, in order. */
@@ -38,7 +53,11 @@ export type TurnEvent =
   | { type: 'reasoning'; text: string }
   | { type: 'content'; text: string }
   | { type: 'reply'; fields: Partial<Msg> }
-  | { type: 'end'; reply: Msg }
+  /** a summary kept on a message: of those before it, which the model is sent no more */
+  | { type: 'summary'; message: string; summary: string }
+  | TurnEnd
+  /** after the end of a conversation's first reply: the title the model gave it */
+  | { type: 'title'; title: string }
 
 /** A failed request to the turns, with the HTTP status. */
 export class TurnError extends Error {

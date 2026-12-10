@@ -446,6 +446,40 @@ impl Store {
         Ok(())
     }
 
+    /// Keeps a summary, of the messages before it, on message `message`.
+    pub fn save_summary(&self, id: &str, message: &str, summary: &str) -> Result<()> {
+        let db = self.connect()?;
+        let count = db.execute(
+            "UPDATE messages SET body = json_set(body, '$.summary', ?1)
+             WHERE conversation_id = ?2 AND id = ?3",
+            params![summary, id, message],
+        )?;
+        if count == 0 {
+            return Err(Error::Missing("Message not found."));
+        }
+        Self::touch(&db, id, now_ms())?;
+        Ok(())
+    }
+
+    /// Names a conversation `title`, unless it is no longer called `given`: a name the user gave
+    /// meanwhile stays. Answers whether it was renamed.
+    pub fn rename_unless_renamed(&self, id: &str, given: &str, title: &str) -> Result<bool> {
+        let count = self.connect()?.execute(
+            "UPDATE conversations SET title = ?1 WHERE id = ?2 AND title = ?3",
+            params![title, id, given],
+        )?;
+        Ok(count > 0)
+    }
+
+    /// The number of messages in a conversation, on every branch.
+    pub fn message_count(&self, id: &str) -> Result<i64> {
+        Ok(self.connect()?.query_row(
+            "SELECT COUNT(*) FROM messages WHERE conversation_id = ?1",
+            params![id],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Saves a message, new or edited, under its parent. Nothing else in the tree changes. A
     /// message keeps the parent it was first saved with.
     pub fn save_message(&self, id: &str, message: Message) -> Result<()> {

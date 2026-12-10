@@ -14,6 +14,7 @@
 //! turn that runs. A turn's events stay until its conversation's next turn starts, or for ten
 //! minutes after it ends; after that the saved reply has it all.
 
+mod context;
 pub mod request;
 mod run;
 
@@ -45,12 +46,28 @@ const KEPT_FOR: Duration = Duration::from_secs(10 * 60);
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
 const MAX_START: usize = 64 << 20;
 
+/// What a turn does.
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// a new question's reply; a conversation's first is then named
+    Send,
+    /// "Summarize now": everything before the last question summarized, and the summary kept
+    Compact,
+    /// a summary of what comes before a message, for a conversation forked from it
+    Summary,
+}
+
 /// A reply being written, or written a moment ago, and what happened to it.
 pub struct Turn {
     pub id: String,
+    pub kind: Kind,
     pub conversation: String,
+    /// the reply's id, for a turn that writes one
     pub reply: String,
     log: Mutex<Log>,
+    /// the phase the pages were last told of
+    phase: Mutex<&'static str>,
     /// the number of events so far, for those following them
     changed: watch::Sender<usize>,
     stop: watch::Sender<bool>,
@@ -59,17 +76,21 @@ pub struct Turn {
 #[derive(Default)]
 struct Log {
     events: Vec<Value>,
-    /// when the turn ended
+    /// the end event is in: the turn's work is done, though naming the conversation may go on
+    finished: bool,
+    /// when the last event was in
     ended: Option<Instant>,
 }
 
 impl Turn {
-    fn new(conversation: &str, reply: &str) -> Self {
+    fn new(kind: Kind, conversation: &str, reply: &str) -> Self {
         Self {
             id: crate::random_hex(32),
+            kind,
             conversation: conversation.to_owned(),
             reply: reply.to_owned(),
             log: Mutex::default(),
+            phase: Mutex::new(""),
             changed: watch::Sender::new(0),
             stop: watch::Sender::new(false),
         }
@@ -91,13 +112,55 @@ impl Turn {
         self.changed.send_replace(count);
     }
 
+    /// Tells the pages what the turn is doing, when that changes.
+    fn phase(&self, phase: &'static str) {
+        let changed = {
+            let mut last = self
+                .phase
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::replace(&mut *last, phase) != phase
+        };
+        if changed {
+            self.emit(json!({"type": "phase", "phase": phase}));
+        }
+    }
+
+    fn phase_now(&self) -> &'static str {
+        *self
+            .phase
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The end event: the turn's work is done, and another may start.
+    fn finish(&self, event: Value) {
+        let count = {
+            let mut log = self.log();
+            log.events.push(event);
+            log.finished = true;
+            log.events.len()
+        };
+        self.changed.send_replace(count);
+    }
+
+    /// No more events: those following stop.
     fn end(&self) {
-        self.log().ended = Some(Instant::now());
+        {
+            let mut log = self.log();
+            log.finished = true;
+            log.ended = Some(Instant::now());
+        }
         self.changed.send_modify(|_| {});
     }
 
     fn is_running(&self) -> bool {
-        self.log().ended.is_none()
+        !self.log().finished
+    }
+
+    /// Stops the turn, or the naming that follows it.
+    fn stop(&self) {
+        self.stop.send_replace(true);
     }
 
     /// The events after the first `seen`, and whether the turn has ended.
@@ -111,6 +174,11 @@ impl Turn {
         json!({
             "turn": self.id,
             "conversation": self.conversation,
+            "kind": match self.kind {
+                Kind::Send => "send",
+                Kind::Compact => "compact",
+                Kind::Summary => "summary",
+            },
             "reply": self.reply,
             "running": self.is_running(),
         })
@@ -141,19 +209,21 @@ impl Turns {
         self.turns().iter().find(|t| t.id == id).cloned()
     }
 
-    /// A new turn, unless one is running: then that one.
-    fn begin(&self, conversation: &str, reply: &str) -> Result<Arc<Turn>, Arc<Turn>> {
+    /// A new turn, unless one is running: then that one. A conversation being named meanwhile
+    /// isn't: the new turn needs the runner.
+    fn begin(&self, kind: Kind, conversation: &str, reply: &str) -> Result<Arc<Turn>, Arc<Turn>> {
         let mut turns = self.turns();
         if let Some(running) = turns.iter().find(|t| t.is_running()) {
             return Err(running.clone());
         }
+        for naming in turns.iter().filter(|t| t.log().ended.is_none()) {
+            naming.stop();
+        }
         turns.retain(|t| {
-            t.conversation != conversation
-                && t.log()
-                    .ended
-                    .is_some_and(|ended| ended.elapsed() < KEPT_FOR)
+            let ended = t.log().ended;
+            t.conversation != conversation && ended.is_none_or(|ended| ended.elapsed() < KEPT_FOR)
         });
-        let turn = Arc::new(Turn::new(conversation, reply));
+        let turn = Arc::new(Turn::new(kind, conversation, reply));
         turns.push(turn.clone());
         Ok(turn)
     }
@@ -190,18 +260,28 @@ pub struct TurnSettings {
 #[derive(Deserialize)]
 struct Start {
     conversation: Conversation,
-    kind: String,
-    question: Message,
-    /// the id the page made for the reply
-    reply: String,
-    /// the skill the user chose for this question
+    kind: Kind,
+    /// "send": the question, and the id the page made for its reply
+    question: Option<Message>,
+    reply: Option<String>,
+    /// "send": the skill the user chose for this question
     #[serde(default)]
     skill: Option<String>,
+    /// "summary": the message a summary is made of what comes before
+    message: Option<String>,
     settings: TurnSettings,
 }
 
 fn refused(message: &str) -> Response {
     reply(StatusCode::BAD_REQUEST, json!({"error": message}))
+}
+
+/// What the store holds for a turn: the shown branch, the prompt's text and the skills.
+struct Stored {
+    branch: Vec<Message>,
+    prompt: String,
+    skills: Vec<crate::store::Skill>,
+    chosen: Option<crate::store::Skill>,
 }
 
 async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
@@ -211,15 +291,10 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
             json!({"error": "Request too large."}),
         );
     };
-    let Ok(start) = serde_json::from_slice::<Start>(&bytes) else {
-        return refused("Invalid JSON body.");
+    let start = match serde_json::from_slice::<Start>(&bytes) {
+        Ok(start) => start,
+        Err(_) => return refused("Invalid JSON body."),
     };
-    if start.kind != "send" {
-        return refused("Only a new question can be sent as a turn.");
-    }
-    if start.question.role != "user" {
-        return refused("The question must be the user's.");
-    }
     let settings = start.settings;
     if settings.model.trim().is_empty() {
         return refused("Choose a model first.");
@@ -230,8 +305,35 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
     {
         return refused("The temperature must be between 0 and 2.");
     }
+    let kind = start.kind;
     let conversation = start.conversation;
-    let turn = match app.turns.begin(&conversation.id, &start.reply) {
+    // "send": the question and its reply, as saved at the start
+    let sent = match kind {
+        Kind::Send => {
+            let (Some(question), Some(reply_id)) = (start.question, start.reply) else {
+                return refused("A question and its reply's id are needed.");
+            };
+            if question.role != "user" {
+                return refused("The question must be the user's.");
+            }
+            let created = now_ms().max(question.created + 1);
+            let mut body = Map::new();
+            body.insert("reasoning".into(), json!(""));
+            body.insert("finish".into(), json!("running"));
+            let answer = Message {
+                id: reply_id,
+                parent: Some(question.id.clone()),
+                created,
+                role: "assistant".into(),
+                content: String::new(),
+                body,
+            };
+            Some((question, answer))
+        }
+        Kind::Compact | Kind::Summary => None,
+    };
+    let reply_id = sent.as_ref().map_or("", |(_, answer)| answer.id.as_str());
+    let turn = match app.turns.begin(kind, &conversation.id, reply_id) {
         Ok(turn) => turn,
         Err(running) => {
             return reply(
@@ -241,27 +343,21 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
         }
     };
 
-    let question = start.question;
-    let created = now_ms().max(question.created + 1);
-    let mut body = Map::new();
-    body.insert("reasoning".into(), json!(""));
-    body.insert("finish".into(), json!("running"));
-    let reply_message = Message {
-        id: start.reply,
-        parent: Some(question.id.clone()),
-        created,
-        role: "assistant".into(),
-        content: String::new(),
-        body,
-    };
     let conversation_id = conversation.id.clone();
+    let given = conversation.title.clone();
     let prompt_id = conversation.prompt_id.clone();
     let chosen = start.skill;
-    let first = reply_message.clone();
-    let prepared = app
+    let first = sent.clone();
+    let stored = app
         .store
         .run(move |store| {
-            let branch = store.start_turn(conversation, question, first)?;
+            let branch = match first {
+                Some((question, answer)) => store.start_turn(conversation, question, answer)?,
+                None => {
+                    let (entry, mut messages) = store.conversation(&conversation.id)?;
+                    crate::store::branch(&mut messages, entry.leaf.as_deref())
+                }
+            };
             let prompt = match prompt_id {
                 Some(id) => store
                     .prompts()?
@@ -272,29 +368,73 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
             };
             let skills = request::usable(store.skills()?);
             let chosen = chosen.and_then(|id| skills.iter().find(|s| s.id == id).cloned());
-            Ok::<_, Error>((branch, prompt.unwrap_or_default(), skills, chosen))
+            Ok::<_, Error>(Stored {
+                branch,
+                prompt: prompt.unwrap_or_default(),
+                skills,
+                chosen,
+            })
         })
         .await;
-    let (branch, prompt, skills, chosen) = match prepared {
-        Ok(prepared) => prepared,
+    let stored = match stored {
+        Ok(stored) => stored,
         Err(error) => {
             app.turns.forget(&turn);
             return failure(error);
         }
     };
-    let pictures = reads_pictures(&app, &settings.model).await;
-    let setup = run::Setup {
-        conversation: conversation_id,
-        branch,
-        reply: reply_message,
-        prompt,
-        skills,
-        chosen,
-        settings,
+    let (pictures, size) = model_facts(&app, &settings.model).await;
+    let summarize = run::Summarize {
+        prompt: stored.prompt.clone(),
+        model: settings.model.clone(),
+        size,
         pictures,
     };
-    let running = tokio::spawn(run::run(app.clone(), turn.clone(), setup));
-    tokio::spawn(failed_if_it_panics(app, turn.clone(), running));
+    let work = match sent {
+        Some((_, answer)) => {
+            let setup = run::Setup {
+                conversation: conversation_id,
+                given,
+                branch: stored.branch,
+                reply: answer,
+                skills: stored.skills,
+                chosen: stored.chosen,
+                settings,
+                summarize,
+            };
+            tokio::spawn(run::run(app.clone(), turn.clone(), setup))
+        }
+        None => {
+            let branch = stored.branch;
+            let cut = match kind {
+                Kind::Compact => size
+                    .and_then(|size| context::cut_for(&branch, branch.len(), size, true, pictures)),
+                _ => start
+                    .message
+                    .and_then(|id| branch.iter().position(|m| m.id == id))
+                    .filter(|&cut| cut > 0),
+            };
+            let Some(cut) = cut else {
+                app.turns.forget(&turn);
+                return refused(match kind {
+                    Kind::Compact => "There is nothing to summarize.",
+                    _ => "No message comes before that one.",
+                });
+            };
+            let keep = kind == Kind::Compact;
+            let job = run::summary_turn(
+                app.clone(),
+                turn.clone(),
+                conversation_id,
+                branch,
+                cut,
+                keep,
+                summarize,
+            );
+            tokio::spawn(job)
+        }
+    };
+    tokio::spawn(failed_if_it_panics(app, turn.clone(), work));
     reply(StatusCode::OK, json!({"turn": turn.id}))
 }
 
@@ -302,6 +442,12 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
 /// answering.
 async fn failed_if_it_panics(app: Arc<App>, turn: Arc<Turn>, running: tokio::task::JoinHandle<()>) {
     if running.await.is_ok() {
+        return;
+    }
+    let failed = "Error: Nektar failed while writing the reply.";
+    if turn.kind != Kind::Send {
+        turn.finish(json!({"type": "end", "error": failed}));
+        turn.end();
         return;
     }
     let (conversation, id) = (turn.conversation.clone(), turn.reply.clone());
@@ -313,28 +459,37 @@ async fn failed_if_it_panics(app: Arc<App>, turn: Arc<Turn>, running: tokio::tas
                 return Ok(None);
             };
             reply.body.insert("finish".into(), json!("error"));
-            reply.body.insert(
-                "error".into(),
-                json!("Error: Nektar failed while writing the reply."),
-            );
+            reply.body.insert("error".into(), json!(failed));
             store.save_reply(&conversation, &reply)?;
             Ok::<_, Error>(Some(reply))
         })
         .await;
-    if let Ok(Some(reply)) = saved {
-        turn.emit(json!({"type": "end", "reply": reply}));
+    match saved {
+        Ok(Some(reply)) => turn.finish(json!({"type": "end", "reply": reply})),
+        _ => turn.finish(json!({"type": "end", "error": failed})),
     }
     turn.end();
 }
 
-/// The model reads pictures, as `/v1/models` lists it.
-async fn reads_pictures(app: &Arc<App>, model: &str) -> bool {
-    crate::routes::listed_models(app)
-        .await
-        .iter()
-        .find(|m| m["id"] == model)
+/// Whether a model reads pictures, and its context in tokens: as `/v1/models` lists it, or as
+/// `/health` has it for the model loaded, as the page has them.
+async fn model_facts(app: &Arc<App>, model: &str) -> (bool, Option<u64>) {
+    let listed = crate::routes::listed_models(app).await;
+    let entry = listed.iter().find(|m| m["id"] == model);
+    let pictures = entry
         .and_then(|m| m["input_modalities"].as_array())
-        .is_some_and(|kinds| kinds.iter().any(|k| k == "image"))
+        .is_some_and(|kinds| kinds.iter().any(|k| k == "image"));
+    let mut size = entry
+        .and_then(|m| m["context_length"].as_u64())
+        .filter(|&size| size > 0);
+    if size.is_none() {
+        let health = crate::routes::health_now(app).await;
+        size = Some(&health)
+            .filter(|h| h["model"] == model)
+            .and_then(|h| h["context_tokens"].as_u64())
+            .filter(|&size| size > 0);
+    }
+    (pictures, size)
 }
 
 #[derive(Deserialize)]
@@ -428,7 +583,7 @@ async fn events(
 async fn stop(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
     match app.turns.get(&id) {
         Some(turn) => {
-            turn.stop.send_replace(true);
+            turn.stop();
             StatusCode::NO_CONTENT.into_response()
         }
         None => reply(StatusCode::NOT_FOUND, json!({"error": "No such turn."})),

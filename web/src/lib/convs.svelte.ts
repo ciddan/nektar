@@ -497,14 +497,6 @@ export function forkConversation(conv: Conv, m: Msg, mode: 'to' | 'from', summar
   store.cur = fork
 }
 
-/** Saves messages of the shown branch changed in place, such as one given a summary. */
-export function saveMessages(conv: Conv, messages: Msg[]) {
-  const saving = $state.snapshot(messages) as Msg[]
-  save(conv, async () => {
-    for (const m of saving) await putMessage(conv.id, m)
-  })
-}
-
 /** Sets the shown branch's last reply aside, as another branch, for one written again. */
 export function setReplyAside(conv: Conv) {
   const reply = conv.messages.at(-1)

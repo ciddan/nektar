@@ -1,7 +1,9 @@
-//! A turn's reply, written: the request made of the shown branch, streamed from the model, with
-//! web search and skills between rounds, as the page did it (`generate` in chat.svelte.ts). The
-//! reply is saved as it grows, at most once a second and at each round's end, and at its end with
-//! its stats; each change is an event for the pages following.
+//! A turn's work. A reply, written: the older messages summarized first when the context is too
+//! full, then the request made of the shown branch, streamed from the model, with web search and
+//! skills between rounds, as the page did it (`generate` in chat.svelte.ts). The reply is saved as
+//! it grows, at most once a second and at each round's end, and at its end with its stats; each
+//! change is an event for the pages following. A conversation's first reply then has the model
+//! name it. Or a summary alone: "Summarize now", or one for a fork.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,10 +13,11 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
+use super::context::{COMPACT_AT, cut_for, guess_messages, guess_tokens, tokens_used};
 use super::request::{
-    SKILL_TOOL, UsedSkill, api_messages, sent_from, skill_exchange, skill_text, skill_tool,
-    skills_in, skills_system, system_text, today, used_skill, web_system, web_tools,
-    with_system_prompt,
+    SKILL_TOOL, UsedSkill, api_message, api_messages, field_text, sent_from, skill_exchange,
+    skill_text, skill_tool, skills_in, skills_system, system_text, today, used_skill, web_system,
+    web_tools, with_system_prompt,
 };
 use super::{Turn, TurnSettings};
 use crate::App;
@@ -30,23 +33,45 @@ const MAX_ROUNDS: usize = WEB_ROUNDS + 3;
 const SAVE_EVERY: Duration = Duration::from_secs(1);
 /// The most of a failed answer read for its error.
 const MAX_ERROR: usize = 1 << 20;
+/// A context size to plan a summary with, when the model's isn't known.
+const SOME_CONTEXT: u64 = 8192;
 
-/// What a turn starts from.
+const SUMMARIZE: &str = "Summarize the conversation so far, so that it can go on without it. \
+    Keep what matters for going on: what the user wants and asked for, what was decided, and the \
+    facts, names, numbers, code, commands and file names involved, and what is still open. Write \
+    it as short notes in the conversation's language, with no introduction or comment.";
+/// Added when the conversation was summarized before.
+const SUMMARIZE_AGAIN: &str = " Include what the earlier summary says that still matters.";
+/// Asks for a conversation's title, after its first reply.
+const TITLE: &str = "Write a title for this conversation: two to six words, in its language. \
+    Reply with the title alone, without quotes or a full stop.";
+
+/// What a summary is written with.
+pub struct Summarize {
+    /// the conversation's system prompt
+    pub prompt: String,
+    pub model: String,
+    /// the model's context, in tokens, where known
+    pub size: Option<u64>,
+    /// the model reads pictures
+    pub pictures: bool,
+}
+
+/// What a reply starts from.
 pub struct Setup {
     pub conversation: String,
+    /// the conversation's title when the question was sent: one the model gives it replaces it
+    pub given: String,
     /// the shown branch, to the question
     pub branch: Vec<Message>,
     /// the reply, as saved at the start
     pub reply: Message,
-    /// the conversation's system prompt
-    pub prompt: String,
     /// the skills the model may load
     pub skills: Vec<Skill>,
     /// the skill the user chose for this question
     pub chosen: Option<Skill>,
     pub settings: TurnSettings,
-    /// the model reads pictures
-    pub pictures: bool,
+    pub summarize: Summarize,
 }
 
 /// The reply as it is written: each change saved in time and sent to the pages following.
@@ -56,16 +81,11 @@ struct Reply {
     conversation: String,
     message: Message,
     saved: Instant,
-    /// what the reply is doing, as the pages show it
-    phase: &'static str,
 }
 
 impl Reply {
-    fn phase(&mut self, phase: &'static str) {
-        if phase != self.phase {
-            self.phase = phase;
-            self.turn.emit(json!({"type": "phase", "phase": phase}));
-        }
+    fn phase(&self, phase: &'static str) {
+        self.turn.phase(phase);
     }
 
     fn content(&mut self) -> &str {
@@ -169,14 +189,16 @@ struct Clock {
 pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     let Setup {
         conversation,
-        branch,
+        given,
+        mut branch,
         reply,
-        prompt,
         skills,
         chosen,
         settings,
-        pictures,
+        summarize,
     } = setup;
+    let pictures = summarize.pictures;
+    let prompt = summarize.prompt.clone();
     let mut stop = turn.stop.subscribe();
     turn.emit(json!({"type": "start", "reply": reply}));
     let mut reply = Reply {
@@ -185,8 +207,29 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         conversation,
         message: reply,
         saved: Instant::now(),
-        phase: "",
     };
+
+    // Too full a context leaves the reply no room: the older messages are summarized first.
+    if let Some(size) = summarize.size {
+        let end = branch.len();
+        let used = tokens_used(&branch, end, &prompt, pictures) as f64;
+        let cut = (used > COMPACT_AT * size as f64)
+            .then(|| cut_for(&branch, end, size, false, pictures))
+            .flatten();
+        if let Some(cut) = cut {
+            match write_summary(&app, &turn, &mut stop, &branch, cut, &summarize, size).await {
+                Ok(summary) => {
+                    keep_summary(&app, &turn, &reply.conversation, &mut branch[cut], &summary)
+                        .await;
+                }
+                Err(Stopped::ByUser) => {}
+                Err(Stopped::Failed(why)) => reply.set(
+                    "error",
+                    json!(format!("Couldn't summarize the earlier messages: {why}")),
+                ),
+            }
+        }
+    }
 
     // From the latest summary on. A past turn with no answer text (stopped while reasoning) is not
     // sent back: the model never saw a turn that is all reasoning, and answers it by thinking out
@@ -273,6 +316,9 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     let mut saw_usage = false;
     let mut searches = 0;
     let outcome: Result<(), Stopped> = async {
+        if *stop.borrow() {
+            return Err(Stopped::ByUser);
+        }
         for round in 0.. {
             if round > 0 && !reply.reasoning().is_empty() && !reply.reasoning().ends_with("\n\n") {
                 reply.add_reasoning("\n\n");
@@ -354,8 +400,290 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     let stats = stats(&last, &clock, saw_usage.then_some(out_total), from);
     reply.message.body.insert("stats".into(), stats);
     reply.save().await;
-    turn.emit(json!({"type": "end", "reply": reply.message}));
+    turn.finish(json!({"type": "end", "reply": reply.message}));
+
+    // a first reply names the conversation, unless the user already has
+    let first = branch.len() == 1 && branch[0].parent.is_none();
+    if first && reply.message.body.get("finish") == Some(&json!("stop")) {
+        let (conversation, question) = (&reply.conversation, &branch[0]);
+        let named = Naming {
+            conversation,
+            given: &given,
+            model: &summarize.model,
+            question,
+            reply: &reply.message,
+        };
+        if let Some(title) = name_conversation(&app, &mut stop, named).await.as_deref() {
+            turn.emit(json!({"type": "title", "title": title}));
+        }
+    }
     turn.end();
+}
+
+/// "Summarize now", or a summary for a fork: the messages of `branch` before `cut` summarized,
+/// and with `keep` the summary kept on the message at `cut`.
+pub async fn summary_turn(
+    app: Arc<App>,
+    turn: Arc<Turn>,
+    conversation: String,
+    mut branch: Vec<Message>,
+    cut: usize,
+    keep: bool,
+    summarize: Summarize,
+) {
+    let mut stop = turn.stop.subscribe();
+    let size = summarize.size.unwrap_or(SOME_CONTEXT);
+    let end = match write_summary(&app, &turn, &mut stop, &branch, cut, &summarize, size).await {
+        Ok(summary) => {
+            if keep {
+                keep_summary(&app, &turn, &conversation, &mut branch[cut], &summary).await;
+            }
+            json!({"type": "end", "summary": summary})
+        }
+        Err(Stopped::ByUser) => json!({"type": "end", "stopped": true}),
+        Err(Stopped::Failed(why)) => json!({"type": "end", "error": why}),
+    };
+    turn.finish(end);
+    turn.end();
+}
+
+/// Has the model summarize the messages of `branch` before `cut`, with the summary already made
+/// of those before them. The request begins as the conversation's last one did, so the runner's
+/// cache of that prompt spares reading it again.
+async fn write_summary(
+    app: &Arc<App>,
+    turn: &Turn,
+    stop: &mut watch::Receiver<bool>,
+    branch: &[Message],
+    cut: usize,
+    summarize: &Summarize,
+    size: u64,
+) -> Result<String, Stopped> {
+    turn.phase("summarizing");
+    let from = sent_from(&branch[..cut]);
+    let system = system_text(&summarize.prompt, branch, from);
+    let longest = (size as f64 / 10.0).round().min(2000.0);
+    // what doesn't fit in the context is left out, oldest first, so the rest can still be read
+    let room = size as f64 * 0.9 - longest - guess_tokens(&format!("{system}{SUMMARIZE}")) as f64;
+    let older: Vec<Message> = branch[from..cut]
+        .iter()
+        .filter(|m| m.role == "user" || !m.content.trim().is_empty())
+        .cloned()
+        .collect();
+    let mut start = 0;
+    while older.len() - start > 1
+        && guess_messages(&older[start..], summarize.pictures) as f64 > room
+    {
+        start += 1;
+        while older.get(start).is_some_and(|m| m.role == "assistant") {
+            start += 1;
+        }
+    }
+    let again = if field_text(&branch[from], "summary").is_empty() {
+        ""
+    } else {
+        SUMMARIZE_AGAIN
+    };
+    let mut messages = api_messages(&older[start..], 0, summarize.pictures);
+    messages.push(json!({"role": "user", "content": format!("{SUMMARIZE}{again}")}));
+    let body = json!({
+        "model": summarize.model,
+        "messages": with_system_prompt(messages, &system),
+        "temperature": 0.2,
+        "enable_thinking": false,
+        "stream": true,
+        "max_completion_tokens": longest as u64,
+    });
+    let summary = answer_text(app, &body, false, Some((turn, "summarizing")), stop).await?;
+    let summary = summary.trim();
+    if summary.is_empty() {
+        return Err(Stopped::Failed("the model wrote nothing".into()));
+    }
+    Ok(summary.to_owned())
+}
+
+/// Keeps a summary on its message, saved, and tells the pages following.
+async fn keep_summary(
+    app: &Arc<App>,
+    turn: &Turn,
+    conversation: &str,
+    message: &mut Message,
+    summary: &str,
+) {
+    message.body.insert("summary".into(), json!(summary));
+    let (conversation, id, text) = (
+        conversation.to_owned(),
+        message.id.clone(),
+        summary.to_owned(),
+    );
+    let saved = app
+        .store
+        .run(move |store| store.save_summary(&conversation, &id, &text))
+        .await;
+    if let Err(error) = saved {
+        eprintln!("nektar: saving a summary: {error}");
+    }
+    turn.emit(json!({"type": "summary", "message": message.id, "summary": summary}));
+}
+
+/// A conversation to name, and what it is named from.
+struct Naming<'a> {
+    conversation: &'a str,
+    /// its title when the question was sent: a name the user gives meanwhile stays
+    given: &'a str,
+    model: &'a str,
+    question: &'a Message,
+    reply: &'a Message,
+}
+
+/// Has the model name a conversation from its first exchange, unless it has been renamed or has
+/// more than that exchange. The request begins as the turn's did, so the runner's cache of that
+/// prompt spares reading it again. Pictures stay out. Answers the title given.
+async fn name_conversation(
+    app: &Arc<App>,
+    stop: &mut watch::Receiver<bool>,
+    naming: Naming<'_>,
+) -> Option<String> {
+    let Naming {
+        conversation,
+        given,
+        model,
+        question,
+        reply,
+    } = naming;
+    let id = conversation.to_owned();
+    let (count, prompt, named) = app
+        .store
+        .run(move |store| {
+            let (entry, _) = store.conversation(&id)?;
+            let prompt = match entry.prompt_id {
+                Some(prompt) => store.prompts()?.into_iter().find(|p| p.id == prompt),
+                None => None,
+            };
+            let named = entry.title;
+            Ok::<_, crate::store::Error>((store.message_count(&id)?, prompt.map(|p| p.text), named))
+        })
+        .await
+        .ok()?;
+    if count != 2 || named != given {
+        return None;
+    }
+    let messages = vec![
+        api_message(question, false),
+        api_message(reply, false),
+        json!({"role": "user", "content": TITLE}),
+    ];
+    let system = system_text(
+        &prompt.unwrap_or_default(),
+        std::slice::from_ref(question),
+        0,
+    );
+    let body = json!({
+        "model": model,
+        "messages": with_system_prompt(messages, &system),
+        "temperature": 0.3,
+        "enable_thinking": false,
+        "stream": true,
+        "max_completion_tokens": 24,
+    });
+    let text = answer_text(app, &body, true, None, stop).await.ok()?;
+    let title = clean_title(&text);
+    if title.is_empty() {
+        return None;
+    }
+    let (id, given, named) = (conversation.to_owned(), given.to_owned(), title.clone());
+    let renamed = app
+        .store
+        .run(move |store| store.rename_unless_renamed(&id, &given, &named))
+        .await;
+    renamed.ok().filter(|&renamed| renamed).map(|_| title)
+}
+
+/// A title as a model may write it, made plain: its first line, without a "Title:" label,
+/// Markdown, quotes or a full stop, and not too long.
+pub fn clean_title(text: &str) -> String {
+    let mut line = text.trim().split('\n').next().unwrap_or("");
+    if line
+        .get(..5)
+        .is_some_and(|head| head.eq_ignore_ascii_case("title"))
+    {
+        let rest = line[5..].trim_start();
+        if let Some(rest) = rest.strip_prefix(':') {
+            line = rest.trim_start();
+        }
+    }
+    let plain: String = line.chars().filter(|c| !"*_#`".contains(*c)).collect();
+    let quotes = |c: char| "\"'“”‘’«»".contains(c);
+    let title = plain
+        .trim()
+        .trim_matches(quotes)
+        .trim_end_matches(['.', '。'])
+        .trim();
+    let units: Vec<u16> = title.encode_utf16().collect();
+    if units.len() > 60 {
+        String::from_utf16_lossy(&units[..57]).trim_end().to_owned() + "…"
+    } else {
+        title.to_owned()
+    }
+}
+
+/// The text a request is answered with, read whole. With `phases`, a model loading meanwhile is
+/// told to the pages, and the phase given after it.
+async fn answer_text(
+    app: &Arc<App>,
+    body: &Value,
+    aside: bool,
+    phases: Option<(&Turn, &'static str)>,
+    stop: &mut watch::Receiver<bool>,
+) -> Result<String, Stopped> {
+    let answer = tokio::select! {
+        answer = crate::chat::ask(app.clone(), body, aside) => answer,
+        _ = stopped(stop) => return Err(Stopped::ByUser),
+    };
+    let status = answer.status();
+    if status != StatusCode::OK {
+        let bytes = axum::body::to_bytes(answer.into_body(), MAX_ERROR)
+            .await
+            .unwrap_or_default();
+        return Err(Stopped::Failed(error_text(&bytes, status)));
+    }
+    let mut stream = answer.into_body().into_data_stream();
+    let mut lines = SseLines::default();
+    let mut text = String::new();
+    loop {
+        let piece = tokio::select! {
+            piece = stream.next() => piece,
+            _ = stopped(stop) => return Err(Stopped::ByUser),
+        };
+        let Some(piece) = piece else { break };
+        let piece = piece.map_err(|e| Stopped::Failed(e.to_string()))?;
+        for data in lines.feed(&piece) {
+            if data == b"[DONE]" {
+                return Ok(text);
+            }
+            let Ok(chunk) = serde_json::from_slice::<Value>(&data) else {
+                continue;
+            };
+            if let Some(error) = chunk.get("error") {
+                let message = error["message"].as_str().unwrap_or("the reply failed");
+                return Err(Stopped::Failed(message.to_owned()));
+            }
+            if chunk["object"] == "nektar.load" {
+                if let Some((turn, after)) = phases {
+                    turn.phase(match chunk["state"].as_str() {
+                        Some("loaded") => after,
+                        Some("waiting") => "waiting",
+                        _ => "loading",
+                    });
+                }
+                continue;
+            }
+            if let Some(piece) = chunk["choices"][0]["delta"]["content"].as_str() {
+                text.push_str(piece);
+            }
+        }
+    }
+    Ok(text)
 }
 
 fn call_id(call: &Call, round: usize, i: usize) -> String {
@@ -481,7 +809,7 @@ fn read_chunk(
         clock.pieces += 1;
         round.reasoning.push_str(reasoning);
         reply.add_reasoning(reasoning);
-        if reply.phase != "writing" {
+        if reply.turn.phase_now() != "writing" {
             reply.phase("thinking");
         }
     }
@@ -716,4 +1044,24 @@ fn stats(last: &Round, clock: &Clock, out_total: Option<u64>, from: usize) -> Va
         "tps": tps,
         "from": from,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean_title;
+
+    #[test]
+    fn a_title_is_made_plain_as_the_page_made_it() {
+        assert_eq!(
+            clean_title("Title: **Garden plans.**\nmore"),
+            "Garden plans"
+        );
+        assert_eq!(clean_title("  \"Fågelsång i maj。\" "), "Fågelsång i maj");
+        assert_eq!(clean_title("«Ideas»"), "Ideas");
+        assert_eq!(clean_title("titles of books"), "titles of books");
+        let long = clean_title(&"word ".repeat(20));
+        // 57 characters, then the ellipsis
+        assert_eq!(long.encode_utf16().count(), 58);
+        assert!(long.ends_with('…'));
+    }
 }

@@ -159,6 +159,8 @@ export class FakeFlm {
    * message gets a call to it */
   searchCall: string | null = null
   disconnects = 0
+  /** what the backend searched DuckDuckGo for */
+  readonly searches: string[] = []
   /** ms between the pieces of a "slow" reply */
   delay = 20
   private loaded: string | null = null
@@ -189,6 +191,16 @@ export class FakeFlm {
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse) {
+    // DuckDuckGo's result pages, where the backend is sent for them: its bot check, so no test
+    // asks the real one
+    if (req.method === 'POST' && req.url === '/duckduckgo') {
+      let form = ''
+      for await (const piece of req) form += piece
+      this.searches.push(new URLSearchParams(form).get('q') ?? '')
+      res.writeHead(202, { 'Content-Type': 'text/html' })
+      res.end('<html><body><div class="anomaly-modal">Select all squares</div></body></html>')
+      return
+    }
     if (req.method === 'GET') {
       if (req.url === '/v1/version') return this.json(res, { version: 'v1.0.14' })
       if (req.url === '/v1/models') return this.json(res, { object: 'list', data: MODELS })

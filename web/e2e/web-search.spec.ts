@@ -14,10 +14,7 @@ test('a failed search shows its query and why, and the model is told', async ({
   flm,
 }) => {
   await chooseModel(app, TEXT_MODEL)
-  // DuckDuckGo's bot check, as the server reports it
-  await page.route('**/web/search?**', (route) =>
-    route.fulfill({ status: 502, json: { error: REFUSED } }),
-  )
+  // the stand-in DuckDuckGo answers with its bot check
   flm.searchCall = QUERY
   await page.goto(app)
   await page.getByTitle('Options').click()
@@ -37,4 +34,5 @@ test('a failed search shows its query and why, and the model is told', async ({
   await expect(lastReply(page).locator('.md')).toContainText('Hello there!')
   const result = flm.last.messages.find((m) => m.role === 'tool')
   expect(result?.content).toBe('Error: ' + REFUSED)
+  expect(flm.searches).toEqual([QUERY])
 })
