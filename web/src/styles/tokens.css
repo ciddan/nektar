@@ -80,6 +80,14 @@
   --ph-write: #00a888;
   --ph-other: #5a6170;
   --ph-other-ink: #ffffff;
+  /* the parts of the Monitor's context, in the categorical order */
+  --cx-1: #338ced;
+  --cx-2: #e76624;
+  --cx-3: #00a888;
+  --cx-4: #d28e05;
+  --cx-5: #e24d8b;
+  --cx-6: #0aac23;
+  --cx-7: #9887ef;
   --chart-grid: #2a2f39;
   --chart-axis: #424955;
 }
@@ -89,6 +97,13 @@
   --ph-write: #00b894;
   --ph-other: #b0b6c1;
   --ph-other-ink: #0b0b0b;
+  --cx-1: #257de0;
+  --cx-2: #f47230;
+  --cx-3: #00b894;
+  --cx-4: #f2a600;
+  --cx-5: #ee7fac;
+  --cx-6: #008a17;
+  --cx-7: #6a4ce2;
   --chart-grid: #e4e7ed;
   --chart-axis: #bfc5cf;
 }

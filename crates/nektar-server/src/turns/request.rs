@@ -245,10 +245,21 @@ pub fn with_system_prompt(mut messages: Vec<Value>, system: &str) -> Vec<Value> 
 /// The system prompt a request is sent with: the conversation's own, and the summary of what
 /// came before message `from` of `branch`, with the skills loaded there.
 pub fn system_text(prompt: &str, branch: &[Message], from: usize) -> String {
-    let prompt = prompt.trim();
+    let [prompt, summary, carried] = system_pieces(prompt, branch, from);
+    [prompt, summary, carried]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// The pieces of [`system_text`]: the conversation's prompt, the summary, and the skills loaded
+/// before it; empty where there is none.
+fn system_pieces(prompt: &str, branch: &[Message], from: usize) -> [String; 3] {
+    let prompt = prompt.trim().to_owned();
     let summary = branch.get(from).map_or("", |m| field_text(m, "summary"));
     if summary.is_empty() {
-        return prompt.to_owned();
+        return [prompt, String::new(), String::new()];
     }
     let earlier = skills_in(&branch[..from]);
     let carried = if earlier.is_empty() {
@@ -260,15 +271,15 @@ pub fn system_text(prompt: &str, branch: &[Message], from: usize) -> String {
             .collect();
         format!("{SKILLS_INTRO}\n\n{}", skills.join("\n\n"))
     };
-    [
-        prompt.to_owned(),
-        format!("{SUMMARY_INTRO}\n\n{summary}"),
-        carried,
-    ]
-    .into_iter()
-    .filter(|part| !part.is_empty())
-    .collect::<Vec<_>>()
-    .join("\n\n")
+    [prompt, format!("{SUMMARY_INTRO}\n\n{summary}"), carried]
+}
+
+/// What a turn's system message holds besides the conversation's prompt, for the Monitor's
+/// breakdown of the context (see [`crate::prompt_parts`]): the summary, the skills carried past
+/// it, and the tools' instructions.
+pub fn system_split(branch: &[Message], from: usize, instructions: &str) -> Value {
+    let [_, summary, carried] = system_pieces("", branch, from);
+    json!({"summary": summary, "skills": carried, "instructions": instructions})
 }
 
 /// The skills a model can choose from: those with a name and instructions.

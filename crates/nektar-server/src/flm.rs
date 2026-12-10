@@ -277,6 +277,18 @@ impl Activity {
         state.active += 1;
     }
 
+    /// The turn `id`'s parts as its model's tokenizer counted them (see
+    /// [`crate::prompt_parts::count`]), in place of the guess; `pictures`: those it had, which
+    /// the tokenizer doesn't count.
+    pub fn counted(&self, id: u64, parts: Value, pictures: u64) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(turn) = state.turns.iter_mut().find(|t| t["id"] == id) {
+            turn["parts"] = parts;
+            turn["parts_counted"] = json!(true);
+            turn["pictures"] = json!(pictures);
+        }
+    }
+
     pub fn end(&self, outcome: Outcome, turn: Option<Value>) {
         let mut state = self.state.lock().unwrap();
         state.active -= 1;

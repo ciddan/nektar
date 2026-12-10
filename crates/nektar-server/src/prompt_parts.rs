@@ -1,0 +1,332 @@
+//! What a chat request's prompt is made of, for the Monitor's breakdown of the context: a guess at
+//! the tokens of each part, from its size. The model counts only the whole prompt, so the page
+//! scales these guesses to its count.
+//!
+//! The parts:
+//! - `system`: the system prompt the conversation chose;
+//! - `tools`: the tools the model is offered, and the instructions that go with them;
+//! - `skills`: the skills loaded, in the conversation and before its summary;
+//! - `messages`: what the user wrote and the model answered, and the summary of earlier ones;
+//! - `files`: the documents and pictures attached;
+//! - `results`: the searches, pages read and code run, and what they gave back.
+//!
+//! A turn's request says what of its system message isn't the conversation's prompt, in a field
+//! of nektar's own (`SYSTEM_SPLIT`) that the chat route takes out before the request goes on. A
+//! request without it has a system message that is all system prompt.
+
+use std::collections::HashMap;
+
+use axum::http::{HeaderMap, HeaderValue, Method, header};
+use bytes::Bytes;
+use serde_json::{Map, Value, json};
+
+use crate::App;
+use crate::runner::Runner;
+
+use crate::turns::context::guess_tokens;
+use crate::turns::request::SKILL_TOOL;
+
+/// The field of a turn's request that says what its system message holds: `summary`, `skills`
+/// and `instructions`, each as its text.
+pub const SYSTEM_SPLIT: &str = "nektar_system";
+
+/// About what a picture takes, where the model hasn't counted (as in turns::context).
+const PICTURE_TOKENS: u64 = 768;
+
+/// How a message with documents starts, as turns::request writes it.
+const DOCUMENT_START: &str = "Attached document \"";
+/// What parts the documents from the user's text.
+const DOCUMENTS_END: &str = "\n\n---\n\n";
+
+/// The parts, in the order the page shows them.
+const PARTS: [&str; 6] = ["system", "tools", "skills", "messages", "files", "results"];
+const SYSTEM: usize = 0;
+const TOOLS: usize = 1;
+const SKILLS: usize = 2;
+const MESSAGES: usize = 3;
+const FILES: usize = 4;
+const RESULTS: usize = 5;
+
+/// A request's prompt, sorted into its parts: the texts of each, and the pictures attached.
+#[derive(Default)]
+pub struct Prompt {
+    texts: [Vec<String>; 6],
+    pictures: u64,
+}
+
+impl Prompt {
+    /// The prompt of `request`; `split`: its `SYSTEM_SPLIT`.
+    pub fn of(request: &Map<String, Value>, split: Option<&Value>) -> Self {
+        let mut prompt = Prompt::default();
+        if let Some(tools) = request.get("tools").filter(|tools| !tools.is_null()) {
+            prompt.add(TOOLS, tools.to_string());
+        }
+        let messages = request
+            .get("messages")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        // the tool each call was to, by its id, for the answers to it
+        let mut called: HashMap<&str, &str> = HashMap::new();
+        for m in messages {
+            match m["role"].as_str() {
+                Some("system" | "developer") => prompt.system(text_of(&m["content"]), split),
+                Some("tool") => {
+                    let tool = m["tool_call_id"]
+                        .as_str()
+                        .and_then(|id| called.get(id).copied())
+                        .or(m["name"].as_str())
+                        .unwrap_or("");
+                    prompt.add(tool_part(tool), text_of(&m["content"]));
+                }
+                role => {
+                    prompt.content(&m["content"], role == Some("user"));
+                    if let Some(reasoning) = m["reasoning_content"].as_str() {
+                        prompt.add(MESSAGES, reasoning.to_owned());
+                    }
+                    for call in m["tool_calls"].as_array().into_iter().flatten() {
+                        let tool = call["function"]["name"].as_str().unwrap_or("");
+                        if let Some(id) = call["id"].as_str() {
+                            called.insert(id, tool);
+                        }
+                        let arguments = text_of(&call["function"]["arguments"]);
+                        prompt.add(tool_part(tool), tool.to_owned() + &arguments);
+                    }
+                }
+            }
+        }
+        prompt
+    }
+
+    /// A guess at each part's tokens, from its size.
+    pub fn guess(&self) -> Value {
+        self.parts(|part, texts| {
+            let pictures = if part == FILES {
+                self.pictures * PICTURE_TOKENS
+            } else {
+                0
+            };
+            texts.iter().map(|text| guess_tokens(text)).sum::<u64>() + pictures
+        })
+    }
+
+    /// Each part's text, joined, for a tokenizer to count; the pictures aren't in them.
+    pub fn texts(&self) -> impl Iterator<Item = (&'static str, String)> + '_ {
+        PARTS
+            .iter()
+            .zip(&self.texts)
+            .map(|(name, texts)| (*name, texts.join("\n")))
+    }
+
+    /// How many pictures the prompt has.
+    pub fn pictures(&self) -> u64 {
+        self.pictures
+    }
+
+    fn parts(&self, tokens: impl Fn(usize, &[String]) -> u64) -> Value {
+        let parts: Map<String, Value> = PARTS
+            .iter()
+            .enumerate()
+            .map(|(i, name)| ((*name).to_owned(), json!(tokens(i, &self.texts[i]))))
+            .collect();
+        Value::Object(parts)
+    }
+
+    fn add(&mut self, part: usize, text: String) {
+        if !text.is_empty() {
+            self.texts[part].push(text);
+        }
+    }
+
+    /// A system message: the system prompt, but for what `split` says is something else.
+    fn system(&mut self, mut text: String, split: Option<&Value>) {
+        for (key, part) in [
+            ("summary", MESSAGES),
+            ("skills", SKILLS),
+            ("instructions", TOOLS),
+        ] {
+            let Some(piece) = split.and_then(|split| split[key].as_str()) else {
+                continue;
+            };
+            if !piece.is_empty() && text.contains(piece) {
+                text = text.replacen(piece, "", 1);
+                self.add(part, piece.to_owned());
+            }
+        }
+        self.add(SYSTEM, text.trim().to_owned());
+    }
+
+    /// A user or assistant message's content: its text, the documents before a user's, and its
+    /// pictures.
+    fn content(&mut self, content: &Value, user: bool) {
+        let texts: Vec<String> = match content {
+            Value::String(text) => vec![text.clone()],
+            Value::Array(pieces) => pieces
+                .iter()
+                .filter_map(|piece| match piece["type"].as_str() {
+                    Some("text") => piece["text"].as_str().map(str::to_owned),
+                    Some("image_url") => {
+                        self.pictures += 1;
+                        None
+                    }
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        for text in texts {
+            match text.rsplit_once(DOCUMENTS_END) {
+                Some((documents, typed)) if user && text.starts_with(DOCUMENT_START) => {
+                    self.add(FILES, documents.to_owned());
+                    self.add(MESSAGES, typed.to_owned());
+                }
+                _ => self.add(MESSAGES, text),
+            }
+        }
+    }
+}
+
+/// Each part of `prompt` as `model`'s tokenizer counts it, asked of the llama.cpp router; none
+/// when it doesn't answer, as when the model has left memory since. The pictures aren't counted:
+/// what the router's count of the whole prompt has beyond the parts is them and the chat
+/// template's own tokens.
+pub async fn count(app: &App, model: &str, auth: Option<String>, prompt: &Prompt) -> Option<Value> {
+    let upstream = app.upstream_for(Runner::Llama);
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    let mut parts = Map::new();
+    for (name, text) in prompt.texts() {
+        let tokens = if text.is_empty() {
+            0
+        } else {
+            let body = json!({"model": model, "content": text, "add_special": false});
+            let reply = upstream
+                .send(
+                    Method::POST,
+                    "/tokenize",
+                    &headers,
+                    Bytes::from(body.to_string()),
+                    auth.clone(),
+                )
+                .await
+                .ok()?;
+            if !reply.status().is_success() {
+                return None;
+            }
+            let answer: Value = serde_json::from_slice(&reply.bytes().await.ok()?).ok()?;
+            answer["tokens"].as_array()?.len() as u64
+        };
+        parts.insert(name.to_owned(), json!(tokens));
+    }
+    Some(Value::Object(parts))
+}
+
+/// The part a call to `tool`, and its answer, belong to.
+fn tool_part(tool: &str) -> usize {
+    if tool == SKILL_TOOL { SKILLS } else { RESULTS }
+}
+
+/// A content or arguments value as text: itself if a string, the text of its pieces if a list.
+fn text_of(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Array(pieces) => pieces
+            .iter()
+            .filter_map(|piece| piece["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parts(request: Value) -> Value {
+        let mut request = request.as_object().unwrap().clone();
+        let split = request.remove(SYSTEM_SPLIT);
+        Prompt::of(&request, split.as_ref()).guess()
+    }
+
+    #[test]
+    fn each_part_of_a_turn_is_counted_where_it_belongs() {
+        let instructions = "i".repeat(30);
+        let summary = "s".repeat(60);
+        let request = json!({
+            "messages": [
+                {"role": "system", "content": format!("{}\n\n{summary}\n\n{instructions}", "p".repeat(90))},
+                {"role": "user", "content": [
+                    {"type": "text", "text": format!("Attached document \"a.txt\":\n\n{}\n\n---\n\nRead it", "d".repeat(300))},
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+                ]},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "1", "type": "function", "function": {"name": "use_skill", "arguments": "{\"name\":\"X\"}"}},
+                    {"id": "2", "type": "function", "function": {"name": "run", "arguments": "{\"code\":\"print(1)\"}"}},
+                ]},
+                {"role": "tool", "tool_call_id": "1", "content": "k".repeat(150)},
+                {"role": "tool", "tool_call_id": "2", "content": "o".repeat(30)},
+                {"role": "assistant", "content": "a".repeat(30), "reasoning_content": "r".repeat(30)},
+            ],
+            "tools": [{"type": "function", "function": {"name": "run"}}],
+            SYSTEM_SPLIT: {"summary": summary, "skills": "", "instructions": instructions},
+        });
+        let got = parts(request);
+        // the system message less its summary and the tools' instructions
+        assert_eq!(got["system"], 30);
+        assert_eq!(got["messages"], 20 + 3 + 10 + 10);
+        let documents = format!("Attached document \"a.txt\":\n\n{}", "d".repeat(300));
+        assert_eq!(got["files"], guess_tokens(&documents) + PICTURE_TOKENS);
+        assert_eq!(
+            got["skills"],
+            50 + guess_tokens("use_skill{\"name\":\"X\"}")
+        );
+        assert_eq!(
+            got["results"],
+            10 + guess_tokens("run{\"code\":\"print(1)\"}")
+        );
+        assert!(got["tools"].as_u64().unwrap() > 10);
+    }
+
+    #[test]
+    fn each_parts_text_is_there_for_a_tokenizer_but_the_pictures() {
+        let request = json!({"messages": [
+            {"role": "system", "content": "Be brief.\n\nToday is Monday."},
+            {"role": "user", "content": [
+                {"type": "text", "text": "Hi"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+            ]},
+            {"role": "assistant", "content": "Hello"},
+        ]});
+        let mut request = request.as_object().unwrap().clone();
+        let split = json!({"summary": "", "skills": "", "instructions": "Today is Monday."});
+        let prompt = Prompt::of(&request, Some(&split));
+        let texts: HashMap<_, _> = prompt.texts().collect();
+        assert_eq!(texts["system"], "Be brief.");
+        assert_eq!(texts["tools"], "Today is Monday.");
+        assert_eq!(texts["messages"], "Hi\nHello");
+        assert_eq!(texts["files"], "");
+        assert_eq!(prompt.pictures(), 1);
+        request.remove("messages");
+        assert!(
+            Prompt::of(&request, None)
+                .texts()
+                .all(|(_, text)| text.is_empty())
+        );
+    }
+
+    #[test]
+    fn a_request_of_the_pages_own_is_all_system_prompt_and_messages() {
+        let got = parts(json!({"messages": [
+            {"role": "system", "content": "p".repeat(30)},
+            {"role": "user", "content": "u".repeat(30)},
+        ]}));
+        assert_eq!(
+            got,
+            json!({"system": 10, "tools": 0, "skills": 0, "messages": 10, "files": 0, "results": 0})
+        );
+    }
+}

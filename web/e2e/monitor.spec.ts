@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { expect, test } from './fixtures'
-import { TEXT_MODEL, chooseModel, lastReply, send } from './helpers'
+import { TEXT_MODEL, chooseModel, lastReply, send, storeRequest } from './helpers'
 
 test('the Monitor shows the finished turn', async ({ page, app }) => {
   await chooseModel(app, TEXT_MODEL)
@@ -31,6 +31,44 @@ test('the Monitor shows the finished turn', async ({ page, app }) => {
   await expect(page.locator('.split__part').first()).toBeVisible()
 })
 
+test('the context card says what filled the context, and auto-compaction can be turned off', async ({
+  page,
+  app,
+}) => {
+  await chooseModel(app, TEXT_MODEL)
+  await page.goto(app)
+  await send(page, 'hello')
+  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await page.locator('.rail').getByRole('button', { name: 'Monitor' }).click()
+
+  const card = page.locator('.ctxcard')
+  const row = (name: string) => card.locator('tr', { hasText: name })
+  // the fake model counts 42 prompt tokens: with no system prompt and no tools, all the question
+  await expect(row('Messages')).toContainText('42')
+  await expect(row('System prompt')).toContainText('0')
+  await expect(row('Tools')).toHaveClass(/is-none/)
+  await expect(row('Reply')).toBeVisible()
+  await expect(row('Free before compacting')).toBeVisible()
+  await expect(row('Kept for replies')).toBeVisible()
+  await expect(card.locator('.ctxbar__mark')).toBeVisible()
+
+  // off in Settings: no compaction mark, and all the room is free space
+  await page.locator('.rail').getByRole('button', { name: 'Settings' }).click()
+  const auto = page.getByRole('group', { name: 'Auto-compaction' })
+  await auto.getByRole('button', { name: 'Off' }).click()
+  await expect
+    .poll(
+      async () =>
+        ((await (await storeRequest(app, '/settings')).json()) as { autoCompact?: boolean })
+          .autoCompact,
+    )
+    .toBe(false)
+  await page.locator('.rail').getByRole('button', { name: 'Monitor' }).click()
+  await expect(row('Free space')).toBeVisible()
+  await expect(row('Kept for replies')).toHaveCount(0)
+  await expect(card.locator('.ctxbar__mark')).toHaveCount(0)
+})
+
 test('a llama.cpp turn names its runner and how many drafted tokens it kept', async ({
   page,
   appWithLlama,
@@ -56,6 +94,12 @@ test('a llama.cpp turn names its runner and how many drafted tokens it kept', as
   await expect(drafted).toContainText('3 of 4 drafted tokens kept')
   const turns = page.locator('.card', { hasText: 'Recent turns' }).locator('tbody tr')
   await expect(turns.first()).toContainText('llama.cpp')
+  // the model's tokenizer counted the parts (a token a word, in the stand-in): of the 42, the
+  // question is 1, and the chat template the rest
+  const context = page.locator('.ctxcard')
+  await expect(context).toContainText('Counted by the model’s own tokenizer.')
+  await expect(context.locator('tr', { hasText: 'Messages' })).toContainText('1')
+  await expect(context.locator('tr', { hasText: 'Chat template' })).toContainText('41')
 
   await page.getByRole('tab', { name: 'Profiling' }).click()
   const table = page.locator('.card', { hasText: 'Recent turns by phase' })

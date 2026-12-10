@@ -7,6 +7,7 @@
   import { runnerInfo } from '../runners'
   import { settings } from '../settings.svelte'
   import { fmt, GB, nf } from '../util'
+  import ContextCard from './ContextCard.svelte'
   import MetricCard from './MetricCard.svelte'
   import { LIVE_SAMPLES, monitor } from './monitor.svelte'
   import type { ProfiledTurn } from './phases'
@@ -96,9 +97,6 @@
 
   // ---- context and machine
   const ctx = $derived(h?.context_tokens || 1)
-  const ctxUsed = $derived(last ? last.prompt_tokens + last.completion_tokens : 0)
-  const ctxPct = $derived(Math.min(100, (100 * ctxUsed) / ctx))
-  const GAUGE_ARC = 292 // the visible three quarters of the circle's 390 length
   // FLM's own prefix cache details; llama.cpp's turns have only the cached token count
   const cache = $derived(
     last?.runner === 'llama.cpp'
@@ -276,28 +274,7 @@
 {/if}
 
 <div class="row2">
-  <div class="card">
-    <h2 class="h2">Context of the last turn</h2>
-    <div class="gauge">
-      <svg viewBox="0 0 150 150" aria-hidden="true">
-        <circle cx="75" cy="75" r="62" fill="none" stroke="var(--surface-2)" stroke-width="13" stroke-linecap="round" stroke-dasharray="{GAUGE_ARC} 390" />
-        <circle
-          cx="75"
-          cy="75"
-          r="62"
-          fill="none"
-          stroke="var(--accent)"
-          stroke-width="13"
-          stroke-linecap="round"
-          stroke-dasharray="{((GAUGE_ARC * ctxPct) / 100).toFixed(1)} 390"
-        />
-      </svg>
-      <div class="gauge__read">
-        <b>{ctxPct < 10 ? fmt(ctxPct) : Math.round(ctxPct)}%</b>
-        <span class="sub" style="margin:0">{fmt(ctxUsed / 1000)}k of {Math.round(ctx / 1000)}k</span>
-      </div>
-    </div>
-  </div>
+  <ContextCard turn={last} size={ctx} />
   <div class="card">
     <h2 class="h2">Machine and cache</h2>
     {#if sys}
@@ -482,28 +459,6 @@
     display: grid;
     grid-template-columns: minmax(250px, 1fr) minmax(0, 2.4fr);
     gap: 14px;
-  }
-  .gauge {
-    position: relative;
-    width: 140px;
-    height: 140px;
-    margin: 8px auto 12px;
-  }
-  .gauge svg {
-    width: 140px;
-    height: 140px;
-    transform: rotate(135deg);
-  }
-  .gauge__read {
-    position: absolute;
-    inset: 0;
-    display: grid;
-    place-content: center;
-    text-align: center;
-  }
-  .gauge__read b {
-    font-size: 26px;
-    font-weight: 900;
   }
   .barread {
     display: flex;

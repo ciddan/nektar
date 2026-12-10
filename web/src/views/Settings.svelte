@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import { COMPACT_AT } from '../lib/context.svelte'
   import { engine, modelName, refresh } from '../lib/engine.svelte'
   import { flmServe, loadServe, restartServe, saveServe } from '../lib/flm-serve.svelte'
   import {
@@ -164,6 +165,18 @@
           <div class="seg">
             <button aria-pressed={!settings.reason} onclick={() => (settings.reason = false)}>Off</button>
             <button aria-pressed={settings.reason} onclick={() => (settings.reason = true)}>On</button>
+          </div>
+        </div>
+        <div class="field">
+          <span
+            >Auto-compaction <small
+              >when a conversation fills {COMPACT_AT * 100}% of the context, the older messages are summarized
+              before the next reply. Off, a click on the context meter in the top bar still compacts.</small
+            ></span
+          >
+          <div class="seg" role="group" aria-label="Auto-compaction">
+            <button aria-pressed={!settings.autoCompact} onclick={() => (settings.autoCompact = false)}>Off</button>
+            <button aria-pressed={settings.autoCompact} onclick={() => (settings.autoCompact = true)}>On</button>
           </div>
         </div>
         <div class="field">

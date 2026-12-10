@@ -284,6 +284,21 @@ export interface Turn {
   /** with speculative decoding: tokens drafted, and kept */
   draft_tokens?: number
   draft_accepted?: number
+  /** what the prompt was made of: the server's guess at each part's tokens (prompt_parts.rs) */
+  parts?: PromptParts | null
+  /** a llama.cpp model's tokenizer counted the parts, rather than the server guessing them */
+  parts_counted?: boolean
+  /** with parts counted: how many pictures the prompt had, which the tokenizer doesn't count */
+  pictures?: number
+}
+
+export interface PromptParts {
+  system: number
+  tools: number
+  skills: number
+  messages: number
+  files: number
+  results: number
 }
 
 /** The header the server's page-only routes (/web/, /flm/) require. */

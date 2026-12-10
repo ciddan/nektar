@@ -26,6 +26,8 @@ export interface Settings {
   modelsRunner: 'flm' | 'llama'
   /** "Advanced tool calling": the originals of attached files are kept, for the sandbox */
   advancedTools: boolean
+  /** a turn summarizes the older messages first when the context is too full */
+  autoCompact: boolean
 }
 
 const DEFAULTS: Settings = {
@@ -41,6 +43,7 @@ const DEFAULTS: Settings = {
   monitorTab: 'overview',
   modelsRunner: 'flm',
   advancedTools: false,
+  autoCompact: true,
 }
 
 export const settings: Settings = $state({ ...DEFAULTS })

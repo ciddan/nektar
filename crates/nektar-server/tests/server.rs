@@ -2490,6 +2490,57 @@ fn content_of(reply: &Reply) -> String {
 }
 
 #[tokio::test]
+async fn a_llama_turns_parts_are_counted_by_its_models_tokenizer() {
+    let (nektar, llama) = nektar_with_llama(Options::default()).await;
+    let mut chat = llama_chat("gemma-4-26b-a4b");
+    chat["messages"] = json!([
+        {"role": "system", "content": "Be brief, please."},
+        {"role": "user", "content": "hi there"},
+    ]);
+    let reply = call(&nektar, "POST", "/v1/chat/completions", Some(chat), &[]).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+
+    // the guess first, then the count, once the reply is done
+    let mut last = Value::Null;
+    for _ in 0..100 {
+        let turns = call(&nektar, "GET", "/profile", None, &[]).await.json()["turns"].clone();
+        last = turns
+            .as_array()
+            .unwrap()
+            .last()
+            .cloned()
+            .unwrap_or_default();
+        if last["parts_counted"] == true {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(last["parts_counted"], true, "{last}");
+    // a token a word, as the stand-in counts
+    assert_eq!(last["parts"]["system"], 3);
+    assert_eq!(last["parts"]["messages"], 2);
+    assert_eq!(last["parts"]["tools"], 0);
+    assert_eq!(last["pictures"], 0);
+    assert_eq!(llama.tokenized(), ["Be brief, please.", "hi there"]);
+}
+
+#[tokio::test]
+async fn an_flm_turns_parts_stay_a_guess() {
+    let nektar = nektar().await;
+    let chat = json!({"model": "qwen3:0.6b", "stream": true,
+                      "messages": [{"role": "user", "content": "hi there"}]});
+    let reply = call(&nektar, "POST", "/v1/chat/completions", Some(chat), &[]).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    let turns = call(&nektar, "GET", "/profile", None, &[]).await.json()["turns"].clone();
+    let last = turns.as_array().unwrap().last().unwrap().clone();
+    assert_eq!(
+        last["parts"]["messages"], 3,
+        "8 characters, at three to a token"
+    );
+    assert!(last.get("parts_counted").is_none());
+}
+
+#[tokio::test]
 async fn models_lists_both_runners_with_what_each_model_runs_with() {
     let (nektar, _llama) = nektar_with_llama(Options::default()).await;
     let reply = call(&nektar, "GET", "/v1/models", None, &[]).await;
@@ -5341,10 +5392,10 @@ async fn a_first_reply_names_the_conversation_and_summaries_are_written_on_reque
     assert_eq!(first.await.status, 400);
 }
 
-#[tokio::test]
-async fn a_turn_summarizes_the_older_messages_first_when_the_context_is_too_full() {
-    let nektar = nektar().await;
-    let models = call(&nektar, "GET", "/v1/models", None, &[]).await.json();
+/// A conversation of two messages each filling about 0.4 of qwen3:0.6b's context, stored, and
+/// the request for a turn that asks one more question in it.
+async fn long_conversation(nektar: &Nektar) -> Value {
+    let models = call(nektar, "GET", "/v1/models", None, &[]).await.json();
     let size = models["data"]
         .as_array()
         .unwrap()
@@ -5356,7 +5407,7 @@ async fn a_turn_summarizes_the_older_messages_first_when_the_context_is_too_full
     let long = |c: &str| c.repeat(size * 6 / 5);
     let meta = json!({"title": "Long", "created": 1, "updated": 1, "promptId": null, "leaf": "a1"});
     call(
-        &nektar,
+        nektar,
         "PUT",
         "/store/conversations/long",
         Some(meta),
@@ -5371,10 +5422,7 @@ async fn a_turn_summarizes_the_older_messages_first_when_the_context_is_too_full
             "/store/conversations/long/messages/{}",
             m["id"].as_str().unwrap()
         );
-        assert_eq!(
-            call(&nektar, "PUT", &path, Some(m), &PAGE).await.status,
-            204
-        );
+        assert_eq!(call(nektar, "PUT", &path, Some(m), &PAGE).await.status, 204);
     }
     let mut start = turn_request(
         "long",
@@ -5383,6 +5431,41 @@ async fn a_turn_summarizes_the_older_messages_first_when_the_context_is_too_full
         json!({"model": "qwen3:0.6b"}),
     );
     start["conversation"]["title"] = json!("Long");
+    start
+}
+
+#[tokio::test]
+async fn with_auto_compaction_off_a_too_full_context_is_sent_whole() {
+    let nektar = nektar().await;
+    let off = json!({"autoCompact": false});
+    let saved = call(&nektar, "PUT", "/store/settings", Some(off), &PAGE).await;
+    assert_eq!(saved.status, 204, "{}", saved.text());
+    let start = long_conversation(&nektar).await;
+    let events = whole_turn(&nektar, start).await;
+    assert!(events.iter().all(|e| e["type"] != "summary"));
+    assert!(!events.contains(&json!({"type": "phase", "phase": "summarizing"})));
+    let end = events.iter().find(|e| e["type"] == "end").unwrap();
+    assert_eq!(end["reply"]["stats"]["from"], 0);
+    // the one request, with all three messages
+    let requests = nektar.flm.requests();
+    assert!(
+        requests
+            .iter()
+            .all(|r| !r.to_string().contains("Summarize the conversation"))
+    );
+    assert_eq!(
+        nektar.flm.last().unwrap()["messages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn a_turn_summarizes_the_older_messages_first_when_the_context_is_too_full() {
+    let nektar = nektar().await;
+    let start = long_conversation(&nektar).await;
     let events = whole_turn(&nektar, start).await;
     let summary = json!({"type": "summary", "message": "q2", "summary": "Hello there!"});
     let at = events
@@ -5415,6 +5498,33 @@ async fn a_turn_summarizes_the_older_messages_first_when_the_context_is_too_full
         saved_message(&nektar, "long", "q2").await["summary"],
         "Hello there!"
     );
+}
+
+#[tokio::test]
+async fn a_turn_records_what_its_prompt_was_made_of_for_the_monitor() {
+    let nektar = nektar().await;
+    let settings = json!({"model": "qwen3:0.6b", "web": true});
+    whole_turn(
+        &nektar,
+        turn_request("chat", question("q1", None, "Hi"), "r1", settings),
+    )
+    .await;
+    // nektar's own field went no further
+    assert!(
+        !nektar
+            .flm
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("nektar_system")
+    );
+    let turns = call(&nektar, "GET", "/profile", None, &[]).await.json()["turns"].clone();
+    let parts = &turns.as_array().unwrap().last().unwrap()["parts"];
+    // the web tools and their instructions; the question; no system prompt was chosen
+    assert!(parts["tools"].as_u64().unwrap() > 100, "{parts}");
+    assert_eq!(parts["messages"], 1);
+    assert_eq!(parts["system"], 0);
+    assert_eq!(parts["files"], 0);
 }
 
 #[tokio::test]

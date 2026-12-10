@@ -148,6 +148,8 @@ struct Recorded {
     /// the preset file `?reload=1` reads again, and how many times it did
     presets_file: Option<PathBuf>,
     reloads: usize,
+    /// the texts `/tokenize` was asked to count
+    tokenized: Vec<String>,
 }
 
 /// The stand-in, answering in the background until dropped.
@@ -180,6 +182,7 @@ impl FakeLlama {
             reply_pause: Duration::ZERO,
             presets_file: None,
             reloads: 0,
+            tokenized: Vec::new(),
         }));
         let app = Router::new()
             .route("/health", get(|| async { axum::Json(json!({"status": "ok"})) }))
@@ -188,6 +191,7 @@ impl FakeLlama {
             .route("/models/load", post(load))
             .route("/models/unload", post(unload))
             .route("/v1/chat/completions", post(chat))
+            .route("/tokenize", post(tokenize))
             .fallback(|| async {
                 let error = json!({"error": {"code": 404, "message": "File Not Found", "type": "not_found_error"}});
                 (StatusCode::NOT_FOUND, axum::Json(error))
@@ -208,6 +212,11 @@ impl FakeLlama {
     /// The chat requests received, in order.
     pub fn requests(&self) -> Vec<Value> {
         self.state.lock().unwrap().requests.clone()
+    }
+
+    /// The texts `/tokenize` counted, in order.
+    pub fn tokenized(&self) -> Vec<String> {
+        self.state.lock().unwrap().tokenized.clone()
     }
 
     /// The models asked to load, in order.
@@ -404,6 +413,23 @@ fn refuse(message: &str) -> Response {
     let error =
         json!({"error": {"code": 400, "message": message, "type": "invalid_request_error"}});
     (StatusCode::BAD_REQUEST, axum::Json(error)).into_response()
+}
+
+/// `/tokenize` as the router passes it to a loaded model: its stand-in tokenizer makes a token of
+/// each word, so a count from it differs from nektar's guess.
+async fn tokenize(State(state): State<Shared>, body: Bytes) -> Response {
+    let Ok(request) = serde_json::from_slice::<Value>(&body) else {
+        return refuse("bad json");
+    };
+    let model = request["model"].as_str().unwrap_or_default();
+    let content = request["content"].as_str().unwrap_or_default().to_owned();
+    let mut state = state.lock().unwrap();
+    if state.status.get(model) != Some(&Status::Loaded) {
+        return refuse("model is not loaded");
+    }
+    let tokens: Vec<usize> = (0..content.split_whitespace().count()).collect();
+    state.tokenized.push(content);
+    axum::Json(json!({"tokens": tokens})).into_response()
 }
 
 async fn chat(State(state): State<Shared>, body: Bytes) -> Response {

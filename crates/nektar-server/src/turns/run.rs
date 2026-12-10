@@ -18,14 +18,15 @@ use super::context::{COMPACT_AT, cut_for, guess_messages, guess_tokens, tokens_u
 use super::request::{
     InFile, RUN_TOOL, SKILL_TOOL, UsedSkill, api_message, api_messages, cut, field_text,
     run_system, run_tool, sent_from, size_text, skill_exchange, skill_text, skill_tool, skills_in,
-    skills_system, system_text, today, used_skill, web_system, web_tools, with_system_prompt,
+    skills_system, system_split, system_text, today, used_skill, web_system, web_tools,
+    with_system_prompt,
 };
 use super::{Kind, Turn, TurnSettings};
-use crate::App;
 use crate::responses::SseLines;
 use crate::sandbox::{self, Language, TurnFolder};
 use crate::store::{Message, Skill};
 use crate::web::WebError;
+use crate::{App, prompt_parts};
 
 /// How many times one answer may search or open pages.
 const WEB_ROUNDS: usize = 3;
@@ -66,6 +67,8 @@ pub struct Summarize {
     pub size: Option<u64>,
     /// the model reads pictures
     pub pictures: bool,
+    /// Settings' Auto-compaction is on
+    pub auto: bool,
 }
 
 /// The original of a file attached in the conversation.
@@ -259,8 +262,9 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         saved: Instant::now(),
     };
 
-    // Too full a context leaves the reply no room: the older messages are summarized first.
-    if let Some(size) = summarize.size {
+    // Too full a context leaves the reply no room: the older messages are summarized first,
+    // unless Settings turned that off.
+    if let Some(size) = summarize.size.filter(|_| summarize.auto) {
         let end = branch.len();
         let used = tokens_used(&branch, end, &prompt, pictures) as f64;
         let cut = (used > COMPACT_AT * size as f64)
@@ -350,6 +354,8 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         "stream": true,
         "stream_options": {"include_usage": true},
     });
+    // for the Monitor: what the system message holds besides the conversation's prompt
+    body[prompt_parts::SYSTEM_SPLIT] = system_split(&branch, from, &tool_system.join("\n\n"));
     if let Some(temperature) = settings.temperature {
         body["temperature"] = json!(temperature);
     }

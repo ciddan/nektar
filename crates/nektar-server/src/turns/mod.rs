@@ -14,7 +14,7 @@
 //! turn that runs. A turn's events stay until its conversation's next turn starts, or for ten
 //! minutes after it ends; after that the saved reply has it all.
 
-mod context;
+pub(crate) mod context;
 pub mod request;
 mod run;
 
@@ -337,6 +337,9 @@ struct Stored {
     chosen: Option<crate::store::Skill>,
     /// Settings' "Advanced tool calling" is on
     advanced: bool,
+    /// Settings' Auto-compaction: a turn summarizes the older messages first when the context
+    /// is too full
+    auto_compact: bool,
     /// the originals of what the branch's questions attached
     originals: Vec<run::Attached>,
 }
@@ -434,7 +437,10 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
             };
             let skills = request::usable(store.skills()?);
             let chosen = chosen.and_then(|id| skills.iter().find(|s| s.id == id).cloned());
-            let advanced = store.settings()?.get("advancedTools") == Some(&Value::Bool(true));
+            let stored_settings = store.settings()?;
+            let advanced = stored_settings.get("advancedTools") == Some(&Value::Bool(true));
+            // on unless turned off
+            let auto_compact = stored_settings.get("autoCompact") != Some(&Value::Bool(false));
             let originals = if advanced {
                 originals_in(store, &branch)
             } else {
@@ -447,6 +453,7 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
                 skills,
                 chosen,
                 advanced,
+                auto_compact,
                 originals,
             })
         })
@@ -464,6 +471,7 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
         model: settings.model.clone(),
         size,
         pictures,
+        auto: stored.auto_compact,
     };
     // the sandbox, for a reply written anew with Advanced tool calling on, once it's built
     let sandboxed = match kind {
