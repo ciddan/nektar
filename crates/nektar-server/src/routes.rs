@@ -350,7 +350,14 @@ async fn health(
 }
 
 /// `/profile`: the finished turns, with FLM's timings.
+/// `GET /profile`: the turns recorded. The latest's prompt is counted by its llama.cpp model's
+/// tokenizer the first time it's asked for (see [`crate::prompt_parts::count`]).
 async fn profile(State(app): State<Arc<App>>) -> Response {
+    if let Some(turn) = app.activity.take_uncounted()
+        && let Some(fields) = crate::prompt_parts::count(&app, &turn).await
+    {
+        app.activity.counted(turn.id, fields);
+    }
     reply(StatusCode::OK, json!({"turns": app.activity.turns()}))
 }
 

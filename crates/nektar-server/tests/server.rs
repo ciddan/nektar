@@ -2490,7 +2490,7 @@ fn content_of(reply: &Reply) -> String {
 }
 
 #[tokio::test]
-async fn a_llama_turns_parts_are_counted_by_its_models_tokenizer() {
+async fn a_llama_turns_parts_are_counted_by_its_models_tokenizer_when_asked_for() {
     let (nektar, llama) = nektar_with_llama(Options::default()).await;
     let mut chat = llama_chat("gemma-4-26b-a4b");
     chat["messages"] = json!([
@@ -2499,29 +2499,62 @@ async fn a_llama_turns_parts_are_counted_by_its_models_tokenizer() {
     ]);
     let reply = call(&nektar, "POST", "/v1/chat/completions", Some(chat), &[]).await;
     assert_eq!(reply.status, 200, "{}", reply.text());
+    // nothing counted until the turn is asked for
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(llama.tokenized().is_empty());
 
-    // the guess first, then the count, once the reply is done
-    let mut last = Value::Null;
-    for _ in 0..100 {
-        let turns = call(&nektar, "GET", "/profile", None, &[]).await.json()["turns"].clone();
-        last = turns
-            .as_array()
-            .unwrap()
-            .last()
-            .cloned()
-            .unwrap_or_default();
-        if last["parts_counted"] == true {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let profile =
+        || async { call(&nektar, "GET", "/profile", None, &[]).await.json()["turns"].clone() };
+    let turns = profile().await;
+    let last = turns.as_array().unwrap().last().unwrap();
     assert_eq!(last["parts_counted"], true, "{last}");
     // a token a word, as the stand-in counts
     assert_eq!(last["parts"]["system"], 3);
     assert_eq!(last["parts"]["messages"], 2);
     assert_eq!(last["parts"]["tools"], 0);
     assert_eq!(last["pictures"], 0);
+    assert!(
+        last.get("text_tokens").is_none(),
+        "no pictures to tell apart"
+    );
     assert_eq!(llama.tokenized(), ["Be brief, please.", "hi there"]);
+    assert!(llama.input_counted().is_empty());
+
+    // counted once
+    assert_eq!(profile().await, turns);
+    assert_eq!(llama.tokenized().len(), 2);
+}
+
+#[tokio::test]
+async fn a_llama_turns_pictures_are_told_from_its_template_by_counting_it_again_without_them() {
+    let (nektar, llama) = nektar_with_llama(Options::default()).await;
+    let picture = "data:image/png;base64,cG5n";
+    let mut chat = llama_chat("gemma-4-26b-a4b");
+    chat["messages"] = json!([{"role": "user", "content": [
+        {"type": "text", "text": "what is this"},
+        {"type": "image_url", "image_url": {"url": picture}},
+    ]}]);
+    let reply = call(&nektar, "POST", "/v1/chat/completions", Some(chat), &[]).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+
+    let turns = call(&nektar, "GET", "/profile", None, &[]).await.json()["turns"].clone();
+    let last = turns.as_array().unwrap().last().unwrap();
+    assert_eq!(last["parts"]["messages"], 3);
+    assert_eq!(
+        last["parts"]["files"], 0,
+        "the tokenizer doesn't count pictures"
+    );
+    assert_eq!(last["pictures"], 1);
+    // the one message's 3 template tokens and its 3 words, counted again without the picture
+    assert_eq!(last["text_tokens"], 6);
+    let counted = llama.input_counted();
+    assert_eq!(counted.len(), 1);
+    assert_eq!(counted[0]["model"], "gemma-4-26b-a4b");
+    assert_eq!(
+        counted[0]["messages"][0]["content"],
+        json!([{"type": "text", "text": "what is this"}])
+    );
+    assert!(counted[0].get("stream").is_none());
 }
 
 #[tokio::test]

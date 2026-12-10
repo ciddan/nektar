@@ -18,6 +18,7 @@ use serde_json::{Map, Value, json};
 
 use crate::catalog::{Catalog, Entries};
 use crate::json::{is_truthy, number};
+use crate::prompt_parts::Uncounted;
 use crate::runner::Runner;
 
 /// Turns kept for `/profile`.
@@ -265,6 +266,8 @@ struct ActivityState {
     failed: u64,
     cancelled: u64,
     turns: VecDeque<Value>,
+    /// the latest turn's prompt, when its llama.cpp model's tokenizer can count it
+    uncounted: Option<Uncounted>,
 }
 
 impl Activity {
@@ -277,19 +280,26 @@ impl Activity {
         state.active += 1;
     }
 
+    /// The latest turn's prompt to count, once: none when it was, or when its model isn't a
+    /// llama.cpp one.
+    pub fn take_uncounted(&self) -> Option<Uncounted> {
+        self.state.lock().unwrap().uncounted.take()
+    }
+
     /// The turn `id`'s parts as its model's tokenizer counted them (see
-    /// [`crate::prompt_parts::count`]), in place of the guess; `pictures`: those it had, which
-    /// the tokenizer doesn't count.
-    pub fn counted(&self, id: u64, parts: Value, pictures: u64) {
+    /// [`crate::prompt_parts::count`]), in place of the guess.
+    pub fn counted(&self, id: u64, fields: Map<String, Value>) {
         let mut state = self.state.lock().unwrap();
         if let Some(turn) = state.turns.iter_mut().find(|t| t["id"] == id) {
-            turn["parts"] = parts;
-            turn["parts_counted"] = json!(true);
-            turn["pictures"] = json!(pictures);
+            for (key, value) in fields {
+                turn[key.as_str()] = value;
+            }
         }
     }
 
-    pub fn end(&self, outcome: Outcome, turn: Option<Value>) {
+    /// A request ended, recorded as `turn`; `uncounted`: its prompt, for its model's tokenizer
+    /// to count when asked. A turn recorded drops the one before's prompt.
+    pub fn end(&self, outcome: Outcome, turn: Option<Value>, uncounted: Option<Uncounted>) {
         let mut state = self.state.lock().unwrap();
         state.active -= 1;
         match outcome {
@@ -298,6 +308,7 @@ impl Activity {
             Outcome::Cancelled => state.cancelled += 1,
         }
         if let Some(turn) = turn {
+            state.uncounted = uncounted;
             state.turns.push_back(turn);
             if state.turns.len() > MAX_TURNS {
                 state.turns.pop_front();

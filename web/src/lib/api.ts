@@ -290,6 +290,8 @@ export interface Turn {
   parts_counted?: boolean
   /** with parts counted: how many pictures the prompt had, which the tokenizer doesn't count */
   pictures?: number
+  /** with pictures counted: the prompt counted again without them, template and all */
+  text_tokens?: number
 }
 
 export interface PromptParts {

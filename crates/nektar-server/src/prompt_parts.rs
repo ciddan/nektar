@@ -185,42 +185,88 @@ impl Prompt {
     }
 }
 
-/// Each part of `prompt` as `model`'s tokenizer counts it, asked of the llama.cpp router; none
-/// when it doesn't answer, as when the model has left memory since. The pictures aren't counted:
-/// what the router's count of the whole prompt has beyond the parts is them and the chat
-/// template's own tokens.
-pub async fn count(app: &App, model: &str, auth: Option<String>, prompt: &Prompt) -> Option<Value> {
-    let upstream = app.upstream_for(Runner::Llama);
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
+/// A llama.cpp turn's prompt, kept until the Monitor asks for it: only the latest is, and it's
+/// counted once (see [`count`]).
+pub struct Uncounted {
+    /// the turn's id in `/profile`
+    pub id: u64,
+    pub model: String,
+    /// the credential its request went with
+    pub auth: Option<String>,
+    pub prompt: Prompt,
+    /// with pictures: the request as llama.cpp got it, without them (see [`without_pictures`])
+    pub without_pictures: Option<Value>,
+}
+
+/// The fields `/profile` gives a turn whose prompt `model`'s tokenizer counted, asked of the
+/// llama.cpp router; none when it doesn't answer, as when the model has left memory since.
+///
+/// `parts`: each part's tokens, `parts_counted`, and `pictures`: how many there were. The
+/// tokenizer can't count pictures: with some, the router counts the request again without them,
+/// template and all (`text_tokens`), so the page can tell the pictures from the template.
+pub async fn count(app: &App, turn: &Uncounted) -> Option<Map<String, Value>> {
+    let ask = |path: &'static str, body: Value| async move {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        let reply = app
+            .upstream_for(Runner::Llama)
+            .send(
+                Method::POST,
+                path,
+                &headers,
+                Bytes::from(body.to_string()),
+                turn.auth.clone(),
+            )
+            .await
+            .ok()?;
+        if !reply.status().is_success() {
+            return None;
+        }
+        serde_json::from_slice::<Value>(&reply.bytes().await.ok()?).ok()
+    };
     let mut parts = Map::new();
-    for (name, text) in prompt.texts() {
+    for (name, text) in turn.prompt.texts() {
         let tokens = if text.is_empty() {
             0
         } else {
-            let body = json!({"model": model, "content": text, "add_special": false});
-            let reply = upstream
-                .send(
-                    Method::POST,
-                    "/tokenize",
-                    &headers,
-                    Bytes::from(body.to_string()),
-                    auth.clone(),
-                )
-                .await
-                .ok()?;
-            if !reply.status().is_success() {
-                return None;
-            }
-            let answer: Value = serde_json::from_slice(&reply.bytes().await.ok()?).ok()?;
-            answer["tokens"].as_array()?.len() as u64
+            let body = json!({"model": turn.model, "content": text, "add_special": false});
+            ask("/tokenize", body).await?["tokens"].as_array()?.len() as u64
         };
         parts.insert(name.to_owned(), json!(tokens));
     }
-    Some(Value::Object(parts))
+    let mut fields = Map::new();
+    fields.insert("parts".into(), Value::Object(parts));
+    fields.insert("parts_counted".into(), json!(true));
+    fields.insert("pictures".into(), json!(turn.prompt.pictures()));
+    if let Some(request) = &turn.without_pictures {
+        let counted = ask(INPUT_TOKENS, request.clone()).await;
+        if let Some(tokens) = counted.and_then(|c| c["input_tokens"].as_u64()) {
+            fields.insert("text_tokens".into(), json!(tokens));
+        }
+    }
+    Some(fields)
+}
+
+/// Where llama.cpp counts a chat request's prompt, its template applied, without answering it.
+const INPUT_TOKENS: &str = "/v1/chat/completions/input_tokens";
+
+/// A chat request as llama.cpp got it, `request`, without its pictures, and not streamed: to
+/// count the rest of its prompt.
+pub fn without_pictures(request: &Map<String, Value>) -> Value {
+    let mut request = request.clone();
+    for field in ["stream", "stream_options"] {
+        request.remove(field);
+    }
+    let messages = request.get_mut("messages").and_then(Value::as_array_mut);
+    for m in messages.into_iter().flatten() {
+        if let Some(pieces) = m["content"].as_array_mut() {
+            pieces.retain(|piece| piece["type"] != "image_url");
+        }
+    }
+    Value::Object(request)
 }
 
 /// The part a call to `tool`, and its answer, belong to.

@@ -40,7 +40,7 @@ use serde_json::{Map, Value, json};
 use crate::flm::{Outcome, TurnFacts, UsageSniffer, translate, turn_record};
 use crate::gpu::GpuShare;
 use crate::guards::{SESSION_COOKIE, session_auth};
-use crate::prompt_parts::{self, Prompt, SYSTEM_SPLIT};
+use crate::prompt_parts::{self, Prompt, SYSTEM_SPLIT, Uncounted};
 use crate::removal::Admission;
 use crate::runner::Runner;
 use crate::upstream::relay;
@@ -145,6 +145,9 @@ pub async fn chat(
         Ok(admission) => admission,
         Err(refusal) => return refusal,
     };
+    // a llama.cpp model counts what pictures take by counting the request again without them
+    let without_pictures = (runner == Runner::Llama && prompt.pictures() > 0)
+        .then(|| prompt_parts::without_pictures(&request));
     let body = Bytes::from(serde_json::to_vec(&request).expect("a JSON object serializes"));
     let started = Instant::now();
     let auth = session_auth(&app, &parts.headers, peer);
@@ -169,6 +172,7 @@ pub async fn chat(
         auth,
         aside,
         prompt,
+        without_pictures,
     };
     if streamed {
         let waits = app.comfy_has_gpu(runner).await;
@@ -205,6 +209,8 @@ struct Call {
     aside: bool,
     /// what its prompt is made of, for the Monitor (see [`crate::prompt_parts`])
     prompt: Prompt,
+    /// a llama.cpp request with pictures, as it goes, without them
+    without_pictures: Option<Value>,
 }
 
 /// The runner's answer, read for usage as it streams.
@@ -234,7 +240,7 @@ impl Call {
             load_s,
             self.aside,
         );
-        turn.prompt = Some((self.prompt, self.auth.clone()));
+        turn.prompt = Some((self.prompt, self.auth.clone(), self.without_pictures));
         let upstream = self.app.upstream_for(self.runner);
         let mut body = self.body;
         let mut refused = 0;
@@ -405,8 +411,9 @@ struct Turn {
     ended: bool,
     /// counted, but not recorded
     aside: bool,
-    /// what its prompt is made of, and the credential to count it with
-    prompt: Option<(Prompt, Option<String>)>,
+    /// what its prompt is made of, the credential to count it with, and with pictures, the
+    /// request without them (see [`prompt_parts::without_pictures`])
+    prompt: Option<(Prompt, Option<String>, Option<Value>)>,
 }
 
 impl Turn {
@@ -454,30 +461,28 @@ impl Turn {
         };
         let mut record = turn_record(&measured, &facts).filter(|_| !self.aside);
         let prompt = self.prompt.take();
-        if let (Some(record), Some((prompt, _))) = (record.as_mut(), &prompt) {
+        if let (Some(record), Some((prompt, ..))) = (record.as_mut(), &prompt) {
             record["parts"] = prompt.guess();
         }
-        // A llama.cpp model's tokenizer counts the parts exactly, once its reply is done (or the
-        // reader stopped reading it): the turn has the guess until then.
-        let counted = match (record.as_mut(), prompt, self.model.as_str()) {
-            (Some(record), Some((prompt, auth)), Some(model)) if self.runner == Runner::Llama => {
+        // A llama.cpp model's tokenizer can count the parts exactly: when the Monitor asks for
+        // the turn, which has the guess until then.
+        let uncounted = match (record.as_mut(), prompt, self.model.as_str()) {
+            (Some(record), Some((prompt, auth, without_pictures)), Some(model))
+                if self.runner == Runner::Llama =>
+            {
                 let id = NEXT_TURN.fetch_add(1, Ordering::Relaxed);
                 record["id"] = json!(id);
-                Some((id, prompt, auth, model.to_owned()))
+                Some(Uncounted {
+                    id,
+                    model: model.to_owned(),
+                    auth,
+                    prompt,
+                    without_pictures,
+                })
             }
             _ => None,
         };
-        self.app.activity.end(outcome, record);
-        if let Some((id, prompt, auth, model)) = counted
-            && let Ok(runtime) = tokio::runtime::Handle::try_current()
-        {
-            let app = self.app.clone();
-            runtime.spawn(async move {
-                if let Some(parts) = prompt_parts::count(&app, &model, auth, &prompt).await {
-                    app.activity.counted(id, parts, prompt.pictures());
-                }
-            });
-        }
+        self.app.activity.end(outcome, record, uncounted);
     }
 }
 

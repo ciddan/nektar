@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { expect, test } from './fixtures'
-import { TEXT_MODEL, chooseModel, lastReply, send, storeRequest } from './helpers'
+import { TEXT_MODEL, chooseModel, lastReply, png, send, storeRequest } from './helpers'
 
 test('the Monitor shows the finished turn', async ({ page, app }) => {
   await chooseModel(app, TEXT_MODEL)
@@ -106,6 +106,32 @@ test('a llama.cpp turn names its runner and how many drafted tokens it kept', as
   await expect(table.locator('th', { hasText: 'Drafted kept' })).toBeVisible()
   await expect(table.locator('tbody tr').first()).toContainText('llama.cpp')
   await expect(table.locator('tbody tr').first()).toContainText('3 of 4')
+})
+
+test('a llama.cpp turn tells its pictures from the chat template', async ({
+  page,
+  appWithLlama,
+}) => {
+  await chooseModel(appWithLlama, 'gemma-4-26b-a4b')
+  await page.goto(appWithLlama)
+  await page.locator("input[type=file][accept='image/*']").setInputFiles({
+    name: 'dot.png',
+    mimeType: 'image/png',
+    buffer: png(),
+  })
+  await expect(page.locator('.cchip img.thumb')).toHaveCount(1)
+  await send(page, 'Describe')
+  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await page.locator('.rail').getByRole('button', { name: 'Monitor' }).click()
+
+  // of the stand-in's 42: the question is a word; counted again without the picture, 4 (its
+  // template puts 3 around the message); so the template is 3, and the picture the other 38
+  const context = page.locator('.ctxcard')
+  await expect(context).toContainText('Counted by the model’s own tokenizer.')
+  await expect(context.locator('tr', { hasText: 'Messages' })).toContainText('1')
+  await expect(context.locator('tr', { hasText: 'Attached files' })).toContainText('38')
+  await expect(context.locator('tr', { hasText: 'Chat template' })).toContainText('3')
+  await expect(context.locator('tr', { hasText: 'Pictures and chat template' })).toHaveCount(0)
 })
 
 test('Settings names each runner that answers', async ({ page, appWithLlama }) => {

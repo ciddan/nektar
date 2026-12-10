@@ -150,6 +150,8 @@ struct Recorded {
     reloads: usize,
     /// the texts `/tokenize` was asked to count
     tokenized: Vec<String>,
+    /// the requests `/v1/chat/completions/input_tokens` was asked to count
+    input_counted: Vec<Value>,
 }
 
 /// The stand-in, answering in the background until dropped.
@@ -183,6 +185,7 @@ impl FakeLlama {
             presets_file: None,
             reloads: 0,
             tokenized: Vec::new(),
+            input_counted: Vec::new(),
         }));
         let app = Router::new()
             .route("/health", get(|| async { axum::Json(json!({"status": "ok"})) }))
@@ -192,6 +195,7 @@ impl FakeLlama {
             .route("/models/unload", post(unload))
             .route("/v1/chat/completions", post(chat))
             .route("/tokenize", post(tokenize))
+            .route("/v1/chat/completions/input_tokens", post(input_tokens))
             .fallback(|| async {
                 let error = json!({"error": {"code": 404, "message": "File Not Found", "type": "not_found_error"}});
                 (StatusCode::NOT_FOUND, axum::Json(error))
@@ -217,6 +221,11 @@ impl FakeLlama {
     /// The texts `/tokenize` counted, in order.
     pub fn tokenized(&self) -> Vec<String> {
         self.state.lock().unwrap().tokenized.clone()
+    }
+
+    /// The requests `/v1/chat/completions/input_tokens` counted, in order.
+    pub fn input_counted(&self) -> Vec<Value> {
+        self.state.lock().unwrap().input_counted.clone()
     }
 
     /// The models asked to load, in order.
@@ -413,6 +422,41 @@ fn refuse(message: &str) -> Response {
     let error =
         json!({"error": {"code": 400, "message": message, "type": "invalid_request_error"}});
     (StatusCode::BAD_REQUEST, axum::Json(error)).into_response()
+}
+
+/// `/v1/chat/completions/input_tokens` as the router passes it to a loaded model: the stand-in's
+/// template puts 3 tokens around each message, and its tokenizer makes a token of each word. A
+/// picture would be 100 more, but nektar asks without them.
+async fn input_tokens(State(state): State<Shared>, body: Bytes) -> Response {
+    let Ok(request) = serde_json::from_slice::<Value>(&body) else {
+        return refuse("bad json");
+    };
+    let model = request["model"].as_str().unwrap_or_default();
+    let mut state = state.lock().unwrap();
+    if state.status.get(model) != Some(&Status::Loaded) {
+        return refuse("model is not loaded");
+    }
+    let words = |text: &str| text.split_whitespace().count();
+    let tokens: usize = request["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| {
+            3 + match &m["content"] {
+                Value::String(text) => words(text),
+                Value::Array(pieces) => pieces
+                    .iter()
+                    .map(|p| match p["type"].as_str() {
+                        Some("image_url") => 100,
+                        _ => words(p["text"].as_str().unwrap_or_default()),
+                    })
+                    .sum(),
+                _ => 0,
+            }
+        })
+        .sum();
+    state.input_counted.push(request);
+    axum::Json(json!({"object": "response.input_tokens", "input_tokens": tokens})).into_response()
 }
 
 /// `/tokenize` as the router passes it to a loaded model: its stand-in tokenizer makes a token of

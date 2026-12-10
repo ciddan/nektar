@@ -1,8 +1,9 @@
 <script lang="ts">
   // The Monitor's "Context of the last turn": how full the turn left the model's context, and
   // what filled it. The model counts the prompt only as a whole. A llama.cpp model's tokenizer
-  // counts each part too, once the reply is done: what the whole has beyond the parts is the chat
-  // template's own tokens, and the pictures'. Otherwise the server guesses each part from its size
+  // counts each part too, when the Monitor first asks for the turn: what the whole has beyond the
+  // parts is the chat template's own tokens, and the pictures', which the router tells apart by
+  // counting the request again without them. Otherwise the server guesses each part from its size
   // (prompt_parts.rs), and the parts here are those guesses scaled to the model's count. The reply
   // is the model's own count.
   import type { PromptParts } from '../api'
@@ -57,16 +58,26 @@
       tokens: Math.round(parts[p.key] * scale),
       color: `var(--cx-${i + 1})`,
     }))
-    const rest = Math.max(0, prompt - shown.reduce((sum, r) => sum + r.tokens, 0))
+    const text = shown.reduce((sum, r) => sum + r.tokens, 0)
+    const rest = Math.max(0, prompt - text)
     const pictures = turn.pictures ?? 0
-    shown.push({
-      name: pictures ? 'Pictures and chat template' : 'Chat template',
-      help: pictures
-        ? 'the pictures, which the tokenizer doesn’t count, and the chat template’s own tokens'
-        : 'the chat template’s own tokens, around the messages and tool calls',
+    const template = {
+      name: 'Chat template',
+      help: 'the chat template’s own tokens, around the messages and tool calls',
       tokens: rest,
       color: 'var(--ph-other)',
-    })
+    }
+    if (pictures && turn.text_tokens != null) {
+      // the request counted again without its pictures: they are what it lost
+      const withoutPictures = Math.min(prompt, turn.text_tokens)
+      shown.find((r) => r.name === 'Attached files')!.tokens += prompt - withoutPictures
+      template.tokens = Math.max(0, withoutPictures - text)
+    } else if (pictures) {
+      template.name = 'Pictures and chat template'
+      template.help =
+        'the pictures, which the tokenizer doesn’t count, and the chat template’s own tokens'
+    }
+    shown.push(template)
     return shown
   }
 
