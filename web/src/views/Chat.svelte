@@ -25,6 +25,7 @@
   import Icon from '../lib/Icon.svelte'
   import { storedImage } from '../lib/stored-image'
   import Lightbox from '../lib/Lightbox.svelte'
+  import Markdown from '../lib/Markdown.svelte'
   import Mascot from '../lib/mascot/Mascot.svelte'
   import ModelMenu from '../lib/ModelMenu.svelte'
   import PromptPicker from '../lib/PromptPicker.svelte'
@@ -268,7 +269,11 @@
           {/each}
           {#if editing === m.id}
             <MessageEditor msg={m} onclose={() => (editing = null)} />
-          {:else if m.content}<div class="msg-user__text">{m.content}</div>{/if}
+          {:else if m.content}
+            <!-- as Markdown, like a reply, but without citations or the HTML page preview,
+                 which AssistantMessage adds; editing and Copy keep the raw text -->
+            <div class="msg-user__text"><Markdown text={m.content} /></div>
+          {/if}
         </div>
         {#if editing !== m.id}
           <div class="msg-user__actions">
@@ -542,8 +547,17 @@
     color: var(--ink);
     overflow-wrap: anywhere;
   }
+  /* A question's Markdown: closer and plainer than a reply's, so a short question looks like
+     plain text. Inline code takes the page's surface, as the bubble already has --surface-2. */
   .msg-user__text {
-    white-space: pre-wrap;
+    min-width: 0;
+  }
+  .msg-user__text :global(.md) {
+    gap: 8px;
+    line-height: inherit;
+  }
+  .msg-user__text :global(code.inl) {
+    background: var(--surface);
   }
   .msg-user--editing {
     width: 85%;
