@@ -33,7 +33,7 @@ export const getConversations = async (q = ''): Promise<ConvSummary[]> =>
 export const getConversation = async (id: string): Promise<StoredConv> =>
   (await request(conversationPath(id))).json()
 
-export const putConversation = (conv: ConvSummary & { leaf: string | null }) =>
+export const putConversation = (conv: ConvSummary & { leaf?: string | null }) =>
   write(conversationPath(conv.id), 'PUT', conv)
 
 export const putMessage = (id: string, message: Msg) =>

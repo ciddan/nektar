@@ -22,13 +22,13 @@
 //! it was sending, which drops the runner's reply, which closes its connection, and it stops.
 
 use std::io;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Instant;
 
 use axum::body::{Body, to_bytes};
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::Response;
 use bytes::Bytes;
 use futures_util::future::ready;
@@ -38,11 +38,53 @@ use serde_json::{Map, Value, json};
 
 use crate::flm::{Outcome, TurnFacts, UsageSniffer, translate, turn_record};
 use crate::gpu::GpuShare;
-use crate::guards::session_auth;
+use crate::guards::{SESSION_COOKIE, session_auth};
 use crate::removal::Admission;
 use crate::runner::Runner;
 use crate::upstream::relay;
 use crate::{App, json};
+
+/// The headers of a request nektar makes to itself as the page would, from this machine: its
+/// header, its address, and its session cookie, which gives FLM's key.
+pub fn page_headers(app: &App) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    let host = HeaderValue::from_str(&format!("127.0.0.1:{}", app.port)).expect("an address");
+    headers.insert(header::HOST, host);
+    headers.insert("x-nektar-ui", HeaderValue::from_static("1"));
+    let cookie = format!("{SESSION_COOKIE}={}", app.session_token);
+    headers.insert(
+        header::COOKIE,
+        HeaderValue::from_str(&cookie).expect("a hex token"),
+    );
+    headers
+}
+
+/// Where a request nektar makes to itself comes from.
+pub fn own_address(app: &App) -> SocketAddr {
+    SocketAddr::from((Ipv4Addr::LOCALHOST, app.port))
+}
+
+/// A chat request nektar makes itself, as the page makes one: a turn's. It takes the same way as
+/// the page's, so it waits for ComfyUI and the model's load, reads pictures from the store, and
+/// is recorded for the Monitor. `aside`: counted, but not recorded as a turn.
+pub async fn ask(app: Arc<App>, body: &Value, aside: bool) -> Response {
+    let mut request = Request::new(Body::from(
+        serde_json::to_vec(body).expect("a JSON value serializes"),
+    ));
+    *request.method_mut() = Method::POST;
+    *request.uri_mut() = Uri::from_static("/v1/chat/completions");
+    let mut headers = page_headers(&app);
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    if aside {
+        headers.insert("x-nektar-aside", HeaderValue::from_static("1"));
+    }
+    *request.headers_mut() = headers;
+    let peer = own_address(&app);
+    chat(State(app), ConnectInfo(peer), request).await
+}
 
 /// A chat request with pictures and documents in it.
 const MAX_CHAT_BODY: usize = 64 << 20;

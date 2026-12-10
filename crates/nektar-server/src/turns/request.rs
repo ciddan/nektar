@@ -1,0 +1,527 @@
+//! What a conversation's shown branch becomes in a chat request, as the page made it before turns
+//! moved to the server (`web/src/lib/request.ts`, `context.svelte.ts` and `chat.svelte.ts`).
+//!
+//! Each message is sent from the latest summary on, with the summary in the system prompt in
+//! place of the ones before it. A reply that loaded skills follows the call that loaded them, so
+//! later turns still follow them; after a summary, the skills loaded before it go in the system
+//! prompt. Two questions or two answers in a row, as deleting the message between them leaves,
+//! go as one.
+
+use serde_json::{Map, Value, json};
+
+use crate::store::{Message, Skill};
+
+/// The tool the model loads a skill with.
+pub const SKILL_TOOL: &str = "use_skill";
+
+/// Where the summary goes in the system prompt.
+const SUMMARY_INTRO: &str =
+    "The earlier part of this conversation is no longer shown to you. This is a summary of it:";
+
+/// Where the skills loaded before a summary go in the system prompt.
+const SKILLS_INTRO: &str =
+    "These skills were loaded earlier in the conversation; keep following them where they apply:";
+
+/// A skill as a reply loaded it: its name and instructions then.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsedSkill {
+    pub name: String,
+    pub text: String,
+}
+
+fn field_text<'a>(m: &'a Message, field: &str) -> &'a str {
+    m.body.get(field).and_then(Value::as_str).unwrap_or("")
+}
+
+fn list<'a>(m: &'a Message, field: &str) -> &'a [Value] {
+    m.body
+        .get(field)
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+/// Where what is sent begins: the latest message holding a summary, or the first. The first
+/// message's own summary, as a fork's has, counts too: it is at 0 either way.
+pub fn sent_from(messages: &[Message]) -> usize {
+    (1..messages.len())
+        .rev()
+        .find(|&i| !field_text(&messages[i], "summary").is_empty())
+        .unwrap_or(0)
+}
+
+/// The skills a reply loaded.
+fn skills_of(m: &Message) -> Vec<UsedSkill> {
+    list(m, "skills")
+        .iter()
+        .filter_map(|s| {
+            Some(UsedSkill {
+                name: s.get("name")?.as_str()?.to_owned(),
+                text: s.get("text")?.as_str()?.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// The skills loaded in `messages`, each once, as last loaded, in the order first loaded.
+pub fn skills_in(messages: &[Message]) -> Vec<UsedSkill> {
+    let mut loaded: Vec<UsedSkill> = Vec::new();
+    for skill in messages.iter().flat_map(skills_of) {
+        match loaded.iter_mut().find(|s| s.name == skill.name) {
+            Some(earlier) => *earlier = skill,
+            None => loaded.push(skill),
+        }
+    }
+    loaded
+}
+
+/// A question with documents: their text first, each with its name, then what the user wrote.
+fn message_text(m: &Message) -> String {
+    let docs = list(m, "docs");
+    if docs.is_empty() {
+        return m.content.clone();
+    }
+    let docs: Vec<String> = docs
+        .iter()
+        .map(|d| {
+            let name = d.get("name").and_then(Value::as_str).unwrap_or("");
+            let pages = match d.get("pages").and_then(Value::as_u64) {
+                Some(1) => " (1 page)".to_owned(),
+                Some(n) if n > 0 => format!(" ({n} pages)"),
+                _ => String::new(),
+            };
+            let text = d
+                .get("text")
+                .and_then(Value::as_str)
+                .filter(|t| !t.is_empty())
+                .unwrap_or("(no text: the pages are attached as images)");
+            format!("Attached document \"{name}\"{pages}:\n\n{text}")
+        })
+        .collect();
+    format!("{}\n\n---\n\n{}", docs.join("\n\n---\n\n"), m.content)
+}
+
+/// One message as the request sends it. Its pictures go by their address in the store, which
+/// the chat route makes into data, and only to a model that reads them (`pictures`).
+fn api_message(m: &Message, pictures: bool) -> Value {
+    let text = message_text(m);
+    let images: Vec<&str> = list(m, "images").iter().filter_map(Value::as_str).collect();
+    let content = if pictures && !images.is_empty() {
+        let mut parts = Vec::new();
+        if !text.is_empty() {
+            parts.push(json!({"type": "text", "text": text}));
+        }
+        for hash in images {
+            parts.push(json!({
+                "type": "image_url",
+                "image_url": {"url": format!("/store/attachments/{hash}")},
+            }));
+        }
+        Value::Array(parts)
+    } else {
+        Value::String(text)
+    };
+    let mut out = json!({"role": m.role, "content": content});
+    let reasoning = field_text(m, "reasoning");
+    if m.role == "assistant" && !reasoning.trim().is_empty() {
+        out["reasoning_content"] = json!(reasoning);
+    }
+    out
+}
+
+/// What loading a skill gives the model.
+pub fn skill_text(skill: &UsedSkill) -> String {
+    format!(
+        "Skill \"{}\". Follow these instructions:\n\n{}",
+        skill.name,
+        skill.text.trim()
+    )
+}
+
+/// The call that loads `skills`, and the instructions it answered with: as the model asked for
+/// them, or as if it had, for a skill the user chose. `key` names the calls.
+pub fn skill_exchange(skills: &[UsedSkill], key: &str) -> Vec<Value> {
+    if skills.is_empty() {
+        return Vec::new();
+    }
+    let ids: Vec<String> = (0..skills.len())
+        .map(|i| format!("call_skill_{key}_{i}"))
+        .collect();
+    let calls: Vec<Value> = skills
+        .iter()
+        .zip(&ids)
+        .map(|(s, id)| {
+            json!({
+                "id": id,
+                "type": "function",
+                "function": {"name": SKILL_TOOL, "arguments": json!({"name": s.name}).to_string()},
+            })
+        })
+        .collect();
+    let mut exchange = vec![json!({"role": "assistant", "content": "", "tool_calls": calls})];
+    exchange.extend(skills.iter().zip(&ids).map(|(s, id)| {
+        json!({"role": "tool", "tool_call_id": id, "name": SKILL_TOOL, "content": skill_text(s)})
+    }));
+    exchange
+}
+
+/// Messages as a request sends them; `first`: the position of `messages[0]` in its branch.
+pub fn api_messages(messages: &[Message], first: usize, pictures: bool) -> Vec<Value> {
+    let mut out = Vec::new();
+    for (k, m) in messages.iter().enumerate() {
+        let skills = skills_of(m);
+        if m.role == "assistant" && !skills.is_empty() {
+            out.extend(skill_exchange(&skills, &(first + k).to_string()));
+        }
+        out.push(api_message(m, pictures));
+    }
+    join_neighbours(out)
+}
+
+/// A question or an answer, not a tool call or its result.
+fn plain(m: &Value) -> bool {
+    matches!(m["role"].as_str(), Some("user" | "assistant"))
+        && m.get("tool_calls")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
+}
+
+fn parts(content: &Value) -> Vec<Value> {
+    match content {
+        Value::String(text) if text.is_empty() => Vec::new(),
+        Value::String(text) => vec![json!({"type": "text", "text": text})],
+        Value::Array(parts) => parts.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// Two questions or two answers in a row joined into one: chat templates expect a question,
+/// then its answer.
+pub fn join_neighbours(messages: Vec<Value>) -> Vec<Value> {
+    let mut joined: Vec<Value> = Vec::new();
+    for m in messages {
+        if let Some(before) = joined.last_mut()
+            && before["role"] == m["role"]
+            && plain(before)
+            && plain(&m)
+        {
+            before["content"] = match (&before["content"], &m["content"]) {
+                (Value::String(a), Value::String(b)) => {
+                    let texts: Vec<&str> = [a.as_str(), b.as_str()]
+                        .into_iter()
+                        .filter(|t| !t.is_empty())
+                        .collect();
+                    Value::String(texts.join("\n\n"))
+                }
+                (a, b) => Value::Array([parts(a), parts(b)].concat()),
+            };
+            continue;
+        }
+        joined.push(m);
+    }
+    joined
+}
+
+/// The system prompt goes first. Qwen's chat templates take one system message, at the start,
+/// so it is merged into one that is already there (the tools') rather than added beside it.
+pub fn with_system_prompt(mut messages: Vec<Value>, system: &str) -> Vec<Value> {
+    let system = system.trim();
+    if system.is_empty() {
+        return messages;
+    }
+    match messages.first_mut() {
+        Some(first) if first["role"] == "system" => {
+            let rest = first["content"].as_str().unwrap_or("");
+            first["content"] = json!(format!("{system}\n\n{rest}"));
+        }
+        _ => messages.insert(0, json!({"role": "system", "content": system})),
+    }
+    messages
+}
+
+/// The system prompt a request is sent with: the conversation's own, and the summary of what
+/// came before message `from` of `branch`, with the skills loaded there.
+pub fn system_text(prompt: &str, branch: &[Message], from: usize) -> String {
+    let prompt = prompt.trim();
+    let summary = branch.get(from).map_or("", |m| field_text(m, "summary"));
+    if summary.is_empty() {
+        return prompt.to_owned();
+    }
+    let earlier = skills_in(&branch[..from]);
+    let carried = if earlier.is_empty() {
+        String::new()
+    } else {
+        let skills: Vec<String> = earlier
+            .iter()
+            .map(|s| format!("## {}\n\n{}", s.name, s.text.trim()))
+            .collect();
+        format!("{SKILLS_INTRO}\n\n{}", skills.join("\n\n"))
+    };
+    [
+        prompt.to_owned(),
+        format!("{SUMMARY_INTRO}\n\n{summary}"),
+        carried,
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n")
+}
+
+/// The skills a model can choose from: those with a name and instructions.
+pub fn usable(skills: Vec<Skill>) -> Vec<Skill> {
+    skills
+        .into_iter()
+        .filter(|s| !s.name.trim().is_empty() && !s.text.trim().is_empty())
+        .collect()
+}
+
+/// The tool that loads a skill, naming the skills the model can choose from.
+pub fn skill_tool(skills: &[Skill]) -> Value {
+    let names: Vec<&str> = skills.iter().map(|s| s.name.trim()).collect();
+    json!({
+        "type": "function",
+        "function": {
+            "name": SKILL_TOOL,
+            "description": "Load a skill's instructions. Call it before answering when one of the skills fits the request, then follow what it says.",
+            "parameters": {
+                "type": "object",
+                "properties": {"name": {"type": "string", "enum": names, "description": "the skill"}},
+                "required": ["name"],
+            },
+        },
+    })
+}
+
+/// What the model is told of its skills: each one's name and when to use it.
+pub fn skills_system(skills: &[Skill]) -> String {
+    let lines: Vec<String> = skills
+        .iter()
+        .map(|s| {
+            let description = s.description.trim();
+            let description = if description.is_empty() {
+                "no description"
+            } else {
+                description
+            };
+            format!("- {}: {description}", s.name.trim())
+        })
+        .collect();
+    format!(
+        "You have skills: instructions for particular kinds of tasks. When the request fits one of them, \
+         call {SKILL_TOOL} with its name before you answer, and follow its instructions. Use a skill \
+         only when it fits; for anything else, answer as usual.\n\nSkills:\n{}",
+        lines.join("\n")
+    )
+}
+
+/// Web search's two tools, whose calls the turn runs with the server's own web code.
+pub fn web_tools() -> [Value; 2] {
+    [
+        json!({
+            "type": "function",
+            "function": {
+                "name": "search",
+                "description": "Search the web. Use it for recent facts, news, prices, versions, dates, or when you are not sure of something. Returns numbered results with title, link and snippet.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "the search: a few words, in the language that fits best"},
+                    },
+                    "required": ["query"],
+                },
+            },
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "open",
+                "description": "Read the text of a web page (cut to a few thousand characters). Use it on a link from the results when the snippet is not enough.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"url": {"type": "string", "description": "the link to read"}},
+                    "required": ["url"],
+                },
+            },
+        }),
+    ]
+}
+
+/// What the model is told of web search, with today's date, as "Thursday, December 10, 2026".
+pub fn web_system(today: &str) -> String {
+    format!(
+        "Today is {today}. You have two tools: search (a web search) and open (reads a page). Your memory is old and can be wrong: for people, projects, companies, products, numbers, dates, news or any fact worth checking, call search before answering, with a query you choose. Do not search for greetings, questions about yourself, calculations, creative writing or general explanations. \
+         Cite a source by its number in square brackets, for example [1], only if that number is among the results you received; with no results write no numbers. \
+         Always answer in the language of the user's last message, whatever language the search results are in."
+    )
+}
+
+/// Today in this machine's time zone, as the page wrote it: "Thursday, December 10, 2026".
+pub fn today() -> String {
+    const DAYS: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    // SAFETY: localtime_r writes the broken-down time into `tm`, which it is given.
+    let tm = unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        tm
+    };
+    let day = DAYS[tm.tm_wday.clamp(0, 6) as usize];
+    let month = MONTHS[tm.tm_mon.clamp(0, 11) as usize];
+    format!("{day}, {month} {}, {}", tm.tm_mday, tm.tm_year + 1900)
+}
+
+/// A skill as the reply records it.
+pub fn used_skill(skill: &UsedSkill, chosen: bool) -> Value {
+    let mut used = Map::new();
+    used.insert("name".into(), json!(skill.name));
+    used.insert("text".into(), json!(skill.text));
+    if chosen {
+        used.insert("chosen".into(), json!(true));
+    }
+    Value::Object(used)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(role: &str, content: &str, body: Value) -> Message {
+        Message {
+            id: String::new(),
+            parent: None,
+            created: 0,
+            role: role.into(),
+            content: content.into(),
+            body: body.as_object().cloned().unwrap_or_default(),
+        }
+    }
+
+    #[test]
+    fn what_is_sent_begins_at_the_latest_summary() {
+        let branch = [
+            message("user", "a", json!({})),
+            message("assistant", "b", json!({"summary": "first"})),
+            message("user", "c", json!({})),
+            message("assistant", "d", json!({"summary": "second"})),
+            message("user", "e", json!({})),
+        ];
+        assert_eq!(sent_from(&branch), 3);
+        assert_eq!(sent_from(&branch[..3]), 1);
+        assert_eq!(sent_from(&branch[..1]), 0);
+        // a fork's summary, on the first message
+        let fork = [message("user", "a", json!({"summary": "before"}))];
+        assert_eq!(sent_from(&fork), 0);
+        assert!(system_text("", &fork, 0).ends_with("before"));
+    }
+
+    #[test]
+    fn the_system_prompt_has_the_summary_and_the_skills_loaded_before_it() {
+        let skill = json!([{"name": "Haiku", "text": "Write in 5-7-5.\n"}]);
+        let branch = [
+            message("user", "a", json!({})),
+            message("assistant", "b", json!({"skills": skill})),
+            message("user", "c", json!({"summary": "They wrote haiku."})),
+        ];
+        assert_eq!(
+            system_text(" Be brief. ", &branch, 2),
+            format!(
+                "Be brief.\n\n{SUMMARY_INTRO}\n\nThey wrote haiku.\n\n{SKILLS_INTRO}\n\n## Haiku\n\nWrite in 5-7-5."
+            )
+        );
+        assert_eq!(system_text(" Be brief. ", &branch, 0), "Be brief.");
+    }
+
+    #[test]
+    fn documents_go_before_the_text_and_pictures_only_to_a_model_that_reads_them() {
+        let m = message(
+            "user",
+            "What is this?",
+            json!({"docs": [{"name": "a.pdf", "pages": 2, "text": "Hello"}], "images": ["abc"]}),
+        );
+        let text = "Attached document \"a.pdf\" (2 pages):\n\nHello\n\n---\n\nWhat is this?";
+        assert_eq!(
+            api_messages(std::slice::from_ref(&m), 0, true),
+            [json!({"role": "user", "content": [
+                {"type": "text", "text": text},
+                {"type": "image_url", "image_url": {"url": "/store/attachments/abc"}},
+            ]})]
+        );
+        assert_eq!(
+            api_messages(&[m], 0, false),
+            [json!({"role": "user", "content": text})]
+        );
+    }
+
+    #[test]
+    fn a_reply_that_loaded_a_skill_follows_the_call_and_neighbours_join() {
+        let branch = [
+            message("user", "one", json!({})),
+            message("user", "two", json!({})),
+            message(
+                "assistant",
+                "done",
+                json!({"reasoning": "hm", "skills": [{"name": "S", "text": "do it"}]}),
+            ),
+        ];
+        let sent = api_messages(&branch, 4, false);
+        assert_eq!(sent[0], json!({"role": "user", "content": "one\n\ntwo"}));
+        assert_eq!(sent[1]["tool_calls"][0]["id"], "call_skill_6_0");
+        assert_eq!(sent[2]["role"], "tool");
+        assert_eq!(
+            sent[2]["content"],
+            "Skill \"S\". Follow these instructions:\n\ndo it"
+        );
+        assert_eq!(
+            sent[3],
+            json!({"role": "assistant", "content": "done", "reasoning_content": "hm"})
+        );
+    }
+
+    #[test]
+    fn joined_neighbours_with_pictures_keep_their_parts() {
+        let joined = join_neighbours(vec![
+            json!({"role": "user", "content": "look"}),
+            json!({"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}),
+        ]);
+        assert_eq!(
+            joined,
+            [json!({"role": "user", "content": [
+                {"type": "text", "text": "look"},
+                {"type": "image_url", "image_url": {"url": "x"}},
+            ]})]
+        );
+    }
+
+    #[test]
+    fn the_system_prompt_joins_one_already_there() {
+        let messages = vec![
+            json!({"role": "system", "content": "Tools."}),
+            json!({"role": "user", "content": "hi"}),
+        ];
+        let sent = with_system_prompt(messages, "Be brief.");
+        assert_eq!(sent[0]["content"], "Be brief.\n\nTools.");
+        assert_eq!(sent.len(), 2);
+    }
+}

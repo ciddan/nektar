@@ -15,15 +15,29 @@ import {
   keepCur,
   newConv,
   newMsg,
+  refreshConversations,
   renameConversation,
+  saveMessages,
   saveTurn,
   setReplyAside,
   store,
+  summaryOf,
   type Conv,
   type Msg,
   type Stats,
   type WebStep,
 } from './convs.svelte'
+import { engine } from './engine.svelte'
+import { getConversation } from './store-api'
+import { afterAllWrites } from './store-writes.svelte'
+import {
+  TurnError,
+  runningTurn,
+  startTurn,
+  stopTurn,
+  turnEvents,
+  type TurnEvent,
+} from './turns-api'
 import { findPrompt } from './prompts.svelte'
 import {
   apiMsg,
@@ -459,13 +473,13 @@ export async function compactNow() {
   store.answering = null
 }
 
-/** Sends what the user wrote and streams the answer. */
+/** Sends what the user wrote and streams the answer, which the server writes and saves. */
 export async function submit(text: string, extra?: Pick<Msg, 'images' | 'docs'>) {
   if (chat.busy || store.loading || !settings.model) return
   const cur = store.cur ?? newConv()
   keepCur(extra?.docs?.[0]?.name || text || 'Image')
   cur.messages.push(newMsg(cur, { role: 'user', content: text, ...extra }))
-  await generate(false, cur.messages.length - 1)
+  await generate(false, cur.messages.length - 1, true)
 }
 
 /** Sends question `m` again with `text` in its place, as a new branch beside it, and streams the
@@ -494,9 +508,207 @@ export async function regenerate() {
 
 export function stop() {
   abort?.abort()
+  if (following) void stopTurn(following).catch(() => {})
 }
 
-async function generate(cont: boolean, start: number) {
+/** The turn run by the server whose events the page follows, to stop it. */
+let following: string | null = null
+
+/** How long the stream of a turn's events may be quiet: the server says it's there every 15 s. */
+const QUIET_FOR = 25_000
+
+/** Waits before following a turn again: longer after each try, until the page is shown again. */
+function beforeRetry(tries: number) {
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', shown)
+      resolve()
+    }
+    const shown = () => {
+      if (document.visibilityState === 'visible') done()
+    }
+    const timer = setTimeout(done, Math.min(500 * 2 ** tries, 5000))
+    document.addEventListener('visibilitychange', shown)
+  })
+}
+
+/** A phase the server names, as the page shows it, with the times the stats need. */
+function enterPhase(phase: string) {
+  if (phase === 'loading' || phase === 'waiting') chat.phase = loadPhase(phase)
+  else {
+    if (chat.phase === 'loading' || chat.phase === 'waiting') chat.tRead = performance.now()
+    chat.phase = phase as Phase
+  }
+}
+
+/** One of a turn's events, onto the reply being written. */
+function applyEvent(a: Msg, event: TurnEvent) {
+  switch (event.type) {
+    case 'start':
+      // from the start: what the page had of it may be part of what follows
+      for (const field of ['steps', 'sources', 'skills', 'error', 'stats'] as const) delete a[field]
+      Object.assign(a, event.reply)
+      break
+    case 'phase':
+      enterPhase(event.phase)
+      break
+    case 'reasoning':
+      chat.tFirst ||= performance.now()
+      chat.tokens++
+      a.reasoning = (a.reasoning ?? '') + event.text
+      break
+    case 'content':
+      chat.tFirst ||= performance.now()
+      chat.tokens++
+      a.content += event.text
+      break
+    case 'reply':
+      Object.assign(a, event.fields)
+      break
+    case 'end':
+      Object.assign(a, event.reply)
+      break
+  }
+}
+
+/**
+ * Follows a turn's events onto its reply, `a`, until the turn ends. A stream that drops, or goes
+ * quiet, is followed again from the last event, at once when the page is shown again. A turn the
+ * server no longer has (it restarted) leaves the reply as it saved it.
+ */
+async function followTurn(conv: Conv, a: Msg, turn: string) {
+  following = turn
+  let seen = 0
+  let heard = Date.now()
+  let stream: AbortController | null = null
+  const watch = setInterval(() => {
+    if (Date.now() - heard > QUIET_FOR) stream?.abort()
+  }, 5000)
+  const shown = () => {
+    if (document.visibilityState === 'visible' && Date.now() - heard > 5000) stream?.abort()
+  }
+  document.addEventListener('visibilitychange', shown)
+  try {
+    for (let tries = 0; ; tries++) {
+      stream = new AbortController()
+      heard = Date.now()
+      try {
+        for await (const { id, event } of turnEvents(turn, seen, stream.signal)) {
+          heard = Date.now()
+          if (!id) continue // the server saying it's still there
+          seen = id
+          tries = 0
+          applyEvent(a, event)
+          if (event.type === 'end') return
+        }
+      } catch (e) {
+        if (e instanceof TurnError && e.status === 404) {
+          const saved = await getConversation(conv.id).catch(() => null)
+          const reply = saved?.messages.find((m) => m.id === a.id)
+          if (reply) Object.assign(a, reply)
+          if (!a.finish || a.finish === 'running') a.finish = 'incomplete'
+          return
+        }
+      }
+      await beforeRetry(tries)
+    }
+  } finally {
+    following = null
+    clearInterval(watch)
+    document.removeEventListener('visibilitychange', shown)
+  }
+}
+
+/** The page's state once a turn it followed has ended. */
+function turnEnded(a: Msg) {
+  chat.busy = false
+  chat.phase = a.finish === 'error' ? 'error' : a.finish === 'aborted' ? 'stopped' : 'idle'
+  abort = null
+  store.answering = null
+  void refreshConversations()
+}
+
+/**
+ * A new question's reply, written by the server: the turn starts with the question and the ids
+ * the page made, and the page follows it. A summary made just now is saved first, on its
+ * message, since the server makes the request from the saved branch.
+ */
+async function serverTurn(cur: Conv, a: Msg, start: number, saveFrom: number, signal: AbortSignal) {
+  const at = cur.messages.length - 1
+  const question = cur.messages[at - 1]!
+  const chosen = findSkill(skills.next)
+  skills.next = null
+  if (saveFrom < at - 1) saveMessages(cur, [cur.messages[saveFrom]!])
+  // what the server reads the request from: the conversation, its prompt, the skills
+  await Promise.race([afterAllWrites(), new Promise((resolve) => setTimeout(resolve, 3000))])
+  chat.phase = 'reading'
+  chat.t0 = performance.now()
+  chat.tRead = chat.t0
+  let turn: string
+  try {
+    if (signal.aborted) throw new DOMException('stopped', 'AbortError')
+    turn = await startTurn({
+      conversation: summaryOf(cur),
+      kind: 'send',
+      question: $state.snapshot(question) as Msg,
+      reply: a.id,
+      skill: chosen?.id ?? null,
+      settings: {
+        model: settings.model!,
+        temperature: settings.temp,
+        reasoning: settings.reason,
+        web: settings.web && engine.webOk,
+        maxTokens: settings.maxTok || null,
+      },
+    })
+  } catch (e) {
+    // not started: the page keeps the question, as it would a turn that failed
+    if (signal.aborted) a.finish = 'aborted'
+    else {
+      a.finish = 'error'
+      a.error = 'Error: ' + failure(e)
+    }
+    turnEnded(a)
+    saveTurn(cur, Math.min(saveFrom, start))
+    return
+  }
+  void refreshConversations()
+  // stopped while it started
+  if (signal.aborted) void stopTurn(turn).catch(() => {})
+  await followTurn(cur, a, turn)
+  turnEnded(a)
+}
+
+/** Follows the reply being written in `conv`, if one is, as when the page is opened again while
+ * the server writes it. */
+export async function joinTurn(conv: Conv) {
+  if (chat.busy || !conv.messages.length) return
+  const info = await runningTurn(conv.id).catch(() => undefined)
+  if (chat.busy || store.cur !== conv) return
+  const a = conv.messages.find((m) => m.id === info?.reply) ?? conv.messages.at(-1)!
+  if (!info) {
+    // ended after the conversation was read: as the server saved it
+    if (a.finish === 'running') {
+      const saved = await getConversation(conv.id).catch(() => null)
+      Object.assign(a, saved?.messages.find((m) => m.id === a.id) ?? { finish: 'incomplete' })
+    }
+    return
+  }
+  chat.busy = true
+  chat.replying = true
+  chat.compactFailed = null
+  chat.phase = 'reading'
+  chat.t0 = performance.now()
+  chat.tRead = chat.t0
+  chat.tFirst = 0
+  chat.tokens = 0
+  store.answering = conv
+  await followTurn(conv, a, info.turn)
+  turnEnded(a)
+}
+
+async function generate(cont: boolean, start: number, server = false) {
   const cur = store.cur
   const model = settings.model
   if (!cur || !model) return
@@ -542,6 +754,14 @@ async function generate(cont: boolean, start: number) {
         if (!ctl.signal.aborted) a.error = "Couldn't summarize the earlier messages: " + failure(e)
       }
     }
+  }
+
+  if (server) {
+    await serverTurn(cur, a, start, saveFrom, ctl.signal)
+    // a first reply names the conversation, unless the user already has
+    if (start === 0 && !cur.branches.length && a.finish === 'stop' && cur.title === given)
+      void nameConversation(cur, model, given)
+    return
   }
 
   chat.phase = 'reading'

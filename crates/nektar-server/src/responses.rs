@@ -575,13 +575,13 @@ fn check_chunk(chunk: &Value) -> Result<bool, String> {
 
 /// The data of complete server-sent events, from pieces split anywhere.
 #[derive(Default)]
-struct SseLines {
+pub struct SseLines {
     buffer: Vec<u8>,
     data: Vec<Vec<u8>>,
 }
 
 impl SseLines {
-    fn feed(&mut self, piece: &[u8]) -> Vec<Vec<u8>> {
+    pub fn feed(&mut self, piece: &[u8]) -> Vec<Vec<u8>> {
         self.buffer.extend_from_slice(piece);
         let mut events = Vec::new();
         while let Some(end) = self.buffer.iter().position(|&b| b == b'\n') {

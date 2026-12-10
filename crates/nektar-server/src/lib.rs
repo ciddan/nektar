@@ -40,6 +40,7 @@ mod store_images;
 mod store_routes;
 mod supervisor;
 mod system;
+mod turns;
 mod upstream;
 mod web;
 mod xrt;
@@ -327,6 +328,7 @@ pub struct App {
     /// the page's session cookie, which stands for FLM's API key
     session_token: String,
     store: store::Store,
+    turns: turns::Turns,
 }
 
 impl App {
@@ -492,6 +494,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
         flm_usage: system::FlmUsage::default(),
         session_token: new_session_token(),
         store,
+        turns: turns::Turns::default(),
         port: addr.port(),
         config,
     });

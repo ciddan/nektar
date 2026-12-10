@@ -48,7 +48,7 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         .layer(middleware::from_fn_with_state(app, check_page))
 }
 
-async fn check_page(
+pub async fn check_page(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request,
@@ -73,6 +73,17 @@ pub fn failure(error: Error) -> Response {
         }
     };
     reply(status, json!({"error": message}))
+}
+
+/// The 409 for a change to a conversation a reply is being written in: the turn moves its shown
+/// branch, and the messages it is made of stay as they are until it ends.
+fn answering(app: &App, conversation: &str) -> Option<Response> {
+    app.turns.running_in(conversation).then(|| {
+        reply(
+            StatusCode::CONFLICT,
+            json!({"error": "Nektar is answering in this conversation."}),
+        )
+    })
 }
 
 fn result<T: Serialize>(value: Result<T, Error>) -> Response {
@@ -169,6 +180,9 @@ async fn conversation(State(app): State<Arc<App>>, Path(id): Path<String>) -> Re
 
 /// Copies part of a conversation's shown branch into a new one, and answers it as GET would.
 async fn fork(State(app): State<Arc<App>>, Path(id): Path<String>, request: Request) -> Response {
+    if let Some(conflict) = answering(&app, &id) {
+        return conflict;
+    }
     match json_body(request).await {
         Ok(bytes) => result(
             app.store
@@ -184,18 +198,31 @@ async fn save_conversation(
     Path(id): Path<String>,
     request: Request,
 ) -> Response {
-    write(
-        &app,
-        request,
-        move |store, mut conversation: Conversation| {
-            conversation.id = id;
-            store.save_conversation(conversation)
-        },
+    let bytes = match json_body(request).await {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
+    // the shown branch changes only when the page names it: a rename leaves it
+    let names_leaf = serde_json::from_slice::<serde_json::Value>(&bytes)
+        .is_ok_and(|body| body.get("leaf").is_some());
+    if names_leaf && let Some(conflict) = answering(&app, &id) {
+        return conflict;
+    }
+    saved(
+        app.store
+            .run(move |store| {
+                let mut conversation: Conversation = parse(&bytes)?;
+                conversation.id = id;
+                store.save_conversation(conversation, names_leaf)
+            })
+            .await,
     )
-    .await
 }
 
 async fn delete_conversation(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    if let Some(conflict) = answering(&app, &id) {
+        return conflict;
+    }
     saved(
         app.store
             .run(move |store| store.delete_conversation(&id))
@@ -208,6 +235,9 @@ async fn save_message(
     Path((id, message_id)): Path<(String, String)>,
     request: Request,
 ) -> Response {
+    if let Some(conflict) = answering(&app, &id) {
+        return conflict;
+    }
     write(&app, request, move |store, mut message: Message| {
         message.id = message_id;
         store.save_message(&id, message)
@@ -219,6 +249,9 @@ async fn delete_message(
     State(app): State<Arc<App>>,
     Path((id, message)): Path<(String, String)>,
 ) -> Response {
+    if let Some(conflict) = answering(&app, &id) {
+        return conflict;
+    }
     saved(
         app.store
             .run(move |store| store.delete_message(&id, &message))

@@ -4,7 +4,9 @@ import {
   chooseModel,
   lastReply,
   openConversation,
+  savedLine,
   savedMessages,
+  seedLine,
   send,
   storeRequest,
 } from './helpers'
@@ -48,30 +50,34 @@ test('the sidebar sees a chat made in another tab and searches its messages', as
 })
 
 test('a failed save stays in the page and can be retried', async ({ page, app }) => {
-  await chooseModel(app, TEXT_MODEL)
+  await seedLine(app)
   await page.goto(app)
+  await openConversation(page, 'Line')
   let fail = true
   await page.route('**/store/conversations/*/messages/*', async (route) => {
-    const request = route.request()
-    // the reply's save fails
-    if (fail && request.method() === 'PUT' && request.postDataJSON()?.role === 'assistant') {
+    // the edited reply's save fails
+    if (fail && route.request().method() === 'PUT') {
       await route.fulfill({ status: 500, json: { error: 'Could not write the message.' } })
     } else await route.continue()
   })
-  await send(page, 'Keep this')
+  await lastReply(page).getByTitle('Edit the reply').click()
+  const box = page.getByRole('textbox', { name: 'Edit the reply' })
+  await box.fill('A wren, kept.')
+  await box.press('Control+Enter')
   await expect(
     page.getByRole('status').filter({ hasText: 'Couldn’t save the conversation' }),
   ).toBeVisible()
-  await expect(lastReply(page)).toContainText('Hello there!')
-  expect(await savedMessages(app, 'Keep this')).toHaveLength(1)
+  await expect(lastReply(page)).toContainText('A wren, kept.')
+  const saved = async () => (await savedLine(app)).messages.find((m) => m.id === 'a2')?.content
+  expect(await saved()).toBe('A wren.')
 
   fail = false
   await page.getByRole('button', { name: 'Retry' }).click()
-  await expect.poll(async () => (await savedMessages(app, 'Keep this')).length).toBe(2)
+  await expect.poll(saved).toBe('A wren, kept.')
   await expect(page.getByText('Couldn’t save the conversation', { exact: false })).toHaveCount(0)
   await page.reload()
-  await openConversation(page, 'Keep this')
-  await expect(lastReply(page)).toContainText('Hello there!')
+  await openConversation(page, 'Line')
+  await expect(lastReply(page)).toContainText('A wren, kept.')
 })
 
 test('the theme is present in the served HTML and Monitor saves its tab', async ({ page, app }) => {

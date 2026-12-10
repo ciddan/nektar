@@ -67,6 +67,7 @@ pub fn router(app: Arc<App>) -> Router {
             get(llama::pull).post(llama::pull).delete(llama::pull),
         )
         .nest("/store", crate::store_routes::router(app.clone()))
+        .nest("/turns", crate::turns::router(app.clone()))
         .fallback(static_page)
         .layer(middleware::from_fn_with_state(
             app.clone(),
@@ -143,6 +144,20 @@ async fn free_gpu(State(app): State<Arc<App>>) -> Response {
 /// `/v1/models`: FLM's list, only the installed models (unless `--all-models`), then
 /// llama.cpp's, then the remote API's. Each says its runner. The runners that answer make the
 /// list; when none does, FLM's answer is the reply.
+/// The models `/v1/models` lists, as the page reads them: each with its `input_modalities`.
+pub async fn listed_models(app: &Arc<App>) -> Vec<Value> {
+    let headers = crate::chat::page_headers(app);
+    let peer = crate::chat::own_address(app);
+    let answer = models(State(app.clone()), ConnectInfo(peer), headers).await;
+    let Ok(body) = to_bytes(answer.into_body(), MAX_BODY).await else {
+        return Vec::new();
+    };
+    serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|list| list.get("data")?.as_array().cloned())
+        .unwrap_or_default()
+}
+
 async fn models(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): Caller,
