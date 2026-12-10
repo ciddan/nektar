@@ -1,12 +1,14 @@
 <script lang="ts">
   import BranchSwitch from './BranchSwitch.svelte'
-  import { chat, continueReply, regenerate } from './chat.svelte'
+  import { answeringHere, chat, continueReply, regenerate } from './chat.svelte'
   import CopyButton from './CopyButton.svelte'
   import DeleteMessage from './DeleteMessage.svelte'
+  import EditedMark from './EditedMark.svelte'
   import type { Msg } from './convs.svelte'
   import Icon from './Icon.svelte'
   import Markdown from './Markdown.svelte'
   import { isHtmlPage, splitFences } from './markdown'
+  import MessageEditor from './MessageEditor.svelte'
   import { openPreview } from './preview.svelte'
   import Reasoning from './Reasoning.svelte'
   import { fmt, host, nf, webUrl } from './util'
@@ -25,6 +27,9 @@
   const pages = $derived(splitFences(msg.content).filter(isHtmlPage))
   const pageName = (k: number) => (pages.length > 1 ? `page-${k + 1}.html` : 'page.html')
   const kilobytes = (text: string) => fmt(new Blob([text]).size / 1024) + ' KB'
+
+  /** the reply's text is being edited, in place of the reply */
+  let editing = $state(false)
 </script>
 
 <div class="msg-asst" class:live={streaming}>
@@ -78,7 +83,11 @@
     </div>
   {/if}
 
-  <Markdown text={msg.content} sources={msg.sources} {streaming} />
+  {#if editing}
+    <MessageEditor {msg} onclose={() => (editing = false)} />
+  {:else}
+    <Markdown text={msg.content} sources={msg.sources} {streaming} />
+  {/if}
 
   {#each pages as page, k (k)}
     <div class="artifact-card">
@@ -125,10 +134,16 @@
     </details>
   {/if}
 
-  {#if !streaming}
+  {#if !streaming && !editing}
     <div class="msg-actions">
       <BranchSwitch {msg} {siblings} />
       <CopyButton text={msg.content} title="Copy reply" />
+      <button
+        class="btn-icon"
+        title={answeringHere() ? 'Nektar is answering in this chat' : 'Edit the reply'}
+        disabled={answeringHere()}
+        onclick={() => (editing = true)}><Icon name="edit" size="sm" /></button
+      >
       {#if last}
         <button
           class="btn-icon"
@@ -138,6 +153,7 @@
         >
       {/if}
       <DeleteMessage {msg} />
+      <EditedMark when={msg.edited} />
     </div>
     {#if s}
       <div class="msg-stats">

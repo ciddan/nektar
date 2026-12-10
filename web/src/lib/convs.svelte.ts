@@ -84,6 +84,8 @@ export interface Msg {
   /** The skills loaded for this reply, as they were then: the model is sent them again with the
    * conversation's later turns, and after a summary in its system prompt. */
   skills?: UsedSkill[]
+  /** when its text was last edited, in milliseconds */
+  edited?: number
 }
 
 export interface ConvSummary {
@@ -409,6 +411,33 @@ export function deleteMessage(conv: Conv, m: Msg) {
   Object.assign(conv, splitBranch(kept, shown))
   conv.updated = Date.now()
   save(conv, () => removeMessage(conv.id, m.id))
+}
+
+/** Saves a message's text, edited, in its place. Its pictures and documents stay. */
+export function editMessage(conv: Conv, m: Msg, text: string) {
+  if (!conv.messages.includes(m) || text === m.content) return
+  m.content = text
+  m.edited = Date.now()
+  conv.updated = m.edited
+  const summary = summaryOf(conv)
+  const message = $state.snapshot(m)
+  save(conv, async () => {
+    await putConversation(summary)
+    await putMessage(conv.id, message)
+  })
+}
+
+/** Starts a branch beside question `m`, with `text` in its place and its pictures and documents:
+ * the shown branch ends with the new question, and the messages from `m` on become another
+ * branch. Answers the new question, which is saved with its reply. */
+export function branchQuestion(conv: Conv, m: Msg, text: string): Msg | undefined {
+  const at = conv.messages.indexOf(m)
+  if (at < 0 || m.role !== 'user') return
+  conv.branches.push(...conv.messages.splice(at))
+  const { images, docs, summary } = m
+  const question = newMsg(conv, { role: 'user', content: text, images, docs, summary })
+  conv.messages.push(question)
+  return question
 }
 
 /** Sets the shown branch's last reply aside, as another branch, for one written again. */

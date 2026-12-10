@@ -11,6 +11,7 @@ import {
   tokensUsed,
 } from './context.svelte'
 import {
+  branchQuestion,
   keepCur,
   newConv,
   newMsg,
@@ -418,6 +419,15 @@ export async function submit(text: string, extra?: Pick<Msg, 'images' | 'docs'>)
   await generate(false, cur.messages.length - 1)
 }
 
+/** Sends question `m` again with `text` in its place, as a new branch beside it, and streams the
+ * answer. */
+export async function sendEdited(m: Msg, text: string) {
+  const cur = store.cur
+  if (chat.busy || store.loading || !settings.model || !cur) return
+  if (!branchQuestion(cur, m, text)) return
+  await generate(false, cur.messages.length - 1)
+}
+
 /** Has a reply that was cut off go on, in the same message. */
 export async function continueReply() {
   const cur = store.cur
@@ -679,7 +689,8 @@ async function generate(cont: boolean, start: number) {
   abort = null
   saveTurn(cur, saveFrom)
   store.answering = null
-  // a first reply names the conversation, unless the user already has
-  if (start === 0 && a.finish === 'stop' && cur.title === given)
+  // a first reply names the conversation, unless the user already has; a first question sent
+  // again keeps the name
+  if (start === 0 && !cur.branches.length && a.finish === 'stop' && cur.title === given)
     void nameConversation(cur, model, given)
 }

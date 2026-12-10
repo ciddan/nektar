@@ -101,10 +101,14 @@ test('a reply written again takes the old one’s place, which is kept as a bran
 
   // both replies follow the question; the new one is shown, after a reload too
   await expect.poll(async () => (await savedMessages(app, 'hello')).length).toBe(3)
-  const [question, ...replies] = (await savedMessages(app, 'hello')) as {
+  // a question and its reply can be saved in the same millisecond: they are told apart by role
+  const saved = (await savedMessages(app, 'hello')) as {
     id: string
     parent: string | null
+    role: string
   }[]
+  const question = saved.find((m) => m.role === 'user')
+  const replies = saved.filter((m) => m.role === 'assistant')
   expect(replies.map((r) => r.parent)).toEqual([question!.id, question!.id])
   await page.reload()
   await openConversation(page, 'hello')

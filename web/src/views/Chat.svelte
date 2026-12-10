@@ -4,6 +4,8 @@
   import BranchSwitch from '../lib/BranchSwitch.svelte'
   import CopyButton from '../lib/CopyButton.svelte'
   import DeleteMessage from '../lib/DeleteMessage.svelte'
+  import EditedMark from '../lib/EditedMark.svelte'
+  import MessageEditor from '../lib/MessageEditor.svelte'
   import {
     addDocs,
     addFiles,
@@ -43,6 +45,8 @@
   /** the messages beside each other, as branches, by the message they follow */
   const siblings = $derived(store.cur ? siblingsByParent(store.cur) : new Map<string, Msg[]>())
   const siblingsOf = (m: Msg) => siblings.get(m.parent ?? '') ?? [m]
+  /** the question whose text is being edited, in place */
+  let editing = $state<string | null>(null)
   const canSend = $derived(!chat.busy && !store.loading && !stillReading() && (text.trim().length > 0 || hasAttachments()))
 
   const ELSEWHERE = 'Nektar is still answering in another chat.'
@@ -179,6 +183,7 @@
   $effect(() => {
     void store.cur?.id
     enlarged = null
+    editing = null
     stickToEnd = true
     requestAnimationFrame(toEnd)
   })
@@ -231,7 +236,7 @@
       {#if m.summary}<SummaryDivider summary={m.summary} />{/if}
       {#if m.role === 'user'}
         <div class="turn-user">
-        <div class="msg-user">
+        <div class="msg-user" class:msg-user--editing={editing === m.id}>
           {#if m.docs?.length}
             <div class="msgdocs">
               {#each m.docs as d, k (k)}
@@ -251,15 +256,26 @@
               ><img use:storedImage={hash} alt="Attached" /></button
             >
           {/each}
-          {#if m.content}<div class="msg-user__text">{m.content}</div>{/if}
+          {#if editing === m.id}
+            <MessageEditor msg={m} onclose={() => (editing = null)} />
+          {:else if m.content}<div class="msg-user__text">{m.content}</div>{/if}
         </div>
-        <div class="msg-user__actions">
-          <BranchSwitch msg={m} siblings={siblingsOf(m)} />
-          <span class="on-hover">
-            <CopyButton text={m.content} title="Copy message" />
-            <DeleteMessage msg={m} />
-          </span>
-        </div>
+        {#if editing !== m.id}
+          <div class="msg-user__actions">
+            <EditedMark when={m.edited} />
+            <BranchSwitch msg={m} siblings={siblingsOf(m)} />
+            <span class="on-hover">
+              <CopyButton text={m.content} title="Copy message" />
+              <button
+                class="btn-icon"
+                title={answeringHere() ? 'Nektar is answering in this chat' : 'Edit the message'}
+                disabled={answeringHere()}
+                onclick={() => (editing = m.id)}><Icon name="edit" size="sm" /></button
+              >
+              <DeleteMessage msg={m} />
+            </span>
+          </div>
+        {/if}
         </div>
       {:else}
         <AssistantMessage
@@ -509,6 +525,15 @@
   }
   .msg-user__text {
     white-space: pre-wrap;
+  }
+  .msg-user--editing {
+    width: 85%;
+  }
+  @media (max-width: 700px) {
+    .msg-user--editing {
+      width: 100%;
+      max-width: 100%;
+    }
   }
   .msgimg {
     display: block;

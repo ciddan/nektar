@@ -62,6 +62,48 @@ export async function savedMessages(base: string, title: string) {
   return (await detail.json()).messages as object[]
 }
 
+/** A line of messages: a bird asked for and named, a summary of an earlier talk on the answer,
+ * then a second question and its answer. */
+export async function seedLine(base: string) {
+  const path = '/conversations/line'
+  await storeRequest(base, path, 'PUT', {
+    title: 'Line',
+    created: 1,
+    updated: 1,
+    promptId: null,
+    leaf: 'a2',
+  })
+  const messages = [
+    ['q1', null, 'user', 'Name a bird', undefined],
+    ['a1', 'q1', 'assistant', 'A robin.', 'They talked about gardens.'],
+    ['q2', 'a1', 'user', 'Another', undefined],
+    ['a2', 'q2', 'assistant', 'A wren.', undefined],
+  ] as const
+  for (const [k, [id, parent, role, content, summary]] of messages.entries()) {
+    await storeRequest(base, `${path}/messages/${id}`, 'PUT', {
+      parent,
+      created: 10 + k,
+      role,
+      content,
+      ...(summary ? { summary } : {}),
+    })
+  }
+}
+
+export const savedLine = async (base: string) =>
+  (await (await storeRequest(base, '/conversations/line')).json()) as {
+    leaf: string | null
+    messages: {
+      id: string
+      parent: string | null
+      role: string
+      content: string
+      summary?: string
+      edited?: number
+      images?: string[]
+    }[]
+  }
+
 export async function send(page: Page, text: string) {
   const box = page.getByPlaceholder('Write a message...')
   await box.fill(text)

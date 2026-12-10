@@ -1,6 +1,15 @@
 // A conversation's branches: replies written again and questions sent again, beside each other.
 import { expect, test } from './fixtures'
-import { TEXT_MODEL, chooseModel, lastReply, openConversation, send, storeRequest } from './helpers'
+import {
+  TEXT_MODEL,
+  chooseModel,
+  lastReply,
+  openConversation,
+  savedLine,
+  seedLine,
+  send,
+  storeRequest,
+} from './helpers'
 
 /** A conversation whose first question was sent twice, and whose second question was answered
  * twice: the shown branch ends with the second answer. */
@@ -77,40 +86,6 @@ test('the switcher shows each branch, keeps the one chosen, and the model is sen
   const sent = flm.last.messages.map((m) => m.content)
   expect(sent).toEqual(['Name a fish', 'A trout.', 'Another', 'A perch.', 'One more'])
 })
-
-/** A line of messages: a bird asked for and named, a summary of an earlier talk on the answer,
- * then a second question and its answer. */
-async function seedLine(base: string) {
-  const path = '/conversations/line'
-  await storeRequest(base, path, 'PUT', {
-    title: 'Line',
-    created: 1,
-    updated: 1,
-    promptId: null,
-    leaf: 'a2',
-  })
-  const messages = [
-    ['q1', null, 'user', 'Name a bird', undefined],
-    ['a1', 'q1', 'assistant', 'A robin.', 'They talked about gardens.'],
-    ['q2', 'a1', 'user', 'Another', undefined],
-    ['a2', 'q2', 'assistant', 'A wren.', undefined],
-  ] as const
-  for (const [k, [id, parent, role, content, summary]] of messages.entries()) {
-    await storeRequest(base, `${path}/messages/${id}`, 'PUT', {
-      parent,
-      created: 10 + k,
-      role,
-      content,
-      ...(summary ? { summary } : {}),
-    })
-  }
-}
-
-const savedLine = async (base: string) =>
-  (await (await storeRequest(base, '/conversations/line')).json()) as {
-    leaf: string | null
-    messages: { id: string; parent: string | null; summary?: string }[]
-  }
 
 test('a deleted message goes alone: the ones after it stay, with its summary', async ({
   page,
