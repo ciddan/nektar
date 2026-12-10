@@ -13,6 +13,7 @@
   import Sidebar from './lib/Sidebar.svelte'
   import Sprite from './lib/Sprite.svelte'
   import TopBar from './lib/TopBar.svelte'
+  import { viewport } from './lib/viewport.svelte'
   import Chat from './views/Chat.svelte'
   import Models from './views/Models.svelte'
   import Monitor from './views/Monitor.svelte'
@@ -23,15 +24,12 @@
   let navOpen = $state(false)
   const toggleNav = () => (navOpen = !navOpen)
 
-  /** A phone's width: the conversation list covers the page instead of pushing it aside. */
-  const NARROW = '(max-width: 700px)'
-  let narrow = $state(matchMedia(NARROW).matches)
-
-  // there, choosing a conversation or another view closes the list
+  // At a phone's width the conversation list covers the page instead of pushing it aside, and
+  // choosing a conversation or another view closes it
   $effect(() => {
     void store.cur?.id
     void route.view
-    if (narrow) navOpen = false
+    if (viewport.narrow) navOpen = false
   })
 
   if (!store.cur) newConv()
@@ -40,13 +38,6 @@
   $effect(() => {
     void store.cur?.id
     closePreview()
-  })
-
-  onMount(() => {
-    const query = matchMedia(NARROW)
-    const follow = () => (narrow = query.matches)
-    query.addEventListener('change', follow)
-    return () => query.removeEventListener('change', follow)
   })
 
   onMount(() => {
@@ -79,7 +70,7 @@
 >
   <Rail />
   <Sidebar onclose={toggleNav} />
-  {#if narrow && navOpen}
+  {#if viewport.narrow && navOpen}
     <button class="nav-backdrop" aria-label="Close the conversations" onclick={toggleNav}></button>
   {/if}
   <main class="main">
@@ -137,14 +128,17 @@
       grid-template-columns: var(--rail) 0 minmax(0, 1fr) 0;
     }
   }
-  /* A phone's width (NARROW): the page takes all of it. The rail and the conversation list
-     slide in together over it, as one drawer, from the page's button for them. */
+  /* A phone's width (viewport.svelte.ts): the page takes all of it. The rail and the conversation
+     list slide in together over it, as one drawer, from the page's button for them. The columns
+     don't slide here: a window narrowed to this width with the list open would otherwise squeeze
+     the page to almost nothing while the list's column shrank away. */
   @media (max-width: 700px) {
     .app,
     .app[data-nav='open'],
     .app[data-preview='open'],
     .app[data-nav='open'][data-preview='open'] {
       grid-template-columns: 0 0 minmax(0, 1fr) 0;
+      transition: none;
     }
     .app :global(.rail),
     .app :global(.nav) {

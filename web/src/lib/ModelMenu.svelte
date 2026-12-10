@@ -1,5 +1,6 @@
 <script lang="ts">
-  // The installed models, to pick one. Shown under the empty chat's picker and under the top bar's chip.
+  // The installed models, to pick one. Shown under the empty chat's picker, under the top bar's chip,
+  // and in the chat's settings sheet on a phone (ChatSheet.svelte).
   // With models on more than one runner, each runner's are under its own heading.
   import type { Model, Runner } from './api'
   import { engine, modelName } from './engine.svelte'
@@ -8,7 +9,12 @@
   import { settings } from './settings.svelte'
   import { nf } from './util'
 
-  let { open, top = false, onpick }: { open: boolean; top?: boolean; onpick: () => void } = $props()
+  let {
+    open,
+    top = false,
+    sheet = false,
+    onpick,
+  }: { open: boolean; top?: boolean; sheet?: boolean; onpick: () => void } = $props()
 
   const modelsOf = (key: Runner) => engine.models.filter((m) => (m.runner ?? 'flm') === key)
   const groups = $derived.by(() => {
@@ -44,7 +50,7 @@
   }
 </script>
 
-<div class="menu" class:menu--top={top} class:open>
+<div class="menu" class:menu--top={top} class:menu--sheet={sheet} class:open>
   {#if !engine.online}
     <div class="menu__foot" style="border:0;margin:0">
       <span>flm serve is not answering</span>

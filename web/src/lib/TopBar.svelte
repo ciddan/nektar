@@ -1,7 +1,9 @@
 <script lang="ts">
   import { answeringHere, chat, type Phase } from './chat.svelte'
+  import ChatSheet from './ChatSheet.svelte'
   import { modelName } from './engine.svelte'
-  import ContextMeter from './ContextMeter.svelte'
+  import ContextMeter, { contextUse } from './ContextMeter.svelte'
+  import ContextRing from './ContextRing.svelte'
   import ConversationTitle from './ConversationTitle.svelte'
   import { store } from './convs.svelte'
   import ExportMenu from './ExportMenu.svelte'
@@ -11,10 +13,13 @@
   import { route } from './router.svelte'
   import { settings } from './settings.svelte'
   import { fmt, nf } from './util'
+  import { viewport } from './viewport.svelte'
 
   let { ontogglenav }: { ontogglenav: () => void } = $props()
 
   let menuOpen = $state(false)
+  /** the chat's settings sheet, on a phone */
+  let sheetOpen = $state(false)
 
   // a conversation with something in it can be renamed and exported
   const conv = $derived(route.view === 'chat' && store.cur?.messages.length ? store.cur : null)
@@ -35,6 +40,12 @@
     stopped: { s: 'idle', text: 'Stopped' },
   }
   const pill = $derived(PILL[chat.phase])
+  const use = $derived(conv && contextUse(conv))
+
+  // the sheet belongs to its conversation, and to a phone's width
+  $effect(() => {
+    if (!conv || !viewport.narrow) sheetOpen = false
+  })
 
   // while a reply streams the counts tick every quarter second; after it, the last turn's stats
   let now = $state(performance.now())
@@ -52,62 +63,90 @@
 
 <svelte:window onclick={() => (menuOpen = false)} />
 
-<header class="top">
+<!-- what the reply is doing, with its numbers: in the bar, or in the phone's sheet -->
+{#snippet stats()}
+  {#if answeringHere()}
+    {#if chat.tFirst}
+      <span title="Live estimate: counts the pieces of text received"><b>~{nf(chat.tokens)}</b> tokens</span>
+      <span><b>{liveTps ? '~' + fmt(liveTps) : '-'}</b> tok/s</span>
+    {:else if chat.phase === 'waiting'}
+      <span>ComfyUI has the GPU · <b>{fmt((now - chat.t0) / 1000)} s</b></span>
+    {:else if chat.phase === 'loading'}
+      <span>loading the model · <b>{fmt((now - chat.tLoad) / 1000)} s</b></span>
+    {:else if chat.phase === 'summarizing'}
+      <span>summarizing the earlier messages · <b>{fmt((now - chat.t0) / 1000)} s</b></span>
+    {:else}
+      <span>reading the prompt · <b>{fmt((now - chat.tRead) / 1000)} s</b></span>
+    {/if}
+  {:else if last}
+    <span><b>{nf((last.prompt ?? 0) + (last.out ?? 0))}</b> tokens</span>
+    {#if last.pps}<span><b>{fmt(last.pps)}</b> pp/s</span>{/if}
+    <span><b>{last.tps ? (last.approx ? '~' : '') + fmt(last.tps) : '-'}</b> tok/s</span>
+  {/if}
+{/snippet}
+
+<header class="top" class:top--phone={viewport.narrow}>
   <button class="btn-icon" title="Conversations" onclick={ontogglenav}><Icon name="panel" /></button>
-  <span class="top__brand">Nektar</span><span class="top__sep"></span>
+  {#if viewport.narrow}
+    <!-- the pill's dot, without its words, while Nektar answers -->
+    {#if route.view === 'chat' && pill.s !== 'idle'}
+      <span class="dot" data-s={pill.s} role="img" aria-label={pill.text} title={pill.text}></span>
+    {/if}
+  {:else}
+    <span class="top__brand">Nektar</span><span class="top__sep"></span>
+  {/if}
   {#if conv}
     <ConversationTitle {title} />
   {:else}
     <span class="top__title">{title}</span>
   {/if}
   <span class="top__spacer"></span>
-  {#if conv}
-    <ExportMenu {conv} />
-    <span class="top__model">
+  {#if viewport.narrow}
+    {#if conv && use}
       <button
-        class="chip"
-        aria-label={'Model: ' + (settings.model ? modelName(settings.model) : 'Choose a model')}
-        aria-expanded={menuOpen}
-        title={settings.model ? modelName(settings.model) : 'Choose a model'}
-        onclick={(e) => {
-          e.stopPropagation()
-          menuOpen = !menuOpen
-        }}
+        class="chat-settings"
+        class:full={use.full}
+        aria-label="Chat settings"
+        aria-haspopup="dialog"
+        aria-expanded={sheetOpen}
+        title={use.size ? `Context: ${Math.round(use.share * 100)}% in use` : 'Chat settings'}
+        onclick={() => (sheetOpen = true)}
       >
-        <Icon name="chip" size="sm" /><span>{settings.model ? modelName(settings.model) : 'Choose a model'}</span><Icon
-          name="chev"
-          size="sm"
-        />
+        {#if use.size}<ContextRing share={use.share} />{:else}<Icon name="gear" size="sm" />{/if}
+        <Icon name="chev" size="sm" />
       </button>
-      <ModelMenu open={menuOpen} top onpick={() => (menuOpen = false)} />
-    </span>
-    <PromptPicker top />
-  {/if}
-  {#if conv}<ContextMeter {conv} />{/if}
-  <span class="pill" data-s={pill.s}><i></i><span>{pill.text}</span></span>
-  <span class="top__meta chat-only">
-    {#if answeringHere()}
-      {#if chat.tFirst}
-        <span title="Live estimate: counts the pieces of text received"><b>~{nf(chat.tokens)}</b> tokens</span>
-        <span><b>{liveTps ? '~' + fmt(liveTps) : '-'}</b> tok/s</span>
-      {:else}
-        {#if chat.phase === 'waiting'}
-          <span>ComfyUI has the GPU · <b>{fmt((now - chat.t0) / 1000)} s</b></span>
-        {:else if chat.phase === 'loading'}
-          <span>loading the model · <b>{fmt((now - chat.tLoad) / 1000)} s</b></span>
-        {:else if chat.phase === 'summarizing'}
-          <span>summarizing the earlier messages · <b>{fmt((now - chat.t0) / 1000)} s</b></span>
-        {:else}
-          <span>reading the prompt · <b>{fmt((now - chat.tRead) / 1000)} s</b></span>
-        {/if}
-      {/if}
-    {:else if last}
-      <span><b>{nf((last.prompt ?? 0) + (last.out ?? 0))}</b> tokens</span>
-      {#if last.pps}<span><b>{fmt(last.pps)}</b> pp/s</span>{/if}
-      <span><b>{last.tps ? (last.approx ? '~' : '') + fmt(last.tps) : '-'}</b> tok/s</span>
     {/if}
-  </span>
+  {:else}
+    {#if conv}
+      <ExportMenu {conv} />
+      <span class="top__model">
+        <button
+          class="chip"
+          aria-label={'Model: ' + (settings.model ? modelName(settings.model) : 'Choose a model')}
+          aria-expanded={menuOpen}
+          title={settings.model ? modelName(settings.model) : 'Choose a model'}
+          onclick={(e) => {
+            e.stopPropagation()
+            menuOpen = !menuOpen
+          }}
+        >
+          <Icon name="chip" size="sm" /><span>{settings.model ? modelName(settings.model) : 'Choose a model'}</span><Icon
+            name="chev"
+            size="sm"
+          />
+        </button>
+        <ModelMenu open={menuOpen} top onpick={() => (menuOpen = false)} />
+      </span>
+      <PromptPicker top />
+      <ContextMeter {conv} />
+    {/if}
+    <span class="pill" data-s={pill.s}><i></i><span>{pill.text}</span></span>
+    <span class="top__meta chat-only">{@render stats()}</span>
+  {/if}
 </header>
+{#if sheetOpen && conv}
+  <ChatSheet {conv} {stats} onclose={() => (sheetOpen = false)} />
+{/if}
 
 <style>
   .top {
@@ -185,28 +224,33 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
-  .pill i {
+  .pill i,
+  .dot {
     width: 8px;
     height: 8px;
     border-radius: 50%;
     background: var(--ink-muted);
   }
   /* a model loading: neutral, as it isn't the model's work yet */
-  .pill[data-s='loading'] i {
+  .pill[data-s='loading'] i,
+  .dot[data-s='loading'] {
     background: var(--ink-soft);
     box-shadow: 0 0 0 4px var(--line);
     animation: pulse 1.4s infinite;
   }
-  .pill[data-s='reading'] i {
+  .pill[data-s='reading'] i,
+  .dot[data-s='reading'] {
     background: var(--info);
     box-shadow: 0 0 0 4px var(--info-tint);
   }
-  .pill[data-s='gen'] i {
+  .pill[data-s='gen'] i,
+  .dot[data-s='gen'] {
     background: var(--accent);
     box-shadow: 0 0 0 4px var(--accent-tint);
     animation: pulse 1.4s infinite;
   }
-  .pill[data-s='tool'] i {
+  .pill[data-s='tool'] i,
+  .dot[data-s='tool'] {
     background: var(--violet);
     box-shadow: 0 0 0 4px var(--violet-tint);
   }
@@ -255,6 +299,57 @@
       display: none;
     }
   }
+  /* A phone's width: the button for the conversations, the title, and the button for the chat's
+     settings (ChatSheet.svelte), each a thumb's size. The title gives way first; while it is
+     renamed, it has the whole bar. */
+  .top--phone {
+    gap: 6px;
+    height: 56px;
+    padding: 0 8px;
+  }
+  .top--phone .btn-icon {
+    width: 40px;
+    height: 40px;
+    flex: none;
+  }
+  .top--phone :global(.top__title) {
+    flex: 0 1 auto;
+    line-height: 40px;
+  }
+  .top--phone :global(.title-button) {
+    padding: 0 4px;
+  }
+  .top--phone :global(.rename) {
+    flex: 1;
+  }
+  .top--phone:has(:global(.rename)) :is(.btn-icon, .dot, .top__spacer, .chat-settings) {
+    display: none;
+  }
+  .dot {
+    flex: none;
+    margin: 0 2px 0 4px;
+    border-radius: 50%;
+  }
+  .chat-settings {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 40px;
+    flex: none;
+    padding: 0 9px 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: var(--surface);
+    color: var(--ink-muted);
+    cursor: pointer;
+  }
+  .chat-settings.full {
+    color: var(--warn-text);
+  }
+  .chat-settings :global(.ic) {
+    color: var(--ink-muted);
+  }
+
   .top__meta {
     font-size: 12.5px;
     color: var(--ink-muted);

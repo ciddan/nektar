@@ -1,9 +1,20 @@
 // Nektar on a phone: the page installs as an app and takes the phone's whole width. The rail and
 // the conversation list slide in over it as one drawer, the message box keeps its send button
 // however narrow, a wide table scrolls in its own frame, and a touchscreen's Enter makes a new
-// line, since its keyboard has no Shift+Enter.
+// line, since its keyboard has no Shift+Enter. The top bar keeps the title and one button, which
+// opens the chat's settings in a sheet from the bottom.
+import { readFile } from 'node:fs/promises'
+import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
-import { TEXT_MODEL, chooseModel, lastReply, seedConversations } from './helpers'
+import {
+  TEXT_MODEL,
+  VISION_MODEL,
+  chooseModel,
+  lastReply,
+  seedConversations,
+  send,
+  storeRequest,
+} from './helpers'
 
 const PHONE = { width: 375, height: 812 }
 /** a folding phone's cover screen, about what a phone leaves with its text made bigger */
@@ -137,8 +148,8 @@ test.describe('on a small phone', () => {
     const box = page.getByPlaceholder('Write a message...')
     await box.fill('A long message written on a phone, long enough to wrap over several lines.')
     const composer = (await page.locator('.composer').boundingBox())!
-    const send = (await page.getByRole('button', { name: 'Send' }).boundingBox())!
-    expect(send.x + send.width).toBeLessThanOrEqual(composer.x + composer.width)
+    const sendButton = (await page.getByRole('button', { name: 'Send' }).boundingBox())!
+    expect(sendButton.x + sendButton.width).toBeLessThanOrEqual(composer.x + composer.width)
     expect(composer.x + composer.width).toBeLessThanOrEqual(SMALL_PHONE.width)
     expect(await box.evaluate((t) => t.scrollWidth <= t.clientWidth)).toBe(true)
     // A text field's own width, about 20 characters, is wider in Chrome on Android than here,
@@ -163,4 +174,178 @@ test.describe('on a touchscreen', () => {
     await page.getByRole('button', { name: 'Send' }).click()
     await expect(lastReply(page).locator('.md')).not.toBeEmpty()
   })
+})
+
+const LONG_TITLE = 'Planning the spring trip to Lofoten, and the ferry times from Bodø in April'
+
+/** A conversation with a long title, filling about 80% of the fake model's context, with a
+ * system prompt to pick; opened at the page's width. */
+async function openLongChat(page: Page, app: string) {
+  await chooseModel(app, TEXT_MODEL)
+  await storeRequest(app, '/prompts/planner', 'PUT', {
+    name: 'Careful travel planner',
+    text: 'You plan trips with care.',
+    updated: 1,
+  })
+  await seedConversations(app, [
+    {
+      id: 'trip',
+      title: LONG_TITLE,
+      created: 1,
+      // about 6,700 tokens each, by the page's guess
+      messages: [1, 2, 3, 4].flatMap((n) => [
+        { role: 'user', content: `Question ${n}: ` + 'grow '.repeat(4000) },
+        { role: 'assistant', content: `Answer ${n}`, finish: 'stop' },
+      ]),
+    },
+  ])
+  await page.goto(app)
+  await page.getByTitle('Conversations').click()
+  await page.locator('.navsession', { hasText: LONG_TITLE }).click()
+}
+
+type Box = { x: number; y: number; width: number; height: number } | null
+
+/** Something that must be on screen, whole, and big enough for a thumb. */
+function onScreen(page: Page, name: string, box: Box) {
+  expect(box, name).not.toBeNull()
+  expect(box!.x, name).toBeGreaterThanOrEqual(0)
+  expect(box!.x + box!.width, name).toBeLessThanOrEqual(page.viewportSize()!.width)
+  expect(box!.height, name).toBeGreaterThanOrEqual(40)
+}
+
+for (const viewport of [PHONE, SMALL_PHONE]) {
+  test.describe(`the top bar at ${viewport.width} px`, () => {
+    test.use({ viewport })
+
+    test('keeps every control on screen and cuts the title', async ({ page, app, flm }) => {
+      flm.delay = 100
+      await openLongChat(page, app)
+      const top = page.locator('header.top')
+      const title = top.getByTitle('Rename the conversation')
+      const settings = top.getByRole('button', { name: 'Chat settings' })
+      await expect(settings).toBeVisible()
+      onScreen(page, 'Conversations', await top.getByTitle('Conversations').boundingBox())
+      onScreen(page, 'the title', await title.boundingBox())
+      onScreen(page, 'Chat settings', await settings.boundingBox())
+      // the title gives way, with "…", rather than push the button out
+      expect(await title.evaluate((t) => t.scrollWidth > t.clientWidth)).toBe(true)
+      expect(await title.evaluate((t) => getComputedStyle(t).textOverflow)).toBe('ellipsis')
+      // the context is nearly full: the button shows it in the warning colour
+      await expect(settings).toHaveClass(/full/)
+      // the wider bar's chips and export stay away
+      await expect(top.getByRole('button', { name: /^Model:/ })).toHaveCount(0)
+      await expect(top.getByTitle('Export the conversation')).toHaveCount(0)
+
+      // while Nektar answers, a dot by the title, with everything still on screen
+      await send(page, 'slow and short')
+      const dot = top.getByRole('img', { name: /Thinking|Writing|Reading the prompt|Summarizing/ })
+      await expect(dot).toBeVisible()
+      expect((await dot.boundingBox())!.x).toBeGreaterThanOrEqual(0)
+      onScreen(page, 'Chat settings', await settings.boundingBox())
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(viewport.width)
+    })
+
+    test('the sheet picks a model and a prompt, and exports', async ({ page, app }) => {
+      await openLongChat(page, app)
+      const settings = page.getByRole('button', { name: 'Chat settings' })
+      const sheet = page.getByRole('dialog', { name: 'Chat settings' })
+
+      // the model, from its list in the sheet
+      await settings.click()
+      await expect(sheet).toBeVisible()
+      onScreen(page, 'the sheet', await sheet.boundingBox())
+      await sheet.getByRole('button', { name: /Qwen3:0.6b/i }).click()
+      const models = page.getByRole('dialog', { name: 'Model' })
+      await models.getByRole('button', { name: /Hauhau/i }).click()
+      await expect(models).toBeHidden()
+      await expect
+        .poll(async () => (await (await storeRequest(app, '/settings')).json()).model)
+        .toBe(VISION_MODEL)
+
+      // the system prompt, after going back from its list once
+      await settings.click()
+      await sheet.getByRole('button', { name: /^None/ }).click()
+      const prompts = page.getByRole('dialog', { name: 'System prompt' })
+      await prompts.getByRole('button', { name: 'Back' }).click()
+      await expect(sheet).toBeVisible()
+      await sheet.getByRole('button', { name: /^None/ }).click()
+      await prompts.getByRole('button', { name: /Careful travel planner/ }).click()
+      await expect(prompts).toBeHidden()
+      await expect
+        .poll(async () => (await (await storeRequest(app, '/conversations/trip')).json()).promptId)
+        .toBe('planner')
+      await settings.click()
+      await expect(sheet.getByRole('button', { name: /Careful travel planner/ })).toBeVisible()
+
+      // and export, as Markdown
+      const download = page.waitForEvent('download')
+      await sheet.getByRole('button', { name: /Markdown/ }).click()
+      expect(await readFile(await (await download).path(), 'utf8')).toContain('Answer 4')
+      await expect(sheet).toBeHidden()
+    })
+
+    test('the sheet closes with a tap beside it, a swipe down or Escape', async ({ page, app }) => {
+      await openLongChat(page, app)
+      const settings = page.getByRole('button', { name: 'Chat settings' })
+      const sheet = page.getByRole('dialog', { name: 'Chat settings' })
+
+      await settings.click()
+      await expect(sheet).toBeVisible()
+      await page.mouse.click(viewport.width / 2, 20)
+      await expect(sheet).toBeHidden()
+      await expect(settings).toBeFocused()
+
+      // a short pull on the handle: it goes back up; a long one closes it
+      await settings.click()
+      // once it has risen, or gone back up
+      const settled = () =>
+        sheet.evaluate((s) => Promise.all(s.getAnimations().map((a) => a.finished)))
+      await settled()
+      const handle = (await sheet.locator('.sheet__handle').boundingBox())!
+      const x = handle.x + handle.width / 2
+      const y = handle.y + handle.height / 2
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      await page.mouse.move(x, y + 30, { steps: 4 })
+      await page.mouse.up()
+      await expect(sheet).toBeVisible()
+      await settled()
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      await page.mouse.move(x, y + 200, { steps: 6 })
+      await page.mouse.up()
+      await expect(sheet).toBeHidden()
+
+      await settings.click()
+      await page.keyboard.press('Escape')
+      await expect(sheet).toBeHidden()
+    })
+
+    test('the title renames on a tap, in the whole bar', async ({ page, app }) => {
+      await openLongChat(page, app)
+      await page.getByTitle('Rename the conversation').click()
+      const field = page.getByRole('textbox', { name: 'Conversation title' })
+      await expect(field).toBeFocused()
+      await expect(page.getByRole('button', { name: 'Chat settings' })).toBeHidden()
+      expect((await field.boundingBox())!.width).toBeGreaterThan(viewport.width - 40)
+      await field.fill('Lofoten')
+      await field.press('Enter')
+      await expect(page.getByTitle('Rename the conversation')).toHaveText('Lofoten')
+      await expect(page.getByRole('button', { name: 'Chat settings' })).toBeVisible()
+    })
+  })
+}
+
+test('a window narrowed to a phone with the list open gives the page all of it at once', async ({
+  page,
+  app,
+}) => {
+  await page.setViewportSize({ width: 1200, height: 800 })
+  await page.goto(app)
+  await page.getByTitle('Conversations').click()
+  await expect(page.getByRole('complementary', { name: 'Conversations' })).toBeVisible()
+  await page.setViewportSize(PHONE)
+  // not squeezed while the list's column slides away
+  expect((await page.locator('main.main').boundingBox())!.width).toBe(PHONE.width)
 })
