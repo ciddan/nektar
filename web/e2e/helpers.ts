@@ -145,6 +145,52 @@ export function png(width = 4, height = 4, rgb = [231, 102, 36]): Buffer {
   ])
 }
 
+/** A small PNG carrying ComfyUI's graphs as SaveImage writes them, a tEXt chunk for each (name,
+ * a zero byte, the JSON); with `kind` "comf", as its animated PNG node does. */
+export function comfyPng(graphs: Record<string, unknown>, kind = 'tEXt'): Buffer {
+  const picture = png(8, 8)
+  const afterHeader = 8 + 25
+  const chunks = Object.entries(graphs).map(([name, graph]) =>
+    pngChunk(kind, Buffer.from(`${name}\0${JSON.stringify(graph)}`, 'latin1')),
+  )
+  return Buffer.concat([picture.subarray(0, afterHeader), ...chunks, picture.subarray(afterHeader)])
+}
+
+/** A WebP's container holding only EXIF, with ComfyUI's graphs as its WebP node writes them:
+ * "prompt:<json>" in the Model tag, "workflow:<json>" in Make. No picture: for a model that doesn't
+ * read them. */
+export function comfyWebp(graphs: { prompt?: unknown; workflow?: unknown }): Buffer {
+  const tags = { prompt: 0x0110, workflow: 0x010f }
+  const values = Object.entries(graphs).map(([name, graph]) => ({
+    tag: tags[name as keyof typeof tags],
+    text: Buffer.from(`${name}:${JSON.stringify(graph)}\0`),
+  }))
+  // a little-endian TIFF header, then one IFD of ASCII tags, then their text
+  const ifdSize = 2 + values.length * 12 + 4
+  const ifd = Buffer.alloc(ifdSize)
+  ifd.writeUInt16LE(values.length)
+  let offset = 8 + ifdSize
+  values.forEach(({ tag, text }, i) => {
+    const entry = 2 + i * 12
+    ifd.writeUInt16LE(tag, entry)
+    ifd.writeUInt16LE(2, entry + 2) // ASCII
+    ifd.writeUInt32LE(text.length, entry + 4)
+    ifd.writeUInt32LE(offset, entry + 8)
+    offset += text.length
+  })
+  const header = Buffer.from([0x49, 0x49, 42, 0, 8, 0, 0, 0])
+  const exif = Buffer.concat([header, ifd, ...values.map((v) => v.text)])
+  const chunk = Buffer.alloc(8)
+  chunk.write('EXIF', 0, 'ascii')
+  chunk.writeUInt32LE(exif.length, 4)
+  const padding = Buffer.alloc(exif.length % 2)
+  const riff = Buffer.alloc(12)
+  riff.write('RIFF', 0, 'ascii')
+  riff.writeUInt32LE(4 + chunk.length + exif.length + padding.length, 4)
+  riff.write('WEBP', 8, 'ascii')
+  return Buffer.concat([riff, chunk, exif, padding])
+}
+
 /** A PDF of `pages`: a page with text shows it in Helvetica; an empty one is blank, as a scan
  * with no text reads. */
 export function pdf(pages: string[]): Buffer {
