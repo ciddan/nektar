@@ -12,8 +12,9 @@ export interface TurnSettings {
   maxTokens: number | null
 }
 
-/** What a turn does: a new question's reply; "Summarize now", the summary kept on its message;
- * or a summary of what comes before `message`, for a fork. */
+/** What a turn does: a new question's reply (or an edited one's); a reply written again; a reply
+ * that was cut off going on; "Summarize now", the summary kept on its message; or a summary of
+ * what comes before `message`, for a fork. */
 export type TurnStart = { conversation: ConvSummary; settings: TurnSettings } & (
   | {
       kind: 'send'
@@ -23,6 +24,14 @@ export type TurnStart = { conversation: ConvSummary; settings: TurnSettings } & 
       /** the skill the user chose, by id */
       skill: string | null
     }
+  | {
+      kind: 'again'
+      /** the question answered again */
+      asked: string
+      reply: string
+    }
+  /** `reply`: the reply that goes on */
+  | { kind: 'continue'; reply: string }
   | { kind: 'compact' }
   | { kind: 'summary'; message: string }
 )

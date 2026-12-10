@@ -427,6 +427,76 @@ impl Store {
         Ok(branch(&mut messages, Some(&question_id)))
     }
 
+    /// Keeps the conversation's prompt as the page has it when a turn starts in it.
+    fn set_prompt(&self, entry: &Conversation) -> Result<()> {
+        let count = self.connect()?.execute(
+            "UPDATE conversations SET prompt_id = ?1 WHERE id = ?2",
+            params![entry.prompt_id, entry.id],
+        )?;
+        if count == 0 {
+            return Err(Error::Missing("Conversation not found."));
+        }
+        Ok(())
+    }
+
+    /// Makes `leaf` the end of the conversation's shown branch; answers the branch to `to`.
+    fn lead_to(&self, id: &str, leaf: &str, to: &str) -> Result<Vec<Message>> {
+        self.connect()?.execute(
+            "UPDATE conversations SET leaf_id = ?1 WHERE id = ?2",
+            params![leaf, id],
+        )?;
+        let (_, mut messages) = self.conversation(id)?;
+        Ok(branch(&mut messages, Some(to)))
+    }
+
+    /// A reply to be written again, beside the question's others: saved, empty, as the shown
+    /// branch's end. Answers the branch to the question.
+    pub fn start_again(&self, entry: &Conversation, reply: Message) -> Result<Vec<Message>> {
+        self.set_prompt(entry)?;
+        let (_, messages) = self.conversation(&entry.id)?;
+        if messages.iter().any(|m| m.id == reply.id) {
+            return Err(Error::Invalid("That message is already saved."));
+        }
+        let Some(question) = reply.parent.clone() else {
+            return Err(Error::Invalid("A reply answers a question."));
+        };
+        if !messages
+            .iter()
+            .any(|m| m.id == question && m.role == "user")
+        {
+            return Err(Error::Invalid("A reply answers a question."));
+        }
+        let reply_id = reply.id.clone();
+        self.save_message(&entry.id, reply)?;
+        self.lead_to(&entry.id, &reply_id, &question)
+    }
+
+    /// The reply ending the shown branch, cut off, to go on: its text without the space at its
+    /// end, no longer finished, saved so. Answers the branch to it, and it.
+    pub fn start_continue(
+        &self,
+        entry: &Conversation,
+        reply: &str,
+    ) -> Result<(Vec<Message>, Message)> {
+        self.set_prompt(entry)?;
+        let (conversation, messages) = self.conversation(&entry.id)?;
+        if conversation.leaf.as_deref() != Some(reply) {
+            return Err(Error::Invalid("Only the last reply can go on."));
+        }
+        let Some(mut message) = messages
+            .into_iter()
+            .find(|m| m.id == reply && m.role == "assistant")
+        else {
+            return Err(Error::Invalid("Only a reply can go on."));
+        };
+        message.content.truncate(message.content.trim_end().len());
+        message.body.remove("error");
+        message.body.insert("finish".into(), "running".into());
+        self.save_reply(&entry.id, &message)?;
+        let branch = self.lead_to(&entry.id, reply, reply)?;
+        Ok((branch, message))
+    }
+
     /// Saves a reply as it is written: its text and the rest, keeping whether the reader left its
     /// Reasoning block open meanwhile.
     pub fn save_reply(&self, id: &str, reply: &Message) -> Result<()> {

@@ -5,7 +5,6 @@
 // the model is sent the summary in place of the messages before it.
 import type { Msg } from './convs.svelte'
 import { engine, readsImages } from './engine.svelte'
-import { msgText } from './request'
 
 /** A turn compacts the conversation first when sending it would fill more than this share of the
  * context, which leaves the rest for the reply. */
@@ -17,6 +16,25 @@ const KEEP = 0.25
 const CHARS_PER_TOKEN = 3
 /** About what a picture takes, where the model hasn't counted. */
 const IMAGE_TOKENS = 768
+
+/** A user turn with documents, as the model is sent it: their text first, each with its name,
+ * then what the user wrote. */
+export function msgText(m: Msg): string {
+  if (!m.docs?.length) return m.content || ''
+  return (
+    m.docs
+      .map(
+        (d) =>
+          `Attached document "${d.name}"` +
+          (d.pages ? ` (${d.pages} ${d.pages === 1 ? 'page' : 'pages'})` : '') +
+          ':\n\n' +
+          (d.text || '(no text: the pages are attached as images)'),
+      )
+      .join('\n\n---\n\n') +
+    '\n\n---\n\n' +
+    (m.content || '')
+  )
+}
 
 /** The context a model runs with, in tokens, as its runner reports it. */
 export function contextSize(model: string | null): number | null {

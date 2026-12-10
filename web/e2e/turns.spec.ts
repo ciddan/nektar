@@ -107,3 +107,23 @@ test('a second reply waits for the one being written, in another chat', async ({
   await expect(lastReply(other)).toContainText('Nektar is answering in another chat.')
   await expect(lastReply(page).locator('.md')).toHaveText(FULL, { timeout: 15_000 })
 })
+
+test('a reply written again goes on through a reload, beside the one before', async ({
+  page,
+  app,
+  flm,
+}) => {
+  await chooseModel(app, TEXT_MODEL)
+  await page.goto(app)
+  await send(page, 'a slow one')
+  await expect(lastReply(page).locator('.md')).toHaveText(FULL, { timeout: 15_000 })
+  flm.delay = 30
+  await page.getByTitle('Write the reply again').click()
+  await expect(lastReply(page).locator('.md')).toContainText('xxx')
+  await page.reload()
+  await openConversation(page, 'a slow one')
+  await expect(writing(page)).toBeVisible()
+  await expect(lastReply(page).locator('.md')).toHaveText(FULL, { timeout: 15_000 })
+  await expect(writing(page)).toHaveCount(0)
+  await expect.poll(async () => (await savedMessages(app, 'a slow one')).length).toBe(3)
+})

@@ -267,18 +267,6 @@ export interface Health {
   }
 }
 
-export interface Usage {
-  prompt_tokens?: number
-  completion_tokens?: number
-  prompt_tokens_details?: { cached_tokens?: number }
-  load_duration?: number
-  prefill_duration_ttft?: number
-  decoding_duration?: number
-  prefill_speed_tps?: number
-  decoding_speed_tps?: number
-  flm_prefix_cache?: Record<string, unknown>
-}
-
 export interface Turn {
   at: number
   model: string | null
@@ -296,77 +284,6 @@ export interface Turn {
   /** with speculative decoding: tokens drafted, and kept */
   draft_tokens?: number
   draft_accepted?: number
-}
-
-/** What llama.cpp ends a reply with, in milliseconds and tokens per second. */
-export interface Timings {
-  cache_n?: number
-  prompt_n?: number
-  prompt_ms?: number
-  prompt_per_second?: number
-  predicted_n?: number
-  predicted_ms?: number
-  predicted_per_second?: number
-  draft_n?: number
-  draft_n_accepted?: number
-}
-
-export type ContentPart =
-  | { type: 'text'; text: string }
-  | { type: 'image_url'; image_url: { url: string } }
-
-export interface ToolCall {
-  id: string
-  type: 'function'
-  function: { name: string; arguments: string }
-}
-
-export interface ApiMessage {
-  role: 'system' | 'user' | 'assistant' | 'tool'
-  content: string | ContentPart[]
-  reasoning_content?: string
-  tool_calls?: ToolCall[]
-  tool_call_id?: string
-  name?: string
-}
-
-export interface ChatRequest {
-  model: string
-  messages: ApiMessage[]
-  temperature?: number
-  enable_thinking?: boolean
-  max_completion_tokens?: number
-  tools?: unknown[]
-  tool_choice?: 'auto'
-  stream: true
-  stream_options?: { include_usage: boolean }
-}
-
-/** One event of a streamed chat reply. */
-export interface ChatChunk {
-  choices?: {
-    delta?: {
-      content?: string
-      reasoning_content?: string
-      /** OpenRouter's name for it */
-      reasoning?: string
-      tool_calls?: {
-        index?: number
-        id?: string
-        function?: { name?: string; arguments?: string }
-      }[]
-    }
-    finish_reason?: string | null
-  }[]
-  usage?: Usage
-  timings?: Timings
-  /** "nektar.load": nektar waits for ComfyUI to be done with the GPU (state "waiting"), is
-   * loading the model ("loading"), or has ("loaded") */
-  object?: string
-  state?: 'waiting' | 'loading' | 'loaded'
-  load_s?: number
-  /** a failure after the reply began, such as a model that couldn't load */
-  error?: { message?: string }
 }
 
 /** The header the server's page-only routes (/web/, /flm/) require. */
@@ -607,57 +524,3 @@ export const saveRemoteSettings = (settings: RemoteSettings & { key?: string | n
 export const profile = async () => (await getJson<{ turns: Turn[] }>('/profile')).turns
 
 export const webStatus = () => getJson<{ search: boolean; engine?: string }>('/web/status', PAGE)
-
-/** A streamed chat completion: yields each event until [DONE] or the end of the stream.
- * `aside`: a request on the side, such as a conversation's title, which the server doesn't
- * record as a turn. */
-export async function* chat(
-  body: ChatRequest,
-  signal: AbortSignal,
-  aside = false,
-): AsyncGenerator<ChatChunk> {
-  const r = await fetch('/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      ...PAGE,
-      'Content-Type': 'application/json',
-      ...(aside ? { 'X-Nektar-Aside': '1' } : {}),
-    },
-    body: JSON.stringify(body),
-    signal,
-  })
-  if (!r.ok || !r.body) throw new Error(await errorText(r))
-  const reader = r.body.getReader()
-  const dec = new TextDecoder()
-  let buf = ''
-  try {
-    for (;;) {
-      const { value, done } = await reader.read()
-      buf += dec.decode(value ?? new Uint8Array(), { stream: !done })
-      const frames = buf.split(/\r?\n\r?\n/)
-      buf = frames.pop() ?? ''
-      // an event's data lines joined by a newline, the optional space after "data:" dropped
-      for (const f of frames) {
-        const data = f
-          .split(/\r?\n/)
-          .filter((l) => l.startsWith('data:'))
-          .map((l) => l.slice(l.startsWith('data: ') ? 6 : 5))
-          .join('\n')
-          .trim()
-        if (!data) continue
-        if (data === '[DONE]') return
-        let chunk: ChatChunk
-        try {
-          chunk = JSON.parse(data) as ChatChunk
-        } catch {
-          continue // a line that is not JSON: skipped
-        }
-        if (chunk.error) throw new Error(chunk.error.message ?? 'the reply failed')
-        yield chunk
-      }
-      if (done) return
-    }
-  } finally {
-    reader.cancel().catch(() => {})
-  }
-}

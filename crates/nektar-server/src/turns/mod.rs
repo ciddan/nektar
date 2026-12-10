@@ -50,8 +50,13 @@ const MAX_START: usize = 64 << 20;
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
-    /// a new question's reply; a conversation's first is then named
+    /// a new question's reply, or an edited question's (a new question beside the old one); a
+    /// conversation's first is then named
     Send,
+    /// a question's reply written again, beside the others
+    Again,
+    /// a reply that was cut off, going on in the same message
+    Continue,
     /// "Summarize now": everything before the last question summarized, and the summary kept
     Compact,
     /// a summary of what comes before a message, for a conversation forked from it
@@ -176,6 +181,8 @@ impl Turn {
             "conversation": self.conversation,
             "kind": match self.kind {
                 Kind::Send => "send",
+                Kind::Again => "again",
+                Kind::Continue => "continue",
                 Kind::Compact => "compact",
                 Kind::Summary => "summary",
             },
@@ -261,9 +268,12 @@ pub struct TurnSettings {
 struct Start {
     conversation: Conversation,
     kind: Kind,
-    /// "send": the question, and the id the page made for its reply
+    /// "send": the question
     question: Option<Message>,
+    /// "send" and "again": the id the page made for the reply; "continue": the reply's
     reply: Option<String>,
+    /// "again": the question answered again
+    asked: Option<String>,
     /// "send": the skill the user chose for this question
     #[serde(default)]
     skill: Option<String>,
@@ -279,6 +289,8 @@ fn refused(message: &str) -> Response {
 /// What the store holds for a turn: the shown branch, the prompt's text and the skills.
 struct Stored {
     branch: Vec<Message>,
+    /// the reply to write, as saved at the start
+    reply: Option<Message>,
     prompt: String,
     skills: Vec<crate::store::Skill>,
     chosen: Option<crate::store::Skill>,
@@ -307,32 +319,28 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
     }
     let kind = start.kind;
     let conversation = start.conversation;
-    // "send": the question and its reply, as saved at the start
-    let sent = match kind {
-        Kind::Send => {
-            let (Some(question), Some(reply_id)) = (start.question, start.reply) else {
-                return refused("A question and its reply's id are needed.");
-            };
+    // what the turn begins with in the store
+    let begun = match (kind, start.question, start.reply, start.asked) {
+        (Kind::Send, Some(question), Some(reply), _) => {
             if question.role != "user" {
                 return refused("The question must be the user's.");
             }
             let created = now_ms().max(question.created + 1);
-            let mut body = Map::new();
-            body.insert("reasoning".into(), json!(""));
-            body.insert("finish".into(), json!("running"));
-            let answer = Message {
-                id: reply_id,
-                parent: Some(question.id.clone()),
-                created,
-                role: "assistant".into(),
-                content: String::new(),
-                body,
-            };
-            Some((question, answer))
+            let answer = empty_reply(reply, &question.id, created);
+            Begun::Send(question, answer)
         }
-        Kind::Compact | Kind::Summary => None,
+        (Kind::Again, _, Some(reply), Some(asked)) => {
+            Begun::Again(empty_reply(reply, &asked, now_ms()))
+        }
+        (Kind::Continue, _, Some(reply), _) => Begun::Continue(reply),
+        (Kind::Compact | Kind::Summary, ..) => Begun::Summary,
+        _ => return refused("The turn's messages are missing."),
     };
-    let reply_id = sent.as_ref().map_or("", |(_, answer)| answer.id.as_str());
+    let reply_id = match &begun {
+        Begun::Send(_, answer) | Begun::Again(answer) => answer.id.as_str(),
+        Begun::Continue(reply) => reply.as_str(),
+        Begun::Summary => "",
+    };
     let turn = match app.turns.begin(kind, &conversation.id, reply_id) {
         Ok(turn) => turn,
         Err(running) => {
@@ -347,15 +355,28 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
     let given = conversation.title.clone();
     let prompt_id = conversation.prompt_id.clone();
     let chosen = start.skill;
-    let first = sent.clone();
     let stored = app
         .store
         .run(move |store| {
-            let branch = match first {
-                Some((question, answer)) => store.start_turn(conversation, question, answer)?,
-                None => {
+            let (branch, reply) = match begun {
+                Begun::Send(question, answer) => (
+                    store.start_turn(conversation, question, answer.clone())?,
+                    Some(answer),
+                ),
+                Begun::Again(answer) => (
+                    store.start_again(&conversation, answer.clone())?,
+                    Some(answer),
+                ),
+                Begun::Continue(reply) => {
+                    let (branch, reply) = store.start_continue(&conversation, &reply)?;
+                    (branch, Some(reply))
+                }
+                Begun::Summary => {
                     let (entry, mut messages) = store.conversation(&conversation.id)?;
-                    crate::store::branch(&mut messages, entry.leaf.as_deref())
+                    (
+                        crate::store::branch(&mut messages, entry.leaf.as_deref()),
+                        None,
+                    )
                 }
             };
             let prompt = match prompt_id {
@@ -370,6 +391,7 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
             let chosen = chosen.and_then(|id| skills.iter().find(|s| s.id == id).cloned());
             Ok::<_, Error>(Stored {
                 branch,
+                reply,
                 prompt: prompt.unwrap_or_default(),
                 skills,
                 chosen,
@@ -390,9 +412,10 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
         size,
         pictures,
     };
-    let work = match sent {
-        Some((_, answer)) => {
+    let work = match stored.reply {
+        Some(answer) => {
             let setup = run::Setup {
+                kind,
                 conversation: conversation_id,
                 given,
                 branch: stored.branch,
@@ -438,6 +461,33 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
     reply(StatusCode::OK, json!({"turn": turn.id}))
 }
 
+/// What a turn begins with in the store.
+enum Begun {
+    /// the question, and its reply
+    Send(Message, Message),
+    /// the reply written again
+    Again(Message),
+    /// the id of the reply going on
+    Continue(String),
+    /// nothing: the summary is of what is there
+    Summary,
+}
+
+/// A reply to `question` as saved when it starts: empty, and being written.
+fn empty_reply(id: String, question: &str, created: i64) -> Message {
+    let mut body = Map::new();
+    body.insert("reasoning".into(), json!(""));
+    body.insert("finish".into(), json!("running"));
+    Message {
+        id,
+        parent: Some(question.to_owned()),
+        created,
+        role: "assistant".into(),
+        content: String::new(),
+        body,
+    }
+}
+
 /// Ends a turn whose task panicked, its reply saved as failed, so the conversation isn't left
 /// answering.
 async fn failed_if_it_panics(app: Arc<App>, turn: Arc<Turn>, running: tokio::task::JoinHandle<()>) {
@@ -445,7 +495,7 @@ async fn failed_if_it_panics(app: Arc<App>, turn: Arc<Turn>, running: tokio::tas
         return;
     }
     let failed = "Error: Nektar failed while writing the reply.";
-    if turn.kind != Kind::Send {
+    if matches!(turn.kind, Kind::Compact | Kind::Summary) {
         turn.finish(json!({"type": "end", "error": failed}));
         turn.end();
         return;

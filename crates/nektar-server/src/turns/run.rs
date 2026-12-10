@@ -19,7 +19,7 @@ use super::request::{
     skill_text, skill_tool, skills_in, skills_system, system_text, today, used_skill, web_system,
     web_tools, with_system_prompt,
 };
-use super::{Turn, TurnSettings};
+use super::{Kind, Turn, TurnSettings};
 use crate::App;
 use crate::responses::SseLines;
 use crate::store::{Message, Skill};
@@ -42,6 +42,9 @@ const SUMMARIZE: &str = "Summarize the conversation so far, so that it can go on
     it as short notes in the conversation's language, with no introduction or comment.";
 /// Added when the conversation was summarized before.
 const SUMMARIZE_AGAIN: &str = " Include what the earlier summary says that still matters.";
+/// Sent after a reply that was cut off, to have it go on.
+const CONTINUE: &str = "Your last reply was cut off. Continue it from exactly where it stopped, \
+    without repeating anything.";
 /// Asks for a conversation's title, after its first reply.
 const TITLE: &str = "Write a title for this conversation: two to six words, in its language. \
     Reply with the title alone, without quotes or a full stop.";
@@ -59,10 +62,12 @@ pub struct Summarize {
 
 /// What a reply starts from.
 pub struct Setup {
+    /// "send", "again" or "continue"
+    pub kind: Kind,
     pub conversation: String,
     /// the conversation's title when the question was sent: one the model gives it replaces it
     pub given: String,
-    /// the shown branch, to the question
+    /// the shown branch, to the question; to the reply, when it goes on
     pub branch: Vec<Message>,
     /// the reply, as saved at the start
     pub reply: Message,
@@ -188,6 +193,7 @@ struct Clock {
 
 pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     let Setup {
+        kind,
         conversation,
         given,
         mut branch,
@@ -198,6 +204,13 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         summarize,
     } = setup;
     let pictures = summarize.pictures;
+    // a reply going on: as it was, without tools
+    let cont = kind == Kind::Continue;
+    let (skills, chosen) = if cont {
+        (Vec::new(), None)
+    } else {
+        (skills, chosen)
+    };
     let prompt = summarize.prompt.clone();
     let mut stop = turn.stop.subscribe();
     turn.emit(json!({"type": "start", "reply": reply}));
@@ -236,12 +249,15 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     // loud.
     let end = branch.len();
     let from = sent_from(&branch);
+    // (the reply going on is sent as it is)
+    let going_on = |k: usize| cont && from + k == end - 1;
     let history: Vec<Message> = branch[from..]
         .iter()
-        .filter(|m| !(m.role == "assistant" && m.content.trim().is_empty()))
-        .cloned()
+        .enumerate()
+        .filter(|(k, m)| going_on(*k) || !(m.role == "assistant" && m.content.trim().is_empty()))
+        .map(|(_, m)| m.clone())
         .collect();
-    let web_on = settings.web;
+    let web_on = settings.web && !cont;
     let skills_on = !skills.is_empty();
     let mut messages = api_messages(&history, from, pictures);
     let tool_system: Vec<String> = [
@@ -262,6 +278,9 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         reply.set("sources", json!([]));
     }
     let mut messages = with_system_prompt(messages, &system_text(&prompt, &branch, from));
+    if cont {
+        messages.push(json!({"role": "user", "content": CONTINUE}));
+    }
     // the skills the conversation has loaded, which needn't load again; and the one the user chose
     let mut loaded = skills_in(&branch);
     if let Some(chosen) = chosen.filter(|s| !s.name.trim().is_empty() && !s.text.trim().is_empty())
@@ -403,7 +422,7 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     turn.finish(json!({"type": "end", "reply": reply.message}));
 
     // a first reply names the conversation, unless the user already has
-    let first = branch.len() == 1 && branch[0].parent.is_none();
+    let first = kind == Kind::Send && branch.len() == 1 && branch[0].parent.is_none();
     if first && reply.message.body.get("finish") == Some(&json!("stop")) {
         let (conversation, question) = (&reply.conversation, &branch[0]);
         let named = Naming {

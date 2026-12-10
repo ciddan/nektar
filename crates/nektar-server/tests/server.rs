@@ -4745,3 +4745,88 @@ async fn a_turn_summarizes_the_older_messages_first_when_the_context_is_too_full
         "Hello there!"
     );
 }
+
+#[tokio::test]
+async fn a_reply_is_written_again_goes_on_and_an_edited_question_branches() {
+    let nektar = nektar().await;
+    let settings = json!({"model": "qwen3:0.6b", "web": true});
+    whole_turn(
+        &nektar,
+        turn_request("chat", question("q1", None, "Hi"), "r1", settings.clone()),
+    )
+    .await;
+    let conversation = json!({"id": "chat", "title": "Hello there!", "created": 1, "updated": 1, "promptId": null});
+
+    // written again: beside the first, which the model isn't sent
+    let again = json!({"conversation": conversation, "kind": "again", "asked": "q1", "reply": "r2",
+                       "settings": settings});
+    let events = whole_turn(&nektar, again).await;
+    assert!(events.iter().all(|e| e["type"] != "title"));
+    let end = events.iter().find(|e| e["type"] == "end").unwrap();
+    assert_eq!(end["reply"]["parent"], "q1");
+    assert_eq!(end["reply"]["content"], "Hello there!");
+    let sent = nektar.flm.last().unwrap();
+    assert_eq!(
+        sent["messages"].as_array().unwrap().last().unwrap(),
+        &json!({"role": "user", "content": "Hi"})
+    );
+    let detail = call(&nektar, "GET", "/store/conversations/chat", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(detail["leaf"], "r2");
+    assert_eq!(
+        saved_message(&nektar, "chat", "r1").await["content"],
+        "Hello there!"
+    );
+
+    // going on: the reply as it was, the request without tools, and the rest added to it
+    let cont = json!({"conversation": conversation, "kind": "continue", "reply": "r2", "settings": settings});
+    let events = whole_turn(&nektar, cont.clone()).await;
+    let start = events.iter().find(|e| e["type"] == "start").unwrap();
+    assert_eq!(start["reply"]["content"], "Hello there!");
+    assert_eq!(start["reply"]["finish"], "running");
+    let sent = nektar.flm.last().unwrap();
+    assert!(sent.get("tools").is_none());
+    let messages = sent["messages"].as_array().unwrap();
+    assert_eq!(messages[messages.len() - 2]["content"], "Hello there!");
+    assert!(
+        messages.last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("Your last reply was cut off")
+    );
+    let reply = saved_message(&nektar, "chat", "r2").await;
+    assert_eq!(reply["content"], "Hello there!Hello there!");
+    assert_eq!(reply["finish"], "stop");
+    // only the shown branch's last reply goes on
+    let mut other = cont.clone();
+    other["reply"] = json!("r1");
+    assert_eq!(
+        call(&nektar, "POST", "/turns", Some(other), &PAGE)
+            .await
+            .status,
+        400
+    );
+
+    // an edited question: a new one beside it, with its own reply
+    let edited = turn_request(
+        "chat",
+        question("q1b", None, "Hello"),
+        "r3",
+        settings.clone(),
+    );
+    let events = whole_turn(&nektar, edited).await;
+    assert!(events.iter().all(|e| e["type"] != "title"));
+    let sent = nektar.flm.last().unwrap();
+    let messages = sent["messages"].as_array().unwrap();
+    assert_eq!(
+        messages.last().unwrap(),
+        &json!({"role": "user", "content": "Hello"})
+    );
+    assert!(!sent["messages"].to_string().contains("\"Hi\""));
+    let detail = call(&nektar, "GET", "/store/conversations/chat", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(detail["leaf"], "r3");
+    assert_eq!(detail["title"], "Hello there!");
+}
