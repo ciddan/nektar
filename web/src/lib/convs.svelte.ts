@@ -15,13 +15,14 @@ import { settings } from './settings.svelte'
 import {
   getConversation,
   getConversations,
+  postFork,
   putConversation,
   putMessage,
   putReasoningOpen,
   removeConversation,
   removeMessage,
 } from './store-api'
-import { queueWrite } from './store-writes.svelte'
+import { afterWrites, queueWrite } from './store-writes.svelte'
 
 export interface Stats {
   /** prompt tokens, from FLM's usage */
@@ -438,6 +439,58 @@ export function branchQuestion(conv: Conv, m: Msg, text: string): Msg | undefine
   const question = newMsg(conv, { role: 'user', content: text, images, docs, summary })
   conv.messages.push(question)
   return question
+}
+
+/** Copies the shown branch into a new conversation, which opens: up to `m`, or from `m` on.
+ * A copy from `m` starts with `summary` of the messages before it, or with none. The server
+ * makes the copy once the changes to `conv` before it are saved. */
+export function forkConversation(conv: Conv, m: Msg, mode: 'to' | 'from', summary?: string) {
+  const at = conv.messages.indexOf(m)
+  if (at < 0) return
+  const kept = $state.snapshot(
+    mode === 'to' ? conv.messages.slice(0, at + 1) : conv.messages.slice(at),
+  ) as Msg[]
+  const first = kept[0]!
+  if (mode === 'from') {
+    first.parent = null
+    if (summary?.trim()) first.summary = summary
+    else delete first.summary
+  }
+  const now = Date.now()
+  const fork: Conv = {
+    id: crypto.randomUUID(),
+    title: `${conv.title} (fork)`,
+    created: now,
+    updated: now,
+    promptId: conv.promptId,
+    messages: kept,
+    branches: [],
+  }
+  const request = {
+    into: fork.id,
+    title: fork.title,
+    message: m.id,
+    leaf: conv.messages.at(-1)?.id ?? null,
+    mode,
+    ...(mode === 'from' && summary?.trim() ? { summary } : {}),
+  }
+  const source = conv.id
+  save(fork, async () => {
+    await afterWrites(queueKey(source))
+    try {
+      await postFork(source, request)
+    } catch (error) {
+      // made already, when the answer to an earlier try was lost
+      const made = await getConversation(fork.id).then(
+        () => true,
+        () => false,
+      )
+      if (!made) throw error
+    }
+  })
+  openRequest++ // one being opened isn't wanted any more
+  store.loading = false
+  store.cur = fork
 }
 
 /** Sets the shown branch's last reply aside, as another branch, for one written again. */

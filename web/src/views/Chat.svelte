@@ -5,6 +5,7 @@
   import CopyButton from '../lib/CopyButton.svelte'
   import DeleteMessage from '../lib/DeleteMessage.svelte'
   import EditedMark from '../lib/EditedMark.svelte'
+  import ForkDialog from '../lib/ForkDialog.svelte'
   import MessageEditor from '../lib/MessageEditor.svelte'
   import {
     addDocs,
@@ -47,6 +48,7 @@
   const siblingsOf = (m: Msg) => siblings.get(m.parent ?? '') ?? [m]
   /** the question whose text is being edited, in place */
   let editing = $state<string | null>(null)
+  let forkDialog: ForkDialog | undefined = $state()
   const canSend = $derived(!chat.busy && !store.loading && !stillReading() && (text.trim().length > 0 || hasAttachments()))
 
   const ELSEWHERE = 'Nektar is still answering in another chat.'
@@ -272,6 +274,12 @@
                 disabled={answeringHere()}
                 onclick={() => (editing = m.id)}><Icon name="edit" size="sm" /></button
               >
+              <button
+                class="btn-icon"
+                title={answeringHere() ? 'Nektar is answering in this chat' : 'Fork the conversation'}
+                disabled={answeringHere()}
+                onclick={() => forkDialog?.open(m)}><Icon name="fork" size="sm" /></button
+              >
               <DeleteMessage msg={m} />
             </span>
           </div>
@@ -283,6 +291,7 @@
           last={i === messages.length - 1}
           streaming={answeringHere() && chat.replying && i === messages.length - 1}
           siblings={siblingsOf(m)}
+          onfork={() => forkDialog?.open(m)}
         />
       {/if}
     {/each}
@@ -407,6 +416,8 @@
   bind:this={docPicker}
   onchange={(e) => picked(e, addDocs)}
 />
+
+<ForkDialog bind:this={forkDialog} />
 
 {#if enlarged}
   <Lightbox images={enlarged.images} bind:index={enlarged.index} onclose={() => (enlarged = null)} />

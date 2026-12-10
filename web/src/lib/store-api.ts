@@ -47,6 +47,26 @@ export const putReasoningOpen = (id: string, message: string, thinkOpen: boolean
 
 export const removeConversation = (id: string) => write(conversationPath(id), 'DELETE')
 
+/** What the server copies into a new conversation, `into`: the branch to `leaf`, up to
+ * `message` or from it on. A fork from a message starts with `summary`, when there is one. */
+export interface Fork {
+  into: string
+  title: string
+  message: string
+  leaf: string | null
+  mode: 'to' | 'from'
+  summary?: string
+}
+
+export const postFork = async (id: string, fork: Fork): Promise<StoredConv> =>
+  (
+    await request(conversationPath(id) + '/fork', {
+      method: 'POST',
+      body: JSON.stringify(fork),
+      headers: { 'Content-Type': 'application/json' },
+    })
+  ).json()
+
 export const getPrompts = async (): Promise<Prompt[]> => (await request('/store/prompts')).json()
 
 export const putPrompt = (prompt: Prompt) => write(promptPath(prompt.id), 'PUT', prompt)

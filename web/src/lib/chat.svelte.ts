@@ -283,13 +283,18 @@ function systemText(cur: Conv, from: number): string {
 
 /**
  * Has the model summarize the messages before `cut`, with the summary already made of those
- * before them, and keeps the new summary on the message at `cut`. The request begins as the
- * conversation's last one did, so the runner's cache of that prompt spares reading it again.
- * Throws when it couldn't.
+ * before them, and answers the new summary. The request begins as the conversation's last one
+ * did, so the runner's cache of that prompt spares reading it again. Throws when it couldn't.
  */
-async function summarize(cur: Conv, cut: number, model: string, size: number, signal: AbortSignal) {
+async function writeSummary(
+  cur: Conv,
+  cut: number,
+  model: string,
+  size: number,
+  signal: AbortSignal,
+): Promise<string> {
   chat.phase = 'summarizing'
-  const from = sentFrom(cur.messages)
+  const from = sentFrom(cur.messages.slice(0, cut))
   const system = systemText(cur, from)
   const longest = Math.min(2000, Math.round(size / 10))
   // what doesn't fit in the context is left out, oldest first, so the rest can still be read
@@ -323,7 +328,51 @@ async function summarize(cur: Conv, cut: number, model: string, size: number, si
   }
   summary = summary.trim()
   if (!summary) throw new Error('the model wrote nothing')
+  return summary
+}
+
+/** Summarizes the messages before `cut`, and keeps the summary on the message at `cut`. */
+async function summarize(cur: Conv, cut: number, model: string, size: number, signal: AbortSignal) {
+  const summary = await writeSummary(cur, cut, model, size, signal)
   cur.messages[cut]!.summary = summary
+}
+
+/** A context size to plan a summary with, when the model's isn't known. */
+const SOME_CONTEXT = 8192
+
+/**
+ * A summary of the shown branch's messages before `m`, for a conversation forked from it: the
+ * one on `m`, which already says it, or one the model writes now. Nothing when no message comes
+ * before it. Throws when it couldn't, or was stopped.
+ */
+export async function summaryBefore(cur: Conv, m: Msg): Promise<string> {
+  const cut = cur.messages.indexOf(m)
+  if (m.summary) return m.summary
+  if (cut <= 0) return ''
+  const model = settings.model
+  if (chat.busy) throw new Error('Nektar is answering in another chat.')
+  if (!model) throw new Error('Choose a model first.')
+  naming?.abort()
+  chat.busy = true
+  chat.replying = false
+  chat.compactFailed = null
+  const ctl = new AbortController()
+  abort = ctl
+  chat.t0 = performance.now()
+  chat.tFirst = 0
+  chat.tokens = 0
+  try {
+    const size = contextSize(model) ?? SOME_CONTEXT
+    const summary = await writeSummary(cur, cut, model, size, ctl.signal)
+    chat.phase = 'idle'
+    return summary
+  } catch (e) {
+    chat.phase = ctl.signal.aborted ? 'stopped' : 'error'
+    throw e
+  } finally {
+    chat.busy = false
+    if (abort === ctl) abort = null
+  }
 }
 
 /** A title as a model may write it, made plain: its first line, without a "Title:" label,

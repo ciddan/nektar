@@ -5,6 +5,8 @@ import { SvelteMap } from 'svelte/reactivity'
 interface Work {
   label: string
   run(): Promise<void>
+  /** called when a newer change replaces the work before it runs */
+  dropped?(): void
 }
 
 interface Queue {
@@ -21,7 +23,7 @@ export function queueWrite(key: string, work: Work, { delay = 0, replace = false
   const queue = queues.get(key) ?? { work: [], revision: 0, running: false }
   queues.set(key, queue)
   if (replace) {
-    queue.work.length = 0
+    for (const old of queue.work.splice(0)) old.dropped?.()
     queue.revision++
   }
   queue.work.push(work)
@@ -62,6 +64,13 @@ async function flush(key: string, queue: Queue) {
   }
   queue.running = false
   if (!queue.work.length) queues.delete(key)
+}
+
+/** Settles once the writes queued for `key` so far are done, or replaced by a newer change. */
+export function afterWrites(key: string): Promise<void> {
+  return new Promise((resolve) => {
+    queueWrite(key, { label: 'the earlier changes', run: async () => resolve(), dropped: resolve })
+  })
 }
 
 export function flushWrites() {

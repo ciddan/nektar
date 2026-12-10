@@ -18,7 +18,15 @@
     last,
     streaming,
     siblings,
-  }: { msg: Msg; last: boolean; streaming: boolean; siblings: Msg[] } = $props()
+    onfork,
+  }: {
+    msg: Msg
+    last: boolean
+    streaming: boolean
+    siblings: Msg[]
+    /** opens the fork dialog at this reply */
+    onfork: () => void
+  } = $props()
 
   const waiting = $derived(streaming && !msg.content && !msg.reasoning && !msg.steps?.length)
   const s = $derived(msg.stats)
@@ -138,12 +146,6 @@
     <div class="msg-actions">
       <BranchSwitch {msg} {siblings} />
       <CopyButton text={msg.content} title="Copy reply" />
-      <button
-        class="btn-icon"
-        title={answeringHere() ? 'Nektar is answering in this chat' : 'Edit the reply'}
-        disabled={answeringHere()}
-        onclick={() => (editing = true)}><Icon name="edit" size="sm" /></button
-      >
       {#if last}
         <button
           class="btn-icon"
@@ -152,6 +154,18 @@
           onclick={regenerate}><Icon name="retry" size="sm" /></button
         >
       {/if}
+      <button
+        class="btn-icon"
+        title={answeringHere() ? 'Nektar is answering in this chat' : 'Edit the reply'}
+        disabled={answeringHere()}
+        onclick={() => (editing = true)}><Icon name="edit" size="sm" /></button
+      >
+      <button
+        class="btn-icon"
+        title={answeringHere() ? 'Nektar is answering in this chat' : 'Fork the conversation'}
+        disabled={answeringHere()}
+        onclick={onfork}><Icon name="fork" size="sm" /></button
+      >
       <DeleteMessage {msg} />
       <EditedMark when={msg.edited} />
     </div>
