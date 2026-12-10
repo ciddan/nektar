@@ -35,13 +35,36 @@
   })
 
   function open(c: ConvSummary) {
+    if (asking === c.id) return
     void openConv(c.id)
     go('chat')
   }
 
+  /** the chat whose row asks whether to delete it: a misclick on × deletes nothing */
+  let asking = $state<string | null>(null)
+
+  function ask(e: Event, c: ConvSummary) {
+    e.stopPropagation()
+    asking = c.id
+  }
+
   function remove(e: Event, c: ConvSummary) {
     e.stopPropagation()
+    asking = null
     deleteConv(c.id)
+  }
+
+  function cancel(e: Event) {
+    e.stopPropagation()
+    asking = null
+  }
+
+  function cancelOnEscape(e: KeyboardEvent) {
+    if (e.key === 'Escape') cancel(e)
+  }
+
+  function focusOnShow(button: HTMLButtonElement) {
+    button.focus()
   }
 
   /** a reply is being written in it, so it can't be deleted yet */
@@ -92,23 +115,33 @@
         {#if i === 0 || group(c.updated) !== group(list[i - 1]!.updated)}
           <div class="navlabel">{group(c.updated)}</div>
         {/if}
-        <div
-          class="navsession"
-          class:is-current={c.id === store.cur?.id}
-          role="button"
-          tabindex="0"
-          onclick={() => open(c)}
-          onkeydown={(e) => e.key === 'Enter' && open(c)}
-        >
-          <span>{c.title}</span>
-          {#if hasDraft(c)}<em class="navdraft" title="A message written here, not sent yet">Draft</em>{/if}
-          <small>{when(c)}</small>
-          {#if answering(c)}
-            <i class="nav-answering" title="Nektar is answering in this chat"></i>
-          {:else if c.id !== store.cur?.id || store.cur.messages.length || store.convs.some((entry) => entry.id === c.id)}
-            <button class="convdel" title="Delete" onclick={(e) => remove(e, c)}>×</button>
-          {/if}
-        </div>
+        {#if asking === c.id && !answering(c)}
+          <div class="navsession navsession--ask" role="group" aria-label="Delete {c.title}?">
+            <span title={c.title}>Delete this chat?</span>
+            <button class="sbtn navask__delete" onclick={(e) => remove(e, c)} onkeydown={cancelOnEscape}
+              >Delete</button
+            >
+            <button class="sbtn" use:focusOnShow onclick={cancel} onkeydown={cancelOnEscape}>Cancel</button>
+          </div>
+        {:else}
+          <div
+            class="navsession"
+            class:is-current={c.id === store.cur?.id}
+            role="button"
+            tabindex="0"
+            onclick={() => open(c)}
+            onkeydown={(e) => e.key === 'Enter' && open(c)}
+          >
+            <span>{c.title}</span>
+            {#if hasDraft(c)}<em class="navdraft" title="A message written here, not sent yet">Draft</em>{/if}
+            <small>{when(c)}</small>
+            {#if answering(c)}
+              <i class="nav-answering" title="Nektar is answering in this chat"></i>
+            {:else if c.id !== store.cur?.id || store.cur.messages.length || store.convs.some((entry) => entry.id === c.id)}
+              <button class="convdel" title="Delete" onclick={(e) => ask(e, c)}>×</button>
+            {/if}
+          </div>
+        {/if}
       {:else}
         <div class="navlabel">No conversations</div>
       {/each}
@@ -265,6 +298,24 @@
   }
   .navsession:hover .convdel {
     display: block;
+  }
+  /* a chat asking whether to delete it, in its own row */
+  .navsession--ask {
+    gap: 6px;
+    padding-right: 6px;
+    background: var(--surface-2);
+    cursor: default;
+  }
+  .navsession--ask span {
+    font-size: 12.5px;
+  }
+  .navsession--ask .sbtn {
+    height: 26px;
+    padding: 0 9px;
+    font-size: 12px;
+  }
+  .navask__delete {
+    color: var(--del);
   }
   .nav-answering {
     position: absolute;

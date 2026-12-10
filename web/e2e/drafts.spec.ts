@@ -8,6 +8,7 @@ import {
   lastReply,
   openConversation,
   png,
+  savedConversations,
   seedConversations,
   send,
 } from './helpers'
@@ -127,6 +128,38 @@ test('the Draft tag shows as the user writes, and goes when the message is sent'
   await expect.poll(() => savedDraft(app, 'alpha')).toBeNull()
 })
 
+test('deleting a chat asks first: Cancel and Escape keep it', async ({ page, app }) => {
+  await chooseModel(app, TEXT_MODEL)
+  await seedTwo(app)
+  await page.goto(app)
+  const alpha = await listed(page, 'Alpha')
+  const asking = page.getByRole('group', { name: 'Delete Alpha?' })
+
+  await alpha.hover()
+  await alpha.getByTitle('Delete').click()
+  await expect(asking).toContainText('Delete this chat?')
+  // Cancel has the focus: Enter on a misclick keeps the chat
+  await expect(asking.getByRole('button', { name: 'Cancel' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(asking).toHaveCount(0)
+  await expect(alpha).toBeVisible()
+
+  await alpha.hover()
+  await alpha.getByTitle('Delete').click()
+  await page.keyboard.press('Escape')
+  await expect(asking).toHaveCount(0)
+  await expect(alpha).toBeVisible()
+  expect((await savedConversations(app)).map((c) => c.title).toSorted()).toEqual(['Alpha', 'Beta'])
+
+  await alpha.hover()
+  await alpha.getByTitle('Delete').click()
+  await asking.getByRole('button', { name: 'Delete' }).click()
+  await expect(alpha).toHaveCount(0)
+  await expect
+    .poll(async () => (await savedConversations(app)).map((c) => c.title))
+    .toEqual(['Beta'])
+})
+
 test('deleting a chat deletes its draft', async ({ page, app }) => {
   await chooseModel(app, TEXT_MODEL)
   await seedTwo(app)
@@ -138,6 +171,10 @@ test('deleting a chat deletes its draft', async ({ page, app }) => {
   const beta = await listed(page, 'Beta')
   await beta.hover()
   await beta.getByTitle('Delete').click()
+  await page
+    .getByRole('group', { name: 'Delete Beta?' })
+    .getByRole('button', { name: 'Delete' })
+    .click()
   await expect(page.locator('.navsession', { hasText: 'Beta' })).toHaveCount(0)
   await expect.poll(() => savedDraft(app, 'beta')).toBeNull()
   // the new chat it left for doesn't take its text
