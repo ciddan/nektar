@@ -1,6 +1,7 @@
 <script lang="ts">
   import AssistantMessage from '../lib/AssistantMessage.svelte'
   import AttachChips from '../lib/AttachChips.svelte'
+  import BranchSwitch from '../lib/BranchSwitch.svelte'
   import {
     addDocs,
     addFiles,
@@ -12,7 +13,7 @@
     take,
   } from '../lib/attachments.svelte'
   import { answeringHere, chat, stop, submit } from '../lib/chat.svelte'
-  import { store } from '../lib/convs.svelte'
+  import { siblingsByParent, store, type Msg } from '../lib/convs.svelte'
   import { inApp, onDroppedFiles, pastedFiles, pastesFileAddresses } from '../lib/desktop'
   import { engine, modelName, readsImages, refresh } from '../lib/engine.svelte'
   import Icon from '../lib/Icon.svelte'
@@ -37,6 +38,9 @@
   let docPicker: HTMLInputElement | undefined = $state()
 
   const messages = $derived(store.cur?.messages ?? [])
+  /** the messages beside each other, as branches, by the message they follow */
+  const siblings = $derived(store.cur ? siblingsByParent(store.cur) : new Map<string, Msg[]>())
+  const siblingsOf = (m: Msg) => siblings.get(m.parent ?? '') ?? [m]
   const canSend = $derived(!chat.busy && !store.loading && !stillReading() && (text.trim().length > 0 || hasAttachments()))
 
   const ELSEWHERE = 'Nektar is still answering in another chat.'
@@ -246,11 +250,15 @@
           {/each}
           {#if m.content}<div class="msg-user__text">{m.content}</div>{/if}
         </div>
+        {#if siblingsOf(m).length > 1}
+          <div class="msg-user__actions"><BranchSwitch msg={m} siblings={siblingsOf(m)} /></div>
+        {/if}
       {:else}
         <AssistantMessage
           msg={m}
           last={i === messages.length - 1}
           streaming={answeringHere() && chat.replying && i === messages.length - 1}
+          siblings={siblingsOf(m)}
         />
       {/if}
     {/each}
@@ -453,6 +461,10 @@
   }
   :global(.app:not([data-chat='on'])) .thread {
     display: none;
+  }
+  .msg-user__actions {
+    align-self: flex-end;
+    margin-top: -8px;
   }
   .msg-user {
     align-self: flex-end;

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import BranchSwitch from './BranchSwitch.svelte'
   import { chat, continueReply, regenerate } from './chat.svelte'
   import type { Msg } from './convs.svelte'
   import Icon from './Icon.svelte'
@@ -8,7 +9,12 @@
   import Reasoning from './Reasoning.svelte'
   import { fmt, host, nf, webUrl } from './util'
 
-  let { msg, last, streaming }: { msg: Msg; last: boolean; streaming: boolean } = $props()
+  let {
+    msg,
+    last,
+    streaming,
+    siblings,
+  }: { msg: Msg; last: boolean; streaming: boolean; siblings: Msg[] } = $props()
 
   const waiting = $derived(streaming && !msg.content && !msg.reasoning && !msg.steps?.length)
   const s = $derived(msg.stats)
@@ -130,6 +136,7 @@
 
   {#if !streaming}
     <div class="msg-actions">
+      <BranchSwitch {msg} {siblings} />
       <button class="btn-icon" title="Copy reply" onclick={copy}><Icon name={copied ? 'check' : 'copy'} size="sm" /></button>
       {#if last}
         <button

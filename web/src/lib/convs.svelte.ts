@@ -362,6 +362,34 @@ export function addConversation(conv: Conv) {
   saveTurn(store.cur, 0)
 }
 
+/** The messages beside each other: those following the same message, by its id ('' for first
+ * messages), oldest first. */
+export function siblingsByParent(conv: Conv): Map<string, Msg[]> {
+  const byParent = new Map<string, Msg[]>()
+  for (const m of [...conv.messages, ...conv.branches]) {
+    const key = m.parent ?? ''
+    byParent.set(key, [...(byParent.get(key) ?? []), m])
+  }
+  for (const siblings of byParent.values())
+    siblings.sort((a, b) => a.created - b.created || a.id.localeCompare(b.id))
+  return byParent
+}
+
+/** Shows the branch through `m`: to the newest message after it, or to it when none follows. */
+export function showBranch(conv: Conv, m: Msg) {
+  const all = [...conv.messages, ...conv.branches]
+  const children = new Map<string, Msg[]>()
+  for (const o of all) if (o.parent) children.set(o.parent, [...(children.get(o.parent) ?? []), o])
+  let newest = m
+  const under = [m]
+  for (let o = under.pop(); o; o = under.pop()) {
+    if (o.created > newest.created) newest = o
+    under.push(...(children.get(o.id) ?? []))
+  }
+  Object.assign(conv, splitBranch(all, newest.id))
+  saveSummary(conv)
+}
+
 /** Sets the shown branch's last reply aside, as another branch, for one written again. */
 export function setReplyAside(conv: Conv) {
   const reply = conv.messages.at(-1)
