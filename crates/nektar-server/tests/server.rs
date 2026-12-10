@@ -78,6 +78,8 @@ struct Options {
     allowed_hosts: Vec<String>,
     /// DuckDuckGo's result pages; by default none, so no test asks the real one
     duckduckgo: Vec<String>,
+    /// the podman command; by default none, so no test runs the real one
+    podman: Option<PathBuf>,
 }
 
 async fn nektar_with(options: Options) -> Nektar {
@@ -129,6 +131,7 @@ async fn nektar_with(options: Options) -> Nektar {
         remote_url: options.remote_url,
         remote_key: options.remote_key,
         data_dir: dir.path().join("data"),
+        podman: options.podman,
     };
     if let Some(text) = options.config_file {
         fs::write(dir.path().join("config.toml"), text).unwrap();
@@ -4052,6 +4055,86 @@ async fn a_draft_is_kept_for_the_page_only() {
         204
     );
     assert_eq!(call(&nektar, "GET", draft, None, &PAGE).await.status, 404);
+}
+
+/// The stand-in podman (tests/fake-podman), its state in `state`: a script to run in its place.
+fn fake_podman(dir: &Path) -> PathBuf {
+    let state = dir.join("podman");
+    fs::create_dir_all(&state).unwrap();
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-podman");
+    let script = dir.join("podman.sh");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nFAKE_PODMAN_DIR='{}' exec '{}' \"$@\"\n",
+            state.display(),
+            fake.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+#[tokio::test]
+async fn settings_build_the_sandbox_and_follow_the_build() {
+    let without = nektar().await;
+    let status = call(&without, "GET", "/sandbox", None, &PAGE).await.json();
+    assert_eq!(
+        (status["podman"].as_bool(), status["image"].as_bool()),
+        (Some(false), Some(false))
+    );
+    let refused = call(&without, "POST", "/sandbox/build", Some(json!({})), &PAGE).await;
+    assert_eq!(refused.status, 409);
+    assert!(
+        refused.json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("Podman isn't installed")
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let nektar = nektar_with(Options {
+        podman: Some(fake_podman(dir.path())),
+        ..Options::default()
+    })
+    .await;
+    let status = call(&nektar, "GET", "/sandbox", None, &PAGE).await.json();
+    assert_eq!(
+        (status["podman"].as_bool(), status["image"].as_bool()),
+        (Some(true), Some(false))
+    );
+    assert_eq!(
+        call(&nektar, "POST", "/sandbox/build", Some(json!({})), &[])
+            .await
+            .status,
+        403
+    );
+
+    let started = call(&nektar, "POST", "/sandbox/build", Some(json!({})), &PAGE).await;
+    assert_eq!(started.status, 202);
+    let mut status = started.json();
+    for _ in 0..100 {
+        if status["building"] == false {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        status = call(&nektar, "GET", "/sandbox", None, &PAGE).await.json();
+    }
+    assert_eq!(status["building"], false);
+    assert_eq!(status["image"], true);
+    assert_eq!(status["failed"], Value::Null);
+    assert_eq!(
+        status["output"].as_array().unwrap().last().unwrap(),
+        "COMMIT localhost/nektar-sandbox:1"
+    );
+    assert!(
+        status["inventory"]
+            .as_str()
+            .unwrap()
+            .starts_with("Python 3.13")
+    );
 }
 
 #[tokio::test]

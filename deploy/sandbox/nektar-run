@@ -1,0 +1,31 @@
+#!/bin/sh
+# Runs the code on standard input as $1 ("python" or "bash"), then writes a tar to standard
+# output: the code's output (stdout, stderr), its exit code (exit), and the out folder. The
+# code's own output goes to files, so the tar is all the server reads.
+#
+# In the container the out folder is in memory (/work/out); what earlier runs of the turn wrote
+# is copied into it first, from /work/prev. The server stops the container after its own time
+# limit; `timeout` here stops the code a little before (NEKTAR_TIME, in seconds), so its output
+# and files still come back. NEKTAR_WORK and NEKTAR_TMP move /work and /tmp, for the tests,
+# which run this script outside a container.
+set -u
+work="${NEKTAR_WORK:-/work}"
+tmp="${NEKTAR_TMP:-/tmp}"
+cp -a "$work/prev/." "$work/out/" 2>/dev/null
+# Matplotlib's font cache, made when the image was built, where it can write (MPLCONFIGDIR)
+[ -d /opt/matplotlib ] && cp -r /opt/matplotlib "$tmp/matplotlib" 2>/dev/null
+cat > "$tmp/code"
+case "${1:-}" in
+  python) run="python3 $tmp/code" ;;
+  bash) run="bash $tmp/code" ;;
+  *) echo "nektar-run: python or bash" >&2; exit 2 ;;
+esac
+cd "$work"
+# shellcheck disable=SC2086
+timeout -s KILL "${NEKTAR_TIME:-28}" $run < /dev/null > "$tmp/stdout" 2> "$tmp/stderr"
+echo $? > "$tmp/exit"
+# at most 64 KB of each, which is more than the model is shown
+for stream in stdout stderr; do
+  head -c 65536 "$tmp/$stream" > "$tmp/$stream.cut" && mv "$tmp/$stream.cut" "$tmp/$stream"
+done
+tar --format=ustar -cf - -C "$tmp" stdout stderr exit -C "$work" out

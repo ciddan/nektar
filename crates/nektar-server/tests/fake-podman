@@ -1,0 +1,97 @@
+#!/bin/sh
+# A stand-in for podman, for the tests (Rust and the page's). It answers what nektar's sandbox
+# asks (sandbox.rs), and runs the code with the real nektar-run from deploy/sandbox, on this
+# machine, outside a container: the tests choose the code.
+#
+# FAKE_PODMAN_DIR holds its state:
+#   log           each call's arguments, a line each
+#   image         the image is there (the build makes it)
+#   context       the build context's files, as the build was given them
+#   fail-build    the build fails
+#   build-seconds how long the build takes (0)
+#   hang          a run never ends, so the server has to stop it
+#   leftovers     what `ps` lists, as if containers were left from before
+#   <name>.pid    a run's process, for `kill`
+set -u
+dir="${FAKE_PODMAN_DIR:?FAKE_PODMAN_DIR names the fake's folder}"
+here="$(cd "$(dirname "$0")" && pwd)"
+run_script="$here/../../../deploy/sandbox/nektar-run"
+echo "$*" >> "$dir/log"
+
+case "${1:-}" in
+  image)
+    [ "${2:-}" = exists ] && [ -e "$dir/image" ]
+    exit
+    ;;
+  build)
+    for context; do :; done # the last argument
+    ls "$context" > "$dir/context"
+    echo "STEP 1/8: FROM docker.io/library/python"
+    echo "Copying blob" >&2
+    sleep "$(cat "$dir/build-seconds" 2>/dev/null || echo 0)"
+    if [ -e "$dir/fail-build" ]; then
+      echo "Error: building at STEP 2/8: the fake build fails" >&2
+      exit 1
+    fi
+    touch "$dir/image"
+    echo "COMMIT localhost/nektar-sandbox:1"
+    exit 0
+    ;;
+  ps)
+    cat "$dir/leftovers" 2>/dev/null
+    exit 0
+    ;;
+  rm)
+    exit 0
+    ;;
+  kill)
+    for name; do :; done
+    [ -e "$dir/$name.pid" ] && kill -KILL "$(cat "$dir/$name.pid")" 2>/dev/null
+    exit 0
+    ;;
+  run) shift ;;
+  *)
+    echo "fake-podman: unknown command $1" >&2
+    exit 125
+    ;;
+esac
+
+# run: the options, the image, then the command
+name="" in_dir="" prev_dir="" time=28 entrypoint=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --name) name="$2"; shift 2 ;;
+    -v)
+      source="${2%%:*}"
+      case "$2" in
+        *:/work/in:*) in_dir="$source" ;;
+        *:/work/prev:*) prev_dir="$source" ;;
+      esac
+      shift 2
+      ;;
+    -e)
+      case "$2" in NEKTAR_TIME=*) time="${2#NEKTAR_TIME=}" ;; esac
+      shift 2
+      ;;
+    --entrypoint) entrypoint="$2"; shift 2 ;;
+    localhost/nektar-sandbox:*) shift; break ;;
+    *) shift ;;
+  esac
+done
+[ -e "$dir/image" ] || { echo "Error: localhost/nektar-sandbox:1: image not known" >&2; exit 125; }
+[ -n "$name" ] && echo $$ > "$dir/$name.pid"
+
+if [ "$entrypoint" = cat ]; then
+  printf 'Python 3.13 (fake), with Pillow.\nText and files: grep sed.\n'
+  exit 0
+fi
+[ -e "$dir/hang" ] && exec sleep 600
+
+work="$(mktemp -d)" tmp="$(mktemp -d)"
+mkdir "$work/out"
+ln -s "$in_dir" "$work/in"
+ln -s "$prev_dir" "$work/prev"
+NEKTAR_WORK="$work" NEKTAR_TMP="$tmp" NEKTAR_TIME="$time" sh "$run_script" "$@"
+status=$?
+rm -rf "$work" "$tmp"
+exit $status

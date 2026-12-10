@@ -180,6 +180,22 @@ export async function startFakeHf(root: string, breakAfter = 0, pace = 0): Promi
  * from that stand-in Hugging Face (without, from nowhere); with `nvidiaMemory`, it has an NVIDIA
  * card of that many bytes, through the stand-in NVML library; with `searx`, it searches through
  * the stand-in SearXNG beside `flmUrl`. */
+/** The stand-in podman (crates/nektar-server/tests/fake-podman), its state in `dir`/podman: a
+ * script to run in its place. A test reaches the state by `podmanState`. */
+function fakePodman(dir: string): string {
+  const state = join(dir, 'podman')
+  mkdirSync(state, { recursive: true })
+  const fake = join(REPO, 'crates', 'nektar-server', 'tests', 'fake-podman')
+  const script = join(dir, 'podman.sh')
+  writeFileSync(script, `#!/bin/sh\nFAKE_PODMAN_DIR='${state}' exec '${fake}' "$@"\n`, {
+    mode: 0o755,
+  })
+  return script
+}
+
+/** Where the stand-in podman of a backend started in `dir` keeps its state. */
+export const podmanState = (dir: string) => join(dir, 'podman')
+
 export async function startBackend(
   flmUrl: string,
   dir: string,
@@ -208,6 +224,8 @@ export async function startBackend(
   env.NEKTAR_HF_URL = hfUrl || 'http://127.0.0.1:9'
   // nor the real DuckDuckGo: the stand-in FLM answers with its bot check
   env.NEKTAR_DUCKDUCKGO = flmUrl + '/duckduckgo'
+  // nor the machine's own Podman
+  env.NEKTAR_PODMAN = fakePodman(dir)
   if (searx) env.NEKTAR_SEARX = flmUrl + '/searx'
   env.FLM_CONFIG_PATH = modelList
   env.FLM_MODEL_PATH = dir

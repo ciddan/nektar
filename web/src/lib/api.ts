@@ -556,3 +556,21 @@ export const webProviders = () => getJson<WebProviders>('/web/providers', PAGE)
 
 export const saveWebProviders = (choices: { off: string[]; on: string[] }) =>
   postJson<WebProviders>('/web/providers', choices)
+
+/** The sandbox where the model runs code (sandbox.rs). */
+export interface SandboxStatus {
+  podman: boolean
+  /** the image is built */
+  image: boolean
+  building: boolean
+  /** why the last build failed */
+  failed: string | null
+  /** the last build's output, its last lines */
+  output: string[]
+  /** what the image has, a few lines */
+  inventory: string | null
+}
+
+export const sandboxStatus = () => getJson<SandboxStatus>('/sandbox', PAGE)
+
+export const buildSandbox = () => postJson<SandboxStatus>('/sandbox/build', {})

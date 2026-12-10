@@ -1,0 +1,1130 @@
+//! The sandbox where the chat's model runs code, with Settings' "Advanced tool calling" on
+//! (plans/sandbox.md).
+//!
+//! Each run is a Podman container of its own, from the image deploy/sandbox describes, which
+//! nektar builds when asked: no network, a read-only system, no capabilities, and limits on
+//! memory, processes and time. It sees the turn's files read-only in `/work/in`, and what
+//! earlier runs of the turn wrote in `/work/prev`. It writes to `/work/out`, a folder in its
+//! memory; its entry point, nektar-run, sends that folder back as a tar on standard output, with
+//! the code's output and exit code. So nothing in the container reaches the network or this
+//! machine's disk, and what comes back is read here, within limits.
+//!
+//! A turn has a folder of its own (`TurnFolder`): `in` with the originals of what was attached,
+//! and `out` with what the runs wrote. It goes when the turn ends; folders and containers left
+//! by a server that stopped are removed when the next one starts (`clean_up`).
+#![expect(
+    dead_code,
+    reason = "the runner serves the model's `run` tool, which comes next (plans/sandbox.md)"
+)]
+use std::collections::{HashMap, VecDeque};
+use std::io;
+use std::path::{Component, Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::Semaphore;
+
+/// The image, its number raised when deploy/sandbox changes.
+pub const IMAGE: &str = "localhost/nektar-sandbox:1";
+/// marks the containers nektar starts, to find those left behind
+const LABEL: &str = "nektar-sandbox";
+/// the build context, as nektar was built with it
+const CONTEXT: [(&str, &str); 3] = [
+    (
+        "Containerfile",
+        include_str!("../../../deploy/sandbox/Containerfile"),
+    ),
+    (
+        "nektar-run",
+        include_str!("../../../deploy/sandbox/nektar-run"),
+    ),
+    (
+        "inventory.py",
+        include_str!("../../../deploy/sandbox/inventory.py"),
+    ),
+];
+/// what the image has, written into it when it was built (inventory.py)
+const INVENTORY: &str = "/etc/nektar-sandbox/inventory.txt";
+/// how long a run may take before its container is stopped
+pub const TIME_LIMIT: Duration = Duration::from_secs(30);
+/// the code itself stops this much before, so its output and files still come back
+const CODE_MARGIN: Duration = Duration::from_secs(2);
+/// the in-memory out folder's size, in MB
+const OUT_MB: usize = 50;
+/// the files kept of a turn's out folder
+pub const MAX_FILES: usize = 20;
+/// the most read of a run's tar: the out folder, and at most 64 KB of each output
+const MAX_TAR: usize = (OUT_MB + 2) << 20;
+/// the most kept of podman's own errors
+const MAX_PODMAN_ERROR: usize = 4000;
+/// runs at once, over all turns
+const RUNS_AT_ONCE: usize = 2;
+/// the lines of a build's output kept for Settings
+const BUILD_LINES: usize = 400;
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    Python,
+    Bash,
+}
+
+impl Language {
+    fn as_str(self) -> &'static str {
+        match self {
+            Language::Python => "python",
+            Language::Bash => "bash",
+        }
+    }
+}
+
+pub struct Sandbox {
+    /// the podman command; none: Podman isn't installed
+    podman: Option<PathBuf>,
+    /// where the turns' folders are
+    root: PathBuf,
+    time_limit: Duration,
+    build: Mutex<Build>,
+    /// what the image has, once read from it
+    inventory: Mutex<Option<String>>,
+    runs: Semaphore,
+    /// numbers the containers
+    count: AtomicU64,
+}
+
+#[derive(Default)]
+struct Build {
+    building: bool,
+    /// why the last build failed
+    failed: Option<String>,
+    output: VecDeque<String>,
+}
+
+/// What Settings shows of the sandbox.
+#[derive(Serialize, Debug)]
+pub struct Status {
+    pub podman: bool,
+    pub image: bool,
+    pub building: bool,
+    pub failed: Option<String>,
+    /// the last build's output, its last lines
+    pub output: Vec<String>,
+    pub inventory: Option<String>,
+}
+
+/// What a run did.
+#[derive(Debug)]
+pub struct Run {
+    /// the code's exit code; none when the container was stopped
+    pub exit: Option<i32>,
+    /// stopped at the time limit
+    pub timed_out: bool,
+    pub stdout: String,
+    pub stderr: String,
+    /// the turn's out folder after the run, every file
+    pub files: Vec<OutFile>,
+    /// what the model should know besides: files left out, and why
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct OutFile {
+    /// its path in the out folder
+    pub name: String,
+    pub size: u64,
+    /// new or changed by this run
+    pub changed: bool,
+}
+
+/// A turn's folder: the originals of what was attached in `in`, the runs' files in `out`.
+/// Removed when dropped.
+pub struct TurnFolder {
+    path: PathBuf,
+    /// the names of the files in `in`
+    files: Vec<String>,
+}
+
+impl TurnFolder {
+    /// The files in `/work/in`, by the names the code finds them under.
+    pub fn files(&self) -> &[String] {
+        &self.files
+    }
+
+    pub fn out(&self) -> PathBuf {
+        self.path.join("out")
+    }
+}
+
+impl Drop for TurnFolder {
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_dir_all(&self.path)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            eprintln!("nektar: could not remove {}: {error}", self.path.display());
+        }
+    }
+}
+
+impl Sandbox {
+    pub fn new(podman: Option<PathBuf>, root: PathBuf) -> Self {
+        Sandbox {
+            podman,
+            root,
+            time_limit: TIME_LIMIT,
+            build: Mutex::default(),
+            inventory: Mutex::default(),
+            runs: Semaphore::new(RUNS_AT_ONCE),
+            count: AtomicU64::new(0),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_time_limit(mut self, limit: Duration) -> Self {
+        self.time_limit = limit;
+        self
+    }
+
+    fn podman(&self) -> Result<Command, String> {
+        let path = self
+            .podman
+            .as_ref()
+            .ok_or("Podman isn't installed: the sandbox runs in it.")?;
+        let mut command = Command::new(path);
+        command.kill_on_drop(true).stdin(Stdio::null());
+        Ok(command)
+    }
+
+    /// Whether the image is built.
+    pub async fn image_exists(&self) -> bool {
+        let Ok(mut command) = self.podman() else {
+            return false;
+        };
+        command
+            .args(["image", "exists", IMAGE])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await
+            .is_ok_and(|status| status.success())
+    }
+
+    /// Whether code can run: Podman installed and the image built.
+    pub async fn ready(&self) -> bool {
+        self.podman.is_some() && self.image_exists().await
+    }
+
+    pub async fn status(&self) -> Status {
+        let image = self.image_exists().await;
+        let inventory = if image { self.inventory().await } else { None };
+        let build = self.build.lock().unwrap();
+        Status {
+            podman: self.podman.is_some(),
+            image,
+            building: build.building,
+            failed: build.failed.clone(),
+            output: build.output.iter().cloned().collect(),
+            inventory,
+        }
+    }
+
+    /// What the image has (inventory.py), read from it once.
+    pub async fn inventory(&self) -> Option<String> {
+        if let Some(known) = self.inventory.lock().unwrap().clone() {
+            return Some(known);
+        }
+        let mut command = self.podman().ok()?;
+        let output = command
+            .args([
+                "run",
+                "--rm",
+                "--network=none",
+                "--entrypoint",
+                "cat",
+                IMAGE,
+                INVENTORY,
+            ])
+            .output()
+            .await
+            .ok()?;
+        let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if !output.status.success() || text.is_empty() {
+            return None;
+        }
+        *self.inventory.lock().unwrap() = Some(text.clone());
+        Some(text)
+    }
+
+    /// Starts building the image, unless a build is under way. Its output is kept for
+    /// `status`.
+    pub fn build(self: &std::sync::Arc<Self>) -> Result<(), String> {
+        let command = self.podman()?;
+        {
+            let mut build = self.build.lock().unwrap();
+            if build.building {
+                return Ok(());
+            }
+            *build = Build {
+                building: true,
+                ..Build::default()
+            };
+        }
+        let sandbox = self.clone();
+        tokio::spawn(async move {
+            let failed = sandbox.run_build(command).await.err();
+            if failed.is_none() {
+                *sandbox.inventory.lock().unwrap() = None;
+                sandbox.inventory().await;
+            }
+            let mut build = sandbox.build.lock().unwrap();
+            build.building = false;
+            build.failed = failed;
+        });
+        Ok(())
+    }
+
+    async fn run_build(&self, mut command: Command) -> Result<(), String> {
+        let context = tempfile::tempdir().map_err(|e| format!("No folder to build in: {e}"))?;
+        for (name, text) in CONTEXT {
+            std::fs::write(context.path().join(name), text)
+                .map_err(|e| format!("Couldn't write {name} to build: {e}"))?;
+        }
+        let containerfile = context.path().join("Containerfile");
+        let mut child = command
+            .arg("build")
+            .args(["--pull=missing", "--tag", IMAGE, "--file"])
+            .arg(&containerfile)
+            .arg(context.path())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Couldn't start podman: {e}"))?;
+        let stdout = child.stdout.take().expect("piped");
+        let stderr = child.stderr.take().expect("piped");
+        let ((), (), status) = tokio::join!(
+            self.keep_lines(stdout),
+            self.keep_lines(stderr),
+            child.wait()
+        );
+        match status {
+            Ok(status) if status.success() => Ok(()),
+            Ok(status) => Err(format!("The build failed ({status}).")),
+            Err(e) => Err(format!("The build failed: {e}")),
+        }
+    }
+
+    /// Keeps a build's output lines as they come.
+    async fn keep_lines(&self, stream: impl AsyncRead + Unpin) {
+        let mut lines = BufReader::new(stream).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let mut build = self.build.lock().unwrap();
+            if build.output.len() == BUILD_LINES {
+                build.output.pop_front();
+            }
+            build.output.push_back(line.chars().take(400).collect());
+        }
+    }
+
+    /// Removes the turns' folders and the containers a server before this one left.
+    pub async fn clean_up(&self) {
+        let root = self.root.clone();
+        let removed = tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&root) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        })
+        .await;
+        if let Ok(Err(error)) = removed {
+            eprintln!("nektar: could not remove the sandbox's folders: {error}");
+        }
+        let Ok(mut command) = self.podman() else {
+            return;
+        };
+        let filter = format!("label={LABEL}");
+        let Ok(listed) = command
+            .args(["ps", "--all", "--quiet", "--filter", &filter])
+            .output()
+            .await
+        else {
+            return;
+        };
+        let ids: Vec<String> = String::from_utf8_lossy(&listed.stdout)
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        if let Ok(mut command) = self.podman() {
+            let _ = command
+                .args(["rm", "--force"])
+                .args(&ids)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await;
+        }
+    }
+
+    /// A folder for turn `turn`, with copies of `originals` (each a name and the stored file)
+    /// in `in`, each under a name of its own.
+    pub fn turn_folder(
+        &self,
+        turn: &str,
+        originals: &[(String, PathBuf)],
+    ) -> io::Result<TurnFolder> {
+        let valid = !turn.is_empty()
+            && turn
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_');
+        if !valid {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid turn id",
+            ));
+        }
+        let path = self.root.join(turn);
+        if path.exists() {
+            std::fs::remove_dir_all(&path)?;
+        }
+        std::fs::create_dir_all(path.join("in"))?;
+        std::fs::create_dir_all(path.join("out"))?;
+        let folder = TurnFolder {
+            path,
+            files: Vec::new(),
+        };
+        let mut folder = folder;
+        for (name, stored) in originals {
+            let name = unique_name(&safe_name(name), &folder.files);
+            // a copy, which btrfs and XFS make without copying the bytes
+            std::fs::copy(stored, folder.path.join("in").join(&name))?;
+            folder.files.push(name);
+        }
+        Ok(folder)
+    }
+
+    /// Runs `code` in a container of its own, with the turn's folder.
+    pub async fn run(
+        &self,
+        folder: &TurnFolder,
+        language: Language,
+        code: &str,
+    ) -> Result<Run, String> {
+        let mut command = self.podman()?;
+        let _permit = self.runs.acquire().await.map_err(|e| e.to_string())?;
+        let out = folder.out();
+        let before = tokio::task::spawn_blocking({
+            let out = out.clone();
+            move || hashes(&out)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+        let name = format!(
+            "{LABEL}-{}-{}",
+            std::process::id(),
+            self.count.fetch_add(1, Ordering::Relaxed)
+        );
+        let code_time = self
+            .time_limit
+            .saturating_sub(CODE_MARGIN)
+            .max(Duration::from_secs(1));
+        let mount = |from: PathBuf, to: &str| format!("{}:{to}:ro,z", from.display());
+        command
+            .args(["run", "--rm", "--interactive", "--name", &name])
+            .arg(format!("--label={LABEL}"))
+            .args(["--network=none", "--read-only"])
+            .args(["--tmpfs", "/tmp:rw,size=256m,mode=1777"])
+            .args(["--tmpfs", &format!("/work/out:rw,size={OUT_MB}m,mode=1777")])
+            .args(["--cap-drop=all", "--security-opt", "no-new-privileges"])
+            .args([
+                "--userns=keep-id",
+                "--memory=1g",
+                "--cpus=2",
+                "--pids-limit=256",
+            ])
+            .args(["-e", &format!("NEKTAR_TIME={}", code_time.as_secs())])
+            .args(["-v", &mount(folder.path.join("in"), "/work/in")])
+            .args(["-v", &mount(out.clone(), "/work/prev")])
+            .args([IMAGE, language.as_str()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let started = Instant::now();
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("Couldn't start podman: {e}"))?;
+        let mut stdin = child.stdin.take().expect("piped");
+        let stdout = child.stdout.take().expect("piped");
+        let stderr = child.stderr.take().expect("piped");
+        let code = code.to_owned();
+        let finished = tokio::time::timeout(self.time_limit, async {
+            let write = async move {
+                // the code may not read it all: what it leaves isn't an error
+                let _ = stdin.write_all(code.as_bytes()).await;
+                drop(stdin);
+            };
+            let ((), tar, errors, status) = tokio::join!(
+                write,
+                read_at_most(stdout, MAX_TAR),
+                read_at_most(stderr, MAX_PODMAN_ERROR),
+                child.wait()
+            );
+            (tar, errors, status)
+        })
+        .await;
+        let Ok((tar, errors, _status)) = finished else {
+            self.stop(&name).await;
+            return Ok(Run {
+                exit: None,
+                timed_out: true,
+                stdout: String::new(),
+                stderr: String::new(),
+                files: listing(&out, &before),
+                notes: vec![format!(
+                    "Stopped after {} seconds; its output and files are lost.",
+                    self.time_limit.as_secs()
+                )],
+            });
+        };
+        let elapsed = started.elapsed();
+
+        let entries = untar(&tar);
+        let text = |name: &str| {
+            entries
+                .iter()
+                .find(|(path, _)| path == name)
+                .map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned())
+        };
+        let Some(exit) = text("exit") else {
+            let errors = String::from_utf8_lossy(&errors).trim().to_owned();
+            return Err(if errors.is_empty() {
+                "The sandbox didn't run the code.".to_owned()
+            } else {
+                format!("The sandbox didn't run the code: {errors}")
+            });
+        };
+        let exit: Option<i32> = exit.trim().parse().ok();
+        let stdout = text("stdout").unwrap_or_default();
+        let stderr = text("stderr").unwrap_or_default();
+        let mut notes = Vec::new();
+        if tar.len() >= MAX_TAR {
+            notes.push("What came back was too large: some files are lost.".to_owned());
+        }
+        let written: Vec<(String, Vec<u8>)> = entries
+            .into_iter()
+            .filter_map(|(path, bytes)| Some((out_path(&path)?, bytes)))
+            .collect();
+        let kept = tokio::task::spawn_blocking({
+            let out = out.clone();
+            move || keep_files(&out, written)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("Couldn't keep the files written: {e}"))?;
+        notes.extend(kept);
+        Ok(Run {
+            exit,
+            // `timeout` in nektar-run ends the code with KILL
+            timed_out: matches!(exit, Some(124 | 137)) && elapsed >= code_time,
+            stdout,
+            stderr,
+            files: listing(&out, &before),
+            notes,
+        })
+    }
+
+    async fn stop(&self, name: &str) {
+        if let Ok(mut command) = self.podman() {
+            let _ = command
+                .args(["kill", name])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await;
+        }
+    }
+}
+
+/// Reads a stream to its end, keeping at most `most` bytes of it.
+async fn read_at_most(mut stream: impl AsyncRead + Unpin, most: usize) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        match stream.read(&mut buffer).await {
+            Ok(0) | Err(_) => return kept,
+            Ok(n) => {
+                let room = most.saturating_sub(kept.len());
+                kept.extend_from_slice(&buffer[..n.min(room)]);
+            }
+        }
+    }
+}
+
+/// The regular files of a ustar archive, by path; it ends at the first block that doesn't read.
+fn untar(mut data: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut files = Vec::new();
+    while data.len() >= 512 {
+        let header = &data[..512];
+        if header.iter().all(|&b| b == 0) {
+            break;
+        }
+        let field = |from: usize, to: usize| {
+            let bytes = &header[from..to];
+            let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+            &bytes[..end]
+        };
+        let size = std::str::from_utf8(field(124, 136))
+            .ok()
+            .and_then(|size| usize::from_str_radix(size.trim(), 8).ok());
+        let Some(size) = size else { break };
+        let padded = size.div_ceil(512) * 512;
+        let Some(body) = data.get(512..512 + padded) else {
+            break;
+        };
+        if matches!(header[156], b'0' | 0) {
+            let name = String::from_utf8_lossy(field(0, 100));
+            let prefix = String::from_utf8_lossy(field(345, 500));
+            let path = if prefix.is_empty() {
+                name.into_owned()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            files.push((path, body[..size].to_vec()));
+        }
+        data = &data[512 + padded..];
+    }
+    files
+}
+
+/// A path in the tar's out folder as a path in the turn's: relative, without `..`.
+fn out_path(path: &str) -> Option<String> {
+    let inner = path.strip_prefix("out/")?;
+    let parts: Vec<&str> = Path::new(inner)
+        .components()
+        .map(|part| match part {
+            Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// Puts the out folder as the run left it in place of the one before: at most MAX_FILES files,
+/// by name. Answers what was left out.
+fn keep_files(out: &Path, mut written: Vec<(String, Vec<u8>)>) -> io::Result<Vec<String>> {
+    written.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut notes = Vec::new();
+    if written.len() > MAX_FILES {
+        let left: Vec<String> = written.drain(MAX_FILES..).map(|(name, _)| name).collect();
+        notes.push(format!(
+            "Only {MAX_FILES} files are kept; left out: {}.",
+            left.join(", ")
+        ));
+    }
+    match std::fs::remove_dir_all(out) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    std::fs::create_dir_all(out)?;
+    for (name, bytes) in written {
+        let path = out.join(&name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, bytes)?;
+    }
+    Ok(notes)
+}
+
+/// Each file of the out folder, by its path in it, with a hash of its bytes.
+fn hashes(out: &Path) -> HashMap<String, Vec<u8>> {
+    files_in(out)
+        .into_iter()
+        .filter_map(|(name, path)| {
+            let bytes = std::fs::read(path).ok()?;
+            Some((name, Sha256::digest(bytes).to_vec()))
+        })
+        .collect()
+}
+
+/// The out folder's files, and which are new or changed since `before`.
+fn listing(out: &Path, before: &HashMap<String, Vec<u8>>) -> Vec<OutFile> {
+    let after = hashes(out);
+    let mut files: Vec<OutFile> = files_in(out)
+        .into_iter()
+        .map(|(name, path)| OutFile {
+            size: std::fs::metadata(path).map_or(0, |m| m.len()),
+            changed: before.get(&name) != after.get(&name),
+            name,
+        })
+        .collect();
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    files
+}
+
+/// The files under `dir`, by their paths in it.
+fn files_in(dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut found = Vec::new();
+    let mut folders = vec![dir.to_owned()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => folders.push(path),
+                Ok(kind) if kind.is_file() => {
+                    if let Ok(name) = path.strip_prefix(dir) {
+                        found.push((name.to_string_lossy().into_owned(), path));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+/// A file name as the code finds it: no folders, no control characters, not hidden.
+fn safe_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let clean: String = base.chars().filter(|c| !c.is_control()).collect();
+    let clean = clean.trim().trim_start_matches('.');
+    if clean.is_empty() {
+        "file".to_owned()
+    } else {
+        clean.chars().take(120).collect()
+    }
+}
+
+/// `name`, or `name (2)` and so on before its extension, whichever `taken` doesn't have.
+fn unique_name(name: &str, taken: &[String]) -> String {
+    if !taken.iter().any(|t| t == name) {
+        return name.to_owned();
+    }
+    let (stem, extension) = match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
+        _ => (name, String::new()),
+    };
+    (2..)
+        .map(|n| format!("{stem} ({n}){extension}"))
+        .find(|candidate| !taken.contains(candidate))
+        .expect("a free name")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::sync::Arc;
+
+    use super::*;
+
+    /// A sandbox run by the stand-in podman (tests/fake-podman), with its state in a folder of
+    /// its own.
+    struct Fake {
+        dir: tempfile::TempDir,
+        sandbox: Arc<Sandbox>,
+    }
+
+    impl Fake {
+        fn new() -> Self {
+            Self::with_time_limit(TIME_LIMIT)
+        }
+
+        fn with_time_limit(limit: Duration) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-podman");
+            let state = dir.path().join("podman");
+            fs::create_dir(&state).unwrap();
+            let podman = dir.path().join("podman.sh");
+            fs::write(
+                &podman,
+                format!(
+                    "#!/bin/sh\nFAKE_PODMAN_DIR='{}' exec '{}' \"$@\"\n",
+                    state.display(),
+                    fake.display()
+                ),
+            )
+            .unwrap();
+            make_runnable(&podman);
+            let sandbox =
+                Sandbox::new(Some(podman), dir.path().join("sandbox")).with_time_limit(limit);
+            Fake {
+                dir,
+                sandbox: Arc::new(sandbox),
+            }
+        }
+
+        fn state(&self, name: &str) -> PathBuf {
+            self.dir.path().join("podman").join(name)
+        }
+
+        fn built(self) -> Self {
+            fs::write(self.state("image"), "").unwrap();
+            self
+        }
+
+        fn log(&self) -> String {
+            fs::read_to_string(self.state("log")).unwrap_or_default()
+        }
+
+        fn folder(&self, originals: &[(&str, &str)]) -> TurnFolder {
+            let stored: Vec<(String, PathBuf)> = originals
+                .iter()
+                .enumerate()
+                .map(|(i, (name, text))| {
+                    let path = self.dir.path().join(format!("stored-{i}"));
+                    fs::write(&path, text).unwrap();
+                    (name.to_string(), path)
+                })
+                .collect();
+            self.sandbox.turn_folder("turn-1", &stored).unwrap()
+        }
+    }
+
+    fn make_runnable(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn code_reads_the_turn_s_files_and_keeps_what_it_writes_for_the_next_run() {
+        let fake = Fake::new().built();
+        let folder = fake.folder(&[("notes.txt", "The NPU is fast."), ("notes.txt", "again")]);
+        assert_eq!(folder.files(), ["notes.txt", "notes (2).txt"]);
+
+        let code = "import os\n\
+                    print(open('in/notes.txt').read())\n\
+                    open('out/count.txt', 'w').write(str(len(os.listdir('in'))))\n";
+        let run = fake
+            .sandbox
+            .run(&folder, Language::Python, code)
+            .await
+            .unwrap();
+        assert_eq!(run.exit, Some(0));
+        assert!(!run.timed_out);
+        assert_eq!(run.stdout, "The NPU is fast.\n");
+        assert_eq!(
+            run.files,
+            [OutFile {
+                name: "count.txt".into(),
+                size: 1,
+                changed: true
+            }]
+        );
+
+        let code = "cat out/count.txt; mkdir -p out/charts; echo plot > out/charts/a.svg\n\
+                    echo oops >&2; exit 3";
+        let run = fake
+            .sandbox
+            .run(&folder, Language::Bash, code)
+            .await
+            .unwrap();
+        assert_eq!(
+            (run.exit, run.stdout.as_str(), run.stderr.as_str()),
+            (Some(3), "2", "oops\n")
+        );
+        let files: Vec<(&str, bool)> = run
+            .files
+            .iter()
+            .map(|f| (f.name.as_str(), f.changed))
+            .collect();
+        assert_eq!(files, [("charts/a.svg", true), ("count.txt", false)]);
+        assert_eq!(
+            fs::read_to_string(folder.out().join("charts/a.svg")).unwrap(),
+            "plot\n"
+        );
+
+        let path = folder.path.clone();
+        drop(folder);
+        assert!(!path.exists(), "the turn's folder goes with it");
+    }
+
+    #[tokio::test]
+    async fn a_run_is_shut_off_from_the_network_and_the_machine() {
+        let fake = Fake::new().built();
+        let folder = fake.folder(&[]);
+        fake.sandbox
+            .run(&folder, Language::Bash, "true")
+            .await
+            .unwrap();
+        let log = fake.log();
+        let run = log.lines().find(|line| line.starts_with("run ")).unwrap();
+        for option in [
+            "--rm",
+            "--network=none",
+            "--read-only",
+            "--cap-drop=all",
+            "--security-opt no-new-privileges",
+            "--userns=keep-id",
+            "--memory=1g",
+            "--cpus=2",
+            "--pids-limit=256",
+            "--label=nektar-sandbox",
+            "--tmpfs /work/out:rw,size=50m,mode=1777",
+            "-e NEKTAR_TIME=28",
+        ] {
+            assert!(run.contains(option), "{option} in {run}");
+        }
+        let in_dir = folder.path.join("in");
+        assert!(run.contains(&format!("-v {}:/work/in:ro,z", in_dir.display())));
+        assert!(run.contains(&format!("-v {}:/work/prev:ro,z", folder.out().display())));
+        assert!(run.ends_with("localhost/nektar-sandbox:1 bash"), "{run}");
+    }
+
+    #[tokio::test]
+    async fn slow_code_is_stopped_with_its_output_and_a_stuck_run_by_the_server() {
+        let fake = Fake::with_time_limit(Duration::from_secs(3)).built();
+        let folder = fake.folder(&[]);
+        let run = fake
+            .sandbox
+            .run(
+                &folder,
+                Language::Bash,
+                "echo begun; echo x > out/a.txt; sleep 10",
+            )
+            .await
+            .unwrap();
+        assert!(run.timed_out);
+        assert_eq!(run.exit, Some(137));
+        assert_eq!(run.stdout, "begun\n");
+        assert_eq!(run.files.len(), 1);
+
+        fs::write(fake.state("hang"), "").unwrap();
+        let started = Instant::now();
+        let run = fake
+            .sandbox
+            .run(&folder, Language::Bash, "true")
+            .await
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(6));
+        assert!(run.timed_out);
+        assert_eq!(run.exit, None);
+        assert_eq!(run.files.len(), 1, "the files from before stay");
+        assert!(
+            fake.log()
+                .lines()
+                .any(|line| line.starts_with("kill nektar-sandbox-"))
+        );
+    }
+
+    #[tokio::test]
+    async fn output_and_files_are_kept_within_limits() {
+        let fake = Fake::new().built();
+        let folder = fake.folder(&[]);
+        let code = "head -c 100000 /dev/zero | tr '\\0' a\n\
+                    for i in $(seq 1 25); do echo $i > out/file-$(printf %02d $i).txt; done";
+        let run = fake
+            .sandbox
+            .run(&folder, Language::Bash, code)
+            .await
+            .unwrap();
+        assert_eq!(run.stdout.len(), 65536);
+        assert_eq!(run.files.len(), MAX_FILES);
+        assert_eq!(run.files.last().unwrap().name, "file-20.txt");
+        assert_eq!(
+            run.notes,
+            [
+                "Only 20 files are kept; left out: file-21.txt, file-22.txt, file-23.txt, file-24.txt, file-25.txt."
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn without_the_image_or_podman_nothing_runs() {
+        let fake = Fake::new();
+        let folder = fake.folder(&[]);
+        let error = fake
+            .sandbox
+            .run(&folder, Language::Bash, "true")
+            .await
+            .unwrap_err();
+        assert!(error.contains("image not known"), "{error}");
+        assert!(!fake.sandbox.ready().await);
+
+        let none = Arc::new(Sandbox::new(None, fake.dir.path().join("none")));
+        assert!(!none.ready().await);
+        assert!(none.build().unwrap_err().contains("Podman isn't installed"));
+        let status = none.status().await;
+        assert!(!status.podman && !status.image);
+    }
+
+    #[tokio::test]
+    async fn the_image_is_built_from_the_files_nektar_has_and_says_what_it_has() {
+        let fake = Fake::new();
+        fs::write(fake.state("build-seconds"), "1").unwrap();
+        fake.sandbox.build().unwrap();
+        assert!(fake.sandbox.status().await.building);
+        fake.sandbox.build().unwrap(); // one build at a time
+        let status = loop {
+            let status = fake.sandbox.status().await;
+            if !status.building {
+                break status;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert!(status.image);
+        assert_eq!(status.failed, None);
+        assert!(
+            status
+                .output
+                .iter()
+                .any(|line| line.starts_with("STEP 1/8"))
+        );
+        assert_eq!(
+            status.inventory.as_deref(),
+            Some("Python 3.13 (fake), with Pillow.\nText and files: grep sed.")
+        );
+        assert_eq!(
+            fs::read_to_string(fake.state("context")).unwrap(),
+            "Containerfile\ninventory.py\nnektar-run\n"
+        );
+        assert_eq!(
+            fake.log()
+                .lines()
+                .filter(|l| l.starts_with("build"))
+                .count(),
+            1
+        );
+
+        fs::remove_file(fake.state("image")).unwrap();
+        fs::write(fake.state("fail-build"), "").unwrap();
+        fs::write(fake.state("build-seconds"), "0").unwrap();
+        fake.sandbox.build().unwrap();
+        let status = loop {
+            let status = fake.sandbox.status().await;
+            if !status.building {
+                break status;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert!(!status.image);
+        assert!(status.failed.unwrap().starts_with("The build failed"));
+        assert!(
+            status
+                .output
+                .iter()
+                .any(|line| line.contains("the fake build fails"))
+        );
+    }
+
+    #[tokio::test]
+    async fn starting_removes_what_a_server_before_left() {
+        let fake = Fake::new();
+        let left = fake.sandbox.turn_folder("old-turn", &[]).unwrap();
+        let path = left.path.clone();
+        std::mem::forget(left); // as if the server had stopped
+        fs::write(fake.state("leftovers"), "abc123\ndef456\n").unwrap();
+        fake.sandbox.clean_up().await;
+        assert!(!path.exists());
+        assert!(
+            fake.log()
+                .lines()
+                .any(|line| line == "rm --force abc123 def456")
+        );
+    }
+
+    /// The real image under the machine's own Podman, built first (deploy/sandbox): only when
+    /// asked for, `cargo test -p nektar-server -- --ignored real_sandbox`.
+    #[tokio::test]
+    #[ignore = "needs Podman and the sandbox's image"]
+    async fn real_sandbox_runs_code_shut_off_from_the_network_and_the_machine() {
+        let dir = tempfile::tempdir().unwrap();
+        let sandbox = Sandbox::new(Some("podman".into()), dir.path().join("sandbox"));
+        assert!(
+            sandbox.ready().await,
+            "podman build -t {IMAGE} deploy/sandbox"
+        );
+        let inventory = sandbox.inventory().await.unwrap();
+        println!("{inventory}");
+        assert!(inventory.starts_with("Python 3.13"));
+        let stored = dir.path().join("stored");
+        fs::write(&stored, "The NPU is fast.").unwrap();
+        let folder = sandbox
+            .turn_folder("real-turn", &[("notes.txt".into(), stored)])
+            .unwrap();
+        let python = |code: &'static str| sandbox.run(&folder, Language::Python, code);
+        let bash = |code: &'static str| sandbox.run(&folder, Language::Bash, code);
+
+        let run = python(
+            "from PIL import Image\n\
+             import numpy, pandas, matplotlib, docx, pypdf, lxml, bs4, yaml, openpyxl\n\
+             print(open('in/notes.txt').read())\n\
+             Image.new('RGB', (8, 8)).save('out/dot.png')",
+        )
+        .await
+        .unwrap();
+        assert_eq!((run.exit, run.stderr.as_str()), (Some(0), ""), "{run:?}");
+        assert_eq!(run.stdout, "The NPU is fast.\n");
+        assert_eq!(run.files[0].name, "dot.png");
+
+        let run = bash(
+            "id -u; ls out; for c in rg fd jq magick ffmpeg exiftool pdftotext qpdf sqlite3 git; \
+             do command -v $c >/dev/null || echo missing $c; done",
+        )
+        .await
+        .unwrap();
+        assert_eq!(run.exit, Some(0), "{run:?}");
+        let uid = unsafe { libc::getuid() }.to_string();
+        assert_eq!(
+            run.stdout,
+            format!("{uid}\ndot.png\n"),
+            "the same user, the earlier file"
+        );
+
+        // nothing outside: no network, no writing but out
+        let run = python(
+            "import socket\n\
+             try:\n    socket.create_connection(('1.1.1.1', 53), timeout=3); print('reached')\n\
+             except OSError as e: print('no network')",
+        )
+        .await
+        .unwrap();
+        assert_eq!(run.stdout, "no network\n", "{run:?}");
+        let run = bash("touch /etc/x 2>&1; touch in/x 2>&1; touch /work/x 2>&1; echo done")
+            .await
+            .unwrap();
+        assert_eq!(
+            run.stdout.matches("Read-only file system").count(),
+            3,
+            "{run:?}"
+        );
+
+        // at most 1 GB of memory
+        let run = python("b = bytearray(2 * 1024**3); print('allocated')")
+            .await
+            .unwrap();
+        assert_ne!(run.exit, Some(0), "{run:?}");
+        assert!(!run.stdout.contains("allocated"));
+        // and 50 MB of files
+        let run = bash("head -c 60000000 /dev/zero > out/big; echo $?")
+            .await
+            .unwrap();
+        assert_ne!(run.stdout.trim(), "0", "{run:?}");
+    }
+
+    #[test]
+    fn names_and_paths_stay_inside_their_folders() {
+        assert_eq!(safe_name("../../etc/passwd"), "passwd");
+        assert_eq!(safe_name("C:\\photos\\.cat.png"), "cat.png");
+        assert_eq!(safe_name("..."), "file");
+        assert_eq!(
+            unique_name("a.png", &["a.png".into(), "a (2).png".into()]),
+            "a (3).png"
+        );
+        assert_eq!(unique_name("README", &["README".into()]), "README (2)");
+        assert_eq!(
+            out_path("out/charts/a.svg").as_deref(),
+            Some("charts/a.svg")
+        );
+        for escaping in ["out/../x", "out//etc/passwd", "stdout", "out/", "out/./a"] {
+            assert_eq!(out_path(escaping), None, "{escaping}");
+        }
+    }
+}

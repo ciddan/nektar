@@ -1,0 +1,42 @@
+# Nektar's sandbox: where the chat's model runs code, with Settings' "Advanced tool calling" on.
+#
+# Each run is a container of its own, started by nektar-server (sandbox.rs) with no network, a
+# read-only system, no capabilities, and limits on memory, processes and time. It sees the
+# files of the turn read-only in /work/in, and what earlier runs of the turn wrote in /work/out;
+# what it writes to /work/out (an in-memory folder of 50 MB) comes back to the server as a tar
+# on standard output (nektar-run). Nothing in it can reach the network or the host's disk.
+#
+# The server builds it when the switch is turned on, from these files as they are built into it;
+# by hand: podman build -t localhost/nektar-sandbox:1 deploy/sandbox
+# The tag's number goes up when this changes (SANDBOX_IMAGE in sandbox.rs).
+
+# python:3.13.18-slim-trixie, every architecture
+FROM docker.io/library/python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      gawk ripgrep fd-find jq diffutils patch file tree bc \
+      zip unzip xz-utils zstd \
+      sqlite3 \
+      imagemagick ffmpeg libimage-exiftool-perl \
+      poppler-utils qpdf \
+      git \
+ && ln -s /usr/bin/fdfind /usr/local/bin/fd \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN pip install --no-cache-dir --root-user-action=ignore \
+      pillow numpy pandas matplotlib openpyxl python-docx pypdf lxml beautifulsoup4 pyyaml
+
+# Matplotlib's font cache, built now; nektar-run copies it to /tmp, since Matplotlib wants its
+# folder writable and the system is read-only when code runs
+RUN mkdir -p /opt/matplotlib && MPLCONFIGDIR=/opt/matplotlib python3 -c "import matplotlib.pyplot"
+ENV MPLCONFIGDIR=/tmp/matplotlib HOME=/tmp
+
+COPY nektar-run /usr/local/bin/nektar-run
+COPY inventory.py /opt/nektar/inventory.py
+RUN chmod 0755 /usr/local/bin/nektar-run \
+ && mkdir -p /etc/nektar-sandbox /work/in /work/prev /work/out \
+ && python3 /opt/nektar/inventory.py > /etc/nektar-sandbox/inventory.txt
+
+WORKDIR /work
+ENTRYPOINT ["/usr/local/bin/nektar-run"]

@@ -68,6 +68,8 @@ export const test = base.extend<Fixtures>({
       NEKTAR_FLM_BIN: join(REPO, 'target', 'debug', 'fake-flm-cli'),
       // never the real DuckDuckGo: the stand-in FLM answers with its bot check
       NEKTAR_DUCKDUCKGO: flm.url + '/duckduckgo',
+      // nor the machine's own Podman: no sandbox
+      NEKTAR_PODMAN: '',
       FLM_CONFIG_PATH: modelList,
       FLM_MODEL_PATH: dir,
       XDG_CONFIG_HOME: folder('config'),

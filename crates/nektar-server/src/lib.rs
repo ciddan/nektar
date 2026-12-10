@@ -34,6 +34,7 @@ mod removal;
 mod responses;
 mod routes;
 mod runner;
+mod sandbox;
 mod serve_settings;
 mod store;
 mod store_images;
@@ -118,6 +119,8 @@ pub struct Config {
     /// Nektar's data: the page's database and its pictures, and llama.cpp's models unless
     /// `llama_store` names another folder
     pub data_dir: PathBuf,
+    /// the podman command, which runs the sandbox; none: not installed
+    pub podman: Option<PathBuf>,
 }
 
 /// FLM's address when nothing names another.
@@ -151,6 +154,7 @@ impl Config {
     ///   `HF_TOKEN`, an access token for gated and private repositories
     /// - `NEKTAR_REMOTE_URL` and `NEKTAR_REMOTE_KEY`, an OpenAI-compatible API elsewhere and its
     ///   key, in place of those the config file and Settings name
+    /// - `NEKTAR_PODMAN`, the podman command the sandbox runs in (`podman` on PATH; empty: none)
     ///
     /// An unset or empty variable takes the default; a port that isn't a number is an error.
     pub fn from_env() -> Result<Self, String> {
@@ -225,6 +229,12 @@ impl Config {
             remote_url: var("NEKTAR_REMOTE_URL"),
             remote_key: var("NEKTAR_REMOTE_KEY"),
             data_dir,
+            // empty: none
+            podman: match std::env::var("NEKTAR_PODMAN") {
+                Ok(path) if path.trim().is_empty() => None,
+                Ok(path) => Some(PathBuf::from(path)),
+                Err(_) => on_path("podman"),
+            },
         })
     }
 }
@@ -293,6 +303,14 @@ fn dev_data_dir() -> PathBuf {
         .join(".dev-data")
 }
 
+/// The command `name` in a folder of PATH.
+fn on_path(name: &str) -> Option<PathBuf> {
+    let folders = std::env::var_os("PATH")?;
+    std::env::split_paths(&folders)
+        .map(|folder| folder.join(name))
+        .find(|path| path.is_file())
+}
+
 /// An XDG base directory: the variable's, else HOME's `default`.
 fn xdg_dir(variable: &str, default: &str) -> Option<PathBuf> {
     let set = std::env::var_os(variable).map(PathBuf::from);
@@ -329,6 +347,8 @@ pub struct App {
     session_token: String,
     store: store::Store,
     turns: turns::Turns,
+    /// where the chat's model runs code
+    sandbox: Arc<sandbox::Sandbox>,
 }
 
 impl App {
@@ -502,6 +522,10 @@ pub async fn start(config: Config) -> io::Result<Running> {
         session_token: new_session_token(),
         store,
         turns: turns::Turns::default(),
+        sandbox: Arc::new(sandbox::Sandbox::new(
+            config.podman.clone(),
+            config.data_dir.join("sandbox"),
+        )),
         port: addr.port(),
         config,
     });
@@ -509,6 +533,8 @@ pub async fn start(config: Config) -> io::Result<Running> {
     let task = tokio::spawn(async move { axum::serve(listener, service).await });
     let starting = app.clone();
     tokio::spawn(async move { starting.flm_serve.start_at_launch(&starting.library).await });
+    let starting = app.clone();
+    tokio::spawn(async move { starting.sandbox.clean_up().await });
     let starting = app.clone();
     tokio::spawn(async move {
         starting

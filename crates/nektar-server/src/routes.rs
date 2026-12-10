@@ -47,6 +47,8 @@ pub fn router(app: Arc<App>) -> Router {
             get(web_providers).post(save_web_providers),
         )
         .route("/web/{*rest}", get(web_search))
+        .route("/sandbox", get(sandbox_status))
+        .route("/sandbox/build", post(build_sandbox))
         .route("/flm/models", get(models::library))
         .route(
             "/flm/pull",
@@ -424,6 +426,35 @@ async fn restart_flm_serve(
         Err(StartError::Failed(why)) => (StatusCode::INTERNAL_SERVER_ERROR, why),
     };
     reply(status, json!({"error": why}))
+}
+
+/// `GET /sandbox`: whether code can run, for Settings (sandbox.rs): Podman, the image, its
+/// build and what it has.
+async fn sandbox_status(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): Caller,
+    headers: HeaderMap,
+) -> Response {
+    if !is_from_page(&app, &headers, peer) {
+        return not_from_page();
+    }
+    reply(StatusCode::OK, json!(app.sandbox.status().await))
+}
+
+/// `POST /sandbox/build`: builds the sandbox's image, which downloads its base and packages.
+/// Answers at once; `GET /sandbox` follows the build.
+async fn build_sandbox(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): Caller,
+    headers: HeaderMap,
+) -> Response {
+    if !is_from_page(&app, &headers, peer) || !is_page_change(&headers) {
+        return not_from_page();
+    }
+    match app.sandbox.build() {
+        Ok(()) => reply(StatusCode::ACCEPTED, json!(app.sandbox.status().await)),
+        Err(error) => reply(StatusCode::CONFLICT, json!({"error": error})),
+    }
 }
 
 /// `GET /web/providers`: the search providers, for Settings (web.rs).
