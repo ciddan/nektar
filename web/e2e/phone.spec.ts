@@ -349,3 +349,31 @@ test('a window narrowed to a phone with the list open gives the page all of it a
   // not squeezed while the list's column slides away
   expect((await page.locator('main.main').boundingBox())!.width).toBe(PHONE.width)
 })
+
+for (const viewport of [PHONE, SMALL_PHONE]) {
+  test(`the conversation list fits its drawer at ${viewport.width} px`, async ({ page, app }) => {
+    await page.setViewportSize(viewport)
+    await seedConversations(app, [
+      { id: 'long', title: LONG_TITLE, created: 1, messages: [{ role: 'user', content: 'Hi' }] },
+    ])
+    await page.goto(app)
+    await page.getByTitle('Conversations').click()
+    const list = page.getByRole('complementary', { name: 'Conversations' })
+    await expect(list).toBeVisible()
+    const edge = await list.evaluate((nav) => nav.getBoundingClientRect().right)
+    const parts = {
+      'New chat': list.getByRole('button', { name: 'New chat', exact: true }),
+      'the search': list.getByPlaceholder('Search conversations'),
+      'the title': list.locator('.navsession', { hasText: 'Planning' }),
+      'its time': list.locator('.navsession', { hasText: 'Planning' }).locator('small'),
+      'Import a chat': list.getByRole('button', { name: 'Import a chat' }),
+    }
+    for (const [name, part] of Object.entries(parts)) {
+      const box = (await part.boundingBox())!
+      expect(box.x + box.width, name).toBeLessThanOrEqual(edge)
+    }
+    // the title gives way to its time
+    const title = list.locator('.navsession', { hasText: 'Planning' }).locator('span').first()
+    expect(await title.evaluate((t) => t.scrollWidth > t.clientWidth)).toBe(true)
+  })
+}

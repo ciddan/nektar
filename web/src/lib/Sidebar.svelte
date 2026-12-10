@@ -172,6 +172,7 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+    /* the list keeps its width while its column slides open, rather than reflow */
     min-width: var(--nav-w);
   }
   .nav-new {
@@ -285,6 +286,14 @@
     flex-direction: column;
     gap: 2px;
     min-width: var(--nav-w);
+  }
+  /* On a phone the list is a drawer, often narrower than that, which doesn't slide: the list and
+     its foot fit its width. */
+  @media (max-width: 700px) {
+    .nav__scroll,
+    .nav__foot {
+      min-width: 0;
+    }
   }
   .navitem {
     display: flex;
