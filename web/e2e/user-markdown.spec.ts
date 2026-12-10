@@ -219,3 +219,59 @@ test.describe('at a phone width', () => {
     expect(sizes.formula.right).toBeLessThanOrEqual(sizes.bubble)
   })
 })
+
+test('numbered lists count on: past blank lines between items, and after a code block', async ({
+  page,
+  app,
+}) => {
+  await chooseModel(app, TEXT_MODEL)
+  const reply = [
+    'Steps:',
+    '',
+    '1. Open the file',
+    '',
+    '2. Read the chunks',
+    '',
+    '3. Parse the JSON',
+    '',
+    'Then run it:',
+    '',
+    '```bash',
+    'python3 read.py',
+    '```',
+    '',
+    '4. Check the output',
+    '5. Save the CSV',
+    '',
+    'Done.',
+  ].join('\n')
+  await seedConversations(app, [
+    {
+      id: 'lists',
+      title: 'Lists',
+      created: 1,
+      messages: [
+        { role: 'user', content: 'How?' },
+        { role: 'assistant', content: reply },
+      ],
+    },
+  ])
+  await page.goto(app)
+  await openConversation(page, 'Lists')
+
+  const lists = page.locator('.msg-asst ol')
+  await expect(lists).toHaveCount(2)
+  // one list for the first three, though blank lines part them
+  await expect(lists.first().locator('li')).toHaveText([
+    'Open the file',
+    'Read the chunks',
+    'Parse the JSON',
+  ])
+  await expect(lists.first()).not.toHaveAttribute('start')
+  // after the paragraph and the code block, it counts on from 4
+  await expect(lists.last()).toHaveAttribute('start', '4')
+  await expect(lists.last().locator('li')).toHaveText(['Check the output', 'Save the CSV'])
+  // what follows a list after a blank line is its own paragraph
+  await expect(page.locator('.msg-asst p', { hasText: 'Then run it:' })).toBeVisible()
+  await expect(page.locator('.msg-asst p', { hasText: 'Done.' })).toBeVisible()
+})

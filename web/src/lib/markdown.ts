@@ -102,19 +102,22 @@ export function mdBlock(text: string, sources?: Source[] | null): string {
       out += `<li>${inline(m[1]!)}</li>`
       continue
     }
-    if ((m = line.match(/^\s*\d+[.)]\s+(.*)/))) {
+    if ((m = line.match(/^\s*(\d{1,9})[.)]\s+(.*)/))) {
       closeParagraph()
       if (list !== 'ol') {
         closeList()
-        out += '<ol>'
+        // a list that goes on after a code block or a paragraph goes on counting
+        const start = Number(m[1])
+        out += start === 1 ? '<ol>' : `<ol start="${start}">`
         list = 'ol'
       }
-      out += `<li>${inline(m[1]!)}</li>`
+      out += `<li>${inline(m[2]!)}</li>`
       continue
     }
+    // A blank line ends a paragraph. A list goes on past it when its next item follows, as
+    // models often leave a blank line between items; anything else after it ends the list.
     if (!line.trim()) {
       closeParagraph()
-      closeList()
       continue
     }
     closeList()
