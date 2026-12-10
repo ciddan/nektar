@@ -460,9 +460,7 @@ impl Turn {
         // A llama.cpp model's tokenizer counts the parts exactly, once its reply is done (or the
         // reader stopped reading it): the turn has the guess until then.
         let counted = match (record.as_mut(), prompt, self.model.as_str()) {
-            (Some(record), Some((prompt, auth)), Some(model))
-                if self.runner == Runner::Llama =>
-            {
+            (Some(record), Some((prompt, auth)), Some(model)) if self.runner == Runner::Llama => {
                 let id = NEXT_TURN.fetch_add(1, Ordering::Relaxed);
                 record["id"] = json!(id);
                 Some((id, prompt, auth, model.to_owned()))

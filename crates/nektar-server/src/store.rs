@@ -1616,18 +1616,20 @@ mod tests {
         entry.prompt_id = Some("plain".into());
         store.save_conversation(entry, true).unwrap();
         let hash = store.upload("image/jpeg", b"picture").unwrap();
-        store
-            .save_message("chat", message("q1", None, "look", &[&hash]))
-            .unwrap();
-        for (id, parent, content) in [
+        // each saved at its own time, as the page saves them: messages saved in the same
+        // millisecond would come back in the order of their ids
+        let mut first = message("q1", None, "look", &[&hash]);
+        first.created = 1;
+        store.save_message("chat", first).unwrap();
+        for (created, (id, parent, content)) in (2..).zip([
             ("a1", "q1", "a bird"),
             ("q2", "a1", "which?"),
             ("a2", "q2", "a robin"),
             ("a2b", "q2", "a wren"),
-        ] {
-            store
-                .save_message("chat", message(id, Some(parent), content, &[]))
-                .unwrap();
+        ]) {
+            let mut m = message(id, Some(parent), content, &[]);
+            m.created = created;
+            store.save_message("chat", m).unwrap();
         }
         let fork = |into: &str, message: &str, mode, summary: Option<&str>| Fork {
             into: into.into(),
