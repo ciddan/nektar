@@ -32,6 +32,7 @@
     | 'thinking'
     | 'writing'
     | 'searching'
+    | 'running'
     | 'busy'
     | 'error'
   const BADGES: { key: Activity; text: string; tone: string }[] = [
@@ -41,6 +42,7 @@
     { key: 'thinking', text: 'Thinking', tone: 'badge--violet' },
     { key: 'writing', text: 'Writing', tone: 'badge--accent' },
     { key: 'searching', text: 'Searching', tone: 'badge--violet' },
+    { key: 'running', text: 'Running code', tone: 'badge--violet' },
     { key: 'error', text: 'Error', tone: '' },
   ]
   const FROM_PHASE: Record<Phase, Activity> = {
@@ -53,6 +55,7 @@
     thinking: 'thinking',
     writing: 'writing',
     searching: 'searching',
+    running: 'running',
     // the model writes the summary of a conversation's earlier messages
     summarizing: 'writing',
     error: 'error',
@@ -68,6 +71,7 @@
     thinking: 'Thinking',
     writing: 'Writing the reply',
     searching: 'Searching the web',
+    running: 'Running code in the sandbox',
     busy: 'Serving another client',
     error: 'The last request ended with an error',
   }

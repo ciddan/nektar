@@ -89,6 +89,8 @@ struct Recorded {
     loaded: Option<String>,
     npu_active: u64,
     delay: Duration,
+    /// the tool calls to make, in order (see `FakeFlm::call_tool`)
+    calls: std::collections::VecDeque<(String, Value)>,
 }
 
 impl Default for Recorded {
@@ -99,6 +101,7 @@ impl Default for Recorded {
             loaded: None,
             npu_active: 0,
             delay: Duration::from_millis(50),
+            calls: std::collections::VecDeque::new(),
         }
     }
 }
@@ -176,6 +179,13 @@ impl FakeFlm {
         self.shared.state.lock().unwrap().delay = delay;
     }
 
+    /// Has a later streamed reply call tool `name` with `args` instead of answering: the first
+    /// that offers the tool, after the user's question or a tool's result. Calls queue up.
+    pub fn call_tool(&self, name: &str, args: Value) {
+        let mut state = self.shared.state.lock().unwrap();
+        state.calls.push_back((name.to_owned(), args));
+    }
+
     /// Waits for a streamed reply to end, finished or left; false after `timeout`.
     pub async fn stream_ended(&self, timeout: Duration) -> bool {
         tokio::time::timeout(timeout, self.shared.stream_ended.notified())
@@ -213,11 +223,25 @@ async fn chat(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
             .into_response();
     };
     let model = request.get("model").cloned().unwrap_or(Value::Null);
-    let delay = {
+    let (delay, call) = {
         let mut state = shared.state.lock().unwrap();
         state.requests.push(request.clone());
         state.loaded = model.as_str().map(str::to_owned);
-        state.delay
+        let offered = |name: &str| {
+            request["tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|t| t["function"]["name"] == name))
+        };
+        let last = request["messages"]
+            .as_array()
+            .and_then(|m| m.last())
+            .map(|m| m["role"].clone());
+        let answers = last == Some(json!("user")) || last == Some(json!("tool"));
+        let call = match state.calls.front() {
+            Some((name, _)) if answers && offered(name) => state.calls.pop_front(),
+            _ => None,
+        };
+        (state.delay, call)
     };
 
     if !request
@@ -238,7 +262,10 @@ async fn chat(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
     let slow = request
         .get("messages")
         .is_some_and(|m| m.to_string().contains("slow"));
-    let events = reply_events(&request, &model, slow);
+    let events = match call {
+        Some((name, args)) => call_events(&request, &model, &name, &args),
+        None => reply_events(&request, &model, slow),
+    };
     let pace = if slow { delay } else { Duration::ZERO };
     let stream = futures_util::stream::unfold(
         (
@@ -267,6 +294,31 @@ async fn chat(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
         Body::from_stream(stream),
     )
         .into_response()
+}
+
+/// The SSE events of a reply that only calls a tool, as FLM streams one.
+fn call_events(request: &Value, model: &Value, name: &str, args: &Value) -> Vec<String> {
+    let chunk = |delta: Value, finish: Value| {
+        json!({"id": "c1", "object": "chat.completion.chunk", "model": model,
+               "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
+    };
+    let call = json!({"index": 0, "id": "call_1", "type": "function",
+                      "function": {"name": name, "arguments": args.to_string()}});
+    let mut data = vec![
+        chunk(
+            json!({"role": "assistant", "tool_calls": [call]}),
+            Value::Null,
+        ),
+        chunk(json!({}), json!("tool_calls")),
+    ];
+    if request.pointer("/stream_options/include_usage") == Some(&Value::Bool(true)) {
+        data.push(
+            json!({"id": "c1", "object": "chat.completion.chunk", "choices": [], "usage": usage()}),
+        );
+    }
+    let mut events: Vec<String> = data.iter().map(|d| format!("data: {d}\n\n")).collect();
+    events.push("data: [DONE]\n\n".to_owned());
+    events
 }
 
 /// The SSE events of a streamed reply.

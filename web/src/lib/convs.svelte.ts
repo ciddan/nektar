@@ -54,6 +54,26 @@ export interface WebStep {
   results: number[]
 }
 
+/** Code the model ran in the sandbox, with Settings' "Advanced tool calling" on. */
+export interface RunStep {
+  kind: 'run'
+  language: 'python' | 'bash'
+  code: string
+  state: 'run' | 'ok' | 'err'
+  /** why the sandbox couldn't run it */
+  err?: string
+  exit?: number | null
+  /** stopped at the time limit */
+  timedOut?: boolean
+  stdout?: string
+  stderr?: string
+  /** the files it wrote, which the reply's `files` has */
+  files?: string[]
+  notes?: string[]
+}
+
+export type Step = WebStep | RunStep
+
 export interface Doc {
   name: string
   pages?: number
@@ -84,7 +104,8 @@ export interface Msg {
   content: string
   reasoning?: string
   images?: string[]
-  /** the originals of what was attached, never sent to the model */
+  /** the originals of what was attached, never sent to the model; on a reply, the files the
+   * code it ran wrote */
   files?: StoredFile[]
   docs?: Doc[]
   /** stop, length, aborted (stopped by the user), incomplete (the stream ended early), error */
@@ -93,7 +114,7 @@ export interface Msg {
   stats?: Stats
   /** the Reasoning block open or closed, as the user left it */
   thinkOpen?: boolean
-  steps?: WebStep[]
+  steps?: Step[]
   sources?: Source[]
   /** On the first message kept when the conversation was compacted: what the messages before it
    * said. The model is sent this in their place. */

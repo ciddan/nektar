@@ -597,10 +597,14 @@ impl Store {
 
     /// Saves a reply as it is written: its text and the rest, keeping whether the reader left its
     /// Reasoning block open meanwhile.
+    /// The files it names (`files`: those code wrote in the sandbox) are kept with it.
     pub fn save_reply(&self, id: &str, reply: &Message) -> Result<()> {
         let mut body = reply.body.clone();
         body.remove("thinkOpen");
-        let count = self.connect()?.execute(
+        let files = attachments_of(&body)?;
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let count = tx.execute(
             "UPDATE messages SET content = ?1,
                  body = CASE WHEN json_type(body, '$.thinkOpen') IS NULL THEN ?2
                         ELSE json_set(?2, '$.thinkOpen', body -> '$.thinkOpen') END
@@ -610,7 +614,25 @@ impl Store {
         if count == 0 {
             return Err(Error::Missing("Message not found."));
         }
-        Self::touch(&self.connect()?, id, now_ms())?;
+        let old_files = Self::message_attachments(&tx, id, Some(&reply.id))?;
+        if old_files != files {
+            tx.execute(
+                "DELETE FROM message_attachments WHERE conversation_id = ?1 AND message_id = ?2",
+                params![id, reply.id],
+            )?;
+            for hash in &files {
+                if Self::has_attachment(&tx, hash)? {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO message_attachments (conversation_id, message_id, hash)
+                         VALUES (?1, ?2, ?3)",
+                        params![id, reply.id, hash],
+                    )?;
+                }
+            }
+            Self::queue_unused_files(&tx, &old_files)?;
+        }
+        Self::touch(&tx, id, now_ms())?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1034,6 +1056,11 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(hash)
+    }
+
+    /// Where an attachment's bytes are kept, for one with a valid hash.
+    pub fn attachment_path(&self, hash: &str) -> Option<PathBuf> {
+        valid_hash(hash).then(|| self.attachments.join(hash))
     }
 
     pub fn attachment(&self, hash: &str) -> Result<(String, Vec<u8>)> {

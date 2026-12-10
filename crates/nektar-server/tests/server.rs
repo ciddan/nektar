@@ -4137,6 +4137,189 @@ async fn settings_build_the_sandbox_and_follow_the_build() {
     );
 }
 
+/// A server with the stand-in podman, its image built, and Settings' "Advanced tool calling" on.
+async fn sandboxed(dir: &Path) -> Nektar {
+    let nektar = nektar_with(Options {
+        podman: Some(fake_podman(dir)),
+        ..Options::default()
+    })
+    .await;
+    fs::write(dir.join("podman/image"), "").unwrap();
+    let on = json!({"advancedTools": true});
+    let saved = call(&nektar, "PUT", "/store/settings", Some(on), &PAGE).await;
+    assert_eq!(saved.status, 204, "{}", saved.text());
+    nektar
+}
+
+#[tokio::test]
+async fn the_model_runs_code_on_the_attached_files_and_the_user_gets_what_it_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let nektar = sandboxed(dir.path()).await;
+    let headers = [PAGE[0], ("Content-Type", "text/plain")];
+    let notes = b"The NPU is fast.";
+    let stored = call_raw(&nektar, "POST", "/store/files", Some(notes), &headers).await;
+    let hash = stored.json()["hash"].as_str().unwrap().to_owned();
+    let mut asked = question("q1", None, "What do my notes say?");
+    asked["files"] = json!([{"name": "notes.txt", "hash": hash, "mime": "text/plain", "size": 16}]);
+    let code = "print(open('in/notes.txt').read())\nopen('out/answer.txt', 'w').write('42')";
+    nektar
+        .flm
+        .call_tool("run", json!({"language": "python", "code": code}));
+
+    let start = turn_request("chat", asked, "r1", json!({"model": "qwen3:0.6b"}));
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+    assert_eq!(reply["finish"], "stop", "{reply}");
+    assert_eq!(reply["content"], "Hello there!");
+
+    // the step, for the page
+    let step = &reply["steps"][0];
+    assert_eq!(
+        (
+            &step["kind"],
+            &step["language"],
+            &step["code"],
+            &step["state"]
+        ),
+        (&json!("run"), &json!("python"), &json!(code), &json!("ok")),
+        "{step}"
+    );
+    assert_eq!(step["exit"], 0);
+    assert_eq!(step["stdout"], "The NPU is fast.\n");
+    assert_eq!(step["files"], json!(["answer.txt"]));
+    // the file written, in the store, named on the reply
+    let file = &reply["files"][0];
+    assert_eq!(
+        (&file["name"], &file["mime"], &file["size"]),
+        (&json!("answer.txt"), &json!("text/plain"), &json!(2))
+    );
+    let path = format!("/store/attachments/{}", file["hash"].as_str().unwrap());
+    assert_eq!(call(&nektar, "GET", &path, None, &PAGE).await.body, b"42");
+
+    // the model: told of the tool, the sandbox and the file, then given what the run printed
+    let requests = nektar.flm.requests();
+    let first = &requests[0];
+    let tool = first["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["function"]["name"] == "run")
+        .expect("the run tool offered");
+    let description = tool["function"]["description"].as_str().unwrap();
+    assert!(
+        description.contains("- /work/in/notes.txt: a document (text/plain, 16 bytes)"),
+        "{description}"
+    );
+    assert!(description.contains("Python 3.13 (fake), with Pillow."));
+    let system = first["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("run tool"), "{system}");
+    let answered = requests[1]["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(answered["role"], "tool");
+    assert_eq!(
+        answered["content"],
+        "Exit code 0.\n\nOutput:\nThe NPU is fast.\n\n\nFiles in /work/out: answer.txt (2 bytes, \
+         written now).\n\nThe user can download: answer.txt."
+    );
+    // the turn's folder goes with it, once the conversation is named
+    let folder = dir.path().join("data/sandbox/r1");
+    for _ in 0..100 {
+        if !folder.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!folder.exists());
+}
+
+#[tokio::test]
+async fn code_is_run_only_with_the_setting_on_and_the_sandbox_built() {
+    let dir = tempfile::tempdir().unwrap();
+    let nektar = sandboxed(dir.path()).await;
+    // the reply's request, not the title's after it
+    let offered = |nektar: &Nektar| {
+        let requests = nektar.flm.requests();
+        let sent = requests
+            .iter()
+            .rfind(|r| r["messages"].as_array().unwrap().last().unwrap()["content"] == "Hi")
+            .unwrap();
+        sent["tools"]
+            .as_array()
+            .is_some_and(|tools| tools.iter().any(|t| t["function"]["name"] == "run"))
+    };
+    let ask = |n: u32| {
+        turn_request(
+            &format!("c{n}"),
+            question("q1", None, "Hi"),
+            "r1",
+            json!({"model": "qwen3:0.6b"}),
+        )
+    };
+    whole_turn(&nektar, ask(1)).await;
+    assert!(offered(&nektar));
+
+    fs::remove_file(dir.path().join("podman/image")).unwrap();
+    whole_turn(&nektar, ask(2)).await;
+    assert!(!offered(&nektar), "no image");
+
+    fs::write(dir.path().join("podman/image"), "").unwrap();
+    let off = json!({"advancedTools": false});
+    call(&nektar, "PUT", "/store/settings", Some(off), &PAGE).await;
+    whole_turn(&nektar, ask(3)).await;
+    assert!(!offered(&nektar), "the setting off");
+}
+
+#[tokio::test]
+async fn a_reply_stopped_while_code_runs_stops_its_container() {
+    let dir = tempfile::tempdir().unwrap();
+    let nektar = sandboxed(dir.path()).await;
+    fs::write(dir.path().join("podman/hang"), "").unwrap();
+    nektar
+        .flm
+        .call_tool("run", json!({"language": "bash", "code": "sleep 100"}));
+    let start = turn_request(
+        "chat",
+        question("q1", None, "Wait"),
+        "r1",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    let turn = started.json()["turn"].as_str().unwrap().to_owned();
+    let log = dir.path().join("podman/log");
+    let ran = || {
+        fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .any(|l| l.starts_with("run --rm --interactive"))
+    };
+    for _ in 0..100 {
+        if ran() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(ran());
+
+    let stopped = call(&nektar, "POST", &format!("/turns/{turn}/stop"), None, &PAGE).await;
+    assert_eq!(stopped.status, 204);
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+    assert_eq!(reply["finish"], "aborted");
+    assert_eq!(reply["steps"][0]["state"], "run");
+    let killed = || {
+        fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .any(|l| l.starts_with("kill nektar-sandbox-"))
+    };
+    for _ in 0..100 {
+        if killed() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(killed(), "{}", fs::read_to_string(&log).unwrap());
+}
+
 #[tokio::test]
 async fn an_original_of_any_type_is_kept_and_served_only_for_saving() {
     let nektar = nektar().await;

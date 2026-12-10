@@ -5,6 +5,7 @@
 //! change is an event for the pages following. A conversation's first reply then has the model
 //! name it. Or a summary alone: "Summarize now", or one for a fork.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -15,13 +16,14 @@ use tokio::sync::watch;
 
 use super::context::{COMPACT_AT, cut_for, guess_messages, guess_tokens, tokens_used};
 use super::request::{
-    SKILL_TOOL, UsedSkill, api_message, api_messages, field_text, sent_from, skill_exchange,
-    skill_text, skill_tool, skills_in, skills_system, system_text, today, used_skill, web_system,
-    web_tools, with_system_prompt,
+    InFile, RUN_TOOL, SKILL_TOOL, UsedSkill, api_message, api_messages, field_text, run_system,
+    run_tool, sent_from, size_text, skill_exchange, skill_text, skill_tool, skills_in,
+    skills_system, system_text, today, used_skill, web_system, web_tools, with_system_prompt,
 };
 use super::{Kind, Turn, TurnSettings};
 use crate::App;
 use crate::responses::SseLines;
+use crate::sandbox::{self, Language, TurnFolder};
 use crate::store::{Message, Skill};
 use crate::web::WebError;
 
@@ -29,6 +31,12 @@ use crate::web::WebError;
 const WEB_ROUNDS: usize = 3;
 /// How many times one answer may call tools at all: the searches, and loading skills.
 const MAX_ROUNDS: usize = WEB_ROUNDS + 3;
+/// How many times one answer may run code, and the rounds it adds when it may.
+const RUN_ROUNDS: usize = 6;
+/// The most of a run's output, and of its errors, the model is given, in characters.
+const MODEL_OUTPUT: usize = 8000;
+/// The most of them kept on the reply's step, in characters.
+const STEP_OUTPUT: usize = 16_000;
 /// How often a reply being written is saved, at most.
 const SAVE_EVERY: Duration = Duration::from_secs(1);
 /// The most of a failed answer read for its error.
@@ -60,6 +68,30 @@ pub struct Summarize {
     pub pictures: bool,
 }
 
+/// The original of a file attached in the conversation.
+pub struct Attached {
+    /// its name as attached
+    pub name: String,
+    pub hash: String,
+    /// where the store keeps it
+    pub path: PathBuf,
+    pub mime: String,
+    pub size: u64,
+}
+
+/// The sandbox, ready for a turn: what it has, and the files it is given.
+pub struct Sandboxed {
+    pub inventory: String,
+    pub originals: Vec<Attached>,
+}
+
+/// The sandbox in a turn: its folder, made at the first run and removed with the turn.
+struct Coding {
+    sandboxed: Sandboxed,
+    folder: Option<TurnFolder>,
+    runs: usize,
+}
+
 /// What a reply starts from.
 pub struct Setup {
     /// "send", "again" or "continue"
@@ -77,6 +109,8 @@ pub struct Setup {
     pub chosen: Option<Skill>,
     pub settings: TurnSettings,
     pub summarize: Summarize,
+    /// the sandbox the model may run code in
+    pub sandboxed: Option<Sandboxed>,
 }
 
 /// The reply as it is written: each change saved in time and sent to the pages following.
@@ -202,6 +236,7 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         chosen,
         settings,
         summarize,
+        sandboxed,
     } = setup;
     let pictures = summarize.pictures;
     // a reply going on: as it was, without tools
@@ -259,10 +294,17 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         .collect();
     let web_on = settings.web && !cont;
     let skills_on = !skills.is_empty();
+    let mut coding = sandboxed.filter(|_| !cont).map(|sandboxed| Coding {
+        sandboxed,
+        folder: None,
+        runs: 0,
+    });
+    let run_on = coding.is_some();
     let mut messages = api_messages(&history, from, pictures);
     let tool_system: Vec<String> = [
         web_on.then(|| web_system(&today())),
         skills_on.then(|| skills_system(&skills)),
+        run_on.then(run_system),
     ]
     .into_iter()
     .flatten()
@@ -273,8 +315,10 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
             json!({"role": "system", "content": tool_system.join("\n\n")}),
         );
     }
-    if web_on {
+    if web_on || run_on {
         reply.set("steps", json!([]));
+    }
+    if web_on {
         reply.set("sources", json!([]));
     }
     let mut messages = with_system_prompt(messages, &system_text(&prompt, &branch, from));
@@ -310,7 +354,8 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     if let Some(max) = settings.max_tokens.filter(|&max| max > 0) {
         body["max_completion_tokens"] = json!(max);
     }
-    let tools_on = web_on || skills_on;
+    let tools_on = web_on || skills_on || run_on;
+    let max_rounds = MAX_ROUNDS + if run_on { RUN_ROUNDS } else { 0 };
     if tools_on {
         let mut tools: Vec<Value> = Vec::new();
         if web_on {
@@ -318,6 +363,20 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         }
         if skills_on {
             tools.push(skill_tool(&skills));
+        }
+        if let Some(coding) = &coding {
+            let names =
+                sandbox::in_names(coding.sandboxed.originals.iter().map(|o| o.name.as_str()));
+            let files: Vec<InFile> = names
+                .into_iter()
+                .zip(&coding.sandboxed.originals)
+                .map(|(name, original)| InFile {
+                    name,
+                    mime: original.mime.clone(),
+                    size: original.size,
+                })
+                .collect();
+            tools.push(run_tool(&coding.sandboxed.inventory, &files));
         }
         body["tools"] = json!(tools);
         body["tool_choice"] = json!("auto");
@@ -349,7 +408,7 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
             }
             reply.save().await;
             let live: Vec<Call> = last.calls.iter().filter(|c| !c.name.is_empty()).cloned().collect();
-            if !(tools_on && !live.is_empty()) || round >= MAX_ROUNDS {
+            if !(tools_on && !live.is_empty()) || round >= max_rounds {
                 break;
             }
             // the round as the model wrote it (so the runner's cached prefix still matches), then
@@ -370,16 +429,20 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
                 said["reasoning_content"] = json!(last.reasoning);
             }
             push_message(&mut body, said);
-            let searching = live.iter().any(|c| c.name != SKILL_TOOL);
-            if searching {
-                reply.phase("searching");
-            }
+            let searching = live.iter().any(|c| c.name != SKILL_TOOL && c.name != RUN_TOOL);
             for (i, call) in live.iter().enumerate() {
                 let result = if call.name == SKILL_TOOL && skills_on {
                     use_skill(call, &mut reply, &mut loaded, &skills)
-                } else if !web_on || call.name == SKILL_TOOL {
+                } else if let (RUN_TOOL, Some(coding)) = (call.name.as_str(), coding.as_mut()) {
+                    reply.phase("running");
+                    tokio::select! {
+                        result = run_code(&app, call, &mut reply, coding) => result,
+                        _ = stopped(&mut stop) => return Err(Stopped::ByUser),
+                    }
+                } else if !web_on || call.name == SKILL_TOOL || call.name == RUN_TOOL {
                     format!("There is no tool named {}.", call.name)
                 } else if searches < WEB_ROUNDS {
+                    reply.phase("searching");
                     tokio::select! {
                         result = web_tool(&app, call, &mut reply) => result,
                         _ = stopped(&mut stop) => return Err(Stopped::ByUser),
@@ -895,6 +958,196 @@ fn use_skill(
     text
 }
 
+/// Runs the code a call gives in the sandbox, with a step in the reply for it; the files it writes
+/// are kept in the store and named on the reply (`files`). Answers what the model is given.
+async fn run_code(app: &Arc<App>, call: &Call, reply: &mut Reply, coding: &mut Coding) -> String {
+    if coding.runs >= RUN_ROUNDS {
+        return "Run limit reached for this answer: answer now with what you have.".to_owned();
+    }
+    coding.runs += 1;
+    let args: Value = serde_json::from_str(if call.args.is_empty() {
+        "{}"
+    } else {
+        &call.args
+    })
+    .unwrap_or(Value::Null);
+    let code = args["code"].as_str().unwrap_or_default();
+    let language = match args["language"].as_str() {
+        Some("bash" | "sh" | "shell") => Some(Language::Bash),
+        Some("python" | "python3") | None => Some(Language::Python),
+        Some(_) => None,
+    };
+    let mut steps = reply.field("steps");
+    steps.push(json!({
+        "kind": "run",
+        "language": language.map_or("python", Language::as_str),
+        "code": code,
+        "state": "run",
+    }));
+    let at = steps.len() - 1;
+    reply.set("steps", json!(steps));
+    let mut step = steps[at].clone();
+
+    let ran = match language {
+        None => Err("The language must be python or bash.".to_owned()),
+        Some(_) if code.trim().is_empty() => Err("There is no code to run.".to_owned()),
+        Some(language) => match folder(app, reply, coding).await {
+            Ok(folder) => app.sandbox.run(folder, language, code).await,
+            Err(why) => Err(why),
+        },
+    };
+    let answer = match ran {
+        Ok(run) => {
+            let out = coding.folder.as_ref().map(TurnFolder::out);
+            let given = keep_written(app, reply, out, &run.files).await;
+            step["state"] = json!(if run.exit == Some(0) && !run.timed_out {
+                "ok"
+            } else {
+                "err"
+            });
+            step["exit"] = json!(run.exit);
+            step["timedOut"] = json!(run.timed_out);
+            step["stdout"] = json!(cut(&run.stdout, STEP_OUTPUT));
+            step["stderr"] = json!(cut(&run.stderr, STEP_OUTPUT));
+            step["files"] = json!(given);
+            step["notes"] = json!(run.notes);
+            run_answer(&run, &given)
+        }
+        Err(why) => {
+            step["state"] = json!("err");
+            step["err"] = json!(why);
+            format!("Error: {why}")
+        }
+    };
+    let mut steps = reply.field("steps");
+    steps[at] = step;
+    reply.set("steps", json!(steps));
+    reply.save().await;
+    answer
+}
+
+/// The turn's folder in the sandbox, made the first time with copies of the originals.
+async fn folder<'a>(
+    app: &Arc<App>,
+    reply: &Reply,
+    coding: &'a mut Coding,
+) -> Result<&'a TurnFolder, String> {
+    if coding.folder.is_none() {
+        let sandbox = app.sandbox.clone();
+        let turn = reply.message.id.clone();
+        let originals: Vec<(String, PathBuf)> = coding
+            .sandboxed
+            .originals
+            .iter()
+            .map(|o| (o.name.clone(), o.path.clone()))
+            .collect();
+        let made = tokio::task::spawn_blocking(move || sandbox.turn_folder(&turn, &originals))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("Couldn't give the sandbox the files: {e}"))?;
+        coding.folder = Some(made);
+    }
+    Ok(coding.folder.as_ref().expect("made"))
+}
+
+/// Keeps the files a run wrote or changed in the store, and names them on the reply in place of
+/// earlier ones of the same name. Answers their names.
+async fn keep_written(
+    app: &Arc<App>,
+    reply: &mut Reply,
+    out: Option<PathBuf>,
+    files: &[sandbox::OutFile],
+) -> Vec<String> {
+    let Some(out) = out else {
+        return Vec::new();
+    };
+    let mut kept = reply.field("files");
+    let mut names = Vec::new();
+    for file in files.iter().filter(|f| f.changed) {
+        let path = out.join(&file.name);
+        let mime = sandbox::mime_for(&file.name);
+        let stored = app
+            .store
+            .run(move |store| {
+                let bytes = std::fs::read(&path)?;
+                store.upload(mime, &bytes)
+            })
+            .await;
+        let hash = match stored {
+            Ok(hash) => hash,
+            Err(error) => {
+                eprintln!(
+                    "nektar: keeping {}, written in the sandbox: {error}",
+                    file.name
+                );
+                continue;
+            }
+        };
+        let entry = json!({"name": file.name, "hash": hash, "mime": mime, "size": file.size});
+        match kept.iter().position(|k| k["name"] == file.name.as_str()) {
+            Some(k) => kept[k] = entry,
+            None => kept.push(entry),
+        }
+        names.push(file.name.clone());
+    }
+    if !names.is_empty() {
+        reply.set("files", json!(kept));
+    }
+    names
+}
+
+/// What the model is told of a run: how it ended, what it printed, and the files in `out`.
+fn run_answer(run: &sandbox::Run, given: &[String]) -> String {
+    let mut parts = vec![match run.exit {
+        _ if run.timed_out => format!(
+            "Stopped: it ran out of time ({} seconds).",
+            sandbox::TIME_LIMIT.as_secs()
+        ),
+        Some(code) => format!("Exit code {code}."),
+        None => "It ended without an exit code.".to_owned(),
+    }];
+    if !run.stdout.is_empty() {
+        parts.push(format!("Output:\n{}", cut(&run.stdout, MODEL_OUTPUT)));
+    }
+    if !run.stderr.is_empty() {
+        parts.push(format!("Errors:\n{}", cut(&run.stderr, MODEL_OUTPUT)));
+    }
+    if run.stdout.is_empty() && run.stderr.is_empty() {
+        parts.push("It printed nothing.".to_owned());
+    }
+    if !run.files.is_empty() {
+        let listed: Vec<String> = run
+            .files
+            .iter()
+            .map(|f| {
+                let new = if given.contains(&f.name) {
+                    ", written now"
+                } else {
+                    ""
+                };
+                format!("{} ({}{new})", f.name, size_text(f.size))
+            })
+            .collect();
+        parts.push(format!("Files in /work/out: {}.", listed.join(", ")));
+    }
+    if !given.is_empty() {
+        parts.push(format!("The user can download: {}.", given.join(", ")));
+    }
+    parts.extend(run.notes.iter().cloned());
+    parts.join("\n\n")
+}
+
+/// `text`, cut to its first `most` characters, saying how much was left out.
+fn cut(text: &str, most: usize) -> String {
+    match text.char_indices().nth(most) {
+        None => text.to_owned(),
+        Some((end, _)) => {
+            let left = text[end..].chars().count();
+            format!("{}\n[cut: {left} more characters]", &text[..end])
+        }
+    }
+}
+
 /// Runs a web search or reads a page, with a step in the reply for it, and the results cited by
 /// number among the reply's sources; answers what the model is given.
 async fn web_tool(app: &Arc<App>, call: &Call, reply: &mut Reply) -> String {
@@ -1067,7 +1320,80 @@ fn stats(last: &Round, clock: &Clock, out_total: Option<u64>, from: usize) -> Va
 
 #[cfg(test)]
 mod tests {
-    use super::clean_title;
+    use super::{clean_title, cut, run_answer};
+    use crate::sandbox::{OutFile, Run};
+    use crate::turns::request::{InFile, run_tool};
+
+    #[test]
+    fn long_output_is_cut_saying_how_much() {
+        assert_eq!(cut("short", 10), "short");
+        assert_eq!(cut("åäöabc", 3), "åäö\n[cut: 3 more characters]");
+    }
+
+    #[test]
+    fn the_model_is_told_how_a_run_ended() {
+        let stopped = Run {
+            exit: None,
+            timed_out: true,
+            stdout: String::new(),
+            stderr: String::new(),
+            files: vec![OutFile {
+                name: "old.csv".into(),
+                size: 2400,
+                changed: false,
+            }],
+            notes: vec!["Stopped after 30 seconds; its output and files are lost.".into()],
+        };
+        assert_eq!(
+            run_answer(&stopped, &[]),
+            "Stopped: it ran out of time (30 seconds).\n\nIt printed nothing.\n\n\
+             Files in /work/out: old.csv (2 kB).\n\n\
+             Stopped after 30 seconds; its output and files are lost."
+        );
+        let failed = Run {
+            exit: Some(1),
+            timed_out: false,
+            stdout: String::new(),
+            stderr: "NameError: x\n".into(),
+            files: Vec::new(),
+            notes: Vec::new(),
+        };
+        assert_eq!(
+            run_answer(&failed, &[]),
+            "Exit code 1.\n\nErrors:\nNameError: x\n"
+        );
+    }
+
+    #[test]
+    fn the_run_tool_says_what_each_file_is() {
+        let files = [
+            InFile {
+                name: "photo.png".into(),
+                mime: "image/png".into(),
+                size: 2_345_678,
+            },
+            InFile {
+                name: "notes (2).md".into(),
+                mime: "text/markdown".into(),
+                size: 14_200,
+            },
+        ];
+        let tool = run_tool("Python 3.13.", &files);
+        let description = tool["function"]["description"].as_str().unwrap();
+        assert!(description.contains(
+            "read-only, as they were attached:\n\
+             - /work/in/photo.png: a picture (image/png, 2.3 MB); you were shown it, scaled down\n\
+             - /work/in/notes (2).md: a document (text/markdown, 14 kB); you were given its text\n"
+        ));
+        assert!(description.ends_with("The sandbox has:\nPython 3.13."));
+        let none = run_tool("Python 3.13.", &[]);
+        assert!(
+            none["function"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("The user has attached no files.")
+        );
+    }
 
     #[test]
     fn a_title_is_made_plain_as_the_page_made_it() {

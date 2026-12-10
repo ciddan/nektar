@@ -35,6 +35,7 @@
     thinking: { s: 'tool', text: 'Thinking' },
     writing: { s: 'gen', text: 'Writing' },
     searching: { s: 'tool', text: 'Searching the web' },
+    running: { s: 'tool', text: 'Running code' },
     summarizing: { s: 'tool', text: 'Summarizing' },
     error: { s: 'idle', text: 'Error' },
     stopped: { s: 'idle', text: 'Stopped' },

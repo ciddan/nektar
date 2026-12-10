@@ -40,6 +40,7 @@ export type Phase =
   | 'thinking'
   | 'writing'
   | 'searching'
+  | 'running'
   | 'summarizing'
   | 'error'
   | 'stopped'

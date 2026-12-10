@@ -282,6 +282,34 @@ struct Start {
     settings: TurnSettings,
 }
 
+/// The originals the branch's questions attached (`files`), each once, that the store has.
+fn originals_in(store: &crate::store::Store, branch: &[Message]) -> Vec<run::Attached> {
+    let mut originals: Vec<run::Attached> = Vec::new();
+    let files = branch
+        .iter()
+        .filter(|m| m.role == "user")
+        .filter_map(|m| m.body.get("files").and_then(Value::as_array))
+        .flatten();
+    for file in files {
+        let text = |field: &str| file.get(field).and_then(Value::as_str).unwrap_or_default();
+        let hash = text("hash");
+        if originals.iter().any(|o| o.hash == hash) {
+            continue;
+        }
+        let Some(path) = store.attachment_path(hash).filter(|path| path.is_file()) else {
+            continue;
+        };
+        originals.push(run::Attached {
+            name: text("name").to_owned(),
+            hash: hash.to_owned(),
+            path,
+            mime: text("mime").to_owned(),
+            size: file.get("size").and_then(Value::as_u64).unwrap_or(0),
+        });
+    }
+    originals
+}
+
 fn refused(message: &str) -> Response {
     reply(StatusCode::BAD_REQUEST, json!({"error": message}))
 }
@@ -294,6 +322,10 @@ struct Stored {
     prompt: String,
     skills: Vec<crate::store::Skill>,
     chosen: Option<crate::store::Skill>,
+    /// Settings' "Advanced tool calling" is on
+    advanced: bool,
+    /// the originals of what the branch's questions attached
+    originals: Vec<run::Attached>,
 }
 
 async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
@@ -389,12 +421,20 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
             };
             let skills = request::usable(store.skills()?);
             let chosen = chosen.and_then(|id| skills.iter().find(|s| s.id == id).cloned());
+            let advanced = store.settings()?.get("advancedTools") == Some(&Value::Bool(true));
+            let originals = if advanced {
+                originals_in(store, &branch)
+            } else {
+                Vec::new()
+            };
             Ok::<_, Error>(Stored {
                 branch,
                 reply,
                 prompt: prompt.unwrap_or_default(),
                 skills,
                 chosen,
+                advanced,
+                originals,
             })
         })
         .await;
@@ -412,6 +452,18 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
         size,
         pictures,
     };
+    // the sandbox, for a reply written anew with Advanced tool calling on, once it's built
+    let sandboxed = match kind {
+        Kind::Send | Kind::Again if stored.advanced && app.sandbox.ready().await => app
+            .sandbox
+            .inventory()
+            .await
+            .map(|inventory| run::Sandboxed {
+                inventory,
+                originals: stored.originals,
+            }),
+        _ => None,
+    };
     let work = match stored.reply {
         Some(answer) => {
             let setup = run::Setup {
@@ -424,6 +476,7 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
                 chosen: stored.chosen,
                 settings,
                 summarize,
+                sandboxed,
             };
             tokio::spawn(run::run(app.clone(), turn.clone(), setup))
         }

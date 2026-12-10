@@ -61,17 +61,28 @@
     <div class="wsteps">
       {#each msg.steps as step, i (i)}
         <div class="wstep is-{step.state}">
-          <Icon name={step.kind === 'open' ? 'link' : 'search'} size="sm" />
-          <span>
-            {step.kind === 'open' ? 'Reads' : 'Searches'}
-            <b>{step.kind === 'open' ? step.title || host(step.url) || step.url : step.q}</b>
-          </span>
-          <small>
-            {#if step.state === 'run'}<span class="dots"><i></i><i></i><i></i></span>
-            {:else if step.state === 'err'}{step.err}
-            {:else if step.kind === 'search'}{step.results.length} results
-            {:else}[{step.results[0]}]{/if}
-          </small>
+          {#if step.kind === 'run'}
+            <Icon name="term" size="sm" />
+            <span>Runs <b>{step.language === 'bash' ? 'a shell script' : 'Python'}</b></span>
+            <small>
+              {#if step.state === 'run'}<span class="dots"><i></i><i></i><i></i></span>
+              {:else if step.err}{step.err}
+              {:else if step.timedOut}out of time
+              {:else}exit {step.exit ?? '?'}{/if}
+            </small>
+          {:else}
+            <Icon name={step.kind === 'open' ? 'link' : 'search'} size="sm" />
+            <span>
+              {step.kind === 'open' ? 'Reads' : 'Searches'}
+              <b>{step.kind === 'open' ? step.title || host(step.url) || step.url : step.q}</b>
+            </span>
+            <small>
+              {#if step.state === 'run'}<span class="dots"><i></i><i></i><i></i></span>
+              {:else if step.state === 'err'}{step.err}
+              {:else if step.kind === 'search'}{step.results.length} results
+              {:else}[{step.results[0]}]{/if}
+            </small>
+          {/if}
         </div>
       {/each}
     </div>
@@ -81,7 +92,9 @@
     <div class="status-line">
       <span class="dots"><i></i><i></i><i></i></span>{chat.phase === 'searching'
         ? 'Searching the web'
-        : chat.phase === 'summarizing'
+        : chat.phase === 'running'
+          ? 'Running code'
+          : chat.phase === 'summarizing'
           ? 'Summarizing the earlier messages'
           : chat.phase === 'waiting'
           ? 'Waiting for ComfyUI to finish its images'

@@ -314,6 +314,93 @@ pub fn skills_system(skills: &[Skill]) -> String {
     )
 }
 
+/// The tool that runs code in the sandbox.
+pub const RUN_TOOL: &str = "run";
+
+/// A file the user attached, as code finds it in the sandbox.
+pub struct InFile {
+    /// its name in `/work/in`
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+}
+
+/// The run tool, described for this turn: the sandbox, what it has (`inventory`), and the
+/// turn's files.
+pub fn run_tool(inventory: &str, files: &[InFile]) -> Value {
+    let limit = crate::sandbox::TIME_LIMIT.as_secs();
+    let listed: Vec<String> = files
+        .iter()
+        .map(|file| {
+            let (what, given) = if file.mime.starts_with("image/") {
+                ("a picture", "you were shown it, scaled down")
+            } else {
+                ("a document", "you were given its text")
+            };
+            format!(
+                "- /work/in/{}: {what} ({}, {}); {given}",
+                file.name,
+                file.mime,
+                size_text(file.size)
+            )
+        })
+        .collect();
+    let attached = if listed.is_empty() {
+        "The user has attached no files.".to_owned()
+    } else {
+        format!(
+            "The files the user attached, read-only, as they were attached:\n{}",
+            listed.join("\n")
+        )
+    };
+    let max_files = crate::sandbox::MAX_FILES;
+    let description = format!(
+        "Run Python 3 or a bash script in a sandbox: a container of its own, with no network, so \
+         nothing can be downloaded or installed. Each run starts afresh in /work and may take at \
+         most {limit} seconds and 1 GB of memory. You get the exit code and what it prints, cut \
+         at 64 KB each; print what you need to see.\n\n\
+         {attached}\n\n\
+         Write files for the user to /work/out: they are given to the user to download, and the \
+         answer's later runs find them there. At most {max_files} files, 50 MB in all.\n\n\
+         The sandbox has:\n{inventory}"
+    );
+    json!({
+        "type": "function",
+        "function": {
+            "name": RUN_TOOL,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "language": {"type": "string", "enum": ["python", "bash"], "description": "the language of the code"},
+                    "code": {"type": "string", "description": "the program to run, whole"},
+                },
+                "required": ["language", "code"],
+            },
+        },
+    })
+}
+
+/// What the model is told of the run tool.
+pub fn run_system() -> String {
+    format!(
+        "You can run code in a sandbox with the {RUN_TOOL} tool: Python or a bash script, with no \
+         network. Use it to read the files the user attached (a picture's metadata, a \
+         spreadsheet, a PDF's tables), to calculate exactly, to convert files, or to check code, \
+         rather than guessing. The user sees the code you run and what it prints, and gets the \
+         files you write to /work/out. Don't use it for what you can answer directly."
+    )
+}
+
+/// A size as "820 bytes", "14 kB" or "2.3 MB".
+pub fn size_text(bytes: u64) -> String {
+    match bytes {
+        0..1000 => format!("{bytes} bytes"),
+        1000..1_000_000 => format!("{} kB", (bytes as f64 / 1000.0).round()),
+        _ => format!("{:.1} MB", bytes as f64 / 1e6),
+    }
+}
+
 /// Web search's two tools, whose calls the turn runs with the server's own web code.
 pub fn web_tools() -> [Value; 2] {
     [

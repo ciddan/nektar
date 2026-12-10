@@ -12,10 +12,7 @@
 //! A turn has a folder of its own (`TurnFolder`): `in` with the originals of what was attached,
 //! and `out` with what the runs wrote. It goes when the turn ends; folders and containers left
 //! by a server that stopped are removed when the next one starts (`clean_up`).
-#![expect(
-    dead_code,
-    reason = "the runner serves the model's `run` tool, which comes next (plans/sandbox.md)"
-)]
+
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -76,7 +73,7 @@ pub enum Language {
 }
 
 impl Language {
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Language::Python => "python",
             Language::Bash => "bash",
@@ -152,6 +149,7 @@ pub struct TurnFolder {
 
 impl TurnFolder {
     /// The files in `/work/in`, by the names the code finds them under.
+    #[cfg(test)]
     pub fn files(&self) -> &[String] {
         &self.files
     }
@@ -393,16 +391,11 @@ impl Sandbox {
         }
         std::fs::create_dir_all(path.join("in"))?;
         std::fs::create_dir_all(path.join("out"))?;
-        let folder = TurnFolder {
-            path,
-            files: Vec::new(),
-        };
-        let mut folder = folder;
-        for (name, stored) in originals {
-            let name = unique_name(&safe_name(name), &folder.files);
+        let names = in_names(originals.iter().map(|(name, _)| name.as_str()));
+        let folder = TurnFolder { path, files: names };
+        for (name, (_, stored)) in folder.files.iter().zip(originals) {
             // a copy, which btrfs and XFS make without copying the bytes
-            std::fs::copy(stored, folder.path.join("in").join(&name))?;
-            folder.files.push(name);
+            std::fs::copy(stored, folder.path.join("in").join(name))?;
         }
         Ok(folder)
     }
@@ -458,6 +451,11 @@ impl Sandbox {
         let mut child = command
             .spawn()
             .map_err(|e| format!("Couldn't start podman: {e}"))?;
+        // a run given up on (the reply stopped) stops its container too
+        let mut running = Running {
+            podman: self.podman.clone(),
+            name: name.clone(),
+        };
         let mut stdin = child.stdin.take().expect("piped");
         let stdout = child.stdout.take().expect("piped");
         let stderr = child.stderr.take().expect("piped");
@@ -478,6 +476,7 @@ impl Sandbox {
         })
         .await;
         let Ok((tar, errors, _status)) = finished else {
+            running.podman = None;
             self.stop(&name).await;
             return Ok(Run {
                 exit: None,
@@ -491,6 +490,7 @@ impl Sandbox {
                 )],
             });
         };
+        running.podman = None;
         let elapsed = started.elapsed();
 
         let entries = untar(&tar);
@@ -689,6 +689,78 @@ fn files_in(dir: &Path) -> Vec<(String, PathBuf)> {
         }
     }
     found
+}
+
+/// A container running, which is stopped when this is dropped before the run ends.
+struct Running {
+    /// none once the run has ended
+    podman: Option<PathBuf>,
+    name: String,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let Some(podman) = self.podman.take() else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let name = std::mem::take(&mut self.name);
+        runtime.spawn(async move {
+            let _ = Command::new(podman)
+                .args(["kill", &name])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await;
+        });
+    }
+}
+
+/// The names the attached files `names` have in `/work/in`, in their order: each made safe, and
+/// each its own.
+pub fn in_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut taken: Vec<String> = Vec::new();
+    for name in names {
+        let name = unique_name(&safe_name(name), &taken);
+        taken.push(name);
+    }
+    taken
+}
+
+/// The media type a file written in the sandbox is kept with, by its extension.
+pub fn mime_for(name: &str) -> &'static str {
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
+        "txt" | "log" => "text/plain",
+        "md" => "text/markdown",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "html" | "htm" => "text/html",
+        "xml" => "application/xml",
+        "yaml" | "yml" => "application/yaml",
+        "py" => "text/x-python",
+        "sh" => "application/x-sh",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "zip" => "application/zip",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        _ => "application/octet-stream",
+    }
 }
 
 /// A file name as the code finds it: no folders, no control characters, not hidden.

@@ -50,7 +50,9 @@ test('the originals are kept through a reload, never sent, and saved from the me
     { name: 'photo.png', hash: expect.any(String), mime: 'image/png', size: photo.length },
     { name: 'notes.md', hash: expect.any(String), mime: 'text/markdown', size: notes.length },
   ])
-  // the model reads the scaled picture and the text, as without them
+  // the model reads the scaled picture and the text, as without them (the turn asks first
+  // whether the sandbox is built)
+  await expect.poll(() => flm.requests.length).toBe(1)
   const parts = flm.last.messages.at(-1)?.content
   expect(parts).toEqual([
     { type: 'text', text: expect.stringMatching(/^Attached document "notes\.md"/) },
