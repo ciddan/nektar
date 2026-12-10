@@ -4208,7 +4208,8 @@ async fn the_model_runs_code_on_the_attached_files_and_the_user_gets_what_it_wri
         .expect("the run tool offered");
     let description = tool["function"]["description"].as_str().unwrap();
     assert!(
-        description.contains("- /work/in/notes.txt: a document the user attached (text/plain, 16 bytes)"),
+        description
+            .contains("- /work/in/notes.txt: a document the user attached (text/plain, 16 bytes)"),
         "{description}"
     );
     assert!(description.contains("Python 3.13 (fake), with Pillow."));
@@ -5125,6 +5126,101 @@ async fn a_turn_sends_the_branch_from_its_summary_with_the_prompt_and_the_chosen
     );
     assert_eq!(messages[3]["role"], "tool");
     assert_eq!(messages.len(), 4);
+}
+
+#[tokio::test]
+async fn a_skill_changed_since_it_was_loaded_loads_again_when_asked_for() {
+    let nektar = nektar().await;
+    let save =
+        |text: &str| json!({"name": "Haiku", "description": "Poems", "text": text, "updated": 1});
+    call(
+        &nektar,
+        "PUT",
+        "/store/skills/haiku",
+        Some(save("Write in 5-7-5.")),
+        &PAGE,
+    )
+    .await;
+    let meta =
+        json!({"title": "Poems", "created": 1, "updated": 1, "promptId": null, "leaf": "a1"});
+    call(
+        &nektar,
+        "PUT",
+        "/store/conversations/poems",
+        Some(meta),
+        &PAGE,
+    )
+    .await;
+    let loaded = json!([{"name": "Haiku", "text": "Write in 5-7-5.", "chosen": false}]);
+    for m in [
+        json!({"id": "q1", "parent": null, "created": 1, "role": "user", "content": "A poem"}),
+        json!({"id": "a1", "parent": "q1", "created": 2, "role": "assistant",
+               "content": "Old pond", "skills": loaded}),
+    ] {
+        let path = format!(
+            "/store/conversations/poems/messages/{}",
+            m["id"].as_str().unwrap()
+        );
+        assert_eq!(
+            call(&nektar, "PUT", &path, Some(m), &PAGE).await.status,
+            204
+        );
+    }
+    let ask = |n: u32, parent: &str| {
+        let mut start = turn_request(
+            "poems",
+            question(&format!("q{n}"), Some(parent), "Another"),
+            &format!("a{n}"),
+            json!({"model": "qwen3:0.6b"}),
+        );
+        start["conversation"]["title"] = json!("Poems");
+        start
+    };
+    // the model's answer to the call, in the request after it
+    let answered = |nektar: &Nektar| {
+        let requests = nektar.flm.requests();
+        requests
+            .iter()
+            .rev()
+            .find_map(|r| {
+                let last = r["messages"].as_array().unwrap().last().unwrap().clone();
+                (last["role"] == "tool").then_some(last["content"].as_str().unwrap().to_owned())
+            })
+            .unwrap()
+    };
+
+    // unchanged: what the model has stands
+    nektar.flm.call_tool("use_skill", json!({"name": "Haiku"}));
+    whole_turn(&nektar, ask(2, "a1")).await;
+    assert_eq!(
+        answered(&nektar),
+        "The skill \"Haiku\" is already loaded: follow its instructions."
+    );
+    let reply = finished_reply(&nektar, "poems", "a2").await;
+    assert_eq!(reply["skills"], Value::Null);
+
+    // changed: the new instructions, in place of the earlier ones, kept on the reply
+    call(
+        &nektar,
+        "PUT",
+        "/store/skills/haiku",
+        Some(save("Write in 3-5-3.")),
+        &PAGE,
+    )
+    .await;
+    nektar.flm.call_tool("use_skill", json!({"name": "Haiku"}));
+    whole_turn(&nektar, ask(3, "a2")).await;
+    let text = answered(&nektar);
+    assert!(
+        text.starts_with("The skill \"Haiku\" has changed since it was loaded earlier"),
+        "{text}"
+    );
+    assert!(text.ends_with("Write in 3-5-3."), "{text}");
+    let reply = finished_reply(&nektar, "poems", "a3").await;
+    assert_eq!(
+        reply["skills"],
+        json!([{"name": "Haiku", "text": "Write in 3-5-3."}])
+    );
 }
 
 /// Starts a turn and waits for its last event; answers the events.

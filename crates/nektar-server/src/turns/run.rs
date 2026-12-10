@@ -936,18 +936,26 @@ fn use_skill(
     .unwrap_or(Value::Null);
     let name = args["name"].as_str().unwrap_or("").trim().to_owned();
     let same = |other: &str| other.trim().to_lowercase() == name.to_lowercase();
-    if loaded.iter().any(|s| same(&s.name)) {
-        return format!("The skill \"{name}\" is already loaded: follow its instructions.");
-    }
-    let Some(skill) = skills.iter().find(|s| same(&s.name)) else {
-        let names: Vec<String> = skills
-            .iter()
-            .map(|s| format!("\"{}\"", s.name.trim()))
-            .collect();
-        return format!(
-            "There is no skill named \"{name}\". The skills are {}.",
-            names.join(", ")
-        );
+    let earlier = loaded.iter().position(|s| same(&s.name));
+    let skill = match (earlier, skills.iter().find(|s| same(&s.name))) {
+        // loaded already, as it is now (or since deleted): what the model has stands
+        (Some(k), Some(skill)) if loaded[k].text.trim() == skill.text.trim() => {
+            return format!("The skill \"{name}\" is already loaded: follow its instructions.");
+        }
+        (Some(_), None) => {
+            return format!("The skill \"{name}\" is already loaded: follow its instructions.");
+        }
+        (None, None) => {
+            let names: Vec<String> = skills
+                .iter()
+                .map(|s| format!("\"{}\"", s.name.trim()))
+                .collect();
+            return format!(
+                "There is no skill named \"{name}\". The skills are {}.",
+                names.join(", ")
+            );
+        }
+        (_, Some(skill)) => skill,
     };
     let used = UsedSkill {
         name: skill.name.trim().to_owned(),
@@ -957,8 +965,21 @@ fn use_skill(
     all.push(used_skill(&used, false));
     reply.set("skills", json!(all));
     let text = skill_text(&used);
-    loaded.push(used);
-    text
+    match earlier {
+        // changed since it was loaded: these instructions replace the earlier ones
+        Some(k) => {
+            loaded[k] = used;
+            format!(
+                "The skill \"{}\" has changed since it was loaded earlier in this conversation. \
+                 Follow these instructions in place of the earlier ones.\n\n{text}",
+                loaded[k].name
+            )
+        }
+        None => {
+            loaded.push(used);
+            text
+        }
+    }
 }
 
 /// Runs the code a call gives in the sandbox, with a step in the reply for it; the files it writes
