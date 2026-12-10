@@ -2,6 +2,7 @@
   // Settings' Web search card: where the chat's searches go, what answered the last one, and a
   // switch for SearXNG's engines and DuckDuckGo each.
   import { onMount } from 'svelte'
+  import Icon from './Icon.svelte'
   import Switch from './Switch.svelte'
   import { loadWebProviders, turnProvider, webProviders } from './web-providers.svelte'
 
@@ -12,6 +13,10 @@
   /** SearXNG's engines: those it has on itself first, then those it has off */
   const engines = $derived(searx?.engines.filter((e) => e.default) ?? [])
   const offInSearx = $derived(searx?.engines.filter((e) => !e.default) ?? [])
+  /** of those SearXNG has off, how many Settings turned on */
+  const turnedOn = $derived(offInSearx.filter((e) => e.on).length)
+  /** the engines SearXNG has off are a long list: folded away until asked for */
+  let showOff = $state(false)
   const last = $derived(status?.last ?? null)
 
   const using = $derived.by(() => {
@@ -94,10 +99,19 @@
             {@render engineRow(engine)}
           {/each}
           {#if offInSearx.length}
-            <li class="group">Off in SearXNG's own settings: turn one on to have Nektar ask it anyway</li>
-            {#each offInSearx as engine (engine.name)}
-              {@render engineRow(engine)}
-            {/each}
+            <li class="group">
+              <button aria-expanded={showOff} onclick={() => (showOff = !showOff)}>
+                <Icon name="chev" size="sm" />
+                Off in SearXNG's own settings · {offInSearx.length}
+                {#if turnedOn}<small>{turnedOn} turned on here</small>{/if}
+              </button>
+              {#if showOff}<p>Turn one on to have Nektar ask it anyway.</p>{/if}
+            </li>
+            {#if showOff}
+              {#each offInSearx as engine (engine.name)}
+                {@render engineRow(engine)}
+              {/each}
+            {/if}
           {/if}
         </ul>
         {#each otherFailures as failure (failure.name)}
@@ -183,10 +197,35 @@
   /* a heading across the columns, before the engines SearXNG has off itself */
   li.group {
     display: block;
-    padding: 12px 0 6px;
+    padding: 8px 0 4px;
+    border-top: 1px solid var(--line-soft);
+  }
+  li.group button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 6px 4px 0;
+    border: 0;
+    background: none;
+    color: var(--ink-soft);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  li.group button:hover {
+    color: var(--ink);
+  }
+  li.group button[aria-expanded='false'] :global(.ic) {
+    transform: rotate(-90deg);
+  }
+  li.group small {
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+  li.group p {
+    margin: 2px 0 4px;
     color: var(--ink-muted);
     font-size: 12px;
-    font-weight: 600;
   }
   li.group + li {
     border-top: 0;

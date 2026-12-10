@@ -68,12 +68,16 @@ test('Settings shows what each search engine answered, and turns one off', async
   await expect(card.getByRole('switch', { name: 'Turn off DuckDuckGo', exact: true })).toBeVisible()
 
   // qwant, which SearXNG has off itself, listed below the others: turned on, Nektar asks it
-  await expect(card.locator('li.group')).toContainText("Off in SearXNG's own settings")
+  const offInSearx = card.getByRole('button', { name: /Off in SearXNG's own settings · 1/ })
+  await expect(card.getByRole('switch', { name: 'Turn on qwant', exact: true })).toHaveCount(0)
+  await offInSearx.click()
   await card.getByRole('switch', { name: 'Turn on qwant', exact: true }).click()
+  await expect(offInSearx).toContainText('1 turned on here')
   await expect(card.locator('.status')).toHaveText('Searches go to SearXNG, which asks 3 engines')
 
   await page.reload()
   await expect(card.getByRole('switch', { name: 'Turn on duckduckgo', exact: true })).toBeVisible()
+  await card.getByRole('button', { name: /Off in SearXNG's own settings/ }).click()
   await expect(card.getByRole('switch', { name: 'Turn off qwant', exact: true })).toBeVisible()
   await page.goto(app)
   await send(page, 'More about hummingbirds')
