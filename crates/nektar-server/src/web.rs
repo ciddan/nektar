@@ -13,13 +13,17 @@
 //! off itself: a search then names the engines to ask. Nektar remembers which engines answered
 //! the last search, for Settings to show.
 //!
+//! The same search again within a few minutes, as when a reply is written again, gets the
+//! results of the first: the engines see each query once, and are less likely to take the
+//! searches for a bot's.
+//!
 //! A page is opened only at a public address: no loopback, private, link-local or reserved one,
 //! and redirects are checked the same way. So a page the model asks for can't reach this
 //! machine's own services or its network. The check happens in the resolver the connection
 //! uses, so a name can't answer a public address to the check and this machine to the
 //! connection (DNS rebinding).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -56,6 +60,15 @@ enum Provider {
     Nothing,
 }
 
+/// A query as the cache knows it: the same words, whatever their case and spacing.
+fn cache_key(query: &str) -> String {
+    query
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
 /// Whether SearXNG's engine `name` is asked: as Settings turned it, else as SearXNG has it.
 fn is_on(choices: &SearchChoices, name: &str, default: bool) -> bool {
     let id = format!("{SEARXNG_ENGINE}{name}");
@@ -67,6 +80,11 @@ fn is_on(choices: &SearchChoices, name: &str, default: bool) -> bool {
         default
     }
 }
+
+/// How long a search's results are given again for the same query.
+const CACHE_FOR: Duration = Duration::from_secs(10 * 60);
+/// The most searches whose results are kept.
+const CACHE_MOST: usize = 200;
 
 /// How long DuckDuckGo is left alone after it answers with its bot check.
 const BOT_CHECK_PAUSE: Duration = Duration::from_secs(5 * 60);
@@ -100,6 +118,9 @@ pub struct WebSearch {
     choices: Mutex<SearchChoices>,
     /// what the last search got: results by engine, and the engines that didn't answer
     last: Mutex<Value>,
+    /// recent searches' results, by query (as `cache_key` has it) and number of results, with
+    /// when they were found
+    cache: Mutex<HashMap<(String, usize), (Instant, Value)>>,
     /// for the search engines
     client: reqwest::Client,
     /// for the pages the model opens: public addresses only
@@ -135,6 +156,7 @@ impl WebSearch {
             paused_until: Mutex::new(None),
             choices: Mutex::default(),
             last: Mutex::new(Value::Null),
+            cache: Mutex::default(),
             client,
             pages,
         }
@@ -150,8 +172,10 @@ impl WebSearch {
         }
     }
 
+    /// Settings' choices; results found with the ones before aren't given again.
     pub fn set_choices(&self, choices: SearchChoices) {
         *self.choices.lock().unwrap() = choices;
+        self.cache.lock().unwrap().clear();
     }
 
     /// Whether DuckDuckGo is asked when SearXNG doesn't answer.
@@ -297,6 +321,10 @@ impl WebSearch {
             return Err(WebError::BadRequest("an empty query".into()));
         }
         let n = n.clamp(1, 10) as usize;
+        let key = (cache_key(&query), n);
+        if let Some(found) = self.cached(&key) {
+            return Ok(found);
+        }
         let (results, answers) = match self.provider().await {
             Provider::Searx(engines) => self.searx(&query, n, engines.as_deref()).await?,
             Provider::DuckDuckGo => self.duckduckgo(&query, n).await?,
@@ -306,7 +334,35 @@ impl WebSearch {
                 ));
             }
         };
-        Ok(json!({"q": query, "results": results, "answers": answers}))
+        let found = json!({"q": query, "results": results, "answers": answers});
+        // none found may be engines that didn't answer: they are asked again
+        if !results.is_empty() {
+            self.keep(key, found.clone());
+        }
+        Ok(found)
+    }
+
+    /// The results of the same search, found less than CACHE_FOR ago.
+    fn cached(&self, key: &(String, usize)) -> Option<Value> {
+        let cache = self.cache.lock().unwrap();
+        let (found_at, found) = cache.get(key)?;
+        (found_at.elapsed() < CACHE_FOR).then(|| found.clone())
+    }
+
+    /// Keeps a search's results, dropping those too old, and the oldest past CACHE_MOST.
+    fn keep(&self, key: (String, usize), found: Value) {
+        let mut cache = self.cache.lock().unwrap();
+        cache.retain(|_, (found_at, _)| found_at.elapsed() < CACHE_FOR);
+        if cache.len() >= CACHE_MOST {
+            let oldest = cache
+                .iter()
+                .min_by_key(|(_, (found_at, _))| *found_at)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                cache.remove(&oldest);
+            }
+        }
+        cache.insert(key, (Instant::now(), found));
     }
 
     async fn searx(

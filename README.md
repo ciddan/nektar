@@ -456,6 +456,11 @@ Then start Nektar with `--searx http://127.0.0.1:8888` (or `NEKTAR_SEARX`), as
 `deploy/nektar-server.service` does. Nektar checks that SearXNG answers before each search, and
 uses DuckDuckGo while it doesn't.
 
+Settings → Web search lists SearXNG's engines and DuckDuckGo, each with a switch, and shows what
+each answered in the last search: an engine that keeps answering with a CAPTCHA is one to turn
+off for a while. The same search again within 10 minutes, as when a reply is written again, gets
+the results found the first time, so the engines see each query once.
+
 ## ComfyUI on the same GPU
 
 ComfyUI and llama.cpp's models can share one GPU. Give Nektar ComfyUI's address in Settings →

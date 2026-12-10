@@ -1216,6 +1216,34 @@ async fn settings_list_the_search_engines_and_turn_them_off_one_by_one() {
 }
 
 #[tokio::test]
+async fn the_same_search_again_soon_gets_the_results_found_before() {
+    let (searx, _task, searches) = fake_searx().await;
+    let nektar = nektar_with(Options {
+        searx: Some(searx),
+        ..Options::default()
+    })
+    .await;
+    let search = |path: &'static str| call(&nektar, "GET", path, None, &[]);
+    let first = search("/web/search?q=the+answer&n=5").await.json();
+    assert_eq!(first["results"].as_array().unwrap().len(), 2);
+    // the same words, whatever their case and spacing
+    let again = search("/web/search?q=The++ANSWER+&n=5").await.json();
+    assert_eq!(again["results"], first["results"]);
+    assert_eq!(searches.lock().unwrap().len(), 1);
+
+    // another query, or another number of results, is searched for
+    search("/web/search?q=another&n=5").await;
+    search("/web/search?q=the+answer&n=3").await;
+    assert_eq!(searches.lock().unwrap().len(), 3);
+
+    // a change of engines in Settings: found again with them
+    let off = json!({"off": ["searxng/bing"]});
+    call(&nektar, "POST", "/web/providers", Some(off), &PAGE).await;
+    search("/web/search?q=the+answer&n=5").await;
+    assert_eq!(searches.lock().unwrap().len(), 4);
+}
+
+#[tokio::test]
 async fn turning_search_providers_off_is_for_the_page_only_and_checked() {
     let nektar = nektar().await;
     let off = json!({"off": ["duckduckgo"]});
