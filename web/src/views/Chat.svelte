@@ -2,6 +2,8 @@
   import AssistantMessage from '../lib/AssistantMessage.svelte'
   import AttachChips from '../lib/AttachChips.svelte'
   import BranchSwitch from '../lib/BranchSwitch.svelte'
+  import CopyButton from '../lib/CopyButton.svelte'
+  import DeleteMessage from '../lib/DeleteMessage.svelte'
   import {
     addDocs,
     addFiles,
@@ -225,9 +227,10 @@
   </div>
   <div class="thread" aria-busy={store.loading}>
     {#if store.loading}<p role="status">Loading conversation…</p>{/if}
-    {#each messages as m, i (i)}
+    {#each messages as m, i (m.id)}
       {#if m.summary}<SummaryDivider summary={m.summary} />{/if}
       {#if m.role === 'user'}
+        <div class="turn-user">
         <div class="msg-user">
           {#if m.docs?.length}
             <div class="msgdocs">
@@ -250,9 +253,14 @@
           {/each}
           {#if m.content}<div class="msg-user__text">{m.content}</div>{/if}
         </div>
-        {#if siblingsOf(m).length > 1}
-          <div class="msg-user__actions"><BranchSwitch msg={m} siblings={siblingsOf(m)} /></div>
-        {/if}
+        <div class="msg-user__actions">
+          <BranchSwitch msg={m} siblings={siblingsOf(m)} />
+          <span class="on-hover">
+            <CopyButton text={m.content} title="Copy message" />
+            <DeleteMessage msg={m} />
+          </span>
+        </div>
+        </div>
       {:else}
         <AssistantMessage
           msg={m}
@@ -462,9 +470,32 @@
   :global(.app:not([data-chat='on'])) .thread {
     display: none;
   }
+  .turn-user {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+  }
   .msg-user__actions {
-    align-self: flex-end;
-    margin-top: -8px;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .msg-user__actions :global(.btn-icon) {
+    width: 32px;
+    height: 32px;
+  }
+  .msg-user__actions .on-hover {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+  /* with a pointer, a question's actions show when it is hovered or focused; on a touchscreen,
+     always */
+  @media (hover: hover) {
+    .turn-user:not(:hover, :focus-within) .on-hover {
+      opacity: 0;
+    }
   }
   .msg-user {
     align-self: flex-end;

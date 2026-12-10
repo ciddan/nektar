@@ -1,5 +1,5 @@
 // What a conversation's messages become in a chat request.
-import type { ApiMessage } from './api'
+import type { ApiMessage, ContentPart } from './api'
 import type { Msg } from './convs.svelte'
 import { readsImages } from './engine.svelte'
 import type { UsedSkill } from './skills.svelte'
@@ -75,12 +75,39 @@ export const skillText = (s: UsedSkill) =>
  * loaded them, so later turns still follow them. `first`: the position of `msgs[0]` in its
  * conversation, which names the calls. */
 export function apiMsgs(msgs: Msg[], first = 0): ApiMessage[] {
-  return msgs.flatMap((m, k) => [
-    ...(m.role === 'assistant' && m.skills?.length
-      ? skillExchange(m.skills, String(first + k))
-      : []),
-    apiMsg(m),
-  ])
+  return joinNeighbours(
+    msgs.flatMap((m, k) => [
+      ...(m.role === 'assistant' && m.skills?.length
+        ? skillExchange(m.skills, String(first + k))
+        : []),
+      apiMsg(m),
+    ]),
+  )
+}
+
+/** Two questions or two answers in a row, as deleting the message between them leaves, joined
+ * into one: chat templates expect a question, then its answer. */
+export function joinNeighbours(msgs: ApiMessage[]): ApiMessage[] {
+  const joined: ApiMessage[] = []
+  for (const m of msgs) {
+    const before = joined.at(-1)
+    if (before && before.role === m.role && plain(before) && plain(m)) {
+      joined[joined.length - 1] = { ...before, content: joinContent(before.content, m.content) }
+    } else joined.push(m)
+  }
+  return joined
+}
+
+/** A question or an answer, not a tool call or its result. */
+const plain = (m: ApiMessage) =>
+  (m.role === 'user' || m.role === 'assistant') && !m.tool_calls?.length
+
+const parts = (content: ApiMessage['content']): ContentPart[] =>
+  typeof content === 'string' ? (content ? [{ type: 'text', text: content }] : []) : content
+
+function joinContent(a: ApiMessage['content'], b: ApiMessage['content']): ApiMessage['content'] {
+  if (typeof a === 'string' && typeof b === 'string') return [a, b].filter(Boolean).join('\n\n')
+  return [...parts(a), ...parts(b)]
 }
 
 /** The skills loaded in `msgs`, each once, as last loaded. */

@@ -77,3 +77,112 @@ test('the switcher shows each branch, keeps the one chosen, and the model is sen
   const sent = flm.last.messages.map((m) => m.content)
   expect(sent).toEqual(['Name a fish', 'A trout.', 'Another', 'A perch.', 'One more'])
 })
+
+/** A line of messages: a bird asked for and named, a summary of an earlier talk on the answer,
+ * then a second question and its answer. */
+async function seedLine(base: string) {
+  const path = '/conversations/line'
+  await storeRequest(base, path, 'PUT', {
+    title: 'Line',
+    created: 1,
+    updated: 1,
+    promptId: null,
+    leaf: 'a2',
+  })
+  const messages = [
+    ['q1', null, 'user', 'Name a bird', undefined],
+    ['a1', 'q1', 'assistant', 'A robin.', 'They talked about gardens.'],
+    ['q2', 'a1', 'user', 'Another', undefined],
+    ['a2', 'q2', 'assistant', 'A wren.', undefined],
+  ] as const
+  for (const [k, [id, parent, role, content, summary]] of messages.entries()) {
+    await storeRequest(base, `${path}/messages/${id}`, 'PUT', {
+      parent,
+      created: 10 + k,
+      role,
+      content,
+      ...(summary ? { summary } : {}),
+    })
+  }
+}
+
+const savedLine = async (base: string) =>
+  (await (await storeRequest(base, '/conversations/line')).json()) as {
+    leaf: string | null
+    messages: { id: string; parent: string | null; summary?: string }[]
+  }
+
+test('a deleted message goes alone: the ones after it stay, with its summary', async ({
+  page,
+  app,
+  flm,
+}) => {
+  await chooseModel(app, TEXT_MODEL)
+  await seedLine(app)
+  await page.goto(app)
+  await openConversation(page, 'Line')
+  const first = page.locator('.msg-asst').first()
+  await expect(first).toContainText('A robin.')
+
+  // asked first; Cancel keeps it
+  await first.getByTitle('Delete this message').click()
+  await expect(first.getByRole('group', { name: 'Delete this message?' })).toBeVisible()
+  await first.getByRole('button', { name: 'Cancel' }).click()
+  await expect(page.locator('.msg-asst')).toHaveCount(2)
+
+  await first.getByTitle('Delete this message').click()
+  await first.getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(page.locator('.msg-asst')).toHaveCount(1)
+  await expect(page.locator('.msg-user')).toHaveCount(2)
+  await expect
+    .poll(async () => (await savedLine(app)).messages.map((m) => [m.id, m.parent, m.summary]))
+    .toEqual([
+      ['q1', null, undefined],
+      ['q2', 'q1', 'They talked about gardens.'],
+      ['a2', 'q2', undefined],
+    ])
+
+  // the last reply: the shown branch ends at its question, after a reload too
+  await lastReply(page).getByTitle('Delete this message').click()
+  await lastReply(page).getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(page.locator('.msg-asst')).toHaveCount(0)
+  await expect.poll(async () => (await savedLine(app)).leaf).toBe('q2')
+  await page.reload()
+  await openConversation(page, 'Line')
+  await expect(page.locator('.msg-user')).toHaveCount(2)
+
+  // the summary stands in for what came before it, and the two questions go as one
+  await send(page, 'And a third')
+  await expect.poll(() => flm.requests.length).toBe(1)
+  const sent = flm.last.messages
+  expect(sent[0]!.role).toBe('system')
+  expect(String(sent[0]!.content)).toContain('They talked about gardens.')
+  expect(sent.slice(1).map((m) => [m.role, m.content])).toEqual([
+    ['user', 'Another\n\nAnd a third'],
+  ])
+})
+
+test('a question’s actions show when it is hovered, and it can be deleted', async ({
+  page,
+  app,
+}) => {
+  await seedLine(app)
+  await page.goto(app)
+  await openConversation(page, 'Line')
+  const question = page.locator('.turn-user').first()
+  const actions = question.locator('.on-hover')
+  await page.mouse.move(0, 0)
+  await expect(actions).toHaveCSS('opacity', '0')
+  await question.hover()
+  await expect(actions).toHaveCSS('opacity', '1')
+  await question.getByTitle('Delete this message').click()
+  await question.getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(page.locator('.msg-user').first()).toContainText('Another')
+  await expect
+    .poll(async () => (await savedLine(app)).messages.map((m) => [m.id, m.parent]))
+    .toEqual([
+      ['a1', null],
+      ['q2', 'a1'],
+      ['a2', 'q2'],
+    ])
+})

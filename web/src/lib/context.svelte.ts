@@ -27,7 +27,8 @@ export function contextSize(model: string | null): number | null {
   return health?.model === model && health.context_tokens ? health.context_tokens : null
 }
 
-/** Where what is sent begins: the latest message holding a summary, or the first. */
+/** Where what is sent begins: the latest message holding a summary, or the first. The first
+ * may hold one too, of messages deleted or left out of a fork. */
 export function sentFrom(messages: Msg[]): number {
   for (let i = messages.length - 1; i > 0; i--) {
     if (messages[i]!.summary) return i

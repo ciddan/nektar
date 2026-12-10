@@ -19,6 +19,7 @@ import {
   putMessage,
   putReasoningOpen,
   removeConversation,
+  removeMessage,
 } from './store-api'
 import { queueWrite } from './store-writes.svelte'
 
@@ -388,6 +389,26 @@ export function showBranch(conv: Conv, m: Msg) {
   }
   Object.assign(conv, splitBranch(all, newest.id))
   saveSummary(conv)
+}
+
+/** Deletes one message, as the server does: the messages after it follow the one before it,
+ * and those with no summary of their own take its summary of what came before. The shown
+ * branch goes on through them, or ends at the one before it when it was the last. */
+export function deleteMessage(conv: Conv, m: Msg) {
+  const all = [...conv.messages, ...conv.branches]
+  if (!all.includes(m)) return
+  const leaf = conv.messages.at(-1)
+  for (const child of all) {
+    if (child.parent !== m.id) continue
+    child.parent = m.parent
+    if (m.summary && !child.summary) child.summary = m.summary
+  }
+  const kept = all.filter((o) => o !== m)
+  // with no message before it, the server shows the newest, as the page does with no leaf
+  const shown = leaf === m ? m.parent : leaf?.id
+  Object.assign(conv, splitBranch(kept, shown))
+  conv.updated = Date.now()
+  save(conv, () => removeMessage(conv.id, m.id))
 }
 
 /** Sets the shown branch's last reply aside, as another branch, for one written again. */

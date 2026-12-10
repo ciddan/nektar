@@ -39,6 +39,9 @@ export const putConversation = (conv: ConvSummary & { leaf: string | null }) =>
 export const putMessage = (id: string, message: Msg) =>
   write(messagePath(id, message.id), 'PUT', message)
 
+export const removeMessage = (id: string, message: string) =>
+  write(messagePath(id, message), 'DELETE')
+
 export const putReasoningOpen = (id: string, message: string, thinkOpen: boolean) =>
   write(messagePath(id, message), 'PATCH', { thinkOpen })
 

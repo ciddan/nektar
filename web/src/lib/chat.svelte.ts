@@ -271,7 +271,7 @@ const SKILLS_INTRO =
  * came before message `from`, with the skills loaded there. */
 function systemText(cur: Conv, from: number): string {
   const prompt = findPrompt(cur.promptId)?.text.trim() ?? ''
-  const summary = from > 0 ? cur.messages[from]?.summary : undefined
+  const summary = cur.messages[from]?.summary
   if (!summary) return prompt
   const earlier = skillsIn(cur.messages.slice(0, from))
   const carried = earlier.length
@@ -301,7 +301,10 @@ async function summarize(cur: Conv, cut: number, model: string, size: number, si
   const body: ChatRequest = {
     model,
     messages: withSystemPrompt(
-      [...apiMsgs(older), { role: 'user', content: SUMMARIZE + (from > 0 ? SUMMARIZE_AGAIN : '') }],
+      [
+        ...apiMsgs(older),
+        { role: 'user', content: SUMMARIZE + (cur.messages[from]?.summary ? SUMMARIZE_AGAIN : '') },
+      ],
       system,
     ),
     temperature: 0.2,

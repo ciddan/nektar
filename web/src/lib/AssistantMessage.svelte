@@ -1,6 +1,8 @@
 <script lang="ts">
   import BranchSwitch from './BranchSwitch.svelte'
   import { chat, continueReply, regenerate } from './chat.svelte'
+  import CopyButton from './CopyButton.svelte'
+  import DeleteMessage from './DeleteMessage.svelte'
   import type { Msg } from './convs.svelte'
   import Icon from './Icon.svelte'
   import Markdown from './Markdown.svelte'
@@ -18,17 +20,6 @@
 
   const waiting = $derived(streaming && !msg.content && !msg.reasoning && !msg.steps?.length)
   const s = $derived(msg.stats)
-
-  let copied = $state(false)
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(msg.content)
-      copied = true
-      setTimeout(() => (copied = false), 1300)
-    } catch {
-      // no clipboard access
-    }
-  }
 
   // whole web pages in the reply (finished code blocks), each openable in the side panel
   const pages = $derived(splitFences(msg.content).filter(isHtmlPage))
@@ -137,7 +128,7 @@
   {#if !streaming}
     <div class="msg-actions">
       <BranchSwitch {msg} {siblings} />
-      <button class="btn-icon" title="Copy reply" onclick={copy}><Icon name={copied ? 'check' : 'copy'} size="sm" /></button>
+      <CopyButton text={msg.content} title="Copy reply" />
       {#if last}
         <button
           class="btn-icon"
@@ -146,6 +137,7 @@
           onclick={regenerate}><Icon name="retry" size="sm" /></button
         >
       {/if}
+      <DeleteMessage {msg} />
     </div>
     {#if s}
       <div class="msg-stats">
