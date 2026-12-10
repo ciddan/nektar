@@ -73,6 +73,9 @@ export function afterWrites(key: string): Promise<void> {
   })
 }
 
+/** Settles once every write queued so far is done: those of each entry, at once. */
+export const afterAllWrites = () => Promise.all([...queues.keys()].map(afterWrites)).then(() => {})
+
 export function flushWrites() {
   for (const [key, queue] of queues) {
     clearTimeout(queue.timer)

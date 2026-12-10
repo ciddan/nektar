@@ -170,14 +170,18 @@ const deleting = new SvelteSet<string>()
 let listRequest = 0
 let openRequest = 0
 
-const summaryOf = ({ id, title, created, updated, promptId, messages }: Conv) => ({
+/** The conversation without its messages, as the server's list has it. */
+export const summaryOf = ({ id, title, created, updated, promptId }: Conv): ConvSummary => ({
   id,
   title,
   created,
   updated,
   promptId,
-  leaf: messages.at(-1)?.id ?? null,
 })
+
+/** With its shown branch: sent only when that changes, as the server moves it while it writes a
+ * reply, and refuses it from the page meanwhile. */
+const withLeaf = (conv: Conv) => ({ ...summaryOf(conv), leaf: conv.messages.at(-1)?.id ?? null })
 
 /** The conversation has `query` in its title or a message, as the server's search finds it. */
 function matches(conv: Conv, query: string): boolean {
@@ -285,9 +289,9 @@ function save(conv: Conv, write: () => Promise<void>) {
   })
 }
 
-/** Saves the conversation's title and prompt. */
-const saveSummary = (conv: Conv) => {
-  const summary = summaryOf(conv)
+/** Saves the conversation's title and prompt, and with `leaf` its shown branch. */
+const saveSummary = (conv: Conv, leaf = false) => {
+  const summary = leaf ? withLeaf(conv) : summaryOf(conv)
   save(conv, () => putConversation(summary))
 }
 
@@ -343,7 +347,7 @@ export function keepCur(firstText: string) {
  * message it stopped at. */
 export function saveTurn(conv: Conv, start: number) {
   conv.updated = Date.now()
-  const summary = summaryOf(conv)
+  const summary = withLeaf(conv)
   const messages = $state.snapshot(conv.messages.slice(start))
   let summarySaved = false
   let saved = 0
@@ -391,7 +395,7 @@ export function showBranch(conv: Conv, m: Msg) {
     under.push(...(children.get(o.id) ?? []))
   }
   Object.assign(conv, splitBranch(all, newest.id))
-  saveSummary(conv)
+  saveSummary(conv, true)
 }
 
 /** Deletes one message, as the server does: the messages after it follow the one before it,
@@ -491,6 +495,14 @@ export function forkConversation(conv: Conv, m: Msg, mode: 'to' | 'from', summar
   openRequest++ // one being opened isn't wanted any more
   store.loading = false
   store.cur = fork
+}
+
+/** Saves messages of the shown branch changed in place, such as one given a summary. */
+export function saveMessages(conv: Conv, messages: Msg[]) {
+  const saving = $state.snapshot(messages) as Msg[]
+  save(conv, async () => {
+    for (const m of saving) await putMessage(conv.id, m)
+  })
 }
 
 /** Sets the shown branch's last reply aside, as another branch, for one written again. */

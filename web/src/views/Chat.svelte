@@ -17,7 +17,8 @@
     stillReading,
     take,
   } from '../lib/attachments.svelte'
-  import { answeringHere, chat, stop, submit } from '../lib/chat.svelte'
+  import { untrack } from 'svelte'
+  import { answeringHere, chat, joinTurn, stop, submit } from '../lib/chat.svelte'
   import { siblingsByParent, store, type Msg } from '../lib/convs.svelte'
   import { inApp, onDroppedFiles, pastedFiles, pastesFileAddresses } from '../lib/desktop'
   import { engine, modelName, readsImages, refresh } from '../lib/engine.svelte'
@@ -52,6 +53,13 @@
   const canSend = $derived(!chat.busy && !store.loading && !stillReading() && (text.trim().length > 0 || hasAttachments()))
 
   const ELSEWHERE = 'Nektar is still answering in another chat.'
+
+  // A conversation opened while the server writes its reply (this page reloaded, or another
+  // started it) shows the reply being written.
+  $effect(() => {
+    const conv = store.cur
+    if (conv) untrack(() => void joinTurn(conv))
+  })
 
   function say(message: string) {
     hint = message

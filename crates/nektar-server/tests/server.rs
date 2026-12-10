@@ -4239,3 +4239,315 @@ async fn the_remote_settings_are_only_for_the_page() {
     let reply = call(&nektar, "POST", "/remote/settings", Some(bad), &change).await;
     assert_eq!(reply.status, 400);
 }
+
+// ------------------------------------------------------------------ turns run by the server
+
+/// A turn's start, as the page sends it: a question in conversation `conversation`, its reply's
+/// id, and the settings.
+fn turn_request(conversation: &str, question: Value, reply: &str, settings: Value) -> Value {
+    json!({
+        "conversation": {"id": conversation, "title": "Turns", "created": 1, "updated": 1, "promptId": null},
+        "kind": "send",
+        "question": question,
+        "reply": reply,
+        "settings": settings,
+    })
+}
+
+fn question(id: &str, parent: Option<&str>, content: &str) -> Value {
+    json!({"id": id, "parent": parent, "created": 5, "role": "user", "content": content})
+}
+
+/// A turn's events, each with its number.
+fn turn_events(reply: &Reply) -> Vec<(u64, Value)> {
+    reply
+        .text()
+        .split("\n\n")
+        .filter_map(|frame| {
+            let mut id = None;
+            let mut data = None;
+            for line in frame.lines() {
+                if let Some(n) = line.strip_prefix("id: ") {
+                    id = n.parse().ok();
+                } else if let Some(d) = line.strip_prefix("data: ") {
+                    data = serde_json::from_str(d).ok();
+                }
+            }
+            Some((id?, data?))
+        })
+        .collect()
+}
+
+/// A saved message of a conversation.
+async fn saved_message(nektar: &Nektar, conversation: &str, id: &str) -> Value {
+    let detail = call(
+        nektar,
+        "GET",
+        &format!("/store/conversations/{conversation}"),
+        None,
+        &PAGE,
+    )
+    .await
+    .json();
+    detail["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == id)
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// The reply once it is no longer being written.
+async fn finished_reply(nektar: &Nektar, conversation: &str, id: &str) -> Value {
+    for _ in 0..200 {
+        let reply = saved_message(nektar, conversation, id).await;
+        if reply["finish"] != "running" && !reply.is_null() {
+            return reply;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the reply {id} was still being written");
+}
+
+#[tokio::test]
+async fn a_turn_is_saved_as_it_streams_and_its_events_replay() {
+    let nektar = nektar().await;
+    nektar.flm.set_delay(Duration::from_millis(10));
+    let start = turn_request(
+        "chat",
+        question("q1", None, "Tell me something slow"),
+        "r1",
+        json!({"model": "qwen3:0.6b", "temperature": 0.5, "reasoning": true}),
+    );
+    let started = call(&nektar, "POST", "/turns", Some(start.clone()), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let turn = started.json()["turn"].as_str().unwrap().to_owned();
+
+    // while it runs: it is the conversation's, its reply is saved and shown, and it holds the
+    // conversation's shown branch and messages
+    let running = call(&nektar, "GET", "/turns?conversation=chat", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(running[0]["turn"], turn.as_str());
+    assert_eq!(running[0]["reply"], "r1");
+    let detail = call(&nektar, "GET", "/store/conversations/chat", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(detail["leaf"], "r1");
+    assert_eq!(
+        saved_message(&nektar, "chat", "q1").await["content"],
+        "Tell me something slow"
+    );
+    assert_eq!(saved_message(&nektar, "chat", "r1").await["parent"], "q1");
+    let conversation = "/store/conversations/chat";
+    let with_leaf =
+        json!({"title": "Turns", "created": 1, "updated": 2, "promptId": null, "leaf": "q1"});
+    assert_eq!(
+        call(&nektar, "PUT", conversation, Some(with_leaf), &PAGE)
+            .await
+            .status,
+        409
+    );
+    let renamed = json!({"title": "Renamed", "created": 1, "updated": 2, "promptId": null});
+    assert_eq!(
+        call(&nektar, "PUT", conversation, Some(renamed), &PAGE)
+            .await
+            .status,
+        204
+    );
+    let delete = call(
+        &nektar,
+        "DELETE",
+        "/store/conversations/chat/messages/q1",
+        None,
+        &PAGE,
+    );
+    assert_eq!(delete.await.status, 409);
+    // and another turn waits for it
+    let other = turn_request(
+        "other",
+        question("x1", None, "hi"),
+        "x2",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    let refused = call(&nektar, "POST", "/turns", Some(other), &PAGE).await;
+    assert_eq!(refused.status, 409);
+    assert_eq!(refused.json()["turn"]["turn"], turn.as_str());
+
+    // the events, from the start, to its end
+    let events = call(
+        &nektar,
+        "GET",
+        &format!("/turns/{turn}/events"),
+        None,
+        &PAGE,
+    )
+    .await;
+    assert_eq!(events.header("content-type"), Some("text/event-stream"));
+    let events = turn_events(&events);
+    let numbers: Vec<u64> = events.iter().map(|(n, _)| *n).collect();
+    assert_eq!(numbers, (1..=events.len() as u64).collect::<Vec<_>>());
+    assert_eq!(events[0].1["type"], "start");
+    assert_eq!(events[0].1["reply"]["id"], "r1");
+    let written: String = events
+        .iter()
+        .filter(|(_, e)| e["type"] == "content")
+        .map(|(_, e)| e["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(written, "x".repeat(200));
+    let (last, end) = events.last().unwrap();
+    assert_eq!(end["type"], "end");
+    assert_eq!(end["reply"]["finish"], "stop");
+    assert_eq!(end["reply"]["reasoning"], "Let me think.");
+    assert_eq!(end["reply"]["stats"]["out"], 3);
+    assert_eq!(end["reply"]["stats"]["cached"], 30);
+
+    // a page that had all but two catches up with them
+    let header = (*last - 2).to_string();
+    let rest = call(
+        &nektar,
+        "GET",
+        &format!("/turns/{turn}/events"),
+        None,
+        &[("X-Nektar-UI", "1"), ("Last-Event-ID", &header)],
+    )
+    .await;
+    let rest = turn_events(&rest);
+    assert_eq!(rest.len(), 2);
+    assert_eq!(rest[1].0, *last);
+
+    // saved, and sent as the page sent it
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+    assert_eq!(reply["content"], "x".repeat(200));
+    assert_eq!(reply["finish"], "stop");
+    let sent = nektar.flm.last().unwrap();
+    assert_eq!(
+        sent["messages"],
+        json!([{"role": "user", "content": "Tell me something slow"}])
+    );
+    assert_eq!(sent["temperature"], 0.5);
+    assert_eq!(sent["stream"], true);
+    assert!(sent.get("tools").is_none());
+    let detail = call(&nektar, "GET", "/store/conversations/chat", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(detail["title"], "Renamed");
+    assert_eq!(detail["leaf"], "r1");
+    // over: the conversation can change again, and the ids can't be used twice
+    let running = call(&nektar, "GET", "/turns", None, &PAGE).await.json();
+    assert_eq!(running, json!([]));
+    let again = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(again.status, 400);
+}
+
+#[tokio::test]
+async fn a_turn_goes_on_with_no_page_watching_and_stops_when_asked() {
+    let nektar = nektar().await;
+    nektar.flm.set_delay(Duration::from_millis(30));
+    let start = turn_request(
+        "chat",
+        question("q1", None, "slow please"),
+        "r1",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    let turn = call(&nektar, "POST", "/turns", Some(start), &PAGE)
+        .await
+        .json()["turn"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // nobody follows it, and it is saved as it grows
+    let mut grown = Value::Null;
+    for _ in 0..100 {
+        grown = saved_message(&nektar, "chat", "r1").await;
+        if grown["content"].as_str().is_some_and(|c| !c.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(grown["finish"], "running");
+    assert!(grown["content"].as_str().unwrap().starts_with('x'));
+
+    let stopped = call(&nektar, "POST", &format!("/turns/{turn}/stop"), None, &PAGE).await;
+    assert_eq!(stopped.status, 204);
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+    assert_eq!(reply["finish"], "aborted");
+    assert!(reply["content"].as_str().unwrap().len() < 200);
+    assert!(nektar.flm.stream_ended(Duration::from_secs(5)).await);
+}
+
+#[tokio::test]
+async fn a_turn_sends_the_branch_from_its_summary_with_the_prompt_and_the_chosen_skill() {
+    let nektar = nektar().await;
+    let prompt = json!({"name": "Brief", "text": "Be brief.", "updated": 1});
+    call(&nektar, "PUT", "/store/prompts/brief", Some(prompt), &PAGE).await;
+    let skill =
+        json!({"name": "Haiku", "description": "Poems", "text": "Write in 5-7-5.", "updated": 1});
+    call(&nektar, "PUT", "/store/skills/haiku", Some(skill), &PAGE).await;
+    let meta =
+        json!({"title": "Garden", "created": 1, "updated": 1, "promptId": "brief", "leaf": "a2"});
+    call(
+        &nektar,
+        "PUT",
+        "/store/conversations/garden",
+        Some(meta),
+        &PAGE,
+    )
+    .await;
+    let line = [
+        json!({"id": "q1", "parent": null, "created": 1, "role": "user", "content": "What grows in shade?"}),
+        json!({"id": "a1", "parent": "q1", "created": 2, "role": "assistant", "content": "Ferns."}),
+        json!({"id": "q2", "parent": "a1", "created": 3, "role": "user", "content": "And in sun?",
+               "summary": "They talked about shade."}),
+        json!({"id": "a2", "parent": "q2", "created": 4, "role": "assistant", "content": ""}),
+    ];
+    for m in line {
+        let path = format!(
+            "/store/conversations/garden/messages/{}",
+            m["id"].as_str().unwrap()
+        );
+        assert_eq!(
+            call(&nektar, "PUT", &path, Some(m), &PAGE).await.status,
+            204
+        );
+    }
+    let mut start = turn_request(
+        "garden",
+        question("q3", Some("a2"), "Write about it"),
+        "a3",
+        json!({"model": "qwen3:0.6b", "web": false}),
+    );
+    start["conversation"]["promptId"] = json!("brief");
+    start["skill"] = json!("haiku");
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let reply = finished_reply(&nektar, "garden", "a3").await;
+    assert_eq!(
+        reply["skills"],
+        json!([{"name": "Haiku", "text": "Write in 5-7-5.", "chosen": true}])
+    );
+
+    let sent = nektar.flm.last().unwrap();
+    let messages = sent["messages"].as_array().unwrap();
+    let system = messages[0]["content"].as_str().unwrap();
+    // the skills offered, the prompt, and the summary in place of what came before it
+    assert!(
+        system.starts_with("Be brief.\n\nThe earlier part of this conversation"),
+        "{system}"
+    );
+    assert!(system.contains("They talked about shade."));
+    assert!(system.contains("- Haiku: Poems"));
+    assert_eq!(sent["tools"][0]["function"]["name"], "use_skill");
+    // from the summary on; the empty reply left out, so the two questions go as one
+    assert_eq!(
+        messages[1],
+        json!({"role": "user", "content": "And in sun?\n\nWrite about it"})
+    );
+    assert_eq!(
+        messages[2]["tool_calls"][0]["function"]["name"],
+        "use_skill"
+    );
+    assert_eq!(messages[3]["role"], "tool");
+    assert_eq!(messages.len(), 4);
+}

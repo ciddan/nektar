@@ -79,7 +79,7 @@ pub struct Conversation {
 }
 
 /// A message in a conversation's tree: `parent` is the message it follows, None for a first one.
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Clone)]
 pub struct Message {
     #[serde(default)]
     pub id: String,
@@ -96,7 +96,7 @@ pub struct Message {
 
 /// What a model may load when a request fits it: its name and when to use it, which the model
 /// always sees, and its instructions, which it reads when it loads it.
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Clone)]
 pub struct Skill {
     #[serde(default)]
     pub id: String,
@@ -157,7 +157,7 @@ fn images_of(body: &Map<String, Value>) -> Result<Vec<&str>> {
     }
 }
 
-fn now_ms() -> i64 {
+pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -166,7 +166,7 @@ fn now_ms() -> i64 {
 
 /// The branch from the first message to `leaf`, taken out of `messages`. Without a leaf that is
 /// one of them: the branch to the newest message.
-fn branch(messages: &mut Vec<Message>, leaf: Option<&str>) -> Vec<Message> {
+pub fn branch(messages: &mut Vec<Message>, leaf: Option<&str>) -> Vec<Message> {
     let newest = messages
         .iter()
         .max_by_key(|m| m.created)
@@ -250,6 +250,12 @@ impl Store {
         // Do this outside the migration transaction. A second opener can encounter a reader
         // of the old journal mode, so let SQLite wait for it.
         db.pragma_update(None, "journal_mode", "WAL")?;
+        // a reply being written when the server stopped won't be finished
+        db.execute(
+            "UPDATE messages SET body = json_set(body, '$.finish', 'incomplete')
+             WHERE role = 'assistant' AND json_extract(body, '$.finish') = 'running'",
+            [],
+        )?;
         if let Err(error) = store.queue_abandoned_files(&mut db) {
             eprintln!("nektar: could not look for abandoned attachments: {error}");
         }
@@ -358,15 +364,85 @@ impl Store {
         .collect()
     }
 
-    pub fn save_conversation(&self, entry: Conversation) -> Result<()> {
+    /// Saves a conversation's title, prompt and times, and with `set_leaf` its shown branch: a
+    /// rename leaves the branch as it is.
+    pub fn save_conversation(&self, entry: Conversation, set_leaf: bool) -> Result<()> {
         self.connect()?.execute(
             "INSERT INTO conversations (id, title, created, updated, prompt_id, leaf_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(id) DO UPDATE SET title = excluded.title,
                  updated = MAX(conversations.updated, excluded.updated), prompt_id = excluded.prompt_id,
-                 leaf_id = excluded.leaf_id",
-            params![entry.id, entry.title, entry.created, entry.updated, entry.prompt_id, entry.leaf],
+                 leaf_id = CASE WHEN ?7 THEN excluded.leaf_id ELSE conversations.leaf_id END",
+            params![
+                entry.id,
+                entry.title,
+                entry.created,
+                entry.updated,
+                entry.prompt_id,
+                entry.leaf,
+                set_leaf
+            ],
         )?;
+        Ok(())
+    }
+
+    /// Starts a turn: the conversation made if it's new, else given `entry`'s prompt; the
+    /// question saved, and the reply after it, empty, as the shown branch's end. Answers the
+    /// branch to the question, which the request is made of.
+    pub fn start_turn(
+        &self,
+        entry: Conversation,
+        question: Message,
+        reply: Message,
+    ) -> Result<Vec<Message>> {
+        {
+            let db = self.connect()?;
+            for id in [&question.id, &reply.id] {
+                if Self::has_message(&db, &entry.id, id)? {
+                    return Err(Error::Invalid("That message is already saved."));
+                }
+            }
+            db.execute(
+                "INSERT INTO conversations (id, title, created, updated, prompt_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET prompt_id = excluded.prompt_id",
+                params![
+                    entry.id,
+                    entry.title,
+                    entry.created,
+                    entry.updated,
+                    entry.prompt_id
+                ],
+            )?;
+        }
+        let question_id = question.id.clone();
+        let reply_id = reply.id.clone();
+        self.save_message(&entry.id, question)?;
+        self.save_message(&entry.id, reply)?;
+        self.connect()?.execute(
+            "UPDATE conversations SET leaf_id = ?1 WHERE id = ?2",
+            params![reply_id, entry.id],
+        )?;
+        let (_, mut messages) = self.conversation(&entry.id)?;
+        Ok(branch(&mut messages, Some(&question_id)))
+    }
+
+    /// Saves a reply as it is written: its text and the rest, keeping whether the reader left its
+    /// Reasoning block open meanwhile.
+    pub fn save_reply(&self, id: &str, reply: &Message) -> Result<()> {
+        let mut body = reply.body.clone();
+        body.remove("thinkOpen");
+        let count = self.connect()?.execute(
+            "UPDATE messages SET content = ?1,
+                 body = CASE WHEN json_type(body, '$.thinkOpen') IS NULL THEN ?2
+                        ELSE json_set(?2, '$.thinkOpen', body -> '$.thinkOpen') END
+             WHERE conversation_id = ?3 AND id = ?4",
+            params![reply.content, serde_json::to_string(&body)?, id, reply.id],
+        )?;
+        if count == 0 {
+            return Err(Error::Missing("Message not found."));
+        }
+        Self::touch(&self.connect()?, id, now_ms())?;
         Ok(())
     }
 
@@ -958,7 +1034,10 @@ mod tests {
         }
         let store = Store::open(dir.path()).unwrap();
         assert_eq!(store.prompts().unwrap()[0].text, "Be brief.");
-        assert!(dir.path().join("nektar.db.v1").exists(), "a copy from before");
+        assert!(
+            dir.path().join("nektar.db.v1").exists(),
+            "a copy from before"
+        );
         store
             .save_skill(Skill {
                 id: "s".into(),
@@ -977,6 +1056,47 @@ mod tests {
         // opened again, it is as it was
         drop(Store::open(dir.path()).unwrap());
         assert_eq!(store.skills().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_reply_saved_as_it_grows_keeps_the_reader_s_choice_and_a_restart_ends_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let entry: Conversation = serde_json::from_value(
+            json!({"id": "chat", "title": "Chat", "created": 1, "updated": 1, "promptId": null}),
+        )
+        .unwrap();
+        let question = message("q", None, "Hi", &[]);
+        let mut reply: Message = serde_json::from_value(json!({"id": "r", "parent": "q",
+            "role": "assistant", "content": "", "finish": "running"}))
+        .unwrap();
+        let branch = store.start_turn(entry, question, reply.clone()).unwrap();
+        assert_eq!(
+            branch.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["q"]
+        );
+        assert_eq!(
+            store.conversation("chat").unwrap().0.leaf.as_deref(),
+            Some("r")
+        );
+
+        // the reader opens the Reasoning block while the reply is written
+        store.save_reasoning_open("chat", "r", true).unwrap();
+        reply.content = "Hel".into();
+        store.save_reply("chat", &reply).unwrap();
+        let saved = |store: &Store| {
+            let (_, messages) = store.conversation("chat").unwrap();
+            messages.into_iter().find(|m| m.id == "r").unwrap()
+        };
+        assert_eq!(saved(&store).content, "Hel");
+        assert_eq!(saved(&store).body["thinkOpen"], json!(true));
+        assert_eq!(saved(&store).body["finish"], json!("running"));
+
+        // the server stopped meanwhile: the reply won't be finished
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(saved(&store).body["finish"], json!("incomplete"));
+        assert_eq!(saved(&store).content, "Hel");
     }
 
     #[test]
@@ -1048,7 +1168,7 @@ mod tests {
     fn a_message_is_saved_and_edited_in_its_place_in_the_tree() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        store.save_conversation(chat("chat")).unwrap();
+        store.save_conversation(chat("chat"), true).unwrap();
         save_line(&store, "chat", &["question", "answer", "next"]);
         // another answer beside the first, and the first edited: nothing else changes
         store
@@ -1094,7 +1214,7 @@ mod tests {
     fn deleting_a_message_keeps_the_ones_after_it_and_its_summary() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        store.save_conversation(chat("chat")).unwrap();
+        store.save_conversation(chat("chat"), true).unwrap();
         let hash = store.upload("image/jpeg", b"picture").unwrap();
         store
             .save_message("chat", message("q1", None, "first", &[]))
@@ -1111,7 +1231,7 @@ mod tests {
         store.save_message("chat", own).unwrap();
         let mut entry = chat("chat");
         entry.leaf = Some("q2".into());
-        store.save_conversation(entry).unwrap();
+        store.save_conversation(entry, true).unwrap();
 
         store.delete_message("chat", "a1").unwrap();
         let (chat_now, messages) = store.conversation("chat").unwrap();
@@ -1157,7 +1277,7 @@ mod tests {
         let store = Store::open(dir.path()).unwrap();
         let mut entry = chat("chat");
         entry.prompt_id = Some("plain".into());
-        store.save_conversation(entry).unwrap();
+        store.save_conversation(entry, true).unwrap();
         let hash = store.upload("image/jpeg", b"picture").unwrap();
         store
             .save_message("chat", message("q1", None, "look", &[&hash]))
@@ -1235,7 +1355,7 @@ mod tests {
         assert_eq!(second.upload("image/jpeg", b"same picture").unwrap(), hash);
         assert_eq!(fs::read_dir(&first.attachments).unwrap().count(), 1);
         for (store, id) in [(&first, "first"), (&second, "second")] {
-            store.save_conversation(chat(id)).unwrap();
+            store.save_conversation(chat(id), true).unwrap();
             store
                 .save_message(id, message("see", None, "see", &[&hash]))
                 .unwrap();
@@ -1252,7 +1372,7 @@ mod tests {
     fn a_picture_no_message_names_goes_after_a_day() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        store.save_conversation(chat("chat")).unwrap();
+        store.save_conversation(chat("chat"), true).unwrap();
         let sent = store.upload("image/jpeg", b"sent long ago").unwrap();
         store
             .save_message("chat", message("see", None, "see", &[&sent]))

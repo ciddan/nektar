@@ -1,0 +1,109 @@
+// Replies written by the server: they go on, and are saved, whether or not a page follows them.
+import type { Page } from '@playwright/test'
+import { expect, test } from './fixtures'
+import {
+  TEXT_MODEL,
+  chooseModel,
+  lastReply,
+  openConversation,
+  savedMessages,
+  send,
+} from './helpers'
+
+const FULL = 'x'.repeat(200)
+
+/** The saved reply of the conversation `title`. */
+async function savedReply(app: string, title: string) {
+  const messages = (await savedMessages(app, title)) as {
+    role: string
+    content: string
+    finish?: string
+  }[]
+  return messages.find((m) => m.role === 'assistant')
+}
+
+const writing = (page: Page) => page.getByRole('button', { name: 'Stop' })
+
+test('a reply goes on through a reload, and the page shows it being written', async ({
+  page,
+  app,
+  flm,
+}) => {
+  flm.delay = 30
+  await chooseModel(app, TEXT_MODEL)
+  await page.goto(app)
+  await send(page, 'a slow one')
+  await expect(lastReply(page).locator('.md')).toContainText('xxx')
+  await page.reload()
+  await openConversation(page, 'a slow one')
+  // caught up with what was written meanwhile, and following on
+  await expect(writing(page)).toBeVisible()
+  await expect(lastReply(page).locator('.md')).toHaveText(FULL, { timeout: 15_000 })
+  await expect(writing(page)).toHaveCount(0)
+  await expect.poll(async () => (await savedReply(app, 'a slow one'))?.finish).toBe('stop')
+  expect((await savedReply(app, 'a slow one'))?.content).toBe(FULL)
+  expect(flm.requests.filter((r) => JSON.stringify(r).includes('a slow one'))).toHaveLength(1)
+})
+
+test('another page follows the reply being written, and can stop it', async ({
+  page,
+  context,
+  app,
+  flm,
+}) => {
+  flm.delay = 40
+  await chooseModel(app, TEXT_MODEL)
+  await page.goto(app)
+  await send(page, 'a slow one')
+  await expect(lastReply(page).locator('.md')).toContainText('xxx')
+
+  const other = await context.newPage()
+  await other.goto(app)
+  await openConversation(other, 'a slow one')
+  await expect(lastReply(other).locator('.md')).toContainText('xxxxxxxx')
+  await other.getByRole('button', { name: 'Stop' }).click()
+  for (const each of [page, other]) {
+    await expect(lastReply(each)).toContainText('Stopped.')
+    await expect(writing(each)).toHaveCount(0)
+  }
+  await expect.poll(async () => (await savedReply(app, 'a slow one'))?.finish).toBe('aborted')
+  const shown = await lastReply(page).locator('.md').textContent()
+  expect((await savedReply(app, 'a slow one'))?.content).toBe(shown?.trim())
+  await expect.poll(() => flm.disconnects).toBe(1)
+})
+
+test('a stream of the reply that drops is followed again from where it was', async ({
+  page,
+  app,
+  flm,
+}) => {
+  flm.delay = 15
+  await chooseModel(app, TEXT_MODEL)
+  let drops = 1
+  await page.route('**/turns/*/events', async (route) => {
+    if (drops-- > 0) await route.abort('connectionreset')
+    else await route.continue()
+  })
+  await page.goto(app)
+  await send(page, 'a slow one')
+  await expect(lastReply(page).locator('.md')).toHaveText(FULL, { timeout: 15_000 })
+  await expect(writing(page)).toHaveCount(0)
+})
+
+test('a second reply waits for the one being written, in another chat', async ({
+  page,
+  context,
+  app,
+  flm,
+}) => {
+  flm.delay = 30
+  await chooseModel(app, TEXT_MODEL)
+  await page.goto(app)
+  await send(page, 'a slow one')
+  await expect(lastReply(page).locator('.md')).toContainText('xxx')
+  const other = await context.newPage()
+  await other.goto(app)
+  await send(other, 'Hello')
+  await expect(lastReply(other)).toContainText('Nektar is answering in another chat.')
+  await expect(lastReply(page).locator('.md')).toHaveText(FULL, { timeout: 15_000 })
+})
