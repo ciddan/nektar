@@ -422,8 +422,8 @@ async fn health_answers_when_flm_does() {
     fs::create_dir_all(&device).unwrap();
     for (file, text) in [
         ("gpu_busy_percent", "37"),
-        ("mem_info_gtt_used", "12000000000"),
-        ("mem_info_gtt_total", "24000000000"),
+        ("mem_info_gtt_used", "12884901888"),
+        ("mem_info_gtt_total", "25769803776"),
     ] {
         fs::write(device.join(file), text).unwrap();
     }
@@ -462,7 +462,7 @@ async fn an_nvidia_card_is_the_gpu_even_beside_one_that_draws_the_screen() {
     let listing = call(&nektar, "GET", "/llama/models", None, &PAGE).await;
     assert_eq!(listing.status, 200);
     let listing = listing.json();
-    assert_eq!(listing["gpu_memory"], 16e9);
+    assert_eq!(listing["gpu_memory"], (16u64 << 30) as f64);
     assert_eq!(listing["gpu_own_memory"], true);
     assert!(listing["ram"].as_f64().unwrap() > 0.0);
 }

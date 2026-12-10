@@ -6,7 +6,7 @@
   import { modelName } from '../engine.svelte'
   import { runnerInfo } from '../runners'
   import { settings } from '../settings.svelte'
-  import { fmt, nf } from '../util'
+  import { fmt, GB, nf } from '../util'
   import MetricCard from './MetricCard.svelte'
   import { LIVE_SAMPLES, monitor } from './monitor.svelte'
   import type { ProfiledTurn } from './phases'
@@ -105,7 +105,7 @@
   const keptShare = (t: ProfiledTurn) => (drafted(t) ? (t.draft_accepted ?? 0) / drafted(t) : 0)
   const drafting = $derived(!!last && drafted(last) > 0)
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
-  const gb = (bytes: number) => fmt(bytes / 1e9, 2)
+  const gb = (bytes: number) => fmt(bytes / GB, 2)
 </script>
 
 <div class="card">

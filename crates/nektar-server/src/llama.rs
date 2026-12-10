@@ -105,9 +105,9 @@ pub async fn models(
             "models": models,
             "router_models": router_models,
             "router_error": router_error,
-            "gpu_memory": gpu.as_ref().map(|gpu| gpu.mem_total_gb * 1e9),
+            "gpu_memory": gpu.as_ref().map(|gpu| gpu.mem_total_gb * system::GB),
             "gpu_own_memory": gpu.as_ref().map(|gpu| gpu.own_memory),
-            "ram": system::meminfo().map(|(total, _)| total * 1e9),
+            "ram": system::meminfo().map(|(total, _)| total * system::GB),
             "pull": app.hf_pulls.snapshot(),
         }),
     )
@@ -473,14 +473,14 @@ pub async fn hf_lookup(
             format!("{repo} has no GGUF models for llama.cpp."),
         );
     }
-    let ram = system::meminfo().map(|(total, _)| total * 1e9);
+    let ram = system::meminfo().map(|(total, _)| total * system::GB);
     let gpu = app.config.gpu();
     let mut answer = serde_json::to_value(&grouped).expect("a grouping serializes");
     answer["repo"] = json!(found.name);
     answer["revision"] = json!(found.revision);
     answer["suggested_id"] = json!(hf::suggested_id_base(&found.name));
     answer["ram"] = json!(ram);
-    answer["gpu_memory"] = json!(gpu.as_ref().map(|gpu| gpu.mem_total_gb * 1e9));
+    answer["gpu_memory"] = json!(gpu.as_ref().map(|gpu| gpu.mem_total_gb * system::GB));
     answer["gpu_own_memory"] = json!(gpu.as_ref().map(|gpu| gpu.own_memory));
     answer["disk_free"] = json!(hf::disk_free(&app.llama_models.store()));
     reply(StatusCode::OK, answer)

@@ -96,7 +96,7 @@ test('a conversation exports as Markdown and JSON', async ({ page, app }) => {
 })
 
 test.describe('with an NVIDIA card', () => {
-  test.use({ nvidiaMemory: 16_000_000_000 })
+  test.use({ nvidiaMemory: 16 * 1024 ** 3 })
 
   test('the Monitor shows the card, not the GPU that draws the screen', async ({ page, app }) => {
     await page.goto(app + '/#monitor')

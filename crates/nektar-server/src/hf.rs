@@ -600,8 +600,8 @@ impl HfPulls {
                 format!(
                     "The download needs {:.1} GB more, and the models folder's disk has {:.1} GB \
                      free.",
-                    (total - have) as f64 / 1e9,
-                    free as f64 / 1e9
+                    (total - have) as f64 / crate::system::GB,
+                    free as f64 / crate::system::GB
                 ),
             ));
         }

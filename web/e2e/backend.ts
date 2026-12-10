@@ -49,8 +49,8 @@ function writeGpu(dir: string) {
   const device = join(dir, 'drm', 'card1', 'device')
   mkdirSync(device, { recursive: true })
   writeFileSync(join(device, 'gpu_busy_percent'), '37\n')
-  writeFileSync(join(device, 'mem_info_gtt_used'), '12000000000\n')
-  writeFileSync(join(device, 'mem_info_gtt_total'), '24000000000\n')
+  writeFileSync(join(device, 'mem_info_gtt_used'), '12884901888\n')
+  writeFileSync(join(device, 'mem_info_gtt_total'), '25769803776\n')
   return join(dir, 'drm')
 }
 

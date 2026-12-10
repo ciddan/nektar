@@ -9,7 +9,7 @@
   import { download, isActive, library as modelState, loadLibrary, pullPercent, remove, stopPull } from '../lib/model-library.svelte'
   import { go } from '../lib/router.svelte'
   import { settings } from '../lib/settings.svelte'
-  import { fmt, nf, pretty } from '../lib/util'
+  import { byteSize, fmt, nf, pretty } from '../lib/util'
 
   const FILTERS = ['All', 'Installed', 'Not installed'] as const
   const KINDS = { chat: 'Chat', embedding: 'Embeddings', transcription: 'Transcription', decision: 'Decision' }
@@ -42,13 +42,6 @@
         a.family.localeCompare(b.family) || (a.download_bytes ?? Infinity) - (b.download_bytes ?? Infinity) ||
         a.tag.localeCompare(b.tag))
   })
-
-  function bytes(n: number) {
-    if (n >= 1e9) return fmt(n / 1e9) + ' GB'
-    if (n >= 1e6) return fmt(n / 1e6) + ' MB'
-    if (n >= 1e3) return fmt(n / 1e3) + ' KB'
-    return nf(n) + ' B'
-  }
 
   function use(model: LibraryModel) {
     if (model.tag !== settings.model) mascotAct('flap')
@@ -152,8 +145,8 @@
     {:else}
       <div class="facts model-storage">
         {#if !library.cli_error}<span><b>{nf(installed)}</b> installed</span>{/if}
-        {#if library.disk_bytes != null}<span><Icon name="disk" size="sm" /><b>{bytes(library.disk_bytes)}</b> on disk</span>{/if}
-        {#if library.free_bytes != null}<span><b>{bytes(library.free_bytes)}</b> free</span>{/if}
+        {#if library.disk_bytes != null}<span><Icon name="disk" size="sm" /><b>{byteSize(library.disk_bytes)}</b> on disk</span>{/if}
+        {#if library.free_bytes != null}<span><b>{byteSize(library.free_bytes)}</b> free</span>{/if}
         <button class="sbtn model-refresh" aria-label="Refresh models" title="Refresh models" disabled={modelState.loading} onclick={refreshModels}>
           <Icon name="retry" size="sm" /><span>Refresh</span>
         </button>
@@ -211,7 +204,7 @@
                       {/each}
                     </div>
                     <div class="mrow__size" title={onDisk === null ? undefined : 'On disk'}>
-                      {#if onDisk !== null}{bytes(onDisk)}{/if}
+                      {#if onDisk !== null}{byteSize(onDisk)}{/if}
                     </div>
                     <div class="mrow__act model-actions">
                       {#if m.tag === settings.model}<span class="badge badge--accent">In use</span>{/if}
@@ -220,11 +213,11 @@
                         {@const percent = pullPercent(job)}
                         <div class="pull-row">
                           <!-- the size column beside it has the total -->
-                          <span class="sub pull-text" title={job.bytes_total ? `${bytes(job.bytes_done)} of ${bytes(job.bytes_total)}` : undefined}>
+                          <span class="sub pull-text" title={job.bytes_total ? `${byteSize(job.bytes_done)} of ${byteSize(job.bytes_total)}` : undefined}>
                             {#if job.phase === 'cancelling'}Stopping…
                             {:else if job.phase === 'verifying'}Verifying…
-                            {:else if percent === null}{job.bytes_done ? bytes(job.bytes_done) + ' downloaded' : 'Downloading…'}
-                            {:else}{percent}% · {bytes(job.bytes_done)}
+                            {:else if percent === null}{job.bytes_done ? byteSize(job.bytes_done) + ' downloaded' : 'Downloading…'}
+                            {:else}{percent}% · {byteSize(job.bytes_done)}
                             {/if}
                           </span>
                           <progress aria-label={'Downloading ' + name} max="100" value={percent ?? undefined}></progress>
@@ -292,7 +285,7 @@
 >
   <h2 class="h2" id="remove-model-title">Remove {pretty(removing)}?</h2>
   {#if preview}
-    <p>{preview.disk_bytes == null ? 'The model files will be removed.' : bytes(preview.disk_bytes) + ' of model files will be removed.'}
+    <p>{preview.disk_bytes == null ? 'The model files will be removed.' : byteSize(preview.disk_bytes) + ' of model files will be removed.'}
       You can download the model again.</p>
     {#if preview.shared.length}
       <p>These models share the same files and will also be removed.</p>

@@ -8,6 +8,9 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::Instant;
 
+/// Bytes in a GB as memory is sold and as Nektar shows it: 1024³, so a 16 GB card reads 16.
+pub const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+
 /// Total and available RAM in GB, or None off Linux.
 pub fn meminfo() -> Option<(f64, f64)> {
     let text = fs::read_to_string("/proc/meminfo").ok()?;
@@ -15,7 +18,7 @@ pub fn meminfo() -> Option<(f64, f64)> {
         text.lines()
             .find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))
             .and_then(|rest| rest.split_whitespace().next()?.parse::<f64>().ok())
-            .map_or(0.0, |kb| kb * 1024.0 / 1e9)
+            .map_or(0.0, |kb| kb * 1024.0 / GB)
     };
     Some((field("MemTotal"), field("MemAvailable")))
 }
@@ -51,7 +54,7 @@ impl FlmUsage {
             (seconds > 0.0 && ticks >= then_ticks)
                 .then(|| 100.0 * (ticks - then_ticks) as f64 / clock_ticks_per_second() / seconds)
         });
-        (rss_bytes as f64 / 1e9, cpu)
+        (rss_bytes as f64 / GB, cpu)
     }
 }
 
@@ -110,8 +113,8 @@ pub struct Gpu {
 pub fn gpu(drm: &Path, nvml: Option<&str>) -> Option<Gpu> {
     let nvidia = nvml.and_then(crate::nvml::read).map(|reading| Gpu {
         busy_pct: reading.busy_pct,
-        mem_gb: reading.used_bytes as f64 / 1e9,
-        mem_total_gb: reading.total_bytes as f64 / 1e9,
+        mem_gb: reading.used_bytes as f64 / GB,
+        mem_total_gb: reading.total_bytes as f64 / GB,
         own_memory: true,
     });
     nvidia.or_else(|| drm_gpu(drm))
@@ -141,8 +144,8 @@ fn drm_gpu(drm: &Path) -> Option<Gpu> {
         let bytes = |kind: &str| number(&format!("mem_info_{kind}")).unwrap_or(0.0);
         Some(Gpu {
             busy_pct: number("gpu_busy_percent")?,
-            mem_gb: (bytes("gtt_used") + bytes("vram_used")) / 1e9,
-            mem_total_gb: (bytes("gtt_total") + bytes("vram_total")) / 1e9,
+            mem_gb: (bytes("gtt_used") + bytes("vram_used")) / GB,
+            mem_total_gb: (bytes("gtt_total") + bytes("vram_total")) / GB,
             own_memory: false,
         })
     })
@@ -169,10 +172,10 @@ mod tests {
             "card1",
             &[
                 ("gpu_busy_percent", "37\n"),
-                ("mem_info_gtt_used", "12000000000\n"),
-                ("mem_info_gtt_total", "24000000000\n"),
-                ("mem_info_vram_used", "500000000\n"),
-                ("mem_info_vram_total", "500000000\n"),
+                ("mem_info_gtt_used", "12884901888\n"),
+                ("mem_info_gtt_total", "25769803776\n"),
+                ("mem_info_vram_used", "536870912\n"),
+                ("mem_info_vram_total", "536870912\n"),
             ],
         );
         assert_eq!(

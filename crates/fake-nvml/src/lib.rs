@@ -80,8 +80,8 @@ pub unsafe extern "C" fn nvmlDeviceGetMemoryInfo(
     if handle != device() || memory.is_null() {
         return INVALID_ARGUMENT;
     }
-    let total = number("FAKE_NVML_TOTAL", 16_000_000_000);
-    let used = number("FAKE_NVML_USED", 3_000_000_000).min(total);
+    let total = number("FAKE_NVML_TOTAL", 16 << 30);
+    let used = number("FAKE_NVML_USED", 3 << 30).min(total);
     // SAFETY: checked above.
     unsafe {
         *memory = Memory {

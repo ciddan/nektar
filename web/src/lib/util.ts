@@ -35,10 +35,13 @@ export const host = (u: string): string => {
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
-/** A size in bytes as text: GB, MB, KB or B. */
+/** Bytes in a GB, as memory is sold and as the server counts: 1024³, so a 16 GB card reads 16. */
+export const GB = 1024 ** 3
+
+/** A size in bytes as text: GB, MB, KB or B, each 1024 of the next. */
 export function byteSize(n: number): string {
-  if (n >= 1e9) return fmt(n / 1e9) + ' GB'
-  if (n >= 1e6) return fmt(n / 1e6) + ' MB'
-  if (n >= 1e3) return fmt(n / 1e3) + ' KB'
+  if (n >= GB) return fmt(n / GB) + ' GB'
+  if (n >= 1024 ** 2) return fmt(n / 1024 ** 2) + ' MB'
+  if (n >= 1024) return fmt(n / 1024) + ' KB'
   return nf(n) + ' B'
 }
