@@ -449,8 +449,10 @@ struct Planned {
     sha256: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Phase {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(rename = "LlamaPullPhase")]
+pub(crate) enum Phase {
     Downloading,
     Cancelling,
     Verifying,
@@ -460,20 +462,25 @@ enum Phase {
 }
 
 impl Phase {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Downloading => "downloading",
-            Self::Cancelling => "cancelling",
-            Self::Verifying => "verifying",
-            Self::Done => "done",
-            Self::Cancelled => "cancelled",
-            Self::Failed => "failed",
-        }
-    }
-
     fn is_active(self) -> bool {
         matches!(self, Self::Downloading | Self::Cancelling | Self::Verifying)
     }
+}
+
+/// A download of a llama.cpp model from Hugging Face, as the page follows it.
+#[derive(Serialize, ts_rs::TS)]
+#[ts(rename = "LlamaPull")]
+pub(crate) struct Snapshot<'a> {
+    id: &'a str,
+    /// the model's id
+    model: &'a str,
+    repo: &'a str,
+    phase: Phase,
+    /// the file being fetched or checked
+    file: Option<&'a str>,
+    bytes_done: u64,
+    bytes_total: u64,
+    message: Option<&'a str>,
 }
 
 struct Job {
@@ -493,10 +500,15 @@ struct Job {
 
 impl Job {
     fn snapshot(&self) -> Value {
-        json!({
-            "id": self.id, "model": self.model, "repo": self.repo, "phase": self.phase.name(),
-            "file": self.file, "bytes_done": self.bytes_done, "bytes_total": self.bytes_total,
-            "message": self.message,
+        json!(Snapshot {
+            id: &self.id,
+            model: &self.model,
+            repo: &self.repo,
+            phase: self.phase,
+            file: self.file.as_deref(),
+            bytes_done: self.bytes_done,
+            bytes_total: self.bytes_total,
+            message: self.message.as_deref(),
         })
     }
 

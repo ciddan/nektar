@@ -140,3 +140,327 @@ pictures?: Array<string>, err?: string, };
  * A step of a reply, as it is kept: one of the kinds below, which `kind` names.
  */
 export type Step = { "kind": "run" } & RunStep | { "kind": "read" } & ReadStep | { "kind": "image" } & ImageStep | WebStep;
+
+/**
+ * What runs a model. Written as its name in the API (see [`Runner::id`]).
+ */
+export type Runner = "flm" | "llama.cpp" | "remote";
+
+/**
+ * What `/health` answers: the runner of the last model asked for, which runners answer, and
+ * what the machine has to spare.
+ */
+export type Health = { status: string, 
+/**
+ * the engine of the last model asked for
+ */
+arch: string, 
+/**
+ * and its runner
+ */
+runner: Runner, 
+/**
+ * the last model asked for
+ */
+model: string | null, 
+/**
+ * its context, in tokens
+ */
+context_tokens: number, kv_slots: number, context_compaction: boolean, scheduler: HealthScheduler, runners: HealthRunners, 
+/**
+ * what the settings call the remote API
+ */
+remote_name?: string, system?: HealthSystem, };
+
+/**
+ * Which runners answer: llama.cpp's and the remote API's are null when there is none.
+ */
+export type HealthRunners = { flm: boolean, "llama.cpp": boolean | null, remote: boolean | null, };
+
+/**
+ * The chat requests in flight and those that ended, counted since nektar started.
+ */
+export type HealthScheduler = { active: number, queued: number, capacity: number, max_queue: number, completed: number, 
+/**
+ * ended with an error
+ */
+failed: number, 
+/**
+ * left by who asked, before the end
+ */
+cancelled: number, };
+
+/**
+ * The machine's memory and processors, and what the engine takes of them.
+ */
+export type HealthSystem = { ram_total_gb: number, ram_avail_gb: number, engine_rss_gb: number, engine_cpu_pct?: number, cores: number, 
+/**
+ * the GPU, when the driver says how busy it is: busy %, and the memory it holds in GB
+ */
+gpu_busy_pct?: number, gpu_mem_gb?: number, gpu_mem_total_gb?: number, 
+/**
+ * whether that memory is the GPU's own (a card's), not the system's it maps
+ */
+gpu_own_memory?: boolean, };
+
+/**
+ * How a server nektar may start stands, as Settings shows it.
+ */
+export type ServeState = "starting" | "running" | "failed" | "stopped" | "external";
+
+/**
+ * The settings nektar starts `flm serve` with.
+ */
+export type ServeSettings = { 
+/**
+ * start flm serve with nektar, when it isn't running
+ */
+start: boolean, 
+/**
+ * the model to load at start; none: FLM loads one on the first chat
+ */
+model: string | null, 
+/**
+ * `--ctx-len`; none: the model's own
+ */
+ctx_len: number | null, 
+/**
+ * `--pmode`; none: FLM's default
+ */
+power_mode: string | null, 
+/**
+ * any other options for flm serve, as a shell would split them
+ */
+extra_args: string, };
+
+/**
+ * flm serve as nektar sees it, for Settings. Only the desktop app, or the server with
+ * `--start-flm`, starts it.
+ */
+export type ServeStatus = { 
+/**
+ * nektar can start flm serve
+ */
+available: boolean, 
+/**
+ * why it can't, when it can't
+ */
+reason?: string, settings: ServeSettings, 
+/**
+ * why the config file couldn't be read
+ */
+settings_error: string | null, 
+/**
+ * where the output of an flm serve nektar starts goes
+ */
+log: string, 
+/**
+ * where it stands, when nektar can start it
+ */
+state?: ServeState, 
+/**
+ * it runs with the saved settings
+ */
+applied?: boolean, 
+/**
+ * why the one nektar started ended
+ */
+error?: string | null, 
+/**
+ * the installed models, to load one at start
+ */
+models?: Array<string>, };
+
+/**
+ * The settings nektar starts llama.cpp's `llama-server` with, as a router.
+ */
+export type LlamaServeSettings = { 
+/**
+ * start llama-server with nektar
+ */
+start: boolean, 
+/**
+ * the `llama-server` command; none: llama-server, on PATH or in ~/.local/bin (commands.rs)
+ */
+command: string | null, 
+/**
+ * where nektar keeps its llama.cpp models; none: the default folder
+ */
+models_dir: string | null, 
+/**
+ * `--sleep-idle-seconds`, in minutes: a model unused this long leaves memory; none: never
+ */
+idle_minutes: number | null, 
+/**
+ * any other options for llama-server, as a shell would split them
+ */
+extra_args: string, 
+/**
+ * a llama-server started elsewhere, which nektar uses and leaves alone; read at start
+ */
+url: string | null, 
+/**
+ * ComfyUI on this machine, which llama.cpp's models share the GPU with
+ */
+comfyui: string | null, 
+/**
+ * how they share it: hand it over, one at a time (see [`crate::gpu`]), or side by side,
+ * each keeping its models on the card
+ */
+hand_over: boolean, 
+/**
+ * handing it over, the chat's prompt cache waits on disk meanwhile (see [`crate::runner`])
+ */
+keep_cache: boolean, };
+
+/**
+ * llama-server as nektar sees it, for Settings. Only the desktop app, or the server with
+ * `--start-llama`, starts it.
+ */
+export type LlamaServeStatus = { 
+/**
+ * nektar runs llama-server
+ */
+available: boolean, 
+/**
+ * why it doesn't, when it doesn't and none was started elsewhere
+ */
+reason?: string, 
+/**
+ * where nektar reaches it
+ */
+url: string | null, settings: LlamaServeSettings, 
+/**
+ * why the config file couldn't be read
+ */
+settings_error: string | null, 
+/**
+ * where the output of a llama-server nektar starts goes
+ */
+log: string, models_dir: string, default_models_dir: string, 
+/**
+ * the program the command names
+ */
+command?: string, 
+/**
+ * why there is none
+ */
+command_error?: string, 
+/**
+ * where it stands: `external` for one started elsewhere
+ */
+state?: ServeState, 
+/**
+ * it runs with the saved settings
+ */
+applied?: boolean, 
+/**
+ * why the one nektar started ended
+ */
+error?: string | null, };
+
+/**
+ * An OpenAI-compatible API elsewhere, such as OpenAI's, OpenRouter's, or a vLLM server's.
+ */
+export type RemoteSettings = { 
+/**
+ * its address, as its documentation gives it: `https://api.openai.com/v1`
+ */
+url: string | null, 
+/**
+ * the heading of its models; none: its host
+ */
+name: string | null, 
+/**
+ * the models to offer; empty: all it lists that can chat
+ */
+models: Array<string>, 
+/**
+ * the context of a model its list gives none for
+ */
+context: number | null, 
+/**
+ * whether a model its list says nothing of reads pictures
+ */
+pictures: boolean, };
+
+/**
+ * The API elsewhere as nektar sees it, for Settings: the settings as saved, with what the
+ * environment sets in their place, and the API's state.
+ */
+export type RemoteStatus = { settings: RemoteSettings, 
+/**
+ * a key is saved
+ */
+has_key: boolean, 
+/**
+ * the address NEKTAR_REMOTE_URL or --remote-url sets in place of the saved one
+ */
+url_from_env: string | null, 
+/**
+ * NEKTAR_REMOTE_KEY sets the key in place of the saved one
+ */
+key_from_env: boolean, 
+/**
+ * nektar has a config file to save the settings in
+ */
+can_save: boolean, 
+/**
+ * why the API isn't used or doesn't answer
+ */
+error: string | null, 
+/**
+ * the API in use: its heading
+ */
+name?: string, 
+/**
+ * and the models it offers, by id
+ */
+models?: Array<string>, };
+
+/**
+ * What Settings shows of the sandbox.
+ */
+export type SandboxStatus = { podman: boolean, 
+/**
+ * the image is built
+ */
+image: boolean, building: boolean, 
+/**
+ * why the last build failed
+ */
+failed: string | null, 
+/**
+ * the last build's output, its last lines
+ */
+output: Array<string>, 
+/**
+ * what the image has, a few lines
+ */
+inventory: string | null, };
+
+export type ModelPullPhase = "downloading" | "cancelling" | "verifying" | "done" | "cancelled" | "failed" | "unconfirmed" | "incompatible";
+
+/**
+ * A download of one of FLM's models, as the page follows it.
+ */
+export type ModelPull = { id: string, model: string, phase: ModelPullPhase, bytes_done: number, 
+/**
+ * none until `flm pull` has said what every file of it is
+ */
+bytes_total: number | null, message: string | null, };
+
+export type LlamaPullPhase = "downloading" | "cancelling" | "verifying" | "done" | "cancelled" | "failed";
+
+/**
+ * A download of a llama.cpp model from Hugging Face, as the page follows it.
+ */
+export type LlamaPull = { id: string, 
+/**
+ * the model's id
+ */
+model: string, repo: string, phase: LlamaPullPhase, 
+/**
+ * the file being fetched or checked
+ */
+file: string | null, bytes_done: number, bytes_total: number, message: string | null, };

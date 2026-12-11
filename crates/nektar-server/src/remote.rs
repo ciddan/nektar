@@ -239,26 +239,50 @@ async fn status_of(app: &App) -> Value {
         Ok(settings) => (settings.unwrap_or_default(), None),
         Err(why) => (RemoteSettings::default(), Some(why)),
     };
-    let saved_key = file.and_then(serve_settings::read_remote_key).is_some();
-    let mut status = json!({
-        "settings": settings,
-        "has_key": saved_key,
-        "url_from_env": app.config.remote_url,
-        "key_from_env": app.config.remote_key.is_some(),
-        "can_save": file.is_some(),
-        "error": trouble,
-    });
+    let mut status = Status {
+        settings,
+        has_key: file.and_then(serve_settings::read_remote_key).is_some(),
+        url_from_env: app.config.remote_url.clone(),
+        key_from_env: app.config.remote_key.is_some(),
+        can_save: file.is_some(),
+        error: trouble,
+        name: None,
+        models: None,
+    };
     if let Some(remote) = app.runners.remote() {
-        status["name"] = json!(remote.name());
+        status.name = Some(remote.name().to_owned());
         match remote.list().await {
-            Ok(models) => {
-                let ids: Vec<&Value> = models.iter().map(|m| &m["id"]).collect();
-                status["models"] = json!(ids);
-            }
-            Err(why) => status["error"] = json!(why),
+            Ok(models) => status.models = Some(models.iter().map(|m| m["id"].clone()).collect()),
+            Err(why) => status.error = Some(why),
         }
     }
-    status
+    json!(status)
+}
+
+/// The API elsewhere as nektar sees it, for Settings: the settings as saved, with what the
+/// environment sets in their place, and the API's state.
+#[derive(serde::Serialize, ts_rs::TS)]
+#[ts(rename = "RemoteStatus")]
+pub(crate) struct Status {
+    settings: RemoteSettings,
+    /// a key is saved
+    has_key: bool,
+    /// the address NEKTAR_REMOTE_URL or --remote-url sets in place of the saved one
+    url_from_env: Option<String>,
+    /// NEKTAR_REMOTE_KEY sets the key in place of the saved one
+    key_from_env: bool,
+    /// nektar has a config file to save the settings in
+    can_save: bool,
+    /// why the API isn't used or doesn't answer
+    error: Option<String>,
+    /// the API in use: its heading
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    name: Option<String>,
+    /// and the models it offers, by id
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "Array<string>")]
+    models: Option<Vec<Value>>,
 }
 
 /// The models to offer, as the page sees them: those the settings name (listed or not, as some

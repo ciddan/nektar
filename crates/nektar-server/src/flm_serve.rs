@@ -8,12 +8,13 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde::Serialize;
+use ts_rs::TS;
 use url::Url;
 
 use crate::library::ModelLibrary;
 use crate::serve_settings::{self, ServeSettings};
-use crate::supervisor::{StartError, State, Supervisor, Target, answers};
+use crate::supervisor::{ServeState, StartError, Supervisor, Target, answers};
 
 pub struct FlmServe {
     /// where flm serve answers, when nektar may start it there; why not, when not
@@ -35,6 +36,40 @@ struct Started {
     emptied: bool,
     /// a request for one of its models went to it since it started
     used: bool,
+}
+
+/// flm serve as nektar sees it, for Settings. Only the desktop app, or the server with
+/// `--start-flm`, starts it.
+#[derive(Serialize, TS)]
+#[ts(rename = "ServeStatus")]
+pub struct Status {
+    /// nektar can start flm serve
+    pub available: bool,
+    /// why it can't, when it can't
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
+    pub settings: ServeSettings,
+    /// why the config file couldn't be read
+    pub settings_error: Option<String>,
+    /// where the output of an flm serve nektar starts goes
+    pub log: PathBuf,
+    /// where it stands, when nektar can start it
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub state: Option<ServeState>,
+    /// it runs with the saved settings
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub applied: Option<bool>,
+    /// why the one nektar started ended
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<Option<String>>,
+    /// the installed models, to load one at start
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub models: Option<Vec<String>>,
 }
 
 impl FlmServe {
@@ -90,18 +125,23 @@ impl FlmServe {
 
     /// What the Settings page shows: whether nektar can start flm serve, whether it runs and
     /// who started it, and the settings.
-    pub async fn status(&self) -> Value {
+    pub async fn status(&self) -> Status {
         let settings = self.settings();
-        let mut status = json!({
-            "available": self.target.is_ok(),
-            "settings": settings,
-            "settings_error": self.settings_error,
-            "log": self.supervisor.log_file(),
-        });
+        let mut status = Status {
+            available: self.target.is_ok(),
+            reason: None,
+            settings: settings.clone(),
+            settings_error: self.settings_error.clone(),
+            log: self.supervisor.log_file().to_owned(),
+            state: None,
+            applied: None,
+            error: None,
+            models: None,
+        };
         let target = match &self.target {
             Ok(target) => target,
             Err(why) => {
-                status["reason"] = json!(why);
+                status.reason = Some(why.clone());
                 return status;
             }
         };
@@ -109,16 +149,12 @@ impl FlmServe {
             .supervisor
             .with_started(|started| started.settings == settings);
         let error = self.supervisor.failure();
-        let state = match self.supervisor.state() {
-            Some(State::Running) => "running",
-            Some(State::Starting) => "starting",
-            None if answers(&target.addresses).await => "external",
-            None if error.is_some() => "failed",
-            None => "stopped",
-        };
-        status["state"] = json!(state);
-        status["applied"] = json!(applied.unwrap_or(false));
-        status["error"] = json!(if state == "failed" { error } else { None });
+        let started = self.supervisor.state();
+        let answers = started.is_none() && answers(&target.addresses).await;
+        let state = ServeState::of(started, error.is_some(), answers);
+        status.state = Some(state);
+        status.applied = Some(applied.unwrap_or(false));
+        status.error = Some(error.filter(|_| state == ServeState::Failed));
         status
     }
 

@@ -11,15 +11,16 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use serde_json::{Value, json};
+use serde::Serialize;
 use tokio::process::Command;
 use tokio::time::{sleep, timeout};
+use ts_rs::TS;
 
 use crate::App;
 use crate::llama_models::LlamaModels;
 use crate::llama_options::Options;
 use crate::serve_settings::{self, LlamaSettings};
-use crate::supervisor::{StartError, State, Supervisor, Target, answers, free_port};
+use crate::supervisor::{ServeState, StartError, Supervisor, Target, answers, free_port};
 
 /// How long a router nektar is starting may take to answer.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
@@ -57,6 +58,48 @@ pub struct LlamaServe {
     /// where the router keeps a model's prompt cache while ComfyUI has the GPU
     /// (`--slot-save-path`, see [`crate::runner`])
     slot_dir: PathBuf,
+}
+
+/// llama-server as nektar sees it, for Settings. Only the desktop app, or the server with
+/// `--start-llama`, starts it.
+#[derive(Serialize, TS)]
+#[ts(rename = "LlamaServeStatus")]
+pub struct Status {
+    /// nektar runs llama-server
+    pub available: bool,
+    /// why it doesn't, when it doesn't and none was started elsewhere
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
+    /// where nektar reaches it
+    pub url: Option<String>,
+    pub settings: LlamaSettings,
+    /// why the config file couldn't be read
+    pub settings_error: Option<String>,
+    /// where the output of a llama-server nektar starts goes
+    pub log: PathBuf,
+    pub models_dir: PathBuf,
+    pub default_models_dir: PathBuf,
+    /// the program the command names
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub command: Option<PathBuf>,
+    /// why there is none
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub command_error: Option<String>,
+    /// where it stands: `external` for one started elsewhere
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub state: Option<ServeState>,
+    /// it runs with the saved settings
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub applied: Option<bool>,
+    /// why the one nektar started ended
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<Option<String>>,
 }
 
 impl LlamaServe {
@@ -151,44 +194,46 @@ impl LlamaServe {
 
     /// What the Settings page shows: whether nektar runs llama-server, whether it runs, the
     /// command it runs, and the settings.
-    pub async fn status(&self) -> Value {
+    pub async fn status(&self) -> Status {
         let settings = self.settings();
-        let mut status = json!({
-            "available": self.is_managed(),
-            "url": self.url(),
-            "settings": settings,
-            "settings_error": self.settings_error,
-            "log": self.supervisor.log_file(),
-            "models_dir": self.models_dir(),
-            "default_models_dir": self.default_models_dir,
-        });
+        let mut status = Status {
+            available: self.is_managed(),
+            reason: None,
+            url: self.url(),
+            settings: settings.clone(),
+            settings_error: self.settings_error.clone(),
+            log: self.supervisor.log_file().to_owned(),
+            models_dir: self.models_dir(),
+            default_models_dir: self.default_models_dir.clone(),
+            command: None,
+            command_error: None,
+            state: None,
+            applied: None,
+            error: None,
+        };
         let target = match &self.mode {
             Mode::Managed(target) => target,
             Mode::External(_) => {
-                status["state"] = json!("external");
+                status.state = Some(ServeState::External);
                 return status;
             }
             Mode::Off(why) => {
-                status["reason"] = json!(why);
+                status.reason = Some(why.clone());
                 return status;
             }
         };
         match crate::commands::find(settings.command()) {
-            Ok(path) => status["command"] = json!(path),
-            Err(why) => status["command_error"] = json!(why),
+            Ok(path) => status.command = Some(path),
+            Err(why) => status.command_error = Some(why),
         }
         let applied = self.supervisor.with_started(|started| *started == settings);
         let error = self.supervisor.failure();
-        let state = match self.supervisor.state() {
-            Some(State::Running) => "running",
-            Some(State::Starting) => "starting",
-            None if answers(&target.addresses).await => "external",
-            None if error.is_some() => "failed",
-            None => "stopped",
-        };
-        status["state"] = json!(state);
-        status["applied"] = json!(applied.unwrap_or(false));
-        status["error"] = json!(if state == "failed" { error } else { None });
+        let started = self.supervisor.state();
+        let answers = started.is_none() && answers(&target.addresses).await;
+        let state = ServeState::of(started, error.is_some(), answers);
+        status.state = Some(state);
+        status.applied = Some(applied.unwrap_or(false));
+        status.error = Some(error.filter(|_| state == ServeState::Failed));
         status
     }
 

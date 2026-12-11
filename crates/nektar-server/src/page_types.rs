@@ -16,9 +16,15 @@ use std::path::PathBuf;
 
 use ts_rs::{Config, TS};
 
+use crate::flm::Scheduler;
+use crate::routes::{Answering, Health, SystemUse};
+use crate::runner::Runner;
+use crate::serve_settings::{LlamaSettings, RemoteSettings, ServeSettings};
 use crate::store::Role;
+use crate::supervisor::ServeState;
 use crate::turns::steps::{ImageStep, ReadStep, RunStep, State, Step, WebKind, WebStep};
 use crate::turns::{End, Kind, Phase, TurnEvent};
+use crate::{flm_serve, hf, llama_serve, pulls, remote, sandbox};
 
 const HEADER: &str = "\
 // Written by the server's tests from its own types (crates/nektar-server/src/page_types.rs).
@@ -51,6 +57,23 @@ fn declarations() -> String {
         declaration::<ReadStep>(config),
         declaration::<ImageStep>(config),
         declaration::<Step>(config),
+        declaration::<Runner>(config),
+        declaration::<Health>(config),
+        declaration::<Answering>(config),
+        declaration::<Scheduler>(config),
+        declaration::<SystemUse>(config),
+        declaration::<ServeState>(config),
+        declaration::<ServeSettings>(config),
+        declaration::<flm_serve::Status>(config),
+        declaration::<LlamaSettings>(config),
+        declaration::<llama_serve::Status>(config),
+        declaration::<RemoteSettings>(config),
+        declaration::<remote::Status>(config),
+        declaration::<sandbox::Status>(config),
+        declaration::<pulls::Phase>(config),
+        declaration::<pulls::Snapshot>(config),
+        declaration::<hf::Phase>(config),
+        declaration::<hf::Snapshot>(config),
     ];
     format!("{HEADER}\n{}\n", types.join("\n\n"))
 }

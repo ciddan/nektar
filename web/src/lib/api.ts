@@ -1,9 +1,37 @@
 // Every call the page makes to its backend goes through here, so the transport can change
 // (today HTTP to nektar's Python server; later Tauri's core) without touching the views.
 
-/** The runner a model is on: FastFlowLM on the NPU, llama.cpp, or an OpenAI-compatible API
- * elsewhere. */
-export type Runner = 'flm' | 'llama.cpp' | 'remote'
+import type {
+  Health,
+  LlamaPull,
+  LlamaServeSettings,
+  LlamaServeStatus,
+  ModelPull,
+  RemoteSettings,
+  RemoteStatus,
+  Runner,
+  SandboxStatus,
+  ServeSettings,
+  ServeStatus,
+} from './server-types'
+
+/** What the server says of itself and of what it runs, in the server's own types
+ * (server-types.ts, written from them). A runner is FastFlowLM on the NPU, llama.cpp, or an
+ * OpenAI-compatible API elsewhere, whose key is kept apart from its settings and never comes
+ * back to the page. */
+export type {
+  Health,
+  LlamaPull,
+  LlamaServeSettings,
+  LlamaServeStatus,
+  ModelPull,
+  RemoteSettings,
+  RemoteStatus,
+  Runner,
+  SandboxStatus,
+  ServeSettings,
+  ServeStatus,
+} from './server-types'
 
 export interface Model {
   id: string
@@ -136,20 +164,6 @@ export interface HfPullRequest {
   draft?: string
 }
 
-/** A download from Hugging Face. */
-export interface LlamaPull {
-  id: string
-  /** the model's id */
-  model: string
-  repo: string
-  phase: 'downloading' | 'cancelling' | 'verifying' | 'done' | 'failed' | 'cancelled'
-  /** the file being fetched or checked */
-  file: string | null
-  bytes_done: number
-  bytes_total: number
-  message: string | null
-}
-
 /** A GGUF file in a folder, for adding a model. */
 export interface LlamaCandidate {
   path: string
@@ -210,61 +224,11 @@ export interface ModelLibrary {
   pull_error: string | null
 }
 
-export interface ModelPull {
-  id: string
-  model: string
-  phase:
-    | 'downloading'
-    | 'cancelling'
-    | 'verifying'
-    | 'done'
-    | 'incompatible'
-    | 'unconfirmed'
-    | 'failed'
-    | 'cancelled'
-  bytes_done: number
-  bytes_total: number | null
-  message: string | null
-}
-
 export interface ModelRemoval {
   disk_bytes: number | null
   shared: string[]
   dependants: string[]
   loaded: string[] | null
-}
-
-export interface Health {
-  status: string
-  arch: string
-  runner?: Runner
-  /** which runners answer; llama.cpp's and the remote API's are null when there is none */
-  runners?: { flm: boolean; 'llama.cpp': boolean | null; remote?: boolean | null }
-  /** what the settings call the remote API */
-  remote_name?: string
-  model: string | null
-  context_tokens: number
-  scheduler: {
-    active: number
-    queued: number
-    capacity: number
-    completed: number
-    failed: number
-    cancelled: number
-  }
-  system?: {
-    ram_total_gb: number
-    ram_avail_gb: number
-    engine_rss_gb: number
-    engine_cpu_pct?: number
-    cores: number
-    /** the GPU, when the driver says how busy it is: busy %, and the memory it holds in GB */
-    gpu_busy_pct?: number
-    gpu_mem_gb?: number
-    gpu_mem_total_gb?: number
-    /** whether that memory is the GPU's own (a card's), not the system's it maps */
-    gpu_own_memory?: boolean
-  }
 }
 
 export interface Turn {
@@ -401,37 +365,6 @@ export async function cancelPull(id: string): Promise<void> {
   if (!response.ok) throw new Error(await errorText(response))
 }
 
-export interface ServeSettings {
-  /** start flm serve with Nektar, when it isn't running */
-  start: boolean
-  /** the model to load at start; null: FLM loads one on the first chat */
-  model: string | null
-  /** --ctx-len; null: the model's own */
-  ctx_len: number | null
-  /** --pmode; null: FLM's default */
-  power_mode: string | null
-  extra_args: string
-}
-
-/** flm serve as Nektar sees it. Only the desktop app (or the server with --start-flm) starts it. */
-export interface ServeStatus {
-  available: boolean
-  /** why Nektar can't start flm serve, when it can't */
-  reason?: string
-  settings: ServeSettings
-  /** why the config file couldn't be read */
-  settings_error: string | null
-  /** where the output of an flm serve Nektar starts goes */
-  log: string
-  /** starting, running: Nektar started it; external: something else did */
-  state?: 'starting' | 'running' | 'failed' | 'stopped' | 'external'
-  /** it runs with the saved settings */
-  applied?: boolean
-  error?: string | null
-  /** the installed models */
-  models?: string[]
-}
-
 export const serveStatus = () => getJson<ServeStatus>('/flm/serve', PAGE)
 
 async function postJson<T>(path: string, body: unknown): Promise<T> {
@@ -449,90 +382,12 @@ export const saveServeSettings = (settings: ServeSettings) =>
 
 export const restartServe = () => postJson<ServeStatus>('/flm/serve/restart', {})
 
-export interface LlamaServeSettings {
-  /** start llama-server with Nektar */
-  start: boolean
-  /** the llama-server command; null: llama-server, on PATH or in ~/.local/bin */
-  command: string | null
-  /** where Nektar keeps its llama.cpp models; null: the default folder */
-  models_dir: string | null
-  /** a model unused this many minutes leaves memory; null: never */
-  idle_minutes: number | null
-  extra_args: string
-  /** a llama-server started elsewhere, which Nektar uses as it is; read when Nektar starts */
-  url: string | null
-  /** ComfyUI on this machine, which llama.cpp's models share the GPU with */
-  comfyui: string | null
-  /** they hand the GPU over, one at a time; false: side by side, each keeping its models there */
-  hand_over: boolean
-  /** handing it over, the chat's prompt cache waits on disk while ComfyUI works */
-  keep_cache: boolean
-}
-
-/** llama-server as Nektar sees it. Only the desktop app (or the server with --start-llama)
- * starts it. */
-export interface LlamaServeStatus {
-  /** Nektar runs llama-server */
-  available: boolean
-  /** why Nektar doesn't, when it doesn't and none was started elsewhere */
-  reason?: string
-  /** where Nektar reaches it */
-  url: string | null
-  settings: LlamaServeSettings
-  settings_error: string | null
-  /** where the output of a llama-server Nektar starts goes */
-  log: string
-  models_dir: string
-  default_models_dir: string
-  /** the program the command names */
-  command?: string
-  /** why there is none */
-  command_error?: string
-  /** starting, running: Nektar started it; external: something else did */
-  state?: 'starting' | 'running' | 'failed' | 'stopped' | 'external'
-  /** it runs with the saved settings */
-  applied?: boolean
-  error?: string | null
-}
-
 export const llamaServeStatus = () => getJson<LlamaServeStatus>('/llama/serve', PAGE)
 
 export const saveLlamaServeSettings = (settings: LlamaServeSettings) =>
   postJson<LlamaServeStatus>('/llama/serve/settings', settings)
 
 export const restartLlamaServe = () => postJson<LlamaServeStatus>('/llama/serve/restart', {})
-
-/** An OpenAI-compatible API elsewhere, as nektar's config file keeps it. Its key is kept
- * apart, and never comes back to the page. */
-export interface RemoteSettings {
-  /** its address, as its documentation gives it: https://api.openai.com/v1 */
-  url: string | null
-  /** the heading of its models; null: its host */
-  name: string | null
-  /** the models to offer; empty: all it lists that can chat */
-  models: string[]
-  /** the context of a model its list gives none for */
-  context: number | null
-  /** whether a model its list says nothing of reads pictures */
-  pictures: boolean
-}
-
-export interface RemoteStatus {
-  settings: RemoteSettings
-  /** a key is saved */
-  has_key: boolean
-  /** the address NEKTAR_REMOTE_URL or --remote-url sets in place of the saved one */
-  url_from_env: string | null
-  /** NEKTAR_REMOTE_KEY sets the key in place of the saved one */
-  key_from_env: boolean
-  /** Nektar has a config file to save the settings in */
-  can_save: boolean
-  /** why the API isn't used or doesn't answer */
-  error: string | null
-  /** the API in use: its heading, and the models it offers */
-  name?: string
-  models?: string[]
-}
 
 export const remoteStatus = () => getJson<RemoteStatus>('/remote', PAGE)
 
@@ -575,20 +430,6 @@ export const webProviders = () => getJson<WebProviders>('/web/providers', PAGE)
 
 export const saveWebProviders = (choices: { off: string[]; on: string[] }) =>
   postJson<WebProviders>('/web/providers', choices)
-
-/** The sandbox where the model runs code (sandbox.rs). */
-export interface SandboxStatus {
-  podman: boolean
-  /** the image is built */
-  image: boolean
-  building: boolean
-  /** why the last build failed */
-  failed: string | null
-  /** the last build's output, its last lines */
-  output: string[]
-  /** what the image has, a few lines */
-  inventory: string | null
-}
 
 export const sandboxStatus = () => getJson<SandboxStatus>('/sandbox', PAGE)
 

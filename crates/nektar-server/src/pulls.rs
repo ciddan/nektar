@@ -52,8 +52,10 @@ impl IntoResponse for ModelError {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Phase {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(rename = "ModelPullPhase")]
+pub(crate) enum Phase {
     Downloading,
     Cancelling,
     Verifying,
@@ -67,19 +69,6 @@ enum Phase {
 }
 
 impl Phase {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Downloading => "downloading",
-            Self::Cancelling => "cancelling",
-            Self::Verifying => "verifying",
-            Self::Done => "done",
-            Self::Cancelled => "cancelled",
-            Self::Failed => "failed",
-            Self::Unconfirmed => "unconfirmed",
-            Self::Incompatible => "incompatible",
-        }
-    }
-
     fn is_active(self) -> bool {
         matches!(self, Self::Downloading | Self::Cancelling | Self::Verifying)
     }
@@ -91,6 +80,19 @@ pub fn is_active_snapshot(snapshot: &Value) -> bool {
         snapshot["phase"].as_str(),
         Some("downloading" | "cancelling" | "verifying")
     )
+}
+
+/// A download of one of FLM's models, as the page follows it.
+#[derive(serde::Serialize, ts_rs::TS)]
+#[ts(rename = "ModelPull")]
+pub(crate) struct Snapshot<'a> {
+    id: &'a str,
+    model: &'a str,
+    phase: Phase,
+    bytes_done: u64,
+    /// none until `flm pull` has said what every file of it is
+    bytes_total: Option<u64>,
+    message: Option<&'a str>,
 }
 
 struct Job {
@@ -111,9 +113,13 @@ struct Job {
 
 impl Job {
     fn snapshot(&self) -> Value {
-        json!({
-            "id": self.id, "model": self.model, "phase": self.phase.name(),
-            "bytes_done": self.bytes_done, "bytes_total": self.bytes_total, "message": self.message,
+        json!(Snapshot {
+            id: &self.id,
+            model: &self.model,
+            phase: self.phase,
+            bytes_done: self.bytes_done,
+            bytes_total: self.bytes_total,
+            message: self.message.as_deref(),
         })
     }
 

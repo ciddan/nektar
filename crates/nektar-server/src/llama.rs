@@ -328,7 +328,7 @@ pub async fn apply_presets(app: &App) -> Result<(), String> {
 
 /// `GET /llama/serve`.
 pub async fn serve_status(State(app): State<Arc<App>>) -> Response {
-    reply(StatusCode::OK, app.llama_serve.status().await)
+    reply(StatusCode::OK, json!(app.llama_serve.status().await))
 }
 
 /// `POST /llama/serve/settings`: saves them in the config file. A change to how llama-server
@@ -362,7 +362,7 @@ pub async fn save_serve_settings(State(app): State<Arc<App>>, body: Bytes) -> Re
     if changed && let Err(StartError::Failed(why)) = llama_serve::reload(&app, false).await {
         eprintln!("nektar: {why}");
     }
-    reply(StatusCode::OK, app.llama_serve.status().await)
+    reply(StatusCode::OK, json!(app.llama_serve.status().await))
 }
 
 /// `POST /llama/serve/restart`: starts the router nektar runs again with the saved settings,
@@ -370,7 +370,7 @@ pub async fn save_serve_settings(State(app): State<Arc<App>>, body: Bytes) -> Re
 /// on its port.
 pub async fn restart_serve(State(app): State<Arc<App>>) -> Response {
     if !app.llama_serve.is_managed() {
-        let why = match app.llama_serve.status().await["reason"].as_str() {
+        let why = match app.llama_serve.status().await.reason.as_deref() {
             Some(why) => why.to_owned(),
             None => "This llama-server was started outside Nektar, so Nektar leaves it alone."
                 .to_owned(),
@@ -378,7 +378,7 @@ pub async fn restart_serve(State(app): State<Arc<App>>) -> Response {
         return error(StatusCode::CONFLICT, why);
     }
     let (status, why) = match llama_serve::reload(&app, true).await {
-        Ok(()) => return reply(StatusCode::OK, app.llama_serve.status().await),
+        Ok(()) => return reply(StatusCode::OK, json!(app.llama_serve.status().await)),
         Err(StartError::Unavailable(why)) => (StatusCode::CONFLICT, why),
         Err(StartError::Running) => (
             StatusCode::CONFLICT,

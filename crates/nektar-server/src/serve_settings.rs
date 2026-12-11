@@ -63,7 +63,8 @@ const REMOTE_KEY_FILE: &str = "remote-api-key";
 /// The longest idle time, in minutes: a week.
 const MAX_IDLE_MINUTES: u32 = 7 * 24 * 60;
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// The settings nektar starts `flm serve` with.
+#[derive(Clone, Debug, PartialEq, Serialize, ts_rs::TS)]
 pub struct ServeSettings {
     /// start flm serve with nektar, when it isn't running
     pub start: bool,
@@ -194,7 +195,8 @@ pub fn write(path: &Path, settings: &ServeSettings) -> Result<(), String> {
 }
 
 /// The settings nektar starts llama.cpp's `llama-server` with, as a router.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, ts_rs::TS)]
+#[ts(rename = "LlamaServeSettings")]
 pub struct LlamaSettings {
     /// start llama-server with nektar
     pub start: bool,
@@ -377,7 +379,7 @@ pub fn write_llama(path: &Path, settings: &LlamaSettings) -> Result<(), String> 
 }
 
 /// An OpenAI-compatible API elsewhere, such as OpenAI's, OpenRouter's, or a vLLM server's.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, ts_rs::TS)]
 pub struct RemoteSettings {
     /// its address, as its documentation gives it: `https://api.openai.com/v1`
     pub url: Option<String>,

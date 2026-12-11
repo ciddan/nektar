@@ -634,10 +634,10 @@ async fn model_facts(app: &Arc<App>, model: &str) -> (bool, Option<u64>) {
         .and_then(|m| m["context_length"].as_u64())
         .filter(|&size| size > 0);
     if size.is_none() {
-        let health = crate::routes::health_now(app).await;
-        size = Some(&health)
-            .filter(|h| h["model"] == model)
-            .and_then(|h| h["context_tokens"].as_u64())
+        size = crate::routes::health_now(app)
+            .await
+            .filter(|health| health.model.as_deref() == Some(model))
+            .map(|health| health.context_tokens)
             .filter(|&size| size > 0);
     }
     (pictures, size)

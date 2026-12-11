@@ -333,13 +333,33 @@ impl Activity {
     }
 
     /// `/health`'s scheduler: FLM serves one request at a time and queues none.
-    pub fn scheduler(&self) -> Value {
+    pub fn scheduler(&self) -> Scheduler {
         let state = self.state.lock().unwrap();
-        json!({
-            "active": state.active, "queued": 0, "capacity": 1, "max_queue": 0,
-            "completed": state.completed, "failed": state.failed, "cancelled": state.cancelled,
-        })
+        Scheduler {
+            active: state.active,
+            queued: 0,
+            capacity: 1,
+            max_queue: 0,
+            completed: state.completed,
+            failed: state.failed,
+            cancelled: state.cancelled,
+        }
     }
+}
+
+/// The chat requests in flight and those that ended, counted since nektar started.
+#[derive(serde::Serialize, ts_rs::TS)]
+#[ts(rename = "HealthScheduler")]
+pub struct Scheduler {
+    pub active: u64,
+    pub queued: u64,
+    pub capacity: u64,
+    pub max_queue: u64,
+    pub completed: u64,
+    /// ended with an error
+    pub failed: u64,
+    /// left by who asked, before the end
+    pub cancelled: u64,
 }
 
 /// What a turn was, besides what its reply said about itself.

@@ -62,11 +62,15 @@ struct KeptSlot {
     slot: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What runs a model. Written as its name in the API (see [`Runner::id`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
 pub enum Runner {
+    #[serde(rename = "flm")]
     Flm,
+    #[serde(rename = "llama.cpp")]
     Llama,
     /// an OpenAI-compatible API elsewhere
+    #[serde(rename = "remote")]
     Remote,
 }
 

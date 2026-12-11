@@ -107,14 +107,18 @@ struct Build {
 }
 
 /// What Settings shows of the sandbox.
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
+#[ts(rename = "SandboxStatus")]
 pub struct Status {
     pub podman: bool,
+    /// the image is built
     pub image: bool,
     pub building: bool,
+    /// why the last build failed
     pub failed: Option<String>,
     /// the last build's output, its last lines
     pub output: Vec<String>,
+    /// what the image has, a few lines
     pub inventory: Option<String>,
 }
 

@@ -62,6 +62,36 @@ pub enum State {
     Running,
 }
 
+/// How a server nektar may start stands, as Settings shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[serde(rename_all = "lowercase")]
+pub enum ServeState {
+    /// nektar started it, and it doesn't answer yet
+    Starting,
+    /// nektar started it
+    Running,
+    /// nektar started it, and it ended
+    Failed,
+    Stopped,
+    /// something else started the one that answers
+    External,
+}
+
+impl ServeState {
+    /// The state of a server nektar may start: `started`, as its supervisor has it; `failed`,
+    /// whether the last one nektar started ended by itself; `answers`, whether one answers at
+    /// its address all the same.
+    pub fn of(started: Option<State>, failed: bool, answers: bool) -> Self {
+        match started {
+            Some(State::Running) => ServeState::Running,
+            Some(State::Starting) => ServeState::Starting,
+            None if answers => ServeState::External,
+            None if failed => ServeState::Failed,
+            None => ServeState::Stopped,
+        }
+    }
+}
+
 /// One server nektar starts, with `S`, what it was started with.
 pub struct Supervisor<S> {
     /// the server, for messages: `flm serve`, `llama-server`

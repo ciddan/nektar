@@ -167,11 +167,9 @@ pub async fn listed_models(app: &App) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-/// `/health` as nektar's own turns read it; null when no runner answers.
-pub async fn health_now(app: &App) -> Value {
-    health_report(app, own_auth(app))
-        .await
-        .unwrap_or(Value::Null)
+/// `/health` as nektar's own turns read it; none when no runner answers.
+pub async fn health_now(app: &App) -> Option<Health> {
+    health_report(app, own_auth(app)).await.ok()
 }
 
 /// `/v1/models`.
@@ -274,7 +272,7 @@ async fn health(
     headers: HeaderMap,
 ) -> Response {
     match health_report(&app, session_auth(&app, &headers, peer)).await {
-        Ok(health) => reply(StatusCode::OK, health),
+        Ok(health) => reply(StatusCode::OK, json!(health)),
         Err(refusal) => refusal,
     }
 }
@@ -282,7 +280,7 @@ async fn health(
 /// What `/health` answers: FLM has none. Answered here once FLM answers `/v1/version`,
 /// llama.cpp its `/health`, or the remote API its model list (as listed a moment ago); when
 /// none does, with FLM's failure. `auth`: FLM's key, for a caller that may use it.
-async fn health_report(app: &App, auth: Option<String>) -> Result<Value, Response> {
+async fn health_report(app: &App, auth: Option<String>) -> Result<Health, Response> {
     let remote = app.runners.remote();
     let (flm, llama, remote_ok) = tokio::join!(
         app.upstream
@@ -336,34 +334,103 @@ async fn health_report(app: &App, auth: Option<String>) -> Result<Value, Respons
             .and_then(|model| model["context_length"].as_u64())
             .unwrap_or(32768),
     };
-    let mut health = json!({
-        "status": "ok", "arch": runner.engine(), "runner": runner.id(), "model": model,
-        "context_tokens": context, "kv_slots": 1, "context_compaction": false,
-        "scheduler": app.activity.scheduler(),
-        "runners": {"flm": flm.is_ok(), "llama.cpp": llama, "remote": remote_ok},
-    });
-    if let Some(remote) = &remote {
-        health["remote_name"] = json!(remote.name());
-    }
-    if let Some((total_gb, available_gb)) = system::meminfo() {
+    let system = system::meminfo().map(|(total_gb, available_gb)| {
         let (rss_gb, cpu) = runner
             .process()
             .map_or((0.0, None), |process| app.flm_usage.sample(process));
-        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-        health["system"] = json!({
-            "ram_total_gb": total_gb, "ram_avail_gb": available_gb, "engine_rss_gb": rss_gb, "cores": cores,
-        });
-        if let Some(cpu) = cpu {
-            health["system"]["engine_cpu_pct"] = json!(cpu);
+        let gpu = app.config.gpu();
+        SystemUse {
+            ram_total_gb: total_gb,
+            ram_avail_gb: available_gb,
+            engine_rss_gb: rss_gb,
+            engine_cpu_pct: cpu,
+            cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
+            gpu_busy_pct: gpu.as_ref().map(|gpu| gpu.busy_pct),
+            gpu_mem_gb: gpu.as_ref().map(|gpu| gpu.mem_gb),
+            gpu_mem_total_gb: gpu.as_ref().map(|gpu| gpu.mem_total_gb),
+            gpu_own_memory: gpu.as_ref().map(|gpu| gpu.own_memory),
         }
-        if let Some(gpu) = app.config.gpu() {
-            health["system"]["gpu_busy_pct"] = json!(gpu.busy_pct);
-            health["system"]["gpu_mem_gb"] = json!(gpu.mem_gb);
-            health["system"]["gpu_mem_total_gb"] = json!(gpu.mem_total_gb);
-            health["system"]["gpu_own_memory"] = json!(gpu.own_memory);
-        }
-    }
-    Ok(health)
+    });
+    Ok(Health {
+        status: "ok",
+        arch: runner.engine(),
+        runner,
+        model,
+        context_tokens: context,
+        kv_slots: 1,
+        context_compaction: false,
+        scheduler: app.activity.scheduler(),
+        runners: Answering {
+            flm: flm.is_ok(),
+            llama,
+            remote: remote_ok,
+        },
+        remote_name: remote.as_ref().map(|remote| remote.name().to_owned()),
+        system,
+    })
+}
+
+/// What `/health` answers: the runner of the last model asked for, which runners answer, and
+/// what the machine has to spare.
+#[derive(serde::Serialize, ts_rs::TS)]
+pub struct Health {
+    status: &'static str,
+    /// the engine of the last model asked for
+    arch: &'static str,
+    /// and its runner
+    runner: Runner,
+    /// the last model asked for
+    pub model: Option<String>,
+    /// its context, in tokens
+    pub context_tokens: u64,
+    kv_slots: u32,
+    context_compaction: bool,
+    scheduler: crate::flm::Scheduler,
+    runners: Answering,
+    /// what the settings call the remote API
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    remote_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    system: Option<SystemUse>,
+}
+
+/// Which runners answer: llama.cpp's and the remote API's are null when there is none.
+#[derive(serde::Serialize, ts_rs::TS)]
+#[ts(rename = "HealthRunners")]
+pub(crate) struct Answering {
+    flm: bool,
+    #[serde(rename = "llama.cpp")]
+    llama: Option<bool>,
+    remote: Option<bool>,
+}
+
+/// The machine's memory and processors, and what the engine takes of them.
+#[derive(serde::Serialize, ts_rs::TS)]
+#[ts(rename = "HealthSystem")]
+pub(crate) struct SystemUse {
+    ram_total_gb: f64,
+    ram_avail_gb: f64,
+    engine_rss_gb: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    engine_cpu_pct: Option<f64>,
+    cores: usize,
+    /// the GPU, when the driver says how busy it is: busy %, and the memory it holds in GB
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    gpu_busy_pct: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    gpu_mem_gb: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    gpu_mem_total_gb: Option<f64>,
+    /// whether that memory is the GPU's own (a card's), not the system's it maps
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    gpu_own_memory: Option<bool>,
 }
 
 /// `/profile`: the finished turns, with FLM's timings.
@@ -382,7 +449,7 @@ async fn profile(State(app): State<Arc<App>>) -> Response {
 /// and the installed models, to load one at start.
 async fn serve_status(State(app): State<Arc<App>>) -> Response {
     let mut status = app.flm_serve.status().await;
-    if status["available"] == true {
+    if status.available {
         let mut models: Vec<String> = app
             .library
             .ready_models()
@@ -391,9 +458,9 @@ async fn serve_status(State(app): State<Arc<App>>) -> Response {
             .flatten()
             .collect();
         models.sort();
-        status["models"] = json!(models);
+        status.models = Some(models);
     }
-    reply(StatusCode::OK, status)
+    reply(StatusCode::OK, json!(status))
 }
 
 /// `POST /flm/serve/settings {"start", "model", "ctx_len", "power_mode", "extra_args"}`: saves
@@ -409,7 +476,7 @@ async fn save_serve_settings(State(app): State<Arc<App>>, body: Bytes) -> Respon
     if let Err(why) = app.flm_serve.save(settings) {
         return reply(StatusCode::INTERNAL_SERVER_ERROR, json!({"error": why}));
     }
-    reply(StatusCode::OK, app.flm_serve.status().await)
+    reply(StatusCode::OK, json!(app.flm_serve.status().await))
 }
 
 /// `POST /flm/serve/restart`: starts flm serve again with the saved settings, if nektar started
@@ -417,7 +484,7 @@ async fn save_serve_settings(State(app): State<Arc<App>>, body: Bytes) -> Respon
 /// port.
 async fn restart_flm_serve(State(app): State<Arc<App>>) -> Response {
     let (status, why) = match app.flm_serve.restart(&app.library).await {
-        Ok(()) => return reply(StatusCode::OK, app.flm_serve.status().await),
+        Ok(()) => return reply(StatusCode::OK, json!(app.flm_serve.status().await)),
         Err(StartError::Unavailable(why)) => (StatusCode::CONFLICT, why),
         Err(StartError::Running) => (
             StatusCode::CONFLICT,
