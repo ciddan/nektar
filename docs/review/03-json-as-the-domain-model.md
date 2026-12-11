@@ -3,6 +3,9 @@
 **Kind:** idiomatic Rust, and complexity. **Gain:** high. **Effort:** large, but it divides into
 steps that each pay for themselves.
 
+**Status:** steps 1 to 3 of the four below are done; see [what was done](#what-was-done). The
+rest of this page describes the code as it was reviewed.
+
 ## What happens today
 
 The server's own data is mostly `serde_json::Value`, built with `json!` and read back by string
@@ -14,6 +17,8 @@ key:
   `stats`, `steps`, `sources`, `skills`, `images`, `files`, `summary`.
 - `role` is a `String`, compared to `"user"` and `"assistant"` in 18 places. `finish` is a string
   with the values `running`, `stop`, `incomplete`, `aborted`, `error`, written and compared in 8.
+  (The review took `finish` for a closed set. It isn't: a runner's own `finish_reason`, such as
+  `length`, is kept as it came.)
 - A turn's events are `json!({"type": "content", "text": ...})` and so on
   (`turns/mod.rs`, `turns/run.rs`). A turn's phase is a `&'static str`.
 - A reply's steps (web, run, read, image) are JSON objects that `run.rs` edits in place by index
@@ -76,6 +81,29 @@ notice.
 
 Doing [finding 1](01-server-calls-itself-over-http.md) first removes the largest block of
 string-key lookups (`read_chunk`) and makes step 3 straightforward.
+
+## What was done
+
+Steps 1 to 3, with the page's JSON unchanged:
+
+- **Closed sets.** `store::Role`, `turns::Phase`, and `Kind` written by serde as it is read. Not
+  `finish`, which is open (see above).
+- **Events.** `turns/events.rs` has `TurnEvent` and `End`, with a test of the JSON of each. An
+  event is serialized once, when the turn adds it, not once for each page following.
+- **Steps.** `turns/steps.rs` has `WebStep`, `RunStep`, `ReadStep` and `ImageStep`, with a test
+  of the JSON each is kept as. `set_step`, `forget` and the by-key edits in `run.rs` are gone.
+  A reply's reasoning is appended to in place, which was the quadratic copy.
+
+What is still JSON, on purpose or for now:
+
+- A step **read back** from a saved reply (`turns/request.rs`, `turns/context.rs`). An older
+  Nektar's replies may have fewer fields, so these read what is there.
+- The reply's `sources`, `skills`, `files` and `stats`, and the request a turn sends its model.
+- **Step 4**, the replies of Nektar's own routes. It pays off together with generating the
+  page's types (below), and is best done with it.
+
+One behaviour changed: a message saved with a role that is neither `user` nor `assistant` is
+refused as invalid JSON, where the store used to answer "Invalid message role."
 
 ## The same logic in two languages
 
