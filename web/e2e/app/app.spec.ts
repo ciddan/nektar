@@ -79,9 +79,10 @@ test('documents and pictures are read in the window', async ({ app, flm }, testI
   expect(flm.last.messages.at(-1)?.content).toEqual([
     {
       type: 'text',
-      text:
-        'Attached document "report.pdf" (1 page):\n\n' +
-        '[Page 1]\nThe NPU reads this page aloud.\n\n---\n\nWhat is it?',
+      // the picture is named for the model, by a label made of its hash
+      text: expect.stringMatching(
+        /^Attached document "report\.pdf" \(1 page\):\n\n\[Page 1\]\nThe NPU reads this page aloud\.\n\n---\n\nWhat is it\?\n\n\(Attached: picture [0-9a-f]{6}\.\)$/,
+      ),
     },
     { type: 'image_url', image_url: { url: expect.stringMatching(/^data:image\/jpeg;base64,/) } },
   ])
