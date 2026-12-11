@@ -13,7 +13,7 @@ page describes the code as it was reviewed.
 The server's own data is mostly `serde_json::Value`, built with `json!` and read back by string
 key:
 
-- A [`Message`](../../crates/nektar-server/src/store.rs) (line 96) has typed `id`, `parent`,
+- A [`Message`](../../crates/nektar-server/src/store/conversations.rs) has typed `id`, `parent`,
   `created`, `role` and `content`, and then `body: Map<String, Value>` flattened in. Everything
   else lives there under names the code spells out each time: `reasoning`, `finish`, `error`,
   `stats`, `steps`, `sources`, `skills`, `images`, `files`, `summary`.

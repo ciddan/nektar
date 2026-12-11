@@ -63,7 +63,7 @@ pub struct Store {
     previews: PathBuf,
 }
 
-/// What Settings changed of the web search providers (web.rs): those turned off, DuckDuckGo or
+/// What Settings changed of the web search providers (web/mod.rs): those turned off, DuckDuckGo or
 /// SearXNG's engines as `searxng/<name>`, and SearXNG's engines turned on that it has off itself.
 #[derive(Deserialize, Serialize, Default, Clone, PartialEq, Debug)]
 #[serde(default)]

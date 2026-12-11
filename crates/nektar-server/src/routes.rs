@@ -527,7 +527,7 @@ async fn build_sandbox(State(app): State<Arc<App>>) -> Response {
     }
 }
 
-/// `GET /web/providers`: the search providers, for Settings (web.rs).
+/// `GET /web/providers`: the search providers, for Settings (web/mod.rs).
 async fn web_providers(State(app): State<Arc<App>>) -> Response {
     reply(StatusCode::OK, app.web.providers().await)
 }

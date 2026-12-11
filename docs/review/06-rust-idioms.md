@@ -54,6 +54,51 @@ across the whole turn and dispatches tools with an `if / else if` chain over the
 `turns::start` (`turns/mod.rs` line 374) similarly validates, begins the turn, reads the store,
 and spawns, in one function; the `Begun` enum it already has is the seam.
 
+### What was done
+
+The five files are folders, each file in them one concern with its tests beside it. Nothing a
+turn, a download or a search does has changed: the code moved, and what one file needs of
+another is `pub(super)`.
+
+| Was | Is now (production lines) |
+|-----|---------------------------|
+| `turns/run.rs` | `run.rs`, the loop (519); `reply.rs`, the reply being written (124); `answer.rs`, the stream reader (135); `summary.rs` (147); `title.rs` (118); `tools/mod.rs` (311) with `tools/{web,skills,image,code}.rs` (164, 219, 437, 255) |
+| `store.rs` | `store/mod.rs`, the store, its errors, saved prompts and settings (188); `schema.rs`, opening and migrating (102); `conversations.rs` (727); `attachments.rs` (210); `drafts.rs` (149); `skills.rs` (232). Each has its types and its own `impl Store` block |
+| `comfy.rs` | `comfy/workflow.rs` (684), `lora.rs` (160), `progress.rs` with the websocket (190), `client.rs` (348) |
+| `hf.rs` | `hf/files.rs`, the grouping, which asks the network nothing (228); `hub.rs`, the API (171); `pull.rs`, downloads (666) |
+| `web.rs` | `web/mod.rs`, search and its providers (734); `guard.rs`, the public-address check and its resolver (124); `page_text.rs` (146) |
+
+The long functions:
+
+- **`run`** is 90 lines: summarize if the context is too full, make the first request, write
+  the rounds, finish, name the conversation. `first_request` takes what the request is made of
+  (`Asked`) and returns a `Request`; `write_rounds` is the loop; `finish` sets how the reply
+  ended and its stats.
+- **The tools** are behind a [`Tools`](../../crates/nektar-server/src/turns/tools/mod.rs) struct
+  that owns what they share (the skills loaded, the sandbox, ComfyUI's address, the pictures
+  made, how many rounds searched). `Tools::call` is a `match` on the tool's name in the order
+  the `if / else if` chain had, and `max_rounds`, `definitions` and `system` say what an answer
+  with these tools is allowed and told.
+- **`turns::start`** is 93 lines, of which the handler's own decisions are the refusals and the
+  two kinds of work it spawns. `read_start` reads and checks the request; `Begun::of` says what
+  a kind of turn begins with, `Begun::reply_id` which reply it writes and `Begun::save` how it
+  is saved; `stored_for` reads what the turn is written with; `sandbox_for` and `summary_cut`
+  are the two decisions that were inline.
+- **`responses::to_chat`** is 63 lines, with `chat_tools`, `input_messages` and
+  `with_one_system_message` beside it.
+- **The web tool** is 50 lines, with `open_page`, `search` and `cite`.
+- **`generate_image`** is 161 lines (it had 188): keeping the pictures is `keep_pictures`. What
+  is left is one `select!` over the job's end, its queue state, the websocket and the user
+  stopping, all of which change the same step; splitting it would mean passing nine things to
+  the half that follows the job.
+- **`Sandbox::run`** is as it was, 126 lines. It is one straight line (the container's
+  arguments, the guard that stops it, the timeout, reading the result), and the arguments that
+  confine the container read best in one place.
+
+Two things came up on the way. A doc comment in `web.rs` ("An http or https address.") sat on
+the wrong function. And `hf::Phase` and `hf::Snapshot` are named only by the list of the page's
+types, which is test code, so `hf/mod.rs` re-exports them under `#[cfg(test)]`.
+
 ## Errors are strings
 
 **Gain:** medium. **Effort:** medium.

@@ -21,7 +21,7 @@ use crate::store::{Conversation, Draft, Error, Message, Prompt, Skill, Store};
 
 const MAX_JSON: usize = 64 << 20;
 const MAX_PICTURE: usize = 16 << 20;
-/// an original kept beside what the model is sent (store.rs, `Original`)
+/// an original kept beside what the model is sent (store/attachments.rs, `Original`)
 const MAX_FILE: usize = 100 << 20;
 /// what the page uploads as pictures, and what is served to show as one
 const PICTURE_TYPES: [&str; 5] = [
