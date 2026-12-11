@@ -1,0 +1,246 @@
+//! Opening a store: its folders, and the migrations that bring its database up to date.
+
+use std::fs;
+use std::io;
+use std::path::Path;
+
+use rusqlite::{Connection, TransactionBehavior};
+
+use super::{Result, Store};
+
+/// The migrations, in migrations/, each taking the store from one version to the next: the
+/// first makes version 1 of an empty database. SQLite's `user_version` holds the version a store
+/// is at, and opening it runs the ones it hasn't had, in one transaction. A migration, once
+/// released, is never changed: a new one follows it.
+const MIGRATIONS: [&str; 5] = [
+    include_str!("../../migrations/001_initial.sql"),
+    include_str!("../../migrations/002_skills.sql"),
+    include_str!("../../migrations/003_tree.sql"),
+    include_str!("../../migrations/004_drafts.sql"),
+    include_str!("../../migrations/005_skill_files.sql"),
+];
+
+const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
+
+impl Store {
+    pub fn open(dir: &Path) -> Result<Self> {
+        let attachments = dir.join("attachments");
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&attachments)?;
+        let previews = dir.join("previews");
+        builder.create(&previews)?;
+        let store = Self {
+            database: dir.join("nektar.db"),
+            attachments,
+            previews,
+        };
+        let mut db = store.connect()?;
+        store.back_up_before_migrating(&db)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        match version {
+            0..SCHEMA_VERSION => {
+                for migration in &MIGRATIONS[version as usize..] {
+                    tx.execute_batch(migration)?;
+                }
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            }
+            SCHEMA_VERSION => {}
+            _ => return Err(io::Error::other(format!(
+                "database schema version {version} is newer than supported version {SCHEMA_VERSION}"
+            ))
+            .into()),
+        }
+        tx.commit()?;
+        // Do this outside the migration transaction. A second opener can encounter a reader
+        // of the old journal mode, so let SQLite wait for it.
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        // a reply being written when the server stopped won't be finished
+        db.execute(
+            "UPDATE messages SET body = json_set(body, '$.finish', 'incomplete')
+             WHERE role = 'assistant' AND json_extract(body, '$.finish') = 'running'",
+            [],
+        )?;
+        if let Err(error) = Self::drop_old_drafts(&db) {
+            eprintln!("nektar: could not drop old drafts: {error}");
+        }
+        if let Err(error) = store.queue_abandoned_files(&mut db) {
+            eprintln!("nektar: could not look for abandoned attachments: {error}");
+        }
+        store.remove_files(&mut db);
+        Ok(store)
+    }
+
+    /// Before a store that has data is migrated, a copy of it as it was, beside it: `nektar.db.v2`
+    /// before version 2 becomes 3. Made once; a later start leaves it. A copy another server
+    /// made meanwhile will do. Without a copy, the store isn't migrated.
+    fn back_up_before_migrating(&self, db: &Connection) -> Result<()> {
+        let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version == 0 || version >= SCHEMA_VERSION {
+            return Ok(());
+        }
+        let backup = self.database.with_extension(format!("db.v{version}"));
+        if backup.exists() {
+            return Ok(());
+        }
+        let path = backup
+            .to_str()
+            .ok_or_else(|| io::Error::other("the data folder's path isn't UTF-8"))?;
+        match db.execute("VACUUM INTO ?1", [path]) {
+            Err(_) if backup.exists() => Ok(()),
+            result => Ok(result.map(drop)?),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::skills::Skill;
+    use super::*;
+
+    #[test]
+    fn opens_a_versioned_store_and_refuses_a_newer_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let db = store.connect().unwrap();
+        assert_eq!(
+            db.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))
+                .unwrap(),
+            "wal"
+        );
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            SCHEMA_VERSION
+        );
+        assert!(
+            db.pragma_query_value(None, "foreign_keys", |r| r.get::<_, bool>(0))
+                .unwrap()
+        );
+        db.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
+        assert!(
+            Store::open(dir.path())
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("newer than supported")
+        );
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            SCHEMA_VERSION + 1
+        );
+    }
+
+    #[test]
+    fn a_version_1_store_gains_the_skills_table_and_keeps_its_prompts() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let db = Connection::open(dir.path().join("nektar.db")).unwrap();
+            db.execute_batch(MIGRATIONS[0]).unwrap();
+            db.execute(
+                "INSERT INTO prompts (id, name, text, updated) VALUES ('p', 'Short', 'Be brief.', 1)",
+                [],
+            )
+            .unwrap();
+            db.pragma_update(None, "user_version", 1).unwrap();
+        }
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(store.prompts().unwrap()[0].text, "Be brief.");
+        assert!(
+            dir.path().join("nektar.db.v1").exists(),
+            "a copy from before"
+        );
+        store
+            .save_skill(Skill {
+                id: "s".into(),
+                name: "Technical writing".into(),
+                description: "documentation".into(),
+                text: "Write plainly.".into(),
+                updated: 2,
+                files: Vec::new(),
+            })
+            .unwrap();
+        assert_eq!(store.skills().unwrap()[0].name, "Technical writing");
+        let db = store.connect().unwrap();
+        let version: i64 = db
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        // opened again, it is as it was
+        drop(Store::open(dir.path()).unwrap());
+        assert_eq!(store.skills().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_version_2_store_becomes_a_tree_and_keeps_a_copy_of_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let hash = "a".repeat(64);
+        {
+            let db = Connection::open(dir.path().join("nektar.db")).unwrap();
+            db.execute_batch(MIGRATIONS[0]).unwrap();
+            db.execute_batch(MIGRATIONS[1]).unwrap();
+            db.execute_batch(&format!(
+                "INSERT INTO conversations VALUES ('chat', 'Chat', 1000, 1000, NULL);
+                 INSERT INTO conversations VALUES ('empty', 'Empty', 1000, 1000, NULL);
+                 INSERT INTO messages VALUES ('chat', 0, 'user', 'Look', '{{\"images\":[\"{hash}\"]}}');
+                 INSERT INTO messages VALUES ('chat', 1, 'assistant', 'A bird', '{{}}');
+                 INSERT INTO messages VALUES ('chat', 2, 'user', 'Which?', '{{\"summary\":\"Before\"}}');
+                 INSERT INTO attachments VALUES ('{hash}', 'image/jpeg', 4);
+                 INSERT INTO message_attachments VALUES ('chat', 0, '{hash}');"
+            ))
+            .unwrap();
+            fs::create_dir_all(dir.path().join("attachments")).unwrap();
+            fs::write(dir.path().join("attachments").join(&hash), b"bird").unwrap();
+            db.pragma_update(None, "user_version", 2).unwrap();
+        }
+
+        let store = Store::open(dir.path()).unwrap();
+        let (chat, messages) = store.conversation("chat").unwrap();
+        assert_eq!(chat.leaf.as_deref(), Some("m2"));
+        let tree: Vec<_> = messages
+            .iter()
+            .map(|m| (m.id.as_str(), m.parent.as_deref(), m.content.as_str()))
+            .collect();
+        assert_eq!(
+            tree,
+            [
+                ("m0", None, "Look"),
+                ("m1", Some("m0"), "A bird"),
+                ("m2", Some("m1"), "Which?")
+            ]
+        );
+        assert_eq!(messages[2].body["summary"], "Before");
+        assert_eq!(store.conversation("empty").unwrap().0.leaf, None);
+        // the picture is still named by its message
+        let reopened = Store::open(dir.path()).unwrap();
+        assert_eq!(reopened.attachment(&hash).unwrap().1, b"bird");
+
+        // the copy is the database as it was, and a later start leaves it
+        let copy = dir.path().join("nektar.db.v2");
+        let old = Connection::open(&copy).unwrap();
+        let version: i64 = old
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+        let count: i64 = old
+            .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 3);
+        drop(old);
+        assert!(copy.exists());
+        let fresh = tempfile::tempdir().unwrap();
+        Store::open(fresh.path()).unwrap();
+        assert!(
+            !fresh.path().join("nektar.db.v2").exists(),
+            "a new store has nothing to copy"
+        );
+    }
+}

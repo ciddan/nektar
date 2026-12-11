@@ -1,0 +1,205 @@
+//! The page's SQLite store and its content-addressed picture files. The store itself is here,
+//! with its small tables (the saved prompts, the settings); opening and migrating it is in
+//! schema.rs, and each of the rest has a file: conversations.rs (with their messages),
+//! attachments.rs (the files, and when they go), drafts.rs and skills.rs.
+
+mod attachments;
+mod conversations;
+mod drafts;
+mod schema;
+mod skills;
+
+use std::io;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+pub use self::conversations::{Conversation, Message, Role, branch};
+pub use self::drafts::Draft;
+pub use self::skills::{Skill, SkillFile};
+
+#[derive(Debug)]
+pub enum Error {
+    Invalid(&'static str),
+    Missing(&'static str),
+    Internal(Box<dyn std::error::Error + Send + Sync>),
+}
+
+macro_rules! internal_error {
+    ($($kind:ty),+) => {
+        $(impl From<$kind> for Error {
+            fn from(error: $kind) -> Self {
+                Self::Internal(Box::new(error))
+            }
+        })+
+    };
+}
+internal_error!(
+    rusqlite::Error,
+    serde_json::Error,
+    io::Error,
+    tokio::task::JoinError
+);
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(message) | Self::Missing(message) => out.write_str(message),
+            Self::Internal(error) => error.fmt(out),
+        }
+    }
+}
+
+type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone)]
+pub struct Store {
+    database: PathBuf,
+    attachments: PathBuf,
+    /// smaller copies of the pictures in `attachments`, by the same hash, made when first asked for
+    previews: PathBuf,
+}
+
+/// What Settings changed of the web search providers (web.rs): those turned off, DuckDuckGo or
+/// SearXNG's engines as `searxng/<name>`, and SearXNG's engines turned on that it has off itself.
+#[derive(Deserialize, Serialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct SearchChoices {
+    pub off: Vec<String>,
+    pub on: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Prompt {
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    pub text: String,
+    pub updated: i64,
+}
+
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+impl Store {
+    fn connect(&self) -> Result<Connection> {
+        let db = Connection::open(&self.database)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        Ok(db)
+    }
+
+    pub async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Self) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || work(&store)).await?
+    }
+
+    pub fn prompts(&self) -> Result<Vec<Prompt>> {
+        let db = self.connect()?;
+        let mut stmt =
+            db.prepare("SELECT id, name, text, updated FROM prompts ORDER BY updated DESC, id")?;
+        Ok(stmt
+            .query_map([], |row| {
+                Ok(Prompt {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    text: row.get(2)?,
+                    updated: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn save_prompt(&self, prompt: Prompt) -> Result<()> {
+        self.connect()?.execute(
+            "INSERT INTO prompts (id, name, text, updated) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, text = excluded.text, updated = excluded.updated",
+            params![prompt.id, prompt.name, prompt.text, prompt.updated],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_prompt(&self, id: &str) -> Result<()> {
+        self.connect()?
+            .execute("DELETE FROM prompts WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn settings(&self) -> Result<Map<String, Value>> {
+        let value: Option<String> = self
+            .connect()?
+            .query_row("SELECT value FROM settings WHERE key = 'page'", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(value
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?
+            .unwrap_or_default())
+    }
+
+    /// What Settings changed of the web search providers.
+    pub fn search_choices(&self) -> Result<SearchChoices> {
+        let value: Option<String> = self
+            .connect()?
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'search'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(value
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?
+            .unwrap_or_default())
+    }
+
+    pub fn save_search_choices(&self, choices: &SearchChoices) -> Result<()> {
+        self.connect()?.execute(
+            "INSERT INTO settings (key, value) VALUES ('search', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [serde_json::to_string(choices)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn save_settings(&self, settings: Map<String, Value>) -> Result<()> {
+        self.connect()?.execute(
+            "INSERT INTO settings (key, value) VALUES ('page', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [serde_json::to_string(&settings)?],
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_search_providers_turned_off_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(store.search_choices().unwrap(), SearchChoices::default());
+        let choices = SearchChoices {
+            off: vec!["duckduckgo".into(), "searxng/bing".into()],
+            on: vec!["searxng/brave".into()],
+        };
+        store.save_search_choices(&choices).unwrap();
+        let reopened = Store::open(dir.path()).unwrap();
+        assert_eq!(reopened.search_choices().unwrap(), choices);
+    }
+}
