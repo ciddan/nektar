@@ -14,3 +14,54 @@ A loaded skill stays with the conversation: later turns are sent the call that l
 its instructions, as they were then, before the reply that followed them. When the older
 messages are summarized, the skills loaded in them go into the system prompt after the
 summary. The model needs to handle tool calls, as it does for web search.
+
+## Files
+
+A skill can carry files: a list of names to choose from, a template, a ComfyUI workflow. Add
+them with **Add file** under the skill's instructions, or drop them there; up to 10, 16 MB each
+and 32 MB in all. Each file has its own description, which says what it is and how to use it.
+The model reads it with the skill's instructions, so this is the place for anything the file's
+contents don't say.
+
+When the model loads the skill, it is told each file's name, type, size and description. It can
+read a text file with `read_skill_file` (up to 12,000 characters of it), and code it runs in the
+[sandbox](sandbox.md) finds the files in `/work/in/skills/<skill>/`. A file stays as long as a
+skill carries it, and a reply keeps the files of the skills it loaded.
+
+## Pictures with ComfyUI
+
+A ComfyUI workflow a skill carries lets the model make pictures. Nektar needs ComfyUI's address
+(Settings → llama.cpp; see [ComfyUI on the same GPU](comfyui.md)), and the workflow in the form
+ComfyUI runs: **Workflow → Export (API)** in ComfyUI's editor.
+
+The model sets values in slots, which you name in node titles:
+
+- `@prompt` in a node's title is the slot `prompt`: the node's input of that name, or its only
+  input that takes a value (as a Text Multiline's `text`).
+- `@ratio=aspect_ratio` names the input when the slot's name isn't one: `CoStar Resolution Calc
+  @megapixel @aspect_ratio` gives the model two slots on one node.
+- The same name on two nodes sets both.
+
+Name nodes, not widgets: a widget's label isn't in the API export. An input another node feeds
+can't be a slot. Under the file, the skill editor says what Nektar made of it, as ComfyUI's
+nodes say: `ComfyUI workflow: prompt (text), aspect_ratio (one of 1:1 (Perfect Square), …),
+seed (whole number, 0 to …)`, or why it can't run. The model is told the same.
+
+With such a workflow, the model gets a `generate_image` tool: the skill, the file, and a value
+for each slot it sets. Slots left out keep the workflow's values. Nektar checks each value
+against what ComfyUI's node takes (a choice can be given by its start, "4:3" for "4:3 (Classic
+Landscape)"), and against its own limits: at most 4 pictures a run, 4 megapixels where a node
+has a width and a height in the file, 4,000 characters of text, 4 runs an answer and 10 minutes
+a run. A seed of -1 is a random one. A size another node works out, as a megapixel slot does,
+is the workflow's to limit, and the skill's instructions to keep in bounds.
+
+The reply shows each run as a step: queued and how many are ahead, then the node ComfyUI is on
+and its steps, and the time. It opens to the slots as set, seed included. The pictures come with
+the reply, to enlarge and to save as ComfyUI made them, its workflow inside. Stop takes the job
+off ComfyUI's queue, or stops it if it is running. A model that reads pictures is shown them,
+and can judge them and try again.
+
+Nektar takes the pictures ComfyUI reports as saved: a Save Image node's, or a saver that shows
+what it saved (Image Saver Simple with `show_preview` on). Previews don't count. When ComfyUI
+and llama.cpp hand the GPU over, the chat's model leaves the card while ComfyUI works and comes
+back for the answer. Chats other programs send to `/v1/chat/completions` don't get the tool.

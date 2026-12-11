@@ -210,6 +210,9 @@ test('Stop takes the picture being made off ComfyUI’s queue', async ({ page, a
   comfy.progress = true
   await expect(step.locator('summary small')).toHaveText(/^Positive · step 3 of 20 · \d+ s$/)
   await expect(step.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '3')
+  // the time goes on while ComfyUI says nothing, as while it decodes and saves
+  const before = await step.locator('summary small').textContent()
+  await expect(step.locator('summary small')).not.toHaveText(before ?? '', { timeout: 3000 })
   await page.getByRole('button', { name: 'Stop' }).click()
 
   await expect(step.locator('summary')).toContainText('Stopped making a picture')

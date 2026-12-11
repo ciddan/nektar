@@ -6175,9 +6175,10 @@ async fn the_model_makes_a_picture_with_a_skill_s_workflow() {
     let messages = sent["messages"].as_array().unwrap();
     let shown = messages.last().unwrap();
     assert_eq!(shown["role"], "user");
-    assert_eq!(
-        shown["content"][0]["text"],
-        "The pictures generate_image made:"
+    let said = shown["content"][0]["text"].as_str().unwrap();
+    assert!(
+        said.starts_with("This message is from Nektar, not from the user"),
+        "{said}"
     );
     let url = shown["content"][1]["image_url"]["url"].as_str().unwrap();
     assert!(url.starts_with("data:image/png;base64,"), "{url}");

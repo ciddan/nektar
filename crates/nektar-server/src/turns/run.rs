@@ -1367,10 +1367,16 @@ fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     Some((number(16), number(20)))
 }
 
-/// The pictures a round made, for a model that reads pictures to look at: a message of the
-/// user's, as a tool's answer can't carry them in every chat template.
+/// What the model is told of the pictures it is shown after a tool's answer.
+const PICTURES_SHOWN: &str = "This message is from Nektar, not from the user: the pictures \
+                              your generate_image call made, for you to see how they came out. \
+                              The user sees them in your reply.";
+
+/// The pictures a round made, for a model that reads pictures to look at: in a message of the
+/// user's, as a tool's answer can't carry them in every chat template, which says they are the
+/// model's own, not the user's.
 fn pictures_message(hashes: &[String]) -> Value {
-    let mut content = vec![json!({"type": "text", "text": "The pictures generate_image made:"})];
+    let mut content = vec![json!({"type": "text", "text": PICTURES_SHOWN})];
     content.extend(hashes.iter().map(|hash| {
         json!({"type": "image_url", "image_url": {"url": format!("/store/attachments/{hash}")}})
     }));

@@ -393,7 +393,10 @@ fn kind_text(kind: &Kind) -> String {
         ),
         Kind::Text => "text".to_owned(),
         Kind::YesNo => "yes or no".to_owned(),
-        Kind::Choice(names) if names.len() <= 12 => format!("one of {}", names.join(", ")),
+        // a list the model can choose from, unless it is a long one (every checkpoint there is)
+        Kind::Choice(names) if names.join(", ").len() <= MAX_CHOICES_TEXT => {
+            format!("one of {}", names.join(", "))
+        }
         Kind::Choice(names) => format!("one of {} names ComfyUI has", names.len()),
     }
 }
@@ -459,10 +462,27 @@ fn check(name: &str, kind: &Kind, value: &Value) -> Result<Value, String> {
             Value::Bool(_) => Ok(value.clone()),
             _ => wrong("true or false"),
         },
-        Kind::Choice(names) => match value.as_str() {
-            Some(choice) if names.iter().any(|n| n == choice) => Ok(json!(choice)),
-            _ => wrong(&kind_text(kind)),
+        Kind::Choice(names) => match value.as_str().and_then(|value| choice(names, value)) {
+            Some(choice) => Ok(json!(choice)),
+            None => wrong(&kind_text(kind)),
         },
+    }
+}
+
+/// The name a value means: the name itself, or the one name it begins, as "4:3" is
+/// "4:3 (Classic Landscape)".
+fn choice<'a>(names: &'a [String], value: &str) -> Option<&'a str> {
+    let value = value.trim();
+    if let Some(name) = names.iter().find(|n| *n == value) {
+        return Some(name);
+    }
+    let begun: Vec<&String> = names
+        .iter()
+        .filter(|n| !value.is_empty() && n.starts_with(&format!("{value} ")))
+        .collect();
+    match begun.as_slice() {
+        [only] => Some(only),
+        _ => None,
     }
 }
 
@@ -520,6 +540,9 @@ const ASK_TIMEOUT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_secs(1);
 /// Most of ComfyUI's errors the model is given, in characters.
 const MAX_ERROR: usize = 2000;
+/// The longest list of choices the model is given, in characters: a picture's aspect ratios fit,
+/// every checkpoint there is doesn't.
+const MAX_CHOICES_TEXT: usize = 1200;
 
 /// Where a job is: waiting behind others, running, or done.
 #[derive(Debug, Clone, PartialEq)]
@@ -792,7 +815,9 @@ impl Comfy {
         }
         if made.is_empty() {
             return Err(
-                "The workflow ran but saved no picture: it needs a Save Image node.".into(),
+                "The workflow ran but ComfyUI reported no saved picture: it needs a Save Image \
+                 node, or a save node that shows what it saved (as Image Saver's show_preview)."
+                    .into(),
             );
         }
         Ok(made)
@@ -1288,6 +1313,41 @@ mod tests {
             }
         }
         while let Some(Ok(_)) = socket.recv().await {}
+    }
+
+    #[test]
+    fn a_choice_is_listed_when_the_list_fits_and_taken_by_its_start() {
+        let ratios: Vec<String> = [
+            "1:1 (Perfect Square)",
+            "4:3 (Classic Landscape)",
+            "16:9 (Panorama)",
+        ]
+        .iter()
+        .cycle()
+        .take(23)
+        .map(|name| name.to_string())
+        .collect();
+        assert!(kind_text(&Kind::Choice(ratios)).starts_with("one of 1:1 (Perfect Square), "));
+        let checkpoints: Vec<String> = (0..300).map(|n| format!("model-{n}.safetensors")).collect();
+        assert_eq!(
+            kind_text(&Kind::Choice(checkpoints)),
+            "one of 300 names ComfyUI has"
+        );
+
+        let names: Vec<String> = [
+            "1:1 (Perfect Square)",
+            "21:9 (Epic Ultrawide)",
+            "4:3",
+            "4:3 (Classic)",
+        ]
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+        assert_eq!(choice(&names, " 1:1 "), Some("1:1 (Perfect Square)"));
+        assert_eq!(choice(&names, "21:9"), Some("21:9 (Epic Ultrawide)"));
+        assert_eq!(choice(&names, "4:3"), Some("4:3"), "the name itself first");
+        assert_eq!(choice(&names, "1:9"), None);
+        assert_eq!(choice(&names, ""), None);
     }
 
     #[test]
