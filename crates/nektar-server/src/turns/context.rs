@@ -9,7 +9,7 @@
 use serde_json::Value;
 
 use super::request::{UsedSkill, field_text, message_text, runs_text, sent_from};
-use crate::store::Message;
+use crate::store::{Message, Role};
 
 /// A turn compacts the conversation first when sending it would fill more than this share of the
 /// context, which leaves the rest for the reply.
@@ -28,7 +28,7 @@ pub fn guess_tokens(text: &str) -> u64 {
 
 /// A guess at the tokens a message takes when it is sent; `pictures`: the model reads them.
 fn guess_message(m: &Message, pictures: bool) -> u64 {
-    let reasoning = if m.role == "assistant" {
+    let reasoning = if m.role == Role::Assistant {
         field_text(m, "reasoning")
     } else {
         ""
@@ -83,7 +83,7 @@ pub fn tokens_used(messages: &[Message], end: usize, system: &str, pictures: boo
             .and_then(|s| s.get("from"))
             .and_then(Value::as_u64)
             .unwrap_or(0);
-        let Some(prompt) = prompt.filter(|_| m.role == "assistant" && sent_from == from as u64)
+        let Some(prompt) = prompt.filter(|_| m.role == Role::Assistant && sent_from == from as u64)
         else {
             continue;
         };
@@ -99,7 +99,7 @@ pub fn tokens_used(messages: &[Message], end: usize, system: &str, pictures: boo
 
 /// The last question before `end`: a turn's own, which is always kept.
 fn last_question(messages: &[Message], end: usize) -> Option<usize> {
-    (0..end).rev().find(|&i| messages[i].role == "user")
+    (0..end).rev().find(|&i| messages[i].role == Role::User)
 }
 
 /// Where to cut the first `end` messages so that what is kept fits in KEEP of the context (`size`
@@ -124,7 +124,7 @@ pub fn cut_for(
         if kept as f64 > KEEP * size as f64 {
             break;
         }
-        if messages[i].role == "user" {
+        if messages[i].role == Role::User {
             cut = i;
         }
     }

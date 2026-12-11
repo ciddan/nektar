@@ -91,6 +91,24 @@ pub struct Conversation {
     pub draft: bool,
 }
 
+/// Who a message is from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    User,
+    Assistant,
+}
+
+impl Role {
+    /// As the database and the page have it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::User => "user",
+            Role::Assistant => "assistant",
+        }
+    }
+}
+
 /// A message in a conversation's tree: `parent` is the message it follows, None for a first one.
 #[derive(Deserialize, Serialize, Clone)]
 pub struct Message {
@@ -101,7 +119,7 @@ pub struct Message {
     /// when it was first saved, in milliseconds: siblings are in this order
     #[serde(default)]
     pub created: i64,
-    pub role: String,
+    pub role: Role,
     pub content: String,
     #[serde(flatten)]
     pub body: Map<String, Value>,
@@ -514,7 +532,7 @@ impl Store {
                 id,
                 parent,
                 created,
-                role,
+                role: serde_json::from_value(Value::String(role))?,
                 content,
                 body: serde_json::from_str(&body)?,
             })
@@ -620,7 +638,7 @@ impl Store {
         };
         if !messages
             .iter()
-            .any(|m| m.id == question && m.role == "user")
+            .any(|m| m.id == question && m.role == Role::User)
         {
             return Err(Error::Invalid("A reply answers a question."));
         }
@@ -643,7 +661,7 @@ impl Store {
         }
         let Some(mut message) = messages
             .into_iter()
-            .find(|m| m.id == reply && m.role == "assistant")
+            .find(|m| m.id == reply && m.role == Role::Assistant)
         else {
             return Err(Error::Invalid("Only a reply can go on."));
         };
@@ -737,9 +755,6 @@ impl Store {
     /// Saves a message, new or edited, under its parent. Nothing else in the tree changes. A
     /// message keeps the parent it was first saved with.
     pub fn save_message(&self, id: &str, message: Message) -> Result<()> {
-        if !matches!(message.role.as_str(), "user" | "assistant") {
-            return Err(Error::Invalid("Invalid message role."));
-        }
         if !valid_message_id(&message.id) {
             return Err(Error::Invalid("Invalid message id."));
         }
@@ -787,7 +802,7 @@ impl Store {
                 message.id,
                 message.parent,
                 created,
-                message.role,
+                message.role.as_str(),
                 message.content,
                 serde_json::to_string(&message.body)?
             ],
@@ -952,7 +967,7 @@ impl Store {
                     message.id,
                     message.parent,
                     message.created,
-                    message.role,
+                    message.role.as_str(),
                     message.content,
                     serde_json::to_string(&message.body)?
                 ],

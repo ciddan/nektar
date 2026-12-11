@@ -15,6 +15,7 @@
 //! minutes after it ends; after that the saved reply has it all.
 
 pub(crate) mod context;
+mod events;
 pub mod request;
 mod run;
 
@@ -31,14 +32,15 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use bytes::Bytes;
 use futures_util::stream;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
 use crate::App;
 use crate::json::reply;
-use crate::store::{Conversation, Error, Message, now_ms};
+use crate::store::{Conversation, Error, Message, Role, now_ms};
 use crate::store_routes::{check_page, failure};
+pub use events::{End, Phase, TurnEvent};
 
 /// How long a finished turn's events are kept for a page to catch up with.
 const KEPT_FOR: Duration = Duration::from_secs(10 * 60);
@@ -47,7 +49,7 @@ const KEEP_ALIVE: Duration = Duration::from_secs(15);
 const MAX_START: usize = 64 << 20;
 
 /// What a turn does.
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     /// a new question's reply, or an edited question's (a new question beside the old one); a
@@ -72,10 +74,10 @@ pub struct Turn {
     pub reply: String,
     log: Mutex<Log>,
     /// the phase the pages were last told of
-    phase: Mutex<&'static str>,
+    phase: Mutex<Option<Phase>>,
     /// the newest preview of a picture being made, numbered, as the pages are sent it: not in
     /// the log, as each is soon old and a page that comes later needs only the last
-    preview: Mutex<(u64, Option<Value>)>,
+    preview: Mutex<(u64, Option<String>)>,
     /// the number of events so far, for those following them
     changed: watch::Sender<usize>,
     stop: watch::Sender<bool>,
@@ -83,7 +85,8 @@ pub struct Turn {
 
 #[derive(Default)]
 struct Log {
-    events: Vec<Value>,
+    /// each as the pages are sent it
+    events: Vec<String>,
     /// the end event is in: the turn's work is done, though naming the conversation may go on
     finished: bool,
     /// when the last event was in
@@ -98,7 +101,7 @@ impl Turn {
             conversation: conversation.to_owned(),
             reply: reply.to_owned(),
             log: Mutex::default(),
-            phase: Mutex::new(""),
+            phase: Mutex::default(),
             preview: Mutex::default(),
             changed: watch::Sender::new(0),
             stop: watch::Sender::new(false),
@@ -112,18 +115,19 @@ impl Turn {
     }
 
     /// Adds an event, for those following and those to come.
-    fn emit(&self, event: Value) {
+    fn emit(&self, event: TurnEvent) {
         let count = {
             let mut log = self.log();
-            log.events.push(event);
+            log.events.push(event.json());
             log.events.len()
         };
         self.changed.send_replace(count);
     }
 
-    /// Sends the pages following a preview of the picture being made, in place of the one
-    /// before; None once there is no picture being made.
-    fn show_preview(&self, preview: Option<Value>) {
+    /// Sends the pages following a preview of the picture the reply's step `step` is making,
+    /// in place of the one before; None once there is no picture being made.
+    fn show_preview(&self, preview: Option<(usize, &str)>) {
+        let preview = preview.map(|(step, src)| TurnEvent::Preview { step, src }.json());
         {
             let mut shown = self
                 .preview
@@ -135,7 +139,7 @@ impl Turn {
     }
 
     /// The preview to send a page that was sent number `shown`, if there is a newer one.
-    fn preview_after(&self, shown: u64) -> (u64, Option<Value>) {
+    fn preview_after(&self, shown: u64) -> (u64, Option<String>) {
         let preview = self
             .preview
             .lock()
@@ -147,20 +151,20 @@ impl Turn {
     }
 
     /// Tells the pages what the turn is doing, when that changes.
-    fn phase(&self, phase: &'static str) {
+    fn phase(&self, phase: Phase) {
         let changed = {
             let mut last = self
                 .phase
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::replace(&mut *last, phase) != phase
+            last.replace(phase) != Some(phase)
         };
         if changed {
-            self.emit(json!({"type": "phase", "phase": phase}));
+            self.emit(TurnEvent::Phase { phase });
         }
     }
 
-    fn phase_now(&self) -> &'static str {
+    fn phase_now(&self) -> Option<Phase> {
         *self
             .phase
             .lock()
@@ -168,10 +172,10 @@ impl Turn {
     }
 
     /// The end event: the turn's work is done, and another may start.
-    fn finish(&self, event: Value) {
+    fn finish(&self, end: End) {
         let count = {
             let mut log = self.log();
-            log.events.push(event);
+            log.events.push(TurnEvent::End(end).json());
             log.finished = true;
             log.events.len()
         };
@@ -198,7 +202,7 @@ impl Turn {
     }
 
     /// The events after the first `seen`, and whether the turn has ended.
-    fn events_after(&self, seen: usize) -> (Vec<Value>, bool) {
+    fn events_after(&self, seen: usize) -> (Vec<String>, bool) {
         let log = self.log();
         let events = log.events.get(seen..).unwrap_or_default().to_vec();
         (events, log.ended.is_some())
@@ -208,13 +212,7 @@ impl Turn {
         json!({
             "turn": self.id,
             "conversation": self.conversation,
-            "kind": match self.kind {
-                Kind::Send => "send",
-                Kind::Again => "again",
-                Kind::Continue => "continue",
-                Kind::Compact => "compact",
-                Kind::Summary => "summary",
-            },
+            "kind": self.kind,
             "reply": self.reply,
             "running": self.is_running(),
         })
@@ -316,7 +314,7 @@ struct Start {
 fn originals_in(store: &crate::store::Store, branch: &[Message]) -> Vec<run::Attached> {
     let mut originals: Vec<run::Attached> = Vec::new();
     let files = branch.iter().flat_map(|m| {
-        let written = m.role == "assistant";
+        let written = m.role == Role::Assistant;
         m.body
             .get("files")
             .and_then(Value::as_array)
@@ -397,7 +395,7 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
     // what the turn begins with in the store
     let begun = match (kind, start.question, start.reply, start.asked) {
         (Kind::Send, Some(question), Some(reply), _) => {
-            if question.role != "user" {
+            if question.role != Role::User {
                 return refused("The question must be the user's.");
             }
             let created = now_ms().max(question.created + 1);
@@ -583,7 +581,7 @@ fn empty_reply(id: String, question: &str, created: i64) -> Message {
         id,
         parent: Some(question.to_owned()),
         created,
-        role: "assistant".into(),
+        role: Role::Assistant,
         content: String::new(),
         body,
     }
@@ -597,7 +595,7 @@ async fn failed_if_it_panics(app: Arc<App>, turn: Arc<Turn>, running: tokio::tas
     }
     let failed = "Error: Nektar failed while writing the reply.";
     if matches!(turn.kind, Kind::Compact | Kind::Summary) {
-        turn.finish(json!({"type": "end", "error": failed}));
+        turn.finish(End::Failed(failed));
         turn.end();
         return;
     }
@@ -616,8 +614,8 @@ async fn failed_if_it_panics(app: Arc<App>, turn: Arc<Turn>, running: tokio::tas
         })
         .await;
     match saved {
-        Ok(Some(reply)) => turn.finish(json!({"type": "end", "reply": reply})),
-        _ => turn.finish(json!({"type": "end", "error": failed})),
+        Ok(Some(reply)) => turn.finish(End::Reply(&reply)),
+        _ => turn.finish(End::Failed(failed)),
     }
     turn.end();
 }

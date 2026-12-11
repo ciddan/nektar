@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
-use crate::store::{Message, Skill};
+use crate::store::{Message, Role, Skill};
 
 /// The tool the model loads a skill with.
 pub const SKILL_TOOL: &str = "use_skill";
@@ -209,7 +209,7 @@ pub struct Picture {
 pub fn branch_pictures(branch: &[Message]) -> Vec<Picture> {
     let mut found: Vec<Picture> = Vec::new();
     for m in branch {
-        let hashes: Vec<(String, Option<String>)> = if m.role == "user" {
+        let hashes: Vec<(String, Option<String>)> = if m.role == Role::User {
             list(m, "images")
                 .iter()
                 .filter_map(Value::as_str)
@@ -276,12 +276,12 @@ pub fn api_message(m: &Message, pictures: bool, in_paths: &InPaths) -> Value {
             format!("{text}\n\n{line}")
         };
     };
-    if m.role == "user" && !images.is_empty() {
+    if m.role == Role::User && !images.is_empty() {
         let labels: Vec<String> = images.iter().map(|hash| picture_label(hash)).collect();
         add(format!("(Attached: {}.)", labels.join(", ")));
     }
     let names = in_names_of(m, in_paths);
-    if m.role == "user" && !names.is_empty() {
+    if m.role == Role::User && !names.is_empty() {
         add(format!("(In /work/in: {}.)", names.join(", ")));
     }
     let content = if pictures && !images.is_empty() {
@@ -301,7 +301,7 @@ pub fn api_message(m: &Message, pictures: bool, in_paths: &InPaths) -> Value {
     };
     let mut out = json!({"role": m.role, "content": content});
     let reasoning = field_text(m, "reasoning");
-    if m.role == "assistant" && !reasoning.trim().is_empty() {
+    if m.role == Role::Assistant && !reasoning.trim().is_empty() {
         out["reasoning_content"] = json!(reasoning);
     }
     out
@@ -404,13 +404,13 @@ pub fn api_messages(
     let mut out = Vec::new();
     for (k, m) in messages.iter().enumerate() {
         let skills = skills_of(m);
-        if m.role == "assistant" && !skills.is_empty() {
+        if m.role == Role::Assistant && !skills.is_empty() {
             out.extend(skill_exchange(&skills, &(first + k).to_string()));
         }
         // and the code it ran and the pictures it made, so the model knows what it did; the
         // last tool answer says where later code finds the files they gave, not the answer,
         // whose words the model would copy
-        if m.role == "assistant" {
+        if m.role == Role::Assistant {
             let mut exchange = run_exchange(m, &(first + k).to_string());
             exchange.extend(image_exchange(m, &(first + k).to_string()));
             let names = in_names_of(m, in_paths);
@@ -942,7 +942,7 @@ mod tests {
             id: String::new(),
             parent: None,
             created: 0,
-            role: role.into(),
+            role: serde_json::from_value(json!(role)).unwrap(),
             content: content.into(),
             body: body.as_object().cloned().unwrap_or_default(),
         }

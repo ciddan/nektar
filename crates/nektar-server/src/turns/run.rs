@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
 use super::context::{COMPACT_AT, cut_for, guess_messages, guess_tokens, tokens_used};
@@ -23,13 +23,13 @@ use super::request::{
     skill_file_tool, skill_text, skill_tool, skills_in, skills_system, system_split, system_text,
     today, used_skill, web_system, web_tools, with_system_prompt,
 };
-use super::{Kind, Turn, TurnSettings};
+use super::{End, Kind, Phase, Turn, TurnEvent, TurnSettings};
 use crate::App;
 use crate::chat::{self, ChatEvent, ChatStream, Load, Own};
 use crate::comfy::{self, JobState, Workflow};
 use crate::responses::SseLines;
 use crate::sandbox::{self, Language, TurnFolder};
-use crate::store::{Message, Skill, SkillFile};
+use crate::store::{Message, Role, Skill, SkillFile};
 use crate::web::WebError;
 
 /// How many times one answer may search or open pages.
@@ -130,7 +130,7 @@ struct Reply {
 }
 
 impl Reply {
-    fn phase(&self, phase: &'static str) {
+    fn phase(&self, phase: Phase) {
         self.turn.phase(phase);
     }
 
@@ -148,7 +148,7 @@ impl Reply {
 
     fn add_content(&mut self, text: &str) {
         self.message.content.push_str(text);
-        self.turn.emit(json!({"type": "content", "text": text}));
+        self.turn.emit(TurnEvent::Content { text });
     }
 
     fn add_reasoning(&mut self, text: &str) {
@@ -156,14 +156,14 @@ impl Reply {
         self.message
             .body
             .insert("reasoning".into(), json!(reasoning));
-        self.turn.emit(json!({"type": "reasoning", "text": text}));
+        self.turn.emit(TurnEvent::Reasoning { text });
     }
 
     /// Sets one of the reply's other fields: its web steps, sources, skills.
     fn set(&mut self, field: &str, value: Value) {
         self.message.body.insert(field.into(), value.clone());
-        self.turn
-            .emit(json!({"type": "reply", "fields": {field: value}}));
+        let fields = Map::from_iter([(field.to_owned(), value)]);
+        self.turn.emit(TurnEvent::Reply { fields });
     }
 
     fn field(&self, field: &str) -> Vec<Value> {
@@ -255,7 +255,7 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     };
     let prompt = summarize.prompt.clone();
     let mut stop = turn.stop.subscribe();
-    turn.emit(json!({"type": "start", "reply": reply}));
+    turn.emit(TurnEvent::Start { reply: &reply });
     let mut reply = Reply {
         app: app.clone(),
         turn: turn.clone(),
@@ -297,7 +297,9 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     let history: Vec<Message> = branch[from..]
         .iter()
         .enumerate()
-        .filter(|(k, m)| going_on(*k) || !(m.role == "assistant" && m.content.trim().is_empty()))
+        .filter(|(k, m)| {
+            going_on(*k) || !(m.role == Role::Assistant && m.content.trim().is_empty())
+        })
         .map(|(_, m)| m.clone())
         .collect();
     let web_on = settings.web && !cont;
@@ -444,7 +446,7 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         body["tool_choice"] = json!("auto");
     }
 
-    reply.phase("reading");
+    reply.phase(Phase::Reading);
     let mut clock = Clock {
         start: Instant::now(),
         first: None,
@@ -510,7 +512,7 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
                 } else if call.name == SKILL_FILE_TOOL && files_on {
                     read_skill_file(&app, call, &mut reply, &loaded).await
                 } else if let (RUN_TOOL, Some(coding)) = (call.name.as_str(), coding.as_mut()) {
-                    reply.phase("running");
+                    reply.phase(Phase::Running);
                     tokio::select! {
                         result = run_code(&app, call, &mut reply, coding, &loaded) => result,
                         _ = stopped(&mut stop) => return Err(Stopped::ByUser),
@@ -518,7 +520,7 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
                 } else if !web_on || !searching_tool(&call.name) {
                     format!("There is no tool named {}.", call.name)
                 } else if searches < WEB_ROUNDS {
-                    reply.phase("searching");
+                    reply.phase(Phase::Searching);
                     tokio::select! {
                         result = web_tool(&app, call, &mut reply) => result,
                         _ = stopped(&mut stop) => return Err(Stopped::ByUser),
@@ -540,7 +542,7 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
             if !reply.content().is_empty() && !reply.content().ends_with('\n') {
                 reply.add_content("\n\n");
             }
-            reply.phase("reading");
+            reply.phase(Phase::Reading);
         }
         Ok(())
     }
@@ -561,7 +563,7 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     let stats = stats(&last, &clock, saw_usage.then_some(out_total), from);
     reply.message.body.insert("stats".into(), stats);
     reply.save().await;
-    turn.finish(json!({"type": "end", "reply": reply.message}));
+    turn.finish(End::Reply(&reply.message));
 
     // a first reply names the conversation, unless the user already has
     let first = kind == Kind::Send && branch.len() == 1 && branch[0].parent.is_none();
@@ -575,7 +577,7 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
             reply: &reply.message,
         };
         if let Some(title) = name_conversation(&app, &mut stop, named).await.as_deref() {
-            turn.emit(json!({"type": "title", "title": title}));
+            turn.emit(TurnEvent::Title { title });
         }
     }
     turn.end();
@@ -594,17 +596,16 @@ pub async fn summary_turn(
 ) {
     let mut stop = turn.stop.subscribe();
     let size = summarize.size.unwrap_or(SOME_CONTEXT);
-    let end = match write_summary(&app, &turn, &mut stop, &branch, cut, &summarize, size).await {
+    match write_summary(&app, &turn, &mut stop, &branch, cut, &summarize, size).await {
         Ok(summary) => {
             if keep {
                 keep_summary(&app, &turn, &conversation, &mut branch[cut], &summary).await;
             }
-            json!({"type": "end", "summary": summary})
+            turn.finish(End::Summary(&summary));
         }
-        Err(Stopped::ByUser) => json!({"type": "end", "stopped": true}),
-        Err(Stopped::Failed(why)) => json!({"type": "end", "error": why}),
-    };
-    turn.finish(end);
+        Err(Stopped::ByUser) => turn.finish(End::Stopped),
+        Err(Stopped::Failed(why)) => turn.finish(End::Failed(&why)),
+    }
     turn.end();
 }
 
@@ -620,7 +621,7 @@ async fn write_summary(
     summarize: &Summarize,
     size: u64,
 ) -> Result<String, Stopped> {
-    turn.phase("summarizing");
+    turn.phase(Phase::Summarizing);
     let from = sent_from(&branch[..cut]);
     let system = system_text(&summarize.prompt, branch, from);
     let longest = (size as f64 / 10.0).round().min(2000.0);
@@ -628,7 +629,7 @@ async fn write_summary(
     let room = size as f64 * 0.9 - longest - guess_tokens(&format!("{system}{SUMMARIZE}")) as f64;
     let older: Vec<Message> = branch[from..cut]
         .iter()
-        .filter(|m| m.role == "user" || !m.content.trim().is_empty())
+        .filter(|m| m.role == Role::User || !m.content.trim().is_empty())
         .cloned()
         .collect();
     let mut start = 0;
@@ -636,7 +637,7 @@ async fn write_summary(
         && guess_messages(&older[start..], summarize.pictures) as f64 > room
     {
         start += 1;
-        while older.get(start).is_some_and(|m| m.role == "assistant") {
+        while older.get(start).is_some_and(|m| m.role == Role::Assistant) {
             start += 1;
         }
     }
@@ -655,7 +656,7 @@ async fn write_summary(
         "stream": true,
         "max_completion_tokens": longest as u64,
     });
-    let summary = answer_text(app, &body, false, Some((turn, "summarizing")), stop).await?;
+    let summary = answer_text(app, &body, false, Some((turn, Phase::Summarizing)), stop).await?;
     let summary = summary.trim();
     if summary.is_empty() {
         return Err(Stopped::Failed("the model wrote nothing".into()));
@@ -684,7 +685,10 @@ async fn keep_summary(
     if let Err(error) = saved {
         eprintln!("nektar: saving a summary: {error}");
     }
-    turn.emit(json!({"type": "summary", "message": message.id, "summary": summary}));
+    turn.emit(TurnEvent::Summary {
+        message: &message.id,
+        summary,
+    });
 }
 
 /// A conversation to name, and what it is named from.
@@ -864,7 +868,7 @@ async fn answer_text(
     app: &Arc<App>,
     body: &Value,
     aside: bool,
-    phases: Option<(&Turn, &'static str)>,
+    phases: Option<(&Turn, Phase)>,
     stop: &mut watch::Receiver<bool>,
 ) -> Result<String, Stopped> {
     let own = Own { aside, split: None };
@@ -874,8 +878,8 @@ async fn answer_text(
         match (said, phases) {
             (Said::Load(load), Some((turn, after))) => turn.phase(match load {
                 Load::Loaded { .. } => after,
-                Load::Waiting => "waiting",
-                Load::Loading => "loading",
+                Load::Waiting => Phase::Waiting,
+                Load::Loading => Phase::Loading,
             }),
             (Said::Load(_), None) => {}
             (Said::Chunk(chunk), _) => {
@@ -927,10 +931,10 @@ async fn stream_round(
     let mut round = Round::default();
     while let Some(said) = answer.next(stop).await? {
         match said {
-            Said::Load(Load::Waiting) => reply.phase("waiting"),
-            Said::Load(Load::Loading) => reply.phase("loading"),
+            Said::Load(Load::Waiting) => reply.phase(Phase::Waiting),
+            Said::Load(Load::Loading) => reply.phase(Phase::Loading),
             Said::Load(Load::Loaded { load_s }) => {
-                reply.phase("reading");
+                reply.phase(Phase::Reading);
                 clock.load_s = Some(load_s);
             }
             Said::Chunk(chunk) => read_chunk(&chunk, &mut round, reply, clock),
@@ -979,8 +983,8 @@ fn read_chunk(chunk: &Value, round: &mut Round, reply: &mut Reply, clock: &mut C
         clock.pieces += 1;
         round.reasoning.push_str(reasoning);
         reply.add_reasoning(reasoning);
-        if reply.turn.phase_now() != "writing" {
-            reply.phase("thinking");
+        if reply.turn.phase_now() != Some(Phase::Writing) {
+            reply.phase(Phase::Thinking);
         }
     }
     if let Some(text) = delta["content"].as_str().filter(|t| !t.is_empty()) {
@@ -988,7 +992,7 @@ fn read_chunk(chunk: &Value, round: &mut Round, reply: &mut Reply, clock: &mut C
         clock.pieces += 1;
         round.text.push_str(text);
         reply.add_content(text);
-        reply.phase("writing");
+        reply.phase(Phase::Writing);
     }
     if let Some(finish) = choice["finish_reason"].as_str() {
         round.finish = Some(finish.to_owned());
@@ -1193,7 +1197,7 @@ async fn generate_image(
     step["started"] = json!(crate::store::now_ms());
     set_step(reply, at, &step);
     reply.save().await;
-    reply.phase("generating");
+    reply.phase(Phase::Generating);
     let started = Instant::now();
     // what ComfyUI says of the job as it runs: the node, and the sampler's steps
     let mut following = match app.comfy.follow(base, &reply.message.id).await {
@@ -1245,11 +1249,8 @@ async fn generate_image(
                 }
                 if let comfy::Progress::Preview(preview) = progress {
                     if preview.from == previews_from {
-                        reply.turn.show_preview(Some(json!({
-                            "type": "preview",
-                            "step": at,
-                            "src": format!("data:{};base64,{}", preview.mime, preview.data),
-                        })));
+                        let src = format!("data:{};base64,{}", preview.mime, preview.data);
+                        reply.turn.show_preview(Some((at, &src)));
                     }
                     continue;
                 }

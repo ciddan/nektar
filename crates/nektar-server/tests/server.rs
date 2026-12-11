@@ -5657,6 +5657,29 @@ fn summary_request(conversation: &str, kind: &str, message: Option<&str>) -> Val
 }
 
 #[tokio::test]
+async fn a_message_is_the_user_s_or_the_assistant_s() {
+    let nektar = nektar().await;
+    for (role, status) in [
+        ("user", 404),
+        ("assistant", 404),
+        ("system", 400),
+        ("tool", 400),
+    ] {
+        let message = json!({"parent": null, "created": 1, "role": role, "content": "Hi"});
+        let reply = call(
+            &nektar,
+            "PUT",
+            "/store/conversations/none/messages/m1",
+            Some(message),
+            &PAGE,
+        )
+        .await;
+        // one with a role the store keeps gets as far as its conversation, which isn't there
+        assert_eq!(reply.status, status, "{role}: {}", reply.text());
+    }
+}
+
+#[tokio::test]
 async fn a_first_reply_names_the_conversation_and_summaries_are_written_on_request() {
     let nektar = nektar().await;
     let events = whole_turn(
