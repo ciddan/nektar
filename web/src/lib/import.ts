@@ -42,7 +42,9 @@ function records<T>(value: unknown, valid: (r: Record<string, unknown>) => boole
 const isStep = (s: Record<string, unknown>) =>
   (s.kind === 'run' && typeof s.code === 'string') ||
   ((s.kind === 'search' || s.kind === 'open') && Array.isArray(s.results)) ||
-  (s.kind === 'read' && typeof s.file === 'string' && typeof s.skill === 'string')
+  ((s.kind === 'read' || s.kind === 'image') &&
+    typeof s.file === 'string' &&
+    typeof s.skill === 'string')
 const isSource = (s: Record<string, unknown>) => typeof s.url === 'string'
 const isSkill = (s: Record<string, unknown>) =>
   typeof s.name === 'string' && typeof s.text === 'string'

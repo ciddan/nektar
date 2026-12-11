@@ -1,0 +1,175 @@
+// Pictures the model makes with a ComfyUI workflow a skill carries (generate_image): the step in
+// the reply, the pictures with it, and Stop taking the job off ComfyUI's queue.
+import { createServer } from 'node:http'
+import { expect, test } from './fixtures'
+import { TEXT_MODEL, chooseModel, lastReply, png, send, storeRequest } from './helpers'
+
+const WORKFLOW = {
+  '6': {
+    class_type: 'CLIPTextEncode',
+    _meta: { title: 'Positive @prompt' },
+    inputs: { text: 'a cat', clip: ['4', 1] },
+  },
+  '9': {
+    class_type: 'SaveImage',
+    _meta: { title: 'Save' },
+    inputs: { filename_prefix: 'nektar', images: ['8', 0] },
+  },
+}
+
+/** A stand-in ComfyUI that runs jobs: each is done at once, unless `hold` keeps it queued. */
+async function fakeComfy() {
+  const comfy = {
+    hold: false,
+    prompts: [] as { prompt: unknown; client_id: string }[],
+    deleted: [] as unknown[],
+    url: '',
+    close: () => {},
+  }
+  const picture = png(8, 6)
+  const server = createServer((req, res) => {
+    let body = ''
+    req.on('data', (chunk: Buffer) => (body += chunk.toString()))
+    req.on('end', () => {
+      const url = req.url ?? ''
+      res.setHeader('content-type', 'application/json')
+      if (url === '/object_info') {
+        res.end(
+          JSON.stringify({
+            CLIPTextEncode: {
+              input: { required: { text: ['STRING', { multiline: true }], clip: ['CLIP'] } },
+            },
+            SaveImage: { input: { required: { images: ['IMAGE'] } } },
+          }),
+        )
+      } else if (url === '/prompt') {
+        comfy.prompts.push(JSON.parse(body))
+        res.end(JSON.stringify({ prompt_id: `job-${comfy.prompts.length}` }))
+      } else if (url === '/queue' && req.method === 'POST') {
+        comfy.deleted.push(JSON.parse(body))
+        res.end('{}')
+      } else if (url === '/queue') {
+        const pending = comfy.hold
+          ? comfy.prompts.map((_, k) => [k, `job-${k + 1}`, {}, {}, []])
+          : []
+        res.end(JSON.stringify({ queue_running: [], queue_pending: pending }))
+      } else if (url.startsWith('/history/')) {
+        const id = url.slice('/history/'.length)
+        const images = [{ filename: 'nektar_00001_.png', subfolder: '', type: 'output' }]
+        const done = { status: { completed: true }, outputs: { '9': { images } } }
+        res.end(JSON.stringify(comfy.hold ? {} : { [id]: done }))
+      } else if (url.startsWith('/view')) {
+        res.setHeader('content-type', 'image/png')
+        res.end(picture)
+      } else {
+        res.statusCode = 404
+        res.end('{}')
+      }
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('no address')
+  comfy.url = `http://127.0.0.1:${address.port}`
+  comfy.close = () => server.close()
+  return comfy
+}
+
+/** Points the backend at ComfyUI, and gives it a skill that carries the workflow. */
+async function withWorkflow(app: string, comfyUrl: string) {
+  const settings = await fetch(app + '/llama/serve/settings', {
+    method: 'POST',
+    headers: { 'X-Nektar-UI': '1', 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      command: null,
+      models_dir: null,
+      idle_minutes: null,
+      extra_args: '',
+      url: null,
+      comfyui: comfyUrl,
+      hand_over: false,
+    }),
+  })
+  expect(settings.ok).toBe(true)
+  const upload = await fetch(app + '/store/files', {
+    method: 'POST',
+    headers: { 'X-Nektar-UI': '1', 'Content-Type': 'application/json' },
+    body: JSON.stringify(WORKFLOW),
+  })
+  const { hash } = (await upload.json()) as { hash: string }
+  await storeRequest(app, '/skills/portraits', 'PUT', {
+    name: 'Portraits',
+    description: 'when the user wants a picture of someone',
+    text: 'Write the prompt as tags.',
+    updated: 1,
+    files: [
+      {
+        name: 'portrait.json',
+        hash,
+        mime: 'application/json',
+        description: 'The portrait workflow.',
+      },
+    ],
+  })
+}
+
+test('the model makes a picture with a skill’s workflow, and the reply shows it', async ({
+  page,
+  app,
+  flm,
+}) => {
+  const comfy = await fakeComfy()
+  await chooseModel(app, TEXT_MODEL)
+  await withWorkflow(app, comfy.url)
+  flm.skillCall = 'Portraits'
+  flm.imageCall = {
+    skill: 'Portraits',
+    file: 'portrait.json',
+    slots: { prompt: 'a red fox\nin snow' },
+  }
+  await page.goto(app)
+  await send(page, 'a fox, please')
+  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+
+  const step = lastReply(page).locator('details.img')
+  await expect(step.locator('summary')).toContainText(
+    'Made a picture with portrait.json from Portraits',
+  )
+  await expect(step.locator('summary small')).toHaveText(/^\d+(\.\d)? s$/)
+  // it opens to the slots as set, the prompt in full
+  await step.locator('summary').click()
+  await expect(step.locator('dt')).toHaveText(['prompt'])
+  await expect(step.locator('dd')).toHaveText('a red fox\nin snow')
+  // the picture is with the reply, to see larger and to save
+  await expect(lastReply(page).locator('.outpic img')).toHaveAttribute('alt', 'nektar_00001_.png')
+  await expect(lastReply(page).locator('.outchip')).toContainText('nektar_00001_.png')
+
+  // ComfyUI ran the workflow with the slot set; the model was told of the picture
+  expect(comfy.prompts).toHaveLength(1)
+  const tools = flm.last.messages.filter((m) => m.role === 'tool')
+  expect(JSON.stringify(tools.at(-1)?.content)).toContain('nektar_00001_.png (8×6)')
+  comfy.close()
+})
+
+test('Stop takes the picture being made off ComfyUI’s queue', async ({ page, app, flm }) => {
+  const comfy = await fakeComfy()
+  comfy.hold = true
+  await chooseModel(app, TEXT_MODEL)
+  await withWorkflow(app, comfy.url)
+  flm.skillCall = 'Portraits'
+  flm.imageCall = { skill: 'Portraits', file: 'portrait.json' }
+  await page.goto(app)
+  await send(page, 'a fox, please')
+
+  const step = lastReply(page).locator('details.img')
+  await expect(step.locator('summary')).toContainText('Makes a picture with portrait.json')
+  await expect(step.locator('summary small')).toHaveText('queued')
+  await expect(page.locator('header.top')).toContainText('Making a picture')
+  await page.getByRole('button', { name: 'Stop' }).click()
+
+  await expect(step.locator('summary')).toContainText('Stopped making a picture')
+  await expect.poll(() => comfy.deleted).toEqual([{ delete: ['job-1'] }])
+  await step.locator('summary').click()
+  await expect(step).toContainText('No slots set')
+  comfy.close()
+})

@@ -1,0 +1,163 @@
+<script lang="ts">
+  // Pictures the model made with a skill's ComfyUI workflow: a line that says where the job is,
+  // opening to the slots it set. The pictures themselves are with the reply's files.
+  import type { ImageStep } from './convs.svelte'
+  import Icon from './Icon.svelte'
+
+  let { step, live }: { step: ImageStep; live: boolean } = $props()
+
+  const working = $derived(step.state === 'run' || step.state === 'queued' || step.state === 'running')
+
+  // the time so far, while ComfyUI has the job and the reply is being written
+  let now = $state(Date.now())
+  $effect(() => {
+    if (!live || !working || step.started === undefined) return
+    now = Date.now()
+    const tick = setInterval(() => (now = Date.now()), 1000)
+    return () => clearInterval(tick)
+  })
+  const sofar = $derived(step.started === undefined ? 0 : Math.max(0, Math.round((now - step.started) / 1000)))
+
+  const count = $derived(step.pictures?.length ?? 0)
+  const made = $derived(count === 1 ? 'a picture' : `${count} pictures`)
+  const verb = $derived(
+    step.state === 'ok'
+      ? `Made ${made}`
+      : step.state === 'err'
+        ? "Couldn't make a picture"
+        : step.state === 'stopped'
+          ? 'Stopped making a picture'
+          : 'Makes a picture',
+  )
+  const ending = $derived(
+    step.state === 'queued'
+      ? step.ahead
+        ? `queued, ${step.ahead} ahead`
+        : 'queued'
+      : step.state === 'running'
+        ? `generating · ${sofar} s`
+        : step.state === 'ok'
+          ? `${step.seconds ?? 0} s`
+          : step.state === 'err'
+            ? 'failed'
+            : '',
+  )
+  const slots = $derived(Object.entries(step.slots ?? {}))
+  const shown = (value: unknown) => (typeof value === 'string' ? value : JSON.stringify(value))
+</script>
+
+<details class="img is-{step.state}">
+  <summary>
+    <Icon name="image" size="sm" />
+    <span>{verb} with <b>{step.file}</b> from {step.skill}</span>
+    {#if working && live}
+      <span class="dots"><i></i><i></i><i></i></span>
+    {/if}
+    <small>{ending}</small>
+    <Icon name="chev" size="sm" />
+  </summary>
+  <div class="img__body">
+    {#if step.err}
+      <p class="why">{step.err}</p>
+    {/if}
+    {#if slots.length}
+      <dl class="slots">
+        {#each slots as [name, value] (name)}
+          <dt>{name}</dt>
+          <dd>{shown(value)}</dd>
+        {/each}
+      </dl>
+    {:else}
+      <p class="quiet">No slots set: the workflow's own values.</p>
+    {/if}
+  </div>
+</details>
+
+<style>
+  .img {
+    min-width: 0;
+    max-width: 100%;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface);
+  }
+  .img.is-err {
+    border-color: color-mix(in srgb, var(--del) 45%, var(--line));
+  }
+  .img > summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 13px;
+    cursor: pointer;
+    font-size: 13px;
+    color: var(--ink-muted);
+  }
+  .img > summary::-webkit-details-marker {
+    display: none;
+  }
+  .img > summary:hover {
+    color: var(--ink);
+  }
+  .img b {
+    color: var(--ink-soft);
+    font-weight: 600;
+  }
+  .img small {
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .img.is-err > summary small {
+    color: var(--del);
+    font-weight: 600;
+  }
+  /* the chevron, at the end: right while closed, down when open */
+  .img > summary > :global(.ic:last-child) {
+    margin-left: auto;
+    transform: rotate(-90deg);
+    transition: transform 0.2s ease;
+  }
+  .img[open] > summary > :global(.ic:last-child) {
+    transform: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .img > summary > :global(.ic:last-child) {
+      transition: none;
+    }
+  }
+  .img__body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 0 13px 11px;
+  }
+  .slots {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 4px 12px;
+    margin: 0;
+    font-size: 12.5px;
+  }
+  .slots dt {
+    color: var(--ink-muted);
+    font-family: var(--mono);
+  }
+  .slots dd {
+    margin: 0;
+    color: var(--ink-soft);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .why {
+    margin: 0;
+    font-size: 13px;
+    color: var(--del);
+    white-space: pre-wrap;
+  }
+  .quiet {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--ink-muted);
+  }
+</style>

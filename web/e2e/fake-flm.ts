@@ -175,6 +175,8 @@ export class FakeFlm {
   /** a skill's file to read: a request that offers read_skill_file and ends with use_skill's
    * answer gets a call to it */
   readCall: { skill: string; file: string } | null = null
+  /** after loading a skill, the model makes a picture with its workflow (generate_image) */
+  imageCall: { skill: string; file: string; slots?: object } | null = null
   disconnects = 0
   /** what the backend searched DuckDuckGo for */
   readonly searches: string[] = []
@@ -285,6 +287,10 @@ export class FakeFlm {
     const after = body.messages.at(-1)
     if (this.readCall && offersRead && after?.role === 'tool' && after.name === 'use_skill') {
       return this.callTool(res, body, 'read_skill_file', this.readCall)
+    }
+    const offersImages = body.tools?.some((t) => t.function.name === 'generate_image')
+    if (this.imageCall && offersImages && after?.role === 'tool' && after.name === 'use_skill') {
+      return this.callTool(res, body, 'generate_image', this.imageCall)
     }
     const offersSearch = body.tools?.some((t) => t.function.name === 'search')
     if (this.searchCall && offersSearch && fromUser) {

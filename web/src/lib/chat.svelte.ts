@@ -41,6 +41,7 @@ export type Phase =
   | 'writing'
   | 'searching'
   | 'running'
+  | 'generating'
   | 'summarizing'
   | 'error'
   | 'stopped'

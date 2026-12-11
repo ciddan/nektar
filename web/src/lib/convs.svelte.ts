@@ -83,7 +83,26 @@ export interface ReadStep {
   chars?: number
 }
 
-export type Step = WebStep | RunStep | ReadStep
+/** Pictures the model made with a ComfyUI workflow a loaded skill carries (generate_image). */
+export interface ImageStep {
+  kind: 'image'
+  skill: string
+  file: string
+  /** the slots as the model sent them; once ComfyUI has the job, as they were set, seed included */
+  slots: Record<string, unknown>
+  state: 'run' | 'queued' | 'running' | 'ok' | 'err' | 'stopped'
+  /** jobs ahead of it in ComfyUI's queue */
+  ahead?: number
+  /** when ComfyUI was given the job, in ms */
+  started?: number
+  /** how long it took, from then */
+  seconds?: number
+  /** the pictures' hashes, which the reply's `files` has */
+  pictures?: string[]
+  err?: string
+}
+
+export type Step = WebStep | RunStep | ReadStep | ImageStep
 
 export interface Doc {
   name: string

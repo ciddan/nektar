@@ -13,6 +13,7 @@
   import MessageEditor from './MessageEditor.svelte'
   import { openPreview } from './preview.svelte'
   import Reasoning from './Reasoning.svelte'
+  import ImageStep from './ImageStep.svelte'
   import RunStep from './RunStep.svelte'
   import { storedImage } from './stored-image'
   import { byteSize, fmt, host, nf, webUrl } from './util'
@@ -72,6 +73,8 @@
       {#each msg.steps as step, i (i)}
         {#if step.kind === 'run'}
           <RunStep {step} />
+        {:else if step.kind === 'image'}
+          <ImageStep {step} live={streaming} />
         {:else if step.kind === 'read'}
           <div class="wstep is-{step.state}">
             <Icon name="file" size="sm" />
@@ -103,6 +106,8 @@
         ? 'Searching the web'
         : chat.phase === 'running'
           ? 'Running code'
+          : chat.phase === 'generating'
+          ? 'Making a picture'
           : chat.phase === 'summarizing'
           ? 'Summarizing the earlier messages'
           : chat.phase === 'waiting'

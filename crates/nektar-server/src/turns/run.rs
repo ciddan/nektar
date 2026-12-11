@@ -1162,6 +1162,7 @@ async fn generate_image(
     }
     step["slots"] = json!(filled.set);
     step["state"] = json!("queued");
+    step["started"] = json!(crate::store::now_ms());
     set_step(reply, at, &step);
     reply.save().await;
     reply.phase("generating");
