@@ -10,9 +10,9 @@
 //! - `files`: the documents and pictures attached;
 //! - `results`: the searches, pages read and code run, and what they gave back.
 //!
-//! A turn's request says what of its system message isn't the conversation's prompt, in a field
-//! of nektar's own (`SYSTEM_SPLIT`) that the chat route takes out before the request goes on. A
-//! request without it has a system message that is all system prompt.
+//! A turn says what of its request's system message isn't the conversation's prompt, beside the
+//! request (`chat::Own`'s `split`). A request without it, as each from outside is, has a system
+//! message that is all system prompt.
 
 use std::collections::HashMap;
 
@@ -25,10 +25,6 @@ use crate::runner::Runner;
 
 use crate::turns::context::guess_tokens;
 use crate::turns::request::{SKILL_FILE_TOOL, SKILL_TOOL};
-
-/// The field of a turn's request that says what its system message holds: `summary`, `skills`
-/// and `instructions`, each as its text.
-pub const SYSTEM_SPLIT: &str = "nektar_system";
 
 /// About what a picture takes, where the model hasn't counted (as in turns::context).
 const PICTURE_TOKENS: u64 = 768;
@@ -55,7 +51,8 @@ pub struct Prompt {
 }
 
 impl Prompt {
-    /// The prompt of `request`; `split`: its `SYSTEM_SPLIT`.
+    /// The prompt of `request`; `split`: what its system message holds besides the system
+    /// prompt, as `summary`, `skills` and `instructions`, each as its text.
     pub fn of(request: &Map<String, Value>, split: Option<&Value>) -> Self {
         let mut prompt = Prompt::default();
         if let Some(tools) = request.get("tools").filter(|tools| !tools.is_null()) {
@@ -296,6 +293,9 @@ fn text_of(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// the field the tests say a request's split in
+    const SYSTEM_SPLIT: &str = "split";
 
     fn parts(request: Value) -> Value {
         let mut request = request.as_object().unwrap().clone();

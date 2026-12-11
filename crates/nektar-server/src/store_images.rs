@@ -1,16 +1,13 @@
 //! Replaces page attachment addresses with data URLs before asking a model to read them.
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
 
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::http::StatusCode;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value};
 
 use crate::App;
-use crate::guards::{has_page_header, is_from_page, not_from_page};
-use crate::json;
+use crate::pulls::ModelError;
 use crate::store::Error;
 
 const PREFIX: &str = "/store/attachments/";
@@ -24,22 +21,34 @@ fn image_urls(messages: &mut [Value]) -> impl Iterator<Item = &mut Value> {
         .filter_map(|part| part.get_mut("image_url")?.get_mut("url"))
 }
 
+/// Whether a request names pictures by their address in the store.
+pub fn names_stored(request: &Map<String, Value>) -> bool {
+    request
+        .get("messages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|message| message.get("content")?.as_array())
+        .flatten()
+        .filter(|part| part["type"] == "image_url")
+        .any(|part| {
+            part["image_url"]["url"]
+                .as_str()
+                .is_some_and(|url| url.starts_with(PREFIX))
+        })
+}
+
+/// The request with the store's pictures in it, each as its data, `budget` bytes of them at
+/// most. Who may name them is for the caller to check: this reads what it's asked.
 pub async fn expand(
     app: &App,
-    headers: &HeaderMap,
-    peer: SocketAddr,
-    mut request: Map<String, Value>,
+    request: Map<String, Value>,
     budget: usize,
-) -> Result<Map<String, Value>, Box<Response>> {
-    let Some(messages) = request.get_mut("messages").and_then(Value::as_array_mut) else {
-        return Ok(request);
-    };
-    if !image_urls(messages).any(|url| url.as_str().is_some_and(|url| url.starts_with(PREFIX))) {
+) -> Result<Map<String, Value>, ModelError> {
+    if !names_stored(&request) {
         return Ok(request);
     }
-    if !is_from_page(app, headers, peer) || !has_page_header(headers) {
-        return Err(Box::new(not_from_page()));
-    }
+    let mut request = request;
     app.store
         .run(move |store| {
             let messages = request["messages"]
@@ -80,6 +89,6 @@ pub async fn expand(
             } else {
                 error.to_string()
             };
-            Box::new(json::error(status, message))
+            ModelError::new(status, message)
         })
 }

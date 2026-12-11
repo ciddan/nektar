@@ -229,6 +229,12 @@ pub fn session_auth(app: &App, headers: &HeaderMap, peer: SocketAddr) -> Option<
         .then(|| format!("Bearer {}", app.config.api_key))
 }
 
+/// The Authorization header for FLM on a request nektar makes itself, such as a turn's: the
+/// key the page's session stands for.
+pub fn own_auth(app: &App) -> Option<String> {
+    (!app.config.api_key.is_empty()).then(|| format!("Bearer {}", app.config.api_key))
+}
+
 /// Whether the page served to this caller gets the session cookie.
 pub fn gets_session_cookie(app: &App, headers: &HeaderMap, peer: SocketAddr) -> bool {
     !app.config.api_key.is_empty()

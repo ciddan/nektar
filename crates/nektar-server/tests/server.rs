@@ -612,9 +612,41 @@ async fn chat_streams_reasoning_content_and_usage() {
     assert!(reply.text().trim_end().ends_with("data: [DONE]"));
 }
 
+/// A turn's request on the side, its conversation's title, is counted but not recorded, so the
+/// Monitor's turns stay the chat's. Only nektar can say so: a caller's header doesn't.
 #[tokio::test]
 async fn a_request_on_the_side_is_counted_but_not_recorded() {
     let nektar = nektar().await;
+    let events = whole_turn(
+        &nektar,
+        turn_request(
+            "chat",
+            question("q1", None, "Hi"),
+            "r1",
+            json!({"model": "qwen3:0.6b"}),
+        ),
+    )
+    .await;
+    assert_eq!(events.last().unwrap()["type"], "title");
+    let completed = async |wanted: u64| {
+        let mut completed = 0;
+        for _ in 0..100 {
+            completed =
+                call(&nektar, "GET", "/health", None, &[]).await.json()["scheduler"]["completed"]
+                    .as_u64()
+                    .unwrap_or(0);
+            if completed == wanted {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        completed
+    };
+    // the reply and the title were asked for, and the reply is the turn
+    assert_eq!(completed(2).await, 2);
+    let turns = call(&nektar, "GET", "/profile", None, &[]).await.json()["turns"].clone();
+    assert_eq!(turns.as_array().unwrap().len(), 1, "{turns}");
+
     let aside = [("X-Nektar-Aside", "1")];
     call(
         &nektar,
@@ -624,20 +656,9 @@ async fn a_request_on_the_side_is_counted_but_not_recorded() {
         &aside,
     )
     .await;
-    let mut completed = 0;
-    for _ in 0..100 {
-        completed =
-            call(&nektar, "GET", "/health", None, &[]).await.json()["scheduler"]["completed"]
-                .as_u64()
-                .unwrap_or(0);
-        if completed == 1 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(completed, 1);
+    assert_eq!(completed(3).await, 3);
     let turns = call(&nektar, "GET", "/profile", None, &[]).await.json()["turns"].clone();
-    assert_eq!(turns, json!([]));
+    assert_eq!(turns.as_array().unwrap().len(), 2, "{turns}");
 }
 
 #[tokio::test]

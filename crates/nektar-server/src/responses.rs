@@ -75,7 +75,7 @@ pub async fn responses(
     };
     let admitted = match app.removal.admit(chat["model"].as_str()) {
         Ok(admitted) => admitted,
-        Err(refusal) => return refusal,
+        Err(refusal) => return error(refusal.status, refusal.message),
     };
     let runner = app.runner_for(chat["model"].as_str()).await;
     // the reply's share of the GPU goes with the admission, as long as the reply

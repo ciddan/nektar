@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::chat::chat;
 use crate::flm::{context_tokens, filter_models};
-use crate::guards::{check_api_caller, require_page, session_auth};
+use crate::guards::{check_api_caller, own_auth, require_page, session_auth};
 use crate::json::{self, reply};
 use crate::llama;
 use crate::responses::responses;
@@ -157,45 +157,46 @@ async fn free_gpu(State(app): State<Arc<App>>) -> Response {
     }
 }
 
-/// `/v1/models`: FLM's list, only the installed models (unless `--all-models`), then
-/// llama.cpp's, then the remote API's. Each says its runner. The runners that answer make the
-/// list; when none does, FLM's answer is the reply.
-/// The models `/v1/models` lists, as the page reads them: each with its `input_modalities`.
-pub async fn listed_models(app: &Arc<App>) -> Vec<Value> {
-    let headers = crate::chat::page_headers(app);
-    let peer = crate::chat::own_address(app);
-    let answer = models(State(app.clone()), ConnectInfo(peer), headers).await;
-    let Ok(body) = to_bytes(answer.into_body(), MAX_BODY).await else {
-        return Vec::new();
-    };
-    serde_json::from_slice::<Value>(&body)
+/// The models `/v1/models` lists, as nektar's own turns read them: each with its
+/// `input_modalities`. None when no runner answers.
+pub async fn listed_models(app: &App) -> Vec<Value> {
+    model_list(app, own_auth(app))
+        .await
         .ok()
         .and_then(|list| list.get("data")?.as_array().cloned())
         .unwrap_or_default()
 }
 
-/// `/health` as the page reads it.
-pub async fn health_now(app: &Arc<App>) -> Value {
-    let headers = crate::chat::page_headers(app);
-    let peer = crate::chat::own_address(app);
-    let answer = health(State(app.clone()), ConnectInfo(peer), headers).await;
-    let Ok(body) = to_bytes(answer.into_body(), MAX_BODY).await else {
-        return Value::Null;
-    };
-    serde_json::from_slice(&body).unwrap_or(Value::Null)
+/// `/health` as nektar's own turns read it; null when no runner answers.
+pub async fn health_now(app: &App) -> Value {
+    health_report(app, own_auth(app))
+        .await
+        .unwrap_or(Value::Null)
 }
 
+/// `/v1/models`.
 async fn models(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): Caller,
     headers: HeaderMap,
 ) -> Response {
+    match model_list(&app, session_auth(&app, &headers, peer)).await {
+        Ok(list) => reply(StatusCode::OK, list),
+        Err(refusal) => refusal,
+    }
+}
+
+/// What `/v1/models` lists: FLM's list, only the installed models (unless `--all-models`),
+/// then llama.cpp's, then the remote API's. Each says its runner. The runners that answer make
+/// the list; when none does, FLM's answer is the reply. `auth`: FLM's key, for a caller that
+/// may use it.
+async fn model_list(app: &App, auth: Option<String>) -> Result<Value, Response> {
     let remote = async {
         let remote = app.runners.remote()?;
         Some(remote.list().await)
     };
     let (flm, llama, remote) = tokio::join!(
-        flm_models(&app, &headers, peer),
+        flm_models(app, auth),
         async {
             app.runners.llama()?;
             app.llama_serve.wait_ready().await;
@@ -224,20 +225,19 @@ async fn models(
                 mark_flm(models);
                 models.extend(others.into_iter().flatten());
             }
-            reply(StatusCode::OK, list)
+            Ok(list)
         }
         Err(_) if !others.is_empty() => {
             let models: Vec<Value> = others.into_iter().flatten().collect();
-            reply(StatusCode::OK, json!({"object": "list", "data": models}))
+            Ok(json!({"object": "list", "data": models}))
         }
-        Err(refusal) => refusal,
+        Err(refusal) => Err(refusal),
     }
 }
 
 /// FLM's `/v1/models`, narrowed to the installed models; or the answer to give when FLM
 /// didn't list them.
-async fn flm_models(app: &App, headers: &HeaderMap, peer: SocketAddr) -> Result<Value, Response> {
-    let auth = session_auth(app, headers, peer);
+async fn flm_models(app: &App, auth: Option<String>) -> Result<Value, Response> {
     let (status, data) = match app
         .upstream
         .get_json("/v1/models", Duration::from_secs(30), auth)
@@ -267,14 +267,22 @@ async fn flm_models(app: &App, headers: &HeaderMap, peer: SocketAddr) -> Result<
     ))
 }
 
-/// `/health`: FLM has none. Answered here once FLM answers `/v1/version`, llama.cpp its
-/// `/health`, or the remote API its model list (as listed a moment ago).
+/// `/health`.
 async fn health(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): Caller,
     headers: HeaderMap,
 ) -> Response {
-    let auth = session_auth(&app, &headers, peer);
+    match health_report(&app, session_auth(&app, &headers, peer)).await {
+        Ok(health) => reply(StatusCode::OK, health),
+        Err(refusal) => refusal,
+    }
+}
+
+/// What `/health` answers: FLM has none. Answered here once FLM answers `/v1/version`,
+/// llama.cpp its `/health`, or the remote API its model list (as listed a moment ago); when
+/// none does, with FLM's failure. `auth`: FLM's key, for a caller that may use it.
+async fn health_report(app: &App, auth: Option<String>) -> Result<Value, Response> {
     let remote = app.runners.remote();
     let (flm, llama, remote_ok) = tokio::join!(
         app.upstream
@@ -306,7 +314,7 @@ async fn health(
         && llama != Some(true)
         && remote_ok != Some(true)
     {
-        return app.upstream.unreachable(error);
+        return Err(app.upstream.unreachable(error));
     }
 
     let model = app.activity.model();
@@ -355,7 +363,7 @@ async fn health(
             health["system"]["gpu_own_memory"] = json!(gpu.own_memory);
         }
     }
-    reply(StatusCode::OK, health)
+    Ok(health)
 }
 
 /// `/profile`: the finished turns, with FLM's timings.

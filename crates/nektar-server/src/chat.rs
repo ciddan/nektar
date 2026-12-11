@@ -1,35 +1,38 @@
-//! `/v1/chat/completions`: the page's request in the names its model's runner reads, the reply
-//! streamed back piece by piece, and the turn recorded for `/profile` from the usage (and, from
-//! llama.cpp, the timings) the reply ends with.
+//! Chat requests on their way to a model's runner: the request in the names the runner reads,
+//! the reply passed back piece by piece, and the turn recorded for `/profile` from the usage
+//! (and, from llama.cpp, the timings) the reply ends with.
 //!
-//! A llama.cpp model the router hasn't loaded takes seconds to load. For a streamed request the
-//! reply starts at once with an event saying so, `{"object": "nektar.load", "state": "loading"}`,
-//! and another once the model is in memory (`"loaded"`, with `load_s`), so the page can tell the
-//! load from the prompt reading. A failure after that can't be an HTTP error any more: it's an
-//! event with an `error` in it, as OpenAI's API sends one mid-stream.
+//! Two callers ask. `/v1/chat/completions` ([`chat`]) answers other programs, over HTTP. A turn
+//! nektar runs itself ([`ask`]) takes the same way without the HTTP: it gets the reply as
+//! [`ChatEvent`]s, and says two things no outside caller can, in [`Own`].
+//!
+//! A llama.cpp model the router hasn't loaded takes seconds to load. A streamed reply starts at
+//! once with word of it ([`Load`]), and again once the model is in memory, so its reader can
+//! tell the load from the prompt reading. Over HTTP those are events of nektar's own,
+//! `{"object": "nektar.load", "state": "loading"}` and `"loaded"` (with `load_s`). A failure
+//! after that can't be an HTTP error any more: it's an event with an `error` in it, as OpenAI's
+//! API sends one mid-stream.
 //!
 //! A llama.cpp model shares the GPU with ComfyUI (see [`crate::gpu`]). While ComfyUI has work,
 //! a streamed reply starts with `{"object": "nektar.load", "state": "waiting", "for": "ComfyUI"}`,
 //! and goes on once it's done.
 //!
-//! A request with `X-Nektar-Aside: 1` is one the page makes on the side, such as a conversation's
-//! title: it is counted, but not recorded as a turn, so the Monitor's turns stay the chat's.
-//!
 //! A model of the remote API that refuses a field it can do without, such as `temperature`, is
 //! asked again without it (see [`crate::remote`]).
 //!
-//! Stopping a reply needs nothing special: when the page goes away, the server drops the reply
+//! Stopping a reply needs nothing special: when its reader goes away, the server drops the reply
 //! it was sending, which drops the runner's reply, which closes its connection, and it stops.
 
+use std::fmt;
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use axum::body::{Body, to_bytes};
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
 use bytes::Bytes;
 use futures_util::future::ready;
@@ -39,66 +42,120 @@ use serde_json::{Map, Value, json};
 
 use crate::flm::{Outcome, TurnFacts, UsageSniffer, translate, turn_record};
 use crate::gpu::GpuShare;
-use crate::guards::{SESSION_COOKIE, session_auth};
-use crate::prompt_parts::{self, Prompt, SYSTEM_SPLIT, Uncounted};
+use crate::guards::{has_page_header, is_from_page, not_from_page, own_auth, session_auth};
+use crate::prompt_parts::{self, Prompt, Uncounted};
+use crate::pulls::ModelError;
 use crate::removal::Admission;
 use crate::runner::Runner;
 use crate::upstream::relay;
-use crate::{App, json};
-
-/// The headers of a request nektar makes to itself as the page would, from this machine: its
-/// header, its address, and its session cookie, which gives FLM's key.
-pub fn page_headers(app: &App) -> HeaderMap {
-    let mut headers = HeaderMap::new();
-    let host = HeaderValue::from_str(&format!("127.0.0.1:{}", app.port)).expect("an address");
-    headers.insert(header::HOST, host);
-    headers.insert("x-nektar-ui", HeaderValue::from_static("1"));
-    let cookie = format!("{SESSION_COOKIE}={}", app.session_token);
-    headers.insert(
-        header::COOKIE,
-        HeaderValue::from_str(&cookie).expect("a hex token"),
-    );
-    headers
-}
-
-/// Where a request nektar makes to itself comes from.
-pub fn own_address(app: &App) -> SocketAddr {
-    SocketAddr::from((Ipv4Addr::LOCALHOST, app.port))
-}
-
-/// A chat request nektar makes itself, as the page makes one: a turn's. It takes the same way as
-/// the page's, so it waits for ComfyUI and the model's load, reads pictures from the store, and
-/// is recorded for the Monitor. `aside`: counted, but not recorded as a turn.
-pub async fn ask(app: Arc<App>, body: &Value, aside: bool) -> Response {
-    let mut request = Request::new(Body::from(
-        serde_json::to_vec(body).expect("a JSON value serializes"),
-    ));
-    *request.method_mut() = Method::POST;
-    *request.uri_mut() = Uri::from_static("/v1/chat/completions");
-    let mut headers = page_headers(&app);
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    if aside {
-        headers.insert("x-nektar-aside", HeaderValue::from_static("1"));
-    }
-    *request.headers_mut() = headers;
-    let peer = own_address(&app);
-    chat(State(app), ConnectInfo(peer), request).await
-}
+use crate::{App, json, store_images};
 
 /// A chat request with pictures and documents in it.
 const MAX_CHAT_BODY: usize = 64 << 20;
+/// Where a chat request goes on its runner.
+const CHAT_PATH: &str = "/v1/chat/completions";
 
 /// The id of the next turn whose parts a tokenizer counts.
 static NEXT_TURN: AtomicU64 = AtomicU64::new(1);
 
-/// The `object` of the events that tell the page about a model's load.
+/// The `object` of the events that tell an HTTP caller about a model's load.
 const LOAD_EVENT: &str = "nektar.load";
 /// How many fields a request to the remote API may go without.
 const MAX_REFUSED: usize = 3;
 
+/// What a reply says before its first piece, when its model isn't ready.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Load {
+    /// ComfyUI has the GPU, and the reply waits for it
+    Waiting,
+    /// the model is loading
+    Loading,
+    /// the model is in memory, this many seconds later
+    Loaded { load_s: f64 },
+}
+
+/// What a reply is made of, in the order it comes.
+#[derive(Debug)]
+pub enum ChatEvent {
+    Load(Load),
+    /// a piece of the runner's reply, as it sent it: server-sent events, split anywhere
+    Piece(Bytes),
+}
+
+/// Why a reply ended before its end.
+#[derive(Debug)]
+pub enum Broken {
+    /// it failed, and this says why: over HTTP, an event with the `error` in it
+    Failed(String),
+    /// the runner's reply broke off
+    Cut(io::Error),
+}
+
+impl fmt::Display for Broken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Broken::Failed(why) => f.write_str(why),
+            Broken::Cut(error) => error.fmt(f),
+        }
+    }
+}
+
+/// A reply, as it comes.
+pub type ChatStream = BoxStream<'static, Result<ChatEvent, Broken>>;
+
+/// What only a request of nektar's own says.
+#[derive(Default)]
+pub struct Own {
+    /// one on the side, such as a conversation's title: counted, but not recorded as a turn, so
+    /// the Monitor's turns stay the chat's
+    pub aside: bool,
+    /// what the request's system message holds besides the conversation's prompt, for the
+    /// Monitor (see [`crate::prompt_parts`])
+    pub split: Option<Value>,
+}
+
+/// A chat request, and what its way to the runner takes from who asked.
+struct Ask {
+    /// the request, its pictures in it
+    request: Map<String, Value>,
+    /// the path asked, with its query
+    path: String,
+    /// the headers that go on to the runner
+    headers: HeaderMap,
+    /// FLM's key, for the page and for nektar
+    auth: Option<String>,
+    own: Own,
+}
+
+/// A chat request nektar makes itself, a turn's: its reply, streamed. It waits for ComfyUI and
+/// the model's load, reads its pictures from the store, and is recorded for the Monitor.
+pub async fn ask(app: &Arc<App>, request: &Value, own: Own) -> Result<ChatStream, String> {
+    let Value::Object(request) = request.clone() else {
+        return Err("the request is not a JSON object".to_owned());
+    };
+    let request = store_images::expand(app, request, MAX_CHAT_BODY)
+        .await
+        .map_err(|refusal| refusal.message)?;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    let ask = Ask {
+        request,
+        path: CHAT_PATH.to_owned(),
+        headers,
+        auth: own_auth(app),
+        own,
+    };
+    let call = Call::new(app, ask)
+        .await
+        .map_err(|refusal| refusal.message)?;
+    let start = call.start().await;
+    Ok(events(call, start))
+}
+
+/// `POST /v1/chat/completions`.
 pub async fn chat(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -113,74 +170,45 @@ pub async fn chat(
     } else {
         raw
     };
-    let Ok(Value::Object(request)) = serde_json::from_slice(&raw) else {
+    let Ok(Value::Object(mut request)) = serde_json::from_slice(&raw) else {
         return json::error(StatusCode::BAD_REQUEST, "the body is not a JSON object");
     };
-    // the page names its pictures by their address in the store
-    let request = match crate::store_images::expand(
-        &app,
-        &parts.headers,
-        peer,
-        request,
-        MAX_CHAT_BODY - raw.len(),
-    )
-    .await
-    {
-        Ok(request) => request,
-        Err(response) => return *response,
-    };
-    let mut request = request;
-    let split = request.remove(SYSTEM_SPLIT);
-    let prompt = Prompt::of(&request, split.as_ref());
-    let model = request.get("model").cloned().unwrap_or(Value::Null);
-    let runner = app.runner_for(model.as_str()).await;
-    let streamed = request.get("stream") == Some(&Value::Bool(true));
-    let mut request = translate(request, runner);
-    if runner == Runner::Remote
-        && let (Some(remote), Some(model)) = (app.runners.remote(), model.as_str())
-    {
-        remote.without_refused(model, &mut request);
+    // the page names its pictures by their address in the store, which only it may read
+    if store_images::names_stored(&request) {
+        if !is_from_page(&app, &parts.headers, peer) || !has_page_header(&parts.headers) {
+            return not_from_page();
+        }
+        let budget = MAX_CHAT_BODY - raw.len();
+        request = match store_images::expand(&app, request, budget).await {
+            Ok(request) => request,
+            Err(refusal) => return json::error(refusal.status, refusal.message),
+        };
     }
-    let admission = match app.removal.admit(model.as_str()) {
-        Ok(admission) => admission,
-        Err(refusal) => return refusal,
-    };
-    // a llama.cpp model counts what pictures take by counting the request again without them
-    let without_pictures = (runner == Runner::Llama && prompt.pictures() > 0)
-        .then(|| prompt_parts::without_pictures(&request));
-    let body = Bytes::from(serde_json::to_vec(&request).expect("a JSON object serializes"));
-    let started = Instant::now();
-    let auth = session_auth(&app, &parts.headers, peer);
-    let aside = parts
-        .headers
-        .get("x-nektar-aside")
-        .is_some_and(|value| value == "1");
-    let path = parts
-        .uri
-        .path_and_query()
-        .map_or("/v1/chat/completions", |p| p.as_str())
-        .to_owned();
-    let call = Call {
-        app: app.clone(),
-        model,
-        runner,
-        admission,
-        started,
-        path,
+    let streamed = request.get("stream") == Some(&Value::Bool(true));
+    let ask = Ask {
+        request,
+        path: parts
+            .uri
+            .path_and_query()
+            .map_or(CHAT_PATH, |p| p.as_str())
+            .to_owned(),
+        auth: session_auth(&app, &parts.headers, peer),
         headers: parts.headers,
-        body,
-        auth,
-        aside,
-        prompt,
-        without_pictures,
+        own: Own::default(),
+    };
+    let call = match Call::new(&app, ask).await {
+        Ok(call) => call,
+        Err(refusal) => return json::error(refusal.status, refusal.message),
     };
     if streamed {
-        let waits = app.comfy_has_gpu(runner).await;
-        if waits || app.runners.will_load(runner, call.model.as_str()).await {
-            return loading_reply(call, waits);
+        let start = call.start().await;
+        if start != Start::Ready {
+            let model = call.model.clone();
+            return event_stream(events(call, start), model);
         }
     }
-    let (load_s, share) = match app.prepare(runner, call.model.as_str()).await {
+    let (runner, model) = (call.runner, call.model.clone());
+    let (load_s, share) = match app.prepare(runner, model.as_str()).await {
         Ok(prepared) => prepared,
         Err(why) => return json::error(StatusCode::BAD_GATEWAY, why),
     };
@@ -220,7 +248,74 @@ struct Forwarded<S> {
     stream: S,
 }
 
+/// How a streamed reply starts.
+#[derive(Clone, Copy, PartialEq)]
+enum Start {
+    /// with the runner's reply: its model is in memory
+    Ready,
+    /// with the model's load
+    Loading,
+    /// with ComfyUI's work on the GPU, then the load, if there is one
+    Waiting,
+}
+
 impl Call {
+    /// The request in the names its model's runner reads, admitted: until the call is dropped,
+    /// a removal can't take its model away. Refused while one is doing so.
+    async fn new(app: &Arc<App>, ask: Ask) -> Result<Self, ModelError> {
+        let Ask {
+            request,
+            path,
+            headers,
+            auth,
+            own,
+        } = ask;
+        let prompt = Prompt::of(&request, own.split.as_ref());
+        let model = request.get("model").cloned().unwrap_or(Value::Null);
+        let runner = app.runner_for(model.as_str()).await;
+        let mut request = translate(request, runner);
+        if runner == Runner::Remote
+            && let (Some(remote), Some(model)) = (app.runners.remote(), model.as_str())
+        {
+            remote.without_refused(model, &mut request);
+        }
+        let admission = app.removal.admit(model.as_str())?;
+        // a llama.cpp model counts what pictures take by counting the request again without them
+        let without_pictures = (runner == Runner::Llama && prompt.pictures() > 0)
+            .then(|| prompt_parts::without_pictures(&request));
+        let body = Bytes::from(serde_json::to_vec(&request).expect("a JSON object serializes"));
+        Ok(Call {
+            app: app.clone(),
+            model,
+            runner,
+            admission,
+            started: Instant::now(),
+            path,
+            headers,
+            body,
+            auth,
+            aside: own.aside,
+            prompt,
+            without_pictures,
+        })
+    }
+
+    /// How its reply would start now, streamed.
+    async fn start(&self) -> Start {
+        if self.app.comfy_has_gpu(self.runner).await {
+            Start::Waiting
+        } else if self
+            .app
+            .runners
+            .will_load(self.runner, self.model.as_str())
+            .await
+        {
+            Start::Loading
+        } else {
+            Start::Ready
+        }
+    }
+
     /// Sends the request on, its model ready (`load_s`: the load nektar waited for), with its
     /// share of the GPU to hold while it streams.
     async fn forward(
@@ -310,40 +405,85 @@ fn without_refused_field(app: &App, model: &Value, body: &Bytes, answer: &Bytes)
     ))
 }
 
-type Events = BoxStream<'static, io::Result<Bytes>>;
-
-/// A streamed reply that starts before the model's load, or before ComfyUI is done with the GPU
-/// (`waits`): their events, then the runner's reply, or an error event.
-fn loading_reply(call: Call, waits: bool) -> Response {
+/// A streamed reply from its `start`: word of ComfyUI's work and of the model's load, when the
+/// reply waits for them, then the runner's reply. A reply that starts ready says nothing of a
+/// load.
+fn events(call: Call, start: Start) -> ChatStream {
     let model = call.model.clone();
     let runner = call.runner;
-    let loading = event(&json!({"object": LOAD_EVENT, "model": model, "state": "loading"}));
-    let first = if waits {
-        event(&json!({
-            "object": LOAD_EVENT, "model": model, "state": "waiting", "for": "ComfyUI",
-        }))
-    } else {
-        loading.clone()
+    let first = match start {
+        Start::Ready => None,
+        Start::Loading => Some(Load::Loading),
+        Start::Waiting => Some(Load::Waiting),
     };
     let rest = stream::once(async move {
         let app = call.app.clone();
         let share = app.share_gpu(runner, model.as_str()).await;
         // once ComfyUI is done, the load, if there is one
-        let loads = waits && app.runners.will_load(runner, model.as_str()).await;
+        let loads = start == Start::Waiting && app.runners.will_load(runner, model.as_str()).await;
         let reply = stream::once(async move {
-            let load_s = match app.runners.prepare(&app, runner, model.as_str()).await {
-                Ok(load_s) => load_s,
-                Err(why) => return error_event(&why),
-            };
-            reply_after_load(call, load_s, share).await
+            match app.runners.prepare(&app, runner, model.as_str()).await {
+                Ok(load_s) => reply_after_load(call, start != Start::Ready, load_s, share).await,
+                Err(why) => failed(why),
+            }
         })
         .flatten();
-        stream::iter(loads.then_some(Ok(loading))).chain(reply)
+        stream::iter(loads.then_some(Ok(ChatEvent::Load(Load::Loading)))).chain(reply)
     })
     .flatten();
-    let mut response = Response::new(Body::from_stream(
-        stream::once(ready(Ok(first))).chain(rest),
-    ));
+    stream::iter(first.map(|load| Ok(ChatEvent::Load(load))))
+        .chain(rest)
+        .boxed()
+}
+
+/// The rest of a streamed reply, its model ready: word of that, when the reply started before
+/// it was (`told`), then the runner's reply.
+async fn reply_after_load(
+    call: Call,
+    told: bool,
+    load_s: f64,
+    share: Option<GpuShare>,
+) -> ChatStream {
+    let runner = call.runner;
+    let loaded = told.then_some(Ok(ChatEvent::Load(Load::Loaded { load_s })));
+    match call.forward(load_s, share).await {
+        Ok(reply) if reply.status == StatusCode::OK => {
+            let pieces = reply
+                .stream
+                .map(|piece| piece.map(ChatEvent::Piece).map_err(Broken::Cut));
+            stream::iter(loaded).chain(pieces).boxed()
+        }
+        Ok(reply) => {
+            let status = reply.status;
+            let pieces: Vec<Bytes> = reply.stream.filter_map(|p| ready(p.ok())).collect().await;
+            let answer: Option<Value> = serde_json::from_slice(&pieces.concat()).ok();
+            let message = answer.as_ref().and_then(|answer| match &answer["error"] {
+                Value::String(message) => Some(message.clone()),
+                error => error["message"].as_str().map(str::to_owned),
+            });
+            failed(message.unwrap_or_else(|| format!("{} answered HTTP {status}", runner.server())))
+        }
+        Err(why) => failed(why),
+    }
+}
+
+/// A reply that fails, and says why.
+fn failed(why: String) -> ChatStream {
+    stream::once(ready(Err(Broken::Failed(why)))).boxed()
+}
+
+/// A streamed reply for an HTTP caller: the runner's events as they are, with nektar's own for
+/// the load and for a failure.
+fn event_stream(events: ChatStream, model: Value) -> Response {
+    let body = events.map(move |event| match event {
+        Ok(ChatEvent::Piece(piece)) => Ok(piece),
+        Ok(ChatEvent::Load(load)) => Ok(sse(&load_event(load, &model))),
+        Err(Broken::Failed(why)) => Ok(sse(
+            &json!({"error": {"message": why, "type": "nektar_error"}}),
+        )),
+        Err(Broken::Cut(error)) => Err(error),
+    });
+    let mut response = Response::new(Body::from_stream(body));
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,
@@ -353,41 +493,20 @@ fn loading_reply(call: Call, waits: bool) -> Response {
     response
 }
 
-/// The rest of a [`loading_reply`], its model ready: the event saying so, then the runner's
-/// reply, or an error event.
-async fn reply_after_load(call: Call, load_s: f64, share: Option<GpuShare>) -> Events {
-    let runner = call.runner;
-    let loaded = event(&json!({
-        "object": LOAD_EVENT, "model": call.model, "state": "loaded", "load_s": load_s,
-    }));
-    match call.forward(load_s, share).await {
-        Ok(reply) if reply.status == StatusCode::OK => {
-            stream::once(ready(Ok(loaded))).chain(reply.stream).boxed()
-        }
-        Ok(reply) => {
-            let status = reply.status;
-            let pieces: Vec<Bytes> = reply.stream.filter_map(|p| ready(p.ok())).collect().await;
-            let answer: Option<Value> = serde_json::from_slice(&pieces.concat()).ok();
-            let message = answer
-                .as_ref()
-                .and_then(|a| a.pointer("/error/message")?.as_str())
-                .map_or_else(
-                    || format!("{} answered HTTP {status}", runner.server()),
-                    str::to_owned,
-                );
-            error_event(&message)
-        }
-        Err(why) => error_event(&why),
+fn load_event(load: Load, model: &Value) -> Value {
+    match load {
+        Load::Waiting => json!({
+            "object": LOAD_EVENT, "model": model, "state": "waiting", "for": "ComfyUI",
+        }),
+        Load::Loading => json!({"object": LOAD_EVENT, "model": model, "state": "loading"}),
+        Load::Loaded { load_s } => json!({
+            "object": LOAD_EVENT, "model": model, "state": "loaded", "load_s": load_s,
+        }),
     }
 }
 
-fn event(data: &Value) -> Bytes {
+fn sse(data: &Value) -> Bytes {
     Bytes::from(format!("data: {data}\n\n"))
-}
-
-fn error_event(message: &str) -> Events {
-    let error = json!({"error": {"message": message, "type": "nektar_error"}});
-    stream::once(ready(Ok(event(&error)))).boxed()
 }
 
 /// What a reply holds while it's in flight: its admission, so a removal can't take its model

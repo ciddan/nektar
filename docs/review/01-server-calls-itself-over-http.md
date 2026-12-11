@@ -2,6 +2,9 @@
 
 **Kind:** unnecessary complexity. **Gain:** high. **Effort:** medium.
 
+**Status:** done, in a narrower shape than proposed below. See [what was done](#what-was-done).
+The rest of this page describes the code as it was reviewed.
+
 ## What happens today
 
 A turn runs in the server (`turns/run.rs`). To get a reply from a model it does not call a
@@ -37,8 +40,9 @@ exactly one caller: the server itself.
 
 ## Why it matters
 
-- Every token is serialized to JSON, framed as SSE, split into lines, and parsed back, inside one
-  process.
+- The request is serialized to bytes and parsed back inside one process, and so is each load
+  event. (The review first said this of every token. That was wrong: the runner's reply passes
+  through as bytes and is parsed once, by the turn.)
 - Failures cross the seam as status codes and JSON bodies, which `error_text` (line 991) then
   has to interpret, in two possible shapes.
 - The guards are bypassed by constructing credentials, not by not needing them. That works, but
@@ -85,3 +89,34 @@ async fn chat_stream(app: &Arc<App>, request: ChatRequest, internal: Option<Inte
 
 The integration tests in `tests/server.rs` drive the HTTP routes, so they keep protecting the
 behaviour while the inside changes.
+
+## What was done
+
+`chat.rs` now has one way to a runner and two callers of it:
+
+- `chat::ask(app, request, Own { aside, split })` is what a turn calls. It answers a stream of
+  `ChatEvent`s: `Load(Waiting | Loading | Loaded { load_s })` and `Piece(bytes)`, with a failure
+  as `Broken::Failed(why)` or `Broken::Cut(io error)`.
+- The `/v1/chat/completions` handler checks the caller, builds the same call, and writes those
+  events as SSE. Its replies are as before.
+
+What went away: `page_headers`, `own_address`, the forged request, the `X-Nektar-Aside` header,
+the `nektar_system` field in the request body, `error_text`, and the two copies of the reading
+loop in `run.rs` (now one `Answer` reader). `listed_models` and `health_now` call `model_list`
+and `health_report` directly. A turn reads the store's pictures without passing the page check;
+the handler still makes that check for callers over HTTP.
+
+Where it differs from the proposal:
+
+- `ChatEvent` carries the runner's reply as bytes, not as typed deltas. The runner speaks SSE,
+  so it has to be parsed once somewhere, and typing it in `chat.rs` would have meant
+  re-serializing it for the HTTP route and risking fields a runner adds. The turn still parses
+  each event into a `Value`; that belongs to [03](03-json-as-the-domain-model.md).
+- An outside caller's `X-Nektar-Aside` header and `nektar_system` field are no longer read. The
+  field now goes on to the runner like any other unknown field.
+- The change adds lines (about 160 net, mostly the new types and their comments). The gain is
+  in what no longer exists, not in size.
+
+One bug surfaced on the way: a turn stopped reading at `[DONE]` and dropped the stream, so every
+reply a turn asked for was counted under `cancelled` in `/health`'s scheduler, never under
+`completed`. The turn now reads to the stream's end (for two seconds at most).

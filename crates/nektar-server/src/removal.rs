@@ -11,13 +11,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use axum::response::Response;
+
 use serde_json::{Value, json};
 
+use crate::App;
 use crate::library::folder_size;
 use crate::pull_progress::strip_ansi;
 use crate::pulls::{ModelError, catalog_path, real_path, store_error};
-use crate::{App, json};
 
 /// How long `flm remove` may take.
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -202,14 +202,12 @@ impl Removal {
         })
     }
 
-    /// Admits a reply from `tag`, or the 409 when a removal is taking its files away.
-    pub fn admit(&self, tag: Option<&str>) -> Result<Admission, Response> {
+    /// Admits a reply from `tag`, or refuses it with a 409 when a removal is taking its files
+    /// away.
+    pub fn admit(&self, tag: Option<&str>) -> Result<Admission, ModelError> {
         let mut guard = self.guard.lock().unwrap();
         if uses(tag, &guard.affected) {
-            return Err(json::error(
-                StatusCode::CONFLICT,
-                "Wait for this model’s removal to finish.",
-            ));
+            return Err(conflict("Wait for this model’s removal to finish."));
         }
         let tag = tag.map(str::to_owned);
         *guard.active.entry(tag.clone()).or_default() += 1;

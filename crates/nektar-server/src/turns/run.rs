@@ -5,12 +5,11 @@
 //! change is an event for the pages following. A conversation's first reply then has the model
 //! name it. Or a summary alone: "Summarize now", or one for a fork.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::http::StatusCode;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -25,12 +24,13 @@ use super::request::{
     today, used_skill, web_system, web_tools, with_system_prompt,
 };
 use super::{Kind, Turn, TurnSettings};
+use crate::App;
+use crate::chat::{self, ChatEvent, ChatStream, Load, Own};
 use crate::comfy::{self, JobState, Workflow};
 use crate::responses::SseLines;
 use crate::sandbox::{self, Language, TurnFolder};
 use crate::store::{Message, Skill, SkillFile};
 use crate::web::WebError;
-use crate::{App, prompt_parts};
 
 /// How many times one answer may search or open pages.
 const WEB_ROUNDS: usize = 3;
@@ -44,8 +44,8 @@ const MODEL_OUTPUT: usize = 8000;
 const STEP_OUTPUT: usize = 16_000;
 /// How often a reply being written is saved, at most.
 const SAVE_EVERY: Duration = Duration::from_secs(1);
-/// The most of a failed answer read for its error.
-const MAX_ERROR: usize = 1 << 20;
+/// How long a reply that said it's done is given to end.
+const END_WAIT: Duration = Duration::from_secs(2);
 /// A context size to plan a summary with, when the model's isn't known.
 const SOME_CONTEXT: u64 = 8192;
 
@@ -403,7 +403,7 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         "stream_options": {"include_usage": true},
     });
     // for the Monitor: what the system message holds besides the conversation's prompt
-    body[prompt_parts::SYSTEM_SPLIT] = system_split(&branch, from, &tool_system.join("\n\n"));
+    let split = system_split(&branch, from, &tool_system.join("\n\n"));
     if let Some(temperature) = settings.temperature {
         body["temperature"] = json!(temperature);
     }
@@ -467,7 +467,7 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
             if round > 0 && !reply.reasoning().is_empty() && !reply.reasoning().ends_with("\n\n") {
                 reply.add_reasoning("\n\n");
             }
-            last = stream_round(&app, &body, &mut reply, &mut clock, &mut stop).await?;
+            last = stream_round(&app, &body, &split, &mut reply, &mut clock, &mut stop).await?;
             if let Some(usage) = &last.usage {
                 saw_usage = true;
                 out_total += usage["completion_tokens"].as_u64().unwrap_or(0);
@@ -788,6 +788,76 @@ pub fn clean_title(text: &str) -> String {
     }
 }
 
+/// What a reply says next.
+enum Said {
+    /// about its model's load
+    Load(Load),
+    /// one of the runner's events
+    Chunk(Value),
+}
+
+/// The reply to a request of the turn's, read event by event.
+struct Answer {
+    events: ChatStream,
+    lines: SseLines,
+    /// the runner's events read and not yet given
+    ready: VecDeque<Vec<u8>>,
+}
+
+impl Answer {
+    /// Sends the request.
+    async fn to(
+        app: &Arc<App>,
+        body: &Value,
+        own: Own,
+        stop: &mut watch::Receiver<bool>,
+    ) -> Result<Self, Stopped> {
+        let events = tokio::select! {
+            events = chat::ask(app, body, own) => events.map_err(Stopped::Failed)?,
+            _ = stopped(stop) => return Err(Stopped::ByUser),
+        };
+        Ok(Answer {
+            events,
+            lines: SseLines::default(),
+            ready: VecDeque::new(),
+        })
+    }
+
+    /// What the reply says next; none at its end. A reply that fails, or that the user stops,
+    /// ends there.
+    async fn next(&mut self, stop: &mut watch::Receiver<bool>) -> Result<Option<Said>, Stopped> {
+        loop {
+            while let Some(data) = self.ready.pop_front() {
+                if data == b"[DONE]" {
+                    // read to its end, which is what records it as completed: left here, it
+                    // would count as one the reader gave up on
+                    let end = async { while self.events.next().await.is_some() {} };
+                    let _ = tokio::time::timeout(END_WAIT, end).await;
+                    return Ok(None);
+                }
+                let Ok(chunk) = serde_json::from_slice::<Value>(&data) else {
+                    continue; // a line that is not JSON: skipped
+                };
+                if let Some(error) = chunk.get("error") {
+                    let message = error["message"].as_str().unwrap_or("the reply failed");
+                    return Err(Stopped::Failed(message.to_owned()));
+                }
+                return Ok(Some(Said::Chunk(chunk)));
+            }
+            let event = tokio::select! {
+                event = self.events.next() => event,
+                _ = stopped(stop) => return Err(Stopped::ByUser),
+            };
+            match event {
+                None => return Ok(None),
+                Some(Ok(ChatEvent::Load(load))) => return Ok(Some(Said::Load(load))),
+                Some(Ok(ChatEvent::Piece(piece))) => self.ready.extend(self.lines.feed(&piece)),
+                Some(Err(broken)) => return Err(Stopped::Failed(broken.to_string())),
+            }
+        }
+    }
+}
+
 /// The text a request is answered with, read whole. With `phases`, a model loading meanwhile is
 /// told to the pages, and the phase given after it.
 async fn answer_text(
@@ -797,50 +867,21 @@ async fn answer_text(
     phases: Option<(&Turn, &'static str)>,
     stop: &mut watch::Receiver<bool>,
 ) -> Result<String, Stopped> {
-    let answer = tokio::select! {
-        answer = crate::chat::ask(app.clone(), body, aside) => answer,
-        _ = stopped(stop) => return Err(Stopped::ByUser),
-    };
-    let status = answer.status();
-    if status != StatusCode::OK {
-        let bytes = axum::body::to_bytes(answer.into_body(), MAX_ERROR)
-            .await
-            .unwrap_or_default();
-        return Err(Stopped::Failed(error_text(&bytes, status)));
-    }
-    let mut stream = answer.into_body().into_data_stream();
-    let mut lines = SseLines::default();
+    let own = Own { aside, split: None };
+    let mut answer = Answer::to(app, body, own, stop).await?;
     let mut text = String::new();
-    loop {
-        let piece = tokio::select! {
-            piece = stream.next() => piece,
-            _ = stopped(stop) => return Err(Stopped::ByUser),
-        };
-        let Some(piece) = piece else { break };
-        let piece = piece.map_err(|e| Stopped::Failed(e.to_string()))?;
-        for data in lines.feed(&piece) {
-            if data == b"[DONE]" {
-                return Ok(text);
-            }
-            let Ok(chunk) = serde_json::from_slice::<Value>(&data) else {
-                continue;
-            };
-            if let Some(error) = chunk.get("error") {
-                let message = error["message"].as_str().unwrap_or("the reply failed");
-                return Err(Stopped::Failed(message.to_owned()));
-            }
-            if chunk["object"] == "nektar.load" {
-                if let Some((turn, after)) = phases {
-                    turn.phase(match chunk["state"].as_str() {
-                        Some("loaded") => after,
-                        Some("waiting") => "waiting",
-                        _ => "loading",
-                    });
+    while let Some(said) = answer.next(stop).await? {
+        match (said, phases) {
+            (Said::Load(load), Some((turn, after))) => turn.phase(match load {
+                Load::Loaded { .. } => after,
+                Load::Waiting => "waiting",
+                Load::Loading => "loading",
+            }),
+            (Said::Load(_), None) => {}
+            (Said::Chunk(chunk), _) => {
+                if let Some(piece) = chunk["choices"][0]["delta"]["content"].as_str() {
+                    text.push_str(piece);
                 }
-                continue;
-            }
-            if let Some(piece) = chunk["choices"][0]["delta"]["content"].as_str() {
-                text.push_str(piece);
             }
         }
     }
@@ -868,71 +909,39 @@ async fn stopped(stop: &mut watch::Receiver<bool>) {
     }
 }
 
-/// One round: the request sent, and its reply streamed into the turn's.
+/// One round: the request sent, and its reply streamed into the turn's. `split`: what the
+/// request's system message holds, for the Monitor.
 async fn stream_round(
     app: &Arc<App>,
     body: &Value,
+    split: &Value,
     reply: &mut Reply,
     clock: &mut Clock,
     stop: &mut watch::Receiver<bool>,
 ) -> Result<Round, Stopped> {
-    let answer = tokio::select! {
-        answer = crate::chat::ask(app.clone(), body, false) => answer,
-        _ = stopped(stop) => return Err(Stopped::ByUser),
+    let own = Own {
+        aside: false,
+        split: Some(split.clone()),
     };
-    let status = answer.status();
-    if status != StatusCode::OK {
-        let bytes = axum::body::to_bytes(answer.into_body(), MAX_ERROR)
-            .await
-            .unwrap_or_default();
-        return Err(Stopped::Failed(error_text(&bytes, status)));
-    }
-    let mut stream = answer.into_body().into_data_stream();
-    let mut lines = SseLines::default();
+    let mut answer = Answer::to(app, body, own, stop).await?;
     let mut round = Round::default();
-    loop {
-        let piece = tokio::select! {
-            piece = stream.next() => piece,
-            _ = stopped(stop) => return Err(Stopped::ByUser),
-        };
-        let Some(piece) = piece else { break };
-        let piece = piece.map_err(|e| Stopped::Failed(e.to_string()))?;
-        for data in lines.feed(&piece) {
-            if data == b"[DONE]" {
-                return Ok(round);
+    while let Some(said) = answer.next(stop).await? {
+        match said {
+            Said::Load(Load::Waiting) => reply.phase("waiting"),
+            Said::Load(Load::Loading) => reply.phase("loading"),
+            Said::Load(Load::Loaded { load_s }) => {
+                reply.phase("reading");
+                clock.load_s = Some(load_s);
             }
-            let Ok(chunk) = serde_json::from_slice::<Value>(&data) else {
-                continue; // a line that is not JSON: skipped
-            };
-            read_chunk(&chunk, &mut round, reply, clock)?;
+            Said::Chunk(chunk) => read_chunk(&chunk, &mut round, reply, clock),
         }
         reply.save_in_time().await;
     }
     Ok(round)
 }
 
-/// One event of the stream, into the round and the reply.
-fn read_chunk(
-    chunk: &Value,
-    round: &mut Round,
-    reply: &mut Reply,
-    clock: &mut Clock,
-) -> Result<(), Stopped> {
-    if let Some(error) = chunk.get("error") {
-        let message = error["message"].as_str().unwrap_or("the reply failed");
-        return Err(Stopped::Failed(message.to_owned()));
-    }
-    if chunk["object"] == "nektar.load" {
-        match chunk["state"].as_str() {
-            Some("loaded") => {
-                reply.phase("reading");
-                clock.load_s = chunk["load_s"].as_f64();
-            }
-            Some("waiting") => reply.phase("waiting"),
-            _ => reply.phase("loading"),
-        }
-        return Ok(());
-    }
+/// One of the runner's events, into the round and the reply.
+fn read_chunk(chunk: &Value, round: &mut Round, reply: &mut Reply, clock: &mut Clock) {
     if let Some(usage) = chunk.get("usage").filter(|u| u.is_object()) {
         round.usage = Some(usage.clone());
     }
@@ -940,7 +949,7 @@ fn read_chunk(
         round.timings = Some(timings.clone());
     }
     let Some(choice) = chunk["choices"].get(0) else {
-        return Ok(());
+        return;
     };
     let delta = &choice["delta"];
     for call in delta["tool_calls"].as_array().into_iter().flatten() {
@@ -984,17 +993,6 @@ fn read_chunk(
     if let Some(finish) = choice["finish_reason"].as_str() {
         round.finish = Some(finish.to_owned());
     }
-    Ok(())
-}
-
-/// What a failed answer says went wrong.
-fn error_text(bytes: &[u8], status: StatusCode) -> String {
-    let answer: Option<Value> = serde_json::from_slice(bytes).ok();
-    let message = answer.as_ref().and_then(|a| match &a["error"] {
-        Value::String(message) => Some(message.clone()),
-        error => error["message"].as_str().map(str::to_owned),
-    });
-    message.unwrap_or_else(|| status.to_string())
 }
 
 /// Whether a tool is one of web search's: any but the skills' and the sandbox's.
