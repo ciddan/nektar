@@ -252,6 +252,64 @@ impl Workflow {
         Ok(Filled { graph, set })
     }
 
+    /// Takes out of `graph` the nodes of the picture slots `left`, as bypassing them in
+    /// ComfyUI's editor would: an input that took a node's output is dropped where it is
+    /// optional. A node that needed it goes too only when it has no other connection, as one
+    /// that only scaled or encoded the picture; one that has others stays, and the workflow is
+    /// refused rather than run without the picture it needs.
+    pub fn leave_out(
+        &self,
+        graph: &mut Map<String, Value>,
+        left: &[&str],
+        info: &Value,
+    ) -> Result<(), String> {
+        let mut gone: Vec<String> = Vec::new();
+        for name in left {
+            for target in self
+                .slot(name)
+                .map(|s| s.targets.as_slice())
+                .unwrap_or_default()
+            {
+                if graph.remove(&target.node).is_some() {
+                    gone.push(target.node.clone());
+                }
+            }
+        }
+        let from_gone = |value: &Value, gone: &[String]| {
+            is_link(value) && gone.iter().any(|id| value[0] == json!(id))
+        };
+        // until no input takes the output of a node that's gone
+        while let Some((id, input)) = graph.iter().find_map(|(id, node)| {
+            let inputs = node["inputs"].as_object()?;
+            let (input, _) = inputs.iter().find(|(_, value)| from_gone(value, &gone))?;
+            Some((id.clone(), input.clone()))
+        }) {
+            let node = &graph[&id];
+            let class = node["class_type"].as_str().unwrap_or_default().to_owned();
+            let inputs = node["inputs"].as_object().expect("checked");
+            if info[&class]["input"]["optional"].get(&input).is_some() {
+                graph[&id]["inputs"]
+                    .as_object_mut()
+                    .expect("checked")
+                    .remove(&input);
+            } else if inputs
+                .values()
+                .all(|value| !is_link(value) || from_gone(value, &gone))
+            {
+                graph.remove(&id);
+                gone.push(id);
+            } else {
+                return Err(format!(
+                    "Left out, {} leaves {class} (node {id}) without its {input}, which it \
+                     needs: give {} a picture.",
+                    left.join(" and "),
+                    if left.len() == 1 { left[0] } else { "each" }
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// The slots that take a picture from the chat, by name.
     pub fn picture_slots<'a>(&'a self, kinds: &[Kind]) -> Vec<&'a str> {
         self.slots
@@ -443,7 +501,9 @@ fn kind_text(kind: &Kind) -> String {
             format!("one of {}", names.join(", "))
         }
         Kind::Choice(names) => format!("one of {} names ComfyUI has", names.len()),
-        Kind::Picture => "a picture from this chat, by its label, as \"picture 3f9a2c\"".to_owned(),
+        Kind::Picture => "a picture from this chat, by its label, as \"picture 3f9a2c\"; left \
+                          out, its node is bypassed"
+            .to_owned(),
         Kind::Loras(list) => {
             let names = lora_names(list);
             if names.is_empty() {
@@ -530,7 +590,7 @@ fn check(name: &str, kind: &Kind, value: &Value) -> Result<Value, String> {
             Some(uploaded) if uploaded.starts_with(&format!("{UPLOAD_FOLDER}/")) => {
                 Ok(json!(uploaded))
             }
-            _ => wrong(&kind_text(kind)),
+            _ => wrong("a picture from this chat, by its label, as \"picture 3f9a2c\""),
         },
     }
 }
@@ -1731,7 +1791,8 @@ mod tests {
         assert_eq!(workflow.picture_slots(&kinds), ["image"]);
         assert_eq!(
             workflow.summary(Some(&kinds)),
-            "image (a picture from this chat, by its label, as \"picture 3f9a2c\")"
+            "image (a picture from this chat, by its label, as \"picture 3f9a2c\"; left out, its \
+             node is bypassed)"
         );
         // newer ComfyUI says COMBO, with the files in its options
         let combo = json!({"LoadImage": {"input": {"required": {
@@ -1753,6 +1814,53 @@ mod tests {
         // left out, the workflow's own picture
         let filled = workflow.fill(&kinds, &Map::new()).unwrap();
         assert_eq!(filled.graph["10"]["inputs"]["image"], "example.png");
+    }
+
+    #[test]
+    fn a_picture_slot_left_out_is_bypassed_and_what_only_served_it_goes_with_it() {
+        let load = |title: &str| json!({"class_type": "LoadImage", "_meta": {"title": title}, "inputs": {"image": null}});
+        let graph = json!({
+            "10": load("@image_a"),
+            "11": load("@image_b=image"),
+            "4": {"class_type": "VAELoader", "inputs": {"vae_name": "ae.safetensors"}},
+            // the second picture optional here
+            "20": {"class_type": "ImageStitch", "inputs": {"image1": ["10", 0], "image2": ["11", 0]}},
+            // a node that only scales it, and one that takes the scaled picture, optionally
+            "21": {"class_type": "ImageScale", "inputs": {"image": ["11", 0], "width": 512}},
+            "23": {"class_type": "ReferenceLatent",
+                   "inputs": {"conditioning": ["6", 0], "latent": ["21", 0]}},
+            "6": {"class_type": "CLIPTextEncode", "inputs": {"text": "x"}},
+        });
+        let info = json!({
+            "ImageStitch": {"input": {"required": {"image1": ["IMAGE"]},
+                                      "optional": {"image2": ["IMAGE"]}}},
+            "ImageScale": {"input": {"required": {"image": ["IMAGE"], "width": ["INT", {}]}}},
+            "ReferenceLatent": {"input": {"required": {"conditioning": ["CONDITIONING"]},
+                                          "optional": {"latent": ["LATENT"]}}},
+            "VAEEncode": {"input": {"required": {"pixels": ["IMAGE"], "vae": ["VAE"]}}},
+        });
+        let workflow = read(&graph).unwrap();
+        let mut left = graph.as_object().unwrap().clone();
+        workflow.leave_out(&mut left, &["image_b"], &info).unwrap();
+        let mut ids: Vec<&str> = left.keys().map(String::as_str).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["10", "20", "23", "4", "6"]);
+        assert_eq!(left["20"]["inputs"], json!({"image1": ["10", 0]}));
+        assert_eq!(left["23"]["inputs"], json!({"conditioning": ["6", 0]}));
+
+        // a node with other connections stays, and needing the picture, the run is refused
+        let mut graph = graph;
+        graph["22"] = json!({"class_type": "VAEEncode",
+                             "inputs": {"pixels": ["11", 0], "vae": ["4", 0]}});
+        let workflow = read(&graph).unwrap();
+        let mut left = graph.as_object().unwrap().clone();
+        assert_eq!(
+            workflow
+                .leave_out(&mut left, &["image_b"], &info)
+                .unwrap_err(),
+            "Left out, image_b leaves VAEEncode (node 22) without its pixels, which it needs: \
+             give image_b a picture."
+        );
     }
 
     #[test]

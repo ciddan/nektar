@@ -80,7 +80,15 @@ user attached, or one a workflow made. Each picture has a label from its hash, a
 later turns. The model gives a slot the label (or a made picture's file name); Nektar uploads
 that picture to ComfyUI's input folder, into `nektar/`, and the node loads it from there. A
 workflow can have several such slots, a picture for each. Nektar refuses a label the chat doesn't
-have; left out, the node loads the workflow's own picture.
+have.
+
+A picture slot the model leaves out is bypassed, as in ComfyUI's editor: its node is taken out,
+and an input that took its picture is dropped where ComfyUI lists the input as optional (in
+`/object_info`). A node that took the picture as a required input goes too when it has no other
+connection, as one that only scales the picture; one that has others stays, and Nektar refuses
+the run, naming the node, rather than send ComfyUI a graph that would fail. So a second
+reference picture works when it reaches the rest of the workflow by an optional input; say in the
+file's description when to leave it out.
 
 The user's pictures go as the page attached them, at most 1280 pixels wide; a made picture goes
 as ComfyUI saved it. The page attaches pictures for a model that reads them.

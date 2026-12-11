@@ -1023,6 +1023,8 @@ impl FakeComfy {
                         "SaveImage": {"input": {"required": {"images": ["IMAGE"]}}},
                         "LoadImage": {"input": {"required": {
                             "image": [["example.png"], {"image_upload": true}]}}},
+                        "ImageStitch": {"input": {"required": {"image1": ["IMAGE"]},
+                                                  "optional": {"image2": ["IMAGE"]}}},
                     }))
                 }),
             )
@@ -6189,6 +6191,11 @@ async fn the_model_hands_a_workflow_the_user_s_picture_which_comfyui_is_sent() {
     let mut graph = small_workflow();
     graph["10"] = json!({"class_type": "LoadImage", "_meta": {"title": "Reference @image"},
                          "inputs": {"image": "example.png"}});
+    // and a second picture the workflow can do without, saved with none
+    graph["11"] = json!({"class_type": "LoadImage", "_meta": {"title": "@style=image"},
+                         "inputs": {"image": null}});
+    graph["12"] = json!({"class_type": "ImageStitch",
+                         "inputs": {"image1": ["10", 0], "image2": ["11", 0]}});
     let (nektar, comfy) = nektar_with_workflow_of(graph).await;
     let picture = b"\xff\xd8 the user's cat".to_vec();
     let hash = upload_file(&nektar, "image/jpeg", &picture).await;
@@ -6237,6 +6244,12 @@ async fn the_model_hands_a_workflow_the_user_s_picture_which_comfyui_is_sent() {
     assert_eq!(
         prompts[0]["prompt"]["10"]["inputs"]["image"],
         format!("nektar/{name}")
+    );
+    // the one it left out bypassed, as the editor would
+    assert!(prompts[0]["prompt"].get("11").is_none());
+    assert_eq!(
+        prompts[0]["prompt"]["12"]["inputs"],
+        json!({"image1": ["10", 0]})
     );
     // the step says which picture, as the model named it
     let reply = finished_reply(&nektar, "chat", "r1").await;

@@ -1368,8 +1368,15 @@ async fn fill_workflow(
     // each picture the model hands a slot, by its label, put in ComfyUI's input folder first
     let mut values = values.clone();
     let mut labels = Vec::new();
+    // and each it doesn't, bypassed: a Load Image without a picture would fail the run
+    let mut left = Vec::new();
     for slot in workflow.picture_slots(&kinds) {
-        let Some(given) = values.get(slot) else {
+        let given = values
+            .get(slot)
+            .filter(|v| !v.is_null() && v.as_str() != Some(""));
+        let Some(given) = given else {
+            values.remove(slot);
+            left.push(slot);
             continue;
         };
         let picture =
@@ -1400,6 +1407,7 @@ async fn fill_workflow(
         labels.push((slot.to_owned(), picture_label(&picture.hash)));
     }
     let mut filled = workflow.fill(&kinds, &values)?;
+    workflow.leave_out(&mut filled.graph, &left, &info)?;
     // the step and the model's answer name the picture as the model does, not as ComfyUI does
     for (slot, label) in labels {
         filled.set.insert(slot, json!(label));
