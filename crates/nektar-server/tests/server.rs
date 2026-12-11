@@ -5822,6 +5822,54 @@ async fn long_conversation(nektar: &Nektar) -> Value {
 }
 
 #[tokio::test]
+async fn the_page_is_told_how_full_a_conversation_leaves_the_context() {
+    let nektar = nektar().await;
+    let asked = "/turns/context?conversation=chat&model=qwen3:0.6b";
+    let told = async |path: &str| call(&nektar, "GET", path, None, &PAGE).await.json();
+    // the page's alone
+    assert_eq!(call(&nektar, "GET", asked, None, &[]).await.status, 403);
+
+    // a conversation not saved yet: nothing but its system prompt, when it has one
+    let empty = told(asked).await;
+    let size = empty["size"].as_u64().unwrap();
+    assert!(size > 0, "{empty}");
+    assert_eq!(
+        empty,
+        json!({"used": 0, "size": size, "can_compact": false})
+    );
+    let prompt = json!({"name": "Short", "text": "Be brief.", "updated": 5});
+    call(&nektar, "PUT", "/store/prompts/p", Some(prompt), &PAGE).await;
+    // "Be brief." is 9 characters
+    assert_eq!(told(&format!("{asked}&prompt=p")).await["used"], 3);
+    assert_eq!(told(&format!("{asked}&prompt=gone")).await["used"], 0);
+    // a model nothing lists has no context to fill
+    let unknown = told("/turns/context?conversation=chat&model=nobody").await;
+    assert_eq!(
+        unknown,
+        json!({"used": 0, "size": null, "can_compact": false})
+    );
+
+    // one exchange: counted, with nothing before its question to summarize
+    let settings = json!({"model": "qwen3:0.6b"});
+    whole_turn(
+        &nektar,
+        turn_request("chat", question("q1", None, "Hi"), "r1", settings.clone()),
+    )
+    .await;
+    let one = told(asked).await;
+    let used = one["used"].as_u64().unwrap();
+    assert!(used > 0, "{one}");
+    assert_eq!(one["can_compact"], false);
+
+    // a second: the fake model counts the same for it, and the first could be summarized
+    let second = question("q2", Some("r1"), "And then?");
+    whole_turn(&nektar, turn_request("chat", second, "r2", settings)).await;
+    let two = told(asked).await;
+    assert!(two["used"].as_u64().unwrap() >= used, "{two}");
+    assert_eq!(two["can_compact"], true);
+}
+
+#[tokio::test]
 async fn with_auto_compaction_off_a_too_full_context_is_sent_whole() {
     let nektar = nektar().await;
     let off = json!({"autoCompact": false});

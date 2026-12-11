@@ -22,6 +22,7 @@ use crate::runner::Runner;
 use crate::serve_settings::{LlamaSettings, RemoteSettings, ServeSettings};
 use crate::store::Role;
 use crate::supervisor::ServeState;
+use crate::turns::context::{COMPACT_AT, Use};
 use crate::turns::steps::{ImageStep, ReadStep, RunStep, State, Step, WebKind, WebStep};
 use crate::turns::{End, Kind, Phase, TurnEvent};
 use crate::{flm_serve, hf, llama_serve, pulls, remote, sandbox};
@@ -74,6 +75,9 @@ fn declarations() -> String {
         declaration::<pulls::Snapshot>(config),
         declaration::<hf::Phase>(config),
         declaration::<hf::Snapshot>(config),
+        declaration::<Use>(config),
+        // and the share of the context at which a turn compacts first, for the meter's mark
+        format!("export const COMPACT_AT = {COMPACT_AT}"),
     ];
     format!("{HEADER}\n{}\n", types.join("\n\n"))
 }

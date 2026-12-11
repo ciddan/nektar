@@ -1,29 +1,9 @@
-<script module lang="ts">
-  import { chat, compactNow } from './chat.svelte'
-  import { canCompact, COMPACT_AT, contextSize, tokensUsed } from './context.svelte'
-  import type { Conv } from './convs.svelte'
-  import { findPrompt } from './prompts.svelte'
-  import { settings } from './settings.svelte'
-
-  /** How much of the model's context a conversation fills, and whether summarizing its earlier
-   * messages could free some up. Also the phone's settings button and sheet show it. */
-  export function contextUse(conv: Conv) {
-    const size = contextSize(settings.model)
-    const used = tokensUsed(conv.messages, conv.messages.length, findPrompt(conv.promptId)?.text ?? '')
-    const share = size ? Math.min(1, used / size) : 0
-    return {
-      size,
-      used,
-      share,
-      full: share > COMPACT_AT,
-      possible: !chat.busy && canCompact(conv.messages),
-    }
-  }
-</script>
-
 <script lang="ts">
   // How much of the model's context the open conversation fills. A click summarizes its earlier
-  // messages, to free the context up.
+  // messages, to free the context up. Also the phone's settings button and sheet show it.
+  import { compactNow } from './chat.svelte'
+  import { contextUse } from './context.svelte'
+  import type { Conv } from './convs.svelte'
   import { fmt, nf } from './util'
 
   let { conv }: { conv: Conv } = $props()

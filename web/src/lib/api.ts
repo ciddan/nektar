@@ -2,6 +2,7 @@
 // (today HTTP to nektar's Python server; later Tauri's core) without touching the views.
 
 import type {
+  ContextUse,
   Health,
   LlamaPull,
   LlamaServeSettings,
@@ -287,6 +288,15 @@ async function getJson<T>(path: string, headers?: Record<string, string>): Promi
 }
 
 export const health = () => getJson<Health>('/health')
+
+/** How full a conversation leaves a model's context, as a turn in it would count it; `prompt`:
+ * its system prompt, by id. */
+export const contextUse = (conversation: string, model: string, prompt: string | null) =>
+  getJson<ContextUse>(
+    '/turns/context?' +
+      new URLSearchParams(prompt ? { conversation, model, prompt } : { conversation, model }),
+    PAGE,
+  )
 
 export const models = async () => (await getJson<{ data: Model[] }>('/v1/models')).data ?? []
 

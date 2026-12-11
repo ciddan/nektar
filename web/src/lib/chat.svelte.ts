@@ -2,7 +2,6 @@
 // and can stop it. The server builds the request, streams the reply, searches the web and loads
 // skills, summarizes the older messages when the context is full, names a new conversation, and
 // saves it all as it goes, whether or not a page follows.
-import { contextSize, cutFor } from './context.svelte'
 import {
   branchQuestion,
   keepCur,
@@ -123,10 +122,8 @@ const failure = (e: unknown) => (e instanceof Error ? e.message : String(e))
  * The server writes the summary and keeps it on the question. */
 export async function compactNow() {
   const cur = store.cur
-  const model = settings.model
-  const size = contextSize(model)
-  if (chat.busy || store.loading || !cur || !model || !size) return
-  if (cutFor(cur.messages, cur.messages.length, size, true) === null) return
+  // with nothing to summarize, which the meter knows, the server refuses
+  if (chat.busy || store.loading || !cur || !settings.model) return
   chat.busy = true
   chat.replying = false
   chat.compactFailed = null

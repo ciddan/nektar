@@ -2,7 +2,8 @@
   import { answeringHere, chat, type Phase, writingSeconds } from './chat.svelte'
   import ChatSheet from './ChatSheet.svelte'
   import { modelName } from './engine.svelte'
-  import ContextMeter, { contextUse } from './ContextMeter.svelte'
+  import { contextUse, followContext } from './context.svelte'
+  import ContextMeter from './ContextMeter.svelte'
   import ContextRing from './ContextRing.svelte'
   import ConversationTitle from './ConversationTitle.svelte'
   import { store } from './convs.svelte'
@@ -42,6 +43,7 @@
     stopped: { s: 'idle', text: 'Stopped' },
   }
   const pill = $derived(PILL[chat.phase])
+  followContext(() => conv)
   const use = $derived(conv && contextUse(conv))
 
   // the sheet belongs to its conversation, and to a phone's width

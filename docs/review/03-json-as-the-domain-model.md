@@ -118,6 +118,9 @@ refused as invalid JSON, where the store used to answer "Invalid message role."
 
 **Gain:** medium. **Effort:** small.
 
+**Status:** done; see [what was done about the two copies](#what-was-done-about-the-two-copies).
+The rest of this section describes the code as it was reviewed.
+
 [`context.svelte.ts`](../../web/src/lib/context.svelte.ts) and
 [`turns/context.rs`](../../crates/nektar-server/src/turns/context.rs) implement the same
 arithmetic: how many tokens a conversation takes, when to compact, and where to cut. The Rust
@@ -136,6 +139,27 @@ and the parity constraint go away, and `guess_tokens` can count characters howev
 
 If the meter must update while the user types, before anything is saved, keep one small guess in
 the page for the draft alone and add it to the server's number.
+
+### What was done about the two copies
+
+`GET /turns/context?conversation=&model=&prompt=` answers `{used, size, can_compact}`
+(`context::Use`), counted as a turn in the conversation would count it, with a test of the route.
+The page's meter asks it (`followContext` in `context.svelte.ts`) when the conversation, the
+model or the system prompt changes and when a turn starts or ends, and every two seconds while a
+reply is written, which the server saves every second.
+
+The page's token guessing, its cut and its copies of the constants are gone. `COMPACT_AT`, which
+Settings and the monitor show, is written into `server-types.ts` from the Rust constant. What
+the page keeps is `sentFrom`, which says where the latest summary is, for marking an edited
+message the model is no longer sent.
+
+Three things behave differently:
+
+- While a reply is written the meter moves every two seconds, not with every token.
+- Until the server's first answer for a conversation, the meter is not shown.
+- `guess_tokens` counts characters, not UTF-16 units, so an emoji counts once and not twice.
+
+The draft being typed is not counted, as before.
 
 ## The page's types are a hand-made copy
 

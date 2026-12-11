@@ -284,6 +284,9 @@ export async function openConv(id: string) {
 /** Each conversation's writes go to the server one after another, in order. */
 const queueKey = (id: string) => 'conversation:' + id
 
+/** Settles once the changes made to conversation `id` so far are saved, or given up on. */
+export const whenSaved = (id: string) => afterWrites(queueKey(id))
+
 /** Saves a change to `conv` with `write`; the sidebar shows the change until the list does. */
 function save(conv: Conv, write: () => Promise<void>) {
   const id = conv.id

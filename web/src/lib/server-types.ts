@@ -464,3 +464,22 @@ model: string, repo: string, phase: LlamaPullPhase,
  * the file being fetched or checked
  */
 file: string | null, bytes_done: number, bytes_total: number, message: string | null, };
+
+/**
+ * How full a conversation leaves a model's context, for the page's meter.
+ */
+export type ContextUse = { 
+/**
+ * about how many tokens sending the conversation takes
+ */
+used: number, 
+/**
+ * the model's context, in tokens; null when its runner doesn't say
+ */
+size: number | null, 
+/**
+ * there is something before the last question that "Summarize now" would summarize
+ */
+can_compact: boolean, };
+
+export const COMPACT_AT = 0.7

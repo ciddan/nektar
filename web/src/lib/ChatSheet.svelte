@@ -4,7 +4,7 @@
   // lists in the sheet itself.
   import type { Snippet } from 'svelte'
   import { compactNow } from './chat.svelte'
-  import { contextUse } from './ContextMeter.svelte'
+  import { contextUse } from './context.svelte'
   import type { Conv } from './convs.svelte'
   import { modelName } from './engine.svelte'
   import { exportJson, exportMarkdown } from './export'

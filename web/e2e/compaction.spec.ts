@@ -90,7 +90,8 @@ test('the context meter summarizes all but the last exchange when clicked', asyn
   await page.goto(app)
   await openConversation(page, 'Short chat')
   const meter = page.getByRole('button', { name: /^Context in use/ })
-  await expect(meter).toContainText('/ 32.8k')
+  // the server's count of the conversation, of the model's context
+  await expect(meter).toHaveText(/[1-9]\d* \/ 32\.8k/)
   await meter.click()
 
   await expect(page.locator('details.cut')).toHaveCount(1)

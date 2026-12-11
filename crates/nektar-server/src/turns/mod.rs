@@ -273,6 +273,7 @@ impl Turns {
 pub fn router(app: Arc<App>) -> Router<Arc<App>> {
     Router::new()
         .route("/", get(running).post(start))
+        .route("/context", get(context_use))
         .route("/{turn}/events", get(events))
         .route("/{turn}/stop", post(stop))
         .layer(middleware::from_fn_with_state(app, check_page))
@@ -454,14 +455,7 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
                     )
                 }
             };
-            let prompt = match prompt_id {
-                Some(id) => store
-                    .prompts()?
-                    .into_iter()
-                    .find(|p| p.id == id)
-                    .map(|p| p.text),
-                None => None,
-            };
+            let prompt = prompt_text(store, prompt_id.as_deref())?;
             let skills = request::usable(store.skills()?);
             let chosen = chosen.and_then(|id| skills.iter().find(|s| s.id == id).cloned());
             let stored_settings = store.settings()?;
@@ -476,7 +470,7 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
             Ok::<_, Error>(Stored {
                 branch,
                 reply,
-                prompt: prompt.unwrap_or_default(),
+                prompt,
                 skills,
                 chosen,
                 advanced,
@@ -622,8 +616,56 @@ async fn failed_if_it_panics(app: Arc<App>, turn: Arc<Turn>, running: tokio::tas
     turn.end();
 }
 
+/// The text of the system prompt `id` names; empty for none, or one deleted since.
+fn prompt_text(store: &crate::store::Store, id: Option<&str>) -> Result<String, Error> {
+    let Some(id) = id else {
+        return Ok(String::new());
+    };
+    let prompt = store.prompts()?.into_iter().find(|p| p.id == id);
+    Ok(prompt.map(|p| p.text).unwrap_or_default())
+}
+
+#[derive(Deserialize)]
+struct Counted {
+    conversation: String,
+    model: String,
+    /// the conversation's system prompt, as the page has it
+    prompt: Option<String>,
+}
+
+/// `GET /turns/context?conversation=&model=&prompt=`: how full the conversation's shown branch
+/// leaves the model's context, as a turn in it would count it ([`context::Use`]). A conversation
+/// not saved yet has no messages.
+async fn context_use(State(app): State<Arc<App>>, Query(counted): Query<Counted>) -> Response {
+    let Counted {
+        conversation,
+        model,
+        prompt,
+    } = counted;
+    let stored = app
+        .store
+        .run(move |store| {
+            let branch = match store.conversation(&conversation) {
+                Ok((entry, mut messages)) => {
+                    crate::store::branch(&mut messages, entry.leaf.as_deref())
+                }
+                Err(Error::Missing(_)) => Vec::new(),
+                Err(error) => return Err(error),
+            };
+            Ok((branch, prompt_text(store, prompt.as_deref())?))
+        })
+        .await;
+    let (branch, prompt) = match stored {
+        Ok(stored) => stored,
+        Err(error) => return failure(error),
+    };
+    let (pictures, size) = model_facts(&app, &model).await;
+    let told = context::Use::of(&branch, &prompt, size, pictures);
+    reply(StatusCode::OK, json!(told))
+}
+
 /// Whether a model reads pictures, and its context in tokens: as `/v1/models` lists it, or as
-/// `/health` has it for the model loaded, as the page has them.
+/// `/health` has it for the model loaded.
 async fn model_facts(app: &Arc<App>, model: &str) -> (bool, Option<u64>) {
     let listed = crate::routes::listed_models(app).await;
     let entry = listed.iter().find(|m| m["id"] == model);

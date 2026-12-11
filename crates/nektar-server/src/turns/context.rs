@@ -1,12 +1,14 @@
-//! How full a conversation leaves the model's context, and where to cut it when it gets too full:
-//! the page's context.svelte.ts, ported exactly, so the page's context meter agrees with what the
-//! server compacts at.
+//! How full a conversation leaves the model's context, and where to cut it when it gets too full.
+//! The page's context meter shows these numbers (`GET /turns/context`, [`Use`]), so it agrees
+//! with what the server compacts at.
 //!
 //! A conversation is compacted by having the model summarize its older messages. The messages
 //! stay; the summary is kept on the first message after the cut, and from then on the model is
 //! sent the summary in place of the messages before it.
 
+use serde::Serialize;
 use serde_json::Value;
+use ts_rs::TS;
 
 use super::request::{UsedSkill, field_text, message_text, runs_text, sent_from};
 use crate::store::{Message, Role};
@@ -21,9 +23,35 @@ const CHARS_PER_TOKEN: usize = 3;
 /// About what a picture takes, where the model hasn't counted.
 const IMAGE_TOKENS: u64 = 768;
 
-/// A guess at a text's tokens, counting characters as the page does (UTF-16 code units).
+/// How full a conversation leaves a model's context, for the page's meter.
+#[derive(Debug, PartialEq, Serialize, TS)]
+#[ts(rename = "ContextUse")]
+pub struct Use {
+    /// about how many tokens sending the conversation takes
+    pub used: u64,
+    /// the model's context, in tokens; null when its runner doesn't say
+    pub size: Option<u64>,
+    /// there is something before the last question that "Summarize now" would summarize
+    pub can_compact: bool,
+}
+
+impl Use {
+    /// That of a conversation's shown branch, sent with the system prompt `system` to a model
+    /// with `size` tokens of context, which reads pictures or not.
+    pub fn of(branch: &[Message], system: &str, size: Option<u64>, pictures: bool) -> Self {
+        let end = branch.len();
+        Self {
+            used: tokens_used(branch, end, system, pictures),
+            size,
+            can_compact: size
+                .is_some_and(|size| cut_for(branch, end, size, true, pictures).is_some()),
+        }
+    }
+}
+
+/// A guess at a text's tokens, from its length in characters.
 pub fn guess_tokens(text: &str) -> u64 {
-    text.encode_utf16().count().div_ceil(CHARS_PER_TOKEN) as u64
+    text.chars().count().div_ceil(CHARS_PER_TOKEN) as u64
 }
 
 /// A guess at the tokens a message takes when it is sent; `pictures`: the model reads them.
@@ -151,12 +179,12 @@ mod tests {
     }
 
     #[test]
-    fn a_guess_counts_characters_as_the_page_does() {
+    fn a_guess_counts_characters() {
         assert_eq!(guess_tokens(""), 0);
         assert_eq!(guess_tokens("abcd"), 2);
-        // one UTF-16 unit each, as JavaScript's length counts them; an emoji is two
+        // characters, not bytes
         assert_eq!(guess_tokens("åäö"), 1);
-        assert_eq!(guess_tokens("🐦🐦"), 2);
+        assert_eq!(guess_tokens("🐦🐦🐦"), 1);
         let m = message(
             json!({"id": "a", "role": "assistant", "content": "abc", "reasoning": "def",
             "images": ["h1"], "skills": [{"name": "N", "text": "TT", "files": [
@@ -196,5 +224,30 @@ mod tests {
         summarized[8].body.insert("summary".into(), json!("S"));
         assert_eq!(cut_for(&summarized, 9, 1000, false, false), None);
         assert_eq!(cut_for(&messages[..1], 1, 1000, true, false), None);
+    }
+
+    #[test]
+    fn the_meter_is_told_what_a_turn_would_count() {
+        let messages = line(4, 30);
+        // "system" and four messages of 10 tokens; the first exchange could be summarized
+        let told = Use::of(&messages, "system", Some(1000), false);
+        assert_eq!(
+            told,
+            Use {
+                used: 42,
+                size: Some(1000),
+                can_compact: true
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(&told).unwrap(),
+            json!({"used": 42, "size": 1000, "can_compact": true})
+        );
+        // a model whose context isn't known is never compacted for
+        let unknown = Use::of(&messages, "system", None, false);
+        assert_eq!((unknown.size, unknown.can_compact), (None, false));
+        // one question alone has nothing before it; nor has no conversation at all
+        assert!(!Use::of(&messages[..1], "", Some(1000), false).can_compact);
+        assert_eq!(Use::of(&[], "system", Some(1000), false).used, 2);
     }
 }
