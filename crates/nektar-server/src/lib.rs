@@ -11,13 +11,6 @@
 
 mod catalog;
 mod chat;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the generate_image tool runs the workflows (stage 4)"
-    )
-)]
 mod comfy;
 mod commands;
 mod flm;

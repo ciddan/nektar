@@ -7,6 +7,8 @@
 //! prompt. Two questions or two answers in a row, as deleting the message between them leaves,
 //! go as one.
 
+use std::collections::HashMap;
+
 use serde_json::{Map, Value, json};
 
 use crate::store::{Message, Skill};
@@ -15,6 +17,10 @@ use crate::store::{Message, Skill};
 pub const SKILL_TOOL: &str = "use_skill";
 /// The tool the model reads a loaded skill's text file with.
 pub const SKILL_FILE_TOOL: &str = "read_skill_file";
+/// The tool the model runs a loaded skill's ComfyUI workflow with.
+pub const IMAGE_TOOL: &str = "generate_image";
+/// How a skill's file reads to the model when it is a workflow that runs: then its slots.
+pub const WORKFLOW_FOR_IMAGES: &str = "ComfyUI workflow for generate_image.";
 /// Where the sandbox has the files of the skills loaded, each skill's in a folder of its name.
 pub const SANDBOX_SKILLS: &str = "/work/in/skills";
 
@@ -42,11 +48,14 @@ pub struct UsedFile {
     pub mime: String,
     pub size: u64,
     pub description: String,
+    /// what Nektar recognized it as, when it was loaded: "ComfyUI workflow for generate_image…"
+    pub what: String,
 }
 
 impl UsedSkill {
-    /// A skill from the library, as it is now.
-    pub fn of(skill: &Skill) -> Self {
+    /// A skill from the library, as it is now; `what` says what Nektar recognizes its files as,
+    /// by hash.
+    pub fn of(skill: &Skill, what: &HashMap<String, String>) -> Self {
         UsedSkill {
             name: skill.name.trim().to_owned(),
             text: skill.text.clone(),
@@ -59,6 +68,7 @@ impl UsedSkill {
                     mime: f.mime.clone(),
                     size: f.size.max(0) as u64,
                     description: f.description.clone(),
+                    what: what.get(&f.hash).cloned().unwrap_or_default(),
                 })
                 .collect(),
         }
@@ -79,6 +89,7 @@ impl UsedSkill {
                     mime: text("mime").unwrap_or_default(),
                     size: f.get("size").and_then(Value::as_u64).unwrap_or(0),
                     description: text("description").unwrap_or_default(),
+                    what: text("what").unwrap_or_default(),
                 })
             })
             .collect();
@@ -223,10 +234,13 @@ fn files_text(skill: &UsedSkill) -> String {
             file.mime,
             size_text(file.size)
         ));
-        let description = file.description.trim();
-        if !description.is_empty() {
+        let notes: Vec<&str> = [file.what.trim(), file.description.trim()]
+            .into_iter()
+            .filter(|note| !note.is_empty())
+            .collect();
+        if !notes.is_empty() {
             text.push_str(":\n  ");
-            text.push_str(&description.replace('\n', "\n  "));
+            text.push_str(&notes.join("\n").replace('\n', "\n  "));
         }
     }
     text
@@ -607,6 +621,36 @@ pub fn skill_file_tool() -> Value {
     })
 }
 
+/// The tool that runs a loaded skill's ComfyUI workflow. Its shape never changes with the skills
+/// loaded: a tool list that changed partway through a turn would have the model read its whole
+/// prompt again.
+pub fn image_tool() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": IMAGE_TOOL,
+            "description": "Make pictures with ComfyUI, by running a workflow that a skill you \
+                            have loaded carries: its list of files says which files are \
+                            workflows, and what each slot takes. Give values only for the slots \
+                            you mean to set: the others keep the workflow's own. A seed of -1 \
+                            picks a random one. The pictures are shown to the user in your reply; \
+                            you are told their seed and size.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "skill": {"type": "string", "description": "the skill's name"},
+                    "file": {"type": "string", "description": "the workflow file's name"},
+                    "slots": {
+                        "type": "object",
+                        "description": "a value for each slot to set, by the slot's name",
+                    },
+                },
+                "required": ["skill", "file"],
+            },
+        },
+    })
+}
+
 /// A size as "820 bytes", "14 kB" or "2.3 MB".
 pub fn size_text(bytes: u64) -> String {
     match bytes {
@@ -704,8 +748,12 @@ pub fn used_skill(skill: &UsedSkill, chosen: bool) -> Value {
             .files
             .iter()
             .map(|f| {
-                json!({"name": f.name, "hash": f.hash, "mime": f.mime, "size": f.size,
-                       "description": f.description})
+                let mut file = json!({"name": f.name, "hash": f.hash, "mime": f.mime,
+                                      "size": f.size, "description": f.description});
+                if !f.what.is_empty() {
+                    file["what"] = json!(f.what);
+                }
+                file
             })
             .collect();
         used.insert("files".into(), json!(files));

@@ -64,7 +64,12 @@ function guessMessage(m: Msg): number {
   // the skills it loaded go with it
   const skills =
     m.skills
-      ?.map((s) => s.name + s.text + (s.files ?? []).map((f) => f.name + f.description).join(''))
+      ?.map(
+        (s) =>
+          s.name +
+          s.text +
+          (s.files ?? []).map((f) => f.name + f.description + (f.what ?? '')).join(''),
+      )
       .join('') ?? ''
   // and the code it ran, with the start of what it printed (the server's run_exchange)
   const runs =

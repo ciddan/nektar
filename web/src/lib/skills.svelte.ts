@@ -34,8 +34,9 @@ export const MAX_FILE_DESCRIPTION = 4000
 export interface UsedSkill {
   name: string
   text: string
-  /** the files it carried then, as the model was told of them */
-  files?: SkillFile[]
+  /** the files it carried then, as the model was told of them, with what Nektar recognized each
+   * as ("ComfyUI workflow for generate_image. Slots: …") */
+  files?: (SkillFile & { what?: string })[]
   /** the user chose it, rather than the model */
   chosen?: boolean
 }

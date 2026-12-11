@@ -428,7 +428,7 @@ async fn recognized(State(app): State<Arc<App>>, Path(hash): Path<String>) -> Re
     };
     let answer = match crate::comfy::recognize(&bytes, info.as_deref().map_err(|why| *why)) {
         None => json!({}),
-        Some(Ok(text)) => json!({"recognized": text}),
+        Some(Ok(slots)) => json!({"recognized": format!("ComfyUI workflow: {slots}")}),
         Some(Err(why)) => json!({"warning": why}),
     };
     reply(StatusCode::OK, answer)

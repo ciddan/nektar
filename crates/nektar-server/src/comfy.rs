@@ -486,9 +486,9 @@ fn check_caps(graph: &Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
-/// What a file is, if it is a ComfyUI workflow, for the skill editor: its slots, as ComfyUI says
-/// they take (`info`), or as the file's values suggest when ComfyUI can't be asked (`info` is
-/// why); or what is wrong with it. None for a file that isn't meant as one.
+/// What a file is, if it is a ComfyUI workflow: its slots, as ComfyUI says they take (`info`), or
+/// as the file's values suggest when ComfyUI can't be asked (`info` is why); or what is wrong
+/// with it. None for a file that isn't meant as one.
 pub fn recognize(bytes: &[u8], info: Result<&Value, &str>) -> Option<Result<String, String>> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
     let graph = value.as_object()?;
@@ -504,9 +504,9 @@ pub fn recognize(bytes: &[u8], info: Result<&Value, &str>) -> Option<Result<Stri
     Some(match info {
         Ok(info) => workflow
             .kinds(info)
-            .map(|kinds| format!("ComfyUI workflow: {}", workflow.summary(Some(&kinds)))),
+            .map(|kinds| workflow.summary(Some(&kinds))),
         Err(why) => Ok(format!(
-            "ComfyUI workflow: {} ({why}, so what each slot takes is a guess from the file)",
+            "{} ({why}, so what each slot takes is a guess from the file)",
             workflow.summary(None)
         )),
     })
@@ -1025,7 +1025,7 @@ mod tests {
         let bytes = portrait().to_string();
         let with_info = recognize(bytes.as_bytes(), Ok(&info())).unwrap().unwrap();
         assert!(
-            with_info.starts_with("ComfyUI workflow: seed (whole number, at least 0), steps"),
+            with_info.starts_with("seed (whole number, at least 0), steps"),
             "{with_info}"
         );
         let without = recognize(bytes.as_bytes(), Err("ComfyUI didn't answer"))

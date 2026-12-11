@@ -5,6 +5,7 @@
 //! change is an event for the pages following. A conversation's first reply then has the model
 //! name it. Or a summary alone: "Summarize now", or one for a fork.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -16,15 +17,17 @@ use tokio::sync::watch;
 
 use super::context::{COMPACT_AT, cut_for, guess_messages, guess_tokens, tokens_used};
 use super::request::{
-    InFile, RUN_TOOL, SKILL_FILE_TOOL, SKILL_TOOL, UsedSkill, api_message, api_messages, cut,
-    field_text, run_system, run_tool, sent_from, size_text, skill_exchange, skill_file_tool,
-    skill_text, skill_tool, skills_in, skills_system, system_split, system_text, today, used_skill,
-    web_system, web_tools, with_system_prompt,
+    IMAGE_TOOL, InFile, RUN_TOOL, SKILL_FILE_TOOL, SKILL_TOOL, UsedFile, UsedSkill,
+    WORKFLOW_FOR_IMAGES, api_message, api_messages, cut, field_text, image_tool, run_system,
+    run_tool, sent_from, size_text, skill_exchange, skill_file_tool, skill_text, skill_tool,
+    skills_in, skills_system, system_split, system_text, today, used_skill, web_system, web_tools,
+    with_system_prompt,
 };
 use super::{Kind, Turn, TurnSettings};
+use crate::comfy::{self, JobState, Workflow};
 use crate::responses::SseLines;
 use crate::sandbox::{self, Language, TurnFolder};
-use crate::store::{Message, Skill};
+use crate::store::{Message, Skill, SkillFile};
 use crate::web::WebError;
 use crate::{App, prompt_parts};
 
@@ -306,6 +309,16 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         runs: 0,
     });
     let run_on = coding.is_some();
+    // ComfyUI, where skills' workflows make pictures (not when a reply goes on), and what the
+    // skills' files are to it
+    let comfy = app.comfy_address().filter(|_| !cont);
+    let what = match &comfy {
+        Some(base) => {
+            let files = skills.iter().chain(&chosen).flat_map(|s| &s.files);
+            what_files_are(&app, base, files).await
+        }
+        None => HashMap::new(),
+    };
     let mut messages = api_messages(&history, from, pictures);
     let tool_system: Vec<String> = [
         web_on.then(|| web_system(&today())),
@@ -335,7 +348,7 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     let mut loaded = skills_in(&branch);
     if let Some(chosen) = chosen.filter(|s| !s.name.trim().is_empty() && !s.text.trim().is_empty())
     {
-        let used = UsedSkill::of(&chosen);
+        let used = UsedSkill::of(&chosen, &what);
         reply.set("skills", json!([used_skill(&used, true)]));
         messages.extend(skill_exchange(
             std::slice::from_ref(&used),
@@ -362,8 +375,16 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     // a skill that carries files: one to load, or one loaded
     let files_on =
         skills.iter().any(|s| !s.files.is_empty()) || loaded.iter().any(|s| !s.files.is_empty());
-    let tools_on = web_on || skills_on || run_on || files_on;
-    let max_rounds = MAX_ROUNDS + if run_on { RUN_ROUNDS } else { 0 };
+    // a workflow that runs: in a skill to load, or one loaded
+    let images_on = comfy.is_some()
+        && (what.values().any(|w| w.starts_with(WORKFLOW_FOR_IMAGES))
+            || loaded
+                .iter()
+                .flat_map(|s| &s.files)
+                .any(|f| f.what.starts_with(WORKFLOW_FOR_IMAGES)));
+    let tools_on = web_on || skills_on || run_on || files_on || images_on;
+    let max_rounds =
+        MAX_ROUNDS + if run_on { RUN_ROUNDS } else { 0 } + if images_on { IMAGE_CALLS } else { 0 };
     if tools_on {
         let mut tools: Vec<Value> = Vec::new();
         if web_on {
@@ -374,6 +395,9 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         }
         if files_on {
             tools.push(skill_file_tool());
+        }
+        if images_on {
+            tools.push(image_tool());
         }
         if let Some(coding) = &coding {
             let names =
@@ -405,6 +429,7 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     let mut out_total = 0;
     let mut saw_usage = false;
     let mut searches = 0;
+    let mut images = 0;
     let outcome: Result<(), Stopped> = async {
         if *stop.borrow() {
             return Err(Stopped::ByUser);
@@ -442,9 +467,17 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
             }
             push_message(&mut body, said);
             let searching = live.iter().any(|c| searching_tool(&c.name));
+            // the pictures made this round, for a model that reads them
+            let mut made: Vec<String> = Vec::new();
             for (i, call) in live.iter().enumerate() {
                 let result = if call.name == SKILL_TOOL && skills_on {
-                    use_skill(call, &mut reply, &mut loaded, &skills)
+                    use_skill(call, &mut reply, &mut loaded, &skills, &what)
+                } else if let (IMAGE_TOOL, Some(base)) = (call.name.as_str(), comfy.as_deref()) {
+                    let (answer, pictures) =
+                        generate_image(&app, call, &mut reply, &loaded, base, &mut stop, &mut images)
+                            .await?;
+                    made.extend(pictures);
+                    answer
                 } else if call.name == SKILL_FILE_TOOL && files_on {
                     read_skill_file(&app, call, &mut reply, &loaded).await
                 } else if let (RUN_TOOL, Some(coding)) = (call.name.as_str(), coding.as_mut()) {
@@ -468,6 +501,9 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
                     &mut body,
                     json!({"role": "tool", "tool_call_id": call_id(call, round, i), "name": call.name, "content": result}),
                 );
+            }
+            if pictures && !made.is_empty() {
+                push_message(&mut body, pictures_message(&made));
             }
             if searching {
                 searches += 1;
@@ -934,7 +970,7 @@ fn error_text(bytes: &[u8], status: StatusCode) -> String {
 
 /// Whether a tool is one of web search's: any but the skills' and the sandbox's.
 fn searching_tool(name: &str) -> bool {
-    ![SKILL_TOOL, SKILL_FILE_TOOL, RUN_TOOL].contains(&name)
+    ![SKILL_TOOL, SKILL_FILE_TOOL, RUN_TOOL, IMAGE_TOOL].contains(&name)
 }
 
 /// Most of a skill's text file the model is given, in characters.
@@ -990,6 +1026,26 @@ async fn read_skill_text(
     file: &str,
     loaded: &[UsedSkill],
 ) -> Result<(String, String, String), String> {
+    let (used, carried) = loaded_file(loaded, skill, file)?;
+    let bytes = file_bytes(app, carried).await?;
+    let text = String::from_utf8(bytes)
+        .ok()
+        .filter(|text| !text.contains('\0'))
+        .ok_or_else(|| {
+            format!(
+                "\"{}\" isn't a text file ({}): it can't be read as text.",
+                carried.name, carried.mime
+            )
+        })?;
+    Ok((used.name.clone(), carried.name.clone(), text))
+}
+
+/// A loaded skill and a file it carried then, by their names; or why there is none.
+fn loaded_file<'a>(
+    loaded: &'a [UsedSkill],
+    skill: &str,
+    file: &str,
+) -> Result<(&'a UsedSkill, &'a UsedFile), String> {
     let same = |other: &str| other.trim().to_lowercase() == skill.to_lowercase();
     let Some(used) = loaded.iter().find(|s| same(&s.name)) else {
         return Err(format!(
@@ -1012,19 +1068,257 @@ async fn read_skill_text(
             )
         });
     };
-    let gone = || format!("The file \"{}\" is no longer kept.", carried.name);
-    let path = app.store.attachment_path(&carried.hash).ok_or_else(gone)?;
-    let bytes = tokio::fs::read(&path).await.map_err(|_| gone())?;
-    let text = String::from_utf8(bytes)
-        .ok()
-        .filter(|text| !text.contains('\0'))
-        .ok_or_else(|| {
-            format!(
-                "\"{}\" isn't a text file ({}): it can't be read as text.",
-                carried.name, carried.mime
-            )
-        })?;
-    Ok((used.name.clone(), carried.name.clone(), text))
+    Ok((used, carried))
+}
+
+/// A skill's file, as the store keeps it.
+async fn file_bytes(app: &Arc<App>, file: &UsedFile) -> Result<Vec<u8>, String> {
+    let gone = || format!("The file \"{}\" is no longer kept.", file.name);
+    let path = app.store.attachment_path(&file.hash).ok_or_else(gone)?;
+    tokio::fs::read(&path).await.map_err(|_| gone())
+}
+
+/// What the skills' files are to the model, by hash, for those Nektar recognizes: a ComfyUI
+/// workflow that runs, with its slots, or one that can't, and why.
+async fn what_files_are<'a>(
+    app: &Arc<App>,
+    base: &str,
+    files: impl Iterator<Item = &'a SkillFile>,
+) -> HashMap<String, String> {
+    let json: Vec<&SkillFile> = files
+        .filter(|f| f.mime == "application/json" || f.name.to_lowercase().ends_with(".json"))
+        .collect();
+    let mut what = HashMap::new();
+    if json.is_empty() {
+        return what;
+    }
+    let info = app.comfy.object_info(base).await;
+    let info = info.as_deref().map_err(|_| "ComfyUI didn't answer");
+    for file in json {
+        let Some(path) = app.store.attachment_path(&file.hash) else {
+            continue;
+        };
+        let Ok(bytes) = tokio::fs::read(&path).await else {
+            continue;
+        };
+        let text = match comfy::recognize(&bytes, info) {
+            None => continue,
+            Some(Ok(slots)) => format!("{WORKFLOW_FOR_IMAGES} Slots: {slots}."),
+            Some(Err(why)) => format!("A ComfyUI workflow that can't run: {why}"),
+        };
+        what.insert(file.hash.clone(), text);
+    }
+    what
+}
+
+/// Most workflow runs the model may ask for in one answer, and how long one may take.
+const IMAGE_CALLS: usize = 4;
+const IMAGE_LIMIT: Duration = Duration::from_secs(10 * 60);
+
+/// Runs the workflow a call names, with a step in the reply for it; the pictures are kept in the
+/// store and named on the reply (`files`). Answers what the model is given and the pictures'
+/// hashes; stops the job when the user stops the turn.
+async fn generate_image(
+    app: &Arc<App>,
+    call: &Call,
+    reply: &mut Reply,
+    loaded: &[UsedSkill],
+    base: &str,
+    stop: &mut watch::Receiver<bool>,
+    calls: &mut usize,
+) -> Result<(String, Vec<String>), Stopped> {
+    let args: Value = serde_json::from_str(if call.args.is_empty() {
+        "{}"
+    } else {
+        &call.args
+    })
+    .unwrap_or(Value::Null);
+    let skill = args["skill"].as_str().unwrap_or("").trim().to_owned();
+    let file = args["file"].as_str().unwrap_or("").trim().to_owned();
+    let values = args["slots"].as_object().cloned().unwrap_or_default();
+    let mut steps = reply.field("steps");
+    steps.push(
+        json!({"kind": "image", "skill": skill, "file": file, "slots": values,
+                      "state": "run"}),
+    );
+    let at = steps.len() - 1;
+    reply.set("steps", json!(steps));
+    let mut step = steps[at].clone();
+
+    if *calls >= IMAGE_CALLS {
+        let why = format!(
+            "At most {IMAGE_CALLS} workflow runs an answer: answer now with what you made."
+        );
+        return Ok(failed(reply, at, step, why));
+    }
+    let filled = match fill_workflow(app, base, loaded, &skill, &file, &values).await {
+        Ok(filled) => filled,
+        Err(why) => return Ok(failed(reply, at, step, why)),
+    };
+    *calls += 1;
+    if let Ok((used, carried)) = loaded_file(loaded, &skill, &file) {
+        step["skill"] = json!(used.name);
+        step["file"] = json!(carried.name);
+    }
+    step["slots"] = json!(filled.set);
+    step["state"] = json!("queued");
+    set_step(reply, at, &step);
+    reply.save().await;
+    reply.phase("generating");
+    let started = Instant::now();
+    let id = match app
+        .comfy
+        .submit(base, &filled.graph, &reply.message.id)
+        .await
+    {
+        Ok(id) => id,
+        Err(why) => return Ok(failed(reply, at, step, why)),
+    };
+
+    // follow the job until it ends, and stop it if the user stops the turn
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let waiting = app.comfy.wait(base, &id, IMAGE_LIMIT, move |state| {
+        let _ = tx.send(state.clone());
+    });
+    tokio::pin!(waiting);
+    let made = loop {
+        tokio::select! {
+            made = &mut waiting => break made,
+            Some(state) = rx.recv() => {
+                match state {
+                    JobState::Queued { ahead } => {
+                        step["state"] = json!("queued");
+                        step["ahead"] = json!(ahead);
+                    }
+                    _ => {
+                        step["state"] = json!("running");
+                        step.as_object_mut().expect("an object").remove("ahead");
+                    }
+                }
+                set_step(reply, at, &step);
+                reply.save().await;
+            }
+            _ = stopped(stop) => {
+                app.comfy.cancel(base, &id).await;
+                step["state"] = json!("stopped");
+                step.as_object_mut().expect("an object").remove("ahead");
+                set_step(reply, at, &step);
+                return Err(Stopped::ByUser);
+            }
+        }
+    };
+    let made = match made {
+        Ok(made) => made,
+        Err(why) => return Ok(failed(reply, at, step, why)),
+    };
+    let seconds = started.elapsed().as_secs_f64();
+
+    let mut kept = reply.field("files");
+    let mut hashes = Vec::new();
+    let mut lines = Vec::new();
+    for picture in made {
+        let mime = sandbox::mime_for(&picture.filename);
+        let size = picture.bytes.len();
+        let dimensions = png_size(&picture.bytes);
+        let bytes = picture.bytes;
+        let stored = app.store.run(move |store| store.upload(mime, &bytes)).await;
+        let hash = match stored {
+            Ok(hash) => hash,
+            Err(error) => {
+                eprintln!(
+                    "nektar: keeping {}, from ComfyUI: {error}",
+                    picture.filename
+                );
+                continue;
+            }
+        };
+        kept.push(json!({"name": picture.filename, "hash": hash, "mime": mime, "size": size}));
+        lines.push(match dimensions {
+            Some((width, height)) => format!("- {} ({width}×{height})", picture.filename),
+            None => format!("- {}", picture.filename),
+        });
+        hashes.push(hash);
+    }
+    reply.set("files", json!(kept));
+    step["state"] = json!("ok");
+    step["pictures"] = json!(hashes);
+    step["seconds"] = json!((seconds * 10.0).round() / 10.0);
+    set_step(reply, at, &step);
+    reply.save().await;
+
+    let set: Vec<String> = filled
+        .set
+        .iter()
+        .map(|(name, value)| format!("{name} = {value}"))
+        .collect();
+    let count = match hashes.len() {
+        1 => "1 picture".to_owned(),
+        n => format!("{n} pictures"),
+    };
+    let answer = format!(
+        "Made {count} with {} in {:.0} s, shown to the user in your reply:\n{}\nSlots set: {}.",
+        step["file"].as_str().unwrap_or_default(),
+        seconds,
+        lines.join("\n"),
+        if set.is_empty() {
+            "none".to_owned()
+        } else {
+            set.join(", ")
+        }
+    );
+    Ok((answer, hashes))
+}
+
+/// Sets the reply's step `at`.
+fn set_step(reply: &mut Reply, at: usize, step: &Value) {
+    let mut steps = reply.field("steps");
+    steps[at] = step.clone();
+    reply.set("steps", json!(steps));
+}
+
+/// Marks the reply's step `at` failed, and answers what the model is told.
+fn failed(reply: &mut Reply, at: usize, mut step: Value, why: String) -> (String, Vec<String>) {
+    step["state"] = json!("err");
+    step["err"] = json!(why);
+    set_step(reply, at, &step);
+    (format!("Error: {why}"), Vec::new())
+}
+
+/// A loaded skill's workflow filled in with the values a call gives; or why it can't be.
+async fn fill_workflow(
+    app: &Arc<App>,
+    base: &str,
+    loaded: &[UsedSkill],
+    skill: &str,
+    file: &str,
+    values: &serde_json::Map<String, Value>,
+) -> Result<comfy::Filled, String> {
+    let (_, carried) = loaded_file(loaded, skill, file)?;
+    let bytes = file_bytes(app, carried).await?;
+    let workflow = Workflow::read(&bytes)?;
+    let info = app.comfy.object_info(base).await?;
+    let kinds = workflow.kinds(&info)?;
+    workflow.fill(&kinds, values)
+}
+
+/// A PNG's width and height, from its header.
+fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let header = bytes.get(..24)?;
+    if &header[..8] != b"\x89PNG\r\n\x1a\n" || &header[12..16] != b"IHDR" {
+        return None;
+    }
+    let number = |at: usize| u32::from_be_bytes(header[at..at + 4].try_into().expect("four bytes"));
+    Some((number(16), number(20)))
+}
+
+/// The pictures a round made, for a model that reads pictures to look at: a message of the
+/// user's, as a tool's answer can't carry them in every chat template.
+fn pictures_message(hashes: &[String]) -> Value {
+    let mut content = vec![json!({"type": "text", "text": "The pictures generate_image made:"})];
+    content.extend(hashes.iter().map(|hash| {
+        json!({"type": "image_url", "image_url": {"url": format!("/store/attachments/{hash}")}})
+    }));
+    json!({"role": "user", "content": content})
 }
 
 /// Loads the skill a call names into the reply; answers what the model is given.
@@ -1033,6 +1327,7 @@ fn use_skill(
     reply: &mut Reply,
     loaded: &mut Vec<UsedSkill>,
     skills: &[Skill],
+    what: &HashMap<String, String>,
 ) -> String {
     let args: Value = serde_json::from_str(if call.args.is_empty() {
         "{}"
@@ -1045,7 +1340,7 @@ fn use_skill(
     let earlier = loaded.iter().position(|s| same(&s.name));
     let skill = match (earlier, skills.iter().find(|s| same(&s.name))) {
         // loaded already, as it is now (or since deleted): what the model has stands
-        (Some(k), Some(skill)) if loaded[k].same_as(&UsedSkill::of(skill)) => {
+        (Some(k), Some(skill)) if loaded[k].same_as(&UsedSkill::of(skill, what)) => {
             return format!("The skill \"{name}\" is already loaded: follow its instructions.");
         }
         (Some(_), None) => {
@@ -1063,7 +1358,7 @@ fn use_skill(
         }
         (_, Some(skill)) => skill,
     };
-    let used = UsedSkill::of(skill);
+    let used = UsedSkill::of(skill, what);
     let mut all = reply.field("skills");
     all.push(used_skill(&used, false));
     reply.set("skills", json!(all));

@@ -51,7 +51,7 @@ fn guess_message(m: &Message, pictures: bool) -> u64 {
             let files: String = s
                 .files
                 .iter()
-                .map(|f| f.name.clone() + &f.description)
+                .map(|f| f.name.clone() + &f.description + &f.what)
                 .collect();
             s.name + &s.text + &files
         })

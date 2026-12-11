@@ -897,6 +897,22 @@ struct ComfyState {
     busy: bool,
     vram: u64,
     frees: usize,
+    /// the jobs queued, as sent
+    prompts: Vec<Value>,
+    /// a job queued stays in the queue
+    hold: bool,
+    /// what was taken off the queue, and interrupted
+    deleted: Vec<Value>,
+    interrupted: Vec<Value>,
+}
+
+/// A PNG's first bytes, enough for its size: 64×48.
+fn png_header() -> Vec<u8> {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    png.extend(64u32.to_be_bytes());
+    png.extend(48u32.to_be_bytes());
+    png.extend(b"\x08\x06\0\0\0");
+    png
 }
 
 impl FakeComfy {
@@ -912,12 +928,53 @@ impl FakeComfy {
             .route(
                 "/queue",
                 get(|State(comfy): State<Self>| async move {
-                    let running = if comfy.state.lock().unwrap().busy {
+                    let state = comfy.state.lock().unwrap();
+                    let running = if state.busy {
                         json!([[0, "a-prompt", {}, {}, []]])
                     } else {
                         json!([])
                     };
-                    axum::Json(json!({"queue_running": running, "queue_pending": []}))
+                    let pending: Vec<Value> = if state.hold {
+                        (1..=state.prompts.len())
+                            .map(|n| json!([n, format!("job-{n}"), {}, {}, []]))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    axum::Json(json!({"queue_running": running, "queue_pending": pending}))
+                })
+                .post(|State(comfy): State<Self>, body: String| async move {
+                    let body: Value = serde_json::from_str(&body).unwrap();
+                    comfy.state.lock().unwrap().deleted.push(body);
+                }),
+            )
+            .route(
+                "/prompt",
+                post(|State(comfy): State<Self>, body: String| async move {
+                    let mut state = comfy.state.lock().unwrap();
+                    state.prompts.push(serde_json::from_str(&body).unwrap());
+                    axum::Json(json!({"prompt_id": format!("job-{}", state.prompts.len())}))
+                }),
+            )
+            .route(
+                "/history/{id}",
+                get(|State(comfy): State<Self>, axum::extract::Path(id): axum::extract::Path<String>| async move {
+                    if comfy.state.lock().unwrap().hold {
+                        return axum::Json(json!({}));
+                    }
+                    let images = json!([{"filename": "nektar_00001_.png", "subfolder": "", "type": "output"}]);
+                    let mut history = serde_json::Map::new();
+                    history.insert(id, json!({"status": {"status_str": "success", "completed": true},
+                                              "outputs": {"9": {"images": images}}}));
+                    axum::Json(Value::Object(history))
+                }),
+            )
+            .route("/view", get(|| async { png_header() }))
+            .route(
+                "/interrupt",
+                post(|State(comfy): State<Self>, body: String| async move {
+                    let body: Value = serde_json::from_str(&body).unwrap();
+                    comfy.state.lock().unwrap().interrupted.push(body);
                 }),
             )
             .route(
@@ -5976,4 +6033,215 @@ async fn a_skill_file_is_recognized_as_a_workflow_with_what_its_slots_take() {
     // anything else is nothing in particular
     let hash = upload_file(&nektar, "text/plain", b"blurry").await;
     assert_eq!(recognized(&nektar, hash).await, json!({}));
+}
+
+/// A nektar whose settings name a stand-in ComfyUI, with a skill that carries a workflow:
+/// "Portraits", with portrait.json, whose slot is `prompt`.
+async fn nektar_with_workflow() -> (Nektar, FakeComfy) {
+    let (comfy, _task) = FakeComfy::start().await;
+    let config = format!("[llama_server]\ncomfyui = \"{}\"\n", comfy.url);
+    let nektar = nektar_with(Options {
+        config_file: Some(Box::leak(config.into_boxed_str())),
+        ..Options::default()
+    })
+    .await;
+    let workflow = small_workflow().to_string();
+    let hash = upload_file(&nektar, "application/json", workflow.as_bytes()).await;
+    let skill = json!({"name": "Portraits", "description": "pictures of people",
+        "text": "Write tags.", "updated": 1, "files": [
+            {"name": "portrait.json", "hash": hash, "mime": "application/json",
+             "description": "The portrait workflow."}]});
+    call(
+        &nektar,
+        "PUT",
+        "/store/skills/portraits",
+        Some(skill),
+        &PAGE,
+    )
+    .await;
+    (nektar, comfy)
+}
+
+#[tokio::test]
+async fn the_model_makes_a_picture_with_a_skill_s_workflow() {
+    let (nektar, comfy) = nektar_with_workflow().await;
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    nektar.flm.call_tool(
+        "generate_image",
+        json!({"skill": "portraits", "file": "portrait.json", "slots": {"prompt": "a fox, {\"x\": 1}"}}),
+    );
+    let start = turn_request(
+        "chat",
+        question("q1", None, "A fox, please"),
+        "r1",
+        json!({"model": "qwen3.6-hauhau:35b-a3b", "web": false}),
+    );
+    whole_turn(&nektar, start).await;
+
+    let sent = last_with_tools(&nektar);
+    let tools: Vec<&str> = sent["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(tools, ["use_skill", "read_skill_file", "generate_image"]);
+    let answers = tool_answers(&nektar);
+    // the model is told the file is a workflow, and what its slots take
+    assert!(
+        answers[0].contains(
+            ":\n  ComfyUI workflow for generate_image. Slots: prompt (text).\n  The portrait \
+             workflow."
+        ),
+        "{}",
+        answers[0]
+    );
+    assert_eq!(
+        answers[1],
+        "Made 1 picture with portrait.json in 0 s, shown to the user in your reply:\n\
+         - nektar_00001_.png (64×48)\n\
+         Slots set: prompt = \"a fox, {\\\"x\\\": 1}\"."
+    );
+
+    // ComfyUI ran the file's graph with the slot set, and nothing else changed
+    let prompts = comfy.state.lock().unwrap().prompts.clone();
+    assert_eq!(prompts.len(), 1);
+    let mut expected = small_workflow();
+    expected["6"]["inputs"]["text"] = json!("a fox, {\"x\": 1}");
+    assert_eq!(prompts[0]["prompt"], expected);
+    assert_eq!(prompts[0]["client_id"], "r1");
+
+    // the picture: in the store, on the reply, and a step
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+    let file = &reply["files"][0];
+    assert_eq!(
+        (&file["name"], &file["mime"], &file["size"]),
+        (&json!("nektar_00001_.png"), &json!("image/png"), &json!(29))
+    );
+    let hash = file["hash"].as_str().unwrap();
+    let path = format!("/store/attachments/{hash}");
+    assert_eq!(
+        call(&nektar, "GET", &path, None, &PAGE).await.body,
+        png_header()
+    );
+    let step = &reply["steps"][0];
+    assert_eq!(
+        (&step["kind"], &step["skill"], &step["file"], &step["state"]),
+        (
+            &json!("image"),
+            &json!("Portraits"),
+            &json!("portrait.json"),
+            &json!("ok")
+        ),
+        "{step}"
+    );
+    assert_eq!(step["slots"], json!({"prompt": "a fox, {\"x\": 1}"}));
+    assert_eq!(step["pictures"], json!([hash]));
+
+    // a model that reads pictures is shown them, after the tool's answer
+    let messages = sent["messages"].as_array().unwrap();
+    let shown = messages.last().unwrap();
+    assert_eq!(shown["role"], "user");
+    assert_eq!(
+        shown["content"][0]["text"],
+        "The pictures generate_image made:"
+    );
+    let url = shown["content"][1]["image_url"]["url"].as_str().unwrap();
+    assert!(url.starts_with("data:image/png;base64,"), "{url}");
+}
+
+#[tokio::test]
+async fn a_workflow_run_the_model_asks_for_wrongly_is_refused_with_why() {
+    let (nektar, comfy) = nektar_with_workflow().await;
+    // not loaded yet
+    nektar.flm.call_tool(
+        "generate_image",
+        json!({"skill": "Portraits", "file": "portrait.json"}),
+    );
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    nektar.flm.call_tool(
+        "generate_image",
+        json!({"skill": "Portraits", "file": "portrait.json", "slots": {"cfg": 4}}),
+    );
+    nektar.flm.call_tool(
+        "generate_image",
+        json!({"skill": "Portraits", "file": "portrait.json", "slots": {"prompt": 3}}),
+    );
+    whole_turn(
+        &nektar,
+        turn_request(
+            "chat",
+            question("q1", None, "A fox"),
+            "r1",
+            json!({"model": "qwen3:0.6b", "web": false}),
+        ),
+    )
+    .await;
+    let answers = tool_answers(&nektar);
+    assert_eq!(
+        answers[0],
+        "Error: The skill \"Portraits\" isn't loaded: load it with use_skill first."
+    );
+    assert_eq!(
+        answers[2],
+        "Error: The workflow has no slot \"cfg\". Its slots are prompt."
+    );
+    assert_eq!(answers[3], "Error: The slot prompt takes text.");
+    assert!(
+        comfy.state.lock().unwrap().prompts.is_empty(),
+        "nothing ran"
+    );
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+    let states: Vec<&Value> = reply["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| &s["state"])
+        .collect();
+    assert_eq!(states, [&json!("err"), &json!("err"), &json!("err")]);
+    assert_eq!(reply["files"], Value::Null);
+}
+
+#[tokio::test]
+async fn stopping_the_reply_takes_the_picture_off_comfyui_s_queue() {
+    let (nektar, comfy) = nektar_with_workflow().await;
+    comfy.state.lock().unwrap().hold = true;
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    nektar.flm.call_tool(
+        "generate_image",
+        json!({"skill": "Portraits", "file": "portrait.json"}),
+    );
+    let start = turn_request(
+        "chat",
+        question("q1", None, "A fox"),
+        "r1",
+        json!({"model": "qwen3:0.6b", "web": false}),
+    );
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    let turn = started.json()["turn"].as_str().unwrap().to_owned();
+    // queued, behind nothing
+    let mut queued = Value::Null;
+    for _ in 0..100 {
+        queued = saved_message(&nektar, "chat", "r1").await;
+        if queued["steps"][0]["state"] == "queued" && queued["steps"][0]["ahead"] == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(queued["steps"][0]["state"], "queued", "{queued}");
+
+    let stopped = call(&nektar, "POST", &format!("/turns/{turn}/stop"), None, &PAGE).await;
+    assert_eq!(stopped.status, 204);
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+    assert_eq!(reply["finish"], "aborted");
+    assert_eq!(reply["steps"][0]["state"], "stopped");
+    let state = comfy.state.lock().unwrap();
+    assert_eq!(state.deleted, [json!({"delete": ["job-1"]})]);
+    assert!(state.interrupted.is_empty());
 }
