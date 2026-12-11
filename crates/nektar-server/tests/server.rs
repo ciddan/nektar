@@ -4455,12 +4455,12 @@ async fn the_model_runs_code_on_the_attached_files_and_the_user_gets_what_it_wri
         .find(|t| t["function"]["name"] == "run")
         .expect("the run tool offered");
     let description = tool["function"]["description"].as_str().unwrap();
-    assert!(
-        description
-            .contains("- /work/in/notes.txt: a document the user attached (text/plain, 16 bytes)"),
-        "{description}"
-    );
     assert!(description.contains("Python 3.13 (fake), with Pillow."));
+    let asked = first["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        asked["content"],
+        "What do my notes say?\n\n(In /work/in: notes.txt.)"
+    );
     let system = first["messages"][0]["content"].as_str().unwrap();
     assert!(system.contains("run tool"), "{system}");
     let answered = requests[1]["messages"].as_array().unwrap().last().unwrap();
@@ -4501,19 +4501,9 @@ async fn the_model_runs_code_on_the_attached_files_and_the_user_gets_what_it_wri
         .into_iter()
         .rfind(|r| r["messages"].as_array().unwrap().last().unwrap()["content"] == "And now?")
         .unwrap();
-    let tool = sent["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["function"]["name"] == "run")
-        .unwrap();
-    let description = tool["function"]["description"].as_str().unwrap();
-    assert!(
-        description.contains(
-            "- /work/in/answer.txt: a file your code wrote in an earlier answer (text/plain, 2 bytes)"
-        ),
-        "{description}"
-    );
+    // the tools as they were, for the model to go on from what it has read: the file written
+    // named with the run that wrote it
+    assert_eq!(sent["tools"], first["tools"]);
     let messages = sent["messages"].as_array().unwrap();
     let ran = messages
         .iter()
@@ -4525,7 +4515,8 @@ async fn the_model_runs_code_on_the_attached_files_and_the_user_gets_what_it_wri
     );
     assert_eq!(
         messages[ran + 1]["content"],
-        "Exit code 0.\n\nOutput:\nThe NPU is fast.\n\n\nIt wrote: answer.txt."
+        "Exit code 0.\n\nOutput:\nThe NPU is fast.\n\n\nIt wrote: answer.txt.\n\nLater code \
+         finds them in /work/in: answer.txt."
     );
     assert_eq!(messages[ran + 2]["content"], "Hello there!");
 }

@@ -245,20 +245,44 @@ fn made_pictures(m: &Message) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
+/// The conversation's files in the sandbox: each one's name in `/work/in`, by its hash.
+pub type InPaths = HashMap<String, String>;
+
+/// The names in `/work/in` of the files message `m` brought, each once.
+fn in_names_of<'a>(m: &Message, in_paths: &'a InPaths) -> Vec<&'a str> {
+    let mut names: Vec<&str> = Vec::new();
+    for file in list(m, "files") {
+        if let Some(name) = file["hash"].as_str().and_then(|hash| in_paths.get(hash))
+            && !names.contains(&name.as_str())
+        {
+            names.push(name);
+        }
+    }
+    names
+}
+
 /// One message as the request sends it. Its pictures go by their address in the store, which
 /// the chat route makes into data, and only to a model that reads them (`pictures`); the text
-/// names them, for the model to hand one to a workflow.
-pub fn api_message(m: &Message, pictures: bool) -> Value {
+/// names them, for the model to hand one to a workflow. A question's files are named as the
+/// sandbox has them (`in_paths`): here, where they came, and not in the run tool, whose
+/// description goes at the top of the prompt, where a change makes the model read it all again.
+pub fn api_message(m: &Message, pictures: bool, in_paths: &InPaths) -> Value {
     let images: Vec<&str> = list(m, "images").iter().filter_map(Value::as_str).collect();
     let mut text = message_text(m);
-    if m.role == "user" && !images.is_empty() {
-        let labels: Vec<String> = images.iter().map(|hash| picture_label(hash)).collect();
-        let line = format!("(Attached: {}.)", labels.join(", "));
+    let mut add = |line: String| {
         text = if text.is_empty() {
             line
         } else {
             format!("{text}\n\n{line}")
         };
+    };
+    if m.role == "user" && !images.is_empty() {
+        let labels: Vec<String> = images.iter().map(|hash| picture_label(hash)).collect();
+        add(format!("(Attached: {}.)", labels.join(", ")));
+    }
+    let names = in_names_of(m, in_paths);
+    if m.role == "user" && !names.is_empty() {
+        add(format!("(In /work/in: {}.)", names.join(", ")));
     }
     let content = if pictures && !images.is_empty() {
         let mut parts = Vec::new();
@@ -371,19 +395,37 @@ pub fn changed_skill_exchange(skills: &[UsedSkill], key: &str) -> Vec<Value> {
 }
 
 /// Messages as a request sends them; `first`: the position of `messages[0]` in its branch.
-pub fn api_messages(messages: &[Message], first: usize, pictures: bool) -> Vec<Value> {
+pub fn api_messages(
+    messages: &[Message],
+    first: usize,
+    pictures: bool,
+    in_paths: &InPaths,
+) -> Vec<Value> {
     let mut out = Vec::new();
     for (k, m) in messages.iter().enumerate() {
         let skills = skills_of(m);
         if m.role == "assistant" && !skills.is_empty() {
             out.extend(skill_exchange(&skills, &(first + k).to_string()));
         }
-        // and the code it ran and the pictures it made, so the model knows what it did
+        // and the code it ran and the pictures it made, so the model knows what it did; the
+        // last tool answer says where later code finds the files they gave, not the answer,
+        // whose words the model would copy
         if m.role == "assistant" {
-            out.extend(run_exchange(m, &(first + k).to_string()));
-            out.extend(image_exchange(m, &(first + k).to_string()));
+            let mut exchange = run_exchange(m, &(first + k).to_string());
+            exchange.extend(image_exchange(m, &(first + k).to_string()));
+            let names = in_names_of(m, in_paths);
+            if let Some(last) = exchange.iter_mut().rfind(|e| e["role"] == "tool")
+                && !names.is_empty()
+            {
+                let content = last["content"].as_str().unwrap_or_default();
+                last["content"] = json!(format!(
+                    "{content}\n\nLater code finds them in /work/in: {}.",
+                    names.join(", ")
+                ));
+            }
+            out.extend(exchange);
         }
-        out.push(api_message(m, pictures));
+        out.push(api_message(m, pictures, in_paths));
     }
     join_neighbours(out)
 }
@@ -539,49 +581,17 @@ pub fn skills_system(skills: &[Skill]) -> String {
 /// The tool that runs code in the sandbox.
 pub const RUN_TOOL: &str = "run";
 
-/// A file the user attached, as code finds it in the sandbox.
-pub struct InFile {
-    /// its name in `/work/in`
-    pub name: String,
-    pub mime: String,
-    pub size: u64,
-    /// written by code in an earlier answer
-    pub written: bool,
-}
-
-/// The run tool, described for this turn: the sandbox, what it has (`inventory`), and the
-/// turn's files.
-pub fn run_tool(inventory: &str, files: &[InFile]) -> Value {
+pub fn run_tool(inventory: &str) -> Value {
     let limit = crate::sandbox::TIME_LIMIT.as_secs();
-    let listed: Vec<String> = files
-        .iter()
-        .map(|file| {
-            let kind = format!("{}, {}", file.mime, size_text(file.size));
-            let what = if file.written {
-                format!("a file your code wrote in an earlier answer ({kind})")
-            } else if file.mime.starts_with("image/") {
-                format!("a picture the user attached ({kind}); you were shown it, scaled down")
-            } else {
-                format!("a document the user attached ({kind}); you were given its text")
-            };
-            format!("- /work/in/{}: {what}", file.name)
-        })
-        .collect();
-    let attached = if listed.is_empty() {
-        "There are no files in /work/in: the user has attached none.".to_owned()
-    } else {
-        format!(
-            "The conversation's files, read-only, as they were attached or written:\n{}",
-            listed.join("\n")
-        )
-    };
     let max_files = crate::sandbox::MAX_FILES;
     let description = format!(
         "Run Python 3 or a bash script in a sandbox: a container of its own, with no network, so \
          nothing can be downloaded or installed. Each run starts afresh in /work and may take at \
          most {limit} seconds and 1 GB of memory. You get the exit code and what it prints, cut \
          at 64 KB each; print what you need to see.\n\n\
-         {attached}\n\n\
+         /work/in holds the conversation's files, read-only: those the user attached, the \
+         pictures made for it, and the files code wrote in earlier answers. The message each \
+         came with names it there, as \"(In /work/in: photo.png.)\".\n\n\
          Write files for the user to /work/out: they are given to the user to download, and the \
          answer's later runs find them there. At most {max_files} files, 50 MB in all.\n\n\
          The sandbox has:\n{inventory}"
@@ -955,7 +965,7 @@ mod tests {
             message("assistant", "Done.", json!({"steps": steps})),
             message("user", "Thanks", json!({})),
         ];
-        let sent = api_messages(&branch, 4, false);
+        let sent = api_messages(&branch, 4, false, &InPaths::new());
         let roles: Vec<&str> = sent.iter().map(|m| m["role"].as_str().unwrap()).collect();
         assert_eq!(
             roles,
@@ -1087,7 +1097,7 @@ mod tests {
         );
 
         // a later turn has the run replayed, with the pictures' labels and the slots as set
-        let sent = api_messages(&branch, 0, false);
+        let sent = api_messages(&branch, 0, false, &InPaths::new());
         assert_eq!(sent[0]["content"], "a fox\n\n(Attached: picture aaaaaa.)");
         assert_eq!(
             sent[1]["tool_calls"][0]["function"],
@@ -1104,6 +1114,64 @@ mod tests {
     }
 
     #[test]
+    fn the_files_a_message_brought_are_named_where_the_sandbox_has_them() {
+        let file = |name: &str, hash: &str| json!({"name": name, "hash": hash});
+        let branch = [
+            message(
+                "user",
+                "What's in these?",
+                json!({"files": [file("notes.md", "n1"), file("photo.png", "p1")]}),
+            ),
+            message(
+                "assistant",
+                "Done.",
+                json!({
+                    "steps": [{"kind": "run", "language": "python", "code": "x", "state": "ok",
+                               "exit": 0, "stdout": "", "files": ["chart.png"]}],
+                    "files": [file("chart.png", "c1")],
+                }),
+            ),
+            message(
+                "user",
+                "And this?",
+                json!({"files": [file("notes.md", "n2")]}),
+            ),
+        ];
+        let in_paths: InPaths = [
+            ("n1", "notes.md"),
+            ("p1", "photo.png"),
+            ("c1", "chart.png"),
+            ("n2", "notes (2).md"),
+        ]
+        .into_iter()
+        .map(|(hash, name)| (hash.to_owned(), name.to_owned()))
+        .collect();
+        let sent = api_messages(&branch, 0, false, &in_paths);
+        assert_eq!(
+            sent[0]["content"],
+            "What's in these?\n\n(In /work/in: notes.md, photo.png.)"
+        );
+        // an answer's, in what its tools gave, not in its words
+        assert_eq!(sent[1]["tool_calls"][0]["function"]["name"], RUN_TOOL);
+        assert!(
+            sent[2]["content"]
+                .as_str()
+                .unwrap()
+                .ends_with("\n\nLater code finds them in /work/in: chart.png."),
+            "{}",
+            sent[2]["content"]
+        );
+        assert_eq!(sent[3]["content"], "Done.");
+        assert_eq!(
+            sent[4]["content"],
+            "And this?\n\n(In /work/in: notes (2).md.)"
+        );
+        // without the sandbox, nothing is said of it
+        let plain = api_messages(&branch, 0, false, &InPaths::new());
+        assert_eq!(plain[0]["content"], "What's in these?");
+    }
+
+    #[test]
     fn documents_go_before_the_text_and_pictures_only_to_a_model_that_reads_them() {
         let m = message(
             "user",
@@ -1114,14 +1182,14 @@ mod tests {
         let text = "Attached document \"a.pdf\" (2 pages):\n\nHello\n\n---\n\nWhat is \
                     this?\n\n(Attached: picture abc.)";
         assert_eq!(
-            api_messages(std::slice::from_ref(&m), 0, true),
+            api_messages(std::slice::from_ref(&m), 0, true, &InPaths::new()),
             [json!({"role": "user", "content": [
                 {"type": "text", "text": text},
                 {"type": "image_url", "image_url": {"url": "/store/attachments/abc"}},
             ]})]
         );
         assert_eq!(
-            api_messages(&[m], 0, false),
+            api_messages(&[m], 0, false, &InPaths::new()),
             [json!({"role": "user", "content": text})]
         );
     }
@@ -1137,7 +1205,7 @@ mod tests {
                 json!({"reasoning": "hm", "skills": [{"name": "S", "text": "do it"}]}),
             ),
         ];
-        let sent = api_messages(&branch, 4, false);
+        let sent = api_messages(&branch, 4, false, &InPaths::new());
         assert_eq!(sent[0], json!({"role": "user", "content": "one\n\ntwo"}));
         assert_eq!(sent[1]["tool_calls"][0]["id"], "call_skill_6_0");
         assert_eq!(sent[2]["role"], "tool");

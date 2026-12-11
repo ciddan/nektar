@@ -17,7 +17,7 @@ use tokio::sync::watch;
 
 use super::context::{COMPACT_AT, cut_for, guess_messages, guess_tokens, tokens_used};
 use super::request::{
-    IMAGE_TOOL, InFile, LABEL_LENGTH, Picture, RUN_TOOL, SKILL_FILE_TOOL, SKILL_TOOL, UsedFile,
+    IMAGE_TOOL, InPaths, LABEL_LENGTH, Picture, RUN_TOOL, SKILL_FILE_TOOL, SKILL_TOOL, UsedFile,
     UsedSkill, WORKFLOW_FOR_IMAGES, api_message, api_messages, branch_pictures,
     changed_skill_exchange, changed_skill_text, count_pictures, cut, field_text, image_tool,
     load_skill, picture_label, run_system, run_tool, sent_from, size_text, skill_exchange,
@@ -82,8 +82,6 @@ pub struct Attached {
     pub hash: String,
     /// where the store keeps it
     pub path: PathBuf,
-    pub mime: String,
-    pub size: u64,
     /// written by code in an earlier answer, not attached
     pub written: bool,
 }
@@ -320,7 +318,20 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         }
         None => HashMap::new(),
     };
-    let mut messages = api_messages(&history, from, pictures);
+    // where the code finds each of the conversation's files, named with the message it came with
+    let in_paths: InPaths = match &coding {
+        Some(coding) => {
+            let originals = &coding.sandboxed.originals;
+            let names = sandbox::in_names(originals.iter().map(|o| o.name.as_str()));
+            originals
+                .iter()
+                .map(|o| o.hash.clone())
+                .zip(names)
+                .collect()
+        }
+        None => InPaths::new(),
+    };
+    let mut messages = api_messages(&history, from, pictures, &in_paths);
     let tool_system: Vec<String> = [
         web_on.then(|| web_system(&today())),
         skills_on.then(|| skills_system(&skills)),
@@ -427,19 +438,7 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
             tools.push(image_tool());
         }
         if let Some(coding) = &coding {
-            let names =
-                sandbox::in_names(coding.sandboxed.originals.iter().map(|o| o.name.as_str()));
-            let files: Vec<InFile> = names
-                .into_iter()
-                .zip(&coding.sandboxed.originals)
-                .map(|(name, original)| InFile {
-                    name,
-                    mime: original.mime.clone(),
-                    size: original.size,
-                    written: original.written,
-                })
-                .collect();
-            tools.push(run_tool(&coding.sandboxed.inventory, &files));
+            tools.push(run_tool(&coding.sandboxed.inventory));
         }
         body["tools"] = json!(tools);
         body["tool_choice"] = json!("auto");
@@ -646,7 +645,7 @@ async fn write_summary(
     } else {
         SUMMARIZE_AGAIN
     };
-    let mut messages = api_messages(&older[start..], 0, summarize.pictures);
+    let mut messages = api_messages(&older[start..], 0, summarize.pictures, &InPaths::new());
     messages.push(json!({"role": "user", "content": format!("{SUMMARIZE}{again}")}));
     let body = json!({
         "model": summarize.model,
@@ -731,8 +730,8 @@ async fn name_conversation(
         return None;
     }
     let messages = vec![
-        api_message(question, false),
-        api_message(reply, false),
+        api_message(question, false, &InPaths::new()),
+        api_message(reply, false, &InPaths::new()),
         json!({"role": "user", "content": TITLE}),
     ];
     let system = system_text(
@@ -1965,7 +1964,7 @@ fn stats(last: &Round, clock: &Clock, out_total: Option<u64>, from: usize) -> Va
 mod tests {
     use super::{Picture, clean_title, cut, find_picture, run_answer};
     use crate::sandbox::{OutFile, Run};
-    use crate::turns::request::{InFile, run_tool};
+    use crate::turns::request::run_tool;
     use serde_json::{Value, json};
 
     #[test]
@@ -2009,46 +2008,13 @@ mod tests {
     }
 
     #[test]
-    fn the_run_tool_says_what_each_file_is() {
-        let files = [
-            InFile {
-                name: "photo.png".into(),
-                mime: "image/png".into(),
-                size: 2_345_678,
-                written: false,
-            },
-            InFile {
-                name: "notes (2).md".into(),
-                mime: "text/markdown".into(),
-                size: 14_200,
-                written: false,
-            },
-            InFile {
-                name: "chart.png".into(),
-                mime: "image/png".into(),
-                size: 291,
-                written: true,
-            },
-        ];
-        let tool = run_tool("Python 3.13.", &files);
+    fn the_run_tool_is_the_same_whatever_files_the_conversation_has() {
+        // the files are named with their messages: the tools go at the top of the prompt, and a
+        // change there has the model read the whole conversation again
+        let tool = run_tool("Python 3.13.");
         let description = tool["function"]["description"].as_str().unwrap();
-        assert!(description.contains(
-            "read-only, as they were attached or written:\n\
-             - /work/in/photo.png: a picture the user attached (image/png, 2.3 MB); you were \
-             shown it, scaled down\n\
-             - /work/in/notes (2).md: a document the user attached (text/markdown, 14 kB); you \
-             were given its text\n\
-             - /work/in/chart.png: a file your code wrote in an earlier answer (image/png, 291 \
-             bytes)\n"
-        ));
+        assert!(description.contains("as \"(In /work/in: photo.png.)\""));
         assert!(description.ends_with("The sandbox has:\nPython 3.13."));
-        let none = run_tool("Python 3.13.", &[]);
-        assert!(
-            none["function"]["description"]
-                .as_str()
-                .unwrap()
-                .contains("There are no files in /work/in: the user has attached none.")
-        );
     }
 
     #[test]

@@ -308,8 +308,6 @@ fn originals_in(store: &crate::store::Store, branch: &[Message]) -> Vec<run::Att
             name: name.to_owned(),
             hash: hash.to_owned(),
             path,
-            mime: text("mime").to_owned(),
-            size: file.get("size").and_then(Value::as_u64).unwrap_or(0),
             written,
         };
         match originals
