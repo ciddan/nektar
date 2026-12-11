@@ -49,6 +49,7 @@ then 1, which makes 5 much easier to do in steps.
 |---|--------------|--------------------|
 | 3 | HTML responses carry `frame-ancestors 'none'; object-src 'none'; base-uri 'none'` and `Referrer-Policy: no-referrer`; every page file carries `nosniff` (`page.rs`). The reply preview still runs its scripts, in Chromium and in the desktop app's WebKitGTK. | `script-src 'self'`, which needs the preview moved off `srcdoc` |
 | 4 | The page-only routes sit in one router behind `guards::require_page` (`routes.rs`, `page_only`); the 30 hand-written checks and the handler parameters that served them are gone. The rules are the same as before, by method. A test lists every such route and checks it refuses others. | Requiring the page's header on reads (the fourth security point), which changes the documented API and the two `EventSource` streams |
+| 9 | A sandbox container's label carries a hash of the data folder's sandbox path (`nektar-sandbox=<hash>`, `sandbox.rs`), and a starting server removes only those with its own. | Containers an older build left behind carry the bare label and are no longer removed; each ends by itself within its 30-second limit |
 
 ## What was run
 

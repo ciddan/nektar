@@ -29,7 +29,8 @@ use tokio::sync::Semaphore;
 
 /// The image, its number raised when deploy/sandbox changes.
 pub const IMAGE: &str = "localhost/nektar-sandbox:1";
-/// marks the containers nektar starts, to find those left behind
+/// marks the containers nektar starts, to find those left behind: the label's name, whose value
+/// says which server's they are (`Sandbox::label`)
 const LABEL: &str = "nektar-sandbox";
 /// the build context, as nektar was built with it
 const CONTEXT: [(&str, &str); 3] = [
@@ -86,6 +87,8 @@ pub struct Sandbox {
     podman: Option<PathBuf>,
     /// where the turns' folders are
     root: PathBuf,
+    /// what its containers are labelled with: `nektar-sandbox=<its folder's hash>`
+    label: String,
     time_limit: Duration,
     build: Mutex<Build>,
     /// what the image has, once read from it
@@ -193,10 +196,18 @@ impl Drop for TurnFolder {
     }
 }
 
+/// The label of the containers started by a server whose turns' folders are in `root`: the
+/// same for each server with that data folder, and for no other.
+fn label_for(root: &Path) -> String {
+    let hash = Sha256::digest(root.as_os_str().as_encoded_bytes());
+    format!("{LABEL}={}", &hex::encode(hash)[..16])
+}
+
 impl Sandbox {
     pub fn new(podman: Option<PathBuf>, root: PathBuf) -> Self {
         Sandbox {
             podman,
+            label: label_for(&root),
             root,
             time_limit: TIME_LIMIT,
             build: Mutex::default(),
@@ -352,7 +363,9 @@ impl Sandbox {
         }
     }
 
-    /// Removes the turns' folders and the containers a server before this one left.
+    /// Removes the turns' folders and the containers a server before this one left: one with
+    /// this data folder, as another Nektar running beside this one (a debug build beside the
+    /// installed app) has containers of its own, which may be running code now.
     pub async fn clean_up(&self) {
         let root = self.root.clone();
         let removed = tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&root) {
@@ -366,7 +379,7 @@ impl Sandbox {
         let Ok(mut command) = self.podman() else {
             return;
         };
-        let filter = format!("label={LABEL}");
+        let filter = format!("label={}", self.label);
         let Ok(listed) = command
             .args(["ps", "--all", "--quiet", "--filter", &filter])
             .output()
@@ -453,7 +466,7 @@ impl Sandbox {
         let mount = |from: PathBuf, to: &str| format!("{}:{to}:ro,z", from.display());
         command
             .args(["run", "--rm", "--interactive", "--name", &name])
-            .arg(format!("--label={LABEL}"))
+            .arg(format!("--label={}", self.label))
             .args(["--network=none", "--read-only"])
             .args(["--tmpfs", "/tmp:rw,size=256m,mode=1777"])
             .args(["--tmpfs", &format!("/work/out:rw,size={OUT_MB}m,mode=1777")])
@@ -967,7 +980,7 @@ mod tests {
             "--memory=1g",
             "--cpus=2",
             "--pids-limit=256",
-            "--label=nektar-sandbox",
+            &format!("--label={}", fake.sandbox.label),
             "--tmpfs /work/out:rw,size=50m,mode=1777",
             "-e NEKTAR_TIME=28",
         ] {
@@ -1124,11 +1137,24 @@ mod tests {
         fs::write(fake.state("leftovers"), "abc123\ndef456\n").unwrap();
         fake.sandbox.clean_up().await;
         assert!(!path.exists());
-        assert!(
-            fake.log()
-                .lines()
-                .any(|line| line == "rm --force abc123 def456")
-        );
+        let log = fake.log();
+        assert!(log.lines().any(|line| line == "rm --force abc123 def456"));
+        // only its own: those labelled as this server's runs are
+        let listed = log.lines().find(|line| line.starts_with("ps ")).unwrap();
+        let own = format!("--filter label={}", fake.sandbox.label);
+        assert!(listed.ends_with(&own), "{listed}");
+    }
+
+    #[test]
+    fn each_data_folder_s_containers_are_labelled_apart() {
+        let label = |root: &str| Sandbox::new(None, PathBuf::from(root)).label;
+        let installed = label("/home/me/.local/share/nektar/sandbox");
+        assert_eq!(installed, label("/home/me/.local/share/nektar/sandbox"));
+        assert_ne!(installed, label("/src/nektar/.dev-data/sandbox"));
+        let (name, value) = installed.split_once('=').unwrap();
+        assert_eq!(name, "nektar-sandbox");
+        assert_eq!(value.len(), 16);
+        assert!(value.chars().all(|c| c.is_ascii_hexdigit()), "{value}");
     }
 
     /// The real image under the machine's own Podman, built first (deploy/sandbox): only when
