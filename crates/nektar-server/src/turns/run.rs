@@ -23,6 +23,7 @@ use super::request::{
     skill_file_tool, skill_text, skill_tool, skills_in, skills_system, system_split, system_text,
     today, used_skill, web_system, web_tools, with_system_prompt,
 };
+use super::steps::{ImageStep, Ran, ReadStep, RunStep, State, Step, WebKind, WebStep};
 use super::{End, Kind, Phase, Turn, TurnEvent, TurnSettings};
 use crate::App;
 use crate::chat::{self, ChatEvent, ChatStream, Load, Own};
@@ -152,10 +153,12 @@ impl Reply {
     }
 
     fn add_reasoning(&mut self, text: &str) {
-        let reasoning = format!("{}{text}", self.reasoning());
-        self.message
-            .body
-            .insert("reasoning".into(), json!(reasoning));
+        match self.message.body.get_mut("reasoning") {
+            Some(Value::String(reasoning)) => reasoning.push_str(text),
+            _ => {
+                self.message.body.insert("reasoning".into(), json!(text));
+            }
+        }
         self.turn.emit(TurnEvent::Reasoning { text });
     }
 
@@ -173,6 +176,21 @@ impl Reply {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// Adds a step to the reply, and answers where it is.
+    fn add_step(&mut self, step: &impl Step) -> usize {
+        let mut steps = self.field("steps");
+        steps.push(json!(step));
+        self.set("steps", json!(steps));
+        steps.len() - 1
+    }
+
+    /// Sets the reply's step `at`, as it is now.
+    fn set_step(&mut self, at: usize, step: &impl Step) {
+        let mut steps = self.field("steps");
+        steps[at] = json!(step);
+        self.set("steps", json!(steps));
     }
 
     async fn save(&mut self) {
@@ -1024,27 +1042,34 @@ async fn read_skill_file(
     let skill_name = args["skill"].as_str().unwrap_or("").trim().to_owned();
     let file_name = args["file"].as_str().unwrap_or("").trim().to_owned();
     let read = read_skill_text(app, &skill_name, &file_name, loaded).await;
-    let mut step = json!({"kind": "read", "skill": skill_name, "file": file_name});
-    let answer = match read {
+    let (step, answer) = match read {
         Ok((skill, file, text)) => {
-            step["skill"] = json!(skill);
-            step["file"] = json!(file);
-            step["state"] = json!("ok");
-            step["chars"] = json!(text.chars().count());
-            format!(
+            let answer = format!(
                 "The file \"{file}\" of the skill \"{skill}\":\n\n{}",
                 cut(&text, SKILL_FILE_TEXT)
-            )
+            );
+            let step = ReadStep {
+                skill,
+                file,
+                state: State::Ok,
+                err: None,
+                chars: Some(text.chars().count()),
+            };
+            (step, answer)
         }
         Err(why) => {
-            step["state"] = json!("err");
-            step["err"] = json!(why);
-            format!("Error: {why}")
+            let answer = format!("Error: {why}");
+            let step = ReadStep {
+                skill: skill_name,
+                file: file_name,
+                state: State::Err,
+                err: Some(why),
+                chars: None,
+            };
+            (step, answer)
         }
     };
-    let mut steps = reply.field("steps");
-    steps.push(step);
-    reply.set("steps", json!(steps));
+    reply.add_step(&step);
     reply.save().await;
     answer
 }
@@ -1167,14 +1192,20 @@ async fn generate_image(
     let skill = args["skill"].as_str().unwrap_or("").trim().to_owned();
     let file = args["file"].as_str().unwrap_or("").trim().to_owned();
     let values = args["slots"].as_object().cloned().unwrap_or_default();
-    let mut steps = reply.field("steps");
-    steps.push(
-        json!({"kind": "image", "skill": skill, "file": file, "slots": values,
-                      "state": "run"}),
-    );
-    let at = steps.len() - 1;
-    reply.set("steps", json!(steps));
-    let mut step = steps[at].clone();
+    let mut step = ImageStep {
+        skill: skill.clone(),
+        file: file.clone(),
+        slots: values.clone(),
+        state: State::Run,
+        ahead: None,
+        node: None,
+        progress: None,
+        started: None,
+        seconds: None,
+        pictures: None,
+        err: None,
+    };
+    let at = reply.add_step(&step);
 
     if images.runs >= IMAGE_CALLS {
         let why = format!(
@@ -1189,13 +1220,13 @@ async fn generate_image(
         };
     images.runs += 1;
     if let Ok((used, carried)) = loaded_file(loaded, &skill, &file) {
-        step["skill"] = json!(used.name);
-        step["file"] = json!(carried.name);
+        step.skill = used.name.clone();
+        step.file = carried.name.clone();
     }
-    step["slots"] = json!(filled.set);
-    step["state"] = json!("queued");
-    step["started"] = json!(crate::store::now_ms());
-    set_step(reply, at, &step);
+    step.slots = filled.set.clone();
+    step.state = State::Queued;
+    step.started = Some(crate::store::now_ms());
+    reply.set_step(at, &step);
     reply.save().await;
     reply.phase(Phase::Generating);
     let started = Instant::now();
@@ -1230,17 +1261,17 @@ async fn generate_image(
             Some(state) = rx.recv() => {
                 match state {
                     // (the websocket said it is running: a poll from before can't say otherwise)
-                    JobState::Queued { .. } if step.get("node").is_some() => continue,
+                    JobState::Queued { .. } if step.node.is_some() => continue,
                     JobState::Queued { ahead } => {
-                        step["state"] = json!("queued");
-                        step["ahead"] = json!(ahead);
+                        step.state = State::Queued;
+                        step.ahead = Some(ahead);
                     }
                     _ => {
-                        step["state"] = json!("running");
-                        forget(&mut step, &["ahead"]);
+                        step.state = State::Running;
+                        step.ahead = None;
                     }
                 }
-                set_step(reply, at, &step);
+                reply.set_step(at, &step);
                 reply.save().await;
             }
             Some((job, progress)) = next_progress(&mut following) => {
@@ -1254,19 +1285,19 @@ async fn generate_image(
                     }
                     continue;
                 }
-                step["state"] = json!("running");
-                forget(&mut step, &["ahead"]);
+                step.state = State::Running;
+                step.ahead = None;
                 match progress {
                     comfy::Progress::Node(node) => {
-                        step["node"] = json!(comfy::node_name(&filled.graph, &node));
-                        forget(&mut step, &["progress"]);
+                        step.node = Some(comfy::node_name(&filled.graph, &node));
+                        step.progress = None;
                     }
-                    comfy::Progress::Steps { done, of } => step["progress"] = json!([done, of]),
+                    comfy::Progress::Steps { done, of } => step.progress = Some([done, of]),
                     comfy::Progress::Preview(_) => {}
                 }
-                set_step(reply, at, &step);
+                reply.set_step(at, &step);
                 // a node is news to a page that reloads; a step of one is soon old
-                if step.get("progress").is_none() {
+                if step.progress.is_none() {
                     reply.save().await;
                 } else {
                     reply.save_in_time().await;
@@ -1275,16 +1306,16 @@ async fn generate_image(
             _ = stopped(stop) => {
                 reply.turn.show_preview(None);
                 app.comfy.cancel(base, &id).await;
-                step["state"] = json!("stopped");
-                forget(&mut step, &["ahead", "node", "progress"]);
-                set_step(reply, at, &step);
+                step.state = State::Stopped;
+                step.no_longer_running();
+                reply.set_step(at, &step);
                 return Err(Stopped::ByUser);
             }
         }
     };
     drop(following);
     reply.turn.show_preview(None);
-    forget(&mut step, &["ahead", "node", "progress"]);
+    step.no_longer_running();
     let made = match made {
         Ok(made) => made,
         Err(why) => return Ok(failed(reply, at, step, why)),
@@ -1327,10 +1358,10 @@ async fn generate_image(
         hash: hash.clone(),
         name: None,
     }));
-    step["state"] = json!("ok");
-    step["pictures"] = json!(hashes);
-    step["seconds"] = json!((seconds * 10.0).round() / 10.0);
-    set_step(reply, at, &step);
+    step.state = State::Ok;
+    step.pictures = Some(hashes.clone());
+    step.seconds = Some((seconds * 10.0).round() / 10.0);
+    reply.set_step(at, &step);
     reply.save().await;
 
     let set: Vec<String> = filled
@@ -1341,7 +1372,7 @@ async fn generate_image(
     let count = count_pictures(hashes.len());
     let answer = format!(
         "Made {count} with {} in {:.0} s, shown to the user in your reply:\n{}\nSlots set: {}.",
-        step["file"].as_str().unwrap_or_default(),
+        step.file,
         seconds,
         lines.join("\n"),
         if set.is_empty() {
@@ -1379,28 +1410,13 @@ async fn next_progress(
     std::future::pending().await
 }
 
-/// Takes fields off a step that no longer hold.
-fn forget(step: &mut Value, fields: &[&str]) {
-    if let Some(step) = step.as_object_mut() {
-        for field in fields {
-            step.remove(*field);
-        }
-    }
-}
-
-/// Sets the reply's step `at`.
-fn set_step(reply: &mut Reply, at: usize, step: &Value) {
-    let mut steps = reply.field("steps");
-    steps[at] = step.clone();
-    reply.set("steps", json!(steps));
-}
-
 /// Marks the reply's step `at` failed, and answers what the model is told.
-fn failed(reply: &mut Reply, at: usize, mut step: Value, why: String) -> (String, Vec<String>) {
-    step["state"] = json!("err");
-    step["err"] = json!(why);
-    set_step(reply, at, &step);
-    (format!("Error: {why}"), Vec::new())
+fn failed(reply: &mut Reply, at: usize, mut step: ImageStep, why: String) -> (String, Vec<String>) {
+    let answer = format!("Error: {why}");
+    step.state = State::Err;
+    step.err = Some(why);
+    reply.set_step(at, &step);
+    (answer, Vec::new())
 }
 
 /// A loaded skill's workflow filled in with the values a call gives; or why it can't be.
@@ -1637,16 +1653,14 @@ async fn run_code(
         Some("python" | "python3") | None => Some(Language::Python),
         Some(_) => None,
     };
-    let mut steps = reply.field("steps");
-    steps.push(json!({
-        "kind": "run",
-        "language": language.map_or("python", Language::as_str),
-        "code": code,
-        "state": "run",
-    }));
-    let at = steps.len() - 1;
-    reply.set("steps", json!(steps));
-    let mut step = steps[at].clone();
+    let mut step = RunStep {
+        language: language.map_or("python", Language::as_str),
+        code: code.to_owned(),
+        state: State::Run,
+        err: None,
+        ran: None,
+    };
+    let at = reply.add_step(&step);
 
     let ran = match language {
         None => Err("The language must be python or bash.".to_owned()),
@@ -1660,28 +1674,30 @@ async fn run_code(
         Ok(run) => {
             let out = coding.folder.as_ref().map(TurnFolder::out);
             let given = keep_written(app, reply, out, &run.files).await;
-            step["state"] = json!(if run.exit == Some(0) && !run.timed_out {
-                "ok"
+            step.state = if run.exit == Some(0) && !run.timed_out {
+                State::Ok
             } else {
-                "err"
+                State::Err
+            };
+            let answer = run_answer(&run, &given);
+            step.ran = Some(Ran {
+                exit: run.exit,
+                timed_out: run.timed_out,
+                stdout: cut(&run.stdout, STEP_OUTPUT),
+                stderr: cut(&run.stderr, STEP_OUTPUT),
+                files: given,
+                notes: run.notes,
             });
-            step["exit"] = json!(run.exit);
-            step["timedOut"] = json!(run.timed_out);
-            step["stdout"] = json!(cut(&run.stdout, STEP_OUTPUT));
-            step["stderr"] = json!(cut(&run.stderr, STEP_OUTPUT));
-            step["files"] = json!(given);
-            step["notes"] = json!(run.notes);
-            run_answer(&run, &given)
+            answer
         }
         Err(why) => {
-            step["state"] = json!("err");
-            step["err"] = json!(why);
-            format!("Error: {why}")
+            let answer = format!("Error: {why}");
+            step.state = State::Err;
+            step.err = Some(why);
+            answer
         }
     };
-    let mut steps = reply.field("steps");
-    steps[at] = step;
-    reply.set("steps", json!(steps));
+    reply.set_step(at, &step);
     reply.save().await;
     answer
 }
@@ -1832,13 +1848,20 @@ async fn web_tool(app: &Arc<App>, call: &Call, reply: &mut Reply) -> String {
         .or_else(|| args["q"].as_str())
         .unwrap_or("");
     let url = args["url"].as_str().unwrap_or("");
-    let mut steps = reply.field("steps");
-    steps.push(json!({
-        "kind": if opens { "open" } else { "search" },
-        "q": q, "url": url, "state": "run", "results": [],
-    }));
-    let at = steps.len() - 1;
-    reply.set("steps", json!(steps));
+    let mut step = WebStep {
+        kind: if opens {
+            WebKind::Open
+        } else {
+            WebKind::Search
+        },
+        q: q.to_owned(),
+        url: url.to_owned(),
+        title: None,
+        state: State::Run,
+        err: None,
+        results: Vec::new(),
+    };
+    let at = reply.add_step(&step);
     let mut sources = reply.field("sources");
     let mut cite = |url: &str, title: &str| match sources.iter().position(|s| s["url"] == url) {
         Some(k) => k + 1,
@@ -1848,7 +1871,6 @@ async fn web_tool(app: &Arc<App>, call: &Call, reply: &mut Reply) -> String {
             sources.len()
         }
     };
-    let mut step = steps[at].clone();
     let result: Result<String, String> = if opens {
         if !url.starts_with("http://") && !url.starts_with("https://") {
             Err("invalid link".into())
@@ -1858,8 +1880,8 @@ async fn web_tool(app: &Arc<App>, call: &Call, reply: &mut Reply) -> String {
                     let found = page["url"].as_str().unwrap_or(url);
                     let title = page["title"].as_str().unwrap_or("");
                     let n = cite(found, title);
-                    step["results"] = json!([n]);
-                    step["title"] = json!(title);
+                    step.results = vec![n];
+                    step.title = Some(title.to_owned());
                     let cut = if page["truncated"] == true {
                         "\n[text cut]"
                     } else {
@@ -1898,7 +1920,7 @@ async fn web_tool(app: &Arc<App>, call: &Call, reply: &mut Reply) -> String {
                         )
                     })
                     .collect();
-                step["results"] = json!(numbers);
+                step.results = numbers;
                 let answers: Vec<&str> = found["answers"]
                     .as_array()
                     .into_iter()
@@ -1922,18 +1944,18 @@ async fn web_tool(app: &Arc<App>, call: &Call, reply: &mut Reply) -> String {
     };
     let answer = match result {
         Ok(text) => {
-            step["state"] = json!("ok");
+            step.state = State::Ok;
             text
         }
         Err(why) => {
-            step["state"] = json!("err");
-            step["err"] = json!(why);
-            format!("Error: {why}")
+            let answer = format!("Error: {why}");
+            step.state = State::Err;
+            step.err = Some(why);
+            answer
         }
     };
-    steps[at] = step;
     reply.set("sources", json!(sources));
-    reply.set("steps", json!(steps));
+    reply.set_step(at, &step);
     answer
 }
 
