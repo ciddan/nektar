@@ -1,7 +1,7 @@
 # ComfyUI on the same GPU
 
 ComfyUI and llama.cpp's models can share one GPU. Give Nektar ComfyUI's address in Settings →
-llama.cpp, and choose how they share it:
+ComfyUI, and choose how they share it:
 
 - **Side by side**, the default. Both keep their models on the card, and neither waits for the
   other. The card has to hold a chat model and an image model's work at once.
@@ -15,7 +15,7 @@ leaves the card, llama-server writes the slot holding the chat to `llama-slots/`
 data folder; when the model loads again, it reads the slot back, so a long chat goes on without
 reading its whole prompt again. The file is read once, and dropped when that model's options
 change, when it's removed, or when llama-server starts again. A long chat's cache takes a
-gigabyte or more for that while: turn **Keep the prompt cache** off in Settings → llama.cpp to
+gigabyte or more for that while: turn **Keep the prompt cache** off in Settings → ComfyUI to
 read the prompt again instead (`keep_cache = false` in `[llama_server]`). A llama-server started
 elsewhere keeps no slot.
 

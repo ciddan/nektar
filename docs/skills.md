@@ -35,7 +35,7 @@ skill carries it, and a reply keeps the files of the skills it loaded.
 ## Pictures with ComfyUI
 
 A ComfyUI workflow a skill carries lets the model make pictures. Nektar needs ComfyUI's address
-(Settings → llama.cpp; see [ComfyUI on the same GPU](comfyui.md)), and the workflow in the form
+(Settings → ComfyUI; see [ComfyUI on the same GPU](comfyui.md)), and the workflow in the form
 ComfyUI runs: **Workflow → Export (API)** in ComfyUI's editor.
 
 The model sets values in slots, which you name in node titles:

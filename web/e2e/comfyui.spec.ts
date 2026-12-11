@@ -1,5 +1,5 @@
 // ComfyUI on the same GPU as llama.cpp's models: side by side, or handing the GPU over, from
-// Settings' llama.cpp card; and a chat that waits while ComfyUI has work.
+// Settings' ComfyUI card; and a chat that waits while ComfyUI has work.
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { Page } from '@playwright/test'
@@ -34,9 +34,9 @@ async function fakeComfy() {
 
 async function handOverTo(page: Page, app: string, comfyUrl: string) {
   await page.goto(app + '/#settings')
-  const card = page.locator('#llama-serve')
-  await card.getByLabel('ComfyUI').fill(comfyUrl)
-  await card.getByLabel('ComfyUI').blur()
+  const card = page.locator('#comfyui')
+  await card.getByLabel('Address').fill(comfyUrl)
+  await card.getByLabel('Address').blur()
   await card.getByRole('button', { name: 'Hand over' }).click()
   await expect(card.getByRole('button', { name: 'Hand over' })).toHaveAttribute(
     'aria-pressed',
@@ -45,12 +45,14 @@ async function handOverTo(page: Page, app: string, comfyUrl: string) {
   return card
 }
 
-test('the llama.cpp card shares the GPU side by side, or hands it over to ComfyUI', async ({
+test('the ComfyUI card shares the GPU side by side, or hands it over to ComfyUI', async ({
   page,
   appWithLlama,
 }, testInfo) => {
   await page.goto(appWithLlama + '/#settings')
-  const card = page.locator('#llama-serve')
+  const card = page.locator('#comfyui')
+  // its own card, not llama.cpp's
+  await expect(page.locator('#llama-serve')).not.toContainText('Sharing the GPU')
   await expect(card.getByRole('button', { name: 'Side by side' })).toHaveAttribute(
     'aria-pressed',
     'true',
@@ -80,13 +82,27 @@ test('the llama.cpp card shares the GPU side by side, or hands it over to ComfyU
   await expect.poll(config).not.toContain('keep_cache')
 
   // without the address, side by side again
-  await card.getByLabel('ComfyUI').fill('')
-  await card.getByLabel('ComfyUI').blur()
+  await card.getByLabel('Address').fill('')
+  await card.getByLabel('Address').blur()
   await expect(card.getByRole('button', { name: 'Side by side' })).toHaveAttribute(
     'aria-pressed',
     'true',
   )
   await expect.poll(config).not.toContain('hand_over')
+})
+
+test("without llama.cpp, the ComfyUI card still takes ComfyUI's address", async ({
+  page,
+  app,
+}, testInfo) => {
+  await page.goto(app + '/#settings')
+  await expect(page.locator('#comfyui')).toBeVisible()
+  await expect(page.locator('#llama-serve')).toHaveCount(0)
+  const card = page.locator('#comfyui')
+  await card.getByLabel('Address').fill('http://127.0.0.1:8188')
+  await card.getByLabel('Address').blur()
+  const config = () => readFileSync(testInfo.outputPath('backend', 'config.toml'), 'utf8')
+  await expect.poll(config).toContain('comfyui = "http://127.0.0.1:8188"')
 })
 
 test('handing over, a chat waits while ComfyUI has work, and says so', async ({

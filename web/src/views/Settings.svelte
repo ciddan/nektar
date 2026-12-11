@@ -69,6 +69,8 @@
   const owned = $derived(serve?.state === 'running' || serve?.state === 'starting')
 
   const router = $derived(llamaServe.status)
+  // the llama.cpp card: for a llama-server Nektar can run, or one it uses as it is
+  const llamaCard = $derived(router?.available || router?.state === 'external')
   const routerOwned = $derived(router?.state === 'running' || router?.state === 'starting')
   const routerState = $derived.by(() => {
     if (llamaServe.busy) return 'Applying…'
@@ -421,7 +423,7 @@
         </div>
       {/if}
 
-      {#if router?.available || router?.state === 'external'}
+      {#if router && llamaCard}
         <div class="card form" id="llama-serve">
           <h2 class="h2">llama.cpp</h2>
           <div class="row">
@@ -520,11 +522,18 @@
               </div>
             </div>
           {/if}
+        </div>
+      {/if}
 
+      {#if router}
+        <div class="card form" id="comfyui">
+          <h2 class="h2">ComfyUI</h2>
+          <!-- saved with llama.cpp's settings: their card says what went wrong, when it's shown -->
+          {#if llamaServe.error && !llamaCard}<p class="serve-problem">{llamaServe.error}</p>{/if}
           <div class="field">
-            <label for="comfyui">ComfyUI <small>on this machine, sharing the GPU</small></label>
+            <label for="comfyui-url">Address <small>where it answers; Nektar's skills make pictures with it</small></label>
             <input
-              id="comfyui"
+              id="comfyui-url"
               class="input"
               spellcheck="false"
               placeholder="http://127.0.0.1:8188"
