@@ -21,7 +21,7 @@ export const DOC_TYPES =
   '.toml,.ini,.py,.js,.ts,.c,.h,.cpp,.java,.go,.rs,.sh,.sql,.tex,.rst,.srt,text/*'
 
 /** Roughly how many tokens a text is: about 3.6 characters a token. */
-export const tokenEstimate = (text: string) => Math.round(text.length / 3.6)
+const tokenEstimate = (text: string) => Math.round(text.length / 3.6)
 
 export const hasAttachments = ({ images, docs } = composer.draft) =>
   images.length > 0 || docs.some((d) => d.state === 'ready')

@@ -4,7 +4,7 @@
   import { chat, sendEdited } from './chat.svelte'
   import { sentFrom } from './context.svelte'
   import { editMessage, store, type Msg } from './convs.svelte'
-  import { engine, readsImages } from './engine.svelte'
+  import { NO_RUNNER, engine, readsImages } from './engine.svelte'
   import { settings } from './settings.svelte'
 
   let { msg, onclose }: { msg: Msg; onclose: () => void } = $props()
@@ -33,7 +33,7 @@
         : msg.images?.length && !readsImages()
           ? "This model doesn't read images."
           : !engine.online
-            ? 'flm serve is not answering: see Settings.'
+            ? NO_RUNNER + ': see Settings.'
             : '',
   )
 

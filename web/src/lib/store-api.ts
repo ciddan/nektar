@@ -1,22 +1,16 @@
-import { PAGE, errorText } from './api'
+import { RequestError, request } from './http'
 import type { ConvSummary, Msg, Original, StoredConv } from './convs.svelte'
 import type { Prompt } from './prompts.svelte'
 import type { Skill } from './skills.svelte'
 import type { Settings } from './settings.svelte'
 
-export const conversationPath = (id: string) => '/store/conversations/' + encodeURIComponent(id)
+const conversationPath = (id: string) => '/store/conversations/' + encodeURIComponent(id)
 const promptPath = (id: string) => '/store/prompts/' + encodeURIComponent(id)
 const draftPath = (id: string) => '/store/drafts/' + encodeURIComponent(id)
 const skillPath = (id: string) => '/store/skills/' + encodeURIComponent(id)
 const messagePath = (id: string, message: string) =>
   conversationPath(id) + '/messages/' + encodeURIComponent(message)
-export const attachmentPath = (hash: string) => '/store/attachments/' + encodeURIComponent(hash)
-
-async function request(path: string, init?: RequestInit): Promise<Response> {
-  const response = await fetch(path, { ...init, headers: { ...PAGE, ...init?.headers } })
-  if (!response.ok) throw new Error(await errorText(response))
-  return response
-}
+const attachmentPath = (hash: string) => '/store/attachments/' + encodeURIComponent(hash)
 
 async function write(path: string, method: 'PUT' | 'PATCH' | 'DELETE', value?: unknown) {
   const body = value === undefined ? undefined : JSON.stringify(value)
@@ -90,11 +84,14 @@ export interface StoredDraft {
 
 /** The draft kept under `id`, or null when there is none. */
 export async function getDraft(id: string): Promise<StoredDraft | null> {
-  const response = await fetch(draftPath(id), { headers: PAGE })
-  if (response.status === 404) return null
-  if (!response.ok) throw new Error(await errorText(response))
-  const { text, skill, images, docs }: StoredDraft = await response.json()
-  return { text, skill, images, docs }
+  try {
+    const response = await request(draftPath(id))
+    const { text, skill, images, docs }: StoredDraft = await response.json()
+    return { text, skill, images, docs }
+  } catch (e) {
+    if (e instanceof RequestError && e.status === 404) return null
+    throw e
+  }
 }
 
 export const putDraft = (id: string, draft: StoredDraft) => write(draftPath(id), 'PUT', draft)

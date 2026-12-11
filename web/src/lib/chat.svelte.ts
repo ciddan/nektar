@@ -18,8 +18,8 @@ import {
 import { engine } from './engine.svelte'
 import { getConversation } from './store-api'
 import { afterAllWrites } from './store-writes.svelte'
+import { RequestError } from './http'
 import {
-  TurnError,
   runningTurn,
   startTurn,
   stopTurn,
@@ -27,6 +27,8 @@ import {
   type TurnEnd,
   type TurnEvent,
 } from './turns-api'
+import { leftWriting, loadBegan, readBegan, startClock, tokenCame } from './turn-clock.svelte'
+import type { TurnPhase } from './server-types'
 import { settings } from './settings.svelte'
 import { findSkill } from './skills.svelte'
 import { composer } from './drafts.svelte'
@@ -50,32 +52,33 @@ export const chat = $state({
   /** the busy work is a reply, not only a summary of the earlier messages */
   replying: false,
   phase: 'idle' as Phase,
-  /** while a reply streams: when it started, when the first token came, tokens counted */
-  t0: 0,
-  /** when the model's load began: after the wait for ComfyUI, if there was one */
-  tLoad: 0,
-  /** when the prompt reading began: t0, or the end of the model's load */
-  tRead: 0,
-  tFirst: 0,
-  tokens: 0,
-  /** time since the first token that the model wasn't writing (a tool, a picture, a reload), in
-   * ms, and when the present such stretch began (0: the model is writing) */
-  tAway: 0,
-  awaySince: 0,
   /** the newest preview of a picture being made: the reply's, its step's, as a data URL */
   preview: null as { reply: string; step: number; src: string } | null,
   /** why the earlier messages of a conversation couldn't be summarized when asked */
   compactFailed: null as { conv: string; message: string } | null,
 })
 
+/** What stops the turn the page is busy with, before the server has it. */
 let abort: AbortController | null = null
 
-/** The phase before a model's load ends: the wait for ComfyUI to be done with the GPU, then the
- * load, whose start is noted. */
-function loadPhase(state: 'waiting' | 'loading' | undefined): Phase {
-  if (state === 'waiting') return 'waiting'
-  chat.tLoad = performance.now()
-  return 'loading'
+/** A turn begins: the page is busy with it, a reply's or only a summary's, and its clock runs.
+ * Answers what stops it. */
+function begin(replying: boolean): AbortController {
+  chat.busy = true
+  chat.replying = replying
+  chat.compactFailed = null
+  startClock()
+  abort = new AbortController()
+  return abort
+}
+
+/** The turn is over, and leaves the page in `phase`. */
+function finish(phase: Phase) {
+  chat.busy = false
+  chat.preview = null
+  chat.phase = phase
+  abort = null
+  store.answering = null
 }
 
 /** A reply, or a summary, is being written in the open conversation. */
@@ -92,28 +95,10 @@ export async function summaryBefore(cur: Conv, m: Msg): Promise<string> {
   if (cut <= 0) return ''
   if (chat.busy) throw new Error('Nektar is answering in another chat.')
   if (!settings.model) throw new Error('Choose a model first.')
-  chat.busy = true
-  chat.replying = false
-  chat.compactFailed = null
-  const ctl = new AbortController()
-  abort = ctl
-  chat.t0 = performance.now()
-  chat.tFirst = 0
-  chat.tokens = 0
-  chat.tAway = 0
-  chat.awaySince = 0
-  try {
-    const end = await summaryTurn(cur, ctl.signal, 'summary', m.id)
-    if (end.summary) {
-      chat.phase = 'idle'
-      return end.summary
-    }
-    chat.phase = end.stopped ? 'stopped' : 'error'
-    throw new Error(end.stopped ? 'Stopped.' : (end.error ?? 'The model wrote nothing.'))
-  } finally {
-    chat.busy = false
-    if (abort === ctl) abort = null
-  }
+  const end = await summaryTurn(cur, begin(false).signal, 'summary', m.id)
+  finish(end.summary ? 'idle' : end.stopped ? 'stopped' : 'error')
+  if (end.summary) return end.summary
+  throw new Error(end.stopped ? 'Stopped.' : (end.error ?? 'The model wrote nothing.'))
 }
 
 const failure = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -124,24 +109,12 @@ export async function compactNow() {
   const cur = store.cur
   // with nothing to summarize, which the meter knows, the server refuses
   if (chat.busy || store.loading || !cur || !settings.model) return
-  chat.busy = true
-  chat.replying = false
-  chat.compactFailed = null
+  const ctl = begin(false)
   store.answering = cur
-  const ctl = new AbortController()
-  abort = ctl
-  chat.t0 = performance.now()
-  chat.tFirst = 0
-  chat.tokens = 0
-  chat.tAway = 0
-  chat.awaySince = 0
   const end = await summaryTurn(cur, ctl.signal, 'compact')
   const failed = end.summary || end.stopped || ctl.signal.aborted ? '' : (end.error ?? '')
-  chat.busy = false
-  chat.phase = failed ? 'error' : end.summary ? 'idle' : 'stopped'
-  if (abort === ctl) abort = null
+  finish(failed ? 'error' : end.summary ? 'idle' : 'stopped')
   if (failed) chat.compactFailed = { conv: cur.id, message: failed }
-  store.answering = null
 }
 
 /** Sends what the user wrote, and follows the reply. */
@@ -205,34 +178,15 @@ function beforeRetry(tries: number) {
   })
 }
 
-/** Seconds the model has spent writing since its first token, at `now`: what its live speed is
- * worked out over, not the time it spent on a tool, a picture, or loading again after one. */
-export function writingSeconds(now: number): number {
-  if (!chat.tFirst) return 0
-  const away = chat.tAway + (chat.awaySince ? now - chat.awaySince : 0)
-  return Math.max(0, now - chat.tFirst - away) / 1000
-}
+/** Before a model's load ends: the wait for ComfyUI to be done with the GPU, then the load. */
+const beforeLoaded = (phase: Phase) => phase === 'waiting' || phase === 'loading'
 
-/** A token came: a stretch away from writing, if there was one, is over. */
-function counted() {
-  const now = performance.now()
-  chat.tFirst ||= now
-  if (chat.awaySince) {
-    chat.tAway += now - chat.awaySince
-    chat.awaySince = 0
-  }
-  chat.tokens++
-}
-
-/** A phase the server names, as the page shows it, with the times the stats need. */
-function enterPhase(phase: string) {
-  const writing = phase === 'thinking' || phase === 'writing'
-  if (chat.tFirst && !writing && !chat.awaySince) chat.awaySince = performance.now()
-  if (phase === 'loading' || phase === 'waiting') chat.phase = loadPhase(phase)
-  else {
-    if (chat.phase === 'loading' || chat.phase === 'waiting') chat.tRead = performance.now()
-    chat.phase = phase as Phase
-  }
+/** A phase the server names, as the page shows it, with the times the clock needs. */
+function enterPhase(phase: TurnPhase) {
+  if (phase !== 'thinking' && phase !== 'writing') leftWriting()
+  if (phase === 'loading') loadBegan()
+  else if (beforeLoaded(chat.phase) && !beforeLoaded(phase)) readBegan()
+  chat.phase = phase
 }
 
 /** One of a turn's events, onto its conversation `conv` and the reply being written, `a`. */
@@ -259,11 +213,11 @@ function applyEvent(conv: Conv, a: Msg | null, event: TurnEvent) {
       Object.assign(a, event.reply)
       break
     case 'reasoning':
-      counted()
+      tokenCame()
       a.reasoning = (a.reasoning ?? '') + event.text
       break
     case 'content':
-      counted()
+      tokenCame()
       a.content += event.text
       break
     case 'reply':
@@ -325,7 +279,7 @@ async function follow(
         // the server closed the stream: there is no more
         if (finished) return
       } catch (e) {
-        if (finished || (e instanceof TurnError && e.status === 404)) return
+        if (finished || (e instanceof RequestError && e.status === 404)) return
       }
       await beforeRetry(tries)
     }
@@ -347,11 +301,7 @@ async function savedReply(conv: Conv, a: Msg) {
 
 /** The page's state once a turn it followed has ended. */
 function turnEnded(a: Msg) {
-  chat.busy = false
-  chat.preview = null
-  chat.phase = a.finish === 'error' ? 'error' : a.finish === 'aborted' ? 'stopped' : 'idle'
-  abort = null
-  store.answering = null
+  finish(a.finish === 'error' ? 'error' : a.finish === 'aborted' ? 'stopped' : 'idle')
   void refreshConversations()
 }
 
@@ -376,13 +326,9 @@ const afterSaves = () =>
  */
 async function replyTurn(kind: 'send' | 'again' | 'continue') {
   const cur = store.cur!
-  chat.busy = true
-  chat.replying = true
-  chat.compactFailed = null
+  const ctl = begin(true)
   // the reply goes on in this conversation when another is opened
   store.answering = cur
-  const ctl = new AbortController()
-  abort = ctl
   let a: Msg
   if (kind === 'continue') {
     a = cur.messages.at(-1)!
@@ -393,10 +339,6 @@ async function replyTurn(kind: 'send' | 'again' | 'continue') {
   }
   delete a.finish
   delete a.error
-  chat.tFirst = 0
-  chat.tokens = 0
-  chat.tAway = 0
-  chat.awaySince = 0
   // the question, which a new reply follows
   const at = cur.messages.length - 2
   // the skill chosen in the open chat's draft, which goes with it
@@ -404,8 +346,8 @@ async function replyTurn(kind: 'send' | 'again' | 'continue') {
   if (kind === 'send') composer.draft.skill = null
   await afterSaves()
   chat.phase = 'reading'
-  chat.t0 = performance.now()
-  chat.tRead = chat.t0
+  // the reply is timed from here: the saves aren't the model's time
+  startClock()
   let turn: string
   try {
     if (ctl.signal.aborted) throw new DOMException('stopped', 'AbortError')
@@ -488,16 +430,8 @@ export async function joinTurn(conv: Conv) {
   }
   // a summary being written writes no reply
   if (info.kind === 'compact' || info.kind === 'summary') return
-  chat.busy = true
-  chat.replying = true
-  chat.compactFailed = null
+  begin(true)
   chat.phase = 'reading'
-  chat.t0 = performance.now()
-  chat.tRead = chat.t0
-  chat.tFirst = 0
-  chat.tokens = 0
-  chat.tAway = 0
-  chat.awaySince = 0
   store.answering = conv
   const end = await followTurn(info.turn, (event) => applyEvent(conv, a, event))
   if (!end) await savedReply(conv, a)

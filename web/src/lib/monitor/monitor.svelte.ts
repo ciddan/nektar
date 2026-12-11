@@ -1,6 +1,7 @@
 // What the Monitor shows, polled once a second while it is open.
 import * as api from '../api'
 import { chat } from '../chat.svelte'
+import { clock } from '../turn-clock.svelte'
 import { profileTurn, type ProfiledTurn } from './phases'
 
 /** samples kept for the live speed chart: one a second, two minutes */
@@ -21,8 +22,8 @@ let lastAt = 0
  * no live state, so a reply from another client does not show here. */
 function sampleSpeed(): number {
   const now = performance.now()
-  const writing = chat.busy && chat.tFirst > 0
-  const tokens = writing ? chat.tokens : 0
+  const writing = chat.busy && clock.firstToken > 0
+  const tokens = writing ? clock.tokens : 0
   const rate =
     writing && lastAt && tokens >= lastTokens ? ((tokens - lastTokens) * 1000) / (now - lastAt) : 0
   lastTokens = tokens

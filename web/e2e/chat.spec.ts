@@ -146,13 +146,29 @@ test('conversations survive a reload', async ({ page, app }) => {
   await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
 })
 
-test('says so when flm serve is not answering', async ({ page, appWithoutFlm }) => {
+test('says so when no model runner is answering', async ({ page, appWithoutFlm }) => {
   await page.goto(appWithoutFlm)
   await page.getByRole('button', { name: 'Choose a model' }).click()
-  await expect(page.locator('.menu.open')).toContainText('flm serve is not answering')
+  await expect(page.locator('.menu.open')).toContainText('No model runner is answering')
   await send(page, 'anyone there?')
-  await expect(page.locator('.hint')).toContainText('flm serve is not answering')
+  await expect(page.locator('.hint')).toContainText('No model runner is answering')
   await expect(page.locator('.msg-user')).toHaveCount(0)
+})
+
+test('a menu closes when another opens, and on a click elsewhere', async ({ page, app }) => {
+  await chooseModel(app, TEXT_MODEL)
+  await page.goto(app)
+  await send(page, 'hello')
+  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  const exportMenu = page.locator('.pop', { hasText: 'Markdown (.md)' })
+  await page.getByTitle('Export the conversation').click()
+  await expect(exportMenu).toHaveClass(/open/)
+  // the model's menu opens, and the export menu doesn't stay open beside it
+  await page.getByRole('button', { name: /^Model: / }).click()
+  await expect(page.locator('.menu.open')).toBeVisible()
+  await expect(exportMenu).not.toHaveClass(/open/)
+  await lastReply(page).locator('.md').click()
+  await expect(page.locator('.menu.open')).toHaveCount(0)
 })
 
 test('the first reply has the model name the conversation', async ({ page, app, flm }) => {

@@ -26,8 +26,8 @@ export interface SkillFile extends StoredFile {
 
 /** What a skill may carry (store.rs, `SKILL_FILES` and the rest). */
 export const MAX_SKILL_FILES = 10
-export const MAX_SKILL_FILE = 16 << 20
-export const MAX_SKILL_BYTES = 32 << 20
+const MAX_SKILL_FILE = 16 << 20
+const MAX_SKILL_BYTES = 32 << 20
 export const MAX_FILE_DESCRIPTION = 4000
 
 /** A skill as a message keeps it: what the model was given, even if the skill changes later. */

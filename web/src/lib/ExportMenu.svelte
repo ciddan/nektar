@@ -1,6 +1,7 @@
 <script lang="ts">
   // The top bar's export menu: the open conversation as a file, Markdown to read or JSON to keep,
   // with its pictures.
+  import { clickElsewhere } from './click-elsewhere'
   import type { Conv } from './convs.svelte'
   import { exportJson, exportMarkdown } from './export'
   import Icon from './Icon.svelte'
@@ -11,9 +12,10 @@
   let open = $state(false)
   let error = $state('')
 
-  function toggle(event: MouseEvent) {
-    event.stopPropagation()
-    open = !open
+  /** A click anywhere else closes the menu, and takes the last error with it. */
+  function close() {
+    open = false
+    error = ''
   }
 
   /** Writes the file; its pictures come from the server, which may fail. */
@@ -26,16 +28,13 @@
   }
 </script>
 
-<!-- a click anywhere closes the menu, and the last error with it -->
-<svelte:window
-  onclick={() => {
-    open = false
-    error = ''
-  }}
-/>
-
 <span class="popwrap">
-  <button class="btn-icon" title="Export the conversation" onclick={toggle}>
+  <button
+    class="btn-icon"
+    title="Export the conversation"
+    use:clickElsewhere={close}
+    onclick={() => (open = !open)}
+  >
     <Icon name="download" />
   </button>
   <div class="pop" class:open>

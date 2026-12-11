@@ -1,4 +1,5 @@
-// What the page knows about the engine: whether flm serve answers, its models, its health.
+// What the page knows about the engine: whether a model runner answers (FastFlowLM's, llama.cpp's
+// or a remote API), their models, the server's health.
 import * as api from './api'
 import { settings } from './settings.svelte'
 import { pretty } from './util'
@@ -10,6 +11,10 @@ export const engine = $state({
   webOk: false,
   error: '',
 })
+
+/** What the page says while `engine.online` is false: none of the runners answers, or Nektar's
+ * own server doesn't. */
+export const NO_RUNNER = 'No model runner is answering'
 
 /** The chosen model's catalog entry, if it is still listed. */
 export const chosen = () => engine.models.find((m) => m.id === settings.model) ?? null

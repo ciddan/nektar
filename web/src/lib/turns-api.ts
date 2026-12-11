@@ -1,6 +1,6 @@
 // Turns run by the server (crates/nektar-server/src/turns): the page starts one, follows its
 // events, and stops it. The reply is written and saved whether or not a page follows it.
-import { PAGE, errorText } from './api'
+import { postJson, request } from './http'
 import type { ConvSummary, Msg } from './convs.svelte'
 import type { TurnEvent, TurnKind } from './server-types'
 
@@ -52,39 +52,18 @@ export interface TurnInfo {
 /** How a turn ended: its reply, or its summary, or why it has neither. */
 export type TurnEnd = Extract<TurnEvent, { type: 'end' }>
 
-/** A failed request to the turns, with the HTTP status. */
-export class TurnError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
-    super(message)
-  }
-}
-
-async function ask(path: string, init?: RequestInit): Promise<Response> {
-  const response = await fetch(path, { ...init, headers: { ...PAGE, ...init?.headers } })
-  if (!response.ok) throw new TurnError(await errorText(response), response.status)
-  return response
-}
-
 /** Starts a turn; answers its id. */
 export async function startTurn(start: TurnStart): Promise<string> {
-  const response = await ask('/turns', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(start),
-  })
-  return ((await response.json()) as { turn: string }).turn
+  return (await postJson<{ turn: string }>('/turns', start)).turn
 }
 
 export async function stopTurn(turn: string) {
-  await ask(`/turns/${encodeURIComponent(turn)}/stop`, { method: 'POST' })
+  await request(`/turns/${encodeURIComponent(turn)}/stop`, { method: 'POST' })
 }
 
 /** The turn being written in a conversation, if one is. */
 export async function runningTurn(conversation: string): Promise<TurnInfo | undefined> {
-  const response = await ask('/turns?' + new URLSearchParams({ conversation }))
+  const response = await request('/turns?' + new URLSearchParams({ conversation }))
   return ((await response.json()) as TurnInfo[])[0]
 }
 
@@ -95,7 +74,7 @@ export async function* turnEvents(
   seen: number,
   signal: AbortSignal,
 ): AsyncGenerator<{ id: number; event: TurnEvent }> {
-  const response = await ask(`/turns/${encodeURIComponent(turn)}/events`, {
+  const response = await request(`/turns/${encodeURIComponent(turn)}/events`, {
     headers: { 'Last-Event-ID': String(seen) },
     signal,
   })

@@ -3,6 +3,7 @@
   // message box. A new chat shows the model and prompt pickers in the thread's place.
   import AssistantMessage from '../lib/AssistantMessage.svelte'
   import { answeringHere, chat, joinTurn, stop } from '../lib/chat.svelte'
+  import { clickElsewhere } from '../lib/click-elsewhere'
   import Composer from '../lib/Composer.svelte'
   import { siblingsByParent, store, type Msg } from '../lib/convs.svelte'
   import { modelName } from '../lib/engine.svelte'
@@ -79,7 +80,7 @@
   }
 </script>
 
-<svelte:window onkeydown={stopOnEscape} onclick={() => (pickerOpen = false)} />
+<svelte:window onkeydown={stopOnEscape} />
 
 <div class="stage" bind:this={stage} {onscroll}>
   <div class="empty">
@@ -87,10 +88,8 @@
       <div class="picker">
         <button
           class="picker__btn"
-          onclick={(e) => {
-            e.stopPropagation()
-            pickerOpen = !pickerOpen
-          }}
+          use:clickElsewhere={() => (pickerOpen = false)}
+          onclick={() => (pickerOpen = !pickerOpen)}
         >
           <Icon name="chip" /><span>{settings.model ? modelName(settings.model) : 'Choose a model'}</span><Icon
             name="chev"

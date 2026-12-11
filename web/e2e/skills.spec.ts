@@ -241,9 +241,9 @@ test('a skill carries files, each with its description', async ({ page, app }) =
 
   // a file named as one the skill has is its new version: the name and description stay
   const savedAs = async () => {
-    const download = page.waitForEvent('download')
+    const saving = page.waitForEvent('download')
     await files.getByRole('button', { name: 'Save portrait.json' }).click()
-    return (await readFile(await (await download).path())).toString()
+    return (await readFile(await (await saving).path())).toString()
   }
   const dogs = workflow.replace('a cat', 'a dog')
   await picker.setInputFiles({

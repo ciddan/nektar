@@ -46,9 +46,9 @@
   })
 
   /** The parts as the tokenizer counted them, and the rest of the model's count. */
-  function countedParts(turn: ProfiledTurn): Row[] {
-    const parts = turn.parts!
-    const prompt = turn.prompt_tokens
+  function countedParts(profiled: ProfiledTurn): Row[] {
+    const parts = profiled.parts!
+    const prompt = profiled.prompt_tokens
     const total = PARTS.reduce((sum, p) => sum + parts[p.key], 0)
     // counted apart, the parts can come to a token or two more than counted together
     const scale = total > prompt ? prompt / total : 1
@@ -60,16 +60,16 @@
     }))
     const text = shown.reduce((sum, r) => sum + r.tokens, 0)
     const rest = Math.max(0, prompt - text)
-    const pictures = turn.pictures ?? 0
+    const pictures = profiled.pictures ?? 0
     const template = {
       name: 'Chat template',
       help: 'the chat template’s own tokens, around the messages and tool calls',
       tokens: rest,
       color: 'var(--ph-other)',
     }
-    if (pictures && turn.text_tokens != null) {
+    if (pictures && profiled.text_tokens != null) {
       // the request counted again without its pictures: they are what it lost
-      const withoutPictures = Math.min(prompt, turn.text_tokens)
+      const withoutPictures = Math.min(prompt, profiled.text_tokens)
       shown.find((r) => r.name === 'Attached files')!.tokens += prompt - withoutPictures
       template.tokens = Math.max(0, withoutPictures - text)
     } else if (pictures) {
@@ -82,9 +82,9 @@
   }
 
   /** The server's guesses, as shares of the model's count that add up to it. */
-  function guessedParts(turn: ProfiledTurn): Row[] {
-    const prompt = turn.prompt_tokens
-    const parts = turn.parts
+  function guessedParts(profiled: ProfiledTurn): Row[] {
+    const prompt = profiled.prompt_tokens
+    const parts = profiled.parts
     const guessed = parts ? PARTS.reduce((sum, p) => sum + parts[p.key], 0) : 0
     let left = prompt
     const shown: Row[] = PARTS.map((p, i) => {

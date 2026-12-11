@@ -14,10 +14,11 @@
     take,
   } from './attachments.svelte'
   import { answeringHere, chat, stop, submit } from './chat.svelte'
+  import { clickElsewhere } from './click-elsewhere'
   import { store } from './convs.svelte'
   import { inApp, onDroppedFiles, pastedFiles, pastesFileAddresses } from './desktop'
   import { composer, draftKey, openDraft, saveDraftNow } from './drafts.svelte'
-  import { engine, readsImages, refresh } from './engine.svelte'
+  import { NO_RUNNER, engine, readsImages, refresh } from './engine.svelte'
   import Icon from './Icon.svelte'
   import Mascot from './mascot/Mascot.svelte'
   import { settings } from './settings.svelte'
@@ -89,7 +90,7 @@
   /** Why the message can't go now, as the hint line says it; null when it can. */
   function whyNot(): string | null {
     if (stillReading()) return 'Still reading the attachments.'
-    if (!engine.online) return 'flm serve is not answering: see Settings.'
+    if (!engine.online) return NO_RUNNER + ': see Settings.'
     if (!settings.model) return CHOOSE_MODEL
     if (draft.images.length && !readsImages())
       return "This model doesn't read images: remove them or choose another model."
@@ -186,7 +187,7 @@
   })
 </script>
 
-<svelte:window {ondragover} {ondrop} onclick={() => (plusOpen = false)} />
+<svelte:window {ondragover} {ondrop} />
 
 <div class="dock">
   <AttachChips />
@@ -198,10 +199,8 @@
         <button
           class="btn-icon"
           title="Options"
-          onclick={(e) => {
-            e.stopPropagation()
-            plusOpen = !plusOpen
-          }}><Icon name="plus" /></button
+          use:clickElsewhere={() => (plusOpen = false)}
+          onclick={() => (plusOpen = !plusOpen)}><Icon name="plus" /></button
         >
         <div class="pop pop--up" class:open={plusOpen}>
           {#if readsImages()}

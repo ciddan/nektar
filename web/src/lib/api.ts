@@ -1,6 +1,7 @@
-// Every call the page makes to its backend goes through here, so the transport can change
-// (today HTTP to nektar's Python server; later Tauri's core) without touching the views.
+// What the page asks its server about the models and what runs them, with the shapes of the
+// answers. The requests themselves are http.ts's.
 
+import { getJson, postJson, request } from './http'
 import type {
   ContextUse,
   Health,
@@ -268,25 +269,6 @@ export interface PromptParts {
   results: number
 }
 
-/** The header the server's page-only routes (/web/, /flm/) require. */
-export const PAGE = { 'X-Nektar-UI': '1' }
-
-export async function errorText(r: Response): Promise<string> {
-  try {
-    const b = (await r.json()) as { error?: { message?: string } | string }
-    if (typeof b.error === 'string') return b.error
-    return b.error?.message || `${r.status} ${r.statusText}`
-  } catch {
-    return `${r.status} ${r.statusText}`
-  }
-}
-
-async function getJson<T>(path: string, headers?: Record<string, string>): Promise<T> {
-  const r = await fetch(path, { headers })
-  if (!r.ok) throw new Error(await errorText(r))
-  return (await r.json()) as T
-}
-
 export const health = () => getJson<Health>('/health')
 
 /** How full a conversation leaves a model's context, as a turn in it would count it; `prompt`:
@@ -295,38 +277,27 @@ export const contextUse = (conversation: string, model: string, prompt: string |
   getJson<ContextUse>(
     '/turns/context?' +
       new URLSearchParams(prompt ? { conversation, model, prompt } : { conversation, model }),
-    PAGE,
   )
 
 export const models = async () => (await getJson<{ data: Model[] }>('/v1/models')).data ?? []
 
 export const modelLibrary = (fresh = false) =>
-  getJson<ModelLibrary>(fresh ? '/flm/models?refresh=1' : '/flm/models', PAGE)
+  getJson<ModelLibrary>(fresh ? '/flm/models?refresh=1' : '/flm/models')
 
 export const removalPreview = (model: string) =>
-  getJson<ModelRemoval>('/flm/remove?' + new URLSearchParams({ model }), PAGE)
+  getJson<ModelRemoval>('/flm/remove?' + new URLSearchParams({ model }))
 
-export async function removeModel(
-  model: string,
-  preview: ModelRemoval,
-): Promise<{ affected: string[] }> {
-  const response = await fetch('/flm/remove', {
-    method: 'POST',
-    headers: { ...PAGE, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model,
-      affected_models: [...preview.shared, ...preview.dependants],
-      loaded: !!preview.loaded?.length,
-    }),
+export const removeModel = (model: string, preview: ModelRemoval) =>
+  postJson<{ affected: string[] }>('/flm/remove', {
+    model,
+    affected_models: [...preview.shared, ...preview.dependants],
+    loaded: !!preview.loaded?.length,
   })
-  if (!response.ok) throw new Error(await errorText(response))
-  return response.json()
-}
 
-export const llamaModels = () => getJson<LlamaListing>('/llama/models', PAGE)
+export const llamaModels = () => getJson<LlamaListing>('/llama/models')
 
 export const llamaFolder = (dir?: string) =>
-  getJson<LlamaFolder>('/llama/files' + (dir ? '?' + new URLSearchParams({ dir }) : ''), PAGE)
+  getJson<LlamaFolder>('/llama/files' + (dir ? '?' + new URLSearchParams({ dir }) : ''))
 
 export const addLlamaModel = (model: LocalLlamaModel) =>
   postJson<{ model: LlamaModel }>('/llama/models/add', model)
@@ -335,20 +306,18 @@ export const removeLlamaModel = (id: string) =>
   postJson<{ model: LlamaModel }>('/llama/models/remove', { id })
 
 export const hfRepo = (repo: string) =>
-  getJson<HfRepo>('/llama/hf?' + new URLSearchParams({ repo }), PAGE)
+  getJson<HfRepo>('/llama/hf?' + new URLSearchParams({ repo }))
 
 const llamaPullUrl = (id: string) => '/llama/pull?' + new URLSearchParams({ id })
 
-export const currentLlamaPull = () => getJson<LlamaPull | null>('/llama/pull', PAGE)
+export const currentLlamaPull = () => getJson<LlamaPull | null>('/llama/pull')
 
 export const llamaPullEvents = (id: string) => new EventSource(llamaPullUrl(id))
 
-export const beginLlamaPull = (request: HfPullRequest) =>
-  postJson<LlamaPull>('/llama/pull', request)
+export const beginLlamaPull = (pull: HfPullRequest) => postJson<LlamaPull>('/llama/pull', pull)
 
 export async function cancelLlamaPull(id: string): Promise<void> {
-  const response = await fetch(llamaPullUrl(id), { method: 'DELETE', headers: PAGE })
-  if (!response.ok) throw new Error(await errorText(response))
+  await request(llamaPullUrl(id), { method: 'DELETE' })
 }
 
 export const setLlamaOptions = (id: string, options: LlamaRunOptions) =>
@@ -356,50 +325,31 @@ export const setLlamaOptions = (id: string, options: LlamaRunOptions) =>
 
 const pullUrl = (id: string) => '/flm/pull?' + new URLSearchParams({ id })
 
-export const currentPull = () => getJson<ModelPull | null>('/flm/pull', PAGE)
+export const currentPull = () => getJson<ModelPull | null>('/flm/pull')
 
 export const pullEvents = (id: string) => new EventSource(pullUrl(id))
 
-export async function beginPull(model: string): Promise<ModelPull> {
-  const response = await fetch('/flm/pull', {
-    method: 'POST',
-    headers: { ...PAGE, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model }),
-  })
-  if (!response.ok) throw new Error(await errorText(response))
-  return response.json()
-}
+export const beginPull = (model: string) => postJson<ModelPull>('/flm/pull', { model })
 
 export async function cancelPull(id: string): Promise<void> {
-  const response = await fetch(pullUrl(id), { method: 'DELETE', headers: PAGE })
-  if (!response.ok) throw new Error(await errorText(response))
+  await request(pullUrl(id), { method: 'DELETE' })
 }
 
-export const serveStatus = () => getJson<ServeStatus>('/flm/serve', PAGE)
-
-async function postJson<T>(path: string, body: unknown): Promise<T> {
-  const response = await fetch(path, {
-    method: 'POST',
-    headers: { ...PAGE, 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  })
-  if (!response.ok) throw new Error(await errorText(response))
-  return response.json()
-}
+export const serveStatus = () => getJson<ServeStatus>('/flm/serve')
 
 export const saveServeSettings = (settings: ServeSettings) =>
   postJson<ServeStatus>('/flm/serve/settings', settings)
 
 export const restartServe = () => postJson<ServeStatus>('/flm/serve/restart', {})
 
-export const llamaServeStatus = () => getJson<LlamaServeStatus>('/llama/serve', PAGE)
+export const llamaServeStatus = () => getJson<LlamaServeStatus>('/llama/serve')
 
 export const saveLlamaServeSettings = (settings: LlamaServeSettings) =>
   postJson<LlamaServeStatus>('/llama/serve/settings', settings)
 
 export const restartLlamaServe = () => postJson<LlamaServeStatus>('/llama/serve/restart', {})
 
-export const remoteStatus = () => getJson<RemoteStatus>('/remote', PAGE)
+export const remoteStatus = () => getJson<RemoteStatus>('/remote')
 
 /** Saves the settings; `key` left out keeps the saved key, null or '' takes it away. */
 export const saveRemoteSettings = (settings: RemoteSettings & { key?: string | null }) =>
@@ -407,7 +357,7 @@ export const saveRemoteSettings = (settings: RemoteSettings & { key?: string | n
 
 export const profile = async () => (await getJson<{ turns: Turn[] }>('/profile')).turns
 
-export const webStatus = () => getJson<{ search: boolean; engine?: string }>('/web/status', PAGE)
+export const webStatus = () => getJson<{ search: boolean; engine?: string }>('/web/status')
 
 /** Where the chat's web searches go (web-providers.svelte.ts). */
 export interface WebProviders {
@@ -436,11 +386,11 @@ export interface WebProviders {
   } | null
 }
 
-export const webProviders = () => getJson<WebProviders>('/web/providers', PAGE)
+export const webProviders = () => getJson<WebProviders>('/web/providers')
 
 export const saveWebProviders = (choices: { off: string[]; on: string[] }) =>
   postJson<WebProviders>('/web/providers', choices)
 
-export const sandboxStatus = () => getJson<SandboxStatus>('/sandbox', PAGE)
+export const sandboxStatus = () => getJson<SandboxStatus>('/sandbox')
 
 export const buildSandbox = () => postJson<SandboxStatus>('/sandbox/build', {})

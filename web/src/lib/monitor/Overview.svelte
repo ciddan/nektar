@@ -1,7 +1,8 @@
 <script lang="ts">
   // The Monitor's overview: what the runner of the model in use is doing now, the last finished
   // turn, the context and the machine, and the recent turns.
-  import { chat, type Phase, writingSeconds } from '../chat.svelte'
+  import { chat, type Phase } from '../chat.svelte'
+  import { clock, writingSeconds } from '../turn-clock.svelte'
   import Trend from '../charts/Trend.svelte'
   import { modelName } from '../engine.svelte'
   import { runnerInfo } from '../runners'
@@ -87,10 +88,10 @@
     const timer = setInterval(() => (now = performance.now()), 250)
     return () => clearInterval(timer)
   })
-  const writing = $derived(chat.busy && chat.tFirst > 0)
+  const writing = $derived(chat.busy && clock.firstToken > 0)
   const speedNow = $derived(monitor.liveTps.at(-1) ?? 0)
   const writeSecs = $derived(writing ? writingSeconds(now) : 0)
-  const speedAvg = $derived(writeSecs > 0.5 && chat.tokens > 1 ? (chat.tokens - 1) / writeSecs : 0)
+  const speedAvg = $derived(writeSecs > 0.5 && clock.tokens > 1 ? (clock.tokens - 1) / writeSecs : 0)
   const livePeak = $derived(Math.max(0, ...monitor.liveTps))
   const liveLabels = $derived(
     monitor.liveTps.map((_, i) => {
@@ -149,13 +150,13 @@
       <small>{writing ? `tok/s · average ${fmt(speedAvg)}` : chat.phase === 'loading' ? 'loading the model' : chat.busy ? 'reading the prompt' : 'idle'}</small>
     </div>
     <div class="livenum">
-      <span>Tokens written</span><b>{chat.busy && chat.tokens ? nf(chat.tokens) : '-'}</b>
+      <span>Tokens written</span><b>{chat.busy && clock.tokens ? nf(clock.tokens) : '-'}</b>
       <small>{writing ? `in ${fmt(writeSecs)} s` : ''}</small>
     </div>
     <div class="livenum">
       <span>Prompt</span>
       {#if chat.busy && !writing}
-        <b>{fmt((now - chat.t0) / 1000)} s</b><small>reading it</small>
+        <b>{fmt((now - clock.started) / 1000)} s</b><small>reading it</small>
       {:else}
         <b>{last ? nf(last.prompt_tokens) : '-'}</b><small>tokens, last turn</small>
       {/if}

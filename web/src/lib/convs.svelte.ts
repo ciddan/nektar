@@ -134,7 +134,7 @@ export function newMsg(conv: Conv, fields: Pick<Msg, 'role' | 'content'> & Parti
 
 /** The branch to `leaf` out of all of a conversation's messages, and the others. Without a
  * leaf that is one of them, the branch to the newest message. */
-export function splitBranch(all: Msg[], leaf: string | null | undefined) {
+function splitBranch(all: Msg[], leaf: string | null | undefined) {
   const byId = new Map(all.map((m) => [m.id, m]))
   const newest = all.reduce<Msg | undefined>(
     (n, m) => (!n || m.created >= n.created ? m : n),
@@ -152,7 +152,7 @@ export function splitBranch(all: Msg[], leaf: string | null | undefined) {
 }
 
 /** The page's conversation from the server's. */
-export function fromStored({ leaf, messages, ...summary }: StoredConv): Conv {
+function fromStored({ leaf, messages, ...summary }: StoredConv): Conv {
   return { ...summary, ...splitBranch(messages, leaf) }
 }
 

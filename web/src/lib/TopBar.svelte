@@ -1,6 +1,8 @@
 <script lang="ts">
-  import { answeringHere, chat, type Phase, writingSeconds } from './chat.svelte'
+  import { answeringHere, chat, type Phase } from './chat.svelte'
+  import { clock, writingSeconds } from './turn-clock.svelte'
   import ChatSheet from './ChatSheet.svelte'
+  import { clickElsewhere } from './click-elsewhere'
   import { modelName } from './engine.svelte'
   import { contextUse, followContext } from './context.svelte'
   import ContextMeter from './ContextMeter.svelte'
@@ -60,27 +62,25 @@
   })
   const liveTps = $derived.by(() => {
     const elapsed = writingSeconds(now)
-    return elapsed > 0.5 && chat.tokens > 1 ? (chat.tokens - 1) / elapsed : 0
+    return elapsed > 0.5 && clock.tokens > 1 ? (clock.tokens - 1) / elapsed : 0
   })
   const last = $derived(store.cur?.messages.findLast((m) => m.role === 'assistant' && m.stats)?.stats)
 </script>
 
-<svelte:window onclick={() => (menuOpen = false)} />
-
 <!-- what the reply is doing, with its numbers: in the bar, or in the phone's sheet -->
 {#snippet stats()}
   {#if answeringHere()}
-    {#if chat.tFirst}
-      <span title="Live estimate: counts the pieces of text received"><b>~{nf(chat.tokens)}</b> tokens</span>
+    {#if clock.firstToken}
+      <span title="Live estimate: counts the pieces of text received"><b>~{nf(clock.tokens)}</b> tokens</span>
       <span><b>{liveTps ? '~' + fmt(liveTps) : '-'}</b> tok/s</span>
     {:else if chat.phase === 'waiting'}
-      <span>ComfyUI has the GPU · <b>{fmt((now - chat.t0) / 1000)} s</b></span>
+      <span>ComfyUI has the GPU · <b>{fmt((now - clock.started) / 1000)} s</b></span>
     {:else if chat.phase === 'loading'}
-      <span>loading the model · <b>{fmt((now - chat.tLoad) / 1000)} s</b></span>
+      <span>loading the model · <b>{fmt((now - clock.loading) / 1000)} s</b></span>
     {:else if chat.phase === 'summarizing'}
-      <span>summarizing the earlier messages · <b>{fmt((now - chat.t0) / 1000)} s</b></span>
+      <span>summarizing the earlier messages · <b>{fmt((now - clock.started) / 1000)} s</b></span>
     {:else}
-      <span>reading the prompt · <b>{fmt((now - chat.tRead) / 1000)} s</b></span>
+      <span>reading the prompt · <b>{fmt((now - clock.reading) / 1000)} s</b></span>
     {/if}
   {:else if last}
     <span><b>{nf((last.prompt ?? 0) + (last.out ?? 0))}</b> tokens</span>
@@ -129,10 +129,8 @@
           aria-label={'Model: ' + (settings.model ? modelName(settings.model) : 'Choose a model')}
           aria-expanded={menuOpen}
           title={settings.model ? modelName(settings.model) : 'Choose a model'}
-          onclick={(e) => {
-            e.stopPropagation()
-            menuOpen = !menuOpen
-          }}
+          use:clickElsewhere={() => (menuOpen = false)}
+          onclick={() => (menuOpen = !menuOpen)}
         >
           <Icon name="chip" size="sm" /><span>{settings.model ? modelName(settings.model) : 'Choose a model'}</span><Icon
             name="chev"

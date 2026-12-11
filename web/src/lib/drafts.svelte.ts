@@ -44,7 +44,7 @@ export interface Draft {
   readingImages: number
 }
 
-export const NEW_CHAT = 'new'
+const NEW_CHAT = 'new'
 const SAVE_AFTER = 500
 
 /** The draft a conversation keeps its message in: one not yet sent to has none of its own. */

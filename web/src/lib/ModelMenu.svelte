@@ -3,7 +3,7 @@
   // and in the chat's settings sheet on a phone (ChatSheet.svelte).
   // With models on more than one runner, each runner's are under its own heading.
   import type { Model, Runner } from './api'
-  import { engine, modelName } from './engine.svelte'
+  import { NO_RUNNER, engine, modelName } from './engine.svelte'
   import { go } from './router.svelte'
   import { mascotAct } from './mascot/mascot'
   import { settings } from './settings.svelte'
@@ -53,7 +53,7 @@
 <div class="menu" class:menu--top={top} class:menu--sheet={sheet} class:open>
   {#if !engine.online}
     <div class="menu__foot" style="border:0;margin:0">
-      <span>flm serve is not answering</span>
+      <span>{NO_RUNNER}</span>
       <a href="#settings" onclick={(e) => navigate(e, 'settings')}>Settings</a>
     </div>
   {:else}

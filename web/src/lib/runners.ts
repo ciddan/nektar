@@ -11,7 +11,7 @@ export interface RunnerInfo {
   offloaded: string
 }
 
-export const RUNNERS: Record<Runner, RunnerInfo> = {
+const RUNNERS: Record<Runner, RunnerInfo> = {
   flm: { name: 'FastFlowLM', process: 'flm', offloaded: 'Work on the NPU does not count as CPU' },
   'llama.cpp': {
     name: 'llama.cpp',

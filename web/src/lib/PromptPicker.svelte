@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { clickElsewhere } from './click-elsewhere'
   import { store } from './convs.svelte'
   import Icon from './Icon.svelte'
   import PromptMenu from './PromptMenu.svelte'
@@ -6,7 +7,6 @@
 
   let { top = false }: { top?: boolean } = $props()
   let open = $state(false)
-  let root: HTMLDivElement
   let trigger: HTMLButtonElement
   const menuId = $props.id()
 
@@ -21,9 +21,6 @@
 </script>
 
 <svelte:window
-  onclickcapture={(e) => {
-    if (e.target instanceof Node && !root.contains(e.target)) open = false
-  }}
   onkeydowncapture={(e) => {
     // before the page's own Escape, which would stop a reply
     if (open && e.key === 'Escape') {
@@ -33,7 +30,7 @@
   }}
 />
 
-<div class="picker prompt-picker" class:prompt-picker--top={top} bind:this={root}>
+<div class="picker prompt-picker" class:prompt-picker--top={top} use:clickElsewhere={() => (open = false)}>
   <button
     class={top ? 'chip' : 'picker__btn'}
     aria-label={'System prompt: ' + label}
