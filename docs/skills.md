@@ -15,6 +15,10 @@ its instructions, as they were then, before the reply that followed them. When t
 messages are summarized, the skills loaded in them go into the system prompt after the
 summary. The model needs to handle tool calls, as it does for web search.
 
+When you change a skill the conversation has loaded (its instructions, or its files), the next
+turn gives it to the model again, as if it had loaded it anew, saying it changed and to follow
+these instructions in place of the earlier ones. From then on its files are the new ones.
+
 ## Files
 
 A skill can carry files: a list of names to choose from, a template, a ComfyUI workflow. Add

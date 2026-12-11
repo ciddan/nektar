@@ -18,10 +18,11 @@ use tokio::sync::watch;
 use super::context::{COMPACT_AT, cut_for, guess_messages, guess_tokens, tokens_used};
 use super::request::{
     IMAGE_TOOL, InFile, LABEL_LENGTH, Picture, RUN_TOOL, SKILL_FILE_TOOL, SKILL_TOOL, UsedFile,
-    UsedSkill, WORKFLOW_FOR_IMAGES, api_message, api_messages, branch_pictures, count_pictures,
-    cut, field_text, image_tool, load_skill, picture_label, run_system, run_tool, sent_from,
-    size_text, skill_exchange, skill_file_tool, skill_text, skill_tool, skills_in, skills_system,
-    system_split, system_text, today, used_skill, web_system, web_tools, with_system_prompt,
+    UsedSkill, WORKFLOW_FOR_IMAGES, api_message, api_messages, branch_pictures,
+    changed_skill_exchange, changed_skill_text, count_pictures, cut, field_text, image_tool,
+    load_skill, picture_label, run_system, run_tool, sent_from, size_text, skill_exchange,
+    skill_file_tool, skill_text, skill_tool, skills_in, skills_system, system_split, system_text,
+    today, used_skill, web_system, web_tools, with_system_prompt,
 };
 use super::{Kind, Turn, TurnSettings};
 use crate::comfy::{self, JobState, Workflow};
@@ -356,6 +357,31 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         ));
         // in place of the version an earlier answer loaded, whose files may have changed
         load_skill(&mut loaded, used);
+    }
+    // a skill loaded earlier that has changed since: the model is given it again, as the
+    // model's own use_skill would, rather than go on by the instructions and files it had
+    if !cont {
+        let changed: Vec<UsedSkill> = loaded
+            .iter()
+            .filter_map(|old| {
+                let key = |name: &str| name.trim().to_lowercase();
+                let now = skills.iter().find(|s| key(&s.name) == key(&old.name))?;
+                let now = UsedSkill::of(now, &what);
+                (!old.same_as(&now)).then_some(now)
+            })
+            .collect();
+        if !changed.is_empty() {
+            let mut all = reply.field("skills");
+            all.extend(changed.iter().map(|used| used_skill(used, false)));
+            reply.set("skills", json!(all));
+            messages.extend(changed_skill_exchange(
+                &changed,
+                &format!("{}_changed", end - 1),
+            ));
+            for used in changed {
+                load_skill(&mut loaded, used);
+            }
+        }
     }
 
     let mut body = json!({
@@ -1549,12 +1575,9 @@ fn use_skill(
     match earlier {
         // changed since it was loaded: these instructions replace the earlier ones
         Some(k) => {
+            let changed = changed_skill_text(&used);
             loaded[k] = used;
-            format!(
-                "The skill \"{}\" has changed since it was loaded earlier in this conversation. \
-                 Follow these instructions in place of the earlier ones.\n\n{text}",
-                loaded[k].name
-            )
+            changed
         }
         None => {
             loaded.push(used);

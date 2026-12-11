@@ -101,8 +101,11 @@ impl UsedSkill {
     }
 
     /// Whether the model has this skill as `other` is now: the same instructions and files.
+    /// What Nektar recognized a file as isn't compared: without ComfyUI, it recognizes none.
     pub fn same_as(&self, other: &UsedSkill) -> bool {
-        self.text.trim() == other.text.trim() && self.files == other.files
+        let file = |f: &UsedFile| (f.name.clone(), f.hash.clone(), f.description.clone());
+        self.text.trim() == other.text.trim()
+            && self.files.iter().map(file).eq(other.files.iter().map(file))
     }
 
     /// A file it carried, by name, case ignored.
@@ -344,6 +347,26 @@ pub fn skill_exchange(skills: &[UsedSkill], key: &str) -> Vec<Value> {
     exchange.extend(skills.iter().zip(&ids).map(|(s, id)| {
         json!({"role": "tool", "tool_call_id": id, "name": SKILL_TOOL, "content": skill_text(s)})
     }));
+    exchange
+}
+
+/// What the model is told of a skill loaded again that changed since it was loaded.
+pub fn changed_skill_text(skill: &UsedSkill) -> String {
+    format!(
+        "The skill \"{}\" has changed since it was loaded earlier in this conversation. Follow \
+         these instructions in place of the earlier ones.\n\n{}",
+        skill.name,
+        skill_text(skill)
+    )
+}
+
+/// [`skill_exchange`] for skills that changed since the conversation loaded them: as if the
+/// model had loaded them again, told they changed.
+pub fn changed_skill_exchange(skills: &[UsedSkill], key: &str) -> Vec<Value> {
+    let mut exchange = skill_exchange(skills, key);
+    for (answer, skill) in exchange.iter_mut().skip(1).zip(skills) {
+        answer["content"] = json!(changed_skill_text(skill));
+    }
     exchange
 }
 

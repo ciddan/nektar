@@ -5519,14 +5519,23 @@ async fn a_skill_changed_since_it_was_loaded_loads_again_when_asked_for() {
         &PAGE,
     )
     .await;
+    // the turn gives it to the model again before it asks, so asking finds it loaded
     nektar.flm.call_tool("use_skill", json!({"name": "Haiku"}));
     whole_turn(&nektar, ask(3, "a2")).await;
-    let text = answered(&nektar);
+    let first = nektar.flm.requests()[2]["messages"].clone();
+    let given = first.as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert!(
-        text.starts_with("The skill \"Haiku\" has changed since it was loaded earlier"),
-        "{text}"
+        given.starts_with("The skill \"Haiku\" has changed since it was loaded earlier"),
+        "{given}"
     );
-    assert!(text.ends_with("Write in 3-5-3."), "{text}");
+    assert!(given.ends_with("Write in 3-5-3."), "{given}");
+    assert_eq!(
+        answered(&nektar),
+        "The skill \"Haiku\" is already loaded: follow its instructions."
+    );
     let reply = finished_reply(&nektar, "poems", "a3").await;
     assert_eq!(
         reply["skills"],
@@ -5997,8 +6006,8 @@ async fn a_skill_lists_its_files_when_loaded_and_the_model_reads_its_text_files(
     assert_eq!(steps[1]["state"], "err");
     assert_eq!(steps.len(), 3);
 
-    // the skill no longer carries the workflow, but the reply that loaded it keeps it: a later
-    // turn still reads what the model was told of
+    // the skill no longer carries the workflow: a later turn tells the model it changed, and
+    // the file is gone
     let without = json!({"name": "Portraits", "description": "pictures of people",
         "text": "Use the workflow.", "updated": 2, "files": []});
     call(
@@ -6028,9 +6037,12 @@ async fn a_skill_lists_its_files_when_loaded_and_the_model_reads_its_text_files(
         answers
             .last()
             .unwrap()
-            .starts_with("The file \"portrait.json\""),
+            .starts_with("The skill \"Portraits\" has changed"),
         "{answers:?}"
     );
+    // with no files left to read, the model isn't offered the tool that reads them
+    let tools = last_with_tools(&nektar)["tools"].to_string();
+    assert!(!tools.contains("read_skill_file"), "{tools}");
 }
 
 #[tokio::test]
@@ -6345,6 +6357,89 @@ async fn a_skill_chosen_again_after_it_changed_gives_the_model_its_new_files() {
     let prompts = comfy.state.lock().unwrap().prompts.clone();
     assert_eq!(prompts.len(), 2);
     assert_eq!(prompts[1]["prompt"]["6"]["inputs"]["text"], "a hen");
+}
+
+#[tokio::test]
+async fn a_skill_that_changed_since_the_model_loaded_it_is_given_again() {
+    let (nektar, comfy) = nektar_with_workflow().await;
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    nektar.flm.call_tool(
+        "generate_image",
+        json!({"skill": "Portraits", "file": "portrait.json", "slots": {"prompt": "a fox"}}),
+    );
+    let settings = json!({"model": "qwen3.6-hauhau:35b-a3b", "web": false});
+    let start = turn_request(
+        "chat",
+        question("q1", None, "A fox"),
+        "r1",
+        settings.clone(),
+    );
+    whole_turn(&nektar, start).await;
+
+    let mut graph = small_workflow();
+    graph["6"]["inputs"]["text"] = json!("a dog");
+    let hash = upload_file(&nektar, "application/json", graph.to_string().as_bytes()).await;
+    let skill = json!({"name": "Portraits", "description": "pictures of people",
+        "text": "Write tags. Use portrait-v2.json.", "updated": 2, "files": [
+            {"name": "portrait-v2.json", "hash": hash, "mime": "application/json",
+             "description": "The portrait workflow, again."}]});
+    call(
+        &nektar,
+        "PUT",
+        "/store/skills/portraits",
+        Some(skill),
+        &PAGE,
+    )
+    .await;
+
+    // the next question doesn't choose it, and the model doesn't load it again: it's told
+    nektar.flm.call_tool(
+        "generate_image",
+        json!({"skill": "Portraits", "file": "portrait-v2.json", "slots": {"prompt": "a hen"}}),
+    );
+    let start = turn_request(
+        "chat",
+        question("q2", Some("r1"), "A hen"),
+        "r2",
+        settings.clone(),
+    );
+    whole_turn(&nektar, start).await;
+    let told = |request: &Value| {
+        request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| {
+                m["content"]
+                    .as_str()
+                    .is_some_and(|c| c.contains("has changed since it was loaded earlier"))
+            })
+            .count()
+    };
+    let sent = last_with_tools(&nektar);
+    assert_eq!(told(&sent), 1);
+    assert!(
+        sent.to_string()
+            .contains("portrait-v2.json (application/json")
+    );
+    let answers = tool_answers(&nektar);
+    assert!(
+        answers
+            .last()
+            .unwrap()
+            .starts_with("Made 1 picture with portrait-v2.json"),
+        "{answers:?}"
+    );
+    let prompts = comfy.state.lock().unwrap().prompts.clone();
+    assert_eq!(prompts[1]["prompt"]["6"]["inputs"]["text"], "a hen");
+
+    // told once: the turn after has it as loaded, in its place
+    let start = turn_request("chat", question("q3", Some("r2"), "Thanks"), "r3", settings);
+    whole_turn(&nektar, start).await;
+    let sent = nektar.flm.last().unwrap();
+    assert_eq!(told(&sent), 0);
 }
 
 #[tokio::test]
