@@ -281,9 +281,11 @@ impl Runners {
             .iter()
             .filter(|m| load_state(m) == Some(LoadState::Loaded))
             .find_map(|m| m["id"].as_str());
+        // with none loaded, as for the second of a turn's pictures, a slot kept stays kept
         match loaded {
             Some(model) if keep_cache => self.keep_slot(model).await,
-            _ => self.forget_slot(None),
+            _ if !keep_cache => self.forget_slot(None),
+            _ => {}
         }
         self.unload_llama(None).await
     }
@@ -766,6 +768,10 @@ mod tests {
                           "filename": KEPT_SLOT});
         assert_eq!(llama.slot_actions(), [save]);
         assert!(llama.loaded().is_empty());
+        assert!(file.exists());
+        // ComfyUI asks again before the turn's next picture: nothing to free, and it stays kept
+        runners.free_llama(true).await.unwrap();
+        assert_eq!(llama.slot_actions().len(), 1);
         assert!(file.exists());
 
         runners.load_llama("gemma-4-26b-a4b").await.unwrap();
