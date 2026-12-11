@@ -23,6 +23,7 @@ import {
   removeConversation,
   removeMessage,
 } from './store-api'
+import type { Role, Step } from './server-types'
 import { afterWrites, queueWrite } from './store-writes.svelte'
 
 export interface Stats {
@@ -44,68 +45,7 @@ export interface Stats {
   from?: number
 }
 
-export interface WebStep {
-  kind: 'search' | 'open'
-  q: string
-  url: string
-  title?: string
-  state: 'run' | 'ok' | 'err'
-  err?: string
-  results: number[]
-}
-
-/** Code the model ran in the sandbox, with Settings' "Advanced tool calling" on. */
-export interface RunStep {
-  kind: 'run'
-  language: 'python' | 'bash'
-  code: string
-  state: 'run' | 'ok' | 'err'
-  /** why the sandbox couldn't run it */
-  err?: string
-  exit?: number | null
-  /** stopped at the time limit */
-  timedOut?: boolean
-  stdout?: string
-  stderr?: string
-  /** the files it wrote, which the reply's `files` has */
-  files?: string[]
-  notes?: string[]
-}
-
-/** A text file of a loaded skill that the model read (read_skill_file). */
-export interface ReadStep {
-  kind: 'read'
-  skill: string
-  file: string
-  state: 'ok' | 'err'
-  err?: string
-  /** how long the file's text is, in characters */
-  chars?: number
-}
-
-/** Pictures the model made with a ComfyUI workflow a loaded skill carries (generate_image). */
-export interface ImageStep {
-  kind: 'image'
-  skill: string
-  file: string
-  /** the slots as the model sent them; once ComfyUI has the job, as they were set, seed included */
-  slots: Record<string, unknown>
-  state: 'run' | 'queued' | 'running' | 'ok' | 'err' | 'stopped'
-  /** jobs ahead of it in ComfyUI's queue */
-  ahead?: number
-  /** while it runs, as ComfyUI tells: the node it is on, and that node's steps done, of all */
-  node?: string
-  progress?: [number, number]
-  /** when ComfyUI was given the job, in ms */
-  started?: number
-  /** how long it took, from then */
-  seconds?: number
-  /** the pictures' hashes, which the reply's `files` has */
-  pictures?: string[]
-  err?: string
-}
-
-export type Step = WebStep | RunStep | ReadStep | ImageStep
+export type { ImageStep, ReadStep, RunStep, Step, WebStep } from './server-types'
 
 export interface Doc {
   name: string
@@ -133,7 +73,7 @@ export interface Msg {
   parent: string | null
   /** when it was first saved, in milliseconds: siblings are in this order */
   created: number
-  role: 'user' | 'assistant'
+  role: Role
   content: string
   reasoning?: string
   images?: string[]

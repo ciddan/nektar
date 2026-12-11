@@ -18,7 +18,7 @@ pub(crate) mod context;
 mod events;
 pub mod request;
 mod run;
-mod steps;
+pub(crate) mod steps;
 
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
@@ -50,8 +50,9 @@ const KEEP_ALIVE: Duration = Duration::from_secs(15);
 const MAX_START: usize = 64 << 20;
 
 /// What a turn does.
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ts_rs::TS)]
 #[serde(rename_all = "lowercase")]
+#[ts(rename = "TurnKind")]
 pub enum Kind {
     /// a new question's reply, or an edited question's (a new question beside the old one); a
     /// conversation's first is then named
@@ -596,7 +597,7 @@ async fn failed_if_it_panics(app: Arc<App>, turn: Arc<Turn>, running: tokio::tas
     }
     let failed = "Error: Nektar failed while writing the reply.";
     if matches!(turn.kind, Kind::Compact | Kind::Summary) {
-        turn.finish(End::Failed(failed));
+        turn.finish(End::failed(failed));
         turn.end();
         return;
     }
@@ -615,8 +616,8 @@ async fn failed_if_it_panics(app: Arc<App>, turn: Arc<Turn>, running: tokio::tas
         })
         .await;
     match saved {
-        Ok(Some(reply)) => turn.finish(End::Reply(&reply)),
-        _ => turn.finish(End::Failed(failed)),
+        Ok(Some(reply)) => turn.finish(End::reply(&reply)),
+        _ => turn.finish(End::failed(failed)),
     }
     turn.end();
 }

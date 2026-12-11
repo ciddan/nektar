@@ -2,6 +2,9 @@
 // events, and stops it. The reply is written and saved whether or not a page follows it.
 import { PAGE, errorText } from './api'
 import type { ConvSummary, Msg } from './convs.svelte'
+import type { TurnEvent, TurnKind } from './server-types'
+
+export type { TurnEvent } from './server-types'
 
 /** What the reply is written with, as the page has it when it sends. */
 export interface TurnSettings {
@@ -39,7 +42,7 @@ export type TurnStart = { conversation: ConvSummary; settings: TurnSettings } & 
 /** A turn as the server lists it. */
 export interface TurnInfo {
   turn: string
-  kind: TurnStart['kind']
+  kind: TurnKind
   conversation: string
   /** the reply's id, for a turn that writes one */
   reply: string
@@ -47,29 +50,7 @@ export interface TurnInfo {
 }
 
 /** How a turn ended: its reply, or its summary, or why it has neither. */
-export interface TurnEnd {
-  type: 'end'
-  reply?: Msg
-  summary?: string
-  error?: string
-  stopped?: boolean
-}
-
-/** What happens to the reply, in order. */
-export type TurnEvent =
-  | { type: 'start'; reply: Msg }
-  | { type: 'phase'; phase: string }
-  | { type: 'reasoning'; text: string }
-  | { type: 'content'; text: string }
-  | { type: 'reply'; fields: Partial<Msg> }
-  /** a summary kept on a message: of those before it, which the model is sent no more */
-  | { type: 'summary'; message: string; summary: string }
-  | TurnEnd
-  /** after the end of a conversation's first reply: the title the model gave it */
-  | { type: 'title'; title: string }
-  /** the newest preview of the picture the reply's step `step` is making, as a data URL; not
-   * one of the numbered events, and not sent again */
-  | { type: 'preview'; step: number; src: string }
+export type TurnEnd = Extract<TurnEvent, { type: 'end' }>
 
 /** A failed request to the turns, with the HTTP status. */
 export class TurnError extends Error {

@@ -6,18 +6,24 @@
 
 use serde::Serialize;
 use serde_json::{Map, Value};
+use ts_rs::TS;
 
-/// A step of a reply, of any kind.
-pub trait Step: Serialize {}
-
-impl Step for WebStep {}
-impl Step for RunStep {}
-impl Step for ReadStep {}
-impl Step for ImageStep {}
+/// A step of a reply, as it is kept: one of the kinds below, which `kind` names.
+#[derive(Serialize, TS)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Step<'a> {
+    Run(&'a RunStep),
+    Read(&'a ReadStep),
+    Image(&'a ImageStep),
+    /// a search or a page opened: it says which itself
+    #[serde(untagged)]
+    Web(&'a WebStep),
+}
 
 /// How far a step is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "lowercase")]
+#[ts(rename = "StepState")]
 pub enum State {
     /// begun
     Run,
@@ -31,7 +37,7 @@ pub enum State {
     Stopped,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum WebKind {
     Search,
@@ -39,7 +45,8 @@ pub enum WebKind {
 }
 
 /// A web search, or a page of the web read.
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
+#[ts(optional_fields)]
 pub struct WebStep {
     pub kind: WebKind,
     /// what was searched for
@@ -56,37 +63,38 @@ pub struct WebStep {
     pub results: Vec<usize>,
 }
 
-/// Code the model ran in the sandbox.
-#[derive(Serialize)]
-#[serde(tag = "kind", rename = "run")]
+/// Code the model ran in the sandbox. What the run gave is there once it ran.
+#[derive(Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(optional_fields)]
 pub struct RunStep {
+    #[ts(type = "'python' | 'bash'")]
     pub language: &'static str,
     pub code: String,
     pub state: State,
     /// why the sandbox couldn't run it
     #[serde(skip_serializing_if = "Option::is_none")]
     pub err: Option<String>,
-    #[serde(flatten)]
-    pub ran: Option<Ran>,
-}
-
-/// What code that ran gave.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Ran {
-    pub exit: Option<i32>,
+    /// how the code ended: its exit code, or none when it didn't end by itself
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit: Option<Option<i32>>,
     /// stopped at the time limit
-    pub timed_out: bool,
-    pub stdout: String,
-    pub stderr: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timed_out: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stdout: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stderr: Option<String>,
     /// the files it wrote, by name, which the reply's `files` has
-    pub files: Vec<String>,
-    pub notes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<Vec<String>>,
 }
 
 /// A text file of a loaded skill that the model read.
-#[derive(Serialize)]
-#[serde(tag = "kind", rename = "read")]
+#[derive(Serialize, TS)]
+#[ts(optional_fields)]
 pub struct ReadStep {
     pub skill: String,
     pub file: String,
@@ -99,13 +107,14 @@ pub struct ReadStep {
 }
 
 /// Pictures the model made with a ComfyUI workflow a loaded skill carries.
-#[derive(Serialize)]
-#[serde(tag = "kind", rename = "image")]
+#[derive(Serialize, TS)]
+#[ts(optional_fields)]
 pub struct ImageStep {
     pub skill: String,
     pub file: String,
     /// the slots as the model sent them; once ComfyUI has the job, as they were set, seed
     /// included
+    #[ts(type = "Record<string, unknown>")]
     pub slots: Map<String, Value>,
     pub state: State,
     /// jobs ahead of it in ComfyUI's queue
@@ -143,7 +152,7 @@ mod tests {
 
     use super::*;
 
-    fn kept(step: &impl Step) -> Value {
+    fn kept(step: Step) -> Value {
         serde_json::to_value(step).unwrap()
     }
 
@@ -159,7 +168,7 @@ mod tests {
             results: Vec::new(),
         };
         assert_eq!(
-            kept(&step),
+            kept(Step::Web(&step)),
             json!({"kind": "search", "q": "hummingbirds", "url": "", "state": "run", "results": []})
         );
         step.kind = WebKind::Open;
@@ -168,7 +177,7 @@ mod tests {
         step.err = Some("no answer".into());
         step.results = vec![2];
         assert_eq!(
-            kept(&step),
+            kept(Step::Web(&step)),
             json!({"kind": "open", "q": "hummingbirds", "url": "", "title": "Birds",
                    "state": "err", "err": "no answer", "results": [2]})
         );
@@ -181,23 +190,26 @@ mod tests {
             code: "print(1)".into(),
             state: State::Run,
             err: None,
-            ran: None,
+            exit: None,
+            timed_out: None,
+            stdout: None,
+            stderr: None,
+            files: None,
+            notes: None,
         };
         assert_eq!(
-            kept(&step),
+            kept(Step::Run(&step)),
             json!({"kind": "run", "language": "python", "code": "print(1)", "state": "run"})
         );
         step.state = State::Err;
-        step.ran = Some(Ran {
-            exit: None,
-            timed_out: true,
-            stdout: "1\n".into(),
-            stderr: String::new(),
-            files: vec!["a.txt".into()],
-            notes: Vec::new(),
-        });
+        step.exit = Some(None);
+        step.timed_out = Some(true);
+        step.stdout = Some("1\n".into());
+        step.stderr = Some(String::new());
+        step.files = Some(vec!["a.txt".into()]);
+        step.notes = Some(Vec::new());
         assert_eq!(
-            kept(&step),
+            kept(Step::Run(&step)),
             json!({"kind": "run", "language": "python", "code": "print(1)", "state": "err",
                    "exit": null, "timedOut": true, "stdout": "1\n", "stderr": "",
                    "files": ["a.txt"], "notes": []})
@@ -214,7 +226,7 @@ mod tests {
             chars: Some(120),
         };
         assert_eq!(
-            kept(&step),
+            kept(Step::Read(&step)),
             json!({"kind": "read", "skill": "Charts", "file": "notes.md", "state": "ok",
                    "chars": 120})
         );
@@ -236,7 +248,7 @@ mod tests {
             err: None,
         };
         assert_eq!(
-            kept(&step),
+            kept(Step::Image(&step)),
             json!({"kind": "image", "skill": "Portraits", "file": "portrait.json",
                    "slots": {"prompt": "a fox"}, "state": "run"})
         );
@@ -245,7 +257,7 @@ mod tests {
         step.node = Some("KSampler".into());
         step.progress = Some([3, 20]);
         assert_eq!(
-            kept(&step),
+            kept(Step::Image(&step)),
             json!({"kind": "image", "skill": "Portraits", "file": "portrait.json",
                    "slots": {"prompt": "a fox"}, "state": "running", "started": 5,
                    "node": "KSampler", "progress": [3, 20]})
@@ -255,7 +267,7 @@ mod tests {
         step.pictures = Some(vec!["abc".into()]);
         step.seconds = Some(1.5);
         assert_eq!(
-            kept(&step),
+            kept(Step::Image(&step)),
             json!({"kind": "image", "skill": "Portraits", "file": "portrait.json",
                    "slots": {"prompt": "a fox"}, "state": "ok", "started": 5,
                    "pictures": ["abc"], "seconds": 1.5})

@@ -28,6 +28,8 @@ mod llama_serve;
 mod models;
 mod nvml;
 mod page;
+#[cfg(test)]
+mod page_types;
 mod preview;
 mod prompt_parts;
 mod pull_progress;

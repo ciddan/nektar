@@ -30,6 +30,7 @@ toml_edit = "0.25.21"
 url = "2.5.9"
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+ts-rs = { version = "12", default-features = false, features = ["serde-json-impl", "serde-compat"] }
 
 [dev-dependencies]
 fake-flm = { path = "../fake-flm" }

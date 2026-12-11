@@ -23,7 +23,7 @@ use super::request::{
     skill_file_tool, skill_text, skill_tool, skills_in, skills_system, system_split, system_text,
     today, used_skill, web_system, web_tools, with_system_prompt,
 };
-use super::steps::{ImageStep, Ran, ReadStep, RunStep, State, Step, WebKind, WebStep};
+use super::steps::{ImageStep, ReadStep, RunStep, State, Step, WebKind, WebStep};
 use super::{End, Kind, Phase, Turn, TurnEvent, TurnSettings};
 use crate::App;
 use crate::chat::{self, ChatEvent, ChatStream, Load, Own};
@@ -179,7 +179,7 @@ impl Reply {
     }
 
     /// Adds a step to the reply, and answers where it is.
-    fn add_step(&mut self, step: &impl Step) -> usize {
+    fn add_step(&mut self, step: Step) -> usize {
         let mut steps = self.field("steps");
         steps.push(json!(step));
         self.set("steps", json!(steps));
@@ -187,7 +187,7 @@ impl Reply {
     }
 
     /// Sets the reply's step `at`, as it is now.
-    fn set_step(&mut self, at: usize, step: &impl Step) {
+    fn set_step(&mut self, at: usize, step: Step) {
         let mut steps = self.field("steps");
         steps[at] = json!(step);
         self.set("steps", json!(steps));
@@ -581,7 +581,7 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     let stats = stats(&last, &clock, saw_usage.then_some(out_total), from);
     reply.message.body.insert("stats".into(), stats);
     reply.save().await;
-    turn.finish(End::Reply(&reply.message));
+    turn.finish(End::reply(&reply.message));
 
     // a first reply names the conversation, unless the user already has
     let first = kind == Kind::Send && branch.len() == 1 && branch[0].parent.is_none();
@@ -619,10 +619,10 @@ pub async fn summary_turn(
             if keep {
                 keep_summary(&app, &turn, &conversation, &mut branch[cut], &summary).await;
             }
-            turn.finish(End::Summary(&summary));
+            turn.finish(End::summary(&summary));
         }
-        Err(Stopped::ByUser) => turn.finish(End::Stopped),
-        Err(Stopped::Failed(why)) => turn.finish(End::Failed(&why)),
+        Err(Stopped::ByUser) => turn.finish(End::stopped()),
+        Err(Stopped::Failed(why)) => turn.finish(End::failed(&why)),
     }
     turn.end();
 }
@@ -1069,7 +1069,7 @@ async fn read_skill_file(
             (step, answer)
         }
     };
-    reply.add_step(&step);
+    reply.add_step(Step::Read(&step));
     reply.save().await;
     answer
 }
@@ -1205,7 +1205,7 @@ async fn generate_image(
         pictures: None,
         err: None,
     };
-    let at = reply.add_step(&step);
+    let at = reply.add_step(Step::Image(&step));
 
     if images.runs >= IMAGE_CALLS {
         let why = format!(
@@ -1226,7 +1226,7 @@ async fn generate_image(
     step.slots = filled.set.clone();
     step.state = State::Queued;
     step.started = Some(crate::store::now_ms());
-    reply.set_step(at, &step);
+    reply.set_step(at, Step::Image(&step));
     reply.save().await;
     reply.phase(Phase::Generating);
     let started = Instant::now();
@@ -1271,7 +1271,7 @@ async fn generate_image(
                         step.ahead = None;
                     }
                 }
-                reply.set_step(at, &step);
+                reply.set_step(at, Step::Image(&step));
                 reply.save().await;
             }
             Some((job, progress)) = next_progress(&mut following) => {
@@ -1295,7 +1295,7 @@ async fn generate_image(
                     comfy::Progress::Steps { done, of } => step.progress = Some([done, of]),
                     comfy::Progress::Preview(_) => {}
                 }
-                reply.set_step(at, &step);
+                reply.set_step(at, Step::Image(&step));
                 // a node is news to a page that reloads; a step of one is soon old
                 if step.progress.is_none() {
                     reply.save().await;
@@ -1308,7 +1308,7 @@ async fn generate_image(
                 app.comfy.cancel(base, &id).await;
                 step.state = State::Stopped;
                 step.no_longer_running();
-                reply.set_step(at, &step);
+                reply.set_step(at, Step::Image(&step));
                 return Err(Stopped::ByUser);
             }
         }
@@ -1361,7 +1361,7 @@ async fn generate_image(
     step.state = State::Ok;
     step.pictures = Some(hashes.clone());
     step.seconds = Some((seconds * 10.0).round() / 10.0);
-    reply.set_step(at, &step);
+    reply.set_step(at, Step::Image(&step));
     reply.save().await;
 
     let set: Vec<String> = filled
@@ -1415,7 +1415,7 @@ fn failed(reply: &mut Reply, at: usize, mut step: ImageStep, why: String) -> (St
     let answer = format!("Error: {why}");
     step.state = State::Err;
     step.err = Some(why);
-    reply.set_step(at, &step);
+    reply.set_step(at, Step::Image(&step));
     (answer, Vec::new())
 }
 
@@ -1658,9 +1658,14 @@ async fn run_code(
         code: code.to_owned(),
         state: State::Run,
         err: None,
-        ran: None,
+        exit: None,
+        timed_out: None,
+        stdout: None,
+        stderr: None,
+        files: None,
+        notes: None,
     };
-    let at = reply.add_step(&step);
+    let at = reply.add_step(Step::Run(&step));
 
     let ran = match language {
         None => Err("The language must be python or bash.".to_owned()),
@@ -1680,14 +1685,12 @@ async fn run_code(
                 State::Err
             };
             let answer = run_answer(&run, &given);
-            step.ran = Some(Ran {
-                exit: run.exit,
-                timed_out: run.timed_out,
-                stdout: cut(&run.stdout, STEP_OUTPUT),
-                stderr: cut(&run.stderr, STEP_OUTPUT),
-                files: given,
-                notes: run.notes,
-            });
+            step.exit = Some(run.exit);
+            step.timed_out = Some(run.timed_out);
+            step.stdout = Some(cut(&run.stdout, STEP_OUTPUT));
+            step.stderr = Some(cut(&run.stderr, STEP_OUTPUT));
+            step.files = Some(given);
+            step.notes = Some(run.notes);
             answer
         }
         Err(why) => {
@@ -1697,7 +1700,7 @@ async fn run_code(
             answer
         }
     };
-    reply.set_step(at, &step);
+    reply.set_step(at, Step::Run(&step));
     reply.save().await;
     answer
 }
@@ -1861,7 +1864,7 @@ async fn web_tool(app: &Arc<App>, call: &Call, reply: &mut Reply) -> String {
         err: None,
         results: Vec::new(),
     };
-    let at = reply.add_step(&step);
+    let at = reply.add_step(Step::Web(&step));
     let mut sources = reply.field("sources");
     let mut cite = |url: &str, title: &str| match sources.iter().position(|s| s["url"] == url) {
         Some(k) => k + 1,
@@ -1955,7 +1958,7 @@ async fn web_tool(app: &Arc<App>, call: &Call, reply: &mut Reply) -> String {
         }
     };
     reply.set("sources", json!(sources));
-    reply.set_step(at, &step);
+    reply.set_step(at, Step::Web(&step));
     answer
 }
 

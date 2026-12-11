@@ -1,15 +1,16 @@
 //! What a turn tells the pages following it: the events of `GET /turns/{turn}/events`, each a
 //! JSON object that says its `type`. The page's side of them is `TurnEvent` in `turns-api.ts`.
 
-use serde::ser::SerializeMap;
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 use serde_json::{Map, Value};
+use ts_rs::TS;
 
 use crate::store::Message;
 
 /// What a turn is doing, as the page shows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "lowercase")]
+#[ts(rename = "TurnPhase")]
 pub enum Phase {
     /// ComfyUI has the GPU, and the reply waits for it
     Waiting,
@@ -29,11 +30,12 @@ pub enum Phase {
 }
 
 /// One event of a turn.
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum TurnEvent<'a> {
     /// the reply, as saved before anything is written
     Start {
+        #[ts(type = "Msg")]
         reply: &'a Message,
     },
     /// more of the reply's text
@@ -46,6 +48,7 @@ pub enum TurnEvent<'a> {
     },
     /// others of the reply's fields, each whole: its steps, sources, skills
     Reply {
+        #[ts(type = "Partial<Msg>")]
         fields: Map<String, Value>,
     },
     Phase {
@@ -70,28 +73,52 @@ pub enum TurnEvent<'a> {
     End(End<'a>),
 }
 
-/// How a turn's work ended.
-pub enum End<'a> {
-    /// with the reply, as saved: one that failed says so in its `finish` and `error`
-    Reply(&'a Message),
-    /// with a summary alone, for a turn that writes one
-    Summary(&'a str),
-    /// without a reply to show: this went wrong
-    Failed(&'a str),
+/// How a turn's work ended: with one of these.
+#[derive(Default, Serialize, TS)]
+#[ts(rename = "TurnEnd", optional_fields)]
+pub struct End<'a> {
+    /// the reply, as saved: one that failed says so in its `finish` and `error`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(type = "Msg", optional)]
+    reply: Option<&'a Message>,
+    /// the summary, for a turn that writes one alone
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summary: Option<&'a str>,
+    /// what went wrong, when there is no reply to show
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'a str>,
     /// the user stopped a summary
-    Stopped,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stopped: Option<bool>,
 }
 
-impl Serialize for End<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(1))?;
-        match self {
-            End::Reply(reply) => map.serialize_entry("reply", reply)?,
-            End::Summary(summary) => map.serialize_entry("summary", summary)?,
-            End::Failed(why) => map.serialize_entry("error", why)?,
-            End::Stopped => map.serialize_entry("stopped", &true)?,
+impl<'a> End<'a> {
+    pub fn reply(reply: &'a Message) -> Self {
+        End {
+            reply: Some(reply),
+            ..End::default()
         }
-        map.end()
+    }
+
+    pub fn summary(summary: &'a str) -> Self {
+        End {
+            summary: Some(summary),
+            ..End::default()
+        }
+    }
+
+    pub fn failed(why: &'a str) -> Self {
+        End {
+            error: Some(why),
+            ..End::default()
+        }
+    }
+
+    pub fn stopped() -> Self {
+        End {
+            stopped: Some(true),
+            ..End::default()
+        }
     }
 }
 
@@ -171,19 +198,19 @@ mod tests {
         .unwrap();
         let reply_json = serde_json::to_value(&reply).unwrap();
         assert_eq!(
-            sent(&TurnEvent::End(End::Reply(&reply))),
+            sent(&TurnEvent::End(End::reply(&reply))),
             json!({"type": "end", "reply": reply_json})
         );
         assert_eq!(
-            sent(&TurnEvent::End(End::Summary("So far"))),
+            sent(&TurnEvent::End(End::summary("So far"))),
             json!({"type": "end", "summary": "So far"})
         );
         assert_eq!(
-            sent(&TurnEvent::End(End::Failed("no model"))),
+            sent(&TurnEvent::End(End::failed("no model"))),
             json!({"type": "end", "error": "no model"})
         );
         assert_eq!(
-            sent(&TurnEvent::End(End::Stopped)),
+            sent(&TurnEvent::End(End::stopped())),
             json!({"type": "end", "stopped": true})
         );
     }

@@ -1,0 +1,76 @@
+//! The page's types for what the server sends it, written from the server's own
+//! (`web/src/lib/server-types.ts`), so a field renamed here is an error in the page, not an
+//! `undefined`.
+//!
+//! The file is checked in. A test compares it with what the types give now, and fails when they
+//! differ; to write it again:
+//!
+//! ```sh
+//! NEKTAR_WRITE_TYPES=1 cargo test -p nektar-server page_types
+//! ```
+//!
+//! A type gets there by deriving `ts_rs::TS` and being listed in `declarations`. A field the
+//! server keeps as JSON says its type in the page's words, with `#[ts(type = "..")]`.
+
+use std::path::PathBuf;
+
+use ts_rs::{Config, TS};
+
+use crate::store::Role;
+use crate::turns::steps::{ImageStep, ReadStep, RunStep, State, Step, WebKind, WebStep};
+use crate::turns::{End, Kind, Phase, TurnEvent};
+
+const HEADER: &str = "\
+// Written by the server's tests from its own types (crates/nektar-server/src/page_types.rs).
+// Don't edit it: change the Rust type, then run
+//   NEKTAR_WRITE_TYPES=1 cargo test -p nektar-server page_types
+import type { Msg } from './convs.svelte'
+";
+
+/// One type's declaration, with its comment, exported.
+fn declaration<T: TS + ?Sized>(config: &Config) -> String {
+    let docs = T::docs().unwrap_or_default();
+    format!("{docs}export {}", T::decl(config))
+}
+
+/// The file's text.
+fn declarations() -> String {
+    // a number as JSON has it: the page's are all within what a double holds
+    let config = Config::new().with_large_int("number");
+    let config = &config;
+    let types = [
+        declaration::<Role>(config),
+        declaration::<Kind>(config),
+        declaration::<Phase>(config),
+        declaration::<End>(config),
+        declaration::<TurnEvent>(config),
+        declaration::<State>(config),
+        declaration::<WebKind>(config),
+        declaration::<WebStep>(config),
+        declaration::<RunStep>(config),
+        declaration::<ReadStep>(config),
+        declaration::<ImageStep>(config),
+        declaration::<Step>(config),
+    ];
+    format!("{HEADER}\n{}\n", types.join("\n\n"))
+}
+
+fn file() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../web/src/lib/server-types.ts")
+}
+
+#[test]
+fn the_page_s_types_are_those_the_server_sends() {
+    let now = declarations();
+    if std::env::var_os("NEKTAR_WRITE_TYPES").is_some() {
+        std::fs::write(file(), &now).unwrap();
+        return;
+    }
+    let written = std::fs::read_to_string(file()).unwrap_or_default();
+    assert!(
+        written == now,
+        "web/src/lib/server-types.ts is not what the server's types give now. Write it again \
+         with:\n  NEKTAR_WRITE_TYPES=1 cargo test -p nektar-server page_types\nand see what the \
+         page makes of it with:\n  pnpm --dir web verify"
+    );
+}
