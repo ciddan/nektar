@@ -3,8 +3,10 @@
 **Kind:** idiomatic Rust, and complexity. **Gain:** high. **Effort:** large, but it divides into
 steps that each pay for themselves.
 
-**Status:** steps 1 to 3 of the four below are done; see [what was done](#what-was-done). The
-rest of this page describes the code as it was reviewed.
+**Status:** the four steps below are done, and the page's types for what they cover are
+written from the server's; see [what was done](#what-was-done) and
+[what was done about the page's types](#what-was-done-about-the-pages-types). The rest of this
+page describes the code as it was reviewed.
 
 ## What happens today
 
@@ -84,7 +86,7 @@ string-key lookups (`read_chunk`) and makes step 3 straightforward.
 
 ## What was done
 
-Steps 1 to 3, with the page's JSON unchanged:
+The four steps, with the page's JSON unchanged:
 
 - **Closed sets.** `store::Role`, `turns::Phase`, and `Kind` written by serde as it is read. Not
   `finish`, which is open (see above).
@@ -93,14 +95,21 @@ Steps 1 to 3, with the page's JSON unchanged:
 - **Steps.** `turns/steps.rs` has `WebStep`, `RunStep`, `ReadStep` and `ImageStep`, with a test
   of the JSON each is kept as. `set_step`, `forget` and the by-key edits in `run.rs` are gone.
   A reply's reasoning is appended to in place, which was the quadratic copy.
+- **Route replies.** `/health` (`routes::Health`), `/flm/serve` and `/llama/serve` (a `Status`
+  in `flm_serve.rs` and in `llama_serve.rs`, sharing `supervisor::ServeState`), `/remote`
+  (`remote::Status`), `/sandbox`, and a download's snapshot in `pulls.rs` and `hf.rs`. The
+  server's own readers use the fields: a turn takes the context size from `Health`, and
+  `llama.rs` takes the reason llama-server is off from its status.
 
 What is still JSON, on purpose or for now:
 
 - A step **read back** from a saved reply (`turns/request.rs`, `turns/context.rs`). An older
   Nektar's replies may have fewer fields, so these read what is there.
 - The reply's `sources`, `skills`, `files` and `stats`, and the request a turn sends its model.
-- **Step 4**, the replies of Nektar's own routes. It pays off together with generating the
-  page's types (below), and is best done with it.
+- The other routes' replies: the model listings (`/v1/models`, `/llama/models`, where
+  `suggested_id` is still patched into a serialized value), `/web/providers`, `/profile`, and
+  the store's. A download's snapshot is a struct when written, but travels to the page's stream
+  as a `Value`, and `is_active_snapshot` reads its phase by name.
 
 One behaviour changed: a message saved with a role that is neither `user` nor `assistant` is
 refused as invalid JSON, where the store used to answer "Invalid message role."
@@ -142,6 +151,26 @@ Once the server's own shapes are structs (step 4 above), generate the TypeScript
 `ts-rs` or `specta`, checked in and verified by a test. Until then, the cheap version is a
 handful of integration tests that deserialize each route's reply into a struct listing the fields
 the page reads.
+
+### What was done about the page's types
+
+`ts-rs` writes [`server-types.ts`](../../web/src/lib/server-types.ts) from the Rust types: 29 of
+them, which are a turn's events, kind, phase and end, the four steps, a message's role, and the
+route replies typed above with their settings. `page_types.rs` lists them. The file is checked
+in, and the test `the_page_s_types_are_those_the_server_sends` fails when it is no longer what
+the types give, saying how to write it again
+(`NEKTAR_WRITE_TYPES=1 cargo test -p nektar-server page_types`). The page's hand-written copies
+of those are gone, so a field renamed in Rust is an error in `pnpm verify`.
+
+To let one definition give both the JSON and the page's type, three shapes changed in Rust and
+not in the JSON: a turn's `End` is a struct of what it may end with, a `Step` enum names a
+step's `kind`, and a run step's results are optional fields of it.
+
+Still written by hand in the page: 18 interfaces in `api.ts` (the models and their libraries, a
+Hugging Face repository's files, `/profile`'s turns, the web providers), `Msg`, `Stats` and the
+conversation types in
+`convs.svelte.ts`, and what the page sends to start a turn. Each waits for its Rust side to be a
+struct. The two things below are open as well.
 
 Two smaller things in the same area:
 
