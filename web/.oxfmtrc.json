@@ -3,5 +3,5 @@
   "printWidth": 100,
   "semi": false,
   "singleQuote": true,
-  "ignorePatterns": ["src/lib/math.js", "src/lib/server-types.ts"]
+  "ignorePatterns": ["src/lib/math.js", "src/lib/server-types.ts", "coverage"]
 }

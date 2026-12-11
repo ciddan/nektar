@@ -22,9 +22,20 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets
 cargo test --workspace
 pnpm --dir web verify
+pnpm --dir web test
 ```
 
 `pnpm --dir web fmt` formats with oxfmt. Oxlint checks the scripts in `.svelte` files.
+
+`pnpm --dir web test` runs the page's unit tests ([Vitest](https://vitest.dev), the
+`*.test.ts` files beside what they test in `web/src/`). They are for the page's plain functions,
+in Node, without a browser: what markdown and formulas are made into, what is read out of an
+imported file or a picture. What needs a page is a browser test, below.
+
+GitHub runs these checks and the browser tests on each push to `main` and each pull request
+(`.github/workflows/ci.yml`). It doesn't run the desktop app's tests, which need a graphical
+session, or the sandbox's own test, which needs Podman and the built image
+(`cargo test -p nektar-server -- --ignored`).
 
 `crates/fake-flm` also has a stand-in `flm` command, `fake-flm-cli` (its `version`, `list`,
 `pull` and `remove`, over the catalog `FLM_CONFIG_PATH` names, and a `serve` that runs the
@@ -78,6 +89,33 @@ port, data directory, D-Bus session and stand-in FLM. Run the suite in a graphic
 ```bash
 pnpm --dir web e2e:app
 ```
+
+## Coverage
+
+For the page's unit tests, a summary and a report in `web/coverage/`:
+
+```bash
+pnpm --dir web test:coverage
+```
+
+For the Rust tests, with [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov), a report in
+`target/llvm-cov/html/`. It needs LLVM's tools in the version `rustc -vV` names, which Fedora's
+`llvm` package is.
+
+```bash
+sudo dnf install llvm
+```
+
+```bash
+cargo install cargo-llvm-cov
+```
+
+```bash
+cargo llvm-cov --workspace --html
+```
+
+The CI workflow measures both when it is run by hand (Actions, "Run workflow"), and keeps the
+reports as an artifact.
 
 `pnpm --dir web icons` redraws the hummingbird icons, the app's in `src-tauri/icons/` and the
 installed page's in `web/public/`, using `web/scripts/app-icon.ts`.

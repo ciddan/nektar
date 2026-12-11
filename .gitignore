@@ -2,6 +2,8 @@ build/
 /web/dist/
 test-results/
 playwright-report/
+# the unit tests' coverage report (pnpm --dir web test:coverage)
+/web/coverage/
 node_modules/
 /references/
 /plans/

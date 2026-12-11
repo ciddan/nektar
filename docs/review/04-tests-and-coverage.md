@@ -2,6 +2,9 @@
 
 **Gain:** medium. **Effort:** small.
 
+**Status:** the first two gaps below are closed, and coverage has a command; see
+[what was done](#what-was-done). The rest of this page describes the tests as they were reviewed.
+
 ## What exists, and what it did
 
 | Suite | Size | Result here |
@@ -94,6 +97,31 @@ structure: which routes, modules and behaviours have a test that names them.
 7. **The desktop shell.** `exports.rs` (saving a download through a dialog) has no unit test and
    depends on the app suite, which needs a graphical session and so is the suite most likely to
    be skipped.
+
+## What was done
+
+- **CI.** `.github/workflows/ci.yml` runs `cargo fmt --check`, `cargo clippy` with warnings as
+  errors, `cargo test`, `pnpm verify`, the unit tests and the Chromium browser tests, on each
+  push to `main` and each pull request. Every command in it passes here with `CI=1`; the
+  workflow itself has not run, as it runs when it is pushed.
+- **Unit tests for the page** (gap 2), with Vitest: 152 tests in four files beside what they
+  test.
+  - `markdown.test.ts` reads what `mdBlock` writes as a browser would (with parse5, which
+    follows the HTML standard's parsing) and checks it holds only the elements and attributes
+    the renderer writes: for 63 hostile texts, in prose, in each markdown construct and in
+    formulas; for every prefix of each, as a reply is written; and for 3,000 texts put together
+    from hostile pieces. None got through. Loosening `math.js`'s colour pattern makes six of
+    them fail, so the tests do see such a hole.
+  - `comfy-metadata.test.ts` builds PNG and WebP files a chunk at a time, and `import.test.ts`
+    reads exported conversations with the store stood in for.
+  - Line coverage of what they test: `markdown.ts`, `import.ts`, `comfy-metadata.ts` and
+    `util.ts` 100%, `math.js` 81%.
+- **Coverage.** `pnpm --dir web test:coverage` for the page's unit tests; the workflow measures
+  the Rust tests with `cargo llvm-cov` when run by hand. `docs/development.md` has both.
+
+Still open: `documents.ts` (it needs pdf.js, which wants a browser), the rest of `math.js`'s
+commands, gaps 3 to 7, and line coverage of the Rust code, which was still not measured here:
+this machine has no `llvm-cov` that reads rustc's profiles, and nothing was installed.
 
 ## Getting real numbers
 

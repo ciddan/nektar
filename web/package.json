@@ -12,6 +12,8 @@
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
     "verify": "oxfmt --check && oxlint && svelte-check --tsconfig ./tsconfig.json && tsc -p e2e",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
     "e2e": "vite build && playwright test --project chromium",
     "tauri": "TAURI_APP_PATH=../src-tauri tauri",
     "icons": "node scripts/app-icon.ts ../src-tauri/icons/app-icon.png public && tauri icon ../src-tauri/icons/app-icon.png -o ../src-tauri/icons --png 32,64,128,256,512",
@@ -30,11 +32,14 @@
     "@tauri-apps/cli": "^2.13.0",
     "@tsconfig/svelte": "^5.0.9",
     "@types/node": "^26.6.11",
+    "@vitest/coverage-v8": "^5.1.2",
     "oxfmt": "^0.81.0",
     "oxlint": "^1.96.0",
+    "parse5": "^8.1.1",
     "svelte": "^5.60.2",
     "svelte-check": "^4.7.9",
     "typescript": "^6.0.3",
-    "vite": "^8.4.1"
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
   }
 }

@@ -1,0 +1,123 @@
+# The checks docs/development.md lists, on each push to main and each pull request. Nothing here
+# reaches a model runner: every test brings its own stand-ins.
+#
+# Not run here: the desktop app's tests (web/e2e/app), which open windows in a graphical
+# session, and the sandbox's own test, which needs Podman and the built image.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  checks:
+    name: Format, lint and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      # WebKitGTK's development packages, which the desktop app builds against (README.md)
+      - name: Install the desktop app's build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+          cache: true
+          cache_dependency_path: web/pnpm-lock.yaml
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install the page's packages
+        run: pnpm --dir web install --frozen-lockfile
+
+      - name: Check Rust formatting
+        run: cargo fmt --all --check
+      - name: Check the page (format, lint, types)
+        run: pnpm --dir web verify
+      - name: Run the page's unit tests
+        run: pnpm --dir web test
+
+      # the desktop app builds the page in, so the page comes first
+      - name: Build the page
+        run: pnpm --dir web build
+      - name: Lint Rust
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run the Rust tests
+        run: cargo test --workspace
+
+      - name: Install Chromium
+        run: pnpm --dir web exec playwright install --with-deps chromium
+      - name: Run the browser tests
+        run: pnpm --dir web e2e
+      - name: Keep the traces of failed browser tests
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-traces
+          path: web/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Line coverage, when asked for by hand (Actions, "Run workflow"): slow, and nothing to fail on.
+  coverage:
+    name: Coverage
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the desktop app's build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+          cache: true
+          cache_dependency_path: web/pnpm-lock.yaml
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - name: Install Rust, with LLVM's coverage tools
+        run: rustup toolchain install stable --profile minimal --component llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-llvm-cov
+        run: cargo install cargo-llvm-cov --locked
+      - name: Install the page's packages
+        run: pnpm --dir web install --frozen-lockfile
+      - name: Build the page
+        run: pnpm --dir web build
+      - name: Measure the Rust tests' coverage
+        run: cargo llvm-cov --workspace --html
+      - name: Measure the page's unit tests' coverage
+        run: pnpm --dir web test:coverage
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: |
+            target/llvm-cov/html/
+            web/coverage/
+          retention-days: 14
