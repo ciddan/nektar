@@ -144,12 +144,19 @@ fn skills_of(m: &Message) -> Vec<UsedSkill> {
 pub fn skills_in(messages: &[Message]) -> Vec<UsedSkill> {
     let mut loaded: Vec<UsedSkill> = Vec::new();
     for skill in messages.iter().flat_map(skills_of) {
-        match loaded.iter_mut().find(|s| s.name == skill.name) {
-            Some(earlier) => *earlier = skill,
-            None => loaded.push(skill),
-        }
+        load_skill(&mut loaded, skill);
     }
     loaded
+}
+
+/// Puts `skill` among those `loaded`, in place of an earlier version of it, by its name (case
+/// and spaces aside): the model follows the one it was given last, and its files are those.
+pub fn load_skill(loaded: &mut Vec<UsedSkill>, skill: UsedSkill) {
+    let key = |name: &str| name.trim().to_lowercase();
+    match loaded.iter_mut().find(|s| key(&s.name) == key(&skill.name)) {
+        Some(earlier) => *earlier = skill,
+        None => loaded.push(skill),
+    }
 }
 
 /// A question with documents: their text first, each with its name, then what the user wrote.

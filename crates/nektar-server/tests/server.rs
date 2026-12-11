@@ -6287,6 +6287,67 @@ async fn a_picture_slot_refuses_a_picture_the_chat_doesnt_have() {
 }
 
 #[tokio::test]
+async fn a_skill_chosen_again_after_it_changed_gives_the_model_its_new_files() {
+    let (nektar, comfy) = nektar_with_workflow().await;
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    nektar.flm.call_tool(
+        "generate_image",
+        json!({"skill": "Portraits", "file": "portrait.json", "slots": {"prompt": "a fox"}}),
+    );
+    let start = turn_request(
+        "chat",
+        question("q1", None, "A fox, please"),
+        "r1",
+        json!({"model": "qwen3.6-hauhau:35b-a3b", "web": false}),
+    );
+    whole_turn(&nektar, start).await;
+
+    // the workflow is replaced by a new file
+    let mut graph = small_workflow();
+    graph["6"]["inputs"]["text"] = json!("a dog");
+    let hash = upload_file(&nektar, "application/json", graph.to_string().as_bytes()).await;
+    let skill = json!({"name": "Portraits", "description": "pictures of people",
+        "text": "Write tags. Use portrait-v2.json.", "updated": 2, "files": [
+            {"name": "portrait-v2.json", "hash": hash, "mime": "application/json",
+             "description": "The portrait workflow, again."}]});
+    call(
+        &nektar,
+        "PUT",
+        "/store/skills/portraits",
+        Some(skill),
+        &PAGE,
+    )
+    .await;
+
+    // chosen for the next question, its new file is the one the model can run
+    nektar.flm.call_tool(
+        "generate_image",
+        json!({"skill": "Portraits", "file": "portrait-v2.json", "slots": {"prompt": "a hen"}}),
+    );
+    let mut start = turn_request(
+        "chat",
+        question("q2", Some("r1"), "Now a hen"),
+        "r2",
+        json!({"model": "qwen3.6-hauhau:35b-a3b", "web": false}),
+    );
+    start["skill"] = json!("portraits");
+    whole_turn(&nektar, start).await;
+    let answers = tool_answers(&nektar);
+    assert!(
+        answers
+            .last()
+            .unwrap()
+            .starts_with("Made 1 picture with portrait-v2.json"),
+        "{answers:?}"
+    );
+    let prompts = comfy.state.lock().unwrap().prompts.clone();
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[1]["prompt"]["6"]["inputs"]["text"], "a hen");
+}
+
+#[tokio::test]
 async fn the_model_makes_a_picture_with_a_skill_s_workflow() {
     let (nektar, comfy) = nektar_with_workflow().await;
     nektar

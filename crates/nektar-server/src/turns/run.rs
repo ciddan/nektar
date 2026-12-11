@@ -19,8 +19,8 @@ use super::context::{COMPACT_AT, cut_for, guess_messages, guess_tokens, tokens_u
 use super::request::{
     IMAGE_TOOL, InFile, LABEL_LENGTH, Picture, RUN_TOOL, SKILL_FILE_TOOL, SKILL_TOOL, UsedFile,
     UsedSkill, WORKFLOW_FOR_IMAGES, api_message, api_messages, branch_pictures, count_pictures,
-    cut, field_text, image_tool, picture_label, run_system, run_tool, sent_from, size_text,
-    skill_exchange, skill_file_tool, skill_text, skill_tool, skills_in, skills_system,
+    cut, field_text, image_tool, load_skill, picture_label, run_system, run_tool, sent_from,
+    size_text, skill_exchange, skill_file_tool, skill_text, skill_tool, skills_in, skills_system,
     system_split, system_text, today, used_skill, web_system, web_tools, with_system_prompt,
 };
 use super::{Kind, Turn, TurnSettings};
@@ -354,7 +354,8 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
             std::slice::from_ref(&used),
             &(end - 1).to_string(),
         ));
-        loaded.push(used);
+        // in place of the version an earlier answer loaded, whose files may have changed
+        load_skill(&mut loaded, used);
     }
 
     let mut body = json!({
