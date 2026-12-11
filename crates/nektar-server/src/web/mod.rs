@@ -27,10 +27,11 @@ mod guard;
 mod page_text;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::StreamExt;
+use parking_lot::Mutex;
 use reqwest::{StatusCode, redirect};
 use scraper::{Html, Selector};
 use serde_json::{Value, json};
@@ -180,8 +181,8 @@ impl WebSearch {
 
     /// Settings' choices; results found with the ones before aren't given again.
     pub fn set_choices(&self, choices: SearchChoices) {
-        *self.choices.lock().unwrap() = choices;
-        self.cache.lock().unwrap().clear();
+        *self.choices.lock() = choices;
+        self.cache.lock().clear();
     }
 
     /// Whether DuckDuckGo is asked when SearXNG doesn't answer.
@@ -189,7 +190,6 @@ impl WebSearch {
         !self
             .choices
             .lock()
-            .unwrap()
             .off
             .iter()
             .any(|name| name == DUCKDUCKGO)
@@ -197,14 +197,14 @@ impl WebSearch {
 
     /// Whether Settings turned any of SearXNG's engines off or on: if not, SearXNG chooses.
     fn engines_changed(&self) -> bool {
-        let choices = self.choices.lock().unwrap();
+        let choices = self.choices.lock();
         let mut named = choices.off.iter().chain(&choices.on);
         named.any(|name| name.starts_with(SEARXNG_ENGINE))
     }
 
     /// The engines a search asks, of SearXNG's (by name, with whether SearXNG has it on itself).
     fn engines_on(&self, engines: &[(String, bool)]) -> Vec<String> {
-        let choices = self.choices.lock().unwrap().clone();
+        let choices = self.choices.lock().clone();
         engines
             .iter()
             .filter(|(name, default)| is_on(&choices, name, *default))
@@ -215,7 +215,7 @@ impl WebSearch {
     /// For Settings: SearXNG and its engines, DuckDuckGo, which is turned off, which a search
     /// goes to now, and what the last one got.
     pub async fn providers(&self) -> Value {
-        let choices = self.choices.lock().unwrap().clone();
+        let choices = self.choices.lock().clone();
         let searx = if self.searx.is_empty() {
             Value::Null
         } else {
@@ -244,7 +244,7 @@ impl WebSearch {
             "using": using,
             "off": choices.off,
             "on": choices.on,
-            "last": self.last.lock().unwrap().clone(),
+            "last": self.last.lock().clone(),
         })
     }
 
@@ -308,7 +308,7 @@ impl WebSearch {
         let at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_millis() as u64);
-        *self.last.lock().unwrap() = json!({
+        *self.last.lock() = json!({
             "provider": provider, "at": at, "engines": engines, "unresponsive": unresponsive,
         });
     }
@@ -356,14 +356,14 @@ impl WebSearch {
 
     /// The results of the same search, found less than CACHE_FOR ago.
     fn cached(&self, key: &(String, usize)) -> Option<Value> {
-        let cache = self.cache.lock().unwrap();
+        let cache = self.cache.lock();
         let (found_at, found) = cache.get(key)?;
         (found_at.elapsed() < CACHE_FOR).then(|| found.clone())
     }
 
     /// Keeps a search's results, dropping those too old, and the oldest past CACHE_MOST.
     fn keep(&self, key: (String, usize), found: Value) {
-        let mut cache = self.cache.lock().unwrap();
+        let mut cache = self.cache.lock();
         cache.retain(|_, (found_at, _)| found_at.elapsed() < CACHE_FOR);
         if cache.len() >= CACHE_MOST {
             let oldest = cache
@@ -480,7 +480,7 @@ impl WebSearch {
             }
         }
         let Some(rows) = rows else {
-            *self.paused_until.lock().unwrap() = Some(Instant::now() + BOT_CHECK_PAUSE);
+            *self.paused_until.lock() = Some(Instant::now() + BOT_CHECK_PAUSE);
             let why = json!({"name": DUCKDUCKGO, "reason": "bot check"});
             self.remember(DUCKDUCKGO, BTreeMap::new(), vec![why]);
             return Err(paused(BOT_CHECK_PAUSE));
@@ -519,7 +519,7 @@ impl WebSearch {
 
     /// How long DuckDuckGo is still left alone after its bot check, if it is.
     fn pause_left(&self) -> Option<Duration> {
-        let until = (*self.paused_until.lock().unwrap())?;
+        let until = (*self.paused_until.lock())?;
         until
             .checked_duration_since(Instant::now())
             .filter(|left| !left.is_zero())

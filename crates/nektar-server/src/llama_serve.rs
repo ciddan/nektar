@@ -8,9 +8,10 @@
 //! the models' presets again when asked (`/models?reload=1`). [`Supervisor`] runs the process.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use parking_lot::Mutex;
 use serde::Serialize;
 use tokio::process::Command;
 use tokio::time::{sleep, timeout};
@@ -166,7 +167,7 @@ impl LlamaServe {
     }
 
     pub fn settings(&self) -> LlamaSettings {
-        self.settings.lock().unwrap().clone()
+        self.settings.lock().clone()
     }
 
     /// Takes up the config file again, before a start the page asks for: what only the file may
@@ -179,10 +180,10 @@ impl LlamaServe {
         };
         match serve_settings::read_llama(path) {
             Ok(settings) => {
-                *self.settings.lock().unwrap() = settings;
-                *self.settings_error.lock().unwrap() = None;
+                *self.settings.lock() = settings;
+                *self.settings_error.lock() = None;
             }
-            Err(why) => *self.settings_error.lock().unwrap() = Some(why),
+            Err(why) => *self.settings_error.lock() = Some(why),
         }
     }
 
@@ -198,7 +199,7 @@ impl LlamaServe {
         if let Some(path) = &self.config_file {
             serve_settings::write_llama(path, &settings)?;
         }
-        let old = std::mem::replace(&mut *self.settings.lock().unwrap(), settings.clone());
+        let old = std::mem::replace(&mut *self.settings.lock(), settings.clone());
         // whether to start it with nektar, and the address of one started elsewhere, which is
         // read at start, change nothing now
         let runs_as = |s: &LlamaSettings| {
@@ -221,7 +222,7 @@ impl LlamaServe {
             reason: None,
             url: self.url(),
             settings: settings.clone(),
-            settings_error: self.settings_error.lock().unwrap().clone(),
+            settings_error: self.settings_error.lock().clone(),
             config_file: self.config_file.clone(),
             log: self.supervisor.log_file().to_owned(),
             models_dir: self.models_dir(),
@@ -325,7 +326,7 @@ impl LlamaServe {
             .metadata()
             .and_then(|m| m.modified())
             .map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
-        if let Some((known, when, options)) = &*self.options.lock().unwrap()
+        if let Some((known, when, options)) = &*self.options.lock()
             && *known == path
             && *when == modified
         {
@@ -344,7 +345,7 @@ impl LlamaServe {
             return Err(format!("{command} --help listed no options."));
         }
         let options = Arc::new(options);
-        *self.options.lock().unwrap() = Some((path, modified, options.clone()));
+        *self.options.lock() = Some((path, modified, options.clone()));
         Ok(options)
     }
 

@@ -34,7 +34,7 @@ pub struct ModelLibrary {
     xrt: Vec<(&'static str, std::ffi::OsString)>,
     cache: Mutex<Cache>,
     /// what `flm version` last printed
-    version: std::sync::Mutex<Option<String>>,
+    version: parking_lot::Mutex<Option<String>>,
 }
 
 struct Cache {
@@ -53,7 +53,7 @@ impl ModelLibrary {
             paths,
             xrt: crate::xrt::setup(),
             cache: Mutex::new(cache),
-            version: std::sync::Mutex::new(None),
+            version: parking_lot::Mutex::new(None),
         }
     }
 
@@ -99,7 +99,7 @@ impl ModelLibrary {
         };
         cache.inventory = match read.await {
             Ok((version, inventory)) => {
-                *self.version.lock().unwrap() = Some(version);
+                *self.version.lock() = Some(version);
                 Ok(Arc::new(inventory))
             }
             Err(error) => Err(format!(
@@ -136,7 +136,7 @@ impl ModelLibrary {
         entries: &Entries,
         catalog: &Catalog,
     ) -> Option<String> {
-        let installed = version(self.version.lock().unwrap().as_deref()?)?;
+        let installed = version(self.version.lock().as_deref()?)?;
         let base = metadata.get("base_model").and_then(Value::as_str);
         for subject in std::iter::once(tag).chain(base) {
             let entry = entries.get(subject);

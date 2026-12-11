@@ -5,9 +5,9 @@
 //! nektar quits, and nektar won't restart it. [`Supervisor`] runs the process.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::time::Duration;
 
+use parking_lot::Mutex;
 use serde::Serialize;
 use ts_rs::TS;
 use url::Url;
@@ -103,7 +103,7 @@ impl FlmServe {
     }
 
     pub fn settings(&self) -> ServeSettings {
-        self.settings.lock().unwrap().clone()
+        self.settings.lock().clone()
     }
 
     /// Takes up the config file again, before a start the page asks for: what only the file may
@@ -116,10 +116,10 @@ impl FlmServe {
         };
         match serve_settings::read(path) {
             Ok(settings) => {
-                *self.settings.lock().unwrap() = settings;
-                *self.settings_error.lock().unwrap() = None;
+                *self.settings.lock() = settings;
+                *self.settings_error.lock() = None;
             }
-            Err(why) => *self.settings_error.lock().unwrap() = Some(why),
+            Err(why) => *self.settings_error.lock() = Some(why),
         }
     }
 
@@ -128,7 +128,7 @@ impl FlmServe {
         if let Some(path) = &self.config_file {
             serve_settings::write(path, &settings)?;
         }
-        *self.settings.lock().unwrap() = settings;
+        *self.settings.lock() = settings;
         Ok(())
     }
 
@@ -148,7 +148,7 @@ impl FlmServe {
             available: self.target.is_ok(),
             reason: None,
             settings: settings.clone(),
-            settings_error: self.settings_error.lock().unwrap().clone(),
+            settings_error: self.settings_error.lock().clone(),
             log: self.supervisor.log_file().to_owned(),
             state: None,
             applied: None,

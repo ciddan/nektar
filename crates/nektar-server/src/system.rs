@@ -5,8 +5,9 @@
 
 use std::fs;
 use std::path::Path;
-use std::sync::Mutex;
 use std::time::Instant;
+
+use parking_lot::Mutex;
 
 /// Bytes in a GB as memory is sold and as Nektar shows it: 1024³, so a 16 GB card reads 16.
 pub const GB: f64 = 1024.0 * 1024.0 * 1024.0;
@@ -43,11 +44,7 @@ impl FlmUsage {
         }
 
         let now = Instant::now();
-        let previous = self
-            .last
-            .lock()
-            .unwrap()
-            .replace((now, name.to_owned(), ticks));
+        let previous = self.last.lock().replace((now, name.to_owned(), ticks));
         let previous = previous.filter(|(_, last_name, _)| last_name == name);
         let cpu = previous.and_then(|(then, _, then_ticks)| {
             let seconds = now.duration_since(then).as_secs_f64();

@@ -1,9 +1,10 @@
 //! ComfyUI as the server asks it: what its nodes take, a job queued, waited for and stopped,
 //! and the pictures it made.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 
 use super::workflow::UPLOAD_FOLDER;
@@ -59,14 +60,14 @@ impl Default for Comfy {
 impl Comfy {
     /// What ComfyUI's nodes take, kept for a while.
     pub async fn object_info(&self, base: &str) -> Result<Arc<Value>, String> {
-        if let Some((from, at, info)) = self.info.lock().unwrap().as_ref()
+        if let Some((from, at, info)) = self.info.lock().as_ref()
             && from == base
             && at.elapsed() < INFO_KEPT
         {
             return Ok(info.clone());
         }
         let info = Arc::new(self.get(base, "/object_info").await?);
-        *self.info.lock().unwrap() = Some((base.to_owned(), Instant::now(), info.clone()));
+        *self.info.lock() = Some((base.to_owned(), Instant::now(), info.clone()));
         Ok(info)
     }
 
@@ -373,12 +374,12 @@ mod tests {
             use axum::extract::{Path, Query, State};
             use axum::routing::{get, post};
             let fake = Fake::default();
-            fake.state.lock().unwrap().fail = fail;
+            fake.state.lock().fail = fail;
             let app = axum::Router::new()
                 .route(
                     "/object_info",
                     get(|State(fake): State<Fake>| async move {
-                        fake.state.lock().unwrap().info_asked += 1;
+                        fake.state.lock().info_asked += 1;
                         axum::Json(info())
                     }),
                 )
@@ -394,14 +395,14 @@ mod tests {
                                                 "details": "ckpt_name: 'x' not in []"}]}}});
                             return (axum::http::StatusCode::BAD_REQUEST, axum::Json(refused));
                         }
-                        fake.state.lock().unwrap().prompts.push(body);
+                        fake.state.lock().prompts.push(body);
                         (axum::http::StatusCode::OK, axum::Json(json!({"prompt_id": "job-1", "number": 1})))
                     }),
                 )
                 .route(
                     "/queue",
                     get(|State(fake): State<Fake>| async move {
-                        let mut state = fake.state.lock().unwrap();
+                        let mut state = fake.state.lock();
                         state.polls += 1;
                         let job = json!([2, "job-1", {}, {}, []]);
                         let other = json!([1, "other", {}, {}, []]);
@@ -413,13 +414,13 @@ mod tests {
                     })
                     .post(|State(fake): State<Fake>, body: String| async move {
                         let body: Value = serde_json::from_str(&body).unwrap();
-                        fake.state.lock().unwrap().deleted.push(body);
+                        fake.state.lock().deleted.push(body);
                     }),
                 )
                 .route(
                     "/history/{id}",
                     get(|State(fake): State<Fake>, Path(id): Path<String>| async move {
-                        let state = fake.state.lock().unwrap();
+                        let state = fake.state.lock();
                         if state.polls < 3 {
                             return axum::Json(json!({}));
                         }
@@ -449,7 +450,7 @@ mod tests {
                     "/interrupt",
                     post(|State(fake): State<Fake>, body: String| async move {
                         let body: Value = serde_json::from_str(&body).unwrap();
-                        fake.state.lock().unwrap().interrupted.push(body);
+                        fake.state.lock().interrupted.push(body);
                     }),
                 )
                 .route(
@@ -576,7 +577,7 @@ mod tests {
             .kinds(&comfy.object_info(&url).await.unwrap())
             .unwrap();
         comfy.object_info(&url).await.unwrap();
-        assert_eq!(fake.state.lock().unwrap().info_asked, 1, "kept");
+        assert_eq!(fake.state.lock().info_asked, 1, "kept");
 
         let values = json!({"prompt": "a fox"});
         let graph = workflow
@@ -585,7 +586,7 @@ mod tests {
             .graph;
         let id = comfy.submit(&url, &graph, "turn-1").await.unwrap();
         assert_eq!(id, "job-1");
-        let sent = fake.state.lock().unwrap().prompts[0].clone();
+        let sent = fake.state.lock().prompts[0].clone();
         assert_eq!(sent["client_id"], "turn-1");
         assert_eq!(sent["prompt"]["6"]["inputs"]["text"], "a fox");
 
@@ -645,7 +646,7 @@ mod tests {
         comfy.cancel(&url, "job-1").await;
         // running: stopped
         comfy.cancel(&url, "job-1").await;
-        let state = fake.state.lock().unwrap();
+        let state = fake.state.lock();
         assert_eq!(state.deleted, [json!({"delete": ["job-1"]})]);
         assert_eq!(state.interrupted, [json!({"prompt_id": "job-1"})]);
     }

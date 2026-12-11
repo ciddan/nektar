@@ -6,9 +6,10 @@
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::SystemTime;
 
+use parking_lot::Mutex;
 use serde_json::{Map, Value};
 
 use crate::json::is_truthy;
@@ -151,7 +152,7 @@ impl Catalog {
             .iter()
             .map(|path| fs::metadata(path).and_then(|m| m.modified()).ok())
             .collect();
-        if let Some(CatalogRead { read_at, entries }) = &*self.cache.lock().unwrap()
+        if let Some(CatalogRead { read_at, entries }) = &*self.cache.lock()
             && *read_at == stamps
         {
             return entries.clone();
@@ -178,7 +179,7 @@ impl Catalog {
             }
         }
         let entries = Arc::new(entries);
-        *self.cache.lock().unwrap() = Some(CatalogRead {
+        *self.cache.lock() = Some(CatalogRead {
             read_at: stamps,
             entries: entries.clone(),
         });

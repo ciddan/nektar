@@ -18,11 +18,11 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::gguf::{self, Header};
@@ -276,12 +276,12 @@ impl LlamaModels {
     }
 
     pub fn store(&self) -> PathBuf {
-        self.store.lock().unwrap().clone()
+        self.store.lock().clone()
     }
 
     /// Keeps the models in `store` from now on. Those in the old one stay there.
     pub fn set_store(&self, store: PathBuf) {
-        *self.store.lock().unwrap() = store;
+        *self.store.lock() = store;
     }
 
     pub fn presets(&self) -> &Path {
@@ -1012,6 +1012,21 @@ mod tests {
         assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{refused:?}");
         let nobody = models.remove("nobody").unwrap_err();
         assert_eq!(nobody.status(), StatusCode::NOT_FOUND, "{nobody:?}");
+    }
+
+    #[test]
+    fn a_panic_while_holding_a_lock_leaves_it_usable() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = registry(dir.path());
+        let panicked = std::thread::scope(|scope| {
+            let holding = scope.spawn(|| {
+                let _held = models.store.lock();
+                panic!("while holding the lock");
+            });
+            holding.join()
+        });
+        assert!(panicked.is_err());
+        assert_eq!(models.store(), dir.path().join("store"));
     }
 
     #[test]

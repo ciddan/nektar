@@ -2659,6 +2659,7 @@ version = "0.1.0"
 dependencies = [
  "gtk",
  "nektar-server",
+ "parking_lot",
  "serde",
  "serde_json",
  "tauri",
@@ -2684,6 +2685,7 @@ dependencies = [
  "hex",
  "image",
  "libc",
+ "parking_lot",
  "percent-encoding",
  "rand 0.10.4",
  "reqwest",

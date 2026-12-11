@@ -7,10 +7,11 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
+use parking_lot::Mutex;
 
 use serde_json::{Value, json};
 
@@ -60,7 +61,7 @@ pub struct Admission {
 
 impl Drop for Admission {
     fn drop(&mut self) {
-        let mut guard = self.guard.lock().unwrap();
+        let mut guard = self.guard.lock();
         if let Some(count) = guard.active.get_mut(&self.tag) {
             *count -= 1;
             if *count == 0 {
@@ -77,7 +78,7 @@ pub struct Reservation {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        self.guard.lock().unwrap().affected.clear();
+        self.guard.lock().affected.clear();
     }
 }
 
@@ -101,7 +102,7 @@ pub struct FlmStatus {
 impl Removal {
     /// How many replies are in flight, for any model.
     pub fn in_flight(&self) -> usize {
-        self.guard.lock().unwrap().active.values().sum()
+        self.guard.lock().active.values().sum()
     }
 
     /// What removing `tag` would take, for the page to confirm: its size, the models sharing
@@ -186,7 +187,7 @@ impl Removal {
     /// Refuses new replies from the affected models until the reservation is dropped; refused
     /// itself while one is in flight.
     pub fn reserve(&self, affected: &HashSet<String>) -> Result<Reservation, ModelError> {
-        let mut guard = self.guard.lock().unwrap();
+        let mut guard = self.guard.lock();
         if guard
             .active
             .keys()
@@ -205,7 +206,7 @@ impl Removal {
     /// Admits a reply from `tag`, or refuses it with a 409 when a removal is taking its files
     /// away.
     pub fn admit(&self, tag: Option<&str>) -> Result<Admission, ModelError> {
-        let mut guard = self.guard.lock().unwrap();
+        let mut guard = self.guard.lock();
         if uses(tag, &guard.affected) {
             return Err(conflict("Wait for this model’s removal to finish."));
         }
@@ -396,13 +397,10 @@ mod tests {
         let first = removal.admit(Some("a")).unwrap();
         let second = removal.admit(Some("a")).unwrap();
         drop(first);
-        assert_eq!(
-            removal.guard.lock().unwrap().active[&Some("a".to_owned())],
-            1
-        );
+        assert_eq!(removal.guard.lock().active[&Some("a".to_owned())], 1);
         drop(second);
-        assert!(removal.guard.lock().unwrap().active.is_empty());
-        removal.guard.lock().unwrap().affected.insert("a:1b".into());
+        assert!(removal.guard.lock().active.is_empty());
+        removal.guard.lock().affected.insert("a:1b".into());
         assert!(removal.admit(Some("a")).is_err());
         assert!(removal.admit(Some("b")).is_ok());
     }

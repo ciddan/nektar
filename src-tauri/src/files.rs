@@ -9,8 +9,8 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
+use parking_lot::Mutex;
 use serde::Serialize;
 use tauri::ipc::Response;
 use tauri::{AppHandle, State, WebviewWindow};
@@ -40,8 +40,8 @@ impl Offered {
     /// Offers the files among `paths` (not folders, and nothing that isn't there), in place of
     /// any offered earlier.
     pub fn offer(&self, paths: impl IntoIterator<Item = PathBuf>) -> Vec<OfferedFile> {
-        let mut files = self.files.lock().unwrap();
-        let mut next = self.next.lock().unwrap();
+        let mut files = self.files.lock();
+        let mut next = self.next.lock();
         files.clear();
         let mut offered = Vec::new();
         for path in paths {
@@ -64,12 +64,7 @@ impl Offered {
 
     /// An offered file's contents. Each can be taken once.
     pub fn take(&self, id: u64) -> Result<Vec<u8>, String> {
-        let path = self
-            .files
-            .lock()
-            .unwrap()
-            .remove(&id)
-            .ok_or("no such file")?;
+        let path = self.files.lock().remove(&id).ok_or("no such file")?;
         let name = path.display();
         let size = fs::metadata(&path)
             .map_err(|e| format!("{name}: {e}"))?

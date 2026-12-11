@@ -192,6 +192,26 @@ or `parking_lot::Mutex`, which has no poisoning and a `lock()` that returns the 
 None of the critical sections seen hold a lock across an `.await`, which is the property that
 matters, and it is worth keeping: `clippy::await_holding_lock` is on by default and is clean.
 
+### What was done
+
+The server and the desktop shell use `parking_lot`'s `Mutex` and `RwLock`, which don't poison:
+a panic while a lock is held releases it, and the next request finds it usable. The crate was
+already built, as `scraper` depends on it, so it adds nothing to compile. 125 calls are
+`.lock()` (or `.read()` and `.write()`) and no more; the six that spelled out
+`unwrap_or_else(PoisonError::into_inner)` in `turns/mod.rs` are the same as every other now,
+and the two small functions there that existed to hold that spelling are gone.
+
+It keeps the property that matters and makes it firmer. `parking_lot`'s guards are not `Send`
+(the tree turns on only its default features), so holding one across an `.await` in a spawned
+task no longer waits for `clippy::await_holding_lock` to notice: it doesn't compile.
+
+`tokio::sync::Mutex`, where a lock is meant to be held across an `.await` (the runner's
+`active`, each server's `busy`), is untouched. So are `fake-flm` and the integration tests,
+with 73 `lock().unwrap()` between them: there a panic should take the test down with it.
+
+A test, `a_panic_while_holding_a_lock_leaves_it_usable` in `llama_models.rs`, panics a thread
+that holds the registry's lock and reads through it afterwards.
+
 ## Smaller points
 
 - **A database connection per call.** `Store::connect` (`store.rs` line 442) opens SQLite and sets

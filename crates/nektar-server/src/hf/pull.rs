@@ -12,11 +12,12 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -174,19 +175,19 @@ impl HfPulls {
 
     /// Whether a download is going.
     pub fn is_active(&self) -> bool {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock();
         state.job.as_ref().is_some_and(|job| job.phase.is_active())
     }
 
     /// The last download, or null.
     pub fn snapshot(&self) -> Value {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock();
         state.job.as_ref().map_or(Value::Null, Job::snapshot)
     }
 
     /// The snapshots of download `id`, from the current one on.
     pub fn subscribe(&self, id: &str) -> Result<watch::Receiver<Value>, ModelError> {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock();
         match &state.job {
             Some(job) if job.id == id => Ok(job.snapshots.subscribe()),
             _ => Err(gone()),
@@ -231,7 +232,7 @@ impl HfPulls {
             ));
         }
 
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock();
         if state.closing || state.job.as_ref().is_some_and(|job| job.phase.is_active()) {
             return Err(conflict("A model download is already running."));
         }
@@ -270,7 +271,7 @@ impl HfPulls {
 
     /// Stops download `id`. Its files so far stay, for the next try to continue.
     pub fn stop(&self, id: &str) -> Result<Value, ModelError> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock();
         let Some(job) = state.job.as_mut().filter(|job| job.id == id) else {
             return Err(gone());
         };
@@ -288,7 +289,7 @@ impl HfPulls {
 
     /// Stops a download and takes no more: the server is going away.
     pub fn close(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock();
         state.closing = true;
         if let Some(job) = state.job.as_mut().filter(|job| job.phase.is_active()) {
             job.stop.store(true, Ordering::Relaxed);
@@ -298,7 +299,7 @@ impl HfPulls {
     /// Waits up to `timeout` for a download to end.
     pub async fn wait_idle(&self, timeout: Duration) {
         let receiver = {
-            let state = self.state.lock().unwrap();
+            let state = self.state.lock();
             state.job.as_ref().map(|job| job.snapshots.subscribe())
         };
         if let Some(mut receiver) = receiver {
@@ -309,7 +310,7 @@ impl HfPulls {
 
     /// Changes download `id`: what returns None does nothing.
     fn update<T>(&self, id: &str, change: impl FnOnce(&mut Job) -> T) -> Option<T> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock();
         let job = state.job.as_mut().filter(|job| job.id == id)?;
         let result = change(job);
         job.publish();

@@ -24,10 +24,11 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
+use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 use tokio::time::sleep;
 
@@ -155,12 +156,12 @@ impl Runners {
 
     /// The API elsewhere, as the settings name it now.
     pub fn remote(&self) -> Option<Arc<Remote>> {
-        self.remote.read().unwrap().clone()
+        self.remote.read().clone()
     }
 
     /// Uses the API the settings name now, or none.
     pub fn set_remote(&self, remote: Option<Remote>) {
-        *self.remote.write().unwrap() = remote.map(Arc::new);
+        *self.remote.write() = remote.map(Arc::new);
     }
 
     /// Holds back requests that would switch between the runners, or load a model, while the
@@ -173,13 +174,13 @@ impl Runners {
     pub async fn list_llama(&self) -> Result<Vec<Value>, String> {
         let raw = self.raw_llama_models().await?;
         let models: Vec<Value> = raw.iter().map(page_entry).collect();
-        *self.llama_models.lock().unwrap() = models.clone();
+        *self.llama_models.lock() = models.clone();
         Ok(models)
     }
 
     /// A llama.cpp model as last listed.
     pub fn llama_model(&self, model: &str) -> Option<Value> {
-        let models = self.llama_models.lock().unwrap();
+        let models = self.llama_models.lock();
         models.iter().find(|m| m["id"] == model).cloned()
     }
 
@@ -297,7 +298,7 @@ impl Runners {
     /// Drops the prompt cache kept at a hand-over: `model`'s, or any. Its options changed, or it
     /// went, or the router starts again, so it may no longer fit.
     pub fn forget_slot(&self, model: Option<&str>) {
-        let mut kept = self.kept.lock().unwrap();
+        let mut kept = self.kept.lock();
         let theirs = kept
             .as_ref()
             .is_none_or(|k| model.is_none_or(|m| k.model == m));
@@ -342,7 +343,7 @@ impl Runners {
                     answer["n_written"].as_u64().unwrap_or(0) >> 20,
                     answer["timings"]["save_ms"].as_f64().unwrap_or(0.0) / 1000.0
                 );
-                *self.kept.lock().unwrap() = Some(KeptSlot {
+                *self.kept.lock() = Some(KeptSlot {
                     model: model.to_owned(),
                     slot,
                 });
@@ -358,7 +359,7 @@ impl Runners {
     /// Reads the slot kept at a hand-over back in, once `model` has loaded again; drops one
     /// kept of another model. Either way the file is used once.
     async fn restore_slot(&self, model: &str) {
-        let kept = self.kept.lock().unwrap().clone();
+        let kept = self.kept.lock().clone();
         let Some(kept) = kept else {
             return;
         };
@@ -420,7 +421,7 @@ impl Runners {
             return Err(format!("llama-server couldn't read its presets: {why}"));
         }
         if let Some(Value::Array(models)) = answer.get("data") {
-            *self.llama_models.lock().unwrap() = models.iter().map(page_entry).collect();
+            *self.llama_models.lock() = models.iter().map(page_entry).collect();
         }
         Ok(true)
     }

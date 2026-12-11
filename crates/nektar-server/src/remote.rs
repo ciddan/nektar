@@ -19,13 +19,14 @@
 //! requests go without it from then on.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
+use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 
 use crate::json::reply;
@@ -123,19 +124,19 @@ impl Remote {
 
     /// Its models, as the page sees them: the list of a moment ago, or a new one.
     pub async fn list(&self) -> Result<Vec<Value>, String> {
-        if let Some((when, list)) = &*self.listed.lock().unwrap()
+        if let Some((when, list)) = &*self.listed.lock()
             && when.elapsed() < FRESH
         {
             return list.clone();
         }
         let list = self.fetch().await;
-        *self.listed.lock().unwrap() = Some((Instant::now(), list.clone()));
+        *self.listed.lock() = Some((Instant::now(), list.clone()));
         list
     }
 
     /// One of its models, as last listed.
     pub fn model(&self, id: &str) -> Option<Value> {
-        let listed = self.listed.lock().unwrap();
+        let listed = self.listed.lock();
         let (_, Ok(models)) = listed.as_ref()? else {
             return None;
         };
@@ -144,7 +145,7 @@ impl Remote {
 
     /// Takes away the fields `model` refused before.
     pub fn without_refused(&self, model: &str, request: &mut Map<String, Value>) {
-        if let Some(fields) = self.refused.lock().unwrap().get(model) {
+        if let Some(fields) = self.refused.lock().get(model) {
             for field in fields {
                 request.remove(field);
             }
@@ -165,7 +166,6 @@ impl Remote {
         }
         self.refused
             .lock()
-            .unwrap()
             .entry(model.to_owned())
             .or_default()
             .insert(field.clone());

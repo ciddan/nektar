@@ -26,7 +26,7 @@ mod title;
 mod tools;
 
 use std::convert::Infallible;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -38,6 +38,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use bytes::Bytes;
 use futures_util::stream;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
@@ -115,16 +116,10 @@ impl Turn {
         }
     }
 
-    fn log(&self) -> std::sync::MutexGuard<'_, Log> {
-        self.log
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
     /// Adds an event, for those following and those to come.
     fn emit(&self, event: TurnEvent) {
         let count = {
-            let mut log = self.log();
+            let mut log = self.log.lock();
             log.events.push(event.json());
             log.events.len()
         };
@@ -136,10 +131,7 @@ impl Turn {
     fn show_preview(&self, preview: Option<(usize, &str)>) {
         let preview = preview.map(|(step, src)| TurnEvent::Preview { step, src }.json());
         {
-            let mut shown = self
-                .preview
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut shown = self.preview.lock();
             *shown = (shown.0 + 1, preview);
         }
         self.changed.send_modify(|_| {});
@@ -147,10 +139,7 @@ impl Turn {
 
     /// The preview to send a page that was sent number `shown`, if there is a newer one.
     fn preview_after(&self, shown: u64) -> (u64, Option<String>) {
-        let preview = self
-            .preview
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let preview = self.preview.lock();
         match &*preview {
             (number, Some(value)) if *number > shown => (*number, Some(value.clone())),
             (number, _) => (*number, None),
@@ -160,10 +149,7 @@ impl Turn {
     /// Tells the pages what the turn is doing, when that changes.
     fn phase(&self, phase: Phase) {
         let changed = {
-            let mut last = self
-                .phase
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut last = self.phase.lock();
             last.replace(phase) != Some(phase)
         };
         if changed {
@@ -172,16 +158,13 @@ impl Turn {
     }
 
     fn phase_now(&self) -> Option<Phase> {
-        *self
-            .phase
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        *self.phase.lock()
     }
 
     /// The end event: the turn's work is done, and another may start.
     fn finish(&self, end: End) {
         let count = {
-            let mut log = self.log();
+            let mut log = self.log.lock();
             log.events.push(TurnEvent::End(end).json());
             log.finished = true;
             log.events.len()
@@ -192,7 +175,7 @@ impl Turn {
     /// No more events: those following stop.
     fn end(&self) {
         {
-            let mut log = self.log();
+            let mut log = self.log.lock();
             log.finished = true;
             log.ended = Some(Instant::now());
         }
@@ -200,7 +183,7 @@ impl Turn {
     }
 
     fn is_running(&self) -> bool {
-        !self.log().finished
+        !self.log.lock().finished
     }
 
     /// Stops the turn, or the naming that follows it.
@@ -210,7 +193,7 @@ impl Turn {
 
     /// The events after the first `seen`, and whether the turn has ended.
     fn events_after(&self, seen: usize) -> (Vec<String>, bool) {
-        let log = self.log();
+        let log = self.log.lock();
         let events = log.events.get(seen..).unwrap_or_default().to_vec();
         (events, log.ended.is_some())
     }
@@ -233,35 +216,30 @@ pub struct Turns {
 }
 
 impl Turns {
-    fn turns(&self) -> std::sync::MutexGuard<'_, Vec<Arc<Turn>>> {
-        self.turns
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
     /// A reply is being written in the conversation.
     pub fn running_in(&self, conversation: &str) -> bool {
-        self.turns()
+        self.turns
+            .lock()
             .iter()
             .any(|t| t.conversation == conversation && t.is_running())
     }
 
     fn get(&self, id: &str) -> Option<Arc<Turn>> {
-        self.turns().iter().find(|t| t.id == id).cloned()
+        self.turns.lock().iter().find(|t| t.id == id).cloned()
     }
 
     /// A new turn, unless one is running: then that one. A conversation being named meanwhile
     /// isn't: the new turn needs the runner.
     fn begin(&self, kind: Kind, conversation: &str, reply: &str) -> Result<Arc<Turn>, Arc<Turn>> {
-        let mut turns = self.turns();
+        let mut turns = self.turns.lock();
         if let Some(running) = turns.iter().find(|t| t.is_running()) {
             return Err(running.clone());
         }
-        for naming in turns.iter().filter(|t| t.log().ended.is_none()) {
+        for naming in turns.iter().filter(|t| t.log.lock().ended.is_none()) {
             naming.stop();
         }
         turns.retain(|t| {
-            let ended = t.log().ended;
+            let ended = t.log.lock().ended;
             t.conversation != conversation && ended.is_none_or(|ended| ended.elapsed() < KEPT_FOR)
         });
         let turn = Arc::new(Turn::new(kind, conversation, reply));
@@ -271,7 +249,7 @@ impl Turns {
 
     /// Forgets a turn that couldn't start.
     fn forget(&self, turn: &Turn) {
-        self.turns().retain(|t| t.id != turn.id);
+        self.turns.lock().retain(|t| t.id != turn.id);
     }
 }
 
@@ -768,7 +746,8 @@ struct Which {
 async fn running(State(app): State<Arc<App>>, Query(which): Query<Which>) -> Response {
     let turns: Vec<Value> = app
         .turns
-        .turns()
+        .turns
+        .lock()
         .iter()
         .filter(|t| t.is_running())
         .filter(|t| {

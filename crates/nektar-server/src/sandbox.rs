@@ -17,10 +17,10 @@ use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -259,7 +259,7 @@ impl Sandbox {
     pub async fn status(&self) -> Status {
         let image = self.image_exists().await;
         let inventory = if image { self.inventory().await } else { None };
-        let build = self.build.lock().unwrap();
+        let build = self.build.lock();
         Status {
             podman: self.podman.is_some(),
             image,
@@ -272,7 +272,7 @@ impl Sandbox {
 
     /// What the image has (inventory.py), read from it once.
     pub async fn inventory(&self) -> Option<String> {
-        if let Some(known) = self.inventory.lock().unwrap().clone() {
+        if let Some(known) = self.inventory.lock().clone() {
             return Some(known);
         }
         let mut command = self.podman().ok()?;
@@ -293,7 +293,7 @@ impl Sandbox {
         if !output.status.success() || text.is_empty() {
             return None;
         }
-        *self.inventory.lock().unwrap() = Some(text.clone());
+        *self.inventory.lock() = Some(text.clone());
         Some(text)
     }
 
@@ -302,7 +302,7 @@ impl Sandbox {
     pub fn build(self: &std::sync::Arc<Self>) -> Result<(), String> {
         let command = self.podman()?;
         {
-            let mut build = self.build.lock().unwrap();
+            let mut build = self.build.lock();
             if build.building {
                 return Ok(());
             }
@@ -315,10 +315,10 @@ impl Sandbox {
         tokio::spawn(async move {
             let failed = sandbox.run_build(command).await.err();
             if failed.is_none() {
-                *sandbox.inventory.lock().unwrap() = None;
+                *sandbox.inventory.lock() = None;
                 sandbox.inventory().await;
             }
-            let mut build = sandbox.build.lock().unwrap();
+            let mut build = sandbox.build.lock();
             build.building = false;
             build.failed = failed;
         });
@@ -359,7 +359,7 @@ impl Sandbox {
     async fn keep_lines(&self, stream: impl AsyncRead + Unpin) {
         let mut lines = BufReader::new(stream).lines();
         while let Ok(Some(line)) = lines.next_line().await {
-            let mut build = self.build.lock().unwrap();
+            let mut build = self.build.lock();
             if build.output.len() == BUILD_LINES {
                 build.output.pop_front();
             }

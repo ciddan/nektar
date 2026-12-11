@@ -9,9 +9,9 @@ mod exports;
 mod files;
 
 use std::io;
-use std::sync::Mutex;
 
 use nektar_server::{Config, Running};
+use parking_lot::Mutex;
 use tauri::ipc::CapabilityBuilder;
 use tauri::webview::NewWindowResponse;
 use tauri::{
@@ -78,9 +78,7 @@ fn main() {
         if let RunEvent::Exit = event {
             // Stop a model download cleanly, so flm leaves no half-written files behind; and stop
             // flm serve, if the app started it.
-            let server = app
-                .try_state::<Server>()
-                .and_then(|s| s.0.lock().unwrap().take());
+            let server = app.try_state::<Server>().and_then(|s| s.0.lock().take());
             if let Some(server) = server {
                 tauri::async_runtime::block_on(server.shutdown());
             }

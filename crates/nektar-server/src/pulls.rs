@@ -8,11 +8,12 @@ use std::collections::{HashSet, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tokio::process::Child;
 use tokio::sync::watch;
@@ -165,7 +166,7 @@ pub struct RemovalSlot {
 
 impl Drop for RemovalSlot {
     fn drop(&mut self) {
-        self.state.lock().unwrap().removing = false;
+        self.state.lock().removing = false;
     }
 }
 
@@ -213,7 +214,7 @@ impl Pulls {
             tags.push(base.to_owned());
         }
 
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock();
         // Checked again: another download may have started while the inventory was read.
         check_free(&state)?;
         let (child, output) = spawn_pull(&app.library, tag).map_err(|e| {
@@ -246,12 +247,12 @@ impl Pulls {
     }
 
     fn check_free(&self) -> Result<(), ModelError> {
-        check_free(&self.state.lock().unwrap())
+        check_free(&self.state.lock())
     }
 
     /// Takes the slot for a removal.
     pub fn removal_slot(&self) -> Result<RemovalSlot, ModelError> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock();
         let busy = state.job.as_ref().is_some_and(|job| job.phase.is_active());
         if state.closing || state.removing || busy {
             return Err(ModelError::new(
@@ -267,14 +268,14 @@ impl Pulls {
 
     /// The last download, or null.
     pub fn snapshot(&self) -> Value {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock();
         state.job.as_ref().map_or(Value::Null, Job::snapshot)
     }
 
     /// The models a download is fetching, which the chat's picker leaves out. With
     /// `include_unconfirmed`, also those of a download that may not have worked.
     pub fn pending_tags(&self, include_unconfirmed: bool) -> HashSet<String> {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock();
         let Some(job) = &state.job else {
             return HashSet::new();
         };
@@ -290,7 +291,7 @@ impl Pulls {
 
     /// Drops a finished download of a model that was removed since.
     pub fn forget(&self, tags: &HashSet<String>) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock();
         if state
             .job
             .as_ref()
@@ -302,7 +303,7 @@ impl Pulls {
 
     /// The snapshots of download `id`, from the current one on.
     pub fn subscribe(&self, id: &str) -> Result<watch::Receiver<Value>, ModelError> {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock();
         match &state.job {
             Some(job) if job.id == id => Ok(job.snapshots.subscribe()),
             _ => Err(ModelError::new(
@@ -314,7 +315,7 @@ impl Pulls {
 
     /// Stops download `id`. The files so far stay, for the next try to continue from.
     pub fn stop(&self, id: &str) -> Result<Value, ModelError> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock();
         let Some(job) = state.job.as_mut().filter(|job| job.id == id) else {
             return Err(ModelError::new(
                 StatusCode::NOT_FOUND,
@@ -334,7 +335,7 @@ impl Pulls {
 
     /// Stops a download and takes no more: the server is going away.
     pub fn close(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock();
         state.closing = true;
         if let Some(job) = state
             .job
@@ -348,7 +349,7 @@ impl Pulls {
     /// Waits up to `timeout` for a download to end.
     pub async fn wait_idle(&self, timeout: Duration) {
         let receiver = {
-            let state = self.state.lock().unwrap();
+            let state = self.state.lock();
             state.job.as_ref().map(|job| job.snapshots.subscribe())
         };
         if let Some(mut receiver) = receiver {
@@ -359,7 +360,7 @@ impl Pulls {
 
     /// Changes download `id`, while it is going: what returns None does nothing.
     fn update<T>(&self, id: &str, change: impl FnOnce(&mut Job) -> T) -> Option<T> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock();
         let job = state.job.as_mut().filter(|job| job.id == id)?;
         let result = change(job);
         job.publish();
@@ -443,9 +444,7 @@ async fn run(app: Arc<App>, id: String, mut child: Child, output: std::io::PipeR
     };
 
     let message = match message {
-        Some(message) if phase == Phase::Failed => {
-            Some(failure_message(message, &tail.lock().unwrap()))
-        }
+        Some(message) if phase == Phase::Failed => Some(failure_message(message, &tail.lock())),
         other => other,
     };
     pulls.update(&id, |job| {
@@ -494,7 +493,7 @@ fn read_output(
             Ok(n) => n,
         };
         {
-            let mut tail = tail.lock().unwrap();
+            let mut tail = tail.lock();
             if tail.len() == TAIL_BLOCKS {
                 tail.pop_front();
             }

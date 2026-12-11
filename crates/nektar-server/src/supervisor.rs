@@ -12,9 +12,10 @@ use std::fs;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
+use parking_lot::Mutex;
 use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
@@ -156,7 +157,7 @@ impl<S: Send + 'static> Supervisor<S> {
         addresses: Vec<SocketAddr>,
         started: S,
     ) -> Result<(), String> {
-        if self.run.lock().unwrap().process.is_some() {
+        if self.run.lock().process.is_some() {
             return Ok(());
         }
         let child = match self.spawn(&mut command) {
@@ -164,7 +165,7 @@ impl<S: Send + 'static> Supervisor<S> {
             Err(e) => {
                 let program = command.as_std().get_program().to_string_lossy();
                 let why = format!("Couldn't start {program}: {e}");
-                self.run.lock().unwrap().failure = Some(why.clone());
+                self.run.lock().failure = Some(why.clone());
                 return Err(why);
             }
         };
@@ -173,7 +174,7 @@ impl<S: Send + 'static> Supervisor<S> {
             .id()
             .and_then(|id| i32::try_from(id).ok())
             .unwrap_or(0);
-        *self.run.lock().unwrap() = Run {
+        *self.run.lock() = Run {
             process: Some(Process {
                 group,
                 started,
@@ -227,7 +228,7 @@ impl<S: Send + 'static> Supervisor<S> {
 
     /// Whether the server nektar started runs, and answers yet; None when it doesn't run.
     pub fn state(&self) -> Option<State> {
-        let run = self.run.lock().unwrap();
+        let run = self.run.lock();
         run.process.as_ref().map(|process| {
             if process.ready {
                 State::Running
@@ -239,17 +240,17 @@ impl<S: Send + 'static> Supervisor<S> {
 
     /// Why the last server nektar started stopped by itself, or couldn't start.
     pub fn failure(&self) -> Option<String> {
-        self.run.lock().unwrap().failure.clone()
+        self.run.lock().failure.clone()
     }
 
     /// Notes why a server couldn't be started, as if one had stopped.
     pub fn fail(&self, why: String) {
-        self.run.lock().unwrap().failure = Some(why);
+        self.run.lock().failure = Some(why);
     }
 
     /// Reads or changes what the running server was started with; None when none runs.
     pub fn with_started<R>(&self, f: impl FnOnce(&mut S) -> R) -> Option<R> {
-        let mut run = self.run.lock().unwrap();
+        let mut run = self.run.lock();
         run.process.as_mut().map(|process| f(&mut process.started))
     }
 
@@ -258,7 +259,7 @@ impl<S: Send + 'static> Supervisor<S> {
         let waiting = async {
             loop {
                 let starting = {
-                    let run = self.run.lock().unwrap();
+                    let run = self.run.lock();
                     run.process
                         .as_ref()
                         .is_some_and(|p| !p.ready && !p.stopping)
@@ -275,7 +276,7 @@ impl<S: Send + 'static> Supervisor<S> {
     /// Stops the server nektar started, and waits until it has gone.
     pub async fn stop(&self) {
         let (group, mut exited) = {
-            let mut run = self.run.lock().unwrap();
+            let mut run = self.run.lock();
             let Some(process) = run.process.as_mut() else {
                 return;
             };
@@ -298,7 +299,7 @@ impl<S: Send + 'static> Supervisor<S> {
 
     /// Asks the server nektar started to stop, without waiting: for when nektar can't.
     pub fn stop_now(&self) {
-        let mut run = self.run.lock().unwrap();
+        let mut run = self.run.lock();
         if let Some(process) = run.process.as_mut() {
             process.stopping = true;
             signal_group(process.group, libc::SIGTERM);
@@ -324,7 +325,7 @@ async fn follow<S>(
     let status = tokio::select! {
         status = child.wait() => status,
         () = answering => {
-            if let Some(process) = run.lock().unwrap().process.as_mut()
+            if let Some(process) = run.lock().process.as_mut()
                 && process.group == group
             {
                 process.ready = true;
@@ -333,7 +334,7 @@ async fn follow<S>(
         }
     };
     {
-        let mut run = run.lock().unwrap();
+        let mut run = run.lock();
         // (a server started since, after this one wouldn't stop, isn't this one's to clear)
         if let Some(process) = run.process.take_if(|p| p.group == group)
             && !process.stopping

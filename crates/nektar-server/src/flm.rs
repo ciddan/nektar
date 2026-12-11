@@ -11,9 +11,9 @@
 //! - [`Activity`]: the requests in flight and finished, and one record per turn for `/profile`
 
 use std::collections::{HashSet, VecDeque};
-use std::sync::Mutex;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 
 use crate::catalog::{Catalog, Entries};
@@ -274,7 +274,7 @@ struct ActivityState {
 
 impl Activity {
     pub fn begin(&self, model: Option<&str>, runner: Runner) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock();
         if let Some(model) = model.filter(|m| !m.is_empty()) {
             state.model = Some(model.to_owned());
             state.runner = Some(runner);
@@ -285,13 +285,13 @@ impl Activity {
     /// The latest turn's prompt to count, once: none when it was, or when its model isn't a
     /// llama.cpp one.
     pub fn take_uncounted(&self) -> Option<Uncounted> {
-        self.state.lock().unwrap().uncounted.take()
+        self.state.lock().uncounted.take()
     }
 
     /// The turn `id`'s parts as its model's tokenizer counted them (see
     /// [`crate::prompt_parts::count`]), in place of the guess.
     pub fn counted(&self, id: u64, fields: Map<String, Value>) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock();
         if let Some(turn) = state.turns.iter_mut().find(|t| t["id"] == id) {
             for (key, value) in fields {
                 turn[key.as_str()] = value;
@@ -302,7 +302,7 @@ impl Activity {
     /// A request ended, recorded as `turn`; `uncounted`: its prompt, for its model's tokenizer
     /// to count when asked. A turn recorded drops the one before's prompt.
     pub fn end(&self, outcome: Outcome, turn: Option<Value>, uncounted: Option<Uncounted>) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock();
         state.active -= 1;
         match outcome {
             Outcome::Completed => state.completed += 1,
@@ -319,22 +319,22 @@ impl Activity {
     }
 
     pub fn turns(&self) -> Vec<Value> {
-        self.state.lock().unwrap().turns.iter().cloned().collect()
+        self.state.lock().turns.iter().cloned().collect()
     }
 
     /// The last model asked for.
     pub fn model(&self) -> Option<String> {
-        self.state.lock().unwrap().model.clone()
+        self.state.lock().model.clone()
     }
 
     /// The runner of the last model asked for: FLM's until one is.
     pub fn runner(&self) -> Runner {
-        self.state.lock().unwrap().runner.unwrap_or(Runner::Flm)
+        self.state.lock().runner.unwrap_or(Runner::Flm)
     }
 
     /// `/health`'s scheduler: FLM serves one request at a time and queues none.
     pub fn scheduler(&self) -> Scheduler {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock();
         Scheduler {
             active: state.active,
             queued: 0,
