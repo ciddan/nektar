@@ -13,6 +13,10 @@ use crate::store::{Message, Skill};
 
 /// The tool the model loads a skill with.
 pub const SKILL_TOOL: &str = "use_skill";
+/// The tool the model reads a loaded skill's text file with.
+pub const SKILL_FILE_TOOL: &str = "read_skill_file";
+/// Where the sandbox has the files of the skills loaded, each skill's in a folder of its name.
+pub const SANDBOX_SKILLS: &str = "/work/in/skills";
 
 /// Where the summary goes in the system prompt.
 const SUMMARY_INTRO: &str =
@@ -22,11 +26,79 @@ const SUMMARY_INTRO: &str =
 const SKILLS_INTRO: &str =
     "These skills were loaded earlier in the conversation; keep following them where they apply:";
 
-/// A skill as a reply loaded it: its name and instructions then.
+/// A skill as a reply loaded it: its name, instructions and files then.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UsedSkill {
     pub name: String,
     pub text: String,
+    pub files: Vec<UsedFile>,
+}
+
+/// A file a skill carried when it was loaded, as the model was told of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsedFile {
+    pub name: String,
+    pub hash: String,
+    pub mime: String,
+    pub size: u64,
+    pub description: String,
+}
+
+impl UsedSkill {
+    /// A skill from the library, as it is now.
+    pub fn of(skill: &Skill) -> Self {
+        UsedSkill {
+            name: skill.name.trim().to_owned(),
+            text: skill.text.clone(),
+            files: skill
+                .files
+                .iter()
+                .map(|f| UsedFile {
+                    name: f.name.clone(),
+                    hash: f.hash.clone(),
+                    mime: f.mime.clone(),
+                    size: f.size.max(0) as u64,
+                    description: f.description.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    /// A skill as a reply recorded it (see [`used_skill`]).
+    pub fn from_record(record: &Value) -> Option<Self> {
+        let files = record
+            .get("files")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .filter_map(|f| {
+                let text = |key: &str| f.get(key).and_then(Value::as_str).map(str::to_owned);
+                Some(UsedFile {
+                    name: text("name")?,
+                    hash: text("hash")?,
+                    mime: text("mime").unwrap_or_default(),
+                    size: f.get("size").and_then(Value::as_u64).unwrap_or(0),
+                    description: text("description").unwrap_or_default(),
+                })
+            })
+            .collect();
+        Some(UsedSkill {
+            name: record.get("name")?.as_str()?.to_owned(),
+            text: record.get("text")?.as_str()?.to_owned(),
+            files,
+        })
+    }
+
+    /// Whether the model has this skill as `other` is now: the same instructions and files.
+    pub fn same_as(&self, other: &UsedSkill) -> bool {
+        self.text.trim() == other.text.trim() && self.files == other.files
+    }
+
+    /// A file it carried, by name, case ignored.
+    pub fn file(&self, name: &str) -> Option<&UsedFile> {
+        let name = name.trim().to_lowercase();
+        self.files.iter().find(|f| f.name.to_lowercase() == name)
+    }
 }
 
 pub fn field_text<'a>(m: &'a Message, field: &str) -> &'a str {
@@ -53,12 +125,7 @@ pub fn sent_from(messages: &[Message]) -> usize {
 fn skills_of(m: &Message) -> Vec<UsedSkill> {
     list(m, "skills")
         .iter()
-        .filter_map(|s| {
-            Some(UsedSkill {
-                name: s.get("name")?.as_str()?.to_owned(),
-                text: s.get("text")?.as_str()?.to_owned(),
-            })
-        })
+        .filter_map(UsedSkill::from_record)
         .collect()
 }
 
@@ -128,13 +195,41 @@ pub fn api_message(m: &Message, pictures: bool) -> Value {
     out
 }
 
-/// What loading a skill gives the model.
+/// What loading a skill gives the model: its instructions, then the files it carries.
 pub fn skill_text(skill: &UsedSkill) -> String {
     format!(
-        "Skill \"{}\". Follow these instructions:\n\n{}",
+        "Skill \"{}\". Follow these instructions:\n\n{}{}",
         skill.name,
-        skill.text.trim()
+        skill.text.trim(),
+        files_text(skill)
     )
+}
+
+/// The files a skill carries, each with the user's description of it, after its instructions:
+/// nothing when it has none. The files themselves aren't sent.
+fn files_text(skill: &UsedSkill) -> String {
+    if skill.files.is_empty() {
+        return String::new();
+    }
+    let mut text = format!(
+        "\n\nThis skill carries these files. Read a text file with {SKILL_FILE_TOOL}; with the \
+         run tool, they are in {SANDBOX_SKILLS}/{}/.",
+        crate::sandbox::safe_name(&skill.name)
+    );
+    for file in &skill.files {
+        text.push_str(&format!(
+            "\n- {} ({}, {})",
+            file.name,
+            file.mime,
+            size_text(file.size)
+        ));
+        let description = file.description.trim();
+        if !description.is_empty() {
+            text.push_str(":\n  ");
+            text.push_str(&description.replace('\n', "\n  "));
+        }
+    }
+    text
 }
 
 /// The call that loads `skills`, and the instructions it answered with: as the model asked for
@@ -267,7 +362,7 @@ fn system_pieces(prompt: &str, branch: &[Message], from: usize) -> [String; 3] {
     } else {
         let skills: Vec<String> = earlier
             .iter()
-            .map(|s| format!("## {}\n\n{}", s.name, s.text.trim()))
+            .map(|s| format!("## {}\n\n{}{}", s.name, s.text.trim(), files_text(s)))
             .collect();
         format!("{SKILLS_INTRO}\n\n{}", skills.join("\n\n"))
     };
@@ -492,6 +587,26 @@ pub fn runs_text(m: &Message) -> String {
         .collect()
 }
 
+/// The tool that reads a loaded skill's text file.
+pub fn skill_file_tool() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": SKILL_FILE_TOOL,
+            "description": "Read a text file that a skill you have loaded carries, as the skill's \
+                            list of files names it. Answers the file's text.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "skill": {"type": "string", "description": "the skill's name"},
+                    "file": {"type": "string", "description": "the file's name"},
+                },
+                "required": ["skill", "file"],
+            },
+        },
+    })
+}
+
 /// A size as "820 bytes", "14 kB" or "2.3 MB".
 pub fn size_text(bytes: u64) -> String {
     match bytes {
@@ -584,6 +699,17 @@ pub fn used_skill(skill: &UsedSkill, chosen: bool) -> Value {
     let mut used = Map::new();
     used.insert("name".into(), json!(skill.name));
     used.insert("text".into(), json!(skill.text));
+    if !skill.files.is_empty() {
+        let files: Vec<Value> = skill
+            .files
+            .iter()
+            .map(|f| {
+                json!({"name": f.name, "hash": f.hash, "mime": f.mime, "size": f.size,
+                       "description": f.description})
+            })
+            .collect();
+        used.insert("files".into(), json!(files));
+    }
     if chosen {
         used.insert("chosen".into(), json!(true));
     }
@@ -694,6 +820,31 @@ mod tests {
             )
         );
         assert_eq!(system_text(" Be brief. ", &branch, 0), "Be brief.");
+    }
+
+    #[test]
+    fn a_skill_carried_past_a_summary_keeps_its_files_and_their_descriptions() {
+        let skill = json!([{"name": "Portraits", "text": "Use the workflow.", "files": [
+            {"name": "p.json", "hash": "h", "mime": "application/json", "size": 2048,
+             "description": "The workflow.\nTags only."}]}]);
+        let branch = [
+            message("user", "a", json!({})),
+            message("assistant", "b", json!({"skills": skill})),
+            message("user", "c", json!({"summary": "They made portraits."})),
+        ];
+        let carried = system_text("", &branch, 2);
+        assert!(
+            carried.ends_with(
+                "## Portraits\n\nUse the workflow.\n\nThis skill carries these files. Read a \
+                 text file with read_skill_file; with the run tool, they are in \
+                 /work/in/skills/Portraits/.\n- p.json (application/json, 2 kB):\n  The \
+                 workflow.\n  Tags only."
+            ),
+            "{carried}"
+        );
+        // and a reply records them as it was given them
+        let used = UsedSkill::from_record(&skill[0]).unwrap();
+        assert_eq!(used_skill(&used, false), skill[0]);
     }
 
     #[test]

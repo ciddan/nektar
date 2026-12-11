@@ -256,3 +256,35 @@ test('a skill carries files, each with its description', async ({ page, app }) =
     })
     .toEqual(['portrait.json'])
 })
+
+test('the model reads a file its skill carries, and the reply shows it', async ({
+  page,
+  app,
+  flm,
+}) => {
+  await chooseModel(app, TEXT_MODEL)
+  const upload = await fetch(app + '/store/files', {
+    method: 'POST',
+    headers: { 'X-Nektar-UI': '1', 'Content-Type': 'text/plain' },
+    body: 'blurry, extra fingers',
+  })
+  const { hash } = (await upload.json()) as { hash: string }
+  await storeRequest(app, '/skills/image', 'PUT', {
+    ...IMAGE_SKILL,
+    files: [{ name: 'negatives.txt', hash, mime: 'text/plain', description: 'What to keep out.' }],
+  })
+  flm.skillCall = 'Image prompts'
+  flm.readCall = { skill: 'Image prompts', file: 'negatives.txt' }
+  await page.goto(app)
+  await send(page, 'a portrait please')
+  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(lastReply(page).locator('.wstep').filter({ hasText: 'Reads' })).toContainText(
+    'Reads negatives.txt from Image prompts',
+  )
+  await expect(lastReply(page)).toContainText('21 characters')
+
+  // the model was told of the file with the skill, then given its text
+  const answers = flm.last.messages.filter((m) => m.role === 'tool').map(text)
+  expect(answers[0]).toContain('- negatives.txt (text/plain, 21 bytes):\n  What to keep out.')
+  expect(answers[1]).toContain('blurry, extra fingers')
+})

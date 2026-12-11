@@ -5,7 +5,7 @@
 //! The parts:
 //! - `system`: the system prompt the conversation chose;
 //! - `tools`: the tools the model is offered, and the instructions that go with them;
-//! - `skills`: the skills loaded, in the conversation and before its summary;
+//! - `skills`: the skills loaded, in the conversation and before its summary, and their files read;
 //! - `messages`: what the user wrote and the model answered, and the summary of earlier ones;
 //! - `files`: the documents and pictures attached;
 //! - `results`: the searches, pages read and code run, and what they gave back.
@@ -24,7 +24,7 @@ use crate::App;
 use crate::runner::Runner;
 
 use crate::turns::context::guess_tokens;
-use crate::turns::request::SKILL_TOOL;
+use crate::turns::request::{SKILL_FILE_TOOL, SKILL_TOOL};
 
 /// The field of a turn's request that says what its system message holds: `summary`, `skills`
 /// and `instructions`, each as its text.
@@ -269,9 +269,14 @@ pub fn without_pictures(request: &Map<String, Value>) -> Value {
     Value::Object(request)
 }
 
-/// The part a call to `tool`, and its answer, belong to.
+/// The part a call to `tool`, and its answer, belong to: loading a skill and reading its files
+/// are the skill's.
 fn tool_part(tool: &str) -> usize {
-    if tool == SKILL_TOOL { SKILLS } else { RESULTS }
+    if tool == SKILL_TOOL || tool == SKILL_FILE_TOOL {
+        SKILLS
+    } else {
+        RESULTS
+    }
 }
 
 /// A content or arguments value as text: itself if a string, the text of its pieces if a list.

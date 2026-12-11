@@ -62,7 +62,10 @@ function guessMessage(m: Msg): number {
   const reasoning = m.role === 'assistant' ? (m.reasoning ?? '') : ''
   const pictures = m.images?.length && readsImages() ? m.images.length * IMAGE_TOKENS : 0
   // the skills it loaded go with it
-  const skills = m.skills?.map((s) => s.name + s.text).join('') ?? ''
+  const skills =
+    m.skills
+      ?.map((s) => s.name + s.text + (s.files ?? []).map((f) => f.name + f.description).join(''))
+      .join('') ?? ''
   // and the code it ran, with the start of what it printed (the server's run_exchange)
   const runs =
     m.steps

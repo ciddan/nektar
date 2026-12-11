@@ -8,7 +8,7 @@
 
 use serde_json::Value;
 
-use super::request::{field_text, message_text, runs_text, sent_from};
+use super::request::{UsedSkill, field_text, message_text, runs_text, sent_from};
 use crate::store::Message;
 
 /// A turn compacts the conversation first when sending it would fill more than this share of the
@@ -46,9 +46,14 @@ fn guess_message(m: &Message, pictures: bool) -> u64 {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
+        .filter_map(UsedSkill::from_record)
         .map(|s| {
-            let part = |key: &str| s.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
-            part("name") + &part("text")
+            let files: String = s
+                .files
+                .iter()
+                .map(|f| f.name.clone() + &f.description)
+                .collect();
+            s.name + &s.text + &files
         })
         .collect();
     // and the code it ran
@@ -154,10 +159,12 @@ mod tests {
         assert_eq!(guess_tokens("🐦🐦"), 2);
         let m = message(
             json!({"id": "a", "role": "assistant", "content": "abc", "reasoning": "def",
-            "images": ["h1"], "skills": [{"name": "N", "text": "TT"}]}),
+            "images": ["h1"], "skills": [{"name": "N", "text": "TT", "files": [
+                {"name": "a.json", "hash": "h", "description": "ab"}]}]}),
         );
-        assert_eq!(guess_message(&m, false), 3);
-        assert_eq!(guess_message(&m, true), 3 + IMAGE_TOKENS);
+        // abc, def, N, TT, a.json and ab: 17 characters
+        assert_eq!(guess_message(&m, false), 6);
+        assert_eq!(guess_message(&m, true), 6 + IMAGE_TOKENS);
     }
 
     #[test]

@@ -5683,3 +5683,227 @@ async fn a_reply_is_written_again_goes_on_and_an_edited_question_branches() {
     assert_eq!(detail["leaf"], "r3");
     assert_eq!(detail["title"], "Hello there!");
 }
+
+/// Uploads `bytes` as a file a skill can carry; answers its hash.
+async fn upload_file(nektar: &Nektar, mime: &str, bytes: &[u8]) -> String {
+    let headers = [PAGE[0], ("Content-Type", mime)];
+    let stored = call_raw(nektar, "POST", "/store/files", Some(bytes), &headers).await;
+    stored.json()["hash"].as_str().unwrap().to_owned()
+}
+
+/// The last request of a turn's tool loop: the last that offered tools.
+fn last_with_tools(nektar: &Nektar) -> Value {
+    let requests = nektar.flm.requests();
+    requests
+        .into_iter()
+        .rev()
+        .find(|r| r.get("tools").is_some())
+        .unwrap()
+}
+
+/// The tool answers of the turn's last request, in order.
+fn tool_answers(nektar: &Nektar) -> Vec<String> {
+    let sent = last_with_tools(nektar);
+    sent["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .map(|m| m["content"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_skill_lists_its_files_when_loaded_and_the_model_reads_its_text_files() {
+    let nektar = nektar().await;
+    let workflow = br#"{"6": {"class_type": "CLIPTextEncode"}}"#;
+    let workflow_hash = upload_file(&nektar, "application/json", workflow).await;
+    let picture_hash = upload_file(&nektar, "image/png", b"\x89PNG\r\n\x1a\n\0\0").await;
+    let skill = json!({"name": "Portraits", "description": "pictures of people",
+    "text": "Use the workflow.", "updated": 1, "files": [
+        {"name": "portrait.json", "hash": workflow_hash, "mime": "application/json",
+         "description": "The portrait workflow.\n`prompt`: tags, subject first."},
+        {"name": "face.png", "hash": picture_hash, "mime": "image/png", "description": ""},
+    ]});
+    call(
+        &nektar,
+        "PUT",
+        "/store/skills/portraits",
+        Some(skill),
+        &PAGE,
+    )
+    .await;
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    nektar.flm.call_tool(
+        "read_skill_file",
+        json!({"skill": "portraits", "file": "PORTRAIT.json"}),
+    );
+    nektar.flm.call_tool(
+        "read_skill_file",
+        json!({"skill": "Portraits", "file": "face.png"}),
+    );
+    nektar.flm.call_tool(
+        "read_skill_file",
+        json!({"skill": "Portraits", "file": "x.txt"}),
+    );
+
+    let start = turn_request(
+        "chat",
+        question("q1", None, "A portrait, please"),
+        "r1",
+        json!({"model": "qwen3:0.6b", "web": false}),
+    );
+    whole_turn(&nektar, start).await;
+
+    let sent = last_with_tools(&nektar);
+    let tools: Vec<&str> = sent["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(tools, ["use_skill", "read_skill_file"]);
+    let answers = tool_answers(&nektar);
+    // the skill's files, each with its description, not their contents
+    assert!(
+        answers[0].ends_with(
+            "Use the workflow.\n\nThis skill carries these files. Read a text file with \
+             read_skill_file; with the run tool, they are in /work/in/skills/Portraits/.\n\
+             - portrait.json (application/json, 39 bytes):\n  The portrait workflow.\n  \
+             `prompt`: tags, subject first.\n\
+             - face.png (image/png, 10 bytes)"
+        ),
+        "{}",
+        answers[0]
+    );
+    assert_eq!(
+        answers[1],
+        format!(
+            "The file \"portrait.json\" of the skill \"Portraits\":\n\n{}",
+            String::from_utf8_lossy(workflow)
+        )
+    );
+    assert_eq!(
+        answers[2],
+        "Error: \"face.png\" isn't a text file (image/png): it can't be read as text."
+    );
+    assert_eq!(
+        answers[3],
+        "Error: The skill \"Portraits\" carries no file named \"x.txt\". \
+         Its files are \"portrait.json\", \"face.png\"."
+    );
+
+    // the reply keeps the files as they were, and a step for each file read
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+    let kept = &reply["skills"][0]["files"];
+    assert_eq!(kept[0]["hash"], workflow_hash);
+    assert_eq!(kept[0]["size"], workflow.len());
+    let steps = reply["steps"].as_array().unwrap();
+    assert_eq!(
+        steps[0],
+        json!({"kind": "read", "skill": "Portraits", "file": "portrait.json", "state": "ok",
+               "chars": workflow.len()})
+    );
+    assert_eq!(steps[1]["state"], "err");
+    assert_eq!(steps.len(), 3);
+
+    // the skill no longer carries the workflow, but the reply that loaded it keeps it: a later
+    // turn still reads what the model was told of
+    let without = json!({"name": "Portraits", "description": "pictures of people",
+        "text": "Use the workflow.", "updated": 2, "files": []});
+    call(
+        &nektar,
+        "PUT",
+        "/store/skills/portraits",
+        Some(without),
+        &PAGE,
+    )
+    .await;
+    nektar.flm.call_tool(
+        "read_skill_file",
+        json!({"skill": "Portraits", "file": "portrait.json"}),
+    );
+    whole_turn(
+        &nektar,
+        turn_request(
+            "chat",
+            question("q2", Some("r1"), "Again"),
+            "r2",
+            json!({"model": "qwen3:0.6b", "web": false}),
+        ),
+    )
+    .await;
+    let answers = tool_answers(&nektar);
+    assert!(
+        answers
+            .last()
+            .unwrap()
+            .starts_with("The file \"portrait.json\""),
+        "{answers:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_skill_with_no_files_offers_no_file_reading() {
+    let nektar = nektar().await;
+    let skill = json!({"name": "Haiku", "description": "Poems", "text": "Write in 5-7-5.",
+                       "updated": 1});
+    call(&nektar, "PUT", "/store/skills/haiku", Some(skill), &PAGE).await;
+    whole_turn(
+        &nektar,
+        turn_request(
+            "chat",
+            question("q1", None, "Hi"),
+            "r1",
+            json!({"model": "qwen3:0.6b", "web": false}),
+        ),
+    )
+    .await;
+    let sent = last_with_tools(&nektar);
+    assert_eq!(sent["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(sent["tools"][0]["function"]["name"], "use_skill");
+}
+
+#[tokio::test]
+async fn the_sandbox_has_the_files_of_the_skills_loaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let nektar = sandboxed(dir.path()).await;
+    let hash = upload_file(&nektar, "text/plain", b"blurry, extra fingers").await;
+    let skill = json!({"name": "Portraits", "description": "pictures of people",
+        "text": "Keep the negatives.", "updated": 1, "files": [
+            {"name": "negatives.txt", "hash": hash, "mime": "text/plain", "description": ""}]});
+    call(
+        &nektar,
+        "PUT",
+        "/store/skills/portraits",
+        Some(skill),
+        &PAGE,
+    )
+    .await;
+    // a run before the skill is loaded doesn't have them; one after does
+    let code = "import os\nprint(os.path.exists('in/skills/Portraits/negatives.txt'))";
+    nektar
+        .flm
+        .call_tool("run", json!({"language": "python", "code": code}));
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    let read = "print(open('in/skills/Portraits/negatives.txt').read())";
+    nektar
+        .flm
+        .call_tool("run", json!({"language": "python", "code": read}));
+
+    let start = turn_request(
+        "chat",
+        question("q1", None, "Check the negatives"),
+        "r1",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    whole_turn(&nektar, start).await;
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+    let steps = reply["steps"].as_array().unwrap();
+    assert_eq!(steps[0]["stdout"], "False\n", "{reply}");
+    assert_eq!(steps[1]["stdout"], "blurry, extra fingers\n", "{reply}");
+}

@@ -16,10 +16,10 @@ use tokio::sync::watch;
 
 use super::context::{COMPACT_AT, cut_for, guess_messages, guess_tokens, tokens_used};
 use super::request::{
-    InFile, RUN_TOOL, SKILL_TOOL, UsedSkill, api_message, api_messages, cut, field_text,
-    run_system, run_tool, sent_from, size_text, skill_exchange, skill_text, skill_tool, skills_in,
-    skills_system, system_split, system_text, today, used_skill, web_system, web_tools,
-    with_system_prompt,
+    InFile, RUN_TOOL, SKILL_FILE_TOOL, SKILL_TOOL, UsedSkill, api_message, api_messages, cut,
+    field_text, run_system, run_tool, sent_from, size_text, skill_exchange, skill_file_tool,
+    skill_text, skill_tool, skills_in, skills_system, system_split, system_text, today, used_skill,
+    web_system, web_tools, with_system_prompt,
 };
 use super::{Kind, Turn, TurnSettings};
 use crate::responses::SseLines;
@@ -335,10 +335,7 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     let mut loaded = skills_in(&branch);
     if let Some(chosen) = chosen.filter(|s| !s.name.trim().is_empty() && !s.text.trim().is_empty())
     {
-        let used = UsedSkill {
-            name: chosen.name.trim().to_owned(),
-            text: chosen.text,
-        };
+        let used = UsedSkill::of(&chosen);
         reply.set("skills", json!([used_skill(&used, true)]));
         messages.extend(skill_exchange(
             std::slice::from_ref(&used),
@@ -362,7 +359,10 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     if let Some(max) = settings.max_tokens.filter(|&max| max > 0) {
         body["max_completion_tokens"] = json!(max);
     }
-    let tools_on = web_on || skills_on || run_on;
+    // a skill that carries files: one to load, or one loaded
+    let files_on =
+        skills.iter().any(|s| !s.files.is_empty()) || loaded.iter().any(|s| !s.files.is_empty());
+    let tools_on = web_on || skills_on || run_on || files_on;
     let max_rounds = MAX_ROUNDS + if run_on { RUN_ROUNDS } else { 0 };
     if tools_on {
         let mut tools: Vec<Value> = Vec::new();
@@ -371,6 +371,9 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         }
         if skills_on {
             tools.push(skill_tool(&skills));
+        }
+        if files_on {
+            tools.push(skill_file_tool());
         }
         if let Some(coding) = &coding {
             let names =
@@ -438,17 +441,19 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
                 said["reasoning_content"] = json!(last.reasoning);
             }
             push_message(&mut body, said);
-            let searching = live.iter().any(|c| c.name != SKILL_TOOL && c.name != RUN_TOOL);
+            let searching = live.iter().any(|c| searching_tool(&c.name));
             for (i, call) in live.iter().enumerate() {
                 let result = if call.name == SKILL_TOOL && skills_on {
                     use_skill(call, &mut reply, &mut loaded, &skills)
+                } else if call.name == SKILL_FILE_TOOL && files_on {
+                    read_skill_file(&app, call, &mut reply, &loaded).await
                 } else if let (RUN_TOOL, Some(coding)) = (call.name.as_str(), coding.as_mut()) {
                     reply.phase("running");
                     tokio::select! {
-                        result = run_code(&app, call, &mut reply, coding) => result,
+                        result = run_code(&app, call, &mut reply, coding, &loaded) => result,
                         _ = stopped(&mut stop) => return Err(Stopped::ByUser),
                     }
-                } else if !web_on || call.name == SKILL_TOOL || call.name == RUN_TOOL {
+                } else if !web_on || !searching_tool(&call.name) {
                     format!("There is no tool named {}.", call.name)
                 } else if searches < WEB_ROUNDS {
                     reply.phase("searching");
@@ -927,6 +932,101 @@ fn error_text(bytes: &[u8], status: StatusCode) -> String {
     message.unwrap_or_else(|| status.to_string())
 }
 
+/// Whether a tool is one of web search's: any but the skills' and the sandbox's.
+fn searching_tool(name: &str) -> bool {
+    ![SKILL_TOOL, SKILL_FILE_TOOL, RUN_TOOL].contains(&name)
+}
+
+/// Most of a skill's text file the model is given, in characters.
+const SKILL_FILE_TEXT: usize = 12_000;
+
+/// Reads a text file of a loaded skill, as the skill carried it when it was loaded, with a step
+/// in the reply for it. Answers what the model is given.
+async fn read_skill_file(
+    app: &Arc<App>,
+    call: &Call,
+    reply: &mut Reply,
+    loaded: &[UsedSkill],
+) -> String {
+    let args: Value = serde_json::from_str(if call.args.is_empty() {
+        "{}"
+    } else {
+        &call.args
+    })
+    .unwrap_or(Value::Null);
+    let skill_name = args["skill"].as_str().unwrap_or("").trim().to_owned();
+    let file_name = args["file"].as_str().unwrap_or("").trim().to_owned();
+    let read = read_skill_text(app, &skill_name, &file_name, loaded).await;
+    let mut step = json!({"kind": "read", "skill": skill_name, "file": file_name});
+    let answer = match read {
+        Ok((skill, file, text)) => {
+            step["skill"] = json!(skill);
+            step["file"] = json!(file);
+            step["state"] = json!("ok");
+            step["chars"] = json!(text.chars().count());
+            format!(
+                "The file \"{file}\" of the skill \"{skill}\":\n\n{}",
+                cut(&text, SKILL_FILE_TEXT)
+            )
+        }
+        Err(why) => {
+            step["state"] = json!("err");
+            step["err"] = json!(why);
+            format!("Error: {why}")
+        }
+    };
+    let mut steps = reply.field("steps");
+    steps.push(step);
+    reply.set("steps", json!(steps));
+    reply.save().await;
+    answer
+}
+
+/// The text of a loaded skill's file: the skill's and the file's names as the skill has them,
+/// and the text; or why it can't be read.
+async fn read_skill_text(
+    app: &Arc<App>,
+    skill: &str,
+    file: &str,
+    loaded: &[UsedSkill],
+) -> Result<(String, String, String), String> {
+    let same = |other: &str| other.trim().to_lowercase() == skill.to_lowercase();
+    let Some(used) = loaded.iter().find(|s| same(&s.name)) else {
+        return Err(format!(
+            "The skill \"{skill}\" isn't loaded: load it with {SKILL_TOOL} first."
+        ));
+    };
+    let Some(carried) = used.file(file) else {
+        let names: Vec<String> = used
+            .files
+            .iter()
+            .map(|f| format!("\"{}\"", f.name))
+            .collect();
+        return Err(if names.is_empty() {
+            format!("The skill \"{}\" carries no files.", used.name)
+        } else {
+            format!(
+                "The skill \"{}\" carries no file named \"{file}\". Its files are {}.",
+                used.name,
+                names.join(", ")
+            )
+        });
+    };
+    let gone = || format!("The file \"{}\" is no longer kept.", carried.name);
+    let path = app.store.attachment_path(&carried.hash).ok_or_else(gone)?;
+    let bytes = tokio::fs::read(&path).await.map_err(|_| gone())?;
+    let text = String::from_utf8(bytes)
+        .ok()
+        .filter(|text| !text.contains('\0'))
+        .ok_or_else(|| {
+            format!(
+                "\"{}\" isn't a text file ({}): it can't be read as text.",
+                carried.name, carried.mime
+            )
+        })?;
+    Ok((used.name.clone(), carried.name.clone(), text))
+}
+
 /// Loads the skill a call names into the reply; answers what the model is given.
 fn use_skill(
     call: &Call,
@@ -945,7 +1045,7 @@ fn use_skill(
     let earlier = loaded.iter().position(|s| same(&s.name));
     let skill = match (earlier, skills.iter().find(|s| same(&s.name))) {
         // loaded already, as it is now (or since deleted): what the model has stands
-        (Some(k), Some(skill)) if loaded[k].text.trim() == skill.text.trim() => {
+        (Some(k), Some(skill)) if loaded[k].same_as(&UsedSkill::of(skill)) => {
             return format!("The skill \"{name}\" is already loaded: follow its instructions.");
         }
         (Some(_), None) => {
@@ -963,10 +1063,7 @@ fn use_skill(
         }
         (_, Some(skill)) => skill,
     };
-    let used = UsedSkill {
-        name: skill.name.trim().to_owned(),
-        text: skill.text.clone(),
-    };
+    let used = UsedSkill::of(skill);
     let mut all = reply.field("skills");
     all.push(used_skill(&used, false));
     reply.set("skills", json!(all));
@@ -990,7 +1087,13 @@ fn use_skill(
 
 /// Runs the code a call gives in the sandbox, with a step in the reply for it; the files it writes
 /// are kept in the store and named on the reply (`files`). Answers what the model is given.
-async fn run_code(app: &Arc<App>, call: &Call, reply: &mut Reply, coding: &mut Coding) -> String {
+async fn run_code(
+    app: &Arc<App>,
+    call: &Call,
+    reply: &mut Reply,
+    coding: &mut Coding,
+    loaded: &[UsedSkill],
+) -> String {
     if coding.runs >= RUN_ROUNDS {
         return "Run limit reached for this answer: answer now with what you have.".to_owned();
     }
@@ -1021,7 +1124,7 @@ async fn run_code(app: &Arc<App>, call: &Call, reply: &mut Reply, coding: &mut C
     let ran = match language {
         None => Err("The language must be python or bash.".to_owned()),
         Some(_) if code.trim().is_empty() => Err("There is no code to run.".to_owned()),
-        Some(language) => match folder(app, reply, coding).await {
+        Some(language) => match folder(app, reply, coding, loaded).await {
             Ok(folder) => app.sandbox.run(folder, language, code).await,
             Err(why) => Err(why),
         },
@@ -1056,11 +1159,13 @@ async fn run_code(app: &Arc<App>, call: &Call, reply: &mut Reply, coding: &mut C
     answer
 }
 
-/// The turn's folder in the sandbox, made the first time with copies of the originals.
+/// The turn's folder in the sandbox, made the first time with copies of the originals. Each run
+/// gives it the files of the skills loaded by then.
 async fn folder<'a>(
     app: &Arc<App>,
     reply: &Reply,
     coding: &'a mut Coding,
+    loaded: &[UsedSkill],
 ) -> Result<&'a TurnFolder, String> {
     if coding.folder.is_none() {
         let sandbox = app.sandbox.clone();
@@ -1077,7 +1182,25 @@ async fn folder<'a>(
             .map_err(|e| format!("Couldn't give the sandbox the files: {e}"))?;
         coding.folder = Some(made);
     }
-    Ok(coding.folder.as_ref().expect("made"))
+    let folder = coding.folder.as_ref().expect("made");
+    let skills: Vec<(String, Vec<(String, PathBuf)>)> = loaded
+        .iter()
+        .map(|skill| {
+            let files = skill
+                .files
+                .iter()
+                .filter_map(|f| Some((f.name.clone(), app.store.attachment_path(&f.hash)?)))
+                .filter(|(_, path)| path.is_file())
+                .collect();
+            (skill.name.clone(), files)
+        })
+        .collect();
+    let path = folder.path().to_owned();
+    tokio::task::spawn_blocking(move || TurnFolder::give_skills(&path, &skills))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("Couldn't give the sandbox the skills' files: {e}"))?;
+    Ok(folder)
 }
 
 /// Keeps the files a run wrote or changed in the store, and names them on the reply in place of

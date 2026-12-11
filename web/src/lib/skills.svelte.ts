@@ -34,6 +34,8 @@ export const MAX_FILE_DESCRIPTION = 4000
 export interface UsedSkill {
   name: string
   text: string
+  /** the files it carried then, as the model was told of them */
+  files?: SkillFile[]
   /** the user chose it, rather than the model */
   chosen?: boolean
 }
@@ -84,19 +86,21 @@ export function editSkill(s: Skill, field: 'name' | 'description' | 'text', valu
   persist(s, 250)
 }
 
+/** A control character, as Rust's `char::is_control` has them. */
+function isControl(c: string): boolean {
+  const code = c.codePointAt(0)!
+  return code < 0x20 || (code >= 0x7f && code <= 0x9f)
+}
+
 /** A name the store takes for a skill's file (store.rs, `valid_file_name`). */
 function validFileName(name: string): boolean {
-  const control = (c: string) => {
-    const code = c.codePointAt(0)!
-    return code < 0x20 || (code >= 0x7f && code <= 0x9f)
-  }
   const chars = [...name]
   return (
     name !== '' &&
     chars.length <= 100 &&
     name.trim() === name &&
     !name.startsWith('.') &&
-    !chars.some((c) => c === '/' || c === '\\' || control(c))
+    !chars.some((c) => c === '/' || c === '\\' || isControl(c))
   )
 }
 

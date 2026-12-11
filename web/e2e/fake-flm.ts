@@ -124,6 +124,8 @@ export interface ChatMessage {
   reasoning_content?: string
   tool_calls?: { id: string; function: { name: string; arguments: string } }[]
   tool_call_id?: string
+  /** a tool answer's tool */
+  name?: string
 }
 
 /** a tool as a request offers it */
@@ -170,6 +172,9 @@ export class FakeFlm {
   /** code to run: a request that offers the run tool and ends with the user's message gets a
    * call to it */
   runCall: { language: 'python' | 'bash'; code: string } | null = null
+  /** a skill's file to read: a request that offers read_skill_file and ends with use_skill's
+   * answer gets a call to it */
+  readCall: { skill: string; file: string } | null = null
   disconnects = 0
   /** what the backend searched DuckDuckGo for */
   readonly searches: string[] = []
@@ -275,6 +280,11 @@ export class FakeFlm {
     const fromUser = !naming && body.messages.at(-1)?.role === 'user'
     if (this.skillCall && offersSkills && fromUser) {
       return this.callTool(res, body, 'use_skill', { name: this.skillCall })
+    }
+    const offersRead = body.tools?.some((t) => t.function.name === 'read_skill_file')
+    const after = body.messages.at(-1)
+    if (this.readCall && offersRead && after?.role === 'tool' && after.name === 'use_skill') {
+      return this.callTool(res, body, 'read_skill_file', this.readCall)
     }
     const offersSearch = body.tools?.some((t) => t.function.name === 'search')
     if (this.searchCall && offersSearch && fromUser) {

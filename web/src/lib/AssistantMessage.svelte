@@ -72,6 +72,12 @@
       {#each msg.steps as step, i (i)}
         {#if step.kind === 'run'}
           <RunStep {step} />
+        {:else if step.kind === 'read'}
+          <div class="wstep is-{step.state}">
+            <Icon name="file" size="sm" />
+            <span>Reads <b>{step.file}</b> from {step.skill}</span>
+            <small>{step.state === 'err' ? step.err : nf(step.chars ?? 0) + ' characters'}</small>
+          </div>
         {:else}
           <div class="wstep is-{step.state}">
             <Icon name={step.kind === 'open' ? 'link' : 'search'} size="sm" />

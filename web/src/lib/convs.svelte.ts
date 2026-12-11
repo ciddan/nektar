@@ -72,7 +72,18 @@ export interface RunStep {
   notes?: string[]
 }
 
-export type Step = WebStep | RunStep
+/** A text file of a loaded skill that the model read (read_skill_file). */
+export interface ReadStep {
+  kind: 'read'
+  skill: string
+  file: string
+  state: 'ok' | 'err'
+  err?: string
+  /** how long the file's text is, in characters */
+  chars?: number
+}
+
+export type Step = WebStep | RunStep | ReadStep
 
 export interface Doc {
   name: string

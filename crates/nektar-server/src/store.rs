@@ -287,6 +287,21 @@ fn attachments_of(body: &Map<String, Value>) -> Result<Vec<&str>> {
         .collect()
 }
 
+/// The files of the skills a reply loaded (`skills`, each with `files` of `{hash}`), as they were
+/// then: kept with the reply, so a later turn reads what the model was told of. Hashes that
+/// aren't valid are left out, as a skill's file can be gone from an imported chat.
+fn skill_files_of(body: &Map<String, Value>) -> Vec<&str> {
+    body.get("skills")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|skill| skill.get("files")?.as_array())
+        .flatten()
+        .filter_map(|file| file.get("hash")?.as_str())
+        .filter(|hash| valid_hash(hash))
+        .collect()
+}
+
 pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -639,7 +654,10 @@ impl Store {
     pub fn save_reply(&self, id: &str, reply: &Message) -> Result<()> {
         let mut body = reply.body.clone();
         body.remove("thinkOpen");
-        let files = attachments_of(&body)?;
+        let mut files = attachments_of(&body)?;
+        files.extend(skill_files_of(&body));
+        files.sort_unstable();
+        files.dedup();
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let count = tx.execute(
@@ -652,7 +670,8 @@ impl Store {
         if count == 0 {
             return Err(Error::Missing("Message not found."));
         }
-        let old_files = Self::message_attachments(&tx, id, Some(&reply.id))?;
+        let mut old_files = Self::message_attachments(&tx, id, Some(&reply.id))?;
+        old_files.sort_unstable();
         if old_files != files {
             tx.execute(
                 "DELETE FROM message_attachments WHERE conversation_id = ?1 AND message_id = ?2",
@@ -776,6 +795,15 @@ impl Store {
                  VALUES (?1, ?2, ?3)",
                 params![id, message.id, hash],
             )?;
+        }
+        for hash in skill_files_of(&message.body) {
+            if Self::has_attachment(&tx, hash)? {
+                tx.execute(
+                    "INSERT OR IGNORE INTO message_attachments (conversation_id, message_id, hash)
+                     VALUES (?1, ?2, ?3)",
+                    params![id, message.id, hash],
+                )?;
+            }
         }
         Self::queue_unused_files(&tx, &old_images)?;
         tx.commit()?;

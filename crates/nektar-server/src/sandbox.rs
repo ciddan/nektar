@@ -157,6 +157,30 @@ impl TurnFolder {
     pub fn out(&self) -> PathBuf {
         self.path.join("out")
     }
+
+    /// The folder itself.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Gives `in/skills` of the turn's folder at `path` the files of the skills loaded, as they
+    /// were then, in place of what it had: each a skill's name, and its files' names and where
+    /// the store keeps them.
+    pub fn give_skills(path: &Path, skills: &[(String, Vec<(String, PathBuf)>)]) -> io::Result<()> {
+        let folder = path.join("in").join(SKILLS_FOLDER);
+        match std::fs::remove_dir_all(&folder) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        for (skill, files) in skills.iter().filter(|(_, files)| !files.is_empty()) {
+            let dir = folder.join(safe_name(skill));
+            std::fs::create_dir_all(&dir)?;
+            for (name, stored) in files {
+                std::fs::copy(stored, dir.join(safe_name(name)))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Drop for TurnFolder {
@@ -722,13 +746,18 @@ impl Drop for Running {
 /// The names the attached files `names` have in `/work/in`, in their order: each made safe, and
 /// each its own.
 pub fn in_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    let mut taken: Vec<String> = Vec::new();
+    // the folder of the skills' files is taken
+    let mut taken: Vec<String> = vec![SKILLS_FOLDER.to_owned()];
     for name in names {
         let name = unique_name(&safe_name(name), &taken);
         taken.push(name);
     }
-    taken
+    taken.split_off(1)
 }
+
+/// The folder in `/work/in` that holds the files of the skills loaded, each skill's in a folder
+/// of its name ([`safe_name`]).
+pub const SKILLS_FOLDER: &str = "skills";
 
 /// The media type a file written in the sandbox is kept with, by its extension.
 pub fn mime_for(name: &str) -> &'static str {
@@ -764,7 +793,7 @@ pub fn mime_for(name: &str) -> &'static str {
 }
 
 /// A file name as the code finds it: no folders, no control characters, not hidden.
-fn safe_name(name: &str) -> String {
+pub fn safe_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let clean: String = base.chars().filter(|c| !c.is_control()).collect();
     let clean = clean.trim().trim_start_matches('.');
@@ -1179,6 +1208,11 @@ mod tests {
             .await
             .unwrap();
         assert_ne!(run.stdout.trim(), "0", "{run:?}");
+    }
+
+    #[test]
+    fn an_attached_file_never_takes_the_skills_folder() {
+        assert_eq!(in_names(["skills", "a.txt"]), ["skills (2)", "a.txt"]);
     }
 
     #[test]
