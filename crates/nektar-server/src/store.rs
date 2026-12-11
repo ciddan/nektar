@@ -1731,7 +1731,9 @@ mod tests {
         let store = Store::open(dir.path()).unwrap();
         store.save_conversation(chat("chat"), true).unwrap();
         save_line(&store, "chat", &["question", "answer", "next"]);
-        // another answer beside the first, and the first edited: nothing else changes
+        // another answer beside the first, and the first edited: nothing else changes. Messages
+        // are in the order they were saved, to the millisecond, so this one is saved a later one.
+        std::thread::sleep(std::time::Duration::from_millis(2));
         store
             .save_message(
                 "chat",
