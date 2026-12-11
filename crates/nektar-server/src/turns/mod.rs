@@ -14,11 +14,16 @@
 //! turn that runs. A turn's events stay until its conversation's next turn starts, or for ten
 //! minutes after it ends; after that the saved reply has it all.
 
+mod answer;
 pub(crate) mod context;
 mod events;
+mod reply;
 pub mod request;
 mod run;
 pub(crate) mod steps;
+mod summary;
+mod title;
+mod tools;
 
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
@@ -314,8 +319,8 @@ struct Start {
 
 /// The files the branch's messages name (`files`), each once, that the store has: the originals
 /// the questions attached, and those code wrote in earlier answers, the latest of each name.
-fn originals_in(store: &crate::store::Store, branch: &[Message]) -> Vec<run::Attached> {
-    let mut originals: Vec<run::Attached> = Vec::new();
+fn originals_in(store: &crate::store::Store, branch: &[Message]) -> Vec<tools::Attached> {
+    let mut originals: Vec<tools::Attached> = Vec::new();
     let files = branch.iter().flat_map(|m| {
         let written = m.role == Role::Assistant;
         m.body
@@ -334,7 +339,7 @@ fn originals_in(store: &crate::store::Store, branch: &[Message]) -> Vec<run::Att
         let Some(path) = store.attachment_path(hash).filter(|path| path.is_file()) else {
             continue;
         };
-        let file = run::Attached {
+        let file = tools::Attached {
             name: name.to_owned(),
             hash: hash.to_owned(),
             path,
@@ -369,7 +374,7 @@ struct Stored {
     /// is too full
     auto_compact: bool,
     /// the originals of what the branch's questions attached
-    originals: Vec<run::Attached>,
+    originals: Vec<tools::Attached>,
 }
 
 async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
@@ -487,7 +492,7 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
         }
     };
     let (pictures, size) = model_facts(&app, &settings.model).await;
-    let summarize = run::Summarize {
+    let summarize = summary::Summarize {
         prompt: stored.prompt.clone(),
         model: settings.model.clone(),
         size,
@@ -500,7 +505,7 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
             .sandbox
             .inventory()
             .await
-            .map(|inventory| run::Sandboxed {
+            .map(|inventory| tools::Sandboxed {
                 inventory,
                 originals: stored.originals,
             }),
@@ -540,7 +545,7 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
                 });
             };
             let keep = kind == Kind::Compact;
-            let job = run::summary_turn(
+            let job = summary::summary_turn(
                 app.clone(),
                 turn.clone(),
                 conversation_id,

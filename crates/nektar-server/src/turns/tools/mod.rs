@@ -1,0 +1,311 @@
+//! The tools a turn's answer may call between rounds: web search (web.rs), the skills'
+//! instructions and files (skills.rs), their ComfyUI workflows (image.rs), and code in the
+//! sandbox (code.rs). [`Tools`] holds which of them an answer has, and what they have done in
+//! it so far.
+
+mod code;
+mod image;
+mod skills;
+mod web;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+use tokio::sync::watch;
+
+pub use self::code::{Attached, Sandboxed};
+use self::code::{Coding, RUN_ROUNDS};
+use self::image::{IMAGE_CALLS, ImageRuns};
+use self::web::WEB_ROUNDS;
+use super::Phase;
+use super::answer::{Stopped, stopped};
+use super::reply::Reply;
+use super::request::{
+    IMAGE_TOOL, InPaths, RUN_TOOL, SKILL_FILE_TOOL, SKILL_TOOL, UsedSkill, WORKFLOW_FOR_IMAGES,
+    branch_pictures, changed_skill_exchange, image_tool, load_skill, run_system, run_tool,
+    skill_exchange, skill_file_tool, skill_tool, skills_in, skills_system, today, used_skill,
+    web_system, web_tools,
+};
+use crate::App;
+use crate::sandbox;
+use crate::store::{Message, Skill};
+
+/// How many times one answer may call tools at all: the searches, and loading skills.
+const MAX_ROUNDS: usize = WEB_ROUNDS + 3;
+
+/// The tools an answer has, and what they have done in it so far.
+pub(super) struct Tools {
+    /// web search is on
+    web: bool,
+    /// the skills the model may load
+    skills: Vec<Skill>,
+    /// the skills loaded: in the conversation, and in this answer
+    loaded: Vec<UsedSkill>,
+    /// what the skills' files are to the model, by hash (`skills::what_files_are`)
+    what: HashMap<String, String>,
+    /// the sandbox, where the model may run code
+    coding: Option<Coding>,
+    /// ComfyUI's address, where the skills' workflows make pictures
+    comfy: Option<String>,
+    images: ImageRuns,
+    /// a skill carries files to read: one to load, or one loaded when the answer began
+    files: bool,
+    /// a skill carries a workflow that runs: one to load, or one loaded when the answer began
+    workflows: bool,
+    /// the rounds that searched the web or opened pages
+    searches: usize,
+    /// the pictures made in this round
+    made: Vec<String>,
+}
+
+impl Tools {
+    /// The tools of an answer to `branch`: web search when `web`, the `skills` to load and the
+    /// one the user `chosen`, the sandbox and ComfyUI where there are any. An answer going on
+    /// from a reply that was cut off is given none of them.
+    pub(super) async fn new(
+        app: &Arc<App>,
+        web: bool,
+        skills: Vec<Skill>,
+        chosen: Option<&Skill>,
+        sandboxed: Option<Sandboxed>,
+        comfy: Option<String>,
+        branch: &[Message],
+    ) -> Self {
+        let what = match &comfy {
+            Some(base) => {
+                let files = skills.iter().chain(chosen).flat_map(|s| &s.files);
+                skills::what_files_are(app, base, files).await
+            }
+            None => HashMap::new(),
+        };
+        Tools {
+            web,
+            skills,
+            // the skills the conversation has loaded, which needn't load again
+            loaded: skills_in(branch),
+            what,
+            coding: sandboxed.map(|sandboxed| Coding {
+                sandboxed,
+                folder: None,
+                runs: 0,
+            }),
+            comfy,
+            images: ImageRuns {
+                runs: 0,
+                in_chat: branch_pictures(branch),
+            },
+            files: false,
+            workflows: false,
+            searches: 0,
+            made: Vec::new(),
+        }
+    }
+
+    /// Where the code finds each of the conversation's files, named with the message it came
+    /// with.
+    pub(super) fn in_paths(&self) -> InPaths {
+        let Some(coding) = &self.coding else {
+            return InPaths::new();
+        };
+        let originals = &coding.sandboxed.originals;
+        let names = sandbox::in_names(originals.iter().map(|o| o.name.as_str()));
+        originals
+            .iter()
+            .map(|o| o.hash.clone())
+            .zip(names)
+            .collect()
+    }
+
+    /// What the tools add to the system message, each its part.
+    pub(super) fn system(&self) -> Vec<String> {
+        [
+            self.web.then(|| web_system(&today())),
+            (!self.skills.is_empty()).then(|| skills_system(&self.skills)),
+            self.coding.is_some().then(run_system),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// Whether the answer's tools show their work as steps in the reply.
+    pub(super) fn has_steps(&self) -> bool {
+        self.web || self.coding.is_some()
+    }
+
+    /// The skills the answer starts with, as the messages that give them to the model: the one
+    /// the user `chosen`, and those loaded earlier that have changed since. The reply names
+    /// them. `at` is the question's place in the branch, which the messages' ids are made of.
+    /// After this, which tools the answer has is settled.
+    pub(super) fn start_with(
+        &mut self,
+        chosen: Option<Skill>,
+        reply: &mut Reply,
+        at: usize,
+    ) -> Vec<Value> {
+        let mut messages = Vec::new();
+        if let Some(chosen) =
+            chosen.filter(|s| !s.name.trim().is_empty() && !s.text.trim().is_empty())
+        {
+            let used = UsedSkill::of(&chosen, &self.what);
+            reply.set("skills", json!([used_skill(&used, true)]));
+            messages.extend(skill_exchange(std::slice::from_ref(&used), &at.to_string()));
+            // in place of the version an earlier answer loaded, whose files may have changed
+            load_skill(&mut self.loaded, used);
+        }
+        // a skill loaded earlier that has changed since: the model is given it again, as the
+        // model's own use_skill would, rather than go on by the instructions and files it had
+        let changed: Vec<UsedSkill> = self
+            .loaded
+            .iter()
+            .filter_map(|old| {
+                let key = |name: &str| name.trim().to_lowercase();
+                let now = self
+                    .skills
+                    .iter()
+                    .find(|s| key(&s.name) == key(&old.name))?;
+                let now = UsedSkill::of(now, &self.what);
+                (!old.same_as(&now)).then_some(now)
+            })
+            .collect();
+        if !changed.is_empty() {
+            let mut all = reply.field("skills");
+            all.extend(changed.iter().map(|used| used_skill(used, false)));
+            reply.set("skills", json!(all));
+            messages.extend(changed_skill_exchange(&changed, &format!("{at}_changed")));
+            for used in changed {
+                load_skill(&mut self.loaded, used);
+            }
+        }
+
+        // a skill that carries files: one to load, or one loaded
+        self.files = self.skills.iter().any(|s| !s.files.is_empty())
+            || self.loaded.iter().any(|s| !s.files.is_empty());
+        // a workflow that runs: in a skill to load, or one loaded
+        self.workflows = self.comfy.is_some()
+            && (self
+                .what
+                .values()
+                .any(|w| w.starts_with(WORKFLOW_FOR_IMAGES))
+                || self
+                    .loaded
+                    .iter()
+                    .flat_map(|s| &s.files)
+                    .any(|f| f.what.starts_with(WORKFLOW_FOR_IMAGES)));
+        messages
+    }
+
+    /// Whether the answer has any tool to call.
+    pub(super) fn any(&self) -> bool {
+        self.web || !self.skills.is_empty() || self.coding.is_some() || self.files || self.workflows
+    }
+
+    /// The tools as the request describes them to the model.
+    pub(super) fn definitions(&self) -> Vec<Value> {
+        let mut tools: Vec<Value> = Vec::new();
+        if self.web {
+            tools.extend(web_tools());
+        }
+        if !self.skills.is_empty() {
+            tools.push(skill_tool(&self.skills));
+        }
+        if self.files {
+            tools.push(skill_file_tool());
+        }
+        if self.workflows {
+            tools.push(image_tool());
+        }
+        if let Some(coding) = &self.coding {
+            tools.push(run_tool(&coding.sandboxed.inventory));
+        }
+        tools
+    }
+
+    /// How many rounds of the answer may call tools.
+    pub(super) fn max_rounds(&self) -> usize {
+        let runs = if self.coding.is_some() { RUN_ROUNDS } else { 0 };
+        let images = if self.workflows { IMAGE_CALLS } else { 0 };
+        MAX_ROUNDS + runs + images
+    }
+
+    /// Answers a call of the model's: what it is given back. A tool that takes its time ends
+    /// when the user stops the turn.
+    pub(super) async fn call(
+        &mut self,
+        app: &Arc<App>,
+        call: &Call,
+        reply: &mut Reply,
+        stop: &mut watch::Receiver<bool>,
+    ) -> Result<String, Stopped> {
+        let Tools {
+            skills,
+            loaded,
+            what,
+            coding,
+            comfy,
+            images,
+            ..
+        } = self;
+        match (call.name.as_str(), coding, comfy.as_deref()) {
+            (SKILL_TOOL, _, _) if !skills.is_empty() => {
+                Ok(skills::use_skill(call, reply, loaded, skills, what))
+            }
+            (IMAGE_TOOL, _, Some(base)) => {
+                let made = image::generate_image(app, call, reply, loaded, base, stop, images);
+                let (answer, made) = made.await?;
+                self.made.extend(made);
+                Ok(answer)
+            }
+            (SKILL_FILE_TOOL, _, _) if self.files => {
+                Ok(skills::read_skill_file(app, call, reply, loaded).await)
+            }
+            (RUN_TOOL, Some(coding), _) => {
+                reply.phase(Phase::Running);
+                tokio::select! {
+                    result = code::run_code(app, call, reply, coding, loaded) => Ok(result),
+                    _ = stopped(stop) => Err(Stopped::ByUser),
+                }
+            }
+            (name, _, _) if !self.web || !searching_tool(name) => {
+                Ok(format!("There is no tool named {name}."))
+            }
+            _ if self.searches < WEB_ROUNDS => {
+                reply.phase(Phase::Searching);
+                tokio::select! {
+                    result = web::web_tool(app, call, reply) => Ok(result),
+                    _ = stopped(stop) => Err(Stopped::ByUser),
+                }
+            }
+            _ => Ok(
+                "Search limit reached for this answer: answer now with what you found, \
+                     citing the sources."
+                    .to_owned(),
+            ),
+        }
+    }
+
+    /// Ends a round whose `calls` were answered: a round that searched counts against the
+    /// answer's searches. Answers the message that shows the model the pictures the round
+    /// made, when it `reads_pictures`.
+    pub(super) fn round_done(&mut self, calls: &[Call], reads_pictures: bool) -> Option<Value> {
+        if calls.iter().any(|c| searching_tool(&c.name)) {
+            self.searches += 1;
+        }
+        let made = std::mem::take(&mut self.made);
+        (reads_pictures && !made.is_empty()).then(|| image::pictures_message(&made))
+    }
+}
+
+/// Whether a tool is one of web search's: any but the skills' and the sandbox's.
+fn searching_tool(name: &str) -> bool {
+    ![SKILL_TOOL, SKILL_FILE_TOOL, RUN_TOOL, IMAGE_TOOL].contains(&name)
+}
+
+/// A tool call as the stream gives it, in pieces.
+#[derive(Default, Clone)]
+pub(super) struct Call {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) args: String,
+}

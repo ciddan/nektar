@@ -1,0 +1,124 @@
+//! The reply as a turn writes it: each change is saved in time, and sent to the pages
+//! following.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::{Map, Value, json};
+
+use super::steps::Step;
+use super::{Phase, Turn, TurnEvent};
+use crate::App;
+use crate::store::Message;
+
+/// How often a reply being written is saved, at most.
+const SAVE_EVERY: Duration = Duration::from_secs(1);
+
+/// The reply as it is written: each change saved in time and sent to the pages following.
+pub(super) struct Reply {
+    pub(super) app: Arc<App>,
+    pub(super) turn: Arc<Turn>,
+    pub(super) conversation: String,
+    pub(super) message: Message,
+    pub(super) saved: Instant,
+}
+
+impl Reply {
+    /// The reply `message` of `conversation`, as it is saved when the turn starts.
+    pub(super) fn new(
+        app: Arc<App>,
+        turn: Arc<Turn>,
+        conversation: String,
+        message: Message,
+    ) -> Self {
+        Reply {
+            app,
+            turn,
+            conversation,
+            message,
+            saved: Instant::now(),
+        }
+    }
+
+    pub(super) fn phase(&self, phase: Phase) {
+        self.turn.phase(phase);
+    }
+
+    pub(super) fn content(&mut self) -> &str {
+        &self.message.content
+    }
+
+    pub(super) fn reasoning(&self) -> &str {
+        self.message
+            .body
+            .get("reasoning")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+    }
+
+    pub(super) fn add_content(&mut self, text: &str) {
+        self.message.content.push_str(text);
+        self.turn.emit(TurnEvent::Content { text });
+    }
+
+    pub(super) fn add_reasoning(&mut self, text: &str) {
+        match self.message.body.get_mut("reasoning") {
+            Some(Value::String(reasoning)) => reasoning.push_str(text),
+            _ => {
+                self.message.body.insert("reasoning".into(), json!(text));
+            }
+        }
+        self.turn.emit(TurnEvent::Reasoning { text });
+    }
+
+    /// Sets one of the reply's other fields: its web steps, sources, skills.
+    pub(super) fn set(&mut self, field: &str, value: Value) {
+        self.message.body.insert(field.into(), value.clone());
+        let fields = Map::from_iter([(field.to_owned(), value)]);
+        self.turn.emit(TurnEvent::Reply { fields });
+    }
+
+    pub(super) fn field(&self, field: &str) -> Vec<Value> {
+        self.message
+            .body
+            .get(field)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Adds a step to the reply, and answers where it is.
+    pub(super) fn add_step(&mut self, step: Step) -> usize {
+        let mut steps = self.field("steps");
+        steps.push(json!(step));
+        self.set("steps", json!(steps));
+        steps.len() - 1
+    }
+
+    /// Sets the reply's step `at`, as it is now.
+    pub(super) fn set_step(&mut self, at: usize, step: Step) {
+        let mut steps = self.field("steps");
+        steps[at] = json!(step);
+        self.set("steps", json!(steps));
+    }
+
+    pub(super) async fn save(&mut self) {
+        self.saved = Instant::now();
+        let message = self.message.clone();
+        let conversation = self.conversation.clone();
+        let saved = self
+            .app
+            .store
+            .run(move |store| store.save_reply(&conversation, &message))
+            .await;
+        if let Err(error) = saved {
+            eprintln!("nektar: saving the reply being written: {error}");
+        }
+    }
+
+    pub(super) async fn save_in_time(&mut self) {
+        if self.saved.elapsed() >= SAVE_EVERY {
+            self.save().await;
+        }
+    }
+}
