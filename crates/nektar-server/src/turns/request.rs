@@ -178,11 +178,78 @@ pub fn message_text(m: &Message) -> String {
     format!("{}\n\n---\n\n{}", docs.join("\n\n---\n\n"), m.content)
 }
 
+/// How the model names a picture in the conversation: from its hash, so the name never changes,
+/// as a number would when older messages are summarized away.
+pub fn picture_label(hash: &str) -> String {
+    format!("picture {}", &hash[..hash.len().min(LABEL_LENGTH)])
+}
+
+/// The hash's first characters a picture's label shows.
+pub const LABEL_LENGTH: usize = 6;
+
+/// A picture in the conversation the model may hand a workflow: the user's, or one it made.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picture {
+    pub hash: String,
+    /// the file's name, for a picture a workflow made
+    pub name: Option<String>,
+}
+
+/// The pictures in a branch, in order: those the user attached, and those the replies made.
+pub fn branch_pictures(branch: &[Message]) -> Vec<Picture> {
+    let mut found: Vec<Picture> = Vec::new();
+    for m in branch {
+        let hashes: Vec<(String, Option<String>)> = if m.role == "user" {
+            list(m, "images")
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|hash| (hash.to_owned(), None))
+                .collect()
+        } else {
+            made_pictures(m)
+        };
+        for (hash, name) in hashes {
+            if !found.iter().any(|p| p.hash == hash) {
+                found.push(Picture { hash, name });
+            }
+        }
+    }
+    found
+}
+
+/// The pictures a reply's workflow runs made, with their names.
+fn made_pictures(m: &Message) -> Vec<(String, Option<String>)> {
+    let files = list(m, "files");
+    let name_of = |hash: &str| {
+        files
+            .iter()
+            .find(|f| f["hash"] == hash)
+            .and_then(|f| f["name"].as_str())
+            .map(str::to_owned)
+    };
+    list(m, "steps")
+        .iter()
+        .filter(|s| s["kind"] == "image")
+        .flat_map(|s| s["pictures"].as_array().cloned().unwrap_or_default())
+        .filter_map(|hash| hash.as_str().map(|hash| (hash.to_owned(), name_of(hash))))
+        .collect()
+}
+
 /// One message as the request sends it. Its pictures go by their address in the store, which
-/// the chat route makes into data, and only to a model that reads them (`pictures`).
+/// the chat route makes into data, and only to a model that reads them (`pictures`); the text
+/// names them, for the model to hand one to a workflow.
 pub fn api_message(m: &Message, pictures: bool) -> Value {
-    let text = message_text(m);
     let images: Vec<&str> = list(m, "images").iter().filter_map(Value::as_str).collect();
+    let mut text = message_text(m);
+    if m.role == "user" && !images.is_empty() {
+        let labels: Vec<String> = images.iter().map(|hash| picture_label(hash)).collect();
+        let line = format!("(Attached: {}.)", labels.join(", "));
+        text = if text.is_empty() {
+            line
+        } else {
+            format!("{text}\n\n{line}")
+        };
+    }
     let content = if pictures && !images.is_empty() {
         let mut parts = Vec::new();
         if !text.is_empty() {
@@ -281,9 +348,10 @@ pub fn api_messages(messages: &[Message], first: usize, pictures: bool) -> Vec<V
         if m.role == "assistant" && !skills.is_empty() {
             out.extend(skill_exchange(&skills, &(first + k).to_string()));
         }
-        // and the code it ran, so the model knows what it did
+        // and the code it ran and the pictures it made, so the model knows what it did
         if m.role == "assistant" {
             out.extend(run_exchange(m, &(first + k).to_string()));
+            out.extend(image_exchange(m, &(first + k).to_string()));
         }
         out.push(api_message(m, pictures));
     }
@@ -593,11 +661,70 @@ pub fn run_exchange(m: &Message, key: &str) -> Vec<Value> {
         .collect()
 }
 
-/// What a reply's runs add to what is sent, for guessing its size.
+/// What a reply's runs and pictures add to what is sent, for guessing its size.
 pub fn runs_text(m: &Message) -> String {
     earlier_runs(m)
         .into_iter()
+        .chain(earlier_images(m))
         .map(|(args, note)| args.to_string() + &note)
+        .collect()
+}
+
+/// A reply's workflow runs that made pictures, as the model called them and what it was told:
+/// the slots as set, seed included, and each picture's label, to hand it to a workflow again.
+fn earlier_images(m: &Message) -> Vec<(Value, String)> {
+    let made = made_pictures(m);
+    list(m, "steps")
+        .iter()
+        .filter(|s| s["kind"] == "image" && s["state"] == "ok")
+        .map(|s| {
+            let args = json!({"skill": s["skill"], "file": s["file"], "slots": s["slots"]});
+            let lines: Vec<String> = s["pictures"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|hash| {
+                    let name = made
+                        .iter()
+                        .find(|(h, _)| h == hash)
+                        .and_then(|(_, name)| name.clone())
+                        .unwrap_or_default();
+                    format!("- {}: {name}", picture_label(hash))
+                })
+                .collect();
+            let note = format!(
+                "Made {} with {}, shown to the user in your reply:\n{}",
+                count_pictures(lines.len()),
+                s["file"].as_str().unwrap_or_default(),
+                lines.join("\n")
+            );
+            (args, note)
+        })
+        .collect()
+}
+
+/// "1 picture", "3 pictures".
+pub fn count_pictures(n: usize) -> String {
+    format!("{n} picture{}", if n == 1 { "" } else { "s" })
+}
+
+/// A reply's earlier workflow runs, as calls and answers.
+pub fn image_exchange(m: &Message, key: &str) -> Vec<Value> {
+    earlier_images(m)
+        .into_iter()
+        .enumerate()
+        .flat_map(|(i, (args, note))| {
+            let id = format!("call_image_{key}_{i}");
+            let call = json!({
+                "id": id, "type": "function",
+                "function": {"name": IMAGE_TOOL, "arguments": args.to_string()},
+            });
+            [
+                json!({"role": "assistant", "content": "", "tool_calls": [call]}),
+                json!({"role": "tool", "tool_call_id": id, "name": IMAGE_TOOL, "content": note}),
+            ]
+        })
         .collect()
 }
 
@@ -633,8 +760,10 @@ pub fn image_tool() -> Value {
                             have loaded carries: its list of files says which files are \
                             workflows, and what each slot takes. Give values only for the slots \
                             you mean to set: the others keep the workflow's own. A seed of -1 \
-                            picks a random one. The pictures are shown to the user in your reply; \
-                            you are told their seed and size.",
+                            picks a random one. A slot that takes a picture takes one from this \
+                            chat by its label, as \"picture 3f9a2c\": the user's, or one you \
+                            made. The pictures are shown to the user in your reply; you are told \
+                            their labels, seed and size.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -896,13 +1025,64 @@ mod tests {
     }
 
     #[test]
+    fn a_branch_s_pictures_are_the_user_s_and_those_its_replies_made() {
+        let made = json!({
+            "steps": [{"kind": "image", "state": "ok", "skill": "Portraits", "file": "p.json",
+                       "slots": {"seed": 7}, "pictures": ["bbbbbbbb11", "cccccccc22"]}],
+            "files": [{"hash": "bbbbbbbb11", "name": "nektar_00001_.png"},
+                      {"hash": "cccccccc22", "name": "nektar_00002_.png"}],
+        });
+        let branch = [
+            message("user", "a fox", json!({"images": ["aaaaaaaa00"]})),
+            message("assistant", "Here.", made),
+            // the same picture again is one picture
+            message("user", "again", json!({"images": ["aaaaaaaa00"]})),
+        ];
+        assert_eq!(
+            branch_pictures(&branch),
+            [
+                Picture {
+                    hash: "aaaaaaaa00".into(),
+                    name: None
+                },
+                Picture {
+                    hash: "bbbbbbbb11".into(),
+                    name: Some("nektar_00001_.png".into())
+                },
+                Picture {
+                    hash: "cccccccc22".into(),
+                    name: Some("nektar_00002_.png".into())
+                },
+            ]
+        );
+
+        // a later turn has the run replayed, with the pictures' labels and the slots as set
+        let sent = api_messages(&branch, 0, false);
+        assert_eq!(sent[0]["content"], "a fox\n\n(Attached: picture aaaaaa.)");
+        assert_eq!(
+            sent[1]["tool_calls"][0]["function"],
+            json!({"name": "generate_image", "arguments":
+                   json!({"skill": "Portraits", "file": "p.json", "slots": {"seed": 7}}).to_string()})
+        );
+        assert_eq!(
+            sent[2]["content"],
+            "Made 2 pictures with p.json, shown to the user in your reply:\n\
+             - picture bbbbbb: nektar_00001_.png\n- picture cccccc: nektar_00002_.png"
+        );
+        assert_eq!(sent[3], json!({"role": "assistant", "content": "Here."}));
+        assert!(runs_text(&branch[1]).contains("picture bbbbbb"));
+    }
+
+    #[test]
     fn documents_go_before_the_text_and_pictures_only_to_a_model_that_reads_them() {
         let m = message(
             "user",
             "What is this?",
             json!({"docs": [{"name": "a.pdf", "pages": 2, "text": "Hello"}], "images": ["abc"]}),
         );
-        let text = "Attached document \"a.pdf\" (2 pages):\n\nHello\n\n---\n\nWhat is this?";
+        // the pictures named, for the model to hand one to a workflow, even one it can't see
+        let text = "Attached document \"a.pdf\" (2 pages):\n\nHello\n\n---\n\nWhat is \
+                    this?\n\n(Attached: picture abc.)";
         assert_eq!(
             api_messages(std::slice::from_ref(&m), 0, true),
             [json!({"role": "user", "content": [

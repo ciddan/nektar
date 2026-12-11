@@ -70,10 +70,10 @@ test('a PDF goes as its text, and a page without text as a picture', async ({ pa
   expect(parts).toEqual([
     {
       type: 'text',
-      text:
-        'Attached document "report.pdf" (2 pages):\n\n' +
-        '[Page 1]\nThe NPU reads this page aloud.\n\n' +
-        '[Page 2: a scan, attached as image no. 1]\n\n---\n\nSummarize it.',
+      // each picture labelled, for the model to hand one to a workflow
+      text: expect.stringMatching(
+        /^Attached document "report\.pdf" \(2 pages\):\n\n\[Page 1\]\nThe NPU reads this page aloud\.\n\n\[Page 2: a scan, attached as image no\. 1\]\n\n---\n\nSummarize it\.\n\n\(Attached: picture [0-9a-f]{6}\.\)$/,
+      ),
     },
     { type: 'image_url', image_url: { url: expect.stringMatching(/^data:image\/jpeg;base64,/) } },
   ])
@@ -132,7 +132,10 @@ test('a picture reaches the model and survives a reload', async ({ page, app, fl
   await expect.poll(() => flm.requests.length).toBe(1)
   const parts = flm.last.messages.at(-1)?.content
   expect(parts).toEqual([
-    { type: 'text', text: 'what colour?' },
+    {
+      type: 'text',
+      text: expect.stringMatching(/^what colour\?\n\n\(Attached: picture [0-9a-f]{6}\.\)$/),
+    },
     { type: 'image_url', image_url: { url: expect.stringMatching(/^data:image\/jpeg;base64,/) } },
   ])
   await expect(lastReply(page).locator('.msg-stats')).toBeVisible()

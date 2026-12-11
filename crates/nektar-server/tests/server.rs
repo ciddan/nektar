@@ -906,6 +906,8 @@ struct ComfyState {
     /// what was taken off the queue, and interrupted
     deleted: Vec<Value>,
     interrupted: Vec<Value>,
+    /// the pictures put in its input folder: the form's fields, and the file's name and bytes
+    uploads: Vec<(Value, String, Vec<u8>)>,
 }
 
 /// A PNG's first bytes, enough for its size: 64×48.
@@ -973,6 +975,25 @@ impl FakeComfy {
             )
             .route("/view", get(|| async { png_header() }))
             .route(
+                "/upload/image",
+                post(|State(comfy): State<Self>, mut form: axum::extract::Multipart| async move {
+                    let mut fields = serde_json::Map::new();
+                    let (mut name, mut bytes) = (String::new(), Vec::new());
+                    while let Some(field) = form.next_field().await.unwrap() {
+                        let key = field.name().unwrap_or_default().to_owned();
+                        if key == "image" {
+                            name = field.file_name().unwrap_or_default().to_owned();
+                            bytes = field.bytes().await.unwrap().to_vec();
+                        } else {
+                            fields.insert(key, json!(field.text().await.unwrap()));
+                        }
+                    }
+                    let answer = json!({"name": name, "subfolder": fields["subfolder"], "type": "input"});
+                    comfy.state.lock().unwrap().uploads.push((Value::Object(fields), name, bytes));
+                    axum::Json(answer)
+                }),
+            )
+            .route(
                 "/ws",
                 get(|ws: axum::extract::ws::WebSocketUpgrade, State(comfy): State<Self>| async move {
                     ws.on_upgrade(move |socket| comfy.tell_progress(socket))
@@ -1000,6 +1021,8 @@ impl FakeComfy {
                         "CLIPTextEncode": {"input": {"required": {
                             "text": ["STRING", {"multiline": true}], "clip": ["CLIP"]}}},
                         "SaveImage": {"input": {"required": {"images": ["IMAGE"]}}},
+                        "LoadImage": {"input": {"required": {
+                            "image": [["example.png"], {"image_upload": true}]}}},
                     }))
                 }),
             )
@@ -6132,6 +6155,11 @@ async fn a_skill_file_is_recognized_as_a_workflow_with_what_its_slots_take() {
 /// A nektar whose settings name a stand-in ComfyUI, with a skill that carries a workflow:
 /// "Portraits", with portrait.json, whose slot is `prompt`.
 async fn nektar_with_workflow() -> (Nektar, FakeComfy) {
+    nektar_with_workflow_of(small_workflow()).await
+}
+
+/// nektar with the stand-in ComfyUI, and the skill Portraits carrying `graph` as portrait.json.
+async fn nektar_with_workflow_of(graph: Value) -> (Nektar, FakeComfy) {
     let (comfy, _task) = FakeComfy::start().await;
     let config = format!("[llama_server]\ncomfyui = \"{}\"\n", comfy.url);
     let nektar = nektar_with(Options {
@@ -6139,7 +6167,7 @@ async fn nektar_with_workflow() -> (Nektar, FakeComfy) {
         ..Options::default()
     })
     .await;
-    let workflow = small_workflow().to_string();
+    let workflow = graph.to_string();
     let hash = upload_file(&nektar, "application/json", workflow.as_bytes()).await;
     let skill = json!({"name": "Portraits", "description": "pictures of people",
         "text": "Write tags.", "updated": 1, "files": [
@@ -6154,6 +6182,93 @@ async fn nektar_with_workflow() -> (Nektar, FakeComfy) {
     )
     .await;
     (nektar, comfy)
+}
+
+#[tokio::test]
+async fn the_model_hands_a_workflow_the_user_s_picture_which_comfyui_is_sent() {
+    let mut graph = small_workflow();
+    graph["10"] = json!({"class_type": "LoadImage", "_meta": {"title": "Reference @image"},
+                         "inputs": {"image": "example.png"}});
+    let (nektar, comfy) = nektar_with_workflow_of(graph).await;
+    let picture = b"\xff\xd8 the user's cat".to_vec();
+    let hash = upload_file(&nektar, "image/jpeg", &picture).await;
+    let label = format!("picture {}", &hash[..6]);
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    nektar.flm.call_tool(
+        "generate_image",
+        json!({"skill": "Portraits", "file": "portrait.json", "slots": {"image": label}}),
+    );
+    let mut asked = question("q1", None, "Make this cat a painting");
+    asked["images"] = json!([hash]);
+    let start = turn_request(
+        "chat",
+        asked,
+        "r1",
+        json!({"model": "qwen3.6-hauhau:35b-a3b", "web": false}),
+    );
+    whole_turn(&nektar, start).await;
+
+    // the model sees the picture's label with the user's message, and the slot's kind
+    let sent = last_with_tools(&nektar);
+    let user = sent["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "user")
+        .unwrap()
+        .to_string();
+    assert!(user.contains(&format!("(Attached: {label}.)")), "{user}");
+    assert!(tool_answers(&nektar)[0].contains("image (a picture from this chat, by its label"));
+
+    // ComfyUI was sent the picture, into its input folder, and the job loads it from there
+    let uploads = comfy.state.lock().unwrap().uploads.clone();
+    let name = format!("{}.jpg", &hash[..16]);
+    assert_eq!(
+        uploads,
+        [(
+            json!({"type": "input", "subfolder": "nektar", "overwrite": "true"}),
+            name.clone(),
+            picture
+        )]
+    );
+    let prompts = comfy.state.lock().unwrap().prompts.clone();
+    assert_eq!(
+        prompts[0]["prompt"]["10"]["inputs"]["image"],
+        format!("nektar/{name}")
+    );
+    // the step says which picture, as the model named it
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+    assert_eq!(reply["steps"][0]["slots"]["image"], json!(label));
+}
+
+#[tokio::test]
+async fn a_picture_slot_refuses_a_picture_the_chat_doesnt_have() {
+    let mut graph = small_workflow();
+    graph["10"] = json!({"class_type": "LoadImage", "_meta": {"title": "@image"},
+                         "inputs": {"image": "example.png"}});
+    let (nektar, comfy) = nektar_with_workflow_of(graph).await;
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    nektar.flm.call_tool(
+        "generate_image",
+        json!({"skill": "Portraits", "file": "portrait.json", "slots": {"image": "picture 3f9a2c"}}),
+    );
+    let start = turn_request(
+        "chat",
+        question("q1", None, "Paint my cat"),
+        "r1",
+        json!({"model": "qwen3.6-hauhau:35b-a3b", "web": false}),
+    );
+    whole_turn(&nektar, start).await;
+    assert_eq!(
+        tool_answers(&nektar)[1],
+        "Error: The slot image: this chat has no pictures to give it: the user can attach one."
+    );
+    assert!(comfy.state.lock().unwrap().uploads.is_empty());
+    assert!(comfy.state.lock().unwrap().prompts.is_empty());
 }
 
 #[tokio::test]
@@ -6192,11 +6307,17 @@ async fn the_model_makes_a_picture_with_a_skill_s_workflow() {
         "{}",
         answers[0]
     );
+    // each picture by its label, for the model to hand it to a workflow again
+    let (head, rest) = answers[1].split_once("- picture ").unwrap();
     assert_eq!(
-        answers[1],
-        "Made 1 picture with portrait.json in 0 s, shown to the user in your reply:\n\
-         - nektar_00001_.png (64×48)\n\
-         Slots set: prompt = \"a fox, {\\\"x\\\": 1}\"."
+        head,
+        "Made 1 picture with portrait.json in 0 s, shown to the user in your reply:\n"
+    );
+    let (label, rest) = rest.split_at(6);
+    assert!(label.chars().all(|c| c.is_ascii_hexdigit()), "{label}");
+    assert_eq!(
+        rest,
+        ": nektar_00001_.png (64×48)\nSlots set: prompt = \"a fox, {\\\"x\\\": 1}\"."
     );
 
     // ComfyUI ran the file's graph with the slot set, and nothing else changed

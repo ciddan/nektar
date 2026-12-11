@@ -17,11 +17,11 @@ use tokio::sync::watch;
 
 use super::context::{COMPACT_AT, cut_for, guess_messages, guess_tokens, tokens_used};
 use super::request::{
-    IMAGE_TOOL, InFile, RUN_TOOL, SKILL_FILE_TOOL, SKILL_TOOL, UsedFile, UsedSkill,
-    WORKFLOW_FOR_IMAGES, api_message, api_messages, cut, field_text, image_tool, run_system,
-    run_tool, sent_from, size_text, skill_exchange, skill_file_tool, skill_text, skill_tool,
-    skills_in, skills_system, system_split, system_text, today, used_skill, web_system, web_tools,
-    with_system_prompt,
+    IMAGE_TOOL, InFile, LABEL_LENGTH, Picture, RUN_TOOL, SKILL_FILE_TOOL, SKILL_TOOL, UsedFile,
+    UsedSkill, WORKFLOW_FOR_IMAGES, api_message, api_messages, branch_pictures, count_pictures,
+    cut, field_text, image_tool, picture_label, run_system, run_tool, sent_from, size_text,
+    skill_exchange, skill_file_tool, skill_text, skill_tool, skills_in, skills_system,
+    system_split, system_text, today, used_skill, web_system, web_tools, with_system_prompt,
 };
 use super::{Kind, Turn, TurnSettings};
 use crate::comfy::{self, JobState, Workflow};
@@ -429,7 +429,10 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     let mut out_total = 0;
     let mut saw_usage = false;
     let mut searches = 0;
-    let mut images = 0;
+    let mut images = ImageRuns {
+        runs: 0,
+        in_chat: branch_pictures(&branch),
+    };
     let outcome: Result<(), Stopped> = async {
         if *stop.borrow() {
             return Err(Stopped::ByUser);
@@ -473,10 +476,10 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
                 let result = if call.name == SKILL_TOOL && skills_on {
                     use_skill(call, &mut reply, &mut loaded, &skills, &what)
                 } else if let (IMAGE_TOOL, Some(base)) = (call.name.as_str(), comfy.as_deref()) {
-                    let (answer, pictures) =
+                    let (answer, new) =
                         generate_image(&app, call, &mut reply, &loaded, base, &mut stop, &mut images)
                             .await?;
-                    made.extend(pictures);
+                    made.extend(new);
                     answer
                 } else if call.name == SKILL_FILE_TOOL && files_on {
                     read_skill_file(&app, call, &mut reply, &loaded).await
@@ -1125,7 +1128,7 @@ async fn generate_image(
     loaded: &[UsedSkill],
     base: &str,
     stop: &mut watch::Receiver<bool>,
-    calls: &mut usize,
+    images: &mut ImageRuns,
 ) -> Result<(String, Vec<String>), Stopped> {
     let args: Value = serde_json::from_str(if call.args.is_empty() {
         "{}"
@@ -1145,17 +1148,18 @@ async fn generate_image(
     reply.set("steps", json!(steps));
     let mut step = steps[at].clone();
 
-    if *calls >= IMAGE_CALLS {
+    if images.runs >= IMAGE_CALLS {
         let why = format!(
             "At most {IMAGE_CALLS} workflow runs an answer: answer now with what you made."
         );
         return Ok(failed(reply, at, step, why));
     }
-    let filled = match fill_workflow(app, base, loaded, &skill, &file, &values).await {
-        Ok(filled) => filled,
-        Err(why) => return Ok(failed(reply, at, step, why)),
-    };
-    *calls += 1;
+    let filled =
+        match fill_workflow(app, base, loaded, &skill, &file, &values, &images.in_chat).await {
+            Ok(filled) => filled,
+            Err(why) => return Ok(failed(reply, at, step, why)),
+        };
+    images.runs += 1;
     if let Ok((used, carried)) = loaded_file(loaded, &skill, &file) {
         step["skill"] = json!(used.name);
         step["file"] = json!(carried.name);
@@ -1268,12 +1272,21 @@ async fn generate_image(
         };
         kept.push(json!({"name": picture.filename, "hash": hash, "mime": mime, "size": size}));
         lines.push(match dimensions {
-            Some((width, height)) => format!("- {} ({width}×{height})", picture.filename),
-            None => format!("- {}", picture.filename),
+            Some((width, height)) => format!(
+                "- {}: {} ({width}×{height})",
+                picture_label(&hash),
+                picture.filename
+            ),
+            None => format!("- {}: {}", picture_label(&hash), picture.filename),
         });
         hashes.push(hash);
     }
     reply.set("files", json!(kept));
+    // a later run in this answer may be handed them
+    images.in_chat.extend(hashes.iter().map(|hash| Picture {
+        hash: hash.clone(),
+        name: None,
+    }));
     step["state"] = json!("ok");
     step["pictures"] = json!(hashes);
     step["seconds"] = json!((seconds * 10.0).round() / 10.0);
@@ -1285,10 +1298,7 @@ async fn generate_image(
         .iter()
         .map(|(name, value)| format!("{name} = {value}"))
         .collect();
-    let count = match hashes.len() {
-        1 => "1 picture".to_owned(),
-        n => format!("{n} pictures"),
-    };
+    let count = count_pictures(hashes.len());
     let answer = format!(
         "Made {count} with {} in {:.0} s, shown to the user in your reply:\n{}\nSlots set: {}.",
         step["file"].as_str().unwrap_or_default(),
@@ -1348,13 +1358,108 @@ async fn fill_workflow(
     skill: &str,
     file: &str,
     values: &serde_json::Map<String, Value>,
+    pictures: &[Picture],
 ) -> Result<comfy::Filled, String> {
     let (_, carried) = loaded_file(loaded, skill, file)?;
     let bytes = file_bytes(app, carried).await?;
     let workflow = Workflow::read(&bytes)?;
     let info = app.comfy.object_info(base).await?;
     let kinds = workflow.kinds(&info)?;
-    workflow.fill(&kinds, values)
+    // each picture the model hands a slot, by its label, put in ComfyUI's input folder first
+    let mut values = values.clone();
+    let mut labels = Vec::new();
+    for slot in workflow.picture_slots(&kinds) {
+        let Some(given) = values.get(slot) else {
+            continue;
+        };
+        let picture =
+            find_picture(pictures, given).map_err(|why| format!("The slot {slot}: {why}"))?;
+        let hash = picture.hash.clone();
+        let (mime, bytes) = app
+            .store
+            .run(move |store| store.attachment(&hash))
+            .await
+            .map_err(|error| {
+                format!(
+                    "The picture {} couldn't be read: {error}",
+                    picture_label(&picture.hash)
+                )
+            })?;
+        let extension = match mime.as_str() {
+            "image/png" => "png",
+            "image/webp" => "webp",
+            "image/gif" => "gif",
+            _ => "jpg",
+        };
+        let name = format!(
+            "{}.{extension}",
+            &picture.hash[..16.min(picture.hash.len())]
+        );
+        let uploaded = app.comfy.upload(base, &name, &mime, bytes).await?;
+        values.insert(slot.to_owned(), json!(uploaded));
+        labels.push((slot.to_owned(), picture_label(&picture.hash)));
+    }
+    let mut filled = workflow.fill(&kinds, &values)?;
+    // the step and the model's answer name the picture as the model does, not as ComfyUI does
+    for (slot, label) in labels {
+        filled.set.insert(slot, json!(label));
+    }
+    Ok(filled)
+}
+
+/// The picture in the conversation a slot's value names: by its label ("picture 3f9a2c", or
+/// its start), or a made picture's file name.
+fn find_picture<'a>(pictures: &'a [Picture], given: &Value) -> Result<&'a Picture, String> {
+    let labels = || {
+        pictures
+            .iter()
+            .map(|p| picture_label(&p.hash))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if pictures.is_empty() {
+        return Err("this chat has no pictures to give it: the user can attach one.".to_owned());
+    }
+    let Some(text) = given.as_str().map(str::trim).filter(|t| !t.is_empty()) else {
+        return Err(format!("it takes a picture's label, one of {}.", labels()));
+    };
+    let lower = text.to_lowercase();
+    let key = lower
+        .strip_prefix("picture")
+        .unwrap_or(&lower)
+        .trim()
+        .trim_start_matches('#');
+    let by_label: Vec<&Picture> = if key.len() >= 4 && key.chars().all(|c| c.is_ascii_hexdigit()) {
+        pictures
+            .iter()
+            .filter(|p| p.hash.starts_with(key))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let found = if by_label.is_empty() {
+        pictures
+            .iter()
+            .filter(|p| {
+                p.name
+                    .as_deref()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(text))
+            })
+            .collect()
+    } else {
+        by_label
+    };
+    match found.as_slice() {
+        [picture] => Ok(picture),
+        [] => Err(format!(
+            "there's no {text} in this chat. Its pictures are {}.",
+            labels()
+        )),
+        _ => Err(format!(
+            "{text} could be more than one picture: give its whole label, {} characters.",
+            LABEL_LENGTH
+        )),
+    }
 }
 
 /// A PNG's width and height, from its header.
@@ -1365,6 +1470,13 @@ fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     }
     let number = |at: usize| u32::from_be_bytes(header[at..at + 4].try_into().expect("four bytes"));
     Some((number(16), number(20)))
+}
+
+/// An answer's workflow runs: how many it has made, and the pictures in the conversation a run
+/// may be handed, the user's and those made, as it goes on.
+struct ImageRuns {
+    runs: usize,
+    in_chat: Vec<Picture>,
 }
 
 /// What the model is told of the pictures it is shown after a tool's answer.
@@ -1819,9 +1931,10 @@ fn stats(last: &Round, clock: &Clock, out_total: Option<u64>, from: usize) -> Va
 
 #[cfg(test)]
 mod tests {
-    use super::{clean_title, cut, run_answer};
+    use super::{Picture, clean_title, cut, find_picture, run_answer};
     use crate::sandbox::{OutFile, Run};
     use crate::turns::request::{InFile, run_tool};
+    use serde_json::{Value, json};
 
     #[test]
     fn long_output_is_cut_saying_how_much() {
@@ -1919,5 +2032,56 @@ mod tests {
         // 57 characters, then the ellipsis
         assert_eq!(long.encode_utf16().count(), 58);
         assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn a_picture_is_found_by_its_label_its_start_or_a_made_one_s_name() {
+        let pictures = [
+            Picture {
+                hash: "3f9a2c0011".into(),
+                name: None,
+            },
+            Picture {
+                hash: "3f9b770022".into(),
+                name: Some("nektar_00001_.png".into()),
+            },
+        ];
+        let found = |given: Value| find_picture(&pictures, &given).map(|p| p.hash.clone());
+        assert_eq!(found(json!("picture 3f9a2c")).unwrap(), "3f9a2c0011");
+        assert_eq!(found(json!("Picture #3F9B77")).unwrap(), "3f9b770022");
+        assert_eq!(found(json!("3f9a2c00")).unwrap(), "3f9a2c0011");
+        assert_eq!(found(json!("nektar_00001_.png")).unwrap(), "3f9b770022");
+        assert_eq!(
+            found(json!("picture 3f9")).unwrap_err(),
+            "there's no picture 3f9 in this chat. Its pictures are picture 3f9a2c, picture 3f9b77."
+        );
+        assert_eq!(
+            found(json!("3f9a")).unwrap(),
+            "3f9a2c0011",
+            "four characters are enough when only one picture starts so"
+        );
+        let alike = [
+            Picture {
+                hash: "abcd1".into(),
+                name: None,
+            },
+            Picture {
+                hash: "abcd2".into(),
+                name: None,
+            },
+        ];
+        assert_eq!(
+            find_picture(&alike, &json!("abcd")).unwrap_err(),
+            "abcd could be more than one picture: give its whole label, 6 characters."
+        );
+        assert_eq!(
+            find_picture(&[], &json!("picture 3f9a2c")).unwrap_err(),
+            "this chat has no pictures to give it: the user can attach one."
+        );
+        assert!(
+            found(json!(3))
+                .unwrap_err()
+                .starts_with("it takes a picture's label")
+        );
     }
 }

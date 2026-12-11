@@ -16,7 +16,7 @@ hex = "0.4.3"
 libc = "0.2.191"
 percent-encoding = "2.3.2"
 rand = "0.10.4"
-reqwest = { version = "0.13.5", default-features = false, features = ["stream", "rustls", "http2", "charset"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["stream", "rustls", "http2", "charset", "multipart"] }
 rust-embed = "8.14.0"
 rusqlite = { version = "0.40", features = ["bundled"] }
 scraper = "0.29.0"
@@ -35,4 +35,4 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 fake-flm = { path = "../fake-flm" }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time"] }
 # the stand-in ComfyUI's websocket
-axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "ws"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "ws", "multipart"] }

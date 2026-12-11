@@ -79,7 +79,13 @@ pub enum Kind {
     /// LoraManager's list of LoRAs, as the file has it: the model switches on those it names, at
     /// the strength it gives, and no others
     Loras(Value),
+    /// a picture ComfyUI loads from its input folder (Load Image's `image`): one from the chat,
+    /// which Nektar uploads there first ([`Comfy::upload`])
+    Picture,
 }
+
+/// The folder in ComfyUI's input folder the chat's pictures go to.
+pub const UPLOAD_FOLDER: &str = "nektar";
 
 impl Workflow {
     /// Reads a workflow file, or says why it can't be run.
@@ -246,6 +252,16 @@ impl Workflow {
         Ok(Filled { graph, set })
     }
 
+    /// The slots that take a picture from the chat, by name.
+    pub fn picture_slots<'a>(&'a self, kinds: &[Kind]) -> Vec<&'a str> {
+        self.slots
+            .iter()
+            .zip(kinds)
+            .filter(|(_, kind)| matches!(kind, Kind::Picture))
+            .map(|(slot, _)| slot.name.as_str())
+            .collect()
+    }
+
     /// The slots as the skill editor and the model are told of them: "prompt (text), steps
     /// (whole number, 1 to 10000)". Without `kinds` (ComfyUI not reached), by the file's values.
     pub fn summary(&self, kinds: Option<&[Kind]>) -> String {
@@ -368,6 +384,10 @@ fn input_spec<'a>(info: &'a Value, class: &str, input: &str) -> Option<&'a Value
 /// What an input takes, from its spec; none for one that takes another node's output.
 fn kind_of(spec: &Value) -> Option<Kind> {
     let options = &spec[1];
+    // a list of the input folder's files that ComfyUI's editor can upload to: a picture
+    if options["image_upload"] == true {
+        return Some(Kind::Picture);
+    }
     let names = |list: &Value| -> Option<Kind> {
         let names = list.as_array()?.iter().filter_map(Value::as_str);
         Some(Kind::Choice(names.map(str::to_owned).collect()))
@@ -423,6 +443,7 @@ fn kind_text(kind: &Kind) -> String {
             format!("one of {}", names.join(", "))
         }
         Kind::Choice(names) => format!("one of {} names ComfyUI has", names.len()),
+        Kind::Picture => "a picture from this chat, by its label, as \"picture 3f9a2c\"".to_owned(),
         Kind::Loras(list) => {
             let names = lora_names(list);
             if names.is_empty() {
@@ -504,6 +525,13 @@ fn check(name: &str, kind: &Kind, value: &Value) -> Result<Value, String> {
             None => wrong(&kind_text(kind)),
         },
         Kind::Loras(list) => switch_loras(name, list, value),
+        // the label is made the picture's name in ComfyUI before it is checked (turns/run.rs)
+        Kind::Picture => match value.as_str() {
+            Some(uploaded) if uploaded.starts_with(&format!("{UPLOAD_FOLDER}/")) => {
+                Ok(json!(uploaded))
+            }
+            _ => wrong(&kind_text(kind)),
+        },
     }
 }
 
@@ -902,6 +930,54 @@ impl Comfy {
         match body["prompt_id"].as_str() {
             Some(id) if ok => Ok(id.to_owned()),
             _ => Err(refusal(&body)),
+        }
+    }
+
+    /// Puts a picture in ComfyUI's input folder, in [`UPLOAD_FOLDER`], as `name`; answers the
+    /// name a Load Image node takes, "nektar/name". The same name again replaces the file, which
+    /// is the same picture: Nektar names an upload by its hash.
+    pub async fn upload(
+        &self,
+        base: &str,
+        name: &str,
+        mime: &str,
+        bytes: Vec<u8>,
+    ) -> Result<String, String> {
+        let part = reqwest::multipart::Part::bytes(bytes)
+            .file_name(name.to_owned())
+            .mime_str(mime)
+            .map_err(|error| {
+                format!("The picture's type {mime} is not one ComfyUI takes: {error}")
+            })?;
+        let form = reqwest::multipart::Form::new()
+            .part("image", part)
+            .text("type", "input")
+            .text("subfolder", UPLOAD_FOLDER)
+            .text("overwrite", "true");
+        let response = self
+            .client
+            .post(url(base, "/upload/image"))
+            .multipart(form)
+            .timeout(ASK_TIMEOUT)
+            .send()
+            .await
+            .map_err(unreachable)?;
+        let ok = response.status().is_success();
+        let body: Value = serde_json::from_slice(&response.bytes().await.map_err(unreachable)?)
+            .unwrap_or(Value::Null);
+        match (ok, body["name"].as_str()) {
+            (true, Some(stored)) => {
+                let folder = body["subfolder"].as_str().unwrap_or(UPLOAD_FOLDER);
+                Ok(if folder.is_empty() {
+                    stored.to_owned()
+                } else {
+                    format!("{folder}/{stored}")
+                })
+            }
+            _ => Err(format!(
+                "ComfyUI didn't take the picture: {}",
+                refusal(&body)
+            )),
         }
     }
 
@@ -1638,6 +1714,45 @@ mod tests {
             error,
             "ComfyUI doesn't have the LoRA FieldHush_SoloLoRA_Kr2v1 (in the slot @loras)."
         );
+    }
+
+    #[test]
+    fn a_load_image_slot_takes_a_picture_nektar_has_uploaded() {
+        let graph = json!({
+            "10": {"class_type": "LoadImage", "_meta": {"title": "Reference @image"},
+                   "inputs": {"image": "example.png"}},
+        });
+        // as ComfyUI lists it: the input folder's files, and that the editor uploads to it
+        let info = json!({"LoadImage": {"input": {"required": {
+            "image": [["example.png", "cat.jpg"], {"image_upload": true}]}}}});
+        let workflow = read(&graph).unwrap();
+        let kinds = workflow.kinds(&info).unwrap();
+        assert_eq!(kinds, [Kind::Picture]);
+        assert_eq!(workflow.picture_slots(&kinds), ["image"]);
+        assert_eq!(
+            workflow.summary(Some(&kinds)),
+            "image (a picture from this chat, by its label, as \"picture 3f9a2c\")"
+        );
+        // newer ComfyUI says COMBO, with the files in its options
+        let combo = json!({"LoadImage": {"input": {"required": {
+            "image": ["COMBO", {"image_upload": true, "options": ["example.png"]}]}}}});
+        assert_eq!(workflow.kinds(&combo).unwrap(), [Kind::Picture]);
+
+        let fill =
+            |value: Value| workflow.fill(&kinds, json!({"image": value}).as_object().unwrap());
+        let filled = fill(json!("nektar/3f9a2c0011223344.jpg")).unwrap();
+        assert_eq!(
+            filled.graph["10"]["inputs"]["image"],
+            "nektar/3f9a2c0011223344.jpg"
+        );
+        // a file of ComfyUI's own isn't the chat's: only what Nektar uploaded
+        assert_eq!(
+            fill(json!("cat.jpg")).unwrap_err(),
+            "The slot image takes a picture from this chat, by its label, as \"picture 3f9a2c\"."
+        );
+        // left out, the workflow's own picture
+        let filled = workflow.fill(&kinds, &Map::new()).unwrap();
+        assert_eq!(filled.graph["10"]["inputs"]["image"], "example.png");
     }
 
     #[test]
