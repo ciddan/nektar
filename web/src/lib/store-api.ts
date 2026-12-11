@@ -138,5 +138,15 @@ export async function uploadOriginal(file: File): Promise<Original> {
   return { hash, mime, size: file.size }
 }
 
+/** What Nektar recognizes in a stored file: a ComfyUI workflow's slots, or what's wrong with one
+ * (store_routes.rs, `recognized`). Empty for a file it doesn't know. */
+export interface Recognized {
+  recognized?: string
+  warning?: string
+}
+
+export const recognize = async (hash: string): Promise<Recognized> =>
+  (await request(attachmentPath(hash) + '/recognized')).json()
+
 export const getPicture = async (hash: string, signal?: AbortSignal): Promise<Blob> =>
   (await request(attachmentPath(hash), { signal })).blob()

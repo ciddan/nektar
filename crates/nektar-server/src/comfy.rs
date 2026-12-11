@@ -1,0 +1,1255 @@
+//! ComfyUI workflows that a skill carries, and running them. The model never writes or edits a
+//! workflow: it names a skill's workflow file and gives values for its slots, and Nektar sets
+//! those values in a copy of the graph.
+//!
+//! A workflow is ComfyUI's API export (Workflow → Export (API)): an object of nodes, each with
+//! its `class_type`, its `inputs` and `_meta.title`. A slot is marked in a node's title:
+//!
+//! - `@prompt` on a node with one input that takes a value (CLIPTextEncode's `text`) makes that
+//!   input the slot `prompt`; on a node with an input of that name, it is that input;
+//! - `@negative=text` makes the input `text` the slot `negative`;
+//! - other words in the title stay as they are: "Positive @prompt" is fine;
+//! - one name on two nodes is one slot that sets both, when the two take the same type.
+//!
+//! An input linked to another node's output (`["4", 0]`) can't be a slot. What a slot takes
+//! comes from ComfyUI (`GET /object_info`): a whole number or a number with its limits, text,
+//! yes or no, or one of a list of names. Nektar's own caps go on top (see [`Caps`]).
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{Map, Value, json};
+
+/// Most pictures one run may make, in a slot named `batch_size`.
+const MAX_BATCH: u64 = 4;
+/// Most pixels a picture may have, width × height, on a node that has both.
+const MAX_PIXELS: u64 = 4 << 20;
+/// Longest text a slot takes, in characters.
+const MAX_TEXT: usize = 4000;
+/// The value that asks for a random seed, in a slot named `seed` or `noise_seed`.
+const RANDOM_SEED: i64 = -1;
+
+/// A workflow as its file has it, with the slots its titles name.
+#[derive(Debug, Clone)]
+pub struct Workflow {
+    graph: Map<String, Value>,
+    pub slots: Vec<Slot>,
+}
+
+/// A workflow filled in: the graph to run, and the values set in its slots, with the seeds Nektar
+/// picked.
+#[derive(Debug, Clone)]
+pub struct Filled {
+    pub graph: Map<String, Value>,
+    pub set: Map<String, Value>,
+}
+
+/// One slot: its name, the inputs it sets, and the value the file has for them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Slot {
+    pub name: String,
+    pub targets: Vec<Target>,
+    pub default: Value,
+}
+
+/// An input a slot sets: its node's id and class, and its name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Target {
+    pub node: String,
+    pub class: String,
+    pub input: String,
+}
+
+/// What a slot takes, as ComfyUI says.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Kind {
+    Whole { min: Option<i64>, max: Option<i64> },
+    Number { min: Option<f64>, max: Option<f64> },
+    Text,
+    YesNo,
+    Choice(Vec<String>),
+}
+
+impl Workflow {
+    /// Reads a workflow file, or says why it can't be run.
+    pub fn read(bytes: &[u8]) -> Result<Workflow, String> {
+        let value: Value =
+            serde_json::from_slice(bytes).map_err(|_| "This isn't a JSON file.".to_owned())?;
+        let Value::Object(graph) = value else {
+            return Err("This isn't a ComfyUI workflow.".to_owned());
+        };
+        if graph.contains_key("nodes") && graph.contains_key("links") {
+            return Err(
+                "This is the editor's workflow. Export it with Workflow → Export (API), \
+                        which is the form ComfyUI runs."
+                    .to_owned(),
+            );
+        }
+        if graph.is_empty() {
+            return Err("This workflow has no nodes.".to_owned());
+        }
+        for (id, node) in &graph {
+            let is_node = node["class_type"].is_string() && node["inputs"].is_object();
+            if !is_node {
+                return Err(format!(
+                    "Node {id} has no class_type and inputs: this isn't a ComfyUI workflow in \
+                     API form."
+                ));
+            }
+        }
+        let mut slots: Vec<Slot> = Vec::new();
+        for (id, node) in &graph {
+            let title = node["_meta"]["title"].as_str().unwrap_or_default();
+            for word in title.split_whitespace() {
+                let Some(mark) = word.strip_prefix('@') else {
+                    continue;
+                };
+                let (name, target) = target(id, node, mark)?;
+                let default = node["inputs"][&target.input].clone();
+                match slots.iter_mut().find(|s| s.name == name) {
+                    Some(slot) => {
+                        if json_type(&slot.default) != json_type(&default) {
+                            return Err(format!(
+                                "The slot @{name} is on two inputs that take different things \
+                                 ({} and {}).",
+                                describe_target(&slot.targets[0]),
+                                describe_target(&target)
+                            ));
+                        }
+                        slot.targets.push(target);
+                    }
+                    None => slots.push(Slot {
+                        name,
+                        targets: vec![target],
+                        default,
+                    }),
+                }
+            }
+        }
+        if slots.is_empty() {
+            return Err(
+                "No node's title names a slot. Add @name to the title of each node whose input \
+                 the model may set, as \"Positive @prompt\"."
+                    .to_owned(),
+            );
+        }
+        Ok(Workflow { graph, slots })
+    }
+
+    pub fn slot(&self, name: &str) -> Option<&Slot> {
+        self.slots.iter().find(|s| s.name == name)
+    }
+
+    /// The node classes the workflow needs.
+    pub fn classes(&self) -> Vec<&str> {
+        let mut classes: Vec<&str> = self
+            .graph
+            .values()
+            .filter_map(|node| node["class_type"].as_str())
+            .collect();
+        classes.sort_unstable();
+        classes.dedup();
+        classes
+    }
+
+    /// What each slot takes, as ComfyUI's `/object_info` says; an error names a node class or
+    /// input ComfyUI doesn't have.
+    pub fn kinds(&self, info: &Value) -> Result<Vec<Kind>, String> {
+        let missing: Vec<&str> = self
+            .classes()
+            .into_iter()
+            .filter(|class| info.get(*class).is_none())
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!(
+                "ComfyUI doesn't have the node{} {}: the workflow needs a custom node that isn't \
+                 installed.",
+                if missing.len() == 1 { "" } else { "s" },
+                missing.join(", ")
+            ));
+        }
+        self.slots
+            .iter()
+            .map(|slot| {
+                let target = &slot.targets[0];
+                let spec = input_spec(info, &target.class, &target.input).ok_or_else(|| {
+                    format!(
+                        "ComfyUI's {} has no input {} (the slot @{}).",
+                        target.class, target.input, slot.name
+                    )
+                })?;
+                kind_of(spec).ok_or_else(|| {
+                    format!(
+                        "The slot @{} is {}, which takes another node's output, not a value.",
+                        slot.name,
+                        describe_target(target)
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// A copy of the graph with `values` set in its slots, each checked against what the slot
+    /// takes (`kinds`, in the order of the slots) and Nektar's caps; a slot left out keeps the
+    /// file's value.
+    pub fn fill(&self, kinds: &[Kind], values: &Map<String, Value>) -> Result<Filled, String> {
+        if let Some(unknown) = values.keys().find(|name| self.slot(name).is_none()) {
+            let names: Vec<&str> = self.slots.iter().map(|s| s.name.as_str()).collect();
+            return Err(format!(
+                "The workflow has no slot \"{unknown}\". Its slots are {}.",
+                names.join(", ")
+            ));
+        }
+        let mut graph = self.graph.clone();
+        let mut set = Map::new();
+        for (slot, kind) in self.slots.iter().zip(kinds) {
+            let given = values.get(&slot.name);
+            let value = match given {
+                Some(value) => check(&slot.name, kind, value)?,
+                None => slot.default.clone(),
+            };
+            let value = if is_seed(&slot.name) && value.as_i64() == Some(RANDOM_SEED) {
+                json!(random_seed(kind))
+            } else {
+                value
+            };
+            for target in &slot.targets {
+                graph[&target.node]["inputs"][&target.input] = value.clone();
+            }
+            if given.is_some() || is_seed(&slot.name) {
+                set.insert(slot.name.clone(), value);
+            }
+        }
+        check_caps(&graph)?;
+        Ok(Filled { graph, set })
+    }
+
+    /// The slots as the skill editor and the model are told of them: "prompt (text), steps
+    /// (whole number, 1 to 10000)". Without `kinds` (ComfyUI not reached), by the file's values.
+    pub fn summary(&self, kinds: Option<&[Kind]>) -> String {
+        let parts: Vec<String> = self
+            .slots
+            .iter()
+            .enumerate()
+            .map(|(i, slot)| {
+                let what = match kinds.and_then(|kinds| kinds.get(i)) {
+                    Some(kind) => kind_text(kind),
+                    None => match &slot.default {
+                        Value::String(_) => "text".to_owned(),
+                        Value::Bool(_) => "yes or no".to_owned(),
+                        Value::Number(n) if n.is_i64() || n.is_u64() => "whole number".to_owned(),
+                        Value::Number(_) => "number".to_owned(),
+                        _ => "a value".to_owned(),
+                    },
+                };
+                format!("{} ({what})", slot.name)
+            })
+            .collect();
+        parts.join(", ")
+    }
+}
+
+/// The slot a title's `@mark` names on node `id`, and the input it sets.
+fn target(id: &str, node: &Value, mark: &str) -> Result<(String, Target), String> {
+    let (name, input) = match mark.split_once('=') {
+        Some((name, input)) => (name, Some(input)),
+        None => (mark, None),
+    };
+    let class = node["class_type"].as_str().unwrap_or_default();
+    let valid = name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if !valid {
+        return Err(format!(
+            "The slot @{name} on node {id} ({class}): a slot's name is lowercase letters, digits \
+             and _, starting with a letter."
+        ));
+    }
+    let inputs = node["inputs"].as_object().expect("checked");
+    let is_value = |value: &Value| !is_link(value);
+    let input = match input {
+        Some(input) => input.to_owned(),
+        None if inputs.contains_key(name) => name.to_owned(),
+        None => {
+            let values: Vec<&String> = inputs
+                .iter()
+                .filter(|(_, value)| is_value(value))
+                .map(|(input, _)| input)
+                .collect();
+            match values.as_slice() {
+                [only] => (*only).clone(),
+                _ => {
+                    return Err(format!(
+                        "Node {id} ({class}) has no input {name} and more than one that takes a \
+                         value: say which with @{name}=input."
+                    ));
+                }
+            }
+        }
+    };
+    let target = Target {
+        node: id.to_owned(),
+        class: class.to_owned(),
+        input,
+    };
+    match inputs.get(&target.input) {
+        None => Err(format!(
+            "Node {id} ({class}) has no input {} (the slot @{name}).",
+            target.input
+        )),
+        Some(value) if !is_value(value) => Err(format!(
+            "The slot @{name} is {}, which is linked to another node.",
+            describe_target(&target)
+        )),
+        Some(_) => Ok((name.to_owned(), target)),
+    }
+}
+
+/// An input linked to another node's output: `["4", 0]`.
+fn is_link(value: &Value) -> bool {
+    matches!(
+        value.as_array().map(Vec::as_slice),
+        Some([Value::String(_), Value::Number(_)])
+    )
+}
+
+fn json_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "bool",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+fn describe_target(target: &Target) -> String {
+    format!(
+        "{}'s {} on node {}",
+        target.class, target.input, target.node
+    )
+}
+
+/// An input's spec in `/object_info`: `[type, options]`, required or optional.
+fn input_spec<'a>(info: &'a Value, class: &str, input: &str) -> Option<&'a Value> {
+    let inputs = &info[class]["input"];
+    inputs["required"]
+        .get(input)
+        .or_else(|| inputs["optional"].get(input))
+}
+
+/// What an input takes, from its spec; none for one that takes another node's output.
+fn kind_of(spec: &Value) -> Option<Kind> {
+    let options = &spec[1];
+    let names = |list: &Value| -> Option<Kind> {
+        let names = list.as_array()?.iter().filter_map(Value::as_str);
+        Some(Kind::Choice(names.map(str::to_owned).collect()))
+    };
+    match &spec[0] {
+        // a list of names, as older ComfyUI gives them, or COMBO with them in its options
+        list @ Value::Array(_) => names(list),
+        Value::String(kind) => match kind.as_str() {
+            "INT" => Some(Kind::Whole {
+                min: options["min"].as_i64(),
+                max: options["max"].as_i64(),
+            }),
+            "FLOAT" => Some(Kind::Number {
+                min: options["min"].as_f64(),
+                max: options["max"].as_f64(),
+            }),
+            "STRING" => Some(Kind::Text),
+            "BOOLEAN" => Some(Kind::YesNo),
+            "COMBO" => names(&options["options"]),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn kind_text(kind: &Kind) -> String {
+    let range = |min: String, max: String| match (min.is_empty(), max.is_empty()) {
+        (false, false) => format!(", {min} to {max}"),
+        (false, true) => format!(", at least {min}"),
+        (true, false) => format!(", at most {max}"),
+        (true, true) => String::new(),
+    };
+    let text = |value: Option<String>| value.unwrap_or_default();
+    match kind {
+        Kind::Whole { min, max } => format!(
+            "whole number{}",
+            range(
+                text(min.map(|n| n.to_string())),
+                text(max.map(|n| n.to_string()))
+            )
+        ),
+        Kind::Number { min, max } => format!(
+            "number{}",
+            range(
+                text(min.map(|n| n.to_string())),
+                text(max.map(|n| n.to_string()))
+            )
+        ),
+        Kind::Text => "text".to_owned(),
+        Kind::YesNo => "yes or no".to_owned(),
+        Kind::Choice(names) if names.len() <= 12 => format!("one of {}", names.join(", ")),
+        Kind::Choice(names) => format!("one of {} names ComfyUI has", names.len()),
+    }
+}
+
+fn is_seed(name: &str) -> bool {
+    name == "seed" || name == "noise_seed"
+}
+
+/// A random seed within what the slot takes.
+fn random_seed(kind: &Kind) -> i64 {
+    let (min, max) = match kind {
+        Kind::Whole { min, max } => (min.unwrap_or(0).max(0), max.unwrap_or(i64::MAX)),
+        _ => (0, i64::MAX),
+    };
+    // a seed a person can type again: up to 2^48
+    let max = max.min(1 << 48);
+    if max <= min {
+        return min;
+    }
+    min + (rand::random::<u64>() % (max - min) as u64) as i64
+}
+
+/// A value the model gave for slot `name`, as the slot takes it, or why it can't be.
+fn check(name: &str, kind: &Kind, value: &Value) -> Result<Value, String> {
+    let wrong = |what: &str| Err(format!("The slot {name} takes {what}."));
+    match kind {
+        Kind::Whole { min, max } => {
+            let Some(n) = value.as_i64() else {
+                return wrong("a whole number");
+            };
+            if is_seed(name) && n == RANDOM_SEED {
+                return Ok(json!(n));
+            }
+            if min.is_some_and(|min| n < min) || max.is_some_and(|max| n > max) {
+                return wrong(&kind_text(kind));
+            }
+            if name == "batch_size" && n as u64 > MAX_BATCH {
+                return Err(format!("At most {MAX_BATCH} pictures a run."));
+            }
+            Ok(json!(n))
+        }
+        Kind::Number { min, max } => {
+            let Some(n) = value.as_f64() else {
+                return wrong("a number");
+            };
+            if min.is_some_and(|min| n < min) || max.is_some_and(|max| n > max) {
+                return wrong(&kind_text(kind));
+            }
+            Ok(json!(n))
+        }
+        Kind::Text => {
+            let Some(text) = value.as_str() else {
+                return wrong("text");
+            };
+            if text.chars().count() > MAX_TEXT {
+                return Err(format!(
+                    "The slot {name} takes at most {MAX_TEXT} characters."
+                ));
+            }
+            Ok(json!(text))
+        }
+        Kind::YesNo => match value {
+            Value::Bool(_) => Ok(value.clone()),
+            _ => wrong("true or false"),
+        },
+        Kind::Choice(names) => match value.as_str() {
+            Some(choice) if names.iter().any(|n| n == choice) => Ok(json!(choice)),
+            _ => wrong(&kind_text(kind)),
+        },
+    }
+}
+
+/// Nektar's caps on the graph as it will run: the size of a picture on any node that has a
+/// width and a height, and how many a run makes.
+fn check_caps(graph: &Map<String, Value>) -> Result<(), String> {
+    for node in graph.values() {
+        let inputs = &node["inputs"];
+        if let (Some(width), Some(height)) = (inputs["width"].as_u64(), inputs["height"].as_u64())
+            && width * height > MAX_PIXELS
+        {
+            return Err(format!(
+                "{width}×{height} is too large: at most {} megapixels.",
+                MAX_PIXELS >> 20
+            ));
+        }
+        if inputs["batch_size"].as_u64().is_some_and(|n| n > MAX_BATCH) {
+            return Err(format!("At most {MAX_BATCH} pictures a run."));
+        }
+    }
+    Ok(())
+}
+
+/// What a file is, if it is a ComfyUI workflow, for the skill editor: its slots, as ComfyUI says
+/// they take (`info`), or as the file's values suggest when ComfyUI can't be asked (`info` is
+/// why); or what is wrong with it. None for a file that isn't meant as one.
+pub fn recognize(bytes: &[u8], info: Result<&Value, &str>) -> Option<Result<String, String>> {
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    let graph = value.as_object()?;
+    let editor_form = graph.contains_key("nodes") && graph.contains_key("links");
+    let api_form = graph.values().any(|node| node["class_type"].is_string());
+    if !editor_form && !api_form {
+        return None;
+    }
+    let workflow = match Workflow::read(bytes) {
+        Ok(workflow) => workflow,
+        Err(why) => return Some(Err(why)),
+    };
+    Some(match info {
+        Ok(info) => workflow
+            .kinds(info)
+            .map(|kinds| format!("ComfyUI workflow: {}", workflow.summary(Some(&kinds)))),
+        Err(why) => Ok(format!(
+            "ComfyUI workflow: {} ({why}, so what each slot takes is a guess from the file)",
+            workflow.summary(None)
+        )),
+    })
+}
+
+/// How long ComfyUI's `/object_info` is kept before it is asked again.
+const INFO_KEPT: Duration = Duration::from_secs(10 * 60);
+/// How long a question to ComfyUI may take; `/object_info` is large.
+const ASK_TIMEOUT: Duration = Duration::from_secs(20);
+/// How often a job's state is asked while it waits or runs.
+const POLL: Duration = Duration::from_secs(1);
+/// Most of ComfyUI's errors the model is given, in characters.
+const MAX_ERROR: usize = 2000;
+
+/// Where a job is: waiting behind others, running, or done.
+#[derive(Debug, Clone, PartialEq)]
+pub enum JobState {
+    Queued { ahead: usize },
+    Running,
+    Done,
+}
+
+/// A picture a job made, as ComfyUI keeps it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Made {
+    pub filename: String,
+    pub bytes: Vec<u8>,
+}
+
+/// ComfyUI, as the server asks it: what it has, and the jobs it runs. Only these paths are asked:
+/// `/object_info`, `/prompt`, `/queue`, `/history/{id}`, `/view` and `/interrupt`; the address
+/// is the one in the settings, never the model's.
+pub struct Comfy {
+    client: reqwest::Client,
+    /// `/object_info`, by the address it came from, and when
+    info: Mutex<Option<(String, Instant, Arc<Value>)>>,
+    /// how often a job's state is asked
+    poll: Duration,
+}
+
+impl Default for Comfy {
+    fn default() -> Self {
+        Comfy {
+            client: reqwest::Client::default(),
+            info: Mutex::default(),
+            poll: POLL,
+        }
+    }
+}
+
+impl Comfy {
+    /// What ComfyUI's nodes take, kept for a while.
+    pub async fn object_info(&self, base: &str) -> Result<Arc<Value>, String> {
+        if let Some((from, at, info)) = self.info.lock().unwrap().as_ref()
+            && from == base
+            && at.elapsed() < INFO_KEPT
+        {
+            return Ok(info.clone());
+        }
+        let info = Arc::new(self.get(base, "/object_info").await?);
+        *self.info.lock().unwrap() = Some((base.to_owned(), Instant::now(), info.clone()));
+        Ok(info)
+    }
+
+    /// Queues `graph`; answers the job's id, or ComfyUI's reasons for refusing it.
+    pub async fn submit(
+        &self,
+        base: &str,
+        graph: &Map<String, Value>,
+        client_id: &str,
+    ) -> Result<String, String> {
+        let response = self
+            .post(
+                base,
+                "/prompt",
+                &json!({"prompt": graph, "client_id": client_id}),
+            )
+            .await
+            .map_err(unreachable)?;
+        let ok = response.status().is_success();
+        let body: Value = serde_json::from_slice(&response.bytes().await.map_err(unreachable)?)
+            .unwrap_or(Value::Null);
+        match body["prompt_id"].as_str() {
+            Some(id) if ok => Ok(id.to_owned()),
+            _ => Err(refusal(&body)),
+        }
+    }
+
+    /// Where job `id` is now.
+    pub async fn state(&self, base: &str, id: &str) -> Result<JobState, String> {
+        let history = self.get(base, &format!("/history/{id}")).await?;
+        // in the history once it has ended, done or failed
+        if history.get(id).is_some() {
+            return Ok(JobState::Done);
+        }
+        let queue = self.get(base, "/queue").await?;
+        let has = |list: &Value| {
+            list.as_array()
+                .map(|jobs| jobs.iter().position(|job| job[1] == id))
+        };
+        if has(&queue["queue_running"]).flatten().is_some() {
+            return Ok(JobState::Running);
+        }
+        if let Some(Some(at)) = has(&queue["queue_pending"]) {
+            let running = queue["queue_running"].as_array().map_or(0, Vec::len);
+            return Ok(JobState::Queued {
+                ahead: at + running,
+            });
+        }
+        // between the queue and the history: ask again
+        Ok(JobState::Running)
+    }
+
+    /// Waits for job `id` to end, telling `progress` where it is as that changes, for at most
+    /// `limit`. Answers its pictures, or why it made none.
+    pub async fn wait(
+        &self,
+        base: &str,
+        id: &str,
+        limit: Duration,
+        mut progress: impl FnMut(&JobState),
+    ) -> Result<Vec<Made>, String> {
+        let start = Instant::now();
+        let mut last = None;
+        loop {
+            let state = self.state(base, id).await?;
+            if state == JobState::Done {
+                return self.pictures(base, id).await;
+            }
+            if last.as_ref() != Some(&state) {
+                progress(&state);
+                last = Some(state);
+            }
+            if start.elapsed() > limit {
+                self.cancel(base, id).await;
+                return Err(format!(
+                    "The picture took longer than {} minutes and was stopped.",
+                    limit.as_secs() / 60
+                ));
+            }
+            tokio::time::sleep(self.poll).await;
+        }
+    }
+
+    /// The pictures job `id` made, or why it made none.
+    async fn pictures(&self, base: &str, id: &str) -> Result<Vec<Made>, String> {
+        let history = self.get(base, &format!("/history/{id}")).await?;
+        let job = &history[id];
+        if job["status"]["status_str"] == "error" {
+            return Err(failure(&job["status"]["messages"]));
+        }
+        let mut made = Vec::new();
+        let outputs = job["outputs"].as_object().into_iter().flatten();
+        for (_, output) in outputs {
+            let images = output["images"].as_array().into_iter().flatten();
+            for image in images.filter(|image| image["type"] == "output") {
+                let filename = image["filename"].as_str().unwrap_or_default();
+                let subfolder = image["subfolder"].as_str().unwrap_or_default();
+                let view = reqwest::Url::parse_with_params(
+                    &url(base, "/view"),
+                    [
+                        ("filename", filename),
+                        ("subfolder", subfolder),
+                        ("type", "output"),
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+                let response = self
+                    .client
+                    .get(view)
+                    .timeout(ASK_TIMEOUT)
+                    .send()
+                    .await
+                    .and_then(reqwest::Response::error_for_status)
+                    .map_err(unreachable)?;
+                let bytes = response.bytes().await.map_err(unreachable)?;
+                made.push(Made {
+                    filename: filename.to_owned(),
+                    bytes: bytes.to_vec(),
+                });
+            }
+        }
+        if made.is_empty() {
+            return Err(
+                "The workflow ran but saved no picture: it needs a Save Image node.".into(),
+            );
+        }
+        Ok(made)
+    }
+
+    /// Stops job `id`: takes it off the queue if it waits, stops it if it runs. ComfyUI's own
+    /// answer doesn't matter: the job is let go either way.
+    pub async fn cancel(&self, base: &str, id: &str) {
+        let running = matches!(self.state(base, id).await, Ok(JobState::Running));
+        let (path, body) = if running {
+            ("/interrupt", json!({"prompt_id": id}))
+        } else {
+            ("/queue", json!({"delete": [id]}))
+        };
+        let _ = self.post(base, path, &body).await;
+    }
+
+    async fn post(
+        &self,
+        base: &str,
+        path: &str,
+        body: &Value,
+    ) -> Result<reqwest::Response, reqwest::Error> {
+        self.client
+            .post(url(base, path))
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body.to_string())
+            .timeout(ASK_TIMEOUT)
+            .send()
+            .await
+    }
+
+    async fn get(&self, base: &str, path: &str) -> Result<Value, String> {
+        let response = self
+            .client
+            .get(url(base, path))
+            .timeout(ASK_TIMEOUT)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(unreachable)?;
+        let bytes = response.bytes().await.map_err(unreachable)?;
+        serde_json::from_slice(&bytes)
+            .map_err(|_| format!("ComfyUI's answer to {path} isn't JSON."))
+    }
+}
+
+fn url(base: &str, path: &str) -> String {
+    format!("{}{path}", base.trim_end_matches('/'))
+}
+
+fn unreachable(error: reqwest::Error) -> String {
+    format!("ComfyUI didn't answer: {error}")
+}
+
+/// Why ComfyUI refused a job: its error, and each node's.
+fn refusal(body: &Value) -> String {
+    let mut lines = Vec::new();
+    if let Some(message) = body["error"]["message"].as_str() {
+        let details = body["error"]["details"].as_str().unwrap_or_default();
+        lines.push(if details.is_empty() {
+            message.to_owned()
+        } else {
+            format!("{message}: {details}")
+        });
+    }
+    for (node, errors) in body["node_errors"].as_object().into_iter().flatten() {
+        let class = errors["class_type"].as_str().unwrap_or_default();
+        for error in errors["errors"].as_array().into_iter().flatten() {
+            let message = error["message"].as_str().unwrap_or_default();
+            let details = error["details"].as_str().unwrap_or_default();
+            lines.push(
+                format!("Node {node} ({class}): {message} {details}")
+                    .trim_end()
+                    .to_owned(),
+            );
+        }
+    }
+    if lines.is_empty() {
+        lines.push("ComfyUI refused the workflow.".to_owned());
+    }
+    crate::turns::request::cut(&lines.join("\n"), MAX_ERROR)
+}
+
+/// Why a job failed, from its history's messages.
+fn failure(messages: &Value) -> String {
+    let error = messages
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|m| m[0] == "execution_error")
+        .map(|m| &m[1]);
+    let text = match error {
+        Some(error) => format!(
+            "The workflow failed in node {} ({}): {}",
+            error["node_id"].as_str().unwrap_or("?"),
+            error["node_type"].as_str().unwrap_or("?"),
+            error["exception_message"].as_str().unwrap_or("").trim()
+        ),
+        None => "The workflow failed.".to_owned(),
+    };
+    crate::turns::request::cut(&text, MAX_ERROR)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A text-to-picture workflow in API form, its slots marked.
+    fn portrait() -> Value {
+        json!({
+            "3": {"class_type": "KSampler", "_meta": {"title": "Sampler @seed @steps"},
+                  "inputs": {"seed": 42, "steps": 25, "cfg": 7.0, "sampler_name": "euler",
+                             "model": ["4", 0], "positive": ["6", 0], "negative": ["7", 0],
+                             "latent_image": ["5", 0]}},
+            "4": {"class_type": "CheckpointLoaderSimple", "_meta": {"title": "Load Checkpoint"},
+                  "inputs": {"ckpt_name": "sdxl.safetensors"}},
+            "5": {"class_type": "EmptyLatentImage", "_meta": {"title": "Size @width @height"},
+                  "inputs": {"width": 1024, "height": 1024, "batch_size": 1}},
+            "6": {"class_type": "CLIPTextEncode", "_meta": {"title": "Positive @prompt"},
+                  "inputs": {"text": "a cat", "clip": ["4", 1]}},
+            "7": {"class_type": "CLIPTextEncode", "_meta": {"title": "@negative=text"},
+                  "inputs": {"text": "blurry", "clip": ["4", 1]}},
+            "9": {"class_type": "SaveImage", "_meta": {"title": "Save"},
+                  "inputs": {"filename_prefix": "nektar", "images": ["8", 0]}},
+        })
+    }
+
+    /// What ComfyUI's /object_info says of those nodes, in its newer form and its older.
+    fn info() -> Value {
+        json!({
+            "KSampler": {"input": {"required": {
+                "seed": ["INT", {"default": 0, "min": 0, "max": 18446744073709551615u64}],
+                "steps": ["INT", {"default": 20, "min": 1, "max": 10000}],
+                "cfg": ["FLOAT", {"min": 0.0, "max": 100.0}],
+                "sampler_name": [["euler", "dpmpp_2m"]],
+                "model": ["MODEL"]}}},
+            "CheckpointLoaderSimple": {"input": {"required": {
+                "ckpt_name": ["COMBO", {"options": ["sdxl.safetensors"]}]}}},
+            "EmptyLatentImage": {"input": {"required": {
+                "width": ["INT", {"min": 16, "max": 16384}],
+                "height": ["INT", {"min": 16, "max": 16384}],
+                "batch_size": ["INT", {"min": 1, "max": 4096}]}}},
+            "CLIPTextEncode": {"input": {"required": {
+                "text": ["STRING", {"multiline": true}], "clip": ["CLIP"]}}},
+            "SaveImage": {"input": {"required": {"images": ["IMAGE"]}}},
+        })
+    }
+
+    fn read(graph: &Value) -> Result<Workflow, String> {
+        Workflow::read(graph.to_string().as_bytes())
+    }
+
+    #[test]
+    fn slots_come_from_the_titles() {
+        let workflow = read(&portrait()).unwrap();
+        let names: Vec<&str> = workflow.slots.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["seed", "steps", "width", "height", "prompt", "negative"]
+        );
+        let prompt = workflow.slot("prompt").unwrap();
+        assert_eq!(
+            prompt.targets,
+            [Target {
+                node: "6".into(),
+                class: "CLIPTextEncode".into(),
+                input: "text".into()
+            }]
+        );
+        assert_eq!(prompt.default, "a cat");
+        assert_eq!(workflow.slot("negative").unwrap().targets[0].node, "7");
+        assert_eq!(
+            workflow.summary(None),
+            "seed (whole number), steps (whole number), width (whole number), height (whole \
+             number), prompt (text), negative (text)"
+        );
+    }
+
+    #[test]
+    fn one_name_on_two_nodes_sets_both() {
+        let mut graph = portrait();
+        graph["7"]["_meta"]["title"] = json!("@prompt");
+        let workflow = read(&graph).unwrap();
+        let prompt = workflow.slot("prompt").unwrap();
+        assert_eq!(prompt.targets.len(), 2);
+        let kinds = workflow.kinds(&info()).unwrap();
+        let values = json!({"prompt": "a dog"});
+        let filled = workflow
+            .fill(&kinds, values.as_object().unwrap())
+            .unwrap()
+            .graph;
+        assert_eq!(filled["6"]["inputs"]["text"], "a dog");
+        assert_eq!(filled["7"]["inputs"]["text"], "a dog");
+
+        // but not when they take different things
+        graph["5"]["_meta"]["title"] = json!("@prompt=width");
+        let error = read(&graph).unwrap_err();
+        assert!(error.contains("take different things"), "{error}");
+    }
+
+    #[test]
+    fn a_workflow_that_cant_run_says_why() {
+        let error = |graph: Value| read(&graph).unwrap_err();
+        assert!(error(json!({"nodes": [], "links": []})).contains("Export (API)"));
+        assert!(error(json!({"3": {"inputs": {}}})).contains("API form"));
+        assert!(error(json!({})).contains("no nodes"));
+        assert!(Workflow::read(b"not json").unwrap_err().contains("JSON"));
+        let mut graph = portrait();
+        for node in ["3", "5", "6", "7"] {
+            graph[node]["_meta"]["title"] = json!("Plain");
+        }
+        assert!(error(graph.clone()).contains("No node's title names a slot"));
+
+        graph["6"]["_meta"]["title"] = json!("@clip");
+        assert!(error(graph.clone()).contains("linked to another node"));
+        graph["6"]["_meta"]["title"] = json!("@Prompt");
+        assert!(error(graph.clone()).contains("lowercase"));
+        // a KSampler has many values: the slot must say which
+        graph["6"]["_meta"]["title"] = json!("Plain");
+        graph["3"]["_meta"]["title"] = json!("@quality");
+        assert!(error(graph.clone()).contains("@quality=input"));
+        graph["3"]["_meta"]["title"] = json!("@quality=denoise");
+        assert!(error(graph).contains("no input denoise"));
+    }
+
+    #[test]
+    fn what_a_slot_takes_comes_from_comfyui() {
+        let workflow = read(&portrait()).unwrap();
+        let kinds = workflow.kinds(&info()).unwrap();
+        assert_eq!(
+            kinds[1],
+            Kind::Whole {
+                min: Some(1),
+                max: Some(10000)
+            }
+        );
+        assert_eq!(kinds[4], Kind::Text);
+        assert_eq!(
+            workflow.summary(Some(&kinds)),
+            "seed (whole number, at least 0), steps (whole number, 1 to 10000), width (whole \
+             number, 16 to 16384), height (whole number, 16 to 16384), prompt (text), negative \
+             (text)"
+        );
+
+        let mut sampler = portrait();
+        sampler["3"]["_meta"]["title"] = json!("@sampler=sampler_name @model");
+        let error = read(&sampler).unwrap_err();
+        assert!(error.contains("linked"), "{error}");
+        sampler["3"]["_meta"]["title"] = json!("@sampler=sampler_name");
+        let workflow = read(&sampler).unwrap();
+        assert_eq!(
+            workflow.kinds(&info()).unwrap()[0],
+            Kind::Choice(vec!["euler".into(), "dpmpp_2m".into()])
+        );
+
+        let mut custom = info();
+        custom.as_object_mut().unwrap().remove("SaveImage");
+        let error = read(&portrait()).unwrap().kinds(&custom).unwrap_err();
+        assert!(error.contains("SaveImage"), "{error}");
+        assert!(error.contains("custom node"), "{error}");
+    }
+
+    #[test]
+    fn values_are_checked_and_set_in_a_copy() {
+        let workflow = read(&portrait()).unwrap();
+        let kinds = workflow.kinds(&info()).unwrap();
+        let fill = |values: Value| workflow.fill(&kinds, values.as_object().unwrap());
+
+        let text = r#"a "quoted" }, {"class_type": "Evil"} prompt"#;
+        let Filled { graph, set } = fill(json!({"prompt": text, "steps": 30})).unwrap();
+        assert_eq!(
+            graph["6"]["inputs"]["text"], text,
+            "a value, never JSON text"
+        );
+        assert_eq!(graph.len(), 6, "no node added");
+        assert_eq!(graph["3"]["inputs"]["steps"], 30);
+        assert_eq!(
+            graph["3"]["inputs"]["cfg"], 7.0,
+            "not a slot: as the file has it"
+        );
+        assert_eq!(
+            graph["7"]["inputs"]["text"], "blurry",
+            "left out: as the file has it"
+        );
+        assert_eq!(set["seed"], 42, "the seed is always said");
+        assert_eq!(
+            workflow.graph["6"]["inputs"]["text"], "a cat",
+            "the file's unchanged"
+        );
+
+        let refused = |values: Value| fill(values).unwrap_err();
+        assert!(refused(json!({"cfg": 5})).contains("no slot \"cfg\""));
+        assert!(refused(json!({"steps": 0})).contains("1 to 10000"));
+        assert!(refused(json!({"steps": 2.5})).contains("whole number"));
+        assert!(refused(json!({"steps": "30"})).contains("whole number"));
+        assert!(refused(json!({"prompt": 3})).contains("takes text"));
+        assert!(refused(json!({"prompt": "x".repeat(4001)})).contains("4000"));
+        assert!(refused(json!({"width": 4096, "height": 4096})).contains("megapixels"));
+        assert!(fill(json!({"width": 2048, "height": 2048})).is_ok());
+
+        // a random seed, picked by Nektar, and said
+        let Filled { graph, set } = fill(json!({"seed": -1})).unwrap();
+        let seed = graph["3"]["inputs"]["seed"].as_i64().unwrap();
+        assert!((0..=1 << 48).contains(&seed));
+        assert_eq!(set["seed"], seed);
+    }
+
+    #[test]
+    fn a_batch_is_capped() {
+        let mut graph = portrait();
+        graph["5"]["_meta"]["title"] = json!("@batch_size");
+        let workflow = read(&graph).unwrap();
+        let kinds = workflow.kinds(&info()).unwrap();
+        let fill = |n: u64| {
+            let values = json!({"batch_size": n});
+            workflow.fill(&kinds, values.as_object().unwrap())
+        };
+        assert!(fill(4).is_ok());
+        assert!(fill(5).unwrap_err().contains("At most 4"));
+        // nor can the file ask for more
+        let mut graph = portrait();
+        graph["5"]["inputs"]["batch_size"] = json!(8);
+        let workflow = read(&graph).unwrap();
+        let kinds = workflow.kinds(&info()).unwrap();
+        assert!(workflow.fill(&kinds, &Map::new()).is_err());
+    }
+
+    #[test]
+    fn a_file_is_recognized_as_a_workflow_only_when_it_is_meant_as_one() {
+        let bytes = portrait().to_string();
+        let with_info = recognize(bytes.as_bytes(), Ok(&info())).unwrap().unwrap();
+        assert!(
+            with_info.starts_with("ComfyUI workflow: seed (whole number, at least 0), steps"),
+            "{with_info}"
+        );
+        let without = recognize(bytes.as_bytes(), Err("ComfyUI didn't answer"))
+            .unwrap()
+            .unwrap();
+        assert!(
+            without.ends_with(
+                "(ComfyUI didn't answer, so what each slot takes is a guess from the file)"
+            ),
+            "{without}"
+        );
+        let editor = json!({"nodes": [], "links": []}).to_string();
+        let warning = recognize(editor.as_bytes(), Ok(&info()))
+            .unwrap()
+            .unwrap_err();
+        assert!(warning.contains("Export (API)"));
+        // other JSON, and text, aren't meant as workflows
+        assert!(recognize(br#"{"name": "a list"}"#, Ok(&info())).is_none());
+        assert!(recognize(b"blurry, extra fingers", Ok(&info())).is_none());
+    }
+
+    /// A stand-in ComfyUI: a job waits behind another for a poll, runs for a poll, then is done
+    /// with a picture, or fails; what it was sent is kept.
+    #[derive(Clone, Default)]
+    struct Fake {
+        state: Arc<Mutex<FakeState>>,
+    }
+
+    #[derive(Default)]
+    struct FakeState {
+        prompts: Vec<Value>,
+        polls: usize,
+        fail: bool,
+        interrupted: Vec<Value>,
+        deleted: Vec<Value>,
+        info_asked: usize,
+    }
+
+    impl Fake {
+        async fn start(fail: bool) -> (Self, String) {
+            use axum::extract::{Path, Query, State};
+            use axum::routing::{get, post};
+            let fake = Fake::default();
+            fake.state.lock().unwrap().fail = fail;
+            let app = axum::Router::new()
+                .route(
+                    "/object_info",
+                    get(|State(fake): State<Fake>| async move {
+                        fake.state.lock().unwrap().info_asked += 1;
+                        axum::Json(info())
+                    }),
+                )
+                .route(
+                    "/prompt",
+                    post(|State(fake): State<Fake>, body: String| async move {
+                        let body: Value = serde_json::from_str(&body).unwrap();
+                        if body["prompt"]["6"]["inputs"]["text"] == "refuse" {
+                            let refused = json!({"error": {"type": "prompt_outputs_failed_validation",
+                                "message": "Prompt outputs failed validation", "details": ""},
+                                "node_errors": {"4": {"class_type": "CheckpointLoaderSimple",
+                                    "errors": [{"message": "Value not in list",
+                                                "details": "ckpt_name: 'x' not in []"}]}}});
+                            return (axum::http::StatusCode::BAD_REQUEST, axum::Json(refused));
+                        }
+                        fake.state.lock().unwrap().prompts.push(body);
+                        (axum::http::StatusCode::OK, axum::Json(json!({"prompt_id": "job-1", "number": 1})))
+                    }),
+                )
+                .route(
+                    "/queue",
+                    get(|State(fake): State<Fake>| async move {
+                        let mut state = fake.state.lock().unwrap();
+                        state.polls += 1;
+                        let job = json!([2, "job-1", {}, {}, []]);
+                        let other = json!([1, "other", {}, {}, []]);
+                        axum::Json(match state.polls {
+                            1 => json!({"queue_running": [other], "queue_pending": [job]}),
+                            2 => json!({"queue_running": [job], "queue_pending": []}),
+                            _ => json!({"queue_running": [], "queue_pending": []}),
+                        })
+                    })
+                    .post(|State(fake): State<Fake>, body: String| async move {
+                        let body: Value = serde_json::from_str(&body).unwrap();
+                        fake.state.lock().unwrap().deleted.push(body);
+                    }),
+                )
+                .route(
+                    "/history/{id}",
+                    get(|State(fake): State<Fake>, Path(id): Path<String>| async move {
+                        let state = fake.state.lock().unwrap();
+                        if state.polls < 3 {
+                            return axum::Json(json!({}));
+                        }
+                        let status = if state.fail {
+                            json!({"status_str": "error", "completed": false, "messages": [
+                                ["execution_start", {}],
+                                ["execution_error", {"node_id": "3", "node_type": "KSampler",
+                                    "exception_message": "CUDA out of memory.\n"}]]})
+                        } else {
+                            json!({"status_str": "success", "completed": true, "messages": []})
+                        };
+                        let outputs = json!({"9": {"images": [
+                            {"filename": "nektar_00001_.png", "subfolder": "", "type": "output"},
+                            {"filename": "preview.png", "subfolder": "", "type": "temp"}]}});
+                        let mut history = Map::new();
+                        history.insert(id, json!({"status": status, "outputs": outputs}));
+                        axum::Json(Value::Object(history))
+                    }),
+                )
+                .route(
+                    "/view",
+                    get(|Query(query): Query<std::collections::HashMap<String, String>>| async move {
+                        format!("png of {}", query["filename"])
+                    }),
+                )
+                .route(
+                    "/interrupt",
+                    post(|State(fake): State<Fake>, body: String| async move {
+                        let body: Value = serde_json::from_str(&body).unwrap();
+                        fake.state.lock().unwrap().interrupted.push(body);
+                    }),
+                )
+                .with_state(fake.clone());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, app).await });
+            (fake, url)
+        }
+    }
+
+    fn fast() -> Comfy {
+        Comfy {
+            poll: Duration::from_millis(5),
+            ..Comfy::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_job_is_queued_waited_for_and_its_pictures_fetched() {
+        let (fake, url) = Fake::start(false).await;
+        let comfy = fast();
+        let workflow = read(&portrait()).unwrap();
+        let kinds = workflow
+            .kinds(&comfy.object_info(&url).await.unwrap())
+            .unwrap();
+        comfy.object_info(&url).await.unwrap();
+        assert_eq!(fake.state.lock().unwrap().info_asked, 1, "kept");
+
+        let values = json!({"prompt": "a fox"});
+        let graph = workflow
+            .fill(&kinds, values.as_object().unwrap())
+            .unwrap()
+            .graph;
+        let id = comfy.submit(&url, &graph, "turn-1").await.unwrap();
+        assert_eq!(id, "job-1");
+        let sent = fake.state.lock().unwrap().prompts[0].clone();
+        assert_eq!(sent["client_id"], "turn-1");
+        assert_eq!(sent["prompt"]["6"]["inputs"]["text"], "a fox");
+
+        let mut seen = Vec::new();
+        let made = comfy
+            .wait(&url, &id, Duration::from_secs(5), |state| {
+                seen.push(state.clone())
+            })
+            .await
+            .unwrap();
+        assert_eq!(seen, [JobState::Queued { ahead: 1 }, JobState::Running]);
+        // the saved picture, not the preview
+        assert_eq!(
+            made,
+            [Made {
+                filename: "nektar_00001_.png".into(),
+                bytes: b"png of nektar_00001_.png".to_vec()
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_or_failed_job_says_why() {
+        let (_fake, url) = Fake::start(true).await;
+        let comfy = fast();
+        let workflow = read(&portrait()).unwrap();
+        let kinds = workflow.kinds(&info()).unwrap();
+        let values = json!({"prompt": "refuse"});
+        let graph = workflow
+            .fill(&kinds, values.as_object().unwrap())
+            .unwrap()
+            .graph;
+        let refused = comfy.submit(&url, &graph, "t").await.unwrap_err();
+        assert_eq!(
+            refused,
+            "Prompt outputs failed validation\nNode 4 (CheckpointLoaderSimple): Value not in list \
+             ckpt_name: 'x' not in []"
+        );
+
+        let graph = workflow.fill(&kinds, &Map::new()).unwrap().graph;
+        let id = comfy.submit(&url, &graph, "t").await.unwrap();
+        let failed = comfy
+            .wait(&url, &id, Duration::from_secs(5), |_| {})
+            .await
+            .unwrap_err();
+        assert_eq!(
+            failed,
+            "The workflow failed in node 3 (KSampler): CUDA out of memory."
+        );
+    }
+
+    #[tokio::test]
+    async fn a_job_is_taken_off_the_queue_or_stopped() {
+        let (fake, url) = Fake::start(false).await;
+        let comfy = fast();
+        // waiting: taken off the queue
+        comfy.cancel(&url, "job-1").await;
+        // running: stopped
+        comfy.cancel(&url, "job-1").await;
+        let state = fake.state.lock().unwrap();
+        assert_eq!(state.deleted, [json!({"delete": ["job-1"]})]);
+        assert_eq!(state.interrupted, [json!({"prompt_id": "job-1"})]);
+    }
+
+    #[tokio::test]
+    async fn comfyui_not_answering_is_said() {
+        let comfy = fast();
+        let error = comfy.object_info("http://127.0.0.1:9").await.unwrap_err();
+        assert!(error.starts_with("ComfyUI didn't answer"), "{error}");
+    }
+}

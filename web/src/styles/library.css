@@ -138,6 +138,15 @@
 .skill-file__remove:hover {
   color: var(--del);
 }
+.skill-file__recognized {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+.skill-file__warning {
+  color: var(--del);
+}
 .library-editor textarea.skill-file__description {
   min-height: 0;
   max-height: 360px;

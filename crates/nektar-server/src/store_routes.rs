@@ -50,6 +50,7 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         )
         .route("/attachments", post(upload))
         .route("/attachments/{hash}", get(attachment))
+        .route("/attachments/{hash}/recognized", get(recognized))
         .route("/files", post(upload_file))
         .route(
             "/drafts/{id}",
@@ -408,6 +409,29 @@ async fn attachment(State(app): State<Arc<App>>, Path(hash): Path<String>) -> Re
         );
     }
     response
+}
+
+/// What Nektar recognizes in a stored file, for the skill editor: `{"recognized": text}`, `{"warning":
+/// text}` for a file meant as something it can't use, or `{}`. Only a ComfyUI workflow, so far.
+async fn recognized(State(app): State<Arc<App>>, Path(hash): Path<String>) -> Response {
+    let bytes = match app.store.run(move |store| store.attachment(&hash)).await {
+        Ok((_, bytes)) => bytes,
+        Err(error) => return failure(error),
+    };
+    let info = match app.comfy_address() {
+        Some(base) => app
+            .comfy
+            .object_info(&base)
+            .await
+            .map_err(|_| "ComfyUI didn't answer"),
+        None => Err("ComfyUI's address isn't set in Settings"),
+    };
+    let answer = match crate::comfy::recognize(&bytes, info.as_deref().map_err(|why| *why)) {
+        None => json!({}),
+        Some(Ok(text)) => json!({"recognized": text}),
+        Some(Err(why)) => json!({"warning": why}),
+    };
+    reply(StatusCode::OK, answer)
 }
 
 async fn draft(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {

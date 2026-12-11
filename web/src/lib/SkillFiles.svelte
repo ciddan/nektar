@@ -11,6 +11,7 @@
     removeSkillFile,
     type Skill,
   } from './skills.svelte'
+  import { recognize, type Recognized } from './store-api'
   import { byteSize } from './util'
 
   let { skill }: { skill: Skill } = $props()
@@ -21,12 +22,26 @@
   /** the file whose × was clicked, asking before it goes */
   let removing = $state<string | null>(null)
   let dragging = $state(false)
+  /** what Nektar recognized in each file, by hash, asked for once a skill is shown */
+  let recognized = $state<Record<string, Recognized>>({})
 
-  // another skill shown: its own question and problem, if any
+  // another skill shown: its own question and problem, if any, and what its files are, asked
+  // again (ComfyUI may have changed since)
   $effect(() => {
     void skill.id
     removing = null
     problem = null
+    recognized = {}
+  })
+
+  $effect(() => {
+    for (const { hash } of skill.files) {
+      if (hash in recognized) continue
+      recognized[hash] = {}
+      recognize(hash)
+        .then((answer) => (recognized[hash] = answer))
+        .catch(() => {})
+    }
   })
 
   async function add(files: File[]) {
@@ -87,6 +102,11 @@
           </button>
         {/if}
       </div>
+      {#if recognized[f.hash]?.recognized}
+        <p class="skill-file__recognized">{recognized[f.hash]!.recognized}</p>
+      {:else if recognized[f.hash]?.warning}
+        <p class="skill-file__recognized skill-file__warning" role="alert">{recognized[f.hash]!.warning}</p>
+      {/if}
       <textarea
         class="area skill-file__description"
         rows="3"

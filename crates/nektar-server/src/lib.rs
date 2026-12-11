@@ -11,6 +11,14 @@
 
 mod catalog;
 mod chat;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the generate_image tool runs the workflows (stage 4)"
+    )
+)]
+mod comfy;
 mod commands;
 mod flm;
 mod flm_serve;
@@ -329,6 +337,8 @@ pub struct App {
     runners: runner::Runners,
     /// the GPU, as llama.cpp's replies share it with ComfyUI
     gpu: gpu::Gpu,
+    /// ComfyUI, which runs the workflows skills carry
+    comfy: comfy::Comfy,
     catalog: catalog::Catalog,
     library: library::ModelLibrary,
     activity: flm::Activity,
@@ -358,6 +368,11 @@ impl App {
     async fn runner_for(&self, model: Option<&str>) -> runner::Runner {
         self.llama_serve.wait_ready().await;
         self.runners.runner_for(model).await
+    }
+
+    /// ComfyUI's address, as the settings have it: where skills' workflows run.
+    fn comfy_address(&self) -> Option<String> {
+        self.llama_serve.settings().comfyui
     }
 
     /// ComfyUI's address, when llama.cpp's models hand the GPU over to it and back, as the
@@ -505,6 +520,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
         activity: flm::Activity::default(),
         web,
         gpu: gpu::Gpu::default(),
+        comfy: comfy::Comfy::default(),
         removal: removal::Removal::default(),
         pulls: pulls::Pulls::default(),
         hf_pulls: hf::HfPulls::new(hf::Hub::new(&config.hf_url, config.hf_token.clone())),

@@ -198,7 +198,8 @@ test('a skill carries files, each with its description', async ({ page, app }) =
   await page.getByRole('button', { name: /^Image prompts when/ }).click()
   const files = page.getByRole('region', { name: 'Files' })
   const picker = files.locator('input[type=file]')
-  const workflow = '{"6": {"class_type": "CLIPTextEncode", "_meta": {"title": "@prompt"}}}'
+  const workflow =
+    '{"6": {"class_type": "CLIPTextEncode", "_meta": {"title": "@prompt"}, "inputs": {"text": "a cat"}}}'
   await picker.setInputFiles([
     { name: 'portrait.json', mimeType: 'application/json', buffer: Buffer.from(workflow) },
     { name: 'negatives.txt', mimeType: 'text/plain', buffer: Buffer.from('blurry, extra fingers') },
@@ -207,6 +208,10 @@ test('a skill carries files, each with its description', async ({ page, app }) =
   await expect(description).toBeVisible()
   await expect(files.getByLabel('What negatives.txt is')).toBeVisible()
   await expect(files).toContainText('21 B')
+  // what Nektar recognized: a workflow and its slot; nothing in a text file
+  await expect(files.locator('.skill-file__recognized')).toHaveText([
+    /^ComfyUI workflow: prompt \(text\) \(ComfyUI's address isn't set in Settings/,
+  ])
   // more than a line: what each slot means
   await description.fill('The portrait workflow.\n`prompt`: comma-separated tags, subject first.')
 

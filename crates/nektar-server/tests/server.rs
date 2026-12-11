@@ -929,6 +929,16 @@ impl FakeComfy {
                 }),
             )
             .route(
+                "/object_info",
+                get(|| async {
+                    axum::Json(json!({
+                        "CLIPTextEncode": {"input": {"required": {
+                            "text": ["STRING", {"multiline": true}], "clip": ["CLIP"]}}},
+                        "SaveImage": {"input": {"required": {"images": ["IMAGE"]}}},
+                    }))
+                }),
+            )
+            .route(
                 "/system_stats",
                 get(|State(comfy): State<Self>| async move {
                     let vram = comfy.state.lock().unwrap().vram;
@@ -5906,4 +5916,64 @@ async fn the_sandbox_has_the_files_of_the_skills_loaded() {
     let steps = reply["steps"].as_array().unwrap();
     assert_eq!(steps[0]["stdout"], "False\n", "{reply}");
     assert_eq!(steps[1]["stdout"], "blurry, extra fingers\n", "{reply}");
+}
+
+/// What the store recognizes in file `hash`.
+async fn recognized(nektar: &Nektar, hash: String) -> Value {
+    let path = format!("/store/attachments/{hash}/recognized");
+    call(nektar, "GET", &path, None, &PAGE).await.json()
+}
+
+/// A workflow with one slot, `prompt`, in API form.
+fn small_workflow() -> Value {
+    json!({
+        "6": {"class_type": "CLIPTextEncode", "_meta": {"title": "Positive @prompt"},
+              "inputs": {"text": "a cat", "clip": ["4", 1]}},
+        "9": {"class_type": "SaveImage", "_meta": {"title": "Save"},
+              "inputs": {"filename_prefix": "nektar", "images": ["8", 0]}},
+    })
+}
+
+#[tokio::test]
+async fn a_skill_file_is_recognized_as_a_workflow_with_what_its_slots_take() {
+    let workflow = small_workflow().to_string();
+
+    // without ComfyUI's address, a guess from the file, and why
+    let alone = nektar().await;
+    let hash = upload_file(&alone, "application/json", workflow.as_bytes()).await;
+    assert_eq!(
+        recognized(&alone, hash).await,
+        json!({"recognized": "ComfyUI workflow: prompt (text) (ComfyUI's address isn't set in \
+               Settings, so what each slot takes is a guess from the file)"})
+    );
+
+    let (nektar, _llama, _comfy) = nektar_sharing_the_gpu("").await;
+    let hash = upload_file(&nektar, "application/json", workflow.as_bytes()).await;
+    assert_eq!(
+        recognized(&nektar, hash).await,
+        json!({"recognized": "ComfyUI workflow: prompt (text)"})
+    );
+    // a workflow ComfyUI can't run, and the editor's form, are warned of
+    let mut custom = small_workflow();
+    custom["9"]["class_type"] = json!("SaveAnimatedWEBP");
+    let hash = upload_file(&nektar, "application/json", custom.to_string().as_bytes()).await;
+    let warning = recognized(&nektar, hash).await;
+    assert!(
+        warning["warning"]
+            .as_str()
+            .unwrap()
+            .contains("SaveAnimatedWEBP"),
+        "{warning}"
+    );
+    let editor = br#"{"nodes": [], "links": []}"#;
+    let hash = upload_file(&nektar, "application/json", editor).await;
+    assert!(
+        recognized(&nektar, hash).await["warning"]
+            .as_str()
+            .unwrap()
+            .contains("Export (API)")
+    );
+    // anything else is nothing in particular
+    let hash = upload_file(&nektar, "text/plain", b"blurry").await;
+    assert_eq!(recognized(&nektar, hash).await, json!({}));
 }
