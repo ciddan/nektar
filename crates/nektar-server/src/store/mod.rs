@@ -53,6 +53,15 @@ impl std::fmt::Display for Error {
     }
 }
 
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Internal(error) => Some(error.as_ref()),
+            Self::Invalid(_) | Self::Missing(_) => None,
+        }
+    }
+}
+
 type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone)]

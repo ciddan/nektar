@@ -123,6 +123,53 @@ caller matches on, or maps a status from, the failure. `comfy.rs` (15 signatures
 An `impl IntoResponse` on each module's error would also remove most of the 37
 `reply(status, json!({"error": ...}))` calls.
 
+### What was done
+
+Looking at every place a string failure meets a status code, the rule above held up, and the
+three modules it guessed at did not all need what it proposed. What a caller answers by kind
+now has a kind:
+
+- **`RegistryError`** ([`llama_models.rs`](../../crates/nektar-server/src/llama_models.rs)):
+  `Invalid` (the request's fault, 400), `Missing` (no model by that id, 404) and `Failed`
+  (Nektar couldn't write its own files, 500), with `status()`, `Display`, `std::error::Error`
+  and `IntoResponse`. This is where the statuses were guessed: adding a model answered 400
+  when its folder couldn't be written, removing one answered 500 whatever went wrong, and new
+  run options answered 400 for a write that failed. `add_local`, `install_download`, `remove`,
+  `set_options` and `write_presets` return it, and the three routes answer
+  `why.into_response()`. The checks beside them (`check_id`, `check_options`, `examine`,
+  `browse`) still return a `String`: each only ever says why not, and its callers answer 400.
+- **`HubError`** ([`hf/hub.rs`](../../crates/nektar-server/src/hf/hub.rs)): `Invalid`,
+  `Missing` (no repository Nektar can read: none, private or gated) and `Failed` (Hugging Face
+  unreachable, or an answer that doesn't read). A repository that isn't there was a 502 Bad
+  Gateway, as if Hugging Face were down; it is a 404 now, from the lookup and from starting a
+  download alike, which converts it with `From<HubError> for ModelError`.
+- **`StartError::explain`** ([`supervisor.rs`](../../crates/nektar-server/src/supervisor.rs))
+  gives the status and the words for why a server wasn't started. The same three-arm match was
+  written out in the flm serve route and the llama.cpp one; each now passes only its own
+  sentence for a port something else holds.
+- **`store::Error`** implements `std::error::Error`, with the wrapped error as its source.
+
+What stayed a `String`, on purpose:
+
+- **ComfyUI** (`comfy/`, 18 signatures). Every one of its failures ends as the text of a tool
+  result the model reads, or of a step the user reads. No caller maps a status from one or
+  tells two apart, so by the rule they are leaf messages, and a `ComfyError` would be a wrapper
+  around a string.
+- **The runner** (`runner.rs`, `upstream.rs`). Every failure there is the runner not doing what
+  it was asked, and every caller answers 502 with the message; the message already says whether
+  the runner was unreachable or refused. `Stopped::Failed(String)` in a turn is the same: the
+  reply's `error` is shown, and nothing reads its kind. If the page ever offers "start
+  llama-server" on an unreachable runner, that is the day for a `RunnerError`.
+- **Settings** (`serve_settings.rs`, 29 signatures): a function there either says why a value
+  can't be saved (its callers answer 400) or why the config file couldn't be written (500),
+  never both, so the caller knows which without reading the message.
+
+The 37 `reply(status, json!({"error": ...}))` calls are mostly a route refusing a request in
+its own words ("Expected JSON.", "No such turn."), not a module's error passed on, so
+`IntoResponse` on the module errors takes away only the handful above. That the server has two
+error shapes (`{"error": "..."}` and `{"error": {"message": "..."}}`) is left over from
+finding 7, and is the change that would touch the rest.
+
 ## Two policies for a poisoned lock
 
 **Gain:** low. **Effort:** small.

@@ -172,7 +172,7 @@ pub async fn add(State(app): State<Arc<App>>, body: Bytes) -> Response {
             }
             reply(StatusCode::OK, json!({"model": model}))
         }
-        Ok(Err(why)) => error(StatusCode::BAD_REQUEST, why),
+        Ok(Err(why)) => why.into_response(),
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "adding the model failed"),
     }
 }
@@ -212,7 +212,7 @@ pub async fn remove(State(app): State<Arc<App>>, body: Bytes) -> Response {
             }
             reply(StatusCode::OK, json!({"model": model}))
         }
-        Err(why) => error(StatusCode::INTERNAL_SERVER_ERROR, why),
+        Err(why) => why.into_response(),
     }
 }
 
@@ -300,7 +300,7 @@ pub async fn options(State(app): State<Arc<App>>, body: Bytes) -> Response {
     app.runners.forget_slot(Some(&request.id));
     let old = match app.llama_models.set_options(&request.id, options) {
         Ok(old) => old,
-        Err(why) => return error(StatusCode::BAD_REQUEST, why),
+        Err(why) => return why.into_response(),
     };
     if let Err(why) = apply_presets(&app).await {
         // back to what it had, which the router read before
@@ -445,18 +445,14 @@ pub async fn restart_serve(State(app): State<Arc<App>>) -> Response {
     }
     app.llama_serve.read_again();
     follow_models_dir(&app);
-    let (status, why) = match llama_serve::reload(&app, true).await {
-        Ok(()) => return reply(StatusCode::OK, json!(app.llama_serve.status().await)),
-        Err(StartError::Unavailable(why)) => (StatusCode::CONFLICT, why),
-        Err(StartError::Running) => (
-            StatusCode::CONFLICT,
+    if let Err(failed) = llama_serve::reload(&app, true).await {
+        let (status, why) = failed.explain(
             "Something else answers on llama-server's port, so Nektar can't start it there. \
-             Restart Nektar to pick another."
-                .to_owned(),
-        ),
-        Err(StartError::Failed(why)) => (StatusCode::INTERNAL_SERVER_ERROR, why),
-    };
-    error(status, why)
+             Restart Nektar to pick another.",
+        );
+        return error(status, why);
+    }
+    reply(StatusCode::OK, json!(app.llama_serve.status().await))
 }
 
 /// `GET /llama/hf?repo=`: a repository's GGUF files, grouped, with an id to suggest, and the
@@ -469,7 +465,7 @@ pub async fn hf_lookup(State(app): State<Arc<App>>, uri: Uri) -> Response {
     };
     let found = match app.hf_pulls.hub.repo(&repo).await {
         Ok(found) => found,
-        Err(why) => return error(StatusCode::BAD_GATEWAY, why),
+        Err(why) => return why.into_response(),
     };
     let grouped = hf::group(&found.entries);
     if grouped.quantizations.is_empty() {

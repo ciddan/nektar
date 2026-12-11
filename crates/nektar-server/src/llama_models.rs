@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 
 use crate::gguf::{self, Header};
@@ -317,16 +319,17 @@ impl LlamaModels {
         &self,
         request: &LocalModel,
         taken: impl Fn(&str) -> bool,
-    ) -> Result<Registration, String> {
-        self.check_new_id(&request.id, taken)?;
+    ) -> Result<Registration, RegistryError> {
+        self.check_new_id(&request.id, taken)
+            .map_err(RegistryError::Invalid)?;
         let folder = self.store().join(&request.id);
 
-        let model = examine(&request.model)?;
+        let model = examine(&request.model).map_err(RegistryError::Invalid)?;
         if model.role == Some(Role::Projector) {
-            return Err(format!(
+            return Err(RegistryError::Invalid(format!(
                 "{} is a projector, which goes with a model; it isn't a model itself.",
                 model.name
-            ));
+            )));
         }
         let mut files = Vec::new();
         let parts = if model.parts.is_empty() {
@@ -335,8 +338,9 @@ impl LlamaModels {
             model.parts.clone()
         };
         for path in parts {
+            // (a file the request names: that it can't be read is the request's fault)
             let size = fs::metadata(&path)
-                .map_err(|e| unreadable(&path, &e))?
+                .map_err(|e| RegistryError::Invalid(unreadable(&path, &e)))?
                 .len();
             files.push(ModelFile {
                 role: Role::Model,
@@ -347,12 +351,12 @@ impl LlamaModels {
             });
         }
         if let Some(path) = &request.projector {
-            let projector = examine(path)?;
+            let projector = examine(path).map_err(RegistryError::Invalid)?;
             if projector.role != Some(Role::Projector) {
-                return Err(format!(
+                return Err(RegistryError::Invalid(format!(
                     "{} isn't a projector (an mmproj file).",
                     projector.name
-                ));
+                )));
             }
             files.push(ModelFile {
                 role: Role::Projector,
@@ -363,9 +367,12 @@ impl LlamaModels {
             });
         }
         if let Some(path) = &request.draft {
-            let draft = examine(path)?;
+            let draft = examine(path).map_err(RegistryError::Invalid)?;
             if draft.role == Some(Role::Projector) {
-                return Err(format!("{} is a projector, not a draft model.", draft.name));
+                return Err(RegistryError::Invalid(format!(
+                    "{} is a projector, not a draft model.",
+                    draft.name
+                )));
             }
             files.push(ModelFile {
                 role: Role::Draft,
@@ -439,21 +446,21 @@ impl LlamaModels {
         name: Option<&str>,
         source: Source,
         files: &[(Role, String, Option<String>)],
-    ) -> Result<Registration, String> {
+    ) -> Result<Registration, RegistryError> {
         let partial = self.partial_folder(id);
         let folder = self.store().join(id);
         if folder.exists() {
-            return Err(format!(
+            return Err(RegistryError::Invalid(format!(
                 "{} is there already. Choose another name.",
                 folder.display()
-            ));
+            )));
         }
         let mut registered = Vec::new();
         let mut facts = None;
         for (role, file_name, sha256) in files {
             let path = partial.join(file_name);
             let size = fs::metadata(&path)
-                .map_err(|e| unreadable(&path, &e))?
+                .map_err(|e| RegistryError::Failed(unreadable(&path, &e)))?
                 .len();
             let architecture = match gguf::read(&path) {
                 Ok(header) => {
@@ -463,7 +470,9 @@ impl LlamaModels {
                     header.str("general.architecture").map(str::to_owned)
                 }
                 Err(e) if *role == Role::Model && facts.is_none() => {
-                    return Err(format!("{file_name} isn't a GGUF model: {e}"));
+                    return Err(RegistryError::Invalid(format!(
+                        "{file_name} isn't a GGUF model: {e}"
+                    )));
                 }
                 Err(_) => None,
             };
@@ -475,7 +484,8 @@ impl LlamaModels {
                 architecture,
             });
         }
-        let facts = facts.ok_or("A download needs a model file.")?;
+        let facts = facts
+            .ok_or_else(|| RegistryError::Invalid("A download needs a model file.".to_owned()))?;
         let name = name
             .map(str::trim)
             .filter(|n| !n.is_empty())
@@ -503,10 +513,8 @@ impl LlamaModels {
 
     /// Forgets a model. Files registered where they are stay there, and only its folder in
     /// the store goes; a downloaded model's folder goes with its files.
-    pub fn remove(&self, id: &str) -> Result<Registration, String> {
-        let model = self
-            .get(id)
-            .ok_or_else(|| format!("There is no llama.cpp model called {id}."))?;
+    pub fn remove(&self, id: &str) -> Result<Registration, RegistryError> {
+        let model = self.get(id).ok_or_else(|| no_model(id))?;
         let folder = self.store().join(id);
         let file = folder.join(MODEL_FILE);
         // first, so a model half removed is never listed
@@ -526,11 +534,13 @@ impl LlamaModels {
 
     /// Gives a model new run options, checked against its files, and writes the presets.
     /// Answers its registration as it was.
-    pub fn set_options(&self, id: &str, options: RunOptions) -> Result<Registration, String> {
-        let mut model = self
-            .get(id)
-            .ok_or_else(|| format!("There is no llama.cpp model called {id}."))?;
-        check_options(&model, &options)?;
+    pub fn set_options(
+        &self,
+        id: &str,
+        options: RunOptions,
+    ) -> Result<Registration, RegistryError> {
+        let mut model = self.get(id).ok_or_else(|| no_model(id))?;
+        check_options(&model, &options).map_err(RegistryError::Invalid)?;
         let old = model.clone();
         model.options = options;
         let file = self.store().join(id).join(MODEL_FILE);
@@ -565,7 +575,7 @@ impl LlamaModels {
     }
 
     /// Writes the presets file from the store.
-    pub fn write_presets(&self) -> Result<(), String> {
+    pub fn write_presets(&self) -> Result<(), RegistryError> {
         if let Some(dir) = self.presets.parent() {
             fs::create_dir_all(dir).map_err(|e| unwritable(dir, &e))?;
         }
@@ -848,8 +858,49 @@ fn unreadable(path: &Path, error: &io::Error) -> String {
     format!("Couldn't read {}: {error}", path.display())
 }
 
-fn unwritable(path: &Path, error: &io::Error) -> String {
-    format!("Couldn't write {}: {error}", path.display())
+fn unwritable(path: &Path, error: &io::Error) -> RegistryError {
+    RegistryError::Failed(format!("Couldn't write {}: {error}", path.display()))
+}
+
+fn no_model(id: &str) -> RegistryError {
+    RegistryError::Missing(format!("There is no llama.cpp model called {id}."))
+}
+
+/// Why the registry couldn't do what it was asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegistryError {
+    /// what was asked for can't be: a name that is taken, a file that isn't a model
+    Invalid(String),
+    /// there is no model by that id
+    Missing(String),
+    /// Nektar couldn't read or write its own files
+    Failed(String),
+}
+
+impl RegistryError {
+    /// The HTTP status that says which it is.
+    pub fn status(&self) -> StatusCode {
+        match self {
+            Self::Invalid(_) => StatusCode::BAD_REQUEST,
+            Self::Missing(_) => StatusCode::NOT_FOUND,
+            Self::Failed(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+}
+
+impl std::fmt::Display for RegistryError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Invalid(why) | Self::Missing(why) | Self::Failed(why)) = self;
+        out.write_str(why)
+    }
+}
+
+impl std::error::Error for RegistryError {}
+
+impl IntoResponse for RegistryError {
+    fn into_response(self) -> Response {
+        crate::json::error(self.status(), self.to_string())
+    }
 }
 
 /// The registry as the page lists it: each model with whether its files are there.
@@ -939,6 +990,28 @@ mod tests {
             projector: None,
             draft: None,
         }
+    }
+
+    #[test]
+    fn a_failure_says_whether_the_request_or_nektar_is_at_fault() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = gemma(dir.path());
+        // a file where the store's folder would go: nothing can be written there
+        fs::write(dir.path().join("store"), b"").unwrap();
+        let models = registry(dir.path());
+
+        let failed = models
+            .add_local(&request("gemma", model.clone()), |_| false)
+            .unwrap_err();
+        assert!(matches!(failed, RegistryError::Failed(_)), "{failed:?}");
+        assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        let refused = models
+            .add_local(&request("Gemma", model), |_| false)
+            .unwrap_err();
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{refused:?}");
+        let nobody = models.remove("nobody").unwrap_err();
+        assert_eq!(nobody.status(), StatusCode::NOT_FOUND, "{nobody:?}");
     }
 
     #[test]
@@ -1062,7 +1135,9 @@ mod tests {
         let with = |change: fn(&mut RunOptions)| {
             let mut options = added.options.clone();
             change(&mut options);
-            models.set_options("gemma", options)
+            models
+                .set_options("gemma", options)
+                .map_err(|why| why.to_string())
         };
         assert!(with(|o| o.context = 262_144).is_ok(), "as trained");
         let refused = with(|o| o.context = 262_145).unwrap_err();
@@ -1074,7 +1149,11 @@ mod tests {
         );
         let refused = with(|o| o.speculative = true).unwrap_err();
         assert!(refused.contains("has none"), "{refused}");
-        assert!(models.set_options("nobody", added.options.clone()).is_err());
+        let nobody = models.set_options("nobody", added.options.clone());
+        assert!(
+            matches!(nobody, Err(RegistryError::Missing(_))),
+            "{nobody:?}"
+        );
     }
 
     #[test]
@@ -1124,8 +1203,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let models = registry(dir.path());
         let model = gemma(dir.path());
-        let refused =
-            |add: &LocalModel| models.add_local(add, |id| id == "qwen3:0.6b").unwrap_err();
+        let refused = |add: &LocalModel| match models.add_local(add, |id| id == "qwen3:0.6b") {
+            Err(RegistryError::Invalid(why)) => why,
+            other => panic!("{other:?}"),
+        };
 
         assert!(refused(&request("Gemma", model.clone())).contains("lower case"));
         assert!(refused(&request("../escape", model.clone())).contains("lower case"));
@@ -1203,12 +1284,14 @@ mod tests {
 
         let refused = models
             .add_local(&request("big2", second.clone()), |_| false)
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(refused.contains("choose the first part"), "{refused}");
         fs::remove_file(&second).unwrap();
         let refused = models
             .add_local(&request("big3", first), |_| false)
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(refused.contains("isn't there"), "{refused}");
     }
 

@@ -370,7 +370,9 @@ impl LlamaServe {
             StartError::Failed(why)
         };
         let program = crate::commands::find(settings.command()).map_err(failed)?;
-        models.write_presets().map_err(failed)?;
+        models
+            .write_presets()
+            .map_err(|why| failed(why.to_string()))?;
         let mut command = Command::new(program);
         command.args(settings.args(target.port, models.presets()));
         // a folder for the prompt cache across a hand-over, when it can keep one there and the

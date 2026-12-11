@@ -24,7 +24,6 @@ use crate::responses::responses;
 use crate::runner::{Runner, llama_context, mark_flm};
 use crate::serve_settings::ServeSettings;
 use crate::store::SearchChoices;
-use crate::supervisor::StartError;
 use crate::upstream::relay;
 use crate::web::{DUCKDUCKGO, SEARXNG_ENGINE, WebError};
 use crate::{App, models, page, system};
@@ -498,18 +497,14 @@ async fn save_serve_settings(State(app): State<Arc<App>>, body: Bytes) -> Respon
 async fn restart_flm_serve(State(app): State<Arc<App>>) -> Response {
     // what only the config file may set is applied here (config_only.rs)
     app.flm_serve.read_again();
-    let (status, why) = match app.flm_serve.restart(&app.library).await {
-        Ok(()) => return reply(StatusCode::OK, json!(app.flm_serve.status().await)),
-        Err(StartError::Unavailable(why)) => (StatusCode::CONFLICT, why),
-        Err(StartError::Running) => (
-            StatusCode::CONFLICT,
+    if let Err(error) = app.flm_serve.restart(&app.library).await {
+        let (status, why) = error.explain(
             "flm serve was started outside Nektar, so Nektar leaves it alone. Stop it there, \
-             and Nektar can start it with these settings."
-                .to_owned(),
-        ),
-        Err(StartError::Failed(why)) => (StatusCode::INTERNAL_SERVER_ERROR, why),
-    };
-    reply(status, json!({"error": why}))
+             and Nektar can start it with these settings.",
+        );
+        return reply(status, json!({"error": why}));
+    }
+    reply(StatusCode::OK, json!(app.flm_serve.status().await))
 }
 
 /// `GET /sandbox`: whether code can run, for Settings (sandbox.rs): Podman, the image, its

@@ -4,10 +4,13 @@
 
 use std::time::Duration;
 
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
 
 use super::files::TreeEntry;
+use crate::pulls::ModelError;
 
 /// How long reading a repository's file list may take.
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -63,27 +66,29 @@ impl Hub {
     }
 
     /// Why Hugging Face refused to give `repo`.
-    pub(super) fn refused(&self, repo: &str, status: reqwest::StatusCode) -> String {
+    pub(super) fn refused(&self, repo: &str, status: reqwest::StatusCode) -> HubError {
         if matches!(status.as_u16(), 401 | 403 | 404) {
             let hint = if self.token.is_some() {
                 "If it's gated, accept its terms on Hugging Face with the account HF_TOKEN is for."
             } else {
                 "A gated or private one needs HF_TOKEN set where Nektar starts."
             };
-            format!("Hugging Face has no repository {repo} that Nektar can read. {hint}")
+            HubError::Missing(format!(
+                "Hugging Face has no repository {repo} that Nektar can read. {hint}"
+            ))
         } else {
-            format!("Hugging Face answered HTTP {status} for {repo}.")
+            HubError::Failed(format!("Hugging Face answered HTTP {status} for {repo}."))
         }
     }
 
     /// The JSON at `url`, or why not.
-    async fn json(&self, repo: &str, url: &str) -> Result<(Value, Option<String>), String> {
+    async fn json(&self, repo: &str, url: &str) -> Result<(Value, Option<String>), HubError> {
         let response = self
             .get(url)
             .timeout(LIST_TIMEOUT)
             .send()
             .await
-            .map_err(|e| format!("Couldn't reach Hugging Face: {e}"))?;
+            .map_err(|e| HubError::Failed(format!("Couldn't reach Hugging Face: {e}")))?;
         if !response.status().is_success() {
             return Err(self.refused(repo, response.status()));
         }
@@ -96,20 +101,23 @@ impl Hub {
         let bytes = response
             .bytes()
             .await
-            .map_err(|e| format!("Couldn't read Hugging Face's answer: {e}"))?;
+            .map_err(|e| HubError::Failed(format!("Couldn't read Hugging Face's answer: {e}")))?;
         let json = serde_json::from_slice(&bytes)
-            .map_err(|_| "Hugging Face's answer wasn't JSON.".to_owned())?;
+            .map_err(|_| HubError::Failed("Hugging Face's answer wasn't JSON.".to_owned()))?;
         Ok((json, next))
     }
 
     /// `repo`'s files at its latest commit.
-    pub async fn repo(&self, repo: &str) -> Result<Repo, String> {
+    pub async fn repo(&self, repo: &str) -> Result<Repo, HubError> {
         let (info, _) = self
             .json(repo, &format!("{}/api/models/{repo}", self.base))
             .await?;
         let revision = info["sha"]
             .as_str()
-            .ok_or("Hugging Face didn't say which commit the repository is at.")?
+            .ok_or_else(|| {
+                let why = "Hugging Face didn't say which commit the repository is at.";
+                HubError::Failed(why.to_owned())
+            })?
             .to_owned();
         let entries = self.tree(repo, &revision).await?;
         Ok(Repo {
@@ -120,9 +128,9 @@ impl Hub {
     }
 
     /// `repo`'s files at `revision`, every page of them.
-    pub async fn tree(&self, repo: &str, revision: &str) -> Result<Vec<TreeEntry>, String> {
+    pub async fn tree(&self, repo: &str, revision: &str) -> Result<Vec<TreeEntry>, HubError> {
         if !revision.chars().all(|c| c.is_ascii_hexdigit()) || revision.is_empty() {
-            return Err(format!("{revision:?} isn't a commit."));
+            return Err(HubError::Invalid(format!("{revision:?} isn't a commit.")));
         }
         let mut url = format!(
             "{}/api/models/{repo}/tree/{revision}?recursive=1",
@@ -131,15 +139,16 @@ impl Hub {
         let mut entries = Vec::new();
         for _ in 0..MAX_PAGES {
             let (page, next) = self.json(repo, &url).await?;
-            let page: Vec<TreeEntry> = serde_json::from_value(page)
-                .map_err(|_| "Hugging Face's file list didn't read.".to_owned())?;
+            let page: Vec<TreeEntry> = serde_json::from_value(page).map_err(|_| {
+                HubError::Failed("Hugging Face's file list didn't read.".to_owned())
+            })?;
             entries.extend(page);
             match next {
                 Some(next) => url = next,
                 None => return Ok(entries),
             }
         }
-        Err(format!("{repo} lists too many files."))
+        Err(HubError::Failed(format!("{repo} lists too many files.")))
     }
 
     /// A file's address at a commit.
@@ -149,6 +158,48 @@ impl Hub {
             .map(|part| utf8_percent_encode(part, PATH_PART).to_string())
             .collect();
         format!("{}/{repo}/resolve/{revision}/{}", self.base, path.join("/"))
+    }
+}
+/// Why Hugging Face didn't give what was asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HubError {
+    /// what was asked for isn't something a repository has
+    Invalid(String),
+    /// it has no such repository that Nektar can read: there is none, or it is private or gated
+    Missing(String),
+    /// it couldn't be reached, or answered something Nektar can't read
+    Failed(String),
+}
+
+impl HubError {
+    /// The HTTP status that says which it is.
+    pub fn status(&self) -> StatusCode {
+        match self {
+            Self::Invalid(_) => StatusCode::BAD_REQUEST,
+            Self::Missing(_) => StatusCode::NOT_FOUND,
+            Self::Failed(_) => StatusCode::BAD_GATEWAY,
+        }
+    }
+}
+
+impl std::fmt::Display for HubError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Invalid(why) | Self::Missing(why) | Self::Failed(why)) = self;
+        out.write_str(why)
+    }
+}
+
+impl std::error::Error for HubError {}
+
+impl IntoResponse for HubError {
+    fn into_response(self) -> Response {
+        crate::json::error(self.status(), self.to_string())
+    }
+}
+
+impl From<HubError> for ModelError {
+    fn from(error: HubError) -> Self {
+        ModelError::new(error.status(), error.to_string())
     }
 }
 

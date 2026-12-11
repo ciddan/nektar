@@ -4152,7 +4152,7 @@ async fn a_repository_s_files_are_listed_grouped() {
         &PAGE,
     )
     .await;
-    assert_eq!(missing.status, 502);
+    assert_eq!(missing.status, 404);
     assert!(missing.text().contains("HF_TOKEN"), "{}", missing.text());
     let wrong = call(&nektar, "GET", "/llama/hf?repo=nothing", None, &PAGE).await;
     assert_eq!(wrong.status, 400);

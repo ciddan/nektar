@@ -208,11 +208,7 @@ impl HfPulls {
         if request.model.is_empty() {
             return Err(bad("Choose the model's file.".to_owned()));
         }
-        let entries = self
-            .hub
-            .tree(&repo, &request.revision)
-            .await
-            .map_err(|why| ModelError::new(StatusCode::BAD_GATEWAY, why))?;
+        let entries = self.hub.tree(&repo, &request.revision).await?;
         let files = plan(&entries, &request).map_err(bad)?;
 
         let partial = app.llama_models.partial_folder(&request.id);
@@ -621,7 +617,8 @@ impl Download {
                 .install_download(&id, name.as_deref(), source, &files)
         })
         .await
-        .map_err(|_| "Installing the model failed.".to_owned())??;
+        .map_err(|_| "Installing the model failed.".to_owned())?
+        .map_err(|why| why.to_string())?;
         if let Err(why) = crate::llama::apply_presets(&self.app).await {
             eprintln!("nektar: {why}");
         }
