@@ -33,6 +33,9 @@ export const host = (u: string): string => {
   }
 }
 
+/** A text field's value, or null when it's empty. */
+export const textOrNull = (value: string): string | null => value.trim() || null
+
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 /** Bytes in a GB, as memory is sold and as the server counts: 1024³, so a 16 GB card reads 16. */

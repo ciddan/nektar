@@ -254,12 +254,4 @@
     color: var(--ink-muted);
     font-size: 12.5px;
   }
-  .serve-problem {
-    margin: 0;
-    padding: 8px 12px;
-    border-radius: 10px;
-    background: var(--warn-tint);
-    color: var(--warn-text);
-    font-size: 13px;
-  }
 </style>

@@ -1,0 +1,72 @@
+<script lang="ts">
+  // Settings' "ComfyUI": where it answers, and how it and llama.cpp share the GPU. These are
+  // saved with llama.cpp's settings, so the card is there whenever the server has them.
+  import { hasLlamaCard, llamaServe, saveLlamaServe } from './llama-serve.svelte'
+  import { textOrNull } from './util'
+
+  const router = $derived(llamaServe.status)
+  const handOver = $derived(router?.settings.hand_over ?? false)
+
+  /** Saves the address; without one there is nothing to hand the GPU over to. */
+  function saveAddress(value: string) {
+    const comfyui = textOrNull(value)
+    void saveLlamaServe({ comfyui, hand_over: comfyui !== null && handOver })
+  }
+</script>
+
+{#if router}
+  <div class="card form" id="comfyui">
+    <h2 class="h2">ComfyUI</h2>
+    <!-- llama.cpp's card says what went wrong with a save, when it's shown -->
+    {#if llamaServe.error && !hasLlamaCard()}<p class="serve-problem">{llamaServe.error}</p>{/if}
+    <div class="field">
+      <label for="comfyui-url">Address <small>where it answers; Nektar's skills make pictures with it</small></label>
+      <input
+        id="comfyui-url"
+        class="input"
+        spellcheck="false"
+        placeholder="http://127.0.0.1:8188"
+        value={router.settings.comfyui ?? ''}
+        onchange={(e) => saveAddress(e.currentTarget.value)}
+      />
+    </div>
+    <div class="field">
+      <span>Sharing the GPU</span>
+      <div class="seg">
+        <button aria-pressed={!handOver} disabled={llamaServe.busy} onclick={() => saveLlamaServe({ hand_over: false })}
+          >Side by side</button
+        >
+        <button
+          aria-pressed={handOver}
+          disabled={llamaServe.busy || !router.settings.comfyui}
+          onclick={() => saveLlamaServe({ hand_over: true })}>Hand over</button
+        >
+      </div>
+      <small class="sub"
+        >{handOver
+          ? "One at a time: a ComfyUI workflow waits for the reply being written, then the model leaves the card; a chat waits for ComfyUI's work, then ComfyUI's models leave. ComfyUI needs Nektar's nektar_gpu extension."
+          : 'Both keep their models on the card, which has to hold them together.'}</small
+      >
+    </div>
+    <div class="field">
+      <span>Keep the prompt cache</span>
+      <div class="seg">
+        <button
+          aria-pressed={router.settings.keep_cache}
+          disabled={llamaServe.busy || !handOver}
+          onclick={() => saveLlamaServe({ keep_cache: true })}>On</button
+        >
+        <button
+          aria-pressed={!router.settings.keep_cache}
+          disabled={llamaServe.busy || !handOver}
+          onclick={() => saveLlamaServe({ keep_cache: false })}>Off</button
+        >
+      </div>
+      <small class="sub"
+        >{handOver
+          ? "While ComfyUI works, the chat's prompt cache waits on disk in Nektar's data folder, so a long chat goes on without reading its prompt again. It can take a few GB until the model loads again. Only for a llama-server Nektar runs."
+          : 'For handing the GPU over: side by side, the model keeps its cache on the card.'}</small
+      >
+    </div>
+  </div>
+{/if}

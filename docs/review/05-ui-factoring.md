@@ -38,6 +38,28 @@ script and markup.
 `send()` (line 81) would move with the composer. It is also worth splitting: it mixes "should
 this click stop instead", four reasons not to send with their messages, and the sending.
 
+### What was done
+
+`Chat.svelte` is the thread: the list of messages, the scrolling, the pictures shown large and
+the empty chat's pickers, in 152 lines of script and markup (it had 464).
+
+- [`UserMessage.svelte`](../../web/src/lib/UserMessage.svelte) is the user's message, built as
+  `AssistantMessage.svelte` is: what was attached, the text, the actions. Which message is being
+  edited stays with the thread, as only one is at a time; the message is told, and asks.
+- [`Composer.svelte`](../../web/src/lib/Composer.svelte) is the message box: the draft, the
+  options menu, the hint line, the file pickers, and files dropped or pasted. It tells the
+  thread that a message is on its way, and that one was held back for want of a model. The
+  button back to the thread's end is still the thread's, handed to the composer to place above
+  the box.
+- `send()` is three functions: `press()` (stop, or send), `whyNot()` (the four reasons, in
+  their order, each with its message) and `send()`.
+
+Nothing a user sees changed. The markup and class names are the same, so the browser tests pass
+as they were (147 in Chromium, 14 in the desktop app), and screenshots of 14 scenes at two
+widths (the empty chat, the options menu, a message with a document and a picture, the message
+being edited, the thread far from its end, Settings) are the same pixel for pixel before and
+after.
+
 ## 2. `Settings.svelte` has six cards inline and two extracted
 
 [`Settings.svelte`](../../web/src/views/Settings.svelte) renders General, Model, Connection,
@@ -49,6 +71,23 @@ Its script holds the derived state for all the inline ones: `serveState`, `serve
 Follow the pattern the two extracted cards set: `FlmServeCard`, `LlamaServeCard`, `ComfyCard`,
 `RemoteApiCard`, each with its own derived state beside its markup. The state modules they need
 already exist. `Settings.svelte` becomes a list of cards.
+
+### What was done
+
+The four cards are components in `web/src/lib`, each with its derived state beside its markup:
+`RemoteApiCard`, `FlmServeCard`, `LlamaServeCard` and `ComfyCard`. `Settings.svelte` holds
+General, Model, Connection and System, which are 20 to 55 lines each and have no state of their
+own beyond Connection's, and lists the six cards between them (177 lines of script and markup;
+it had 616).
+
+What the cards shared moved to where each can reach it: the words for a server's state
+(`serveStateText`, `runners.ts`), an empty field as null (`textOrNull`, `util.ts`), whether
+there is a llama.cpp card (`hasLlamaCard`, `llama-serve.svelte.ts`, which the ComfyUI card asks
+too), and the two styles for a warning and for a server's output (`controls.css`, in place of
+the copies in `Settings.svelte` and `WebSearchCard.svelte`).
+
+Still as it was: Settings loads the three runners' status when it opens, as its "Check again"
+button does, and the cards read it.
 
 ## 3. A turn's start is written four times
 

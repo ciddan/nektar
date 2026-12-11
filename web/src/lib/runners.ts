@@ -1,5 +1,6 @@
 // The model runners, as the page names them.
 import type { Runner } from './api'
+import type { ServeState } from './server-types'
 
 export interface RunnerInfo {
   /** the runner's own name */
@@ -22,3 +23,14 @@ export const RUNNERS: Record<Runner, RunnerInfo> = {
 
 /** A runner's names; FastFlowLM's when none is given, as before there were two. */
 export const runnerInfo = (runner?: Runner | null): RunnerInfo => RUNNERS[runner ?? 'flm']
+
+const SERVE_STATES: Record<ServeState, string> = {
+  starting: 'Starting…',
+  running: 'Running, started by Nektar',
+  external: 'Running, started outside Nektar',
+  failed: 'Stopped with an error',
+  stopped: 'Not running',
+}
+
+/** How a runner's server is, in words, for its card in Settings. */
+export const serveStateText = (state?: ServeState): string => SERVE_STATES[state ?? 'stopped']

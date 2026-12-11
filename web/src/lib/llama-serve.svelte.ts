@@ -13,6 +13,11 @@ export const llamaServe = $state({
   error: '',
 })
 
+/** Whether Settings has a llama.cpp card: for a llama-server Nektar can run, or one it uses as
+ * it is. */
+export const hasLlamaCard = (): boolean =>
+  !!llamaServe.status && (llamaServe.status.available || llamaServe.status.state === 'external')
+
 let checking: ReturnType<typeof setTimeout> | null = null
 
 export async function loadLlamaServe() {

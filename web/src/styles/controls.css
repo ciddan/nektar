@@ -517,6 +517,26 @@
   outline: 0;
   border-color: var(--accent);
 }
+/* Settings' cards: what went wrong with a save, and a server's last output. Within a card, so
+   that a field's small print can be one. */
+.card .serve-problem {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--warn-tint);
+  color: var(--warn-text);
+  font-size: 13px;
+}
+.card .serve-error {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--code-bg);
+  color: var(--ink-soft);
+  font: 12px/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 /* shown, and set elsewhere: its text can still be selected and copied */
 .input[readonly] {
   background: var(--surface-2);
