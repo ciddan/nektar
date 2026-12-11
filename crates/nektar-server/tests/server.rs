@@ -901,6 +901,8 @@ struct ComfyState {
     prompts: Vec<Value>,
     /// a job queued stays in the queue
     hold: bool,
+    /// the websocket tells the last job's node and steps
+    progress: bool,
     /// what was taken off the queue, and interrupted
     deleted: Vec<Value>,
     interrupted: Vec<Value>,
@@ -971,6 +973,12 @@ impl FakeComfy {
             )
             .route("/view", get(|| async { png_header() }))
             .route(
+                "/ws",
+                get(|ws: axum::extract::ws::WebSocketUpgrade, State(comfy): State<Self>| async move {
+                    ws.on_upgrade(move |socket| comfy.tell_progress(socket))
+                }),
+            )
+            .route(
                 "/interrupt",
                 post(|State(comfy): State<Self>, body: String| async move {
                     let body: Value = serde_json::from_str(&body).unwrap();
@@ -1007,6 +1015,29 @@ impl FakeComfy {
             axum::serve(listener, app).await.unwrap();
         });
         (comfy, task)
+    }
+
+    /// Once `progress` is set and a job is queued: that the job is on node 6, and 3 of its 20
+    /// steps are done.
+    async fn tell_progress(self, mut socket: axum::extract::ws::WebSocket) {
+        use axum::extract::ws::Message;
+        let job = loop {
+            let jobs = {
+                let state = self.state.lock().unwrap();
+                state.prompts.len() * usize::from(state.progress)
+            };
+            if jobs > 0 {
+                break format!("job-{jobs}");
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        for message in [
+            json!({"type": "executing", "data": {"node": "6", "prompt_id": job}}),
+            json!({"type": "progress", "data": {"value": 3, "max": 20, "node": "6", "prompt_id": job}}),
+        ] {
+            let _ = socket.send(Message::Text(message.to_string().into())).await;
+        }
+        while let Some(Ok(_)) = socket.recv().await {}
     }
 
     fn set_busy(&self, busy: bool, vram: u64) {
@@ -6236,11 +6267,51 @@ async fn stopping_the_reply_takes_the_picture_off_comfyui_s_queue() {
     }
     assert_eq!(queued["steps"][0]["state"], "queued", "{queued}");
 
+    // running, as ComfyUI's websocket tells: the node by its title, and its steps
+    comfy.state.lock().unwrap().progress = true;
+    for _ in 0..100 {
+        if saved_message(&nektar, "chat", "r1").await["steps"][0]["node"] == "Positive" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
     let stopped = call(&nektar, "POST", &format!("/turns/{turn}/stop"), None, &PAGE).await;
     assert_eq!(stopped.status, 204);
     let reply = finished_reply(&nektar, "chat", "r1").await;
     assert_eq!(reply["finish"], "aborted");
     assert_eq!(reply["steps"][0]["state"], "stopped");
+    assert_eq!(
+        reply["steps"][0].get("node"),
+        None,
+        "what no longer holds is gone"
+    );
+    let events = call(
+        &nektar,
+        "GET",
+        &format!("/turns/{turn}/events"),
+        None,
+        &PAGE,
+    )
+    .await;
+    let steps: Vec<Value> = turn_events(&events)
+        .into_iter()
+        .filter_map(|(_, e)| {
+            e["fields"]["steps"][0]
+                .as_object()
+                .cloned()
+                .map(Value::Object)
+        })
+        .collect();
+    let running = steps
+        .iter()
+        .find(|s| s["progress"] == json!([3, 20]))
+        .unwrap();
+    assert_eq!(
+        (&running["state"], &running["node"], running.get("ahead")),
+        (&json!("running"), &json!("Positive"), None),
+        "{running}"
+    );
     let state = comfy.state.lock().unwrap();
     assert_eq!(state.deleted, [json!({"delete": ["job-1"]})]);
     assert!(state.interrupted.is_empty());

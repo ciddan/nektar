@@ -93,6 +93,9 @@ export interface ImageStep {
   state: 'run' | 'queued' | 'running' | 'ok' | 'err' | 'stopped'
   /** jobs ahead of it in ComfyUI's queue */
   ahead?: number
+  /** while it runs, as ComfyUI tells: the node it is on, and that node's steps done, of all */
+  node?: string
+  progress?: [number, number]
   /** when ComfyUI was given the job, in ms */
   started?: number
   /** how long it took, from then */

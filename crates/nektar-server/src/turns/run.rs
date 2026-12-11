@@ -1167,6 +1167,14 @@ async fn generate_image(
     reply.save().await;
     reply.phase("generating");
     let started = Instant::now();
+    // what ComfyUI says of the job as it runs: the node, and the sampler's steps
+    let mut following = match app.comfy.follow(base, &reply.message.id).await {
+        Ok(following) => Some(following),
+        Err(why) => {
+            eprintln!("nektar: following the picture's progress: {why}");
+            None
+        }
+    };
     let id = match app
         .comfy
         .submit(base, &filled.graph, &reply.message.id)
@@ -1187,27 +1195,52 @@ async fn generate_image(
             made = &mut waiting => break made,
             Some(state) = rx.recv() => {
                 match state {
+                    // (the websocket said it is running: a poll from before can't say otherwise)
+                    JobState::Queued { .. } if step.get("node").is_some() => continue,
                     JobState::Queued { ahead } => {
                         step["state"] = json!("queued");
                         step["ahead"] = json!(ahead);
                     }
                     _ => {
                         step["state"] = json!("running");
-                        step.as_object_mut().expect("an object").remove("ahead");
+                        forget(&mut step, &["ahead"]);
                     }
                 }
                 set_step(reply, at, &step);
                 reply.save().await;
             }
+            Some((job, progress)) = next_progress(&mut following) => {
+                if job != id {
+                    continue;
+                }
+                step["state"] = json!("running");
+                forget(&mut step, &["ahead"]);
+                match progress {
+                    comfy::Progress::Node(node) => {
+                        step["node"] = json!(comfy::node_name(&filled.graph, &node));
+                        forget(&mut step, &["progress"]);
+                    }
+                    comfy::Progress::Steps { done, of } => step["progress"] = json!([done, of]),
+                }
+                set_step(reply, at, &step);
+                // a node is news to a page that reloads; a step of one is soon old
+                if step.get("progress").is_none() {
+                    reply.save().await;
+                } else {
+                    reply.save_in_time().await;
+                }
+            }
             _ = stopped(stop) => {
                 app.comfy.cancel(base, &id).await;
                 step["state"] = json!("stopped");
-                step.as_object_mut().expect("an object").remove("ahead");
+                forget(&mut step, &["ahead", "node", "progress"]);
                 set_step(reply, at, &step);
                 return Err(Stopped::ByUser);
             }
         }
     };
+    drop(following);
+    forget(&mut step, &["ahead", "node", "progress"]);
     let made = match made {
         Ok(made) => made,
         Err(why) => return Ok(failed(reply, at, step, why)),
@@ -1268,6 +1301,28 @@ async fn generate_image(
         }
     );
     Ok((answer, hashes))
+}
+
+/// What ComfyUI's websocket says next, if it is open; never, once it has closed.
+async fn next_progress(
+    following: &mut Option<comfy::Following>,
+) -> Option<(String, comfy::Progress)> {
+    if let Some(open) = following {
+        if let Some(event) = open.next().await {
+            return Some(event);
+        }
+        *following = None;
+    }
+    std::future::pending().await
+}
+
+/// Takes fields off a step that no longer hold.
+fn forget(step: &mut Value, fields: &[&str]) {
+    if let Some(step) = step.as_object_mut() {
+        for field in fields {
+            step.remove(*field);
+        }
+    }
 }
 
 /// Sets the reply's step `at`.

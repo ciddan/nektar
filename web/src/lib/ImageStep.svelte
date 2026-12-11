@@ -18,6 +18,7 @@
   })
   const sofar = $derived(step.started === undefined ? 0 : Math.max(0, Math.round((now - step.started) / 1000)))
 
+  const steps = $derived(step.progress ? `step ${step.progress[0]} of ${step.progress[1]}` : '')
   const count = $derived(step.pictures?.length ?? 0)
   const made = $derived(count === 1 ? 'a picture' : `${count} pictures`)
   const verb = $derived(
@@ -35,7 +36,7 @@
         ? `queued, ${step.ahead} ahead`
         : 'queued'
       : step.state === 'running'
-        ? `generating · ${sofar} s`
+        ? [step.node ?? 'generating', steps, `${sofar} s`].filter(Boolean).join(' · ')
         : step.state === 'ok'
           ? `${step.seconds ?? 0} s`
           : step.state === 'err'
@@ -54,6 +55,18 @@
       <span class="dots"><i></i><i></i><i></i></span>
     {/if}
     <small>{ending}</small>
+    <!-- the bar first: the chevron stays the line's last child -->
+    {#if step.state === 'running' && step.progress && live}
+      <span
+        class="bar"
+        role="progressbar"
+        aria-label="Steps of {step.node ?? 'the picture'}"
+        aria-valuemin={0}
+        aria-valuemax={step.progress[1]}
+        aria-valuenow={step.progress[0]}
+        ><span style:width="{(100 * step.progress[0]) / Math.max(1, step.progress[1])}%"></span></span
+      >
+    {/if}
     <Icon name="chev" size="sm" />
   </summary>
   <div class="img__body">
@@ -85,6 +98,7 @@
     border-color: color-mix(in srgb, var(--del) 45%, var(--line));
   }
   .img > summary {
+    position: relative;
     list-style: none;
     display: flex;
     align-items: center;
@@ -99,6 +113,28 @@
   }
   .img > summary:hover {
     color: var(--ink);
+  }
+  /* the steps done, along the line's foot */
+  .bar {
+    position: absolute;
+    left: 13px;
+    right: 13px;
+    bottom: 0;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--line-soft);
+    overflow: hidden;
+  }
+  .bar > span {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    transition: width 0.3s ease;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .bar > span {
+      transition: none;
+    }
   }
   .img b {
     color: var(--ink-soft);

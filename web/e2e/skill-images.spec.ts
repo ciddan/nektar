@@ -1,6 +1,8 @@
 // Pictures the model makes with a ComfyUI workflow a skill carries (generate_image): the step in
 // the reply, the pictures with it, and Stop taking the job off ComfyUI's queue.
+import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
+import type { Duplex } from 'node:stream'
 import { expect, test } from './fixtures'
 import { TEXT_MODEL, chooseModel, lastReply, png, send, storeRequest } from './helpers'
 
@@ -17,10 +19,22 @@ const WORKFLOW = {
   },
 }
 
-/** A stand-in ComfyUI that runs jobs: each is done at once, unless `hold` keeps it queued. */
+/** A websocket text frame, as a server sends it. */
+function textFrame(text: string): Buffer {
+  const payload = Buffer.from(text)
+  const head =
+    payload.length < 126
+      ? Buffer.from([0x81, payload.length])
+      : Buffer.from([0x81, 126, payload.length >> 8, payload.length & 0xff])
+  return Buffer.concat([head, payload])
+}
+
+/** A stand-in ComfyUI that runs jobs: each is done at once, unless `hold` keeps it queued; with
+ * `progress`, its websocket tells that the last job is on node 6, 3 of its 20 steps done. */
 async function fakeComfy() {
   const comfy = {
     hold: false,
+    progress: false,
     prompts: [] as { prompt: unknown; client_id: string }[],
     deleted: [] as unknown[],
     url: '',
@@ -67,11 +81,38 @@ async function fakeComfy() {
       }
     })
   })
+  const sockets: Duplex[] = []
+  server.on('upgrade', (req, socket: Duplex) => {
+    sockets.push(socket)
+    const key = req.headers['sec-websocket-key'] ?? ''
+    const accept = createHash('sha1')
+      .update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
+      .digest('base64')
+    socket.write(
+      'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
+        `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    )
+    const tell = setInterval(() => {
+      if (!comfy.progress || !comfy.prompts.length) return
+      clearInterval(tell)
+      const job = `job-${comfy.prompts.length}`
+      socket.write(
+        textFrame(JSON.stringify({ type: 'executing', data: { node: '6', prompt_id: job } })),
+      )
+      const steps = { value: 3, max: 20, node: '6', prompt_id: job }
+      socket.write(textFrame(JSON.stringify({ type: 'progress', data: steps })))
+    }, 20)
+    socket.on('close', () => clearInterval(tell))
+    socket.on('error', () => clearInterval(tell))
+  })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('no address')
   comfy.url = `http://127.0.0.1:${address.port}`
-  comfy.close = () => server.close()
+  comfy.close = () => {
+    for (const socket of sockets) socket.destroy()
+    server.close()
+  }
   return comfy
 }
 
@@ -165,9 +206,14 @@ test('Stop takes the picture being made off ComfyUI’s queue', async ({ page, a
   await expect(step.locator('summary')).toContainText('Makes a picture with portrait.json')
   await expect(step.locator('summary small')).toHaveText('queued')
   await expect(page.locator('header.top')).toContainText('Making a picture')
+  // as ComfyUI's websocket tells: the node by its title, its steps, and a bar of them
+  comfy.progress = true
+  await expect(step.locator('summary small')).toHaveText(/^Positive · step 3 of 20 · \d+ s$/)
+  await expect(step.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '3')
   await page.getByRole('button', { name: 'Stop' }).click()
 
   await expect(step.locator('summary')).toContainText('Stopped making a picture')
+  await expect(step.getByRole('progressbar')).toHaveCount(0)
   await expect.poll(() => comfy.deleted).toEqual([{ delete: ['job-1'] }])
   await step.locator('summary').click()
   await expect(step).toContainText('No slots set')

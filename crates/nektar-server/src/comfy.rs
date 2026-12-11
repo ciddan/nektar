@@ -529,6 +529,72 @@ pub enum JobState {
     Done,
 }
 
+/// What ComfyUI says of a job as it runs, over its websocket.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Progress {
+    /// it started on a node, by its id in the graph
+    Node(String),
+    /// the node's steps (a sampler's), so many of so many
+    Steps { done: u64, of: u64 },
+}
+
+/// ComfyUI's websocket, as it tells what its jobs are doing: each job's id with what it did.
+/// The connection closes when this goes.
+pub struct Following {
+    events: tokio::sync::mpsc::UnboundedReceiver<(String, Progress)>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Following {
+    /// What a job did next; None once the websocket has closed.
+    pub async fn next(&mut self) -> Option<(String, Progress)> {
+        self.events.recv().await
+    }
+}
+
+impl Drop for Following {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// What a websocket message from ComfyUI says of a job, if it says anything Nektar shows.
+fn progress_of(message: &str) -> Option<(String, Progress)> {
+    let message: Value = serde_json::from_str(message).ok()?;
+    let data = &message["data"];
+    let job = data["prompt_id"].as_str()?.to_owned();
+    let progress = match message["type"].as_str()? {
+        "executing" => Progress::Node(data["node"].as_str()?.to_owned()),
+        "progress" => Progress::Steps {
+            done: data["value"].as_u64()?,
+            of: data["max"].as_u64()?,
+        },
+        _ => return None,
+    };
+    Some((job, progress))
+}
+
+/// A node's name as the step shows it: its title without the slots' marks, else its class.
+pub fn node_name(graph: &Map<String, Value>, id: &str) -> String {
+    let Some(node) = graph.get(id) else {
+        return id.to_owned();
+    };
+    let title: Vec<&str> = node["_meta"]["title"]
+        .as_str()
+        .unwrap_or("")
+        .split_whitespace()
+        .filter(|word| !word.starts_with('@'))
+        .collect();
+    if title.is_empty() {
+        node["class_type"].as_str().unwrap_or(id).to_owned()
+    } else {
+        title.join(" ")
+    }
+}
+
+/// How long the websocket may take to open: without it, a job is only polled.
+const CONNECT_LIMIT: Duration = Duration::from_secs(5);
+
 /// A picture a job made, as ComfyUI keeps it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Made {
@@ -537,8 +603,8 @@ pub struct Made {
 }
 
 /// ComfyUI, as the server asks it: what it has, and the jobs it runs. Only these paths are asked:
-/// `/object_info`, `/prompt`, `/queue`, `/history/{id}`, `/view` and `/interrupt`; the address
-/// is the one in the settings, never the model's.
+/// `/object_info`, `/prompt`, `/queue`, `/history/{id}`, `/view`, `/interrupt` and the websocket
+/// `/ws`; the address is the one in the settings, never the model's.
 pub struct Comfy {
     client: reqwest::Client,
     /// `/object_info`, by the address it came from, and when
@@ -569,6 +635,41 @@ impl Comfy {
         let info = Arc::new(self.get(base, "/object_info").await?);
         *self.info.lock().unwrap() = Some((base.to_owned(), Instant::now(), info.clone()));
         Ok(info)
+    }
+
+    /// Follows what ComfyUI tells `client_id` of its jobs, over its websocket: opened before the
+    /// job is queued, so nothing is missed.
+    pub async fn follow(&self, base: &str, client_id: &str) -> Result<Following, String> {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::Message;
+        let mut address = reqwest::Url::parse(&url(base, "/ws")).map_err(|e| e.to_string())?;
+        let scheme = if address.scheme() == "https" {
+            "wss"
+        } else {
+            "ws"
+        };
+        address
+            .set_scheme(scheme)
+            .map_err(|()| "ComfyUI's address can't take a websocket".to_owned())?;
+        address.query_pairs_mut().append_pair("clientId", client_id);
+        let connecting = tokio_tungstenite::connect_async(address.as_str());
+        let (mut socket, _) = tokio::time::timeout(CONNECT_LIMIT, connecting)
+            .await
+            .map_err(|_| "ComfyUI's websocket didn't open".to_owned())?
+            .map_err(|e| format!("ComfyUI's websocket didn't open: {e}"))?;
+        let (tx, events) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(async move {
+            while let Some(Ok(message)) = socket.next().await {
+                // binary messages are previews of the pictures being made
+                if let Message::Text(text) = message
+                    && let Some(event) = progress_of(&text)
+                    && tx.send(event).is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Ok(Following { events, task })
     }
 
     /// Queues `graph`; answers the job's id, or ComfyUI's reasons for refusing it.
@@ -1148,12 +1249,94 @@ mod tests {
                         fake.state.lock().unwrap().interrupted.push(body);
                     }),
                 )
+                .route(
+                    "/ws",
+                    get(|ws: axum::extract::ws::WebSocketUpgrade,
+                         Query(query): Query<std::collections::HashMap<String, String>>| async move {
+                        ws.on_upgrade(move |socket| tell_progress(socket, query["clientId"].clone()))
+                    }),
+                )
                 .with_state(fake.clone());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
             tokio::spawn(async move { axum::serve(listener, app).await });
             (fake, url)
         }
+    }
+
+    /// What the stand-in's websocket tells a client: another client's job, a preview, then its
+    /// own job's nodes and steps, and the end.
+    async fn tell_progress(mut socket: axum::extract::ws::WebSocket, client: String) {
+        use axum::extract::ws::Message;
+        let messages = [
+            json!({"type": "status", "data": {"status": {"exec_info": {"queue_remaining": 1}}, "sid": client}}),
+            json!({"type": "executing", "data": {"node": "3", "prompt_id": "other"}}),
+            json!({"type": "executing", "data": {"node": "6", "prompt_id": "job-1"}}),
+            json!({"type": "executing", "data": {"node": "3", "prompt_id": "job-1"}}),
+            json!({"type": "progress", "data": {"value": 1, "max": 20, "node": "3", "prompt_id": "job-1"}}),
+            json!({"type": "progress", "data": {"value": 2, "max": 20, "node": "3", "prompt_id": "job-1"}}),
+            json!({"type": "executing", "data": {"node": null, "prompt_id": "job-1"}}),
+        ];
+        let _ = socket.send(Message::Binary(vec![0, 0, 0, 1].into())).await;
+        for message in messages {
+            if socket
+                .send(Message::Text(message.to_string().into()))
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+        while let Some(Ok(_)) = socket.recv().await {}
+    }
+
+    #[test]
+    fn a_node_is_named_by_its_title_without_the_slots_marks() {
+        let graph = portrait();
+        let graph = graph.as_object().unwrap();
+        let names: Vec<String> = ["6", "3", "7", "4", "nine"]
+            .iter()
+            .map(|id| node_name(graph, id))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Positive",
+                "Sampler",
+                "CLIPTextEncode",
+                "Load Checkpoint",
+                "nine"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn comfyui_s_websocket_tells_a_job_s_nodes_and_steps() {
+        let (_fake, base) = Fake::start(false).await;
+        let mut following = fast().follow(&base, "reply-1").await.unwrap();
+        let mut events = Vec::new();
+        while events.len() < 5 {
+            events.push(following.next().await.unwrap());
+        }
+        let job = |progress| ("job-1".to_owned(), progress);
+        assert_eq!(
+            events,
+            [
+                ("other".to_owned(), Progress::Node("3".into())),
+                job(Progress::Node("6".into())),
+                job(Progress::Node("3".into())),
+                job(Progress::Steps { done: 1, of: 20 }),
+                job(Progress::Steps { done: 2, of: 20 }),
+            ]
+        );
+
+        // nothing answers: it says so, and the job is only polled
+        let why = fast()
+            .follow("http://127.0.0.1:9", "reply-1")
+            .await
+            .err()
+            .unwrap();
+        assert!(why.starts_with("ComfyUI's websocket didn't open"), "{why}");
     }
 
     fn fast() -> Comfy {

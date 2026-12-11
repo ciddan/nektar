@@ -28,7 +28,10 @@ tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "process", "signal", "time", "sync", "fs"] }
 toml_edit = "0.25.21"
 url = "2.5.9"
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
 
 [dev-dependencies]
 fake-flm = { path = "../fake-flm" }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time"] }
+# the stand-in ComfyUI's websocket
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "ws"] }
