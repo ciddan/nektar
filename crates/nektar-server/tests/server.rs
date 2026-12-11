@@ -4719,6 +4719,69 @@ async fn store_picture_is_cached_and_expanded_only_for_a_page_chat() {
 }
 
 #[tokio::test]
+async fn a_large_picture_is_shown_and_sent_to_a_model_as_its_preview() {
+    let nektar = nektar().await;
+    // a noisy PNG of 1600×900, megabytes as ComfyUI's are
+    let mut seed = 9u32;
+    let noisy = image::RgbImage::from_fn(1600, 900, |_, _| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        let [a, b, c, _] = seed.to_le_bytes();
+        image::Rgb([a, b, c])
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    noisy.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let png = png.into_inner();
+    let headers = [PAGE[0], ("Content-Type", "image/png")];
+    let upload = call_raw(&nektar, "POST", "/store/attachments", Some(&png), &headers).await;
+    let hash = upload.json()["hash"].as_str().unwrap().to_owned();
+
+    // for the page: a JPEG 1280 wide, never changing, only for the page
+    let path = format!("/store/attachments/{hash}/preview");
+    assert_eq!(call(&nektar, "GET", &path, None, &[]).await.status, 403);
+    let preview = call(&nektar, "GET", &path, None, &PAGE).await;
+    assert_eq!(preview.status, 200);
+    assert_eq!(preview.header("Content-Type"), Some("image/jpeg"));
+    assert!(
+        preview
+            .header("Cache-Control")
+            .unwrap()
+            .contains("immutable")
+    );
+    let read = image::load_from_memory(&preview.body).unwrap();
+    assert_eq!((read.width(), read.height()), (1280, 720));
+    assert!(preview.body.len() < png.len() / 2);
+    // the original stays as it was, to enlarge and save
+    let original = call(
+        &nektar,
+        "GET",
+        &format!("/store/attachments/{hash}"),
+        None,
+        &PAGE,
+    )
+    .await;
+    assert_eq!(original.body, png);
+
+    // and the model is sent the preview, not megabytes again with every message
+    let body = with(
+        chat_body("look"),
+        json!({"messages": [{"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": format!("/store/attachments/{hash}")}}
+        ]}]}),
+    );
+    let reply = call(&nektar, "POST", "/v1/chat/completions", Some(body), &PAGE).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    let sent = nektar.flm.last().unwrap();
+    let url = sent["messages"][0]["content"][0]["image_url"]["url"]
+        .as_str()
+        .unwrap();
+    use base64::Engine as _;
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(url.strip_prefix("data:image/jpeg;base64,").unwrap())
+        .unwrap();
+    assert_eq!(data, preview.body);
+}
+
+#[tokio::test]
 async fn a_stored_picture_reaches_a_llama_cpp_model_as_data() {
     let (nektar, llama) = nektar_with_llama(Options::default()).await;
     let headers = [PAGE[0], ("Content-Type", "image/png")];

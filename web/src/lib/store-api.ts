@@ -40,13 +40,18 @@ export const putConversation = (conv: ConvSummary & { leaf?: string | null }) =>
 export const putMessage = (id: string, message: Msg) =>
   write(messagePath(id, message.id), 'PUT', message)
 
-export const removeMessage = (id: string, message: string) =>
-  write(messagePath(id, message), 'DELETE')
+export async function removeMessage(id: string, message: string) {
+  await write(messagePath(id, message), 'DELETE')
+  await forgetKept()
+}
 
 export const putReasoningOpen = (id: string, message: string, thinkOpen: boolean) =>
   write(messagePath(id, message), 'PATCH', { thinkOpen })
 
-export const removeConversation = (id: string) => write(conversationPath(id), 'DELETE')
+export async function removeConversation(id: string) {
+  await write(conversationPath(id), 'DELETE')
+  await forgetKept()
+}
 
 /** What the server copies into a new conversation, `into`: the branch to `leaf`, up to
  * `message` or from it on. A fork from a message starts with `summary`, when there is one. */
@@ -148,5 +153,43 @@ export interface Recognized {
 export const recognize = async (hash: string): Promise<Recognized> =>
   (await request(attachmentPath(hash) + '/recognized')).json()
 
-export const getPicture = async (hash: string, signal?: AbortSignal): Promise<Blob> =>
-  (await request(attachmentPath(hash), { signal })).blob()
+/** Stored files the browser keeps: its HTTP cache won't keep one of megabytes, as ComfyUI's
+ * pictures are, and Cache Storage keeps any size (on https or this machine, where it exists). A
+ * file's address is its hash, so a kept one is never stale. */
+const KEPT = 'nektar-files'
+/** the most files kept; the oldest go first */
+const MOST_KEPT = 200
+
+async function keptFile(path: string, signal?: AbortSignal): Promise<Blob> {
+  const cache = 'caches' in globalThis ? await caches.open(KEPT).catch(() => null) : null
+  const kept = await cache?.match(path)
+  if (kept) return kept.blob()
+  const response = await request(path, { signal })
+  if (cache) void keep(cache, path, response.clone())
+  return response.blob()
+}
+
+async function keep(cache: Cache, path: string, response: Response) {
+  try {
+    await cache.put(path, response)
+    const keys = await cache.keys()
+    for (const old of keys.slice(0, Math.max(0, keys.length - MOST_KEPT))) await cache.delete(old)
+  } catch {
+    // a full or closed store: the file is fetched again next time
+  }
+}
+
+/** Forgets the files kept, as a conversation or a message goes: what is still shown is fetched
+ * again, and a deleted picture doesn't stay in the browser. */
+async function forgetKept() {
+  if ('caches' in globalThis) await caches.delete(KEPT).catch(() => false)
+}
+
+/** A stored file as it is: a picture to enlarge or save. */
+export const getPicture = (hash: string, signal?: AbortSignal): Promise<Blob> =>
+  keptFile(attachmentPath(hash), signal)
+
+/** A stored picture as a reply shows it: a JPEG at most 1280 pixels wide, or the picture itself
+ * when it is small already (store_routes.rs, `preview`). */
+export const getPreview = (hash: string, signal?: AbortSignal): Promise<Blob> =>
+  keptFile(attachmentPath(hash) + '/preview', signal)

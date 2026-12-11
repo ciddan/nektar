@@ -3,7 +3,7 @@
   import { docLabel, remove } from './attachments.svelte'
   import { composer } from './drafts.svelte'
   import Icon from './Icon.svelte'
-  import { storedImage } from './stored-image'
+  import { storedPreview } from './stored-image'
 
   const short = (name: string, max: number) => (name.length > max ? name.slice(0, max - 1) + '…' : name)
   const attachments = $derived(composer.draft)
@@ -19,7 +19,7 @@
     {/each}
     {#each attachments.images as image (image.id)}
       <span class="cchip" title={image.name}>
-        <img class="thumb" use:storedImage={image.hash} alt="" />{short(image.name, 28)}
+        <img class="thumb" use:storedPreview={image.hash} alt="" />{short(image.name, 28)}
         <button title="Remove the image" onclick={() => remove(image.id)}><Icon name="x" size="xs" /></button>
       </span>
     {/each}

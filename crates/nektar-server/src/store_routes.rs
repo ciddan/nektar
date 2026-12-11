@@ -51,6 +51,7 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         .route("/attachments", post(upload))
         .route("/attachments/{hash}", get(attachment))
         .route("/attachments/{hash}/recognized", get(recognized))
+        .route("/attachments/{hash}/preview", get(preview))
         .route("/files", post(upload_file))
         .route(
             "/drafts/{id}",
@@ -370,10 +371,24 @@ fn plain_mime(mime: &str) -> bool {
 }
 
 async fn attachment(State(app): State<Arc<App>>, Path(hash): Path<String>) -> Response {
-    let (mime, bytes) = match app.store.run(move |store| store.attachment(&hash)).await {
-        Ok(picture) => picture,
-        Err(error) => return failure(error),
-    };
+    match app.store.run(move |store| store.attachment(&hash)).await {
+        Ok((mime, bytes)) => stored_file(mime, bytes),
+        Err(error) => failure(error),
+    }
+}
+
+/// A picture as the page shows it in a reply: a preview a browser keeps in its cache, made once
+/// (`Store::preview`), or the file itself when it is small or not a picture Nektar resizes.
+async fn preview(State(app): State<Arc<App>>, Path(hash): Path<String>) -> Response {
+    match app.store.run(move |store| store.preview(&hash)).await {
+        Ok((mime, bytes)) => stored_file(mime, bytes),
+        Err(error) => failure(error),
+    }
+}
+
+/// A stored file's bytes: never changing, as its address is its hash; shown when it is a picture,
+/// else only to save.
+fn stored_file(mime: String, bytes: Vec<u8>) -> Response {
     let picture = PICTURE_TYPES.contains(&mime.as_str());
     let Ok(mime) = HeaderValue::from_str(&mime) else {
         return reply(

@@ -1,7 +1,19 @@
-import { getPicture } from './store-api'
+import { getPicture, getPreview } from './store-api'
 
-/** Loads a guarded attachment for an img element and releases its browser URL with the element. */
-export function storedImage(node: HTMLImageElement, initial: string | undefined) {
+/** Loads a guarded attachment for an img element, as it is, and releases its browser URL with the
+ * element: for a picture shown large. */
+export const storedImage = (node: HTMLImageElement, initial: string | undefined) =>
+  showStored(node, initial, getPicture)
+
+/** As `storedImage`, the picture's preview: for a picture shown a few hundred pixels wide. */
+export const storedPreview = (node: HTMLImageElement, initial: string | undefined) =>
+  showStored(node, initial, getPreview)
+
+function showStored(
+  node: HTMLImageElement,
+  initial: string | undefined,
+  get: (hash: string, signal: AbortSignal) => Promise<Blob>,
+) {
   let dispose: (() => void) | undefined
   function update(hash: string | undefined) {
     dispose?.()
@@ -15,7 +27,7 @@ export function storedImage(node: HTMLImageElement, initial: string | undefined)
       controller.abort()
       if (url) URL.revokeObjectURL(url)
     }
-    void getPicture(hash, controller.signal)
+    void get(hash, controller.signal)
       .then((picture) => {
         if (controller.signal.aborted) return
         url = URL.createObjectURL(picture)

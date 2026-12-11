@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
+use crate::preview;
+
 /// The migrations, in migrations/, each taking the store from one version to the next: the
 /// first makes version 1 of an empty database. SQLite's `user_version` holds the version a store
 /// is at, and opening it runs the ones it hasn't had, in one transaction. A migration, once
@@ -68,6 +70,8 @@ type Result<T> = std::result::Result<T, Error>;
 pub struct Store {
     database: PathBuf,
     attachments: PathBuf,
+    /// smaller copies of the pictures in `attachments`, by the same hash, made when first asked for
+    previews: PathBuf,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -370,9 +374,12 @@ impl Store {
             builder.mode(0o700);
         }
         builder.create(&attachments)?;
+        let previews = dir.join("previews");
+        builder.create(&previews)?;
         let store = Self {
             database: dir.join("nektar.db"),
             attachments,
+            previews,
         };
         let mut db = store.connect()?;
         store.back_up_before_migrating(&db)?;
@@ -1081,6 +1088,10 @@ impl Store {
                     eprintln!("nektar: could not remove attachment {hash}: {error}");
                     continue;
                 }
+                // its preview, if it had one: made again if the picture comes back
+                if valid_hash(&hash) && !Self::has_attachment(&tx, &hash)? {
+                    let _ = fs::remove_file(self.previews.join(&hash));
+                }
                 tx.execute("DELETE FROM attachment_deletions WHERE hash = ?1", [&hash])?;
             }
             tx.commit()?;
@@ -1152,6 +1163,37 @@ impl Store {
             }
         })?;
         Ok((mime, bytes))
+    }
+
+    /// A picture to show at a few hundred pixels: its preview, made once and kept, or the
+    /// picture itself when it is small or of a type Nektar doesn't resize ([`preview::make`]).
+    pub fn preview(&self, hash: &str) -> Result<(String, Vec<u8>)> {
+        if valid_hash(hash)
+            && let Ok(bytes) = fs::read(self.previews.join(hash))
+        {
+            return Ok((preview::mime_of(&bytes).to_owned(), bytes));
+        }
+        let (mime, bytes) = self.attachment(hash)?;
+        match preview::make(&mime, &bytes) {
+            Ok(Some((mime, smaller))) => {
+                // written whole, then put in place: a second request never reads half a file
+                let path = self.previews.join(hash);
+                let partial = path.with_extension(format!("{}.part", std::process::id()));
+                if let Err(error) =
+                    fs::write(&partial, &smaller).and_then(|()| fs::rename(&partial, &path))
+                {
+                    eprintln!("nektar: could not keep the preview of {hash}: {error}");
+                    let _ = fs::remove_file(&partial);
+                }
+                Ok((mime.to_owned(), smaller))
+            }
+            Ok(None) => Ok((mime, bytes)),
+            // a picture Nektar can't read is shown as it is, for the browser to try
+            Err(error) => {
+                eprintln!("nektar: no preview of {hash}: {error}");
+                Ok((mime, bytes))
+            }
+        }
     }
 
     pub fn prompts(&self) -> Result<Vec<Prompt>> {
@@ -1918,6 +1960,53 @@ mod tests {
         assert!(!reopened.attachments.join(&abandoned).exists());
         assert_eq!(reopened.attachment(&sent).unwrap().1, b"sent long ago");
         assert_eq!(reopened.attachment(&fresh).unwrap().1, b"being written");
+    }
+
+    #[test]
+    fn a_large_picture_s_preview_is_made_once_and_goes_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        // a noisy PNG, as large as a photograph: ComfyUI's are megabytes
+        let mut seed = 5u32;
+        let noisy = image::RgbImage::from_fn(1600, 900, |_, _| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            let [a, b, c, _] = seed.to_le_bytes();
+            image::Rgb([a, b, c])
+        });
+        let mut png = io::Cursor::new(Vec::new());
+        noisy.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let hash = store.upload("image/png", png.get_ref()).unwrap();
+
+        let (mime, preview) = store.preview(&hash).unwrap();
+        assert_eq!(mime, "image/jpeg");
+        assert!(preview.len() < png.get_ref().len() / 2);
+        let kept = store.previews.join(&hash);
+        assert_eq!(fs::read(&kept).unwrap(), preview);
+        // the kept one is read, not made again
+        fs::write(&kept, b"\xff\xd8 the kept preview").unwrap();
+        assert_eq!(
+            store.preview(&hash).unwrap().1,
+            b"\xff\xd8 the kept preview"
+        );
+        // a small picture is its own, and nothing is kept for it
+        let small = store.upload("image/jpeg", b"a small picture").unwrap();
+        assert_eq!(
+            store.preview(&small).unwrap(),
+            ("image/jpeg".into(), b"a small picture".to_vec())
+        );
+        assert!(!store.previews.join(&small).exists());
+
+        // no message names the picture, and a day has gone: its preview goes with it
+        let long_ago = SystemTime::now() - ABANDONED_AFTER - Duration::from_secs(60);
+        fs::File::options()
+            .write(true)
+            .open(store.attachments.join(&hash))
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+        let reopened = Store::open(dir.path()).unwrap();
+        assert!(!kept.exists());
+        assert!(matches!(reopened.preview(&hash), Err(Error::Missing(_))));
     }
 
     fn draft_with(text: &str, picture: &str, scan: &str) -> Draft {

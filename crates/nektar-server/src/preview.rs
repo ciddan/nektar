@@ -1,0 +1,157 @@
+//! Smaller copies of stored pictures, for the page and the model: a reply shows a picture a few
+//! hundred pixels wide, a model's vision reads it at about a thousand, and ComfyUI's are
+//! megabytes, more than a browser keeps in its cache and than is worth sending a model each turn.
+
+use std::io::Cursor;
+
+use image::imageops::FilterType;
+use image::{DynamicImage, ImageFormat};
+
+/// The longest side of a preview, in pixels: as the page makes a picture it uploads
+/// (attachments.svelte.ts), so the model sees a made picture as it sees the user's.
+pub const PREVIEW_SIDE: u32 = 1280;
+
+/// A picture this small is its own preview, whatever its size in pixels.
+const SMALL_ENOUGH: usize = 400 * 1024;
+/// A picture within the preview's side is its own up to this, as an upload is: not made again.
+const FITS_ENOUGH: usize = 1536 * 1024;
+
+const JPEG_QUALITY: u8 = 85;
+
+/// The preview of a picture of type `mime`, and its type: none when the picture serves as its
+/// own (small already, or a type Nektar doesn't resize: GIF can move, AVIF isn't decoded here).
+pub fn make(mime: &str, bytes: &[u8]) -> Result<Option<(&'static str, Vec<u8>)>, String> {
+    let format = match mime {
+        "image/jpeg" => ImageFormat::Jpeg,
+        "image/png" => ImageFormat::Png,
+        "image/webp" => ImageFormat::WebP,
+        _ => return Ok(None),
+    };
+    if bytes.len() <= SMALL_ENOUGH {
+        return Ok(None);
+    }
+    let fits = image::ImageReader::with_format(Cursor::new(bytes), format)
+        .into_dimensions()
+        .is_ok_and(|(width, height)| width.max(height) <= PREVIEW_SIDE);
+    if fits && bytes.len() <= FITS_ENOUGH {
+        return Ok(None);
+    }
+    let picture = image::load_from_memory_with_format(bytes, format)
+        .map_err(|error| format!("Could not read the picture: {error}"))?;
+    let smaller = if picture.width().max(picture.height()) > PREVIEW_SIDE {
+        picture.resize(PREVIEW_SIDE, PREVIEW_SIDE, FilterType::Triangle)
+    } else {
+        picture
+    };
+    // JPEG for a picture without transparency, which is nearly every one; PNG keeps it
+    let (mime, format, smaller) = if smaller.color().has_alpha() {
+        ("image/png", ImageFormat::Png, smaller)
+    } else {
+        (
+            "image/jpeg",
+            ImageFormat::Jpeg,
+            DynamicImage::ImageRgb8(smaller.into_rgb8()),
+        )
+    };
+    let mut out = Cursor::new(Vec::new());
+    let written = match format {
+        ImageFormat::Jpeg => smaller.write_with_encoder(
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY),
+        ),
+        _ => smaller.write_to(&mut out, format),
+    };
+    written.map_err(|error| format!("Could not write the preview: {error}"))?;
+    Ok(Some((mime, out.into_inner())))
+}
+
+/// A preview's type, from its first bytes: what [`make`] writes.
+pub fn mime_of(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(b"\x89PNG") {
+        "image/png"
+    } else {
+        "image/jpeg"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{Rgb, RgbImage, Rgba, RgbaImage};
+
+    /// A noisy picture, which doesn't compress: as large as a real photograph of its size.
+    fn noisy(width: u32, height: u32) -> RgbImage {
+        let mut seed = 7u32;
+        RgbImage::from_fn(width, height, |_, _| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            let [a, b, c, _] = seed.to_le_bytes();
+            Rgb([a, b, c])
+        })
+    }
+
+    fn encoded(picture: DynamicImage, format: ImageFormat) -> Vec<u8> {
+        let mut out = Cursor::new(Vec::new());
+        picture.write_to(&mut out, format).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn a_large_picture_gets_a_jpeg_no_wider_than_the_preview_side() {
+        let png = encoded(DynamicImage::ImageRgb8(noisy(2000, 1000)), ImageFormat::Png);
+        assert!(png.len() > SMALL_ENOUGH);
+        let (mime, preview) = make("image/png", &png).unwrap().unwrap();
+        assert_eq!(mime, "image/jpeg");
+        assert_eq!(mime_of(&preview), "image/jpeg");
+        let read = image::load_from_memory(&preview).unwrap();
+        assert_eq!((read.width(), read.height()), (1280, 640));
+        assert!(
+            preview.len() < png.len() / 2,
+            "{} of {}",
+            preview.len(),
+            png.len()
+        );
+    }
+
+    #[test]
+    fn a_transparent_picture_keeps_its_transparency_in_a_png() {
+        let mut seed = 3u32;
+        let picture = RgbaImage::from_fn(1600, 1600, |_, _| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            let [a, b, c, d] = seed.to_le_bytes();
+            Rgba([a, b, c, d])
+        });
+        let webp = encoded(DynamicImage::ImageRgba8(picture), ImageFormat::WebP);
+        let (mime, preview) = make("image/webp", &webp).unwrap().unwrap();
+        assert_eq!((mime, mime_of(&preview)), ("image/png", "image/png"));
+        assert!(
+            image::load_from_memory(&preview)
+                .unwrap()
+                .color()
+                .has_alpha()
+        );
+    }
+
+    #[test]
+    fn a_small_picture_and_a_moving_one_are_their_own_previews() {
+        let small = encoded(DynamicImage::ImageRgb8(noisy(300, 200)), ImageFormat::Png);
+        assert_eq!(make("image/png", &small).unwrap(), None);
+        // an upload as the page makes it: 1280 wide, and larger than 400 KB
+        let upload = encoded(DynamicImage::ImageRgb8(noisy(1280, 720)), ImageFormat::Jpeg);
+        assert!(
+            upload.len() > SMALL_ENOUGH && upload.len() <= FITS_ENOUGH,
+            "{}",
+            upload.len()
+        );
+        assert_eq!(make("image/jpeg", &upload).unwrap(), None);
+        assert_eq!(make("image/gif", &vec![0; SMALL_ENOUGH * 2]).unwrap(), None);
+        assert_eq!(
+            make("image/avif", &vec![0; SMALL_ENOUGH * 2]).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_picture_that_isnt_one_is_an_error() {
+        let error = make("image/jpeg", &vec![0; SMALL_ENOUGH * 2]).unwrap_err();
+        assert!(error.starts_with("Could not read the picture"), "{error}");
+    }
+}

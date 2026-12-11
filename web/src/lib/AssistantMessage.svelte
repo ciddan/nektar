@@ -15,7 +15,7 @@
   import Reasoning from './Reasoning.svelte'
   import ImageStep from './ImageStep.svelte'
   import RunStep from './RunStep.svelte'
-  import { storedImage } from './stored-image'
+  import { storedPreview } from './stored-image'
   import { byteSize, fmt, host, nf, webUrl } from './util'
 
   let {
@@ -130,7 +130,7 @@
         <div class="outpics">
           {#each pictures as f, k (f.hash)}
             <button class="outpic" title="Show {f.name} larger" onclick={() => (enlarged = k)}
-              ><img use:storedImage={f.hash} alt={f.name} /></button
+              ><img use:storedPreview={f.hash} alt={f.name} /></button
             >
           {/each}
         </div>

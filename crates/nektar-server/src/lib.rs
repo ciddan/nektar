@@ -28,6 +28,7 @@ mod llama_serve;
 mod models;
 mod nvml;
 mod page;
+mod preview;
 mod prompt_parts;
 mod pull_progress;
 mod pulls;

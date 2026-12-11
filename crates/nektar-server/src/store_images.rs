@@ -52,7 +52,9 @@ pub async fn expand(
                     continue;
                 };
                 if !data.contains_key(hash) {
-                    let (mime, bytes) = store.attachment(hash)?;
+                    // the preview: a model reads a picture at about a thousand pixels, and
+                    // ComfyUI's are megabytes, sent again with each later message
+                    let (mime, bytes) = store.preview(hash)?;
                     data.insert(
                         hash.to_owned(),
                         format!("data:{mime};base64,{}", STANDARD.encode(bytes)),
