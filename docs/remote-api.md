@@ -32,5 +32,7 @@ A request there goes with OpenAI's field names: no `enable_thinking`, which isn'
 (whether its model thinks is the model's), and none of its models' earlier reasoning, which
 some refuse. A model that refuses a field it can do without, such as `temperature` for
 OpenAI's reasoning models, is asked again without it, and from then on its requests go
-without it. Its usage has no timings, so the Monitor times its turns as they stream:
-reading the prompt until the first token, writing after it, both over the network.
+without it. A llama-server sends its timings with each reply, and the Monitor shows them as
+for llama.cpp here: its own reading and writing, with the network's time under Other. Another
+API's usage has no timings, so the Monitor times its turns as they stream: reading the prompt
+until the first token (text, reasoning or a tool call), writing after it, both over the network.

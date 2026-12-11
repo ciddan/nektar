@@ -211,10 +211,12 @@ impl UsageSniffer {
 /// Whether a streamed event has some of the reply's text in it: a content or reasoning that
 /// isn't empty.
 fn writes(data: &[u8]) -> bool {
-    let fields: [&[u8]; 3] = [
+    // a tool call's arguments too: a reply may be nothing else
+    let fields: [&[u8]; 4] = [
         b"\"content\":\"",
         b"\"reasoning_content\":\"",
         b"\"reasoning\":\"",
+        b"\"arguments\":\"",
     ];
     fields.iter().any(|field| {
         data.windows(field.len())
@@ -353,9 +355,10 @@ pub struct TurnFacts<'a> {
 }
 
 /// One `/profile` turn, from FLM's usage object or llama.cpp's usage and timings; its durations
-/// are in seconds. A remote API's usage has no timings, so its turn is timed as it streamed:
-/// reading the prompt until the first token, writing from then on. None when the reply said
-/// nothing about itself.
+/// are in seconds. A remote API that is a llama-server sends its timings too, and the network's
+/// time is left to the rest of the turn; another's turn is timed as it streamed: reading the
+/// prompt until the first token, writing from then on. None when the reply said nothing about
+/// itself.
 pub fn turn_record(measured: &Measured, facts: &TurnFacts) -> Option<Value> {
     let empty = Map::new();
     let usage = measured.usage.as_ref();
@@ -395,7 +398,7 @@ pub fn turn_record(measured: &Measured, facts: &TurnFacts) -> Option<Value> {
         "cached_tokens": cached,
         "prefix_cache": prefix_cache,
     });
-    if facts.runner == Runner::Remote {
+    if facts.runner == Runner::Remote && timings.is_none() {
         let first = facts.first_token_s.unwrap_or(facts.wall_s);
         let writing = facts.wall_s - first;
         let rate = |tokens: u64, seconds: f64| {
@@ -411,7 +414,13 @@ pub fn turn_record(measured: &Measured, facts: &TurnFacts) -> Option<Value> {
         turn["prefill_tps"] = json!(rate(prompt.saturating_sub(cached), first));
         turn["decode_tps"] = json!(rate(completion, writing));
     } else if timings.is_some() {
-        turn["load_s"] = json!(facts.load_s);
+        // nothing is loaded for a remote API, which loads its model itself
+        let load = if facts.runner == Runner::Remote {
+            0.0
+        } else {
+            facts.load_s
+        };
+        turn["load_s"] = json!(load);
         turn["prefill_s"] = json!(time("prompt_ms") / 1000.0);
         turn["decode_s"] = json!(time("predicted_ms") / 1000.0);
         turn["prefill_tps"] = json!(time("prompt_per_second"));
@@ -603,6 +612,51 @@ mod tests {
         assert_eq!(turn["prefill_tps"], 200.0);
         assert_eq!(turn["decode_s"], 2.0);
         assert_eq!(turn["decode_tps"], 20.0);
+    }
+
+    #[test]
+    fn a_remote_llama_server_is_timed_by_its_timings() {
+        // a reply that only called a tool: no text streamed, but its writing timed
+        let measured = Measured {
+            usage: Some(object(
+                json!({"prompt_tokens": 69382, "completion_tokens": 434,
+                                      "prompt_tokens_details": {"cached_tokens": 68243}}),
+            )),
+            timings: Some(object(json!({
+                "cache_n": 68243, "prompt_n": 1139, "prompt_ms": 500.0, "prompt_per_second": 2278.0,
+                "predicted_n": 434, "predicted_ms": 3200.0, "predicted_per_second": 135.6,
+            }))),
+            ..Measured::default()
+        };
+        let model = json!("qwen");
+        let facts = TurnFacts {
+            wall_s: 4.95,
+            first_token_s: None,
+            ..facts(&model, Runner::Remote)
+        };
+        let turn = turn_record(&measured, &facts).unwrap();
+        assert_eq!(turn["runner"], "remote");
+        assert_eq!(turn["load_s"], 0.0);
+        assert_eq!(turn["prefill_s"], 0.5);
+        assert_eq!(turn["prefill_tps"], 2278.0);
+        assert_eq!(turn["decode_s"], 3.2);
+        assert_eq!(turn["decode_tps"], 135.6);
+        assert_eq!(turn["wall_s"], 4.95);
+    }
+
+    #[test]
+    fn a_tool_call_is_the_reply_writing() {
+        let mut sniffer = UsageSniffer::default();
+        sniffer.feed(
+            b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\
+              \"function\":{\"name\":\"generate_image\",\"arguments\":\"\"}}]}}]}\n\n",
+        );
+        assert!(sniffer.finish().first_token.is_none());
+        sniffer.feed(
+            b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\
+              \"function\":{\"arguments\":\"{\\\"skill\"}}]}}]}\n\n",
+        );
+        assert!(sniffer.finish().first_token.is_some());
     }
 
     #[test]
