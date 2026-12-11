@@ -1,7 +1,7 @@
 [package]
 name = "nektar"
 version = "0.1.0"
-description = "A light chat app for FastFlowLM"
+description = "A chat app for the models you run yourself"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
