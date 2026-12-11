@@ -1,0 +1,14 @@
+//! ComfyUI workflows that a skill carries, and running them. The model never writes or edits a
+//! workflow: it names a skill's workflow file and gives values for its slots, and Nektar sets
+//! those values in a copy of the graph (workflow.rs, and lora.rs for a slot that is a list of
+//! LoRAs). The graph is then queued with ComfyUI and waited for (client.rs), while its websocket
+//! tells what the job is doing (progress.rs).
+
+mod client;
+mod lora;
+mod progress;
+mod workflow;
+
+pub use self::client::{Comfy, JobState};
+pub use self::progress::{Following, KJ_PREVIEW_NODE, PreviewFrom, Progress};
+pub use self::workflow::{Filled, Workflow, node_name, recognize};
