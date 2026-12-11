@@ -63,6 +63,8 @@ export const chat = $state({
    * ms, and when the present such stretch began (0: the model is writing) */
   tAway: 0,
   awaySince: 0,
+  /** the newest preview of a picture being made: the reply's, its step's, as a data URL */
+  preview: null as { reply: string; step: number; src: string } | null,
   /** why the earlier messages of a conversation couldn't be summarized when asked */
   compactFailed: null as { conv: string; message: string } | null,
 })
@@ -270,6 +272,9 @@ function applyEvent(conv: Conv, a: Msg | null, event: TurnEvent) {
     case 'reply':
       Object.assign(a, event.fields)
       break
+    case 'preview':
+      chat.preview = { reply: a.id, step: event.step, src: event.src }
+      break
     case 'end':
       if (event.reply) Object.assign(a, event.reply)
       break
@@ -310,7 +315,8 @@ async function follow(
       try {
         for await (const { id, event } of turnEvents(turn, seen, stream.signal)) {
           heard = Date.now()
-          seen = id
+          // a preview isn't numbered: the stream goes on from the last event that is
+          if (id) seen = id
           tries = 0
           apply(event)
           if (event.type === 'end') {
@@ -345,6 +351,7 @@ async function savedReply(conv: Conv, a: Msg) {
 /** The page's state once a turn it followed has ended. */
 function turnEnded(a: Msg) {
   chat.busy = false
+  chat.preview = null
   chat.phase = a.finish === 'error' ? 'error' : a.finish === 'aborted' ? 'stopped' : 'idle'
   abort = null
   store.answering = null

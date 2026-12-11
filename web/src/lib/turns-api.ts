@@ -67,6 +67,9 @@ export type TurnEvent =
   | TurnEnd
   /** after the end of a conversation's first reply: the title the model gave it */
   | { type: 'title'; title: string }
+  /** the newest preview of the picture the reply's step `step` is making, as a data URL; not
+   * one of the numbered events, and not sent again */
+  | { type: 'preview'; step: number; src: string }
 
 /** A failed request to the turns, with the HTTP status. */
 export class TurnError extends Error {
@@ -105,7 +108,7 @@ export async function runningTurn(conversation: string): Promise<TurnInfo | unde
 }
 
 /** A turn's events after the first `seen`, each with its number, until the turn ends or the
- * stream drops. */
+ * stream drops; a preview, which isn't numbered, with 0. */
 export async function* turnEvents(
   turn: string,
   seen: number,
@@ -133,7 +136,7 @@ export async function* turnEvents(
           else if (line.startsWith('data:')) data += line.slice(line.startsWith('data: ') ? 6 : 5)
         }
         // a comment that only keeps the stream open has neither
-        if (!id || !data) continue
+        if (!data) continue
         yield { id, event: JSON.parse(data) as TurnEvent }
       }
       if (done) return

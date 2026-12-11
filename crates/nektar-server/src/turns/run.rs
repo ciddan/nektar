@@ -1214,6 +1214,8 @@ async fn generate_image(
         Err(why) => return Ok(failed(reply, at, step, why)),
     };
 
+    let previews_from = previews_from(&filled.graph);
+
     // follow the job until it ends, and stop it if the user stops the turn
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let waiting = app.comfy.wait(base, &id, IMAGE_LIMIT, move |state| {
@@ -1243,6 +1245,16 @@ async fn generate_image(
                 if job != id {
                     continue;
                 }
+                if let comfy::Progress::Preview(preview) = progress {
+                    if preview.from == previews_from {
+                        reply.turn.show_preview(Some(json!({
+                            "type": "preview",
+                            "step": at,
+                            "src": format!("data:{};base64,{}", preview.mime, preview.data),
+                        })));
+                    }
+                    continue;
+                }
                 step["state"] = json!("running");
                 forget(&mut step, &["ahead"]);
                 match progress {
@@ -1251,6 +1263,7 @@ async fn generate_image(
                         forget(&mut step, &["progress"]);
                     }
                     comfy::Progress::Steps { done, of } => step["progress"] = json!([done, of]),
+                    comfy::Progress::Preview(_) => {}
                 }
                 set_step(reply, at, &step);
                 // a node is news to a page that reloads; a step of one is soon old
@@ -1261,6 +1274,7 @@ async fn generate_image(
                 }
             }
             _ = stopped(stop) => {
+                reply.turn.show_preview(None);
                 app.comfy.cancel(base, &id).await;
                 step["state"] = json!("stopped");
                 forget(&mut step, &["ahead", "node", "progress"]);
@@ -1270,6 +1284,7 @@ async fn generate_image(
         }
     };
     drop(following);
+    reply.turn.show_preview(None);
     forget(&mut step, &["ahead", "node", "progress"]);
     let made = match made {
         Ok(made) => made,
@@ -1337,6 +1352,19 @@ async fn generate_image(
         }
     );
     Ok((answer, hashes))
+}
+
+/// Where the previews of a job of `graph` are taken from: KJNodes' Model Preview Override where
+/// the workflow has it, which stops ComfyUI's own while it samples; else ComfyUI.
+fn previews_from(graph: &serde_json::Map<String, Value>) -> comfy::PreviewFrom {
+    if graph
+        .values()
+        .any(|node| node["class_type"] == comfy::KJ_PREVIEW_NODE)
+    {
+        comfy::PreviewFrom::Kj
+    } else {
+        comfy::PreviewFrom::Comfy
+    }
 }
 
 /// What ComfyUI's websocket says next, if it is open; never, once it has closed.
@@ -1962,7 +1990,8 @@ fn stats(last: &Round, clock: &Clock, out_total: Option<u64>, from: usize) -> Va
 
 #[cfg(test)]
 mod tests {
-    use super::{Picture, clean_title, cut, find_picture, run_answer};
+    use super::{Picture, clean_title, cut, find_picture, previews_from, run_answer};
+    use crate::comfy::PreviewFrom;
     use crate::sandbox::{OutFile, Run};
     use crate::turns::request::run_tool;
     use serde_json::{Value, json};
@@ -2005,6 +2034,18 @@ mod tests {
             run_answer(&failed, &[]),
             "Exit code 1.\n\nErrors:\nNameError: x\n"
         );
+    }
+
+    #[test]
+    fn a_workflow_with_kjnodes_preview_node_has_its_previews_and_another_comfyui_s() {
+        let graph = |nodes: Value| nodes.as_object().unwrap().clone();
+        let kj = graph(json!({
+            "3": {"class_type": "KSampler", "inputs": {}},
+            "12": {"class_type": "ModelPreviewOverrideKJ", "inputs": {}},
+        }));
+        assert_eq!(previews_from(&kj), PreviewFrom::Kj);
+        let plain = graph(json!({"3": {"class_type": "KSampler", "inputs": {}}}));
+        assert_eq!(previews_from(&plain), PreviewFrom::Comfy);
     }
 
     #[test]

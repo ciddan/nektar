@@ -73,6 +73,9 @@ pub struct Turn {
     log: Mutex<Log>,
     /// the phase the pages were last told of
     phase: Mutex<&'static str>,
+    /// the newest preview of a picture being made, numbered, as the pages are sent it: not in
+    /// the log, as each is soon old and a page that comes later needs only the last
+    preview: Mutex<(u64, Option<Value>)>,
     /// the number of events so far, for those following them
     changed: watch::Sender<usize>,
     stop: watch::Sender<bool>,
@@ -96,6 +99,7 @@ impl Turn {
             reply: reply.to_owned(),
             log: Mutex::default(),
             phase: Mutex::new(""),
+            preview: Mutex::default(),
             changed: watch::Sender::new(0),
             stop: watch::Sender::new(false),
         }
@@ -115,6 +119,31 @@ impl Turn {
             log.events.len()
         };
         self.changed.send_replace(count);
+    }
+
+    /// Sends the pages following a preview of the picture being made, in place of the one
+    /// before; None once there is no picture being made.
+    fn show_preview(&self, preview: Option<Value>) {
+        {
+            let mut shown = self
+                .preview
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *shown = (shown.0 + 1, preview);
+        }
+        self.changed.send_modify(|_| {});
+    }
+
+    /// The preview to send a page that was sent number `shown`, if there is a newer one.
+    fn preview_after(&self, shown: u64) -> (u64, Option<Value>) {
+        let preview = self
+            .preview
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*preview {
+            (number, Some(value)) if *number > shown => (*number, Some(value.clone())),
+            (number, _) => (*number, None),
+        }
     }
 
     /// Tells the pages what the turn is doing, when that changes.
@@ -643,7 +672,8 @@ struct After {
 }
 
 /// The turn's events as server-sent events, `id:` numbering each from 1, after the one the page
-/// last had.
+/// last had; and the newest preview of a picture being made, with no `id:`, as it isn't one of
+/// them.
 async fn events(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
@@ -660,19 +690,23 @@ async fn events(
     let seen: usize = last.or(after.after).unwrap_or(0);
     let changes = turn.changed.subscribe();
     let frames = stream::unfold(
-        (turn, seen, changes),
-        |(turn, seen, mut changes)| async move {
+        (turn, seen, 0, changes),
+        |(turn, seen, shown, mut changes)| async move {
             loop {
                 let (events, ended) = turn.events_after(seen);
-                if !events.is_empty() {
-                    let mut frames = String::new();
-                    for (k, event) in events.iter().enumerate() {
-                        frames.push_str(&format!("id: {}\ndata: {event}\n\n", seen + k + 1));
-                    }
+                let (number, preview) = turn.preview_after(shown);
+                let mut frames = String::new();
+                for (k, event) in events.iter().enumerate() {
+                    frames.push_str(&format!("id: {}\ndata: {event}\n\n", seen + k + 1));
+                }
+                if let Some(preview) = preview.filter(|_| !ended) {
+                    frames.push_str(&format!("data: {preview}\n\n"));
+                }
+                if !frames.is_empty() {
                     let seen = seen + events.len();
                     return Some((
                         Ok::<_, Infallible>(Bytes::from(frames)),
-                        (turn, seen, changes),
+                        (turn, seen, number, changes),
                     ));
                 }
                 if ended {
@@ -685,7 +719,7 @@ async fn events(
                     Err(_) => {
                         return Some((
                             Ok(Bytes::from_static(b": still here\n\n")),
-                            (turn, seen, changes),
+                            (turn, seen, shown, changes),
                         ));
                     }
                 }

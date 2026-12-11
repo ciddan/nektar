@@ -74,7 +74,11 @@
         {#if step.kind === 'run'}
           <RunStep {step} />
         {:else if step.kind === 'image'}
-          <ImageStep {step} live={streaming} />
+          <ImageStep
+            {step}
+            live={streaming}
+            preview={chat.preview?.reply === msg.id && chat.preview.step === i ? chat.preview.src : undefined}
+          />
         {:else if step.kind === 'read'}
           <div class="wstep is-{step.state}">
             <Icon name="file" size="sm" />

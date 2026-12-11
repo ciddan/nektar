@@ -41,18 +41,21 @@ const WORKFLOW = {
   },
 }
 
-/** A websocket text frame, as a server sends it. */
-function textFrame(text: string): Buffer {
-  const payload = Buffer.from(text)
+/** A websocket frame, as a server sends it: text, or with `binary`, bytes. */
+function frame(payload: Buffer, binary = false): Buffer {
+  const kind = binary ? 0x82 : 0x81
   const head =
     payload.length < 126
-      ? Buffer.from([0x81, payload.length])
-      : Buffer.from([0x81, 126, payload.length >> 8, payload.length & 0xff])
+      ? Buffer.from([kind, payload.length])
+      : Buffer.from([kind, 126, payload.length >> 8, payload.length & 0xff])
   return Buffer.concat([head, payload])
 }
 
+const textFrame = (text: string) => frame(Buffer.from(text))
+
 /** A stand-in ComfyUI that runs jobs: each is done at once, unless `hold` keeps it queued; with
- * `progress`, its websocket tells that the last job is on node 6, 3 of its 20 steps done. */
+ * `progress`, its websocket tells that the last job is on node 6, 3 of its 20 steps done, with a
+ * preview of the picture from KJNodes' node and one from ComfyUI, a PNG. */
 async function fakeComfy() {
   const comfy = {
     hold: false,
@@ -133,6 +136,10 @@ async function fakeComfy() {
       )
       const steps = { value: 3, max: 20, node: '6', prompt_id: job }
       socket.write(textFrame(JSON.stringify({ type: 'progress', data: steps })))
+      const kj = { node_id: '12', step: 3, total: 20, mime: 'image/jpeg', image: '/9j/kj' }
+      socket.write(textFrame(JSON.stringify({ type: 'kj_preview_override', data: kj })))
+      // ComfyUI's own: kind 1, then the picture's type, 2 for a PNG
+      socket.write(frame(Buffer.concat([Buffer.from([0, 0, 0, 1, 0, 0, 0, 2]), picture]), true))
     }, 20)
     socket.on('close', () => clearInterval(tell))
     socket.on('error', () => clearInterval(tell))
@@ -204,7 +211,7 @@ test('the model makes a picture with a skill’s workflow, and the reply shows i
   await send(page, 'a fox, please')
   await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
 
-  const step = lastReply(page).locator('details.img')
+  const step = lastReply(page).locator('.img')
   await expect(step.locator('summary')).toContainText(
     'Made a picture with portrait.json from Portraits',
   )
@@ -264,7 +271,7 @@ test('Stop takes the picture being made off ComfyUI’s queue', async ({ page, a
   await page.goto(app)
   await send(page, 'a fox, please')
 
-  const step = lastReply(page).locator('details.img')
+  const step = lastReply(page).locator('.img')
   await expect(step.locator('summary')).toContainText('Makes a picture with portrait.json')
   await expect(step.locator('summary small')).toHaveText('queued')
   await expect(page.locator('header.top')).toContainText('Making a picture')
@@ -272,6 +279,11 @@ test('Stop takes the picture being made off ComfyUI’s queue', async ({ page, a
   comfy.progress = true
   await expect(step.locator('summary small')).toHaveText(/^Positive · step 3 of 20 · \d+ s$/)
   await expect(step.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '3')
+  // and the newest preview of the picture, while the step is closed: ComfyUI's, as the workflow
+  // has no KJNodes node to send its own
+  const preview = step.getByRole('img', { name: 'Preview so far' })
+  await expect(preview).toHaveAttribute('src', /^data:image\/png;base64,/)
+  await expect(preview).toBeVisible()
   // the model isn't writing while ComfyUI works: its speed stays what it was, not falling
   const speed = page.locator('header.top').getByText('tok/s')
   const was = await speed.textContent()
@@ -293,6 +305,7 @@ test('Stop takes the picture being made off ComfyUI’s queue', async ({ page, a
 
   await expect(step.locator('summary')).toContainText('Stopped making a picture')
   await expect(step.getByRole('progressbar')).toHaveCount(0)
+  await expect(preview).toHaveCount(0)
   await expect.poll(() => comfy.deleted).toEqual([{ delete: ['job-1'] }])
   await step.locator('summary').click()
   await expect(step).toContainText('No slots set')

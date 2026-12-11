@@ -103,6 +103,13 @@ the reply, to enlarge and to save as ComfyUI made them, its workflow inside. Sto
 off ComfyUI's queue, or stops it if it is running. A model that reads pictures is shown them,
 and can judge them and try again.
 
+While ComfyUI samples, the step shows its newest preview of the picture. A workflow with KJNodes'
+Model Preview Override (`ModelPreviewOverrideKJ`) gives that node's previews, which can be sharp
+with a tiny VAE from `models/vae_approx` (for Krea 2, TAE-Krea-2); with `suppress_default_preview`
+on, the node stops ComfyUI's own while it works. Any other workflow gives ComfyUI's, which it
+sends only when it runs with a preview method (`--preview-method auto`, `latent2rgb` or `taesd`).
+The previews go to the pages following the reply, not into the conversation.
+
 Nektar takes the pictures ComfyUI reports as saved: a Save Image node's, or a saver that shows
 what it saved (Image Saver Simple with `show_preview` on). Previews don't count. When ComfyUI
 and llama.cpp hand the GPU over, the chat's model leaves the card while ComfyUI works and comes

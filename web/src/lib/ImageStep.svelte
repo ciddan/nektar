@@ -1,10 +1,11 @@
 <script lang="ts">
   // Pictures the model made with a skill's ComfyUI workflow: a line that says where the job is,
-  // opening to the slots it set. The pictures themselves are with the reply's files.
+  // opening to the slots it set, and while ComfyUI works, its newest preview of the picture. The
+  // pictures themselves are with the reply's files.
   import type { ImageStep } from './convs.svelte'
   import Icon from './Icon.svelte'
 
-  let { step, live }: { step: ImageStep; live: boolean } = $props()
+  let { step, live, preview }: { step: ImageStep; live: boolean; preview?: string } = $props()
 
   const working = $derived(step.state === 'run' || step.state === 'queued' || step.state === 'running')
 
@@ -55,7 +56,8 @@
   }
 </script>
 
-<details class="img is-{step.state}">
+<div class="img is-{step.state}">
+<details>
   <summary>
     <Icon name="image" size="sm" />
     <span>{verb} with <b>{step.file}</b> from {step.skill}</span>
@@ -93,6 +95,11 @@
     {/if}
   </div>
 </details>
+  <!-- outside the details: shown while they're closed -->
+  {#if preview && live && step.state === 'running'}
+    <img class="preview" src={preview} alt="Preview so far" />
+  {/if}
+</div>
 
 <style>
   .img {
@@ -105,7 +112,7 @@
   .img.is-err {
     border-color: color-mix(in srgb, var(--del) 45%, var(--line));
   }
-  .img > summary {
+  .img > details > summary {
     position: relative;
     list-style: none;
     display: flex;
@@ -116,10 +123,10 @@
     font-size: 13px;
     color: var(--ink-muted);
   }
-  .img > summary::-webkit-details-marker {
+  .img > details > summary::-webkit-details-marker {
     display: none;
   }
-  .img > summary:hover {
+  .img > details > summary:hover {
     color: var(--ink);
   }
   /* the steps done, along the line's foot */
@@ -152,23 +159,32 @@
     font-size: 11.5px;
     font-variant-numeric: tabular-nums;
   }
-  .img.is-err > summary small {
+  .img.is-err > details > summary small {
     color: var(--del);
     font-weight: 600;
   }
   /* the chevron, at the end: right while closed, down when open */
-  .img > summary > :global(.ic:last-child) {
+  .img > details > summary > :global(.ic:last-child) {
     margin-left: auto;
     transform: rotate(-90deg);
     transition: transform 0.2s ease;
   }
-  .img[open] > summary > :global(.ic:last-child) {
+  .img > details[open] > summary > :global(.ic:last-child) {
     transform: none;
   }
   @media (prefers-reduced-motion: reduce) {
-    .img > summary > :global(.ic:last-child) {
+    .img > details > summary > :global(.ic:last-child) {
       transition: none;
     }
+  }
+  /* the newest preview, the size the finished picture is shown at */
+  .preview {
+    display: block;
+    max-width: min(320px, calc(100% - 26px));
+    max-height: 240px;
+    margin: 10px 13px 11px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
   }
   .img__body {
     display: flex;

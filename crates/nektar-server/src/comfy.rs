@@ -833,7 +833,31 @@ pub enum Progress {
     Node(String),
     /// the node's steps (a sampler's), so many of so many
     Steps { done: u64, of: u64 },
+    /// a preview of the picture being made
+    Preview(Preview),
 }
+
+/// A preview of a picture being made, as a sampler sends it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Preview {
+    pub from: PreviewFrom,
+    /// "image/jpeg" or "image/png"
+    pub mime: String,
+    /// the picture, in base64
+    pub data: String,
+}
+
+/// What sent a preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewFrom {
+    /// KJNodes' Model Preview Override, in a workflow that has it
+    Kj,
+    /// ComfyUI itself, when it runs with a preview method
+    Comfy,
+}
+
+/// The node of KJNodes that sends its own previews, and stops ComfyUI's while it does.
+pub const KJ_PREVIEW_NODE: &str = "ModelPreviewOverrideKJ";
 
 /// ComfyUI's websocket, as it tells what its jobs are doing: each job's id with what it did.
 /// The connection closes when this goes.
@@ -869,6 +893,65 @@ fn progress_of(message: &str) -> Option<(String, Progress)> {
         _ => return None,
     };
     Some((job, progress))
+}
+
+/// The preview in a websocket message from KJNodes' Model Preview Override: a picture of the
+/// sampler's step. Its first message, before the first step, has no picture type and is passed by.
+fn kj_preview(message: &str) -> Option<Preview> {
+    let message: Value = serde_json::from_str(message).ok()?;
+    if message["type"] != "kj_preview_override" {
+        return None;
+    }
+    let data = &message["data"];
+    let mime = data["mime"].as_str().filter(|m| m.starts_with("image/"))?;
+    let image = data["image"].as_str().filter(|i| !i.is_empty())?;
+    Some(Preview {
+        from: PreviewFrom::Kj,
+        mime: mime.to_owned(),
+        data: image.to_owned(),
+    })
+}
+
+/// The preview in a binary websocket message from ComfyUI, with the job it names, if it names
+/// one. Each starts with its kind, a big-endian u32: 1, then the picture's type (1 JPEG, 2 PNG)
+/// and the picture; or 4, then the length of a JSON object of what it is, the object, and the
+/// picture.
+fn comfy_preview(bytes: &[u8]) -> Option<(Option<String>, Preview)> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let word = |at: usize| -> Option<usize> {
+        let word: [u8; 4] = bytes.get(at..at + 4)?.try_into().ok()?;
+        Some(u32::from_be_bytes(word) as usize)
+    };
+    let (job, mime, image) = match word(0)? {
+        1 => {
+            let mime = match word(4)? {
+                1 => "image/jpeg",
+                2 => "image/png",
+                _ => return None,
+            };
+            (None, mime.to_owned(), bytes.get(8..)?)
+        }
+        4 => {
+            let end = 8usize.checked_add(word(4)?)?;
+            let about: Value = serde_json::from_slice(bytes.get(8..end)?).ok()?;
+            let mime = about["image_type"]
+                .as_str()
+                .unwrap_or("image/jpeg")
+                .to_owned();
+            let job = about["prompt_id"].as_str().map(str::to_owned);
+            (job, mime, bytes.get(end..)?)
+        }
+        _ => return None,
+    };
+    if image.is_empty() {
+        return None;
+    }
+    let preview = Preview {
+        from: PreviewFrom::Comfy,
+        mime,
+        data: STANDARD.encode(image),
+    };
+    Some((job, preview))
 }
 
 /// A node's name as the step shows it: its title without the slots' marks, else its class.
@@ -956,10 +1039,24 @@ impl Comfy {
             .map_err(|e| format!("ComfyUI's websocket didn't open: {e}"))?;
         let (tx, events) = tokio::sync::mpsc::unbounded_channel();
         let task = tokio::spawn(async move {
+            // the job last named: previews don't name theirs, and ComfyUI runs one at a time
+            let mut job: Option<String> = None;
             while let Some(Ok(message)) = socket.next().await {
-                // binary messages are previews of the pictures being made
-                if let Message::Text(text) = message
-                    && let Some(event) = progress_of(&text)
+                let event = match message {
+                    Message::Text(text) => match progress_of(&text) {
+                        Some((named, progress)) => {
+                            job = Some(named.clone());
+                            Some((named, progress))
+                        }
+                        None => kj_preview(&text)
+                            .and_then(|preview| Some((job.clone()?, Progress::Preview(preview)))),
+                    },
+                    Message::Binary(bytes) => comfy_preview(&bytes).and_then(|(named, preview)| {
+                        Some((named.or_else(|| job.clone())?, Progress::Preview(preview)))
+                    }),
+                    _ => None,
+                };
+                if let Some(event) = event
                     && tx.send(event).is_err()
                 {
                     break;
@@ -1615,26 +1712,53 @@ mod tests {
     /// own job's nodes and steps, and the end.
     async fn tell_progress(mut socket: axum::extract::ws::WebSocket, client: String) {
         use axum::extract::ws::Message;
+        let text = |message: Value| Message::Text(message.to_string().into());
         let messages = [
-            json!({"type": "status", "data": {"status": {"exec_info": {"queue_remaining": 1}}, "sid": client}}),
-            json!({"type": "executing", "data": {"node": "3", "prompt_id": "other"}}),
-            json!({"type": "executing", "data": {"node": "6", "prompt_id": "job-1"}}),
-            json!({"type": "executing", "data": {"node": "3", "prompt_id": "job-1"}}),
-            json!({"type": "progress", "data": {"value": 1, "max": 20, "node": "3", "prompt_id": "job-1"}}),
-            json!({"type": "progress", "data": {"value": 2, "max": 20, "node": "3", "prompt_id": "job-1"}}),
-            json!({"type": "executing", "data": {"node": null, "prompt_id": "job-1"}}),
+            text(
+                json!({"type": "status", "data": {"status": {"exec_info": {"queue_remaining": 1}}, "sid": client}}),
+            ),
+            // a preview before any job is named: no one's
+            Message::Binary(PREVIEW_JPEG.to_vec().into()),
+            text(json!({"type": "executing", "data": {"node": "3", "prompt_id": "other"}})),
+            text(json!({"type": "executing", "data": {"node": "6", "prompt_id": "job-1"}})),
+            text(json!({"type": "executing", "data": {"node": "3", "prompt_id": "job-1"}})),
+            // KJNodes' first message has no picture type
+            text(
+                json!({"type": "kj_preview_override", "data": {"node_id": "9", "step": 0, "image": "AAAA"}}),
+            ),
+            text(
+                json!({"type": "progress", "data": {"value": 1, "max": 20, "node": "3", "prompt_id": "job-1"}}),
+            ),
+            text(
+                json!({"type": "kj_preview_override", "data": {"node_id": "9", "step": 1,
+                        "image": "/9j/kj", "mime": "image/jpeg"}}),
+            ),
+            Message::Binary(PREVIEW_JPEG.to_vec().into()),
+            text(
+                json!({"type": "progress", "data": {"value": 2, "max": 20, "node": "3", "prompt_id": "job-1"}}),
+            ),
+            Message::Binary(preview_with_metadata().into()),
+            text(json!({"type": "executing", "data": {"node": null, "prompt_id": "job-1"}})),
         ];
-        let _ = socket.send(Message::Binary(vec![0, 0, 0, 1].into())).await;
         for message in messages {
-            if socket
-                .send(Message::Text(message.to_string().into()))
-                .await
-                .is_err()
-            {
+            if socket.send(message).await.is_err() {
                 return;
             }
         }
         while let Some(Ok(_)) = socket.recv().await {}
+    }
+
+    /// ComfyUI's preview: kind 1, a JPEG, its bytes.
+    const PREVIEW_JPEG: [u8; 11] = [0, 0, 0, 1, 0, 0, 0, 1, 0xff, 0xd8, 0xff];
+
+    /// ComfyUI's preview with what it is: kind 4, the length of the JSON, the JSON, a PNG's bytes.
+    fn preview_with_metadata() -> Vec<u8> {
+        let about = br#"{"image_type": "image/png", "prompt_id": "job-1", "node_id": "3"}"#;
+        let mut bytes = vec![0, 0, 0, 4];
+        bytes.extend((about.len() as u32).to_be_bytes());
+        bytes.extend(about);
+        bytes.extend([0x89, b'P', b'N', b'G']);
+        bytes
     }
 
     /// A LoraManager stacker with three LoRAs nominated, one on, as the editor exports it.
@@ -1923,10 +2047,17 @@ mod tests {
         let (_fake, base) = Fake::start(false).await;
         let mut following = fast().follow(&base, "reply-1").await.unwrap();
         let mut events = Vec::new();
-        while events.len() < 5 {
+        while events.len() < 8 {
             events.push(following.next().await.unwrap());
         }
         let job = |progress| ("job-1".to_owned(), progress);
+        let preview = |from, mime: &str, data: &str| {
+            job(Progress::Preview(Preview {
+                from,
+                mime: mime.into(),
+                data: data.into(),
+            }))
+        };
         assert_eq!(
             events,
             [
@@ -1934,7 +2065,11 @@ mod tests {
                 job(Progress::Node("6".into())),
                 job(Progress::Node("3".into())),
                 job(Progress::Steps { done: 1, of: 20 }),
+                // the previews, given to the job last named
+                preview(PreviewFrom::Kj, "image/jpeg", "/9j/kj"),
+                preview(PreviewFrom::Comfy, "image/jpeg", "/9j/"),
                 job(Progress::Steps { done: 2, of: 20 }),
+                preview(PreviewFrom::Comfy, "image/png", "iVBORw=="),
             ]
         );
 
