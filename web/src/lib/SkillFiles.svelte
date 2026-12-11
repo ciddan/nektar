@@ -17,6 +17,9 @@
   let { skill }: { skill: Skill } = $props()
 
   let picker = $state<HTMLInputElement>()
+  /** the picker of a file's new version, and the name of the file it replaces */
+  let replacer = $state<HTMLInputElement>()
+  let replacing = $state<string | null>(null)
   let adding = $state(false)
   let problem = $state<string | null>(null)
   /** the file whose × was clicked, asking before it goes */
@@ -44,11 +47,23 @@
     }
   })
 
-  async function add(files: File[]) {
+  async function add(files: File[], as?: string) {
     if (!files.length) return
     adding = true
-    problem = await addSkillFiles(skill, files)
+    problem = await addSkillFiles(skill, files, as)
     adding = false
+  }
+
+  function replace(name: string) {
+    replacing = name
+    replacer?.click()
+  }
+
+  function pickedVersion(e: Event & { currentTarget: HTMLInputElement }) {
+    const files = [...(e.currentTarget.files ?? [])]
+    e.currentTarget.value = ''
+    if (replacing) void add(files, replacing)
+    replacing = null
   }
 
   function picked(e: Event & { currentTarget: HTMLInputElement }) {
@@ -97,6 +112,15 @@
           <button class="sbtn skill-file__remove" onclick={() => remove(f.name)}>Remove</button>
           <button class="sbtn" onclick={() => (removing = null)}>Keep</button>
         {:else}
+          <button
+            class="btn-icon"
+            aria-label={'Replace ' + f.name}
+            title="Upload a new version: it keeps this name and description"
+            disabled={adding}
+            onclick={() => replace(f.name)}
+          >
+            <Icon name="upload" size="sm" />
+          </button>
           <button class="btn-icon skill-file__remove" aria-label={'Remove ' + f.name} title="Remove" onclick={() => (removing = f.name)}>
             <Icon name="x" size="sm" />
           </button>
@@ -125,8 +149,11 @@
     </button>
     {#if !skill.files.length}
       <small>or drop files here: a workflow, a word list, a template…</small>
+    {:else}
+      <small>a file named as one here replaces it, keeping its description</small>
     {/if}
     <input type="file" multiple hidden bind:this={picker} onchange={picked} />
+    <input type="file" hidden bind:this={replacer} onchange={pickedVersion} />
   </div>
   {#if problem}
     <p class="sub skill-files__problem" role="alert">{problem}</p>

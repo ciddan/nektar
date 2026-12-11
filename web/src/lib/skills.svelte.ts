@@ -106,37 +106,53 @@ function validFileName(name: string): boolean {
 }
 
 /** Why a skill can't carry these files as well, or null when it can. */
-function refusal(s: Skill, files: File[]): string | null {
-  if (s.files.length + files.length > MAX_SKILL_FILES)
-    return `A skill carries at most ${MAX_SKILL_FILES} files.`
-  const names = s.files.map((f) => f.name.toLowerCase())
+/** The skill's file named `name`, its case aside: the one a file of that name replaces. */
+const fileNamed = (s: Skill, name: string) =>
+  s.files.find((f) => f.name.toLowerCase() === name.toLowerCase())
+
+/** Why `files` can't go into skill `s`, each under its own name or, with `as`, the one file under
+ * that name; null when they can. A file of a name the skill has replaces that one. */
+function refusal(s: Skill, files: File[], as?: string): string | null {
+  const names: string[] = []
+  let count = s.files.length
   let total = s.files.reduce((sum, f) => sum + f.size, 0)
   for (const file of files) {
-    const name = file.name.toLowerCase()
-    if (!validFileName(file.name))
-      return `${file.name} can't be added: a name can't start with a dot or be longer than 100 characters.`
-    if (names.includes(name)) return `The skill already has a file named ${file.name}.`
-    names.push(name)
+    const name = as ?? file.name
+    if (!validFileName(name))
+      return `${name} can't be added: a name can't start with a dot or be longer than 100 characters.`
+    if (names.includes(name.toLowerCase())) return `${name} is there twice.`
+    names.push(name.toLowerCase())
     if (file.size === 0) return `${file.name} is empty.`
     if (file.size > MAX_SKILL_FILE)
       return `${file.name} is too large (at most ${MAX_SKILL_FILE >> 20} MB).`
+    const replaced = fileNamed(s, name)
+    if (replaced) total -= replaced.size
+    else count++
     total += file.size
   }
+  if (count > MAX_SKILL_FILES) return `A skill carries at most ${MAX_SKILL_FILES} files.`
   if (total > MAX_SKILL_BYTES)
     return `A skill's files are at most ${MAX_SKILL_BYTES >> 20} MB together.`
   return null
 }
 
-/** Adds files to a skill, uploaded first: all of them, or none and the reason. */
-export async function addSkillFiles(s: Skill, files: File[]): Promise<string | null> {
-  const refused = refusal(s, files)
+/** Adds files to a skill, uploaded first: all of them, or none and the reason. A file named as
+ * one the skill has is its new version: it keeps that one's name and description. With `as`, the
+ * one file is the new version of the skill's file of that name, whatever its own. */
+export async function addSkillFiles(s: Skill, files: File[], as?: string): Promise<string | null> {
+  const refused = refusal(s, files, as)
   if (refused) return refused
   try {
     const stored = await Promise.all(files.map(uploadOriginal))
     // checked again: another drop may have added files meanwhile
-    const again = refusal(s, files)
+    const again = refusal(s, files, as)
     if (again) return again
-    files.forEach((file, i) => s.files.push({ ...stored[i]!, name: file.name, description: '' }))
+    files.forEach((file, i) => {
+      const { hash, mime, size } = stored[i]!
+      const replaced = fileNamed(s, as ?? file.name)
+      if (replaced) Object.assign(replaced, { hash, mime, size })
+      else s.files.push({ hash, mime, size, name: file.name, description: '' })
+    })
   } catch (error) {
     return `Couldn’t add the files. ${error instanceof Error ? error.message : ''}`.trim()
   }

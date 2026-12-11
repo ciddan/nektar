@@ -197,7 +197,7 @@ test('a skill carries files, each with its description', async ({ page, app }) =
   await page.goto(app + '#skills')
   await page.getByRole('button', { name: /^Image prompts when/ }).click()
   const files = page.getByRole('region', { name: 'Files' })
-  const picker = files.locator('input[type=file]')
+  const picker = files.locator('input[type=file][multiple]')
   const workflow =
     '{"6": {"class_type": "CLIPTextEncode", "_meta": {"title": "@prompt"}, "inputs": {"text": "a cat"}}}'
   await picker.setInputFiles([
@@ -215,13 +215,13 @@ test('a skill carries files, each with its description', async ({ page, app }) =
   // more than a line: what each slot means
   await description.fill('The portrait workflow.\n`prompt`: comma-separated tags, subject first.')
 
-  // a second file of the same name is refused, and says why
-  await picker.setInputFiles({
-    name: 'Portrait.JSON',
-    mimeType: 'application/json',
-    buffer: Buffer.from('{}'),
-  })
-  await expect(files.getByRole('alert')).toContainText('already has a file named Portrait.JSON')
+  // two files of one name at once are refused, and it says why
+  await picker.setInputFiles([
+    { name: 'styles.txt', mimeType: 'text/plain', buffer: Buffer.from('ink') },
+    { name: 'Styles.TXT', mimeType: 'text/plain', buffer: Buffer.from('oil') },
+  ])
+  await expect(files.getByRole('alert')).toContainText('Styles.TXT is there twice')
+  await expect(files.getByLabel(/^What .* is$/)).toHaveCount(2)
 
   // kept on the server, in order, with the description
   await page.reload()
@@ -238,6 +238,41 @@ test('a skill carries files, each with its description', async ({ page, app }) =
   const saved = await download
   expect(saved.suggestedFilename()).toBe('portrait.json')
   expect((await readFile(await saved.path())).toString()).toBe(workflow)
+
+  // a file named as one the skill has is its new version: the name and description stay
+  const savedAs = async () => {
+    const download = page.waitForEvent('download')
+    await files.getByRole('button', { name: 'Save portrait.json' }).click()
+    return (await readFile(await (await download).path())).toString()
+  }
+  const dogs = workflow.replace('a cat', 'a dog')
+  await picker.setInputFiles({
+    name: 'Portrait.JSON',
+    mimeType: 'application/json',
+    buffer: Buffer.from(dogs),
+  })
+  await expect.poll(savedAs).toBe(dogs)
+  await expect(files.locator('.skill-file__name')).toHaveText(['portrait.json', 'negatives.txt'])
+  await expect(description).toHaveValue(
+    'The portrait workflow.\n`prompt`: comma-separated tags, subject first.',
+  )
+  // and a file's Replace takes its new version whatever that is called
+  const foxes = workflow.replace('a cat', 'a red fox')
+  const chooser = page.waitForEvent('filechooser')
+  await files.getByRole('button', { name: 'Replace portrait.json' }).click()
+  await (
+    await chooser
+  ).setFiles({
+    name: 'portrait (v3).json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(foxes),
+  })
+  await expect(files.locator('.skill-file__head').first()).toContainText('103 B')
+  await expect(files.locator('.skill-file__name')).toHaveText(['portrait.json', 'negatives.txt'])
+  await expect(description).toHaveValue(
+    'The portrait workflow.\n`prompt`: comma-separated tags, subject first.',
+  )
+  expect(await savedAs()).toBe(foxes)
 
   // a copy of the skill carries them too
   await page.getByRole('button', { name: 'Duplicate Image prompts' }).click()

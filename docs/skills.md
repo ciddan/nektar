@@ -27,6 +27,10 @@ and 32 MB in all. Each file has its own description, which says what it is and h
 The model reads it with the skill's instructions, so this is the place for anything the file's
 contents don't say.
 
+A file's new version keeps its name and description: upload it with the file's **Replace**
+button, whatever it is called, or add or drop a file of the same name. A conversation that
+loaded the skill gets the new version on its next turn.
+
 When the model loads the skill, it is told each file's name, type, size and description. It can
 read a text file with `read_skill_file` (up to 12,000 characters of it), and code it runs in the
 [sandbox](sandbox.md) finds the files in `/work/in/skills/<skill>/`. A file stays as long as a
