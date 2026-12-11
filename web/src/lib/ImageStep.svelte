@@ -44,7 +44,15 @@
             : '',
   )
   const slots = $derived(Object.entries(step.slots ?? {}))
-  const shown = (value: unknown) => (typeof value === 'string' ? value : JSON.stringify(value))
+  /** A slot's value as text: a LoRA list (`{"name": 0.6}`) as its names and strengths. */
+  function shown(value: unknown): string {
+    if (typeof value === 'string') return value
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const entries = Object.entries(value)
+      return entries.length ? entries.map(([name, v]) => `${name} ${String(v)}`).join('\n') : 'none'
+    }
+    return JSON.stringify(value)
+  }
 </script>
 
 <details class="img is-{step.state}">

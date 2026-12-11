@@ -7,6 +7,20 @@ import { expect, test } from './fixtures'
 import { TEXT_MODEL, chooseModel, lastReply, png, send, storeRequest } from './helpers'
 
 const WORKFLOW = {
+  // a LoraManager stacker with the LoRAs the model may switch on, as its editor exports it
+  '64': {
+    class_type: 'Lora Stacker (LoraManager)',
+    _meta: { title: '@loras' },
+    inputs: {
+      text: '',
+      loras: {
+        __value__: [
+          { name: 'film_grain_v2', strength: 1, clipStrength: 1, active: false },
+          { name: 'detail_slider', strength: 1, clipStrength: 1, active: false },
+        ],
+      },
+    },
+  },
   '6': {
     class_type: 'CLIPTextEncode',
     _meta: { title: 'Positive @prompt' },
@@ -54,6 +68,16 @@ async function fakeComfy() {
               input: { required: { text: ['STRING', { multiline: true }], clip: ['CLIP'] } },
             },
             SaveImage: { input: { required: { images: ['IMAGE'] } } },
+            'Lora Stacker (LoraManager)': {
+              input: { required: { text: ['AUTOCOMPLETE_TEXT_LORAS', {}] } },
+            },
+            LoraLoader: {
+              input: {
+                required: {
+                  lora_name: [['film_grain_v2.safetensors', 'detail_slider.safetensors']],
+                },
+              },
+            },
           }),
         )
       } else if (url === '/prompt') {
@@ -166,7 +190,7 @@ test('the model makes a picture with a skill’s workflow, and the reply shows i
   flm.imageCall = {
     skill: 'Portraits',
     file: 'portrait.json',
-    slots: { prompt: 'a red fox\nin snow' },
+    slots: { prompt: 'a red fox\nin snow', loras: { film_grain_v2: 0.6 } },
   }
   await page.goto(app)
   await send(page, 'a fox, please')
@@ -179,14 +203,22 @@ test('the model makes a picture with a skill’s workflow, and the reply shows i
   await expect(step.locator('summary small')).toHaveText(/^\d+(\.\d)? s$/)
   // it opens to the slots as set, the prompt in full
   await step.locator('summary').click()
-  await expect(step.locator('dt')).toHaveText(['prompt'])
-  await expect(step.locator('dd')).toHaveText('a red fox\nin snow')
+  await expect(step.locator('dt')).toHaveText(['prompt', 'loras'])
+  await expect(step.locator('dd')).toHaveText(['a red fox\nin snow', 'film_grain_v2 0.6'])
   // the picture is with the reply, to see larger and to save
   await expect(lastReply(page).locator('.outpic img')).toHaveAttribute('alt', 'nektar_00001_.png')
   await expect(lastReply(page).locator('.outchip')).toContainText('nektar_00001_.png')
 
   // ComfyUI ran the workflow with the slot set; the model was told of the picture
   expect(comfy.prompts).toHaveLength(1)
+  const sent = comfy.prompts[0].prompt as Record<string, { inputs: Record<string, unknown> }>
+  const loras = (
+    sent['64'].inputs.loras as { __value__: { name: string; active: boolean; strength: number }[] }
+  ).__value__
+  expect(loras.map((l) => [l.name, l.active, l.strength])).toEqual([
+    ['film_grain_v2', true, 0.6],
+    ['detail_slider', false, 1],
+  ])
   const tools = flm.last.messages.filter((m) => m.role === 'tool')
   expect(JSON.stringify(tools.at(-1)?.content)).toContain('nektar_00001_.png (8×6)')
   comfy.close()

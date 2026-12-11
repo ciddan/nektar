@@ -55,6 +55,23 @@ has a width and a height in the file, 4,000 characters of text, 4 runs an answer
 a run. A seed of -1 is a random one. A size another node works out, as a megapixel slot does,
 is the workflow's to limit, and the skill's instructions to keep in bounds.
 
+### LoRAs
+
+`@loras` on LoraManager's Lora Stacker or Lora Loader lets the model choose LoRAs, from those
+you put in the node's list. Add the ones the model may use, and switch off those it shouldn't
+use unasked: the export keeps them, off. The model is told their names, and switches on the ones
+it wants, each at a strength: `{"film_grain_v2": 0.6}`, or `<lora:film_grain_v2:0.6>`. The rest
+go off, `{}` switches all of them off, and leaving the slot out keeps the list as exported.
+Nektar refuses a LoRA the list doesn't have, a strength past -5 or 5 (slider LoRAs go well
+past 1), and a workflow whose list names a LoRA ComfyUI doesn't have.
+
+The file's description is where the model learns what each LoRA is for and the strengths that
+suit it. Trigger words depend on the workflow: with LoraManager's TriggerWord Toggle fed by the
+stacker and joined to the prompt, ComfyUI adds the words of the LoRAs that are on as it runs.
+Export such a workflow with every LoRA off, or the toggle keeps the words it saved and adds them
+when the model switches all LoRAs off. Without the toggle, the description should give each
+LoRA's words, for the model to put in the prompt.
+
 The reply shows each run as a step: queued and how many are ahead, then the node ComfyUI is on
 and its steps, and the time. It opens to the slots as set, seed included. The pictures come with
 the reply, to enlarge and to save as ComfyUI made them, its workflow inside. Stop takes the job
