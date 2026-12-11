@@ -177,6 +177,8 @@ export class FakeFlm {
   readCall: { skill: string; file: string } | null = null
   /** after loading a skill, the model makes a picture with its workflow (generate_image) */
   imageCall: { skill: string; file: string; slots?: object } | null = null
+  /** words the model thinks before it calls a tool, 150 ms apart */
+  thinkBeforeTools = ''
   disconnects = 0
   /** what the backend searched DuckDuckGo for */
   readonly searches: string[] = []
@@ -311,7 +313,7 @@ export class FakeFlm {
   }
 
   /** A reply that only calls a tool, as FLM streams a tool call. */
-  private callTool(res: ServerResponse, body: ChatBody, tool: string, args: object) {
+  private async callTool(res: ServerResponse, body: ChatBody, tool: string, args: object) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     const send = (data: unknown) =>
       res.write(`data: ${typeof data === 'string' ? data : JSON.stringify(data)}\n\n`)
@@ -327,6 +329,12 @@ export class FakeFlm {
       type: 'function',
       function: { name: tool, arguments: JSON.stringify(args) },
     }
+    // thinks first, a word at a time, as a model does before it calls a tool
+    if (this.thinkBeforeTools)
+      for (const word of this.thinkBeforeTools.split(' ')) {
+        send(chunk({ role: 'assistant', reasoning_content: word + ' ' }))
+        await sleep(150)
+      }
     send(chunk({ role: 'assistant', tool_calls: [call] }))
     send(chunk({}, 'tool_calls'))
     if (body.stream_options?.include_usage)

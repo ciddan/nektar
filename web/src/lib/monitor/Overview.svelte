@@ -1,7 +1,7 @@
 <script lang="ts">
   // The Monitor's overview: what the runner of the model in use is doing now, the last finished
   // turn, the context and the machine, and the recent turns.
-  import { chat, type Phase } from '../chat.svelte'
+  import { chat, type Phase, writingSeconds } from '../chat.svelte'
   import Trend from '../charts/Trend.svelte'
   import { modelName } from '../engine.svelte'
   import { runnerInfo } from '../runners'
@@ -89,7 +89,7 @@
   })
   const writing = $derived(chat.busy && chat.tFirst > 0)
   const speedNow = $derived(monitor.liveTps.at(-1) ?? 0)
-  const writeSecs = $derived(writing ? (now - chat.tFirst) / 1000 : 0)
+  const writeSecs = $derived(writing ? writingSeconds(now) : 0)
   const speedAvg = $derived(writeSecs > 0.5 && chat.tokens > 1 ? (chat.tokens - 1) / writeSecs : 0)
   const livePeak = $derived(Math.max(0, ...monitor.liveTps))
   const liveLabels = $derived(

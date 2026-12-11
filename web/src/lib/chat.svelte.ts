@@ -59,6 +59,10 @@ export const chat = $state({
   tRead: 0,
   tFirst: 0,
   tokens: 0,
+  /** time since the first token that the model wasn't writing (a tool, a picture, a reload), in
+   * ms, and when the present such stretch began (0: the model is writing) */
+  tAway: 0,
+  awaySince: 0,
   /** why the earlier messages of a conversation couldn't be summarized when asked */
   compactFailed: null as { conv: string; message: string } | null,
 })
@@ -95,6 +99,8 @@ export async function summaryBefore(cur: Conv, m: Msg): Promise<string> {
   chat.t0 = performance.now()
   chat.tFirst = 0
   chat.tokens = 0
+  chat.tAway = 0
+  chat.awaySince = 0
   try {
     const end = await summaryTurn(cur, ctl.signal, 'summary', m.id)
     if (end.summary) {
@@ -128,6 +134,8 @@ export async function compactNow() {
   chat.t0 = performance.now()
   chat.tFirst = 0
   chat.tokens = 0
+  chat.tAway = 0
+  chat.awaySince = 0
   const end = await summaryTurn(cur, ctl.signal, 'compact')
   const failed = end.summary || end.stopped || ctl.signal.aborted ? '' : (end.error ?? '')
   chat.busy = false
@@ -198,8 +206,29 @@ function beforeRetry(tries: number) {
   })
 }
 
+/** Seconds the model has spent writing since its first token, at `now`: what its live speed is
+ * worked out over, not the time it spent on a tool, a picture, or loading again after one. */
+export function writingSeconds(now: number): number {
+  if (!chat.tFirst) return 0
+  const away = chat.tAway + (chat.awaySince ? now - chat.awaySince : 0)
+  return Math.max(0, now - chat.tFirst - away) / 1000
+}
+
+/** A token came: a stretch away from writing, if there was one, is over. */
+function counted() {
+  const now = performance.now()
+  chat.tFirst ||= now
+  if (chat.awaySince) {
+    chat.tAway += now - chat.awaySince
+    chat.awaySince = 0
+  }
+  chat.tokens++
+}
+
 /** A phase the server names, as the page shows it, with the times the stats need. */
 function enterPhase(phase: string) {
+  const writing = phase === 'thinking' || phase === 'writing'
+  if (chat.tFirst && !writing && !chat.awaySince) chat.awaySince = performance.now()
   if (phase === 'loading' || phase === 'waiting') chat.phase = loadPhase(phase)
   else {
     if (chat.phase === 'loading' || chat.phase === 'waiting') chat.tRead = performance.now()
@@ -231,13 +260,11 @@ function applyEvent(conv: Conv, a: Msg | null, event: TurnEvent) {
       Object.assign(a, event.reply)
       break
     case 'reasoning':
-      chat.tFirst ||= performance.now()
-      chat.tokens++
+      counted()
       a.reasoning = (a.reasoning ?? '') + event.text
       break
     case 'content':
-      chat.tFirst ||= performance.now()
-      chat.tokens++
+      counted()
       a.content += event.text
       break
     case 'reply':
@@ -364,6 +391,8 @@ async function replyTurn(kind: 'send' | 'again' | 'continue') {
   delete a.error
   chat.tFirst = 0
   chat.tokens = 0
+  chat.tAway = 0
+  chat.awaySince = 0
   // the question, which a new reply follows
   const at = cur.messages.length - 2
   // the skill chosen in the open chat's draft, which goes with it
@@ -463,6 +492,8 @@ export async function joinTurn(conv: Conv) {
   chat.tRead = chat.t0
   chat.tFirst = 0
   chat.tokens = 0
+  chat.tAway = 0
+  chat.awaySince = 0
   store.answering = conv
   const end = await followTurn(info.turn, (event) => applyEvent(conv, a, event))
   if (!end) await savedReply(conv, a)

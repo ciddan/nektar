@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { answeringHere, chat, type Phase } from './chat.svelte'
+  import { answeringHere, chat, type Phase, writingSeconds } from './chat.svelte'
   import ChatSheet from './ChatSheet.svelte'
   import { modelName } from './engine.svelte'
   import ContextMeter, { contextUse } from './ContextMeter.svelte'
@@ -57,7 +57,7 @@
     return () => clearInterval(timer)
   })
   const liveTps = $derived.by(() => {
-    const elapsed = chat.tFirst ? (now - chat.tFirst) / 1000 : 0
+    const elapsed = writingSeconds(now)
     return elapsed > 0.5 && chat.tokens > 1 ? (chat.tokens - 1) / elapsed : 0
   })
   const last = $derived(store.cur?.messages.findLast((m) => m.role === 'assistant' && m.stats)?.stats)

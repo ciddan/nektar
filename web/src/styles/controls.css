@@ -586,6 +586,11 @@
   font-size: 13.5px;
   color: var(--ink-muted);
 }
+/* the dots keep to one line and their width, however little room the line has */
+.dots {
+  display: inline-flex;
+  flex: none;
+}
 .dots i {
   display: inline-block;
   width: 5px;
