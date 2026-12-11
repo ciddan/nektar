@@ -25,8 +25,8 @@ pictures = true                    # whether such a model reads pictures
 
 A model list that says nothing of a model's context (OpenAI's) leaves the context meter and
 the summarizing of long conversations to `context`, 32,768 when it isn't set; lists that do
-(OpenRouter's `context_length`, vLLM's `max_model_len`) are used as they are, and so is
-OpenRouter's list of what a model reads. The list is asked for at most every 30 seconds.
+(OpenRouter's `context_length`, vLLM's `max_model_len`, llama-server's `meta.n_ctx`) are used
+as they are, and so is the list of what a model reads that OpenRouter and llama-server give. The list is asked for at most every 30 seconds.
 
 A request there goes with OpenAI's field names: no `enable_thinking`, which isn't one of them
 (whether its model thinks is the model's), and none of its models' earlier reasoning, which

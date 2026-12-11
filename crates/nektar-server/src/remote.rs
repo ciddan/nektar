@@ -311,6 +311,8 @@ fn page_entry(id: &str, raw: Option<&Value>, settings: &RemoteSettings, name: &s
         "/max_model_len",
         "/context_window",
         "/top_provider/context_length",
+        // llama-server's: the context it runs with, not the model's trained one (`n_ctx_train`)
+        "/meta/n_ctx",
     ]
     .iter()
     .find_map(|at| raw.pointer(at).and_then(Value::as_u64).filter(|&n| n > 0))
@@ -381,10 +383,11 @@ mod tests {
             json!({"id": "vision/m", "name": "Vision M", "context_length": 200000,
                    "architecture": {"input_modalities": ["text", "image"]}}),
             json!({"id": "served", "max_model_len": 8192}),
+            json!({"id": "llama", "meta": {"n_ctx": 131072, "n_ctx_train": 1048576}}),
         ];
         let offered = offered(&listed, &settings(), "Example");
         let ids: Vec<&str> = offered.iter().filter_map(|m| m["id"].as_str()).collect();
-        assert_eq!(ids, ["gpt-4.1", "vision/m", "served"]);
+        assert_eq!(ids, ["gpt-4.1", "vision/m", "served", "llama"]);
         assert_eq!(offered[0]["context_length"], 32768);
         assert_eq!(offered[0]["input_modalities"], json!(["text"]));
         assert_eq!(offered[0]["runner"], "remote");
@@ -393,6 +396,7 @@ mod tests {
         assert_eq!(offered[1]["input_modalities"], json!(["text", "image"]));
         assert_eq!(offered[1]["name"], "Vision M");
         assert_eq!(offered[2]["context_length"], 8192);
+        assert_eq!(offered[3]["context_length"], 131072);
     }
 
     #[test]
