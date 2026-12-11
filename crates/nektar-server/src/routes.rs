@@ -468,7 +468,20 @@ async fn serve_status(State(app): State<Arc<App>>) -> Response {
 async fn save_serve_settings(State(app): State<Arc<App>>, body: Bytes) -> Response {
     let settings = serde_json::from_slice::<Value>(&body)
         .map_err(|_| "Expected the settings as JSON.".to_owned())
-        .and_then(|json| ServeSettings::from_json(&json));
+        .and_then(|json| ServeSettings::from_json(&json))
+        .and_then(|settings| {
+            // what only the config file may set stays as it is, or goes (config_only.rs)
+            app.flm_serve.read_again();
+            let saved = app.flm_serve.settings();
+            crate::config_only::check(
+                &crate::config_only::arguments(&settings.extra(), None),
+                &crate::config_only::arguments(&saved.extra(), None),
+                None,
+                "extra_args under [flm_serve]",
+                app.config.config_file.as_deref(),
+            )?;
+            Ok(settings)
+        });
     let settings = match settings {
         Ok(settings) => settings,
         Err(why) => return reply(StatusCode::BAD_REQUEST, json!({"error": why})),
@@ -483,6 +496,8 @@ async fn save_serve_settings(State(app): State<Arc<App>>, body: Bytes) -> Respon
 /// it, or starts it if nothing runs. It answers once it has started, before it answers on its
 /// port.
 async fn restart_flm_serve(State(app): State<Arc<App>>) -> Response {
+    // what only the config file may set is applied here (config_only.rs)
+    app.flm_serve.read_again();
     let (status, why) = match app.flm_serve.restart(&app.library).await {
         Ok(()) => return reply(StatusCode::OK, json!(app.flm_serve.status().await)),
         Err(StartError::Unavailable(why)) => (StatusCode::CONFLICT, why),

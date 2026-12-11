@@ -13,13 +13,16 @@ left alone: it keeps running when Nektar quits.
 cargo run --release -p nektar
 ```
 
-Settings → flm serve says whether it runs and who started it, and sets what Nektar starts it
-with: whether to start it at all, a model to load at start (without one, FLM loads a model on the
-first chat), the context length (`--ctx-len`), the power mode (`--pmode`), and any other
-options. They are saved in `~/.config/nektar/config.toml` (`$XDG_CONFIG_HOME`, or the file
-`NEKTAR_CONFIG` names), in its `[flm_serve]` table. A change applies when Nektar next starts
-`flm serve`; for one Nektar started, the section's Restart button applies it now. The output of
-the `flm serve` Nektar starts goes to `~/.local/state/nektar/flm-serve.log`.
+Settings → flm serve says whether it runs and who started it, and sets what Nektar starts it with:
+whether to start it at all, a model to load at start (without one, FLM loads a model on the first
+chat), the context length (`--ctx-len`), the power mode (`--pmode`), and any other options. They
+are saved in `~/.config/nektar/config.toml` (`$XDG_CONFIG_HOME`, or the file `NEKTAR_CONFIG`
+names), in its `[flm_serve]` table. Extra arguments that name a file, a folder or an address, or
+that would have `flm` run something, are set in that file and not in Settings, as for llama.cpp
+([llama-cpp.md](llama-cpp.md#what-only-the-config-file-sets)); **Restart** in the card reads the
+file again. A change applies when Nektar next starts `flm serve`; for one Nektar started, the
+section's Restart button applies it now. The output of the `flm serve` Nektar starts goes to
+`~/.local/state/nektar/flm-serve.log`.
 
 ## The headless server
 

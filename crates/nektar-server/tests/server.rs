@@ -3508,6 +3508,19 @@ async fn a_model_s_run_options_go_into_its_preset_and_the_router_reads_them() {
             "how it talks to llama-server",
         ),
         (json!({"context": 100}), "between 512"),
+        // what only the config file may set, for the router and so for every model
+        (
+            json!({"extra_args": "--temp 0.6 --log-file /tmp/x"}),
+            "--log-file can't be set here: it names a file",
+        ),
+        (
+            json!({"extra_args": "--tools all"}),
+            "--tools can't be set here: it has the runner start programs",
+        ),
+        (
+            json!({"extra_args": "--mcp-servers-json {}"}),
+            "extra_args under [llama_server]",
+        ),
     ] {
         let reply = set(options).await;
         assert_eq!(reply.status, 400, "{}", reply.text());
@@ -3618,19 +3631,13 @@ async fn a_llama_server_that_fails_or_isn_t_there_says_why() {
     let trouble = listing["router_error"].as_str().unwrap();
     assert!(trouble.contains("Settings → llama.cpp"), "{trouble}");
 
-    let missing = nektar.dir.path().join("no-llama-server");
-    let settings = json!({"command": missing});
-    let saved = call(
-        &nektar,
-        "POST",
-        "/llama/serve/settings",
-        Some(settings),
-        &PAGE,
-    )
+    let nektar = nektar_with(Options {
+        start_llama: true,
+        config_file: Some("[llama_server]\ncommand = \"/nowhere/no-llama-server\"\n"),
+        ..Options::default()
+    })
     .await;
-    assert_eq!(saved.status, 200, "{}", saved.text());
-    let status = saved.json();
-    assert_eq!(status["state"], "failed");
+    let status = nektar.llama_serve_state("failed").await;
     assert!(
         status["command_error"]
             .as_str()
@@ -3641,6 +3648,243 @@ async fn a_llama_server_that_fails_or_isn_t_there_says_why() {
     // the rest of nektar works
     let reply = call(&nektar, "GET", "/v1/models", None, &[]).await;
     assert_eq!(reply.status, 200);
+}
+
+/// The config file, as it is.
+fn config_text(nektar: &Nektar) -> String {
+    fs::read_to_string(nektar.dir.path().join("config.toml")).unwrap()
+}
+
+#[tokio::test]
+async fn the_command_and_what_could_run_or_write_are_the_config_file_s_to_set() {
+    let nektar = nektar_starting_llama(
+        "idle_minutes = 30\nextra_args = \"-ngl 99 --log-file /tmp/nektar-test.log\"\n",
+    )
+    .await;
+    nektar.llama_serve_state("running").await;
+    let command = json!(fake_llama_server());
+    let save = |settings: Value| {
+        call(
+            &nektar,
+            "POST",
+            "/llama/serve/settings",
+            Some(settings),
+            &PAGE,
+        )
+    };
+    let as_saved = config_text;
+    let started = |log: &str| log.matches("started with").count();
+
+    // another command is refused, whatever else is sent, and nothing is saved or started
+    let before = as_saved(&nektar);
+    for other in [json!("/bin/sh"), json!(null), json!("")] {
+        let reply = save(json!({"command": other, "idle_minutes": 5})).await;
+        assert_eq!(reply.status, 400, "{}", reply.text());
+        let why = reply.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(
+            why.starts_with("The llama-server command can't be set here"),
+            "{why}"
+        );
+        assert!(
+            why.contains("config.toml, as command under [llama_server]"),
+            "{why}"
+        );
+    }
+    assert_eq!(as_saved(&nektar), before);
+    assert_eq!(started(&nektar.llama_log()), 1);
+
+    // so are arguments that have llama-server run programs, or name a place of the caller's
+    for (extra_args, why) in [
+        (
+            "-ngl 99 --log-file /home/me/.bashrc",
+            "--log-file can't be set here",
+        ),
+        ("--log-file=/tmp/other.log", "--log-file can't be set here"),
+        ("--tools all", "--tools can't be set here"),
+        (
+            "--mcp-servers-json '{\"a\": {\"command\": \"sh\"}}'",
+            "--mcp-servers-json can't",
+        ),
+        (
+            "--video-ffmpeg-dir /tmp/bin",
+            "--video-ffmpeg-dir can't be set here",
+        ),
+        ("--agent", "--agent can't be set here"),
+        (
+            "--some-new-option /etc/passwd",
+            "--some-new-option can't be set here",
+        ),
+    ] {
+        let reply = save(json!({"idle_minutes": 30, "extra_args": extra_args})).await;
+        assert_eq!(reply.status, 400, "{extra_args}: {}", reply.text());
+        let text = reply.text();
+        assert!(text.contains(why), "{text}");
+        assert!(text.contains("extra_args under [llama_server]"), "{text}");
+    }
+    assert_eq!(as_saved(&nektar), before);
+    assert_eq!(started(&nektar.llama_log()), 1);
+
+    // the parameters around them are Settings' to set, with the command named as it is or
+    // not at all, and a model's own files among them
+    let reply = save(json!({
+        "command": command,
+        "idle_minutes": 10,
+        "extra_args": "--log-file /tmp/nektar-test.log -ngl 20 --threads 8 --lora /models/a.gguf",
+    }))
+    .await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    let status = reply.json();
+    assert_eq!(status["settings"]["command"], command);
+    assert_eq!(status["settings"]["idle_minutes"], 10);
+    assert_eq!(
+        status["config_file"],
+        json!(nektar.dir.path().join("config.toml"))
+    );
+    let reply = save(json!({"extra_args": "-ngl 20 --log-file=/tmp/nektar-test.log"})).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    assert_eq!(
+        reply.json()["settings"]["command"],
+        command,
+        "kept, unnamed"
+    );
+    let file = as_saved(&nektar);
+    assert!(
+        file.contains(&format!("command = {command}")),
+        "the command stays in {file}"
+    );
+
+    // one of the file's can be taken away here, and then not put back
+    let reply = save(json!({"extra_args": "-ngl 20"})).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    let file = as_saved(&nektar);
+    assert!(file.contains("extra_args = \"-ngl 20\"\n"), "{file}");
+    let reply = save(json!({"extra_args": "-ngl 20 --log-file /tmp/nektar-test.log"})).await;
+    assert_eq!(reply.status, 400, "{}", reply.text());
+
+    // the file says so instead, and a start from Settings takes it up
+    let config = format!(
+        "[llama_server]\ncommand = \"{}\"\nextra_args = \"-ngl 5 --log-file /tmp/nektar-test.log\"\n",
+        fake_llama_server().display()
+    );
+    fs::write(nektar.dir.path().join("config.toml"), config).unwrap();
+    let restart = call(
+        &nektar,
+        "POST",
+        "/llama/serve/restart",
+        Some(json!({})),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(restart.status, 200, "{}", restart.text());
+    let status = nektar.llama_serve_state("running").await;
+    assert_eq!(
+        status["settings"]["extra_args"],
+        "-ngl 5 --log-file /tmp/nektar-test.log"
+    );
+    let log = nektar.llama_log();
+    assert!(
+        log.contains("-ngl 5 --log-file /tmp/nektar-test.log"),
+        "{log}"
+    );
+
+    // a command set there isn't undone by a save from Settings before that start
+    let other = nektar.dir.path().join("another-llama-server");
+    let config = format!("[llama_server]\ncommand = \"{}\"\n", other.display());
+    fs::write(nektar.dir.path().join("config.toml"), config).unwrap();
+    let reply = save(json!({"command": command, "idle_minutes": 20})).await;
+    assert_eq!(
+        reply.status,
+        400,
+        "the page's is the old one: {}",
+        reply.text()
+    );
+    let reply = save(json!({"idle_minutes": 20})).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    assert_eq!(reply.json()["settings"]["command"], json!(other));
+    let file = as_saved(&nektar);
+    assert!(
+        file.contains("another-llama-server") && file.contains("idle_minutes = 20"),
+        "{file}"
+    );
+    let config = format!(
+        "[llama_server]\ncommand = \"{}\"\nextra_args = \"-ngl 5 --log-file /tmp/nektar-test.log\"\n",
+        fake_llama_server().display()
+    );
+    fs::write(nektar.dir.path().join("config.toml"), config).unwrap();
+    let restart = call(
+        &nektar,
+        "POST",
+        "/llama/serve/restart",
+        Some(json!({})),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(restart.status, 200, "{}", restart.text());
+    nektar.llama_serve_state("running").await;
+
+    // a file that can no longer be read leaves the settings, and says why
+    fs::write(nektar.dir.path().join("config.toml"), "[llama_server\n").unwrap();
+    let restart = call(
+        &nektar,
+        "POST",
+        "/llama/serve/restart",
+        Some(json!({})),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(restart.status, 200, "{}", restart.text());
+    let status = restart.json();
+    assert!(status["settings_error"].is_string(), "{status}");
+    assert_eq!(
+        status["settings"]["extra_args"],
+        "-ngl 5 --log-file /tmp/nektar-test.log"
+    );
+}
+
+#[tokio::test]
+async fn flm_serve_s_arguments_that_name_a_place_are_the_config_file_s_too() {
+    let nektar = nektar_starting_flm(
+        nowhere(),
+        Some("[flm_serve]\nextra_args = \"--prefix-slots 4 --socket /run/flm.sock\"\n"),
+    )
+    .await;
+    let save = |extra_args: &str| {
+        call(
+            &nektar,
+            "POST",
+            "/flm/serve/settings",
+            Some(json!({"extra_args": extra_args})),
+            &PAGE,
+        )
+    };
+    for extra_args in [
+        "--prefix-slots 4 --socket /tmp/other.sock",
+        "--log-file flm.log",
+        "--run-script x",
+        "--cors https://example.com",
+    ] {
+        let reply = save(extra_args).await;
+        assert_eq!(reply.status, 400, "{extra_args}: {}", reply.text());
+        let text = reply.text();
+        assert!(text.contains("can't be set here"), "{text}");
+        assert!(text.contains("extra_args under [flm_serve]"), "{text}");
+    }
+    let file = config_text(&nektar);
+    assert!(
+        file.contains("extra_args = \"--prefix-slots 4 --socket /run/flm.sock\""),
+        "{file}"
+    );
+    for extra_args in [
+        "--prefix-slots 16 --socket /run/flm.sock --cors 1",
+        "--prefix-slots 16",
+    ] {
+        let reply = save(extra_args).await;
+        assert_eq!(reply.status, 200, "{extra_args}: {}", reply.text());
+        assert_eq!(reply.json()["settings"]["extra_args"], extra_args);
+    }
 }
 
 #[tokio::test]

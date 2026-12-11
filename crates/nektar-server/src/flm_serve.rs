@@ -22,8 +22,8 @@ pub struct FlmServe {
     /// nektar's config file; none: the settings last only while nektar runs
     config_file: Option<PathBuf>,
     settings: Mutex<ServeSettings>,
-    /// why the config file couldn't be read, at start
-    settings_error: Option<String>,
+    /// why the config file couldn't be read, when it was last
+    settings_error: Mutex<Option<String>>,
     supervisor: Supervisor<Started>,
     /// one start, restart or stop at a time
     busy: tokio::sync::Mutex<()>,
@@ -96,7 +96,7 @@ impl FlmServe {
             target,
             config_file,
             settings: Mutex::new(settings),
-            settings_error,
+            settings_error: Mutex::new(settings_error),
             supervisor: Supervisor::new("flm serve", log_file),
             busy: tokio::sync::Mutex::new(()),
         }
@@ -104,6 +104,23 @@ impl FlmServe {
 
     pub fn settings(&self) -> ServeSettings {
         self.settings.lock().unwrap().clone()
+    }
+
+    /// Takes up the config file again, before a start the page asks for: what only the file may
+    /// set (the command, and the arguments that could run or write something) is edited
+    /// there, and this is how it's applied without quitting nektar. A file that can't be read
+    /// leaves the settings as they are, and says why.
+    pub fn read_again(&self) {
+        let Some(path) = &self.config_file else {
+            return;
+        };
+        match serve_settings::read(path) {
+            Ok(settings) => {
+                *self.settings.lock().unwrap() = settings;
+                *self.settings_error.lock().unwrap() = None;
+            }
+            Err(why) => *self.settings_error.lock().unwrap() = Some(why),
+        }
     }
 
     /// Saves new settings. They apply the next time nektar starts flm serve.
@@ -131,7 +148,7 @@ impl FlmServe {
             available: self.target.is_ok(),
             reason: None,
             settings: settings.clone(),
-            settings_error: self.settings_error.clone(),
+            settings_error: self.settings_error.lock().unwrap().clone(),
             log: self.supervisor.log_file().to_owned(),
             state: None,
             applied: None,

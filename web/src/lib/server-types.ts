@@ -335,6 +335,11 @@ url: string | null, settings: LlamaServeSettings,
  */
 settings_error: string | null, 
 /**
+ * the config file, which alone sets the command and the arguments that could start
+ * programs or reach for files
+ */
+config_file: string | null, 
+/**
  * where the output of a llama-server nektar starts goes
  */
 log: string, models_dir: string, default_models_dir: string, 

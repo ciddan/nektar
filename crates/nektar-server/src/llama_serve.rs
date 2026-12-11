@@ -46,8 +46,8 @@ pub struct LlamaServe {
     /// nektar's config file; none: the settings last only while nektar runs
     config_file: Option<PathBuf>,
     settings: Mutex<LlamaSettings>,
-    /// why the config file couldn't be read, at start
-    settings_error: Option<String>,
+    /// why the config file couldn't be read, when it was last
+    settings_error: Mutex<Option<String>>,
     /// the models folder when the settings name none
     default_models_dir: PathBuf,
     supervisor: Supervisor<LlamaSettings>,
@@ -76,6 +76,9 @@ pub struct Status {
     pub settings: LlamaSettings,
     /// why the config file couldn't be read
     pub settings_error: Option<String>,
+    /// the config file, which alone sets the command and the arguments that could start
+    /// programs or reach for files
+    pub config_file: Option<PathBuf>,
     /// where the output of a llama-server nektar starts goes
     pub log: PathBuf,
     pub models_dir: PathBuf,
@@ -134,7 +137,7 @@ impl LlamaServe {
             mode,
             config_file,
             settings: Mutex::new(settings),
-            settings_error,
+            settings_error: Mutex::new(settings_error),
             default_models_dir,
             supervisor: Supervisor::new("llama-server", log_file),
             busy: tokio::sync::Mutex::new(()),
@@ -164,6 +167,23 @@ impl LlamaServe {
 
     pub fn settings(&self) -> LlamaSettings {
         self.settings.lock().unwrap().clone()
+    }
+
+    /// Takes up the config file again, before a start the page asks for: what only the file may
+    /// set (the command, and the arguments that could run or write something) is edited
+    /// there, and this is how it's applied without quitting nektar. A file that can't be read
+    /// leaves the settings as they are, and says why.
+    pub fn read_again(&self) {
+        let Some(path) = &self.config_file else {
+            return;
+        };
+        match serve_settings::read_llama(path) {
+            Ok(settings) => {
+                *self.settings.lock().unwrap() = settings;
+                *self.settings_error.lock().unwrap() = None;
+            }
+            Err(why) => *self.settings_error.lock().unwrap() = Some(why),
+        }
     }
 
     /// Where nektar keeps its llama.cpp models: the settings' folder, else the default.
@@ -201,7 +221,8 @@ impl LlamaServe {
             reason: None,
             url: self.url(),
             settings: settings.clone(),
-            settings_error: self.settings_error.clone(),
+            settings_error: self.settings_error.lock().unwrap().clone(),
+            config_file: self.config_file.clone(),
             log: self.supervisor.log_file().to_owned(),
             models_dir: self.models_dir(),
             default_models_dir: self.default_models_dir.clone(),

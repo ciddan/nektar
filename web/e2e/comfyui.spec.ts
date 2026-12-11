@@ -1,6 +1,6 @@
 // ComfyUI on the same GPU as llama.cpp's models: side by side, or handing the GPU over, from
 // Settings' ComfyUI card; and a chat that waits while ComfyUI has work.
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
@@ -101,7 +101,9 @@ test("without llama.cpp, the ComfyUI card still takes ComfyUI's address", async 
   const card = page.locator('#comfyui')
   await card.getByLabel('Address').fill('http://127.0.0.1:8188')
   await card.getByLabel('Address').blur()
-  const config = () => readFileSync(testInfo.outputPath('backend', 'config.toml'), 'utf8')
+  // the file is written by this save: there is none before
+  const file = testInfo.outputPath('backend', 'config.toml')
+  const config = () => (existsSync(file) ? readFileSync(file, 'utf8') : '')
   await expect.poll(config).toContain('comfyui = "http://127.0.0.1:8188"')
 })
 

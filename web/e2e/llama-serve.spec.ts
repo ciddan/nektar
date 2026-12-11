@@ -1,6 +1,6 @@
 // The llama-server Nektar runs, as the desktop app does: started with Nektar's presets, started
 // again when a model is added, and set up in Settings' llama.cpp card.
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from './fixtures'
 import { addDraft, ggufFolder } from './gguf'
@@ -61,9 +61,25 @@ test('without its command, the card says so and Models points there', async ({
 }, testInfo) => {
   await page.goto(appStartingLlama + '/#settings')
   const card = page.locator('#llama-serve')
+  // the command is the config file's to name: Settings shows it, and where to change it
+  const command = card.getByLabel('Command')
+  await expect(command).toHaveValue(/\/target\/debug\/fake-llama-server$/)
+  await expect(command).not.toBeEditable()
+  const configFile = testInfo.outputPath('backend', 'config.toml')
+  await expect(card).toContainText(
+    `Set in Nektar's config file, ${configFile}, as command under [llama_server]`,
+  )
+
+  // an argument that would have llama-server run programs is the file's too
+  await card.getByLabel('Extra arguments').fill('--load-time 0.3 --tools all')
+  await card.getByLabel('Extra arguments').blur()
+  await expect(card.locator('.serve-problem')).toContainText("--tools can't be set here")
+  expect(readFileSync(configFile, 'utf8')).not.toContain('--tools')
+
+  // changed there, a restart from Settings takes it up
   const missing = testInfo.outputPath('no-llama-server')
-  await card.getByLabel('Command').fill(missing)
-  await card.getByLabel('Command').blur()
+  writeFileSync(configFile, `[llama_server]\ncommand = "${missing}"\n`)
+  await card.getByRole('button', { name: 'Restart llama-server' }).click()
   await expect(card.locator('.status')).toHaveText('Stopped with an error')
   await expect(card).toContainText(missing + " isn't a program on this computer.")
 

@@ -29,6 +29,10 @@
 //! beside it, which only its owner can read.
 //!
 //! Saving rewrites only the one table, so the file's other tables and comments stay.
+//!
+//! The llama-server command, and the extra arguments that could have a runner start programs or
+//! write somewhere, are set in the file alone: what the page saves leaves them as they are
+//! (`config_only.rs`).
 
 use std::fs;
 use std::io;
@@ -141,6 +145,11 @@ impl ServeSettings {
             "--pmode" => Some("Set the power mode above instead"),
             _ => None,
         })
+    }
+
+    /// The extra arguments as words; none when they don't split.
+    pub fn extra(&self) -> Vec<String> {
+        shell_words::split(&self.extra_args).unwrap_or_default()
     }
 
     /// The `flm` command's arguments for flm serve on `port`.
@@ -304,6 +313,11 @@ impl LlamaSettings {
             _ if option.starts_with("--models-") => Some("Nektar gives llama-server its models"),
             _ => None,
         })
+    }
+
+    /// The extra arguments as words; none when they don't split.
+    pub fn extra(&self) -> Vec<String> {
+        shell_words::split(&self.extra_args).unwrap_or_default()
     }
 
     /// llama-server's arguments for a router on `port`, with nektar's presets.

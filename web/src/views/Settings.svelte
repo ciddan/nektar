@@ -471,15 +471,19 @@
                 id="llama-command"
                 class="input"
                 spellcheck="false"
-                placeholder="llama-server"
-                value={router.settings.command ?? ''}
-                onchange={(e) => saveLlamaServe({ command: textOrNull(e.currentTarget.value) })}
+                readonly
+                aria-describedby="llama-command-where"
+                value={router.settings.command ?? 'llama-server'}
               />
               {#if router.command_error}
                 <small class="serve-problem">{router.command_error}</small>
               {:else if router.command}
                 <small class="sub">Runs {router.command}</small>
               {/if}
+              <small class="sub" id="llama-command-where">
+                Set in Nektar's config file{#if router.config_file}, <code>{router.config_file}</code>{/if}, as
+                <code>command</code> under <code>[llama_server]</code>: Settings can't choose a program to run.
+              </small>
             </div>
             <div class="field">
               <label for="llama-models-dir">Models folder <small>where Nektar keeps its llama.cpp models</small></label>

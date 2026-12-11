@@ -13,6 +13,7 @@ mod catalog;
 mod chat;
 mod comfy;
 mod commands;
+mod config_only;
 mod flm;
 mod flm_serve;
 mod gguf;

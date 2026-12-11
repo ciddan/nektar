@@ -18,9 +18,12 @@
 //! doesn't answer is started again. The Settings card's routes are here too:
 //!
 //! - `GET /llama/serve`: llama-server's settings, whether it runs, and who started it
-//! - `POST /llama/serve/settings {"start", "command", "models_dir", "idle_minutes",
-//!   "extra_args", "url"}`: saves them, and starts the router nektar runs again to apply them
-//! - `POST /llama/serve/restart`: starts it again, or starts it
+//! - `POST /llama/serve/settings {"start", "models_dir", "idle_minutes", "extra_args",
+//!   "url"}`: saves them, and starts the router nektar runs again to apply them. The command,
+//!   and extra arguments that could run a program or name a place to write, are the config
+//!   file's alone (`config_only.rs`)
+//! - `POST /llama/serve/restart`: reads the config file again, and starts the router again, or
+//!   starts it
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -34,6 +37,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::App;
+use crate::config_only;
 use crate::guards::{has_page_header, not_from_page};
 use crate::hf::{self, PullRequest};
 use crate::json::{error, reply};
@@ -248,10 +252,20 @@ pub async fn options(State(app): State<Arc<App>>, body: Bytes) -> Response {
         Vec::new()
     } else {
         match app.llama_serve.options().await {
-            Ok(known) => match known.extra(&request.extra_args) {
-                Ok(extra) => extra,
-                Err(why) => return error(StatusCode::BAD_REQUEST, why),
-            },
+            Ok(known) => {
+                let extra = known.extra(&request.extra_args).and_then(|extra| {
+                    // a model has no place in the config file: what only the file may set is
+                    // the router's to have, for every model
+                    let config_file = app.config.config_file.as_deref();
+                    let saved = &model.options.extra;
+                    config_only::check(&extra, saved, Some(&known), ROUTER_ARGS, config_file)?;
+                    Ok(extra)
+                });
+                match extra {
+                    Ok(extra) => extra,
+                    Err(why) => return error(StatusCode::BAD_REQUEST, why),
+                }
+            }
             Err(why) => {
                 return error(
                     StatusCode::BAD_REQUEST,
@@ -331,17 +345,64 @@ pub async fn serve_status(State(app): State<Arc<App>>) -> Response {
     reply(StatusCode::OK, json!(app.llama_serve.status().await))
 }
 
+/// Where the config file keeps the router's extra arguments.
+const ROUTER_ARGS: &str = "extra_args under [llama_server]";
+
+/// Checks that settings saved over HTTP leave alone what only the config file may set
+/// ([`config_only`]): the command that is run, and the arguments that could make it start
+/// programs or reach for files. Those can stay as they are, or go.
+async fn config_file_s_are_kept(
+    app: &App,
+    settings: &mut LlamaSettings,
+    names_command: bool,
+) -> Result<(), String> {
+    // as the file has them now: an edit there since nektar started isn't undone by this save
+    app.llama_serve.read_again();
+    let saved = app.llama_serve.settings();
+    let config_file = app.config.config_file.as_deref();
+    // the command stays the file's; a body may name it, as the page does, when it's the same
+    if names_command && settings.command != saved.command {
+        return Err(format!(
+            "The llama-server command can't be set here: whoever sets it chooses a program for \
+             Nektar to run. Set it in {}.",
+            config_only::place("command under [llama_server]", config_file)
+        ));
+    }
+    settings.command.clone_from(&saved.command);
+    if settings.extra_args == saved.extra_args {
+        return Ok(());
+    }
+    // llama-server's own list of its options, when there is one to ask
+    let known = app.llama_serve.options().await.ok();
+    let known = known.as_deref();
+    config_only::check(
+        &config_only::arguments(&settings.extra(), known),
+        &config_only::arguments(&saved.extra(), known),
+        known,
+        ROUTER_ARGS,
+        config_file,
+    )
+}
+
 /// `POST /llama/serve/settings`: saves them in the config file. A change to how llama-server
 /// runs starts the router nektar runs again, once no reply is in flight; a new models folder
 /// lists the models there.
 pub async fn save_serve_settings(State(app): State<Arc<App>>, body: Bytes) -> Response {
     let settings = serde_json::from_slice::<Value>(&body)
         .map_err(|_| "Expected the settings as JSON.".to_owned())
-        .and_then(|json| LlamaSettings::from_json(&json));
-    let settings = match settings {
+        .and_then(|json| {
+            Ok((
+                LlamaSettings::from_json(&json)?,
+                json.get("command").is_some(),
+            ))
+        });
+    let (mut settings, names_command) = match settings {
         Ok(settings) => settings,
         Err(why) => return error(StatusCode::BAD_REQUEST, why),
     };
+    if let Err(why) = config_file_s_are_kept(&app, &mut settings, names_command).await {
+        return error(StatusCode::BAD_REQUEST, why);
+    }
     // a cache kept for after ComfyUI goes when it's no longer to be kept
     if !(settings.hand_over && settings.keep_cache) {
         app.runners.forget_slot(None);
@@ -350,13 +411,7 @@ pub async fn save_serve_settings(State(app): State<Arc<App>>, body: Bytes) -> Re
         Ok(changed) => changed,
         Err(why) => return error(StatusCode::INTERNAL_SERVER_ERROR, why),
     };
-    let models_dir = app.llama_serve.models_dir();
-    if models_dir != app.llama_models.store() {
-        app.llama_models.set_store(models_dir);
-        if let Err(why) = app.llama_models.write_presets() {
-            eprintln!("nektar: {why}");
-        }
-    }
+    follow_models_dir(&app);
     // the router's own options are read only at start; why it couldn't start shows in the
     // status
     if changed && let Err(StartError::Failed(why)) = llama_serve::reload(&app, false).await {
@@ -365,9 +420,20 @@ pub async fn save_serve_settings(State(app): State<Arc<App>>, body: Bytes) -> Re
     reply(StatusCode::OK, json!(app.llama_serve.status().await))
 }
 
-/// `POST /llama/serve/restart`: starts the router nektar runs again with the saved settings,
-/// once no reply is in flight, or starts it. It answers once it has started, before it answers
-/// on its port.
+/// Lists the models of the settings' models folder, when it's another than before.
+fn follow_models_dir(app: &App) {
+    let models_dir = app.llama_serve.models_dir();
+    if models_dir != app.llama_models.store() {
+        app.llama_models.set_store(models_dir);
+        if let Err(why) = app.llama_models.write_presets() {
+            eprintln!("nektar: {why}");
+        }
+    }
+}
+
+/// `POST /llama/serve/restart`: starts the router nektar runs again with the settings as the
+/// config file now has them, once no reply is in flight, or starts it. It answers once it has
+/// started, before it answers on its port.
 pub async fn restart_serve(State(app): State<Arc<App>>) -> Response {
     if !app.llama_serve.is_managed() {
         let why = match app.llama_serve.status().await.reason.as_deref() {
@@ -377,6 +443,8 @@ pub async fn restart_serve(State(app): State<Arc<App>>) -> Response {
         };
         return error(StatusCode::CONFLICT, why);
     }
+    app.llama_serve.read_again();
+    follow_models_dir(&app);
     let (status, why) = match llama_serve::reload(&app, true).await {
         Ok(()) => return reply(StatusCode::OK, json!(app.llama_serve.status().await)),
         Err(StartError::Unavailable(why)) => (StatusCode::CONFLICT, why),

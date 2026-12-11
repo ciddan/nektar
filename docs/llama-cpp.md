@@ -9,7 +9,8 @@ The desktop app (or `nektar-server --start-llama`) runs `llama-server` itself, a
 free loopback port, and stops it on exit. Settings → llama.cpp says whether it runs, and sets:
 
 - whether to start it with Nektar;
-- the command: `llama-server` on `PATH`, or a full path. The card shows the program it runs.
+- the command: `llama-server` on `PATH`, or a full path. The card shows it, and the program
+  it runs, but doesn't set it: that is the config file's to do (below).
   An app started from the desktop has the desktop's `PATH`, without the folders a shell adds,
   so Nektar also looks in `~/.local/bin` and `~/bin`, where a build of your own usually goes;
 - Nektar's models folder (below);
@@ -21,6 +22,40 @@ free loopback port, and stops it on exit. Settings → llama.cpp says whether it
 They are saved in the config file's `[llama_server]` table. A change starts the router again,
 once no reply is in flight. Without the command, the card says so, and the rest of Nektar works
 as before. The router's output goes to `~/.local/state/nektar/llama-server.log`.
+
+### What only the config file sets
+
+Settings is a web page, and whatever can send its requests (a phone through the proxy, a program
+on the machine) can save what it saves. So what could make Nektar run a program, or write
+somewhere, isn't Settings' to set. It goes in the config file, `~/.config/nektar/config.toml`,
+which takes your account to edit:
+
+```toml
+[llama_server]
+command = "/opt/llama/llama-server"
+extra_args = "-ngl 99 --log-file /tmp/llama.log"
+```
+
+- **the command**, `command`;
+- **extra arguments that have `llama-server` start programs, or let the model**: its built-in
+  tools, agent mode and MCP servers (`--tools`, `--agent`, `--mcp-servers-json`), and the folder
+  it runs ffmpeg from (`--video-ffmpeg-dir`);
+- **extra arguments that name a file, a folder or an address** for it to write to or open:
+  `--log-file`, `--log-prompts-dir`, `--slot-save-path`, `--path`, `--media-path`, and any
+  other whose value `llama-server --help` calls a file, a path, a folder or a URL, or whose
+  value reads as one.
+
+**Restart llama-server** in the card reads the file again, so a change there needs no restart of
+Nektar. In Settings, one of these arguments shows with the others. It can stay as it is while
+the options around it change, or be taken away, but not be added or pointed elsewhere: the card
+says so, and names the file. The same holds for a model's own extra arguments, which have no
+place in the file: give such an argument to the router, for every model.
+
+Everything else is Settings' to set, on any device: the numbers and switches a model runs with
+(`-ngl`, `--threads`, `--flash-attn`, `--temp`), and the files that are part of a model's
+configuration, which `llama-server` reads and doesn't run: `--lora`, `--lora-scaled`,
+`--control-vector`, `--grammar-file`, `--json-schema-file`, `--chat-template-file` and
+`--lookup-cache-static`.
 
 Add llama.cpp's models in Nektar: Models, then llama.cpp, then **Add a model**. There are two
 ways in:

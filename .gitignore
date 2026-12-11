@@ -4,6 +4,8 @@ test-results/
 playwright-report/
 # the unit tests' coverage report (pnpm --dir web test:coverage)
 /web/coverage/
+# a report Vitest writes when asked for one as JSON
+/web/.vitest/
 node_modules/
 /references/
 /plans/

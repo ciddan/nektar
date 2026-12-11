@@ -73,6 +73,13 @@ pub const LLAMA_HELP: &str = "\
 --models-autoload, --no-models-autoload
 --slot-save-path PATH                   path to save slot kv cache (default: disabled)
 --sleep-idle-seconds SECONDS            number of seconds of idleness after which the server will sleep
+-t,    --threads N                      number of CPU threads to use during generation
+--lora FNAME                            path to LoRA adapter (use comma-separated values to load multiple adapters)
+--chat-template-file JINJA_TEMPLATE_FILE
+                                        set custom jinja chat template file
+--log-file FNAME                        Log to file
+--tools TOOL1,TOOL2,...                 experimental: whether to enable built-in tools for AI agents
+--mcp-servers-json JSON                 experimental: inline JSON with MCP server definitions
 
 ----- sampling params -----
 

@@ -27,6 +27,9 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   section, for the page only: the registry, a folder's GGUF files, adding and removing a model,
   its run options, a Hugging Face repository's files, and the download from it (started,
   followed as server-sent events, stopped). `/llama/serve`, `/llama/serve/settings` and
-  `/llama/serve/restart` are the Settings card's, like `/flm/serve`'s.
+  `/llama/serve/restart` are the Settings card's, like `/flm/serve`'s. The settings routes
+  don't take the command, or an extra argument that could run a program or name a place to
+  write: those are the config file's ([llama-cpp.md](llama-cpp.md#what-only-the-config-file-sets)),
+  and a restart reads it again.
 - `/remote` and `/remote/settings` are the Remote API card's, for the page only: the settings,
   whether there is a key (never the key), and whether the API answers.

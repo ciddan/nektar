@@ -55,6 +55,8 @@ pub fn command_line(options: &[ExtraOption]) -> String {
 struct Group {
     names: Vec<String>,
     takes_value: bool,
+    /// what the help calls its value, as `N` or `FNAME`
+    value_name: Option<String>,
 }
 
 /// The options a llama-server knows.
@@ -77,6 +79,7 @@ impl Options {
             let mut group = Group {
                 names: Vec::new(),
                 takes_value: false,
+                value_name: None,
             };
             for piece in names.split(',') {
                 let mut words = piece.split_whitespace();
@@ -89,7 +92,10 @@ impl Options {
                     continue;
                 }
                 group.names.push(name.to_owned());
-                group.takes_value |= words.next().is_some();
+                if let Some(value_name) = words.next() {
+                    group.takes_value = true;
+                    group.value_name = Some(value_name.to_owned());
+                }
             }
             if group.names.is_empty() {
                 continue;
@@ -109,6 +115,25 @@ impl Options {
     /// Whether llama-server has the option `name`, as `--slot-save-path`.
     pub fn knows(&self, name: &str) -> bool {
         self.by_name.contains_key(name)
+    }
+
+    fn group(&self, name: &str) -> Option<&Group> {
+        self.by_name.get(name).map(|&index| &self.groups[index])
+    }
+
+    /// Every name of the option `name`, as `-ngl`, `--gpu-layers` and `--n-gpu-layers`.
+    pub fn names(&self, name: &str) -> Option<&[String]> {
+        self.group(name).map(|group| group.names.as_slice())
+    }
+
+    /// Whether the option `name` takes a value; none for an option llama-server hasn't.
+    pub fn takes_value(&self, name: &str) -> Option<bool> {
+        self.group(name).map(|group| group.takes_value)
+    }
+
+    /// What the help calls the value of the option `name`, as `FNAME`.
+    pub fn value_name(&self, name: &str) -> Option<&str> {
+        self.group(name)?.value_name.as_deref()
     }
 
     /// A model's extra arguments, split as a shell would, as options for its preset; or why

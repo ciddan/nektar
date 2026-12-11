@@ -69,6 +69,56 @@ Options, cheapest first:
    a `0600` file that the desktop app passes to its window, or a Unix socket for the app. This is
    the only option that separates local processes, and it costs the most.
 
+### What was done
+
+Option 1, taken further than written, because the command was not the only way in. The installed
+`llama-server` has options that, as extra arguments, start programs or write where they are
+told: `--video-ffmpeg-dir` (the folder it runs ffmpeg from), `--tools`, `--agent`,
+`--mcp-servers-json` and `--mcp-servers-config` (its built-in tools and MCP servers), and
+`--log-file`, `--log-prompts-dir` and `--slot-save-path`. So closing `command` alone would have
+left the finding open.
+
+What only the config file sets now (`crates/nektar-server/src/config_only.rs`):
+
+- **the command.** `POST /llama/serve/settings` keeps the file's, and refuses a body that names
+  another. Settings shows it read-only, with the file's path and key.
+- **extra arguments that have the runner start programs**: any option with `mcp`, `tool`,
+  `agent`, `ffmpeg`, `exec`, `cmd`, `command`, `script`, `plugin` or `hook` in one of its names.
+- **extra arguments that name a file, a folder or an address**: by the option's name (`--path`,
+  or ending in `-file`, `-dir`, `-path`, `-url`), by what `llama-server --help` calls its value
+  (`FNAME`, `FILE`, `PATH`, `DIR`, `URL`), or by a value that reads as a path or a URL.
+
+The rule is the same in all three places arguments are saved: the router's
+(`/llama/serve/settings`), a model's (`/llama/models/options`) and `flm serve`'s
+(`/flm/serve/settings`). One of these arguments that the file already has can stay while the
+options around it change, or be taken away; it can't be added or changed. The refusal names the
+file and the key. `POST /llama/serve/restart` and `/flm/serve/restart` read the file again, so
+an edit there is applied from Settings, without quitting Nektar.
+
+What stays Settings' to set, from any device, is what the user asked to keep: the numbers and
+switches a model runs with, and the files of a model's configuration, which the runner reads and
+doesn't run (`--lora`, `--lora-scaled`, `--control-vector`, `--grammar-file`,
+`--json-schema-file`, `--chat-template-file`, `--lookup-cache-static`). On the installed
+`llama-server`'s 268 options the rules sort 10 as starting programs, 14 as naming a place, and
+13 as a model's files.
+
+Tested in `config_only.rs` (7 tests of the sorting and of stay-or-go), in `tests/server.rs`
+(`the_command_and_what_could_run_or_write_are_the_config_file_s_to_set`,
+`flm_serve_s_arguments_that_name_a_place_are_the_config_file_s_too`, and three refusals in the
+model options test) and in `e2e/llama-serve.spec.ts`.
+
+Still open:
+
+- **The list is by name.** A future `llama-server` option that runs something under a name the
+  rules don't catch would pass. The rules err towards the file (an unknown option with a
+  path-like value is the file's), but they are a deny-list over someone else's program.
+- **Without `--help`.** For `flm`, whose options Nektar doesn't read, and for `llama-server` when
+  its `--help` can't be run, an argument is judged by its name and value alone: a relative file
+  name under an option the rules don't know passes.
+- **What the page's authority still reaches.** Reading a local file as a model or an adapter,
+  moving the models folder, pointing Nektar at another `llama-server` or remote API, and every
+  chat. Options 2 and 3 above are what would narrow who has that authority; neither is done.
+
 ## 2. No Content-Security-Policy, and no framing rule
 
 **Gain:** high. **Effort:** small.
