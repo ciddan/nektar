@@ -23,18 +23,21 @@
 //! uses, so a name can't answer a public address to the check and this machine to the
 //! connection (DNS rebinding).
 
+mod guard;
+mod page_text;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::StreamExt;
-use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::{StatusCode, redirect};
-use scraper::{ElementRef, Html, Node, Selector};
+use scraper::{Html, Selector};
 use serde_json::{Value, json};
 use url::Url;
 
+use self::guard::{PublicResolver, check_literal_address, check_public_url};
+use self::page_text::PageText;
 use crate::store::SearchChoices;
 
 const USER_AGENT: &str = "Mozilla/5.0 (nektar local search)";
@@ -48,6 +51,7 @@ pub const DUCKDUCKGO_PAGES: [&str; 2] = [
 
 /// How Settings names DuckDuckGo, asked directly when SearXNG doesn't answer.
 pub const DUCKDUCKGO: &str = "duckduckgo";
+
 /// How Settings names one of SearXNG's engines: this, then the engine's name.
 pub const SEARXNG_ENGINE: &str = "searxng/";
 
@@ -83,6 +87,7 @@ fn is_on(choices: &SearchChoices, name: &str, default: bool) -> bool {
 
 /// How long a search's results are given again for the same query.
 const CACHE_FOR: Duration = Duration::from_secs(10 * 60);
+
 /// The most searches whose results are kept.
 const CACHE_MOST: usize = 200;
 
@@ -91,6 +96,7 @@ const BOT_CHECK_PAUSE: Duration = Duration::from_secs(5 * 60);
 
 /// The most of a page read.
 const PAGE_MAX_BYTES: usize = 3 << 20;
+
 /// The most of a DuckDuckGo results page read.
 const RESULTS_MAX_BYTES: usize = 2 << 20;
 
@@ -602,7 +608,6 @@ impl WebSearch {
     }
 }
 
-/// An http or https address.
 /// DuckDuckGo's bot check, for the chat and the model: search is off for a while.
 fn paused(left: Duration) -> WebError {
     let minutes = left.as_secs().div_ceil(60);
@@ -617,6 +622,7 @@ fn paused(left: Duration) -> WebError {
     ))
 }
 
+/// An http or https address.
 fn is_web_address(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://")
 }
@@ -667,118 +673,6 @@ fn tidy(text: &str) -> String {
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-// ------------------------------------------------------------------ public addresses
-
-/// An address on the internet: not this machine, a private network, a link-local, shared,
-/// documentation, benchmarking, multicast or reserved range.
-pub fn is_public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => is_public_v4(ip),
-        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
-            Some(v4) => is_public_v4(v4),
-            None => is_public_v6(ip),
-        },
-    }
-}
-
-fn is_public_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, c, _] = ip.octets();
-    !(ip.is_unspecified()
-        || ip.is_loopback()
-        || ip.is_private()
-        || ip.is_link_local()
-        || ip.is_broadcast()
-        || ip.is_documentation()
-        || ip.is_multicast()
-        || a == 0
-        || (a == 100 && (64..128).contains(&b)) // shared, carrier-grade NAT
-        || (a == 192 && b == 0 && c == 0) // IETF protocol assignments
-        || (a == 198 && (18..20).contains(&b)) // benchmarking
-        || a >= 240) // reserved
-}
-
-fn is_public_v6(ip: Ipv6Addr) -> bool {
-    let first = ip.segments()[0];
-    !(ip.is_unspecified()
-        || ip.is_loopback()
-        || ip.is_multicast()
-        || (first & 0xfe00) == 0xfc00 // unique local
-        || (first & 0xffc0) == 0xfe80 // link-local
-        || first == 0x2001 && ip.segments()[1] == 0x0db8 // documentation
-        || first == 0x0064 && ip.segments()[1] == 0xff9b) // NAT64, a v4 address inside
-}
-
-/// An address the page may open: http or https, and, when it names a literal address, a public
-/// one. Names are checked when they're resolved, by [`PublicResolver`].
-fn check_literal_address(url: &Url) -> Result<(), String> {
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err("http and https links only".into());
-    }
-    match url.host() {
-        None => Err("http and https links only".into()),
-        Some(url::Host::Ipv4(ip)) if !is_public(ip.into()) => {
-            Err(format!("not a public address: {ip}"))
-        }
-        Some(url::Host::Ipv6(ip)) if !is_public(ip.into()) => {
-            Err(format!("not a public address: {ip}"))
-        }
-        Some(_) => Ok(()),
-    }
-}
-
-/// The address checked before anything is sent, so a private one is a bad request, not a
-/// network failure.
-async fn check_public_url(url: &Url) -> Result<(), WebError> {
-    check_literal_address(url).map_err(WebError::BadRequest)?;
-    if let Some(url::Host::Domain(name)) = url.host() {
-        let addresses = public_addresses(name).await;
-        addresses.map_err(|error| match error {
-            Resolution::NotPublic(message) => WebError::BadRequest(message),
-            Resolution::Failed(message) => WebError::Failed(message),
-        })?;
-    }
-    Ok(())
-}
-
-enum Resolution {
-    NotPublic(String),
-    Failed(String),
-}
-
-/// A name's addresses, every one of them public.
-async fn public_addresses(name: &str) -> Result<Vec<SocketAddr>, Resolution> {
-    let addresses: Vec<SocketAddr> = tokio::net::lookup_host((name, 0))
-        .await
-        .map_err(|e| Resolution::Failed(format!("{name}: {e}")))?
-        .collect();
-    if addresses.is_empty() {
-        return Err(Resolution::Failed(format!("no address for {name}")));
-    }
-    if addresses.iter().any(|a| !is_public(a.ip())) {
-        return Err(Resolution::NotPublic(format!(
-            "not a public address: {name}"
-        )));
-    }
-    Ok(addresses)
-}
-
-/// Resolves names for the page client, refusing any that answers a non-public address: the
-/// connection then uses the addresses that were checked.
-struct PublicResolver;
-
-impl Resolve for PublicResolver {
-    fn resolve(&self, name: Name) -> Resolving {
-        Box::pin(async move {
-            match public_addresses(name.as_str()).await {
-                Ok(addresses) => Ok(Box::new(addresses.into_iter()) as Addrs),
-                Err(Resolution::NotPublic(message) | Resolution::Failed(message)) => {
-                    Err(message.into())
-                }
-            }
-        })
-    }
 }
 
 // ------------------------------------------------------------------ DuckDuckGo's page
@@ -837,188 +731,9 @@ fn duckduckgo_target(link: &str) -> String {
     link
 }
 
-// ------------------------------------------------------------------ a page's readable text
-
-/// Elements skipped whole, with what's inside them.
-const SKIPPED: [&str; 13] = [
-    "script", "style", "noscript", "svg", "template", "iframe", "nav", "footer", "form", "button",
-    "select", "aside", "header",
-];
-/// Roles of navigation, not content.
-const SKIPPED_ROLES: [&str; 5] = ["navigation", "banner", "contentinfo", "menu", "search"];
-/// Words in a class or id that mark navigation, menus, language lists or banners.
-const NAVIGATION_WORDS: [&str; 22] = [
-    "nav",
-    "navbar",
-    "navbox",
-    "menu",
-    "sidebar",
-    "footer",
-    "cookie",
-    "cookies",
-    "banner",
-    "portlet",
-    "interlanguage",
-    "toc",
-    "share",
-    "breadcrumb",
-    "breadcrumbs",
-    "related",
-    "advert",
-    "ads",
-    "lang",
-    "languages",
-    "catlinks",
-    "printfooter",
-];
-const VOID: [&str; 14] = [
-    "br", "img", "input", "meta", "link", "hr", "area", "base", "col", "embed", "source", "track",
-    "wbr", "param",
-];
-/// Elements that start a new line.
-const BLOCKS: [&str; 15] = [
-    "p",
-    "div",
-    "br",
-    "li",
-    "h1",
-    "h2",
-    "h3",
-    "h4",
-    "h5",
-    "h6",
-    "tr",
-    "section",
-    "article",
-    "pre",
-    "blockquote",
-];
-
-#[derive(Default)]
-struct PageText {
-    /// the whole page's text
-    all: String,
-    /// the text inside `<article>` and `<main>`
-    main: String,
-    title: String,
-}
-
-impl PageText {
-    fn of(html: &str) -> Self {
-        let document = Html::parse_document(html);
-        let mut text = Self::default();
-        if let Ok(title) = Selector::parse("title")
-            && let Some(element) = document.select(&title).next()
-        {
-            text.title = element.text().collect();
-        }
-        text.walk(document.root_element(), false);
-        text
-    }
-
-    fn push(&mut self, piece: &str, in_main: bool) {
-        self.all += piece;
-        if in_main {
-            self.main += piece;
-        }
-    }
-
-    fn walk(&mut self, element: ElementRef, in_main: bool) {
-        let tag = element.value().name();
-        if tag == "title" || VOID.contains(&tag) {
-            if tag == "br" {
-                self.push("\n", in_main);
-            }
-            return;
-        }
-        if is_skipped(element) && !(tag == "header" && in_main) {
-            return; // a header inside the article is its title
-        }
-        let in_main = in_main || tag == "article" || tag == "main";
-        let block = BLOCKS.contains(&tag);
-        if block {
-            self.push("\n", in_main);
-        }
-        for child in element.children() {
-            match child.value() {
-                Node::Text(text) => self.push(text, in_main),
-                Node::Element(_) => {
-                    self.walk(ElementRef::wrap(child).expect("an element"), in_main)
-                }
-                _ => {}
-            }
-        }
-        if block {
-            self.push("\n", in_main);
-        }
-    }
-}
-
-/// Navigation, menus, banners or hidden parts, by tag, role, class or id. The page's outer
-/// elements are judged by tag and role only: their classes describe the page, not a menu.
-fn is_skipped(element: ElementRef) -> bool {
-    let el = element.value();
-    let tag = el.name();
-    if SKIPPED.contains(&tag) || el.attr("role").is_some_and(|r| SKIPPED_ROLES.contains(&r)) {
-        return true;
-    }
-    if matches!(tag, "html" | "body" | "main" | "article") {
-        return false;
-    }
-    let marks = format!(
-        "{} {}",
-        el.attr("class").unwrap_or(""),
-        el.attr("id").unwrap_or("")
-    );
-    let navigation = marks
-        .split(|c: char| c.is_whitespace() || c == '_' || c == '-')
-        .any(|word| NAVIGATION_WORDS.contains(&word.to_ascii_lowercase().as_str()));
-    navigation || el.attr("aria-hidden") == Some("true") || el.attr("hidden").is_some()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn public_addresses_only() {
-        for private in [
-            "127.0.0.1",
-            "10.1.2.3",
-            "192.168.1.1",
-            "172.16.0.1",
-            "169.254.1.1",
-            "100.64.0.1",
-            "0.0.0.0",
-            "::1",
-            "fe80::1",
-            "fd00::1",
-            "::ffff:127.0.0.1",
-        ] {
-            assert!(!is_public(private.parse().unwrap()), "{private}");
-        }
-        for public in ["93.184.216.34", "1.1.1.1", "2606:4700:4700::1111"] {
-            assert!(is_public(public.parse().unwrap()), "{public}");
-        }
-    }
-
-    #[test]
-    fn literal_addresses_are_checked() {
-        let check = |u: &str| check_literal_address(&Url::parse(u).unwrap());
-        assert!(check("http://127.0.0.1:8790/health").is_err());
-        assert!(check("http://[::1]/").is_err());
-        assert!(check("file:///etc/passwd").is_err());
-        assert!(check("https://example.com/").is_ok());
-    }
-
-    #[tokio::test]
-    async fn a_name_for_this_machine_is_refused() {
-        let url = Url::parse("http://localhost:8790/").unwrap();
-        assert!(matches!(
-            check_public_url(&url).await,
-            Err(WebError::BadRequest(_))
-        ));
-    }
 
     #[test]
     fn duckduckgo_results_and_redirects() {
@@ -1034,24 +749,6 @@ mod tests {
         assert_eq!(rows[0].snippet, "The first result");
         assert_eq!(duckduckgo_target(&rows[0].url), "https://example.com/a");
         assert_eq!(rows[1].snippet, "From the lite page");
-    }
-
-    #[test]
-    fn page_text_keeps_the_article_and_drops_navigation() {
-        let html = r#"<html><head><title> A page </title><script>var x</script></head><body class="nav">
-            <nav>Home | About</nav><div class="sidebar-menu">Menu</div>
-            <article><header><h1>Heading</h1></header><p>First   paragraph.</p>
-              <div aria-hidden="true">hidden</div><p>Second<br>line</p></article>
-            <footer>Footer</footer></body></html>"#;
-        let page = PageText::of(html);
-        assert_eq!(page.title.trim(), "A page");
-        assert_eq!(tidy(&page.main), "Heading\nFirst paragraph.\nSecond\nline");
-        assert!(
-            !page.all.contains("Home")
-                && !page.all.contains("Menu")
-                && !page.all.contains("Footer")
-        );
-        assert!(!page.all.contains("var x"));
     }
 
     #[test]
