@@ -321,6 +321,8 @@ pub async fn options(
         Ok(reservation) => reservation,
         Err(refused) => return refused.into_response(),
     };
+    // a prompt cache kept for it was made with the options it had
+    app.runners.forget_slot(Some(&request.id));
     let old = match app.llama_models.set_options(&request.id, options) {
         Ok(old) => old,
         Err(why) => return error(StatusCode::BAD_REQUEST, why),
@@ -394,6 +396,10 @@ pub async fn save_serve_settings(
         Ok(settings) => settings,
         Err(why) => return error(StatusCode::BAD_REQUEST, why),
     };
+    // a cache kept for after ComfyUI goes when it's no longer to be kept
+    if !(settings.hand_over && settings.keep_cache) {
+        app.runners.forget_slot(None);
+    }
     let changed = match app.llama_serve.save(settings) {
         Ok(changed) => changed,
         Err(why) => return error(StatusCode::INTERNAL_SERVER_ERROR, why),

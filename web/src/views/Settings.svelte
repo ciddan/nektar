@@ -555,6 +555,26 @@
                 : 'Both keep their models on the card, which has to hold them together.'}</small
             >
           </div>
+          <div class="field">
+            <span>Keep the prompt cache</span>
+            <div class="seg">
+              <button
+                aria-pressed={router.settings.keep_cache}
+                disabled={llamaServe.busy || !router.settings.hand_over}
+                onclick={() => saveLlamaServe({ keep_cache: true })}>On</button
+              >
+              <button
+                aria-pressed={!router.settings.keep_cache}
+                disabled={llamaServe.busy || !router.settings.hand_over}
+                onclick={() => saveLlamaServe({ keep_cache: false })}>Off</button
+              >
+            </div>
+            <small class="sub"
+              >{router.settings.hand_over
+                ? "While ComfyUI works, the chat's prompt cache waits on disk in Nektar's data folder, so a long chat goes on without reading its prompt again. It can take a few GB until the model loads again. Only for a llama-server Nektar runs."
+                : 'For handing the GPU over: side by side, the model keeps its cache on the card.'}</small
+            >
+          </div>
         </div>
       {/if}
 

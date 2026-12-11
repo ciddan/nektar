@@ -27,6 +27,7 @@ async fn main() {
     let mut port: u16 = 18080;
     let mut load_time = Duration::from_secs(2);
     let mut presets = None;
+    let mut slot_dir = None;
     let mut args = given.into_iter();
     while let Some(option) = args.next() {
         let parsed = match option.as_str() {
@@ -42,6 +43,7 @@ async fn main() {
                 .map(|t| load_time = t)
                 .is_some(),
             "--models-preset" => args.next().map(|file| presets = Some(file)).is_some(),
+            "--slot-save-path" => args.next().map(|dir| slot_dir = Some(dir)).is_some(),
             "--fake-fail" => {
                 eprintln!("fake llama-server: failing, as asked");
                 std::process::exit(1);
@@ -71,6 +73,9 @@ async fn main() {
         std::process::exit(1);
     });
     llama.set_load_time(load_time);
+    if let Some(dir) = slot_dir {
+        llama.keep_slots_in(dir.into());
+    }
     if let Some(file) = presets {
         llama.read_presets_from(file.into());
     }

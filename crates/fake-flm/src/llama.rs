@@ -14,6 +14,10 @@
 //!   `chat_template_kwargs.enable_thinking` is false), content, a finish chunk, and a last chunk
 //!   with usage and timings; or one JSON reply when `stream` is false. Each request body is kept.
 //!   A streamed reply can be slowed, a pause before each piece ([`FakeLlama::set_reply_pause`]).
+//! - `GET /slots?model=`: a loaded model's two slots, the second with the prompt
+//!   [`FakeLlama::set_cached`] gave it; `POST /slots/{id}?action=save|restore` `{"model",
+//!   "filename"}` write that count to the file in [`FakeLlama::keep_slots_in`]'s folder and read
+//!   it back, and are refused without one, as llama.cpp does without `--slot-save-path`
 
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -67,6 +71,7 @@ pub const LLAMA_HELP: &str = "\
 --models-preset PATH                    path to INI file containing model presets for the router server
 --models-max N                          for router server, maximum number of models to load simultaneously
 --models-autoload, --no-models-autoload
+--slot-save-path PATH                   path to save slot kv cache (default: disabled)
 --sleep-idle-seconds SECONDS            number of seconds of idleness after which the server will sleep
 
 ----- sampling params -----
@@ -152,6 +157,12 @@ struct Recorded {
     tokenized: Vec<String>,
     /// the requests `/v1/chat/completions/input_tokens` was asked to count
     input_counted: Vec<Value>,
+    /// `--slot-save-path`; none: slots can't be saved
+    slot_dir: Option<PathBuf>,
+    /// each loaded model's cached prompt, in tokens
+    cached: HashMap<String, u64>,
+    /// the slot actions asked for: `{"action", "slot", "model", "filename"}`
+    slot_actions: Vec<Value>,
 }
 
 /// The stand-in, answering in the background until dropped.
@@ -186,6 +197,9 @@ impl FakeLlama {
             reloads: 0,
             tokenized: Vec::new(),
             input_counted: Vec::new(),
+            slot_dir: None,
+            cached: HashMap::new(),
+            slot_actions: Vec::new(),
         }));
         let app = Router::new()
             .route("/health", get(|| async { axum::Json(json!({"status": "ok"})) }))
@@ -195,6 +209,8 @@ impl FakeLlama {
             .route("/models/unload", post(unload))
             .route("/v1/chat/completions", post(chat))
             .route("/tokenize", post(tokenize))
+            .route("/slots", get(slots))
+            .route("/slots/{id}", post(slot_action))
             .route("/v1/chat/completions/input_tokens", post(input_tokens))
             .fallback(|| async {
                 let error = json!({"error": {"code": 404, "message": "File Not Found", "type": "not_found_error"}});
@@ -226,6 +242,28 @@ impl FakeLlama {
     /// The requests `/v1/chat/completions/input_tokens` counted, in order.
     pub fn input_counted(&self) -> Vec<Value> {
         self.state.lock().unwrap().input_counted.clone()
+    }
+
+    /// Lets slots be saved to and restored from `dir`, as `--slot-save-path` does.
+    pub fn keep_slots_in(&self, dir: PathBuf) {
+        self.state.lock().unwrap().slot_dir = Some(dir);
+    }
+
+    /// Gives a loaded `model` a prompt of `tokens` in its cache.
+    pub fn set_cached(&self, model: &str, tokens: u64) {
+        let mut state = self.state.lock().unwrap();
+        state.cached.insert(model.to_owned(), tokens);
+    }
+
+    /// The prompt `model` has cached, in tokens.
+    pub fn cached(&self, model: &str) -> u64 {
+        let state = self.state.lock().unwrap();
+        state.cached.get(model).copied().unwrap_or(0)
+    }
+
+    /// The slot actions asked for, in order.
+    pub fn slot_actions(&self) -> Vec<Value> {
+        self.state.lock().unwrap().slot_actions.clone()
     }
 
     /// The models asked to load, in order.
@@ -414,8 +452,85 @@ async fn unload(State(state): State<Shared>, body: Bytes) -> Response {
         return not_found();
     };
     state.unloads.push(model.clone());
+    state.cached.remove(&model);
     state.status.insert(model, Status::Unloaded);
     axum::Json(json!({"success": true})).into_response()
+}
+
+/// `GET /slots?model=`, as the router passes it to a loaded model: slot 0 empty, slot 1 with the
+/// cached prompt.
+async fn slots(State(state): State<Shared>, uri: Uri) -> Response {
+    let state = state.lock().unwrap();
+    let model = uri
+        .query()
+        .and_then(|q| q.split('&').find_map(|pair| pair.strip_prefix("model=")))
+        .unwrap_or_default();
+    if state.status.get(model) != Some(&Status::Loaded) {
+        return refuse("model is not loaded");
+    }
+    let cached = state.cached.get(model).copied().unwrap_or(0);
+    axum::Json(json!([
+        {"id": 0, "n_ctx": 8192, "is_processing": false},
+        {"id": 1, "n_ctx": 8192, "is_processing": false, "id_task": 7,
+         "n_prompt_tokens": cached, "prompt": "…"},
+    ]))
+    .into_response()
+}
+
+/// `POST /slots/{id}?action=save|restore`: the cached prompt's count, in a file.
+async fn slot_action(
+    State(state): State<Shared>,
+    axum::extract::Path(slot): axum::extract::Path<u64>,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let mut state = state.lock().unwrap();
+    let request: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let model = request["model"].as_str().unwrap_or_default().to_owned();
+    let filename = request["filename"].as_str().unwrap_or_default().to_owned();
+    let action = uri
+        .query()
+        .and_then(|q| q.split('&').find_map(|pair| pair.strip_prefix("action=")))
+        .unwrap_or_default()
+        .to_owned();
+    state
+        .slot_actions
+        .push(json!({"action": action, "slot": slot, "model": model, "filename": filename}));
+    let Some(dir) = state.slot_dir.clone() else {
+        let error = json!({"error": {"code": 501, "type": "not_supported_error", "message":
+            "This server does not support slots action. Start it with `--slot-save-path`"}});
+        return (StatusCode::NOT_IMPLEMENTED, axum::Json(error)).into_response();
+    };
+    if state.status.get(&model) != Some(&Status::Loaded) {
+        return refuse("model is not loaded");
+    }
+    let path = dir.join(&filename);
+    match action.as_str() {
+        "save" => {
+            let tokens = state.cached.get(&model).copied().unwrap_or(0);
+            std::fs::write(&path, tokens.to_string()).expect("the slot folder takes the file");
+            axum::Json(
+                json!({"id_slot": slot, "filename": filename, "n_saved": tokens,
+                              "n_written": tokens * 1024, "timings": {"save_ms": 12.5}}),
+            )
+            .into_response()
+        }
+        "restore" => {
+            let Some(tokens) = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|text| text.parse::<u64>().ok())
+            else {
+                return refuse("Unable to restore slot: invalid slot save file");
+            };
+            state.cached.insert(model, tokens);
+            axum::Json(
+                json!({"id_slot": slot, "filename": filename, "n_restored": tokens,
+                              "n_read": tokens * 1024, "timings": {"restore_ms": 8.0}}),
+            )
+            .into_response()
+        }
+        _ => refuse("Invalid action"),
+    }
 }
 
 fn refuse(message: &str) -> Response {

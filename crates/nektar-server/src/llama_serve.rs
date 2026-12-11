@@ -54,6 +54,9 @@ pub struct LlamaServe {
     busy: tokio::sync::Mutex<()>,
     /// the options the command's `--help` listed, for the command and its modification time
     options: Mutex<Option<(PathBuf, SystemTime, Arc<Options>)>>,
+    /// where the router keeps a model's prompt cache while ComfyUI has the GPU
+    /// (`--slot-save-path`, see [`crate::runner`])
+    slot_dir: PathBuf,
 }
 
 impl LlamaServe {
@@ -65,6 +68,7 @@ impl LlamaServe {
         config_file: Option<PathBuf>,
         log_file: PathBuf,
         default_models_dir: PathBuf,
+        slot_dir: PathBuf,
     ) -> Self {
         let (settings, settings_error) = match &config_file {
             Some(path) => match serve_settings::read_llama(path) {
@@ -92,7 +96,13 @@ impl LlamaServe {
             supervisor: Supervisor::new("llama-server", log_file),
             busy: tokio::sync::Mutex::new(()),
             options: Mutex::new(None),
+            slot_dir,
         }
+    }
+
+    /// The folder the router nektar runs keeps slots in, when it runs one.
+    pub fn slot_dir(&self) -> Option<PathBuf> {
+        self.is_managed().then(|| self.slot_dir.clone())
     }
 
     /// Where nektar reaches llama-server, when it has one.
@@ -297,6 +307,18 @@ impl LlamaServe {
         models.write_presets().map_err(failed)?;
         let mut command = Command::new(program);
         command.args(settings.args(target.port, models.presets()));
+        // a folder for the prompt cache across a hand-over, when it can keep one there and the
+        // extra arguments don't name their own
+        let keeps_slots = self
+            .options()
+            .await
+            .is_ok_and(|options| options.knows("--slot-save-path"));
+        if keeps_slots
+            && !settings.extra_args.contains("--slot-save-path")
+            && std::fs::create_dir_all(&self.slot_dir).is_ok()
+        {
+            command.arg("--slot-save-path").arg(&self.slot_dir);
+        }
         self.supervisor
             .start(command, target.addresses.clone(), settings)
             .map_err(StartError::Failed)
@@ -320,6 +342,8 @@ pub async fn reload(app: &App, even_stopped: bool) -> Result<(), StartError> {
             // and no request starts on a runner meanwhile
             let _switches = app.runners.hold().await;
             if app.removal.in_flight() == 0 || waited_enough {
+                // its settings may have changed what a kept prompt cache fits
+                app.runners.forget_slot(None);
                 return serve.restart(&app.llama_models).await;
             }
         }
@@ -349,6 +373,7 @@ mod tests {
                 Some(config.clone()),
                 log.clone(),
                 models.clone(),
+                dir.path().join("slots"),
             )
         };
 

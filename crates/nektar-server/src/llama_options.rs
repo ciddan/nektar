@@ -106,6 +106,11 @@ impl Options {
         self.groups.is_empty()
     }
 
+    /// Whether llama-server has the option `name`, as `--slot-save-path`.
+    pub fn knows(&self, name: &str) -> bool {
+        self.by_name.contains_key(name)
+    }
+
     /// A model's extra arguments, split as a shell would, as options for its preset; or why
     /// they can't be.
     pub fn extra(&self, extra_args: &str) -> Result<Vec<ExtraOption>, String> {

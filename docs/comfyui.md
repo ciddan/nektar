@@ -10,6 +10,15 @@ llama.cpp, and choose how they share it:
   work waits for it to finish, and says so; then ComfyUI's models leave the card, and the
   chat's loads.
 
+When Nektar runs llama-server, the chat's prompt cache survives the hand-over. Before the model
+leaves the card, llama-server writes the slot holding the chat to `llama-slots/` in Nektar's
+data folder; when the model loads again, it reads the slot back, so a long chat goes on without
+reading its whole prompt again. The file is read once, and dropped when that model's options
+change, when it's removed, or when llama-server starts again. A long chat's cache takes a
+gigabyte or more for that while: turn **Keep the prompt cache** off in Settings → llama.cpp to
+read the prompt again instead (`keep_cache = false` in `[llama_server]`). A llama-server started
+elsewhere keeps no slot.
+
 Handing over takes Nektar's extension in ComfyUI, which asks Nektar for the GPU before each
 workflow (`POST /gpu/free`). Link it into ComfyUI's `custom_nodes` from the checkout, so a pull
 updates it too, and start ComfyUI again:

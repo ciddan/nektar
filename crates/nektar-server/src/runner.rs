@@ -15,8 +15,15 @@
 //!
 //! The API elsewhere takes no memory here: a request for one of its models frees nothing, and
 //! doesn't wait for a switch between the others.
+//!
+//! When llama.cpp hands the GPU over to ComfyUI, the router nektar runs first writes the slot
+//! that holds the chat to a file (`POST /slots/{id}?action=save`, in its `--slot-save-path`),
+//! and reads it back once the model has loaded again, so a long prompt isn't read anew. The
+//! file is used once, and dropped when the model's options change, when it goes, or when the
+//! router starts again.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -43,6 +50,17 @@ const FLM_START_TIMEOUT: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(250);
 /// How long a failure the router reports may be a past one, before nektar's load has begun.
 const STALE_FAILURE: Duration = Duration::from_secs(3);
+/// The file a model's prompt cache is kept in across a hand-over, in the slot folder.
+const KEPT_SLOT: &str = "nektar-hand-over.bin";
+/// How long writing or reading a slot may take: a long chat's cache is a gigabyte or more.
+const SLOT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// A slot written to [`KEPT_SLOT`]: the model's, and which slot it was.
+#[derive(Debug, Clone, PartialEq)]
+struct KeptSlot {
+    model: String,
+    slot: u64,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Runner {
@@ -95,19 +113,32 @@ pub struct Runners {
     llama_models: Mutex<Vec<Value>>,
     /// held while making room for a model; the runner of the last model asked for
     active: tokio::sync::Mutex<Option<Runner>>,
+    /// the router's slot folder, when nektar runs it
+    slot_dir: Option<PathBuf>,
+    /// the slot kept there at the last hand-over, until the model loads again
+    kept: Mutex<Option<KeptSlot>>,
 }
 
 impl Runners {
-    pub fn new(llama_url: Option<&str>, remote: Option<Remote>) -> Result<Self, String> {
+    pub fn new(
+        llama_url: Option<&str>,
+        remote: Option<Remote>,
+        slot_dir: Option<PathBuf>,
+    ) -> Result<Self, String> {
         let llama = llama_url
             .map(|url| Upstream::new(url, "llama-server").map(Arc::new))
             .transpose()?;
-        Ok(Self {
+        let runners = Self {
             llama,
             remote: RwLock::new(remote.map(Arc::new)),
             llama_models: Mutex::default(),
             active: tokio::sync::Mutex::new(None),
-        })
+            slot_dir,
+            kept: Mutex::new(None),
+        };
+        // one from before is of a model nektar no longer knows it had
+        runners.forget_slot(None);
+        Ok(runners)
     }
 
     pub fn llama(&self) -> Option<&Upstream> {
@@ -237,12 +268,111 @@ impl Runners {
 
     /// Frees whatever model the router has in memory, as before ComfyUI takes the GPU. A router
     /// that doesn't answer, or none, holds nothing.
-    pub async fn free_llama(&self) -> Result<(), String> {
+    /// With `keep_cache`, the model's prompt cache is kept first, for when it loads again.
+    pub async fn free_llama(&self, keep_cache: bool) -> Result<(), String> {
         let _switch = self.active.lock().await;
-        if self.llama.is_none() || self.raw_llama_models().await.is_err() {
+        if self.llama.is_none() {
             return Ok(());
         }
+        let Ok(models) = self.raw_llama_models().await else {
+            return Ok(());
+        };
+        let loaded = models
+            .iter()
+            .filter(|m| load_state(m) == Some(LoadState::Loaded))
+            .find_map(|m| m["id"].as_str());
+        match loaded {
+            Some(model) if keep_cache => self.keep_slot(model).await,
+            _ => self.forget_slot(None),
+        }
         self.unload_llama(None).await
+    }
+
+    /// Drops the prompt cache kept at a hand-over: `model`'s, or any. Its options changed, or it
+    /// went, or the router starts again, so it may no longer fit.
+    pub fn forget_slot(&self, model: Option<&str>) {
+        let mut kept = self.kept.lock().unwrap();
+        let theirs = kept
+            .as_ref()
+            .is_none_or(|k| model.is_none_or(|m| k.model == m));
+        if !theirs {
+            return;
+        }
+        *kept = None;
+        if let Some(dir) = &self.slot_dir {
+            let _ = std::fs::remove_file(dir.join(KEPT_SLOT));
+        }
+    }
+
+    /// Writes the slot that holds `model`'s chat to the slot folder: the one with the longest
+    /// prompt. A router that can't, or a model with nothing cached, keeps nothing.
+    async fn keep_slot(&self, model: &str) {
+        self.forget_slot(None);
+        let (Some(upstream), Some(_)) = (&self.llama, &self.slot_dir) else {
+            return;
+        };
+        let query = reqwest::Url::parse_with_params("http://router/slots", [("model", model)])
+            .ok()
+            .and_then(|url| url.query().map(str::to_owned))
+            .unwrap_or_default();
+        let slots = match upstream
+            .get_json(&format!("/slots?{query}"), LIST_TIMEOUT, None)
+            .await
+        {
+            Ok((status, Value::Array(slots))) if status.is_success() => slots,
+            _ => return,
+        };
+        let Some(slot) = busiest_slot(&slots) else {
+            return;
+        };
+        let asked = json!({"model": model, "filename": KEPT_SLOT});
+        let path = format!("/slots/{slot}?action=save");
+        match upstream.post_json(&path, &asked, SLOT_TIMEOUT, None).await {
+            Ok((status, answer)) if status.is_success() => {
+                eprintln!(
+                    "nektar: kept {} tokens of {model}'s prompt cache for after ComfyUI ({} MB in \
+                     {:.1} s)",
+                    answer["n_saved"],
+                    answer["n_written"].as_u64().unwrap_or(0) >> 20,
+                    answer["timings"]["save_ms"].as_f64().unwrap_or(0.0) / 1000.0
+                );
+                *self.kept.lock().unwrap() = Some(KeptSlot {
+                    model: model.to_owned(),
+                    slot,
+                });
+            }
+            Ok((status, answer)) => eprintln!(
+                "nektar: couldn't keep {model}'s prompt cache: {}",
+                error_message(&answer).unwrap_or_else(|| format!("HTTP {status}"))
+            ),
+            Err(why) => eprintln!("nektar: couldn't keep {model}'s prompt cache: {why}"),
+        }
+    }
+
+    /// Reads the slot kept at a hand-over back in, once `model` has loaded again; drops one
+    /// kept of another model. Either way the file is used once.
+    async fn restore_slot(&self, model: &str) {
+        let kept = self.kept.lock().unwrap().clone();
+        let Some(kept) = kept else {
+            return;
+        };
+        if let (true, Some(upstream)) = (kept.model == model, &self.llama) {
+            let asked = json!({"model": model, "filename": KEPT_SLOT});
+            let path = format!("/slots/{}?action=restore", kept.slot);
+            match upstream.post_json(&path, &asked, SLOT_TIMEOUT, None).await {
+                Ok((status, answer)) if status.is_success() => eprintln!(
+                    "nektar: read {} tokens of {model}'s prompt cache back in {:.1} s",
+                    answer["n_restored"],
+                    answer["timings"]["restore_ms"].as_f64().unwrap_or(0.0) / 1000.0
+                ),
+                Ok((status, answer)) => eprintln!(
+                    "nektar: couldn't read {model}'s prompt cache back: {}",
+                    error_message(&answer).unwrap_or_else(|| format!("HTTP {status}"))
+                ),
+                Err(why) => eprintln!("nektar: couldn't read {model}'s prompt cache back: {why}"),
+            }
+        }
+        self.forget_slot(None);
     }
 
     /// Frees `model` from the router's memory when it has it there, as before its registration
@@ -260,6 +390,7 @@ impl Runners {
                     Some(LoadState::Loaded | LoadState::Loading | LoadState::Sleeping)
                 )
         });
+        self.forget_slot(Some(model));
         if held {
             self.unload_llama(None).await
         } else {
@@ -349,7 +480,11 @@ impl Runners {
             let entry = models.iter().find(|m| m["id"] == model);
             let failure = entry.and_then(|m| m["status"]["exit_code"].as_i64());
             match entry.and_then(load_state) {
-                Some(LoadState::Loaded) => return Ok(started.elapsed().as_secs_f64()),
+                Some(LoadState::Loaded) => {
+                    // the prompt cache kept while ComfyUI had the GPU, counted as the load's
+                    self.restore_slot(model).await;
+                    return Ok(started.elapsed().as_secs_f64());
+                }
                 Some(LoadState::Loading) => seen_loading = true,
                 // a failure from before this load began shows until the load starts
                 Some(LoadState::Failed) if seen_loading || started.elapsed() > STALE_FAILURE => {
@@ -417,6 +552,16 @@ impl Runners {
         }
         Ok(())
     }
+}
+
+/// Of the router's slots (`GET /slots`), the one with the longest prompt cached: the chat's.
+/// None when none has any.
+fn busiest_slot(slots: &[Value]) -> Option<u64> {
+    slots
+        .iter()
+        .filter(|slot| slot["n_prompt_tokens"].as_u64().unwrap_or(0) > 0)
+        .max_by_key(|slot| slot["n_prompt_tokens"].as_u64())
+        .and_then(|slot| slot["id"].as_u64())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -595,5 +740,99 @@ mod tests {
         assert_eq!(preset_context("[a]\nc = 4096"), Some(4096));
         assert_eq!(preset_context("[a]\nctx-size=0\n"), None);
         assert_eq!(preset_context("[a]\nmodel = x"), None);
+    }
+
+    /// Runners for the stand-in router, keeping slots in `dir`, with gemma loaded and a long
+    /// prompt in its cache.
+    async fn runners_keeping_slots(dir: &std::path::Path) -> (Runners, fake_flm::FakeLlama) {
+        let llama = fake_flm::FakeLlama::start(0).await.unwrap();
+        llama.set_load_time(Duration::from_millis(50));
+        llama.keep_slots_in(dir.to_owned());
+        let runners = Runners::new(Some(&llama.url()), None, Some(dir.to_owned())).unwrap();
+        runners.load_llama("gemma-4-26b-a4b").await.unwrap();
+        llama.set_cached("gemma-4-26b-a4b", 56_038);
+        (runners, llama)
+    }
+
+    #[tokio::test]
+    async fn a_hand_over_keeps_the_chat_s_slot_and_the_next_load_reads_it_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (runners, llama) = runners_keeping_slots(dir.path()).await;
+        let file = dir.path().join(KEPT_SLOT);
+
+        runners.free_llama(true).await.unwrap();
+        // the slot with the prompt, written before the model went
+        let save = json!({"action": "save", "slot": 1, "model": "gemma-4-26b-a4b",
+                          "filename": KEPT_SLOT});
+        assert_eq!(llama.slot_actions(), [save]);
+        assert!(llama.loaded().is_empty());
+        assert!(file.exists());
+
+        runners.load_llama("gemma-4-26b-a4b").await.unwrap();
+        assert_eq!(llama.slot_actions()[1]["action"], "restore");
+        assert_eq!(llama.slot_actions()[1]["slot"], 1);
+        assert_eq!(llama.cached("gemma-4-26b-a4b"), 56_038);
+        // used once
+        assert!(!file.exists());
+        runners.unload_llama(None).await.unwrap();
+        runners.load_llama("gemma-4-26b-a4b").await.unwrap();
+        assert_eq!(llama.slot_actions().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_kept_slot_isn_t_read_into_another_model_or_after_its_options_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let (runners, llama) = runners_keeping_slots(dir.path()).await;
+        let file = dir.path().join(KEPT_SLOT);
+
+        runners.free_llama(true).await.unwrap();
+        runners.load_llama("qwen3-4b").await.unwrap();
+        assert_eq!(llama.slot_actions().len(), 1, "only the save");
+        assert!(!file.exists(), "dropped");
+
+        // kept again, then the model's options change while ComfyUI works
+        runners.unload_llama(None).await.unwrap();
+        runners.load_llama("gemma-4-26b-a4b").await.unwrap();
+        llama.set_cached("gemma-4-26b-a4b", 900);
+        runners.free_llama(true).await.unwrap();
+        assert!(file.exists());
+        runners.forget_slot(Some("qwen3-4b"));
+        assert!(file.exists(), "another model's options");
+        runners.forget_slot(Some("gemma-4-26b-a4b"));
+        assert!(!file.exists());
+        runners.load_llama("gemma-4-26b-a4b").await.unwrap();
+        assert_eq!(llama.slot_actions().len(), 2, "two saves, no restore");
+    }
+
+    #[tokio::test]
+    async fn nothing_is_kept_when_the_settings_say_not_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let (runners, llama) = runners_keeping_slots(dir.path()).await;
+        runners.free_llama(false).await.unwrap();
+        assert!(llama.slot_actions().is_empty());
+        assert!(llama.loaded().is_empty());
+        assert!(!dir.path().join(KEPT_SLOT).exists());
+    }
+
+    #[tokio::test]
+    async fn nothing_is_kept_of_an_empty_cache_or_by_a_router_that_can_t() {
+        let dir = tempfile::tempdir().unwrap();
+        let llama = fake_flm::FakeLlama::start(0).await.unwrap();
+        llama.set_load_time(Duration::from_millis(50));
+        let runners = Runners::new(Some(&llama.url()), None, Some(dir.path().to_owned())).unwrap();
+        runners.load_llama("gemma-4-26b-a4b").await.unwrap();
+        // nothing cached: no slot to keep
+        runners.free_llama(true).await.unwrap();
+        assert!(llama.slot_actions().is_empty());
+        assert!(llama.loaded().is_empty());
+
+        // a router without a slot folder refuses, and the model is freed all the same
+        runners.load_llama("gemma-4-26b-a4b").await.unwrap();
+        llama.set_cached("gemma-4-26b-a4b", 500);
+        runners.free_llama(true).await.unwrap();
+        assert_eq!(llama.slot_actions().len(), 1);
+        assert!(llama.loaded().is_empty());
+        runners.load_llama("gemma-4-26b-a4b").await.unwrap();
+        assert_eq!(llama.slot_actions().len(), 1, "nothing to read back");
     }
 }

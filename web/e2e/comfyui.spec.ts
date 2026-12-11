@@ -57,12 +57,27 @@ test('the llama.cpp card shares the GPU side by side, or hands it over to ComfyU
   )
   // nothing to hand over to without ComfyUI's address
   await expect(card.getByRole('button', { name: 'Hand over' })).toBeDisabled()
+  // and no prompt cache to keep side by side
+  const keepCache = card.locator('.field', { hasText: 'Keep the prompt cache' })
+  await expect(keepCache.getByRole('button', { name: 'On' })).toBeDisabled()
+  await expect(keepCache.getByRole('button', { name: 'Off' })).toBeDisabled()
 
   await handOverTo(page, appWithLlama, 'http://127.0.0.1:8188')
   await expect(card).toContainText('nektar_gpu extension')
   const config = () => readFileSync(testInfo.outputPath('backend', 'config.toml'), 'utf8')
   await expect.poll(config).toContain('hand_over = true')
   expect(config()).toContain('comfyui = "http://127.0.0.1:8188"')
+
+  // handing over, the prompt cache is kept unless it's turned off
+  await expect(keepCache.getByRole('button', { name: 'On' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  await expect(keepCache).toContainText("waits on disk in Nektar's data folder")
+  await keepCache.getByRole('button', { name: 'Off' }).click()
+  await expect.poll(config).toContain('keep_cache = false')
+  await keepCache.getByRole('button', { name: 'On' }).click()
+  await expect.poll(config).not.toContain('keep_cache')
 
   // without the address, side by side again
   await card.getByLabel('ComfyUI').fill('')

@@ -465,6 +465,8 @@ export interface LlamaServeSettings {
   comfyui: string | null
   /** they hand the GPU over, one at a time; false: side by side, each keeping its models there */
   hand_over: boolean
+  /** handing it over, the chat's prompt cache waits on disk while ComfyUI works */
+  keep_cache: boolean
 }
 
 /** llama-server as Nektar sees it. Only the desktop app (or the server with --start-llama)

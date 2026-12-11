@@ -3281,8 +3281,10 @@ async fn starts_llama_server_with_the_presets_and_stops_it_on_exit() {
     assert!(
         nektar.llama_log().contains(&format!(
             "started with --models-preset {} --models-max 1 --no-models-autoload \
-             --host 127.0.0.1 --port {port} --sleep-idle-seconds 300 -ngl 99",
-            presets.display()
+             --host 127.0.0.1 --port {port} --sleep-idle-seconds 300 -ngl 99 \
+             --slot-save-path {}",
+            presets.display(),
+            nektar.dir.path().join("data/llama-slots").display()
         )),
         "{}",
         nektar.llama_log()

@@ -142,7 +142,8 @@ async fn free_gpu(State(app): State<Arc<App>>) -> Response {
         return reply(StatusCode::OK, json!({"freed": false}));
     }
     let _all = app.gpu.take().await;
-    match app.runners.free_llama().await {
+    let keep_cache = app.llama_serve.settings().keep_cache;
+    match app.runners.free_llama(keep_cache).await {
         Ok(()) => reply(StatusCode::OK, json!({"freed": true})),
         Err(why) => json::error(StatusCode::BAD_GATEWAY, why),
     }

@@ -479,13 +479,15 @@ pub async fn start(config: Config) -> io::Result<Running> {
         config.config_file.clone(),
         config.llama_log.clone(),
         config.llama_store.clone(),
+        config.data_dir.join("llama-slots"),
     );
     let remote = remote::Remote::from_config(&config).unwrap_or_else(|why| {
         eprintln!("nektar: no remote API: {why}");
         None
     });
     let runners =
-        runner::Runners::new(llama_serve.url().as_deref(), remote).map_err(io::Error::other)?;
+        runner::Runners::new(llama_serve.url().as_deref(), remote, llama_serve.slot_dir())
+            .map_err(io::Error::other)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port)).await?;
     let addr = listener.local_addr()?;
     let data_dir = config.data_dir.clone();

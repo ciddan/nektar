@@ -45,7 +45,7 @@ const MAX_CTX_LEN: u32 = 1 << 20;
 const TABLE: &str = "flm_serve";
 const KEYS: [&str; 5] = ["start", "model", "ctx_len", "power_mode", "extra_args"];
 const LLAMA_TABLE: &str = "llama_server";
-const LLAMA_KEYS: [&str; 8] = [
+const LLAMA_KEYS: [&str; 9] = [
     "start",
     "command",
     "models_dir",
@@ -54,6 +54,7 @@ const LLAMA_KEYS: [&str; 8] = [
     "url",
     "comfyui",
     "hand_over",
+    "keep_cache",
 ];
 const REMOTE_TABLE: &str = "remote_api";
 const REMOTE_KEYS: [&str; 5] = ["url", "name", "models", "context", "pictures"];
@@ -212,6 +213,8 @@ pub struct LlamaSettings {
     /// how they share it: hand it over, one at a time (see [`crate::gpu`]), or side by side,
     /// each keeping its models on the card
     pub hand_over: bool,
+    /// handing it over, the chat's prompt cache waits on disk meanwhile (see [`crate::runner`])
+    pub keep_cache: bool,
 }
 
 impl Default for LlamaSettings {
@@ -225,6 +228,7 @@ impl Default for LlamaSettings {
             url: None,
             comfyui: None,
             hand_over: false,
+            keep_cache: true,
         }
     }
 }
@@ -245,6 +249,7 @@ impl LlamaSettings {
             url: fields.text("url")?,
             comfyui: fields.text("comfyui")?,
             hand_over: fields.flag("hand_over", false)?,
+            keep_cache: fields.flag("keep_cache", true)?,
         };
         settings.check()?;
         Ok(settings)
@@ -336,6 +341,7 @@ pub fn read_llama(path: &Path) -> Result<LlamaSettings, String> {
             url: fields.text("url")?,
             comfyui: fields.text("comfyui")?,
             hand_over: fields.flag("hand_over", false)?,
+            keep_cache: fields.flag("keep_cache", true)?,
         })
     })?
     .unwrap_or_default();
@@ -364,6 +370,8 @@ pub fn write_llama(path: &Path, settings: &LlamaSettings) -> Result<(), String> 
             ("comfyui", settings.comfyui.as_deref().map(value)),
             // side by side unless it says so
             ("hand_over", settings.hand_over.then(|| value(true))),
+            // kept unless it says not to
+            ("keep_cache", (!settings.keep_cache).then(|| value(false))),
         ],
     )
 }
@@ -854,6 +862,7 @@ mod tests {
             url: None,
             comfyui: Some("http://127.0.0.1:8188".into()),
             hand_over: true,
+            keep_cache: false,
         }
     }
 
@@ -887,7 +896,8 @@ mod tests {
                 json!({"start": false, "command": "/opt/llama/bin/llama-server",
                         "models_dir": "/data/llama models", "idle_minutes": 30,
                         "extra_args": "-ngl 99 --flash-attn on",
-                        "comfyui": "http://127.0.0.1:8188", "hand_over": true})
+                        "comfyui": "http://127.0.0.1:8188", "hand_over": true,
+                        "keep_cache": false})
             ),
             Ok(llama_settings())
         );
