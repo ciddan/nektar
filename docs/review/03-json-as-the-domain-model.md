@@ -1,0 +1,128 @@
+# 3. JSON values are the domain model
+
+**Kind:** idiomatic Rust, and complexity. **Gain:** high. **Effort:** large, but it divides into
+steps that each pay for themselves.
+
+## What happens today
+
+The server's own data is mostly `serde_json::Value`, built with `json!` and read back by string
+key:
+
+- A [`Message`](../../crates/nektar-server/src/store.rs) (line 96) has typed `id`, `parent`,
+  `created`, `role` and `content`, and then `body: Map<String, Value>` flattened in. Everything
+  else lives there under names the code spells out each time: `reasoning`, `finish`, `error`,
+  `stats`, `steps`, `sources`, `skills`, `images`, `files`, `summary`.
+- `role` is a `String`, compared to `"user"` and `"assistant"` in 18 places. `finish` is a string
+  with the values `running`, `stop`, `incomplete`, `aborted`, `error`, written and compared in 8.
+- A turn's events are `json!({"type": "content", "text": ...})` and so on
+  (`turns/mod.rs`, `turns/run.rs`). A turn's phase is a `&'static str`.
+- A reply's steps (web, run, read, image) are JSON objects that `run.rs` edits in place by index
+  (`set_step`, `forget`, `failed`, lines 1384 to 1406).
+- The chat request sent to a runner is a `Value` that `run` grows by `push_message` (line 858).
+- Runner status, health, model listings, pull snapshots and settings replies are all `json!`.
+
+By the numbers: `turns/run.rs` has 109 `json!` calls and 101 string-key lookups; `comfy.rs` 102
+and 127; `responses.rs` 89 and 88.
+
+Some of this is right. Requests and replies of FLM, llama.cpp, OpenAI-compatible APIs and ComfyUI
+are other people's loosely specified JSON, and passing unknown fields through untouched is the
+point of a proxy. `json.rs` says as much. The finding is about Nektar's own shapes: the ones it
+defines, stores and sends to its own page.
+
+## Why it matters
+
+- **The compiler can't help.** A misspelt key (`"reasonning"`) compiles and reads as absent. A new
+  `finish` value has no `match` to be missing from.
+- **The shapes are documented only by use.** To learn what a run step holds you read the code
+  that builds it, the code that edits it, `runs_text` that counts it, and `RunStep` in
+  `convs.svelte.ts`.
+- **Small costs add up.** `Reply::add_reasoning` (`run.rs` line 154) rebuilds the whole reasoning
+  string for every token, because the field is a `Value` in a map and can't be appended to in
+  place. That is quadratic in the length of the reasoning.
+- **It forces the duplication below.**
+
+## Suggested steps
+
+Each is independent and leaves the wire format unchanged, so the page and the stored data don't
+notice.
+
+1. **Enums for the closed sets.** `Role`, `Finish`, `Phase`, and `Kind` with
+   `#[serde(rename_all = "lowercase")]` in both directions. `Turn::describe`
+   (`turns/mod.rs` line 211) then stops matching `Kind` to strings by hand.
+2. **A typed event.**
+   ```rust
+   #[derive(Serialize)]
+   #[serde(tag = "type", rename_all = "lowercase")]
+   enum TurnEvent<'a> {
+       Start { reply: &'a Message },
+       Content { text: &'a str },
+       Reasoning { text: &'a str },
+       Reply { fields: ReplyFields },
+       Phase { phase: Phase },
+       Title { title: &'a str },
+       Summary { message: &'a str, summary: &'a str },
+       End(TurnEnd),
+   }
+   ```
+   `Turn::emit` takes it and serializes once. This is the page's contract in one place.
+3. **Typed fields on the reply being written.** Keep `Message` as the stored, flattened form, but
+   let `Reply` in `run.rs` hold `reasoning: String`, `steps: Vec<Step>`, `sources: Vec<Source>`,
+   `skills: Vec<UsedSkill>`, and write them into `body` when it saves. `Step` becomes an enum of
+   four structs. The in-place JSON editing helpers go away.
+4. **Typed replies for Nektar's own routes** (`/health`, `/flm/serve`, `/llama/serve`, `/sandbox`,
+   pull snapshots), as `#[derive(Serialize)]` structs. `llama_models::browse` already does this
+   and then patches `suggested_id` into the serialized value (`llama.rs` line 139); the field
+   belongs in the struct.
+
+Doing [finding 1](01-server-calls-itself-over-http.md) first removes the largest block of
+string-key lookups (`read_chunk`) and makes step 3 straightforward.
+
+## The same logic in two languages
+
+**Gain:** medium. **Effort:** small.
+
+[`context.svelte.ts`](../../web/src/lib/context.svelte.ts) and
+[`turns/context.rs`](../../crates/nektar-server/src/turns/context.rs) implement the same
+arithmetic: how many tokens a conversation takes, when to compact, and where to cut. The Rust
+file's header says it is "ported exactly, so the page's context meter agrees with what the server
+compacts at", down to counting UTF-16 code units so the guesses match JavaScript's
+`string.length`. The constants `COMPACT_AT`, `KEEP`, `CHARS_PER_TOKEN` and `IMAGE_TOKENS` exist in
+both. `msgText` and `message_text`, and the page's run-step slicing (4000, 1500, 1500 characters)
+and the server's `runs_text`, are further pairs.
+
+No test compares the two, so they agree for as long as every change is made twice.
+
+The server already has everything the meter needs. Let it answer: add the numbers to
+`GET /store/conversations/{id}` (or a small `GET /turns/context?conversation=&model=`), as
+`{used, size, cut, can_compact}`. The page keeps only the drawing. About 140 lines of TypeScript
+and the parity constraint go away, and `guess_tokens` can count characters however it likes.
+
+If the meter must update while the user types, before anything is saved, keep one small guess in
+the page for the draft alone and add it to the server's number.
+
+## The page's types are a hand-made copy
+
+**Gain:** medium. **Effort:** medium.
+
+[`api.ts`](../../web/src/lib/api.ts) declares about 30 interfaces (`Health`, `LlamaListing`,
+`ServeStatus`, `SandboxStatus` and so on) and `convs.svelte.ts` another dozen (`Msg`, `Stats`, the
+four step types). Each mirrors a shape the server builds with `json!`. Nothing ties the two
+together; a field renamed in Rust is a silent `undefined` in the page until a browser test happens
+to look at it.
+
+Once the server's own shapes are structs (step 4 above), generate the TypeScript from them with
+`ts-rs` or `specta`, checked in and verified by a test. Until then, the cheap version is a
+handful of integration tests that deserialize each route's reply into a struct listing the fields
+the page reads.
+
+Two smaller things in the same area:
+
+- **Errors come in two shapes.** `json::error` writes `{"error": {"message": ...}}` (32 uses);
+  `reply(status, json!({"error": text}))` writes `{"error": "text"}` (37 uses). The page's
+  `errorText` (`api.ts` line 309) accepts both, and so does the server's own `error_text`. Pick
+  the OpenAI shape for `/v1` and one shape for everything else, and give the second a helper so
+  the `json!` isn't repeated.
+- **Settings are a free-form map.** `Store::settings` returns `Map<String, Value>`, and the server
+  reads `advancedTools`, `autoCompact` and `theme` out of it by name (`turns/mod.rs` line 468,
+  `page.rs` line 85). A struct with `#[serde(flatten)] rest: Map<String, Value>` for the keys only
+  the page cares about would name the three the server depends on.

@@ -1,0 +1,75 @@
+# Code review, December 2026
+
+A review of the whole project at commit `4ae87876` (branch `background-pictures`, the same commit
+as `main`), made in a worktree on branch `claude/code-review`. The uncommitted work in the main
+checkout (the unread-conversations migration) is not part of it.
+
+It looks at four things: unnecessary complexity, idiomatic Rust, how the UI code is factored, and
+security for an app meant for personal use on a trusted network. It also covers the test suites
+and where coverage is thin.
+
+## Verdict
+
+The code is in good shape. Clippy's default lints are clean across the workspace, `cargo fmt` and
+`oxfmt` are clean, the TypeScript has no `any` or `@ts-ignore`, every test passes, and the security
+design is more careful than most personal projects: the SSRF guard resolves names itself, the
+sandbox drops every privilege it can, stored files can't run as pages, and the Tauri window gives
+the page two commands and nothing else.
+
+The largest opportunities are structural, and they come from one piece of history: the turn used
+to be run by the page and now runs in the server, but the server still talks to itself the way
+the page talked to it.
+
+## Findings, most valuable first
+
+| # | Finding | Kind | Gain | Effort | Where |
+|---|---------|------|------|--------|-------|
+| 1 | The server calls its own HTTP handlers, forging a page request and parsing its own SSE | Complexity | High | Medium | [01](01-server-calls-itself-over-http.md) |
+| 2 | Anyone who can send the page's header can make Nektar run any program | Security | High | Small to medium | [02](02-page-authority-and-hardening.md#1-the-pages-authority-is-the-users-shell) |
+| 3 | No Content-Security-Policy or framing rule on the page | Security | High | Small | [02](02-page-authority-and-hardening.md#2-no-content-security-policy-and-no-framing-rule) |
+| 4 | Page-only checks are written by hand in about 30 handlers, in three strengths | Security, complexity | Medium | Small | [02](02-page-authority-and-hardening.md#3-the-page-only-check-is-written-by-hand-in-each-handler) |
+| 5 | `serde_json::Value` is the domain model: messages, events, steps and settings are untyped | Rust idiom | High | Large, can be done in steps | [03](03-json-as-the-domain-model.md) |
+| 6 | The context arithmetic exists twice, in TypeScript and in Rust, kept equal by hand | Complexity | Medium | Small | [03](03-json-as-the-domain-model.md#the-same-logic-in-two-languages) |
+| 7 | The page's types mirror the server's JSON by hand, and errors come in two shapes | Complexity | Medium | Medium | [03](03-json-as-the-domain-model.md#the-pages-types-are-a-hand-made-copy) |
+| 8 | No CI, no coverage tool, and no unit tests for the page's pure logic | Tests | Medium | Small | [04](04-tests-and-coverage.md) |
+| 9 | A starting server removes every Nektar sandbox container, another instance's too | Bug | Medium | Small | [02](02-page-authority-and-hardening.md#5-a-starting-server-removes-another-instances-containers) |
+| 10 | `Chat.svelte` and `Settings.svelte` hold several components' worth each | UI | Medium | Small | [05](05-ui-factoring.md) |
+| 11 | Five files over 1,200 lines mix separable concerns; `run` is 321 lines | Complexity | Medium | Medium | [06](06-rust-idioms.md#large-files-and-long-functions) |
+| 12 | Errors are `String` in 85 signatures | Rust idiom | Medium | Medium | [06](06-rust-idioms.md#errors-are-strings) |
+| 13 | 102 `lock().unwrap()` beside 6 poison-tolerant locks | Rust idiom | Low | Small | [06](06-rust-idioms.md#two-policies-for-a-poisoned-lock) |
+| 14 | Three fetch wrappers, repeated turn-state resets, FLM-only wording | UI | Low | Small | [05](05-ui-factoring.md) |
+| 15 | Smaller Rust points: a connection per query, quadratic reasoning append, misplaced docs | Rust idiom | Low | Small | [06](06-rust-idioms.md#smaller-points) |
+
+Suggested order of work: 3 and 4 first (an afternoon, and they close the cheapest holes), then 9,
+then 1, which makes 5 much easier to do in steps.
+
+## What was run
+
+| Check | Result |
+|-------|--------|
+| `cargo fmt --all --check` | clean |
+| `cargo clippy --workspace --all-targets` | no warnings |
+| `cargo clippy -p nektar-server -- -W clippy::pedantic -W clippy::nursery` | 501 warnings, 207 of them missing backticks in docs; the ones worth acting on are in [06](06-rust-idioms.md) |
+| `cargo test -p nektar-server -p fake-flm` | 184 unit and 129 integration tests pass, 1 ignored |
+| `cargo test -p nektar-server -- --ignored real_sandbox` | passes against the machine's Podman and `localhost/nektar-sandbox:1` |
+| `cargo test -p nektar` (the desktop shell) | 2 pass |
+| `pnpm --dir web verify` | passes; oxlint gives 3 `no-shadow` warnings |
+| `pnpm --dir web e2e` (Chromium) | 147 pass in 59 s |
+
+Not run: the `webkit` Playwright project, and `pnpm e2e:app`, which opens desktop windows in a
+graphical session. Line coverage could not be measured: see [04](04-tests-and-coverage.md).
+
+## How much was read
+
+Read in full: `lib.rs`, `guards.rs`, `routes.rs`, `page.rs`, `turns/mod.rs`, `turns/context.rs`,
+`store_routes.rs`, `store_images.rs`, `models.rs`, `supervisor.rs`, `json.rs`, the three files of
+`src-tauri`, and in the page `chat.svelte.ts`, `markdown.ts`, `context.svelte.ts`,
+`Markdown.svelte`, `PreviewPanel.svelte` and the script of `Chat.svelte`.
+
+Read in part: `turns/run.rs` (the first 1,000 lines), `store.rs` (the first 530), `chat.rs`,
+`responses.rs`, `llama.rs`, `hf.rs`, `sandbox.rs`.
+
+Outlined and searched, not read line by line: `comfy.rs`, `web.rs`, `llama_models.rs`,
+`serve_settings.rs`, `runner.rs`, `remote.rs`, `pulls.rs`, `removal.rs`, the `fake-flm` crate,
+and the rest of the page's components. Findings about these come from their structure and from
+targeted searches, and say so where it matters.
