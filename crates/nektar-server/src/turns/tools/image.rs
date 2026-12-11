@@ -173,6 +173,45 @@ pub(super) async fn generate_image(
     };
     let seconds = started.elapsed().as_secs_f64();
 
+    let (hashes, lines) = keep_pictures(app, reply, made).await;
+    // a later run in this answer may be handed them
+    images.in_chat.extend(hashes.iter().map(|hash| Picture {
+        hash: hash.clone(),
+        name: None,
+    }));
+    step.state = State::Ok;
+    step.pictures = Some(hashes.clone());
+    step.seconds = Some((seconds * 10.0).round() / 10.0);
+    reply.set_step(at, Step::Image(&step));
+    reply.save().await;
+
+    let set: Vec<String> = filled
+        .set
+        .iter()
+        .map(|(name, value)| format!("{name} = {value}"))
+        .collect();
+    let count = count_pictures(hashes.len());
+    let answer = format!(
+        "Made {count} with {} in {:.0} s, shown to the user in your reply:\n{}\nSlots set: {}.",
+        step.file,
+        seconds,
+        lines.join("\n"),
+        if set.is_empty() {
+            "none".to_owned()
+        } else {
+            set.join(", ")
+        }
+    );
+    Ok((answer, hashes))
+}
+
+/// Keeps the pictures a job made in the store, and names them on the reply (`files`). Answers
+/// their hashes, and a line about each for the model.
+async fn keep_pictures(
+    app: &Arc<App>,
+    reply: &mut Reply,
+    made: Vec<comfy::Made>,
+) -> (Vec<String>, Vec<String>) {
     let mut kept = reply.field("files");
     let mut hashes = Vec::new();
     let mut lines = Vec::new();
@@ -204,35 +243,7 @@ pub(super) async fn generate_image(
         hashes.push(hash);
     }
     reply.set("files", json!(kept));
-    // a later run in this answer may be handed them
-    images.in_chat.extend(hashes.iter().map(|hash| Picture {
-        hash: hash.clone(),
-        name: None,
-    }));
-    step.state = State::Ok;
-    step.pictures = Some(hashes.clone());
-    step.seconds = Some((seconds * 10.0).round() / 10.0);
-    reply.set_step(at, Step::Image(&step));
-    reply.save().await;
-
-    let set: Vec<String> = filled
-        .set
-        .iter()
-        .map(|(name, value)| format!("{name} = {value}"))
-        .collect();
-    let count = count_pictures(hashes.len());
-    let answer = format!(
-        "Made {count} with {} in {:.0} s, shown to the user in your reply:\n{}\nSlots set: {}.",
-        step.file,
-        seconds,
-        lines.join("\n"),
-        if set.is_empty() {
-            "none".to_owned()
-        } else {
-            set.join(", ")
-        }
-    );
-    Ok((answer, hashes))
+    (hashes, lines)
 }
 
 /// Where the previews of a job of `graph` are taken from: KJNodes' Model Preview Override where

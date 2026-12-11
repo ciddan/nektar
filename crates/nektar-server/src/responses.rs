@@ -275,14 +275,71 @@ fn user_content(content: &Value) -> Value {
 pub fn to_chat(body: &Value) -> Result<(Value, HashSet<String>), String> {
     let body = body.as_object().ok_or("the body is not a JSON object")?;
     let field = |name: &str| body.get(name).unwrap_or(&Value::Null);
+    let (tools, custom) = chat_tools(field("tools"));
     let mut messages: Vec<Value> = Vec::new();
-    let mut tools = Vec::new();
-    let mut custom = HashSet::new();
-
     if is_truthy(field("instructions")) {
         messages.push(json!({"role": "system", "content": field("instructions")}));
     }
-    for tool in field("tools").as_array().into_iter().flatten() {
+    messages.extend(input_messages(field("input")));
+    let chat_messages = with_one_system_message(messages);
+
+    let mut chat = json!({
+        "model": field("model"), "messages": chat_messages, "stream": true,
+        "stream_options": {"include_usage": true},
+    });
+    if !tools.is_empty() {
+        chat["tools"] = Value::Array(tools);
+    }
+    match field("tool_choice") {
+        Value::String(choice) if matches!(choice.as_str(), "auto" | "none" | "required") => {
+            chat["tool_choice"] = json!(choice);
+        }
+        choice @ Value::Object(_)
+            if matches!(choice["type"].as_str(), Some("function" | "custom"))
+                && is_truthy(&choice["name"]) =>
+        {
+            chat["tool_choice"] = json!({"type": "function", "function": {"name": choice["name"]}});
+        }
+        _ => {}
+    }
+    if !field("parallel_tool_calls").is_null() {
+        chat["parallel_tool_calls"] = json!(is_truthy(field("parallel_tool_calls")));
+    }
+    let effort = &field("reasoning")["effort"];
+    if !effort.is_null() {
+        chat["reasoning_effort"] = effort.clone();
+    }
+    let format = &field("text")["format"];
+    if format.get("type").and_then(Value::as_str) == Some("json_schema") {
+        let schema: Map<String, Value> = format
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(k, _)| *k != "type")
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        chat["response_format"] = json!({"type": "json_schema", "json_schema": schema});
+    } else if !format.is_null() {
+        chat["response_format"] = format.clone();
+    }
+    for (from, to) in [
+        ("max_output_tokens", "max_tokens"),
+        ("temperature", "temperature"),
+        ("top_p", "top_p"),
+    ] {
+        if !field(from).is_null() {
+            chat[to] = field(from).clone();
+        }
+    }
+    Ok((chat, custom))
+}
+
+/// A request's tools as chat tools, and the names of the freeform ones: a freeform tool becomes
+/// a function that takes its whole input as one string, with its grammar in the description.
+fn chat_tools(given: &Value) -> (Vec<Value>, HashSet<String>) {
+    let mut tools = Vec::new();
+    let mut custom = HashSet::new();
+    for tool in given.as_array().into_iter().flatten() {
         let Some(name) = tool["name"].as_str().filter(|n| !n.is_empty()) else {
             continue;
         };
@@ -324,8 +381,14 @@ pub fn to_chat(body: &Value) -> Result<(Value, HashSet<String>), String> {
             _ => {}
         }
     }
+    (tools, custom)
+}
 
-    let input = match field("input") {
+/// A request's input as chat messages: its messages, and its tool calls and their outputs,
+/// consecutive calls joined into one assistant message.
+fn input_messages(input: &Value) -> Vec<Value> {
+    let mut messages: Vec<Value> = Vec::new();
+    let input = match input {
         Value::String(text) => vec![json!({"type": "message", "role": "user", "content": text})],
         Value::Array(items) => items.clone(),
         _ => Vec::new(),
@@ -399,9 +462,12 @@ pub fn to_chat(body: &Value) -> Result<(Value, HashSet<String>), String> {
             _ => {}
         }
     }
+    messages
+}
 
-    // The chat templates take one system message, first: the instructions and the developer
-    // messages ahead of the conversation joined into it, a later one as the user's.
+/// The chat templates take one system message, first: the instructions and the developer
+/// messages ahead of the conversation joined into it, a later one as the user's.
+fn with_one_system_message(messages: Vec<Value>) -> Vec<Value> {
     let mut head = Vec::new();
     let mut rest = Vec::new();
     let mut started = false;
@@ -429,56 +495,7 @@ pub fn to_chat(body: &Value) -> Result<(Value, HashSet<String>), String> {
         chat_messages.push(json!({"role": "system", "content": joined.join("\n\n")}));
     }
     chat_messages.extend(rest);
-
-    let mut chat = json!({
-        "model": field("model"), "messages": chat_messages, "stream": true,
-        "stream_options": {"include_usage": true},
-    });
-    if !tools.is_empty() {
-        chat["tools"] = Value::Array(tools);
-    }
-    match field("tool_choice") {
-        Value::String(choice) if matches!(choice.as_str(), "auto" | "none" | "required") => {
-            chat["tool_choice"] = json!(choice);
-        }
-        choice @ Value::Object(_)
-            if matches!(choice["type"].as_str(), Some("function" | "custom"))
-                && is_truthy(&choice["name"]) =>
-        {
-            chat["tool_choice"] = json!({"type": "function", "function": {"name": choice["name"]}});
-        }
-        _ => {}
-    }
-    if !field("parallel_tool_calls").is_null() {
-        chat["parallel_tool_calls"] = json!(is_truthy(field("parallel_tool_calls")));
-    }
-    let effort = &field("reasoning")["effort"];
-    if !effort.is_null() {
-        chat["reasoning_effort"] = effort.clone();
-    }
-    let format = &field("text")["format"];
-    if format.get("type").and_then(Value::as_str) == Some("json_schema") {
-        let schema: Map<String, Value> = format
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(k, _)| *k != "type")
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        chat["response_format"] = json!({"type": "json_schema", "json_schema": schema});
-    } else if !format.is_null() {
-        chat["response_format"] = format.clone();
-    }
-    for (from, to) in [
-        ("max_output_tokens", "max_tokens"),
-        ("temperature", "temperature"),
-        ("top_p", "top_p"),
-    ] {
-        if !field(from).is_null() {
-            chat[to] = field(from).clone();
-        }
-    }
-    Ok((chat, custom))
+    chat_messages
 }
 
 // ------------------------------------------------------------------ the reply

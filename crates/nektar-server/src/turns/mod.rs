@@ -44,7 +44,7 @@ use tokio::sync::watch;
 
 use crate::App;
 use crate::json::reply;
-use crate::store::{Conversation, Error, Message, Role, now_ms};
+use crate::store::{Conversation, Error, Message, Role, Skill, Store, now_ms};
 use crate::store_routes::{check_page, failure};
 pub use events::{End, Phase, TurnEvent};
 
@@ -319,7 +319,7 @@ struct Start {
 
 /// The files the branch's messages name (`files`), each once, that the store has: the originals
 /// the questions attached, and those code wrote in earlier answers, the latest of each name.
-fn originals_in(store: &crate::store::Store, branch: &[Message]) -> Vec<tools::Attached> {
+fn originals_in(store: &Store, branch: &[Message]) -> Vec<tools::Attached> {
     let mut originals: Vec<tools::Attached> = Vec::new();
     let files = branch.iter().flat_map(|m| {
         let written = m.role == Role::Assistant;
@@ -366,8 +366,8 @@ struct Stored {
     /// the reply to write, as saved at the start
     reply: Option<Message>,
     prompt: String,
-    skills: Vec<crate::store::Skill>,
-    chosen: Option<crate::store::Skill>,
+    skills: Vec<Skill>,
+    chosen: Option<Skill>,
     /// Settings' "Advanced tool calling" is on
     advanced: bool,
     /// Settings' Auto-compaction: a turn summarizes the older messages first when the context
@@ -377,52 +377,28 @@ struct Stored {
     originals: Vec<tools::Attached>,
 }
 
+/// Starts a turn: what it begins with is saved, and the reply (or the summary) is written by a
+/// task of its own, which the page follows by the turn's id.
 async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
-    let Ok(bytes) = axum::body::to_bytes(request.into_body(), MAX_START).await else {
-        return reply(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            json!({"error": "Request too large."}),
-        );
-    };
-    let start = match serde_json::from_slice::<Start>(&bytes) {
+    let start = match read_start(request).await {
         Ok(start) => start,
-        Err(_) => return refused("Invalid JSON body."),
+        Err(refusal) => return refusal,
     };
-    let settings = start.settings;
-    if settings.model.trim().is_empty() {
-        return refused("Choose a model first.");
-    }
-    if settings
-        .temperature
-        .is_some_and(|t| !(0.0..=2.0).contains(&t))
-    {
-        return refused("The temperature must be between 0 and 2.");
-    }
-    let kind = start.kind;
-    let conversation = start.conversation;
-    // what the turn begins with in the store
-    let begun = match (kind, start.question, start.reply, start.asked) {
-        (Kind::Send, Some(question), Some(reply), _) => {
-            if question.role != Role::User {
-                return refused("The question must be the user's.");
-            }
-            let created = now_ms().max(question.created + 1);
-            let answer = empty_reply(reply, &question.id, created);
-            Begun::Send(question, answer)
-        }
-        (Kind::Again, _, Some(reply), Some(asked)) => {
-            Begun::Again(empty_reply(reply, &asked, now_ms()))
-        }
-        (Kind::Continue, _, Some(reply), _) => Begun::Continue(reply),
-        (Kind::Compact | Kind::Summary, ..) => Begun::Summary,
-        _ => return refused("The turn's messages are missing."),
+    let Start {
+        conversation,
+        kind,
+        question,
+        reply: reply_id,
+        asked,
+        skill,
+        message,
+        settings,
+    } = start;
+    let begun = match Begun::of(kind, question, reply_id, asked) {
+        Ok(begun) => begun,
+        Err(why) => return refused(why),
     };
-    let reply_id = match &begun {
-        Begun::Send(_, answer) | Begun::Again(answer) => answer.id.as_str(),
-        Begun::Continue(reply) => reply.as_str(),
-        Begun::Summary => "",
-    };
-    let turn = match app.turns.begin(kind, &conversation.id, reply_id) {
+    let turn = match app.turns.begin(kind, &conversation.id, begun.reply_id()) {
         Ok(turn) => turn,
         Err(running) => {
             return reply(
@@ -434,55 +410,9 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
 
     let conversation_id = conversation.id.clone();
     let given = conversation.title.clone();
-    let prompt_id = conversation.prompt_id.clone();
-    let chosen = start.skill;
     let stored = app
         .store
-        .run(move |store| {
-            let (branch, reply) = match begun {
-                Begun::Send(question, answer) => (
-                    store.start_turn(conversation, question, answer.clone())?,
-                    Some(answer),
-                ),
-                Begun::Again(answer) => (
-                    store.start_again(&conversation, answer.clone())?,
-                    Some(answer),
-                ),
-                Begun::Continue(reply) => {
-                    let (branch, reply) = store.start_continue(&conversation, &reply)?;
-                    (branch, Some(reply))
-                }
-                Begun::Summary => {
-                    let (entry, mut messages) = store.conversation(&conversation.id)?;
-                    (
-                        crate::store::branch(&mut messages, entry.leaf.as_deref()),
-                        None,
-                    )
-                }
-            };
-            let prompt = prompt_text(store, prompt_id.as_deref())?;
-            let skills = request::usable(store.skills()?);
-            let chosen = chosen.and_then(|id| skills.iter().find(|s| s.id == id).cloned());
-            let stored_settings = store.settings()?;
-            let advanced = stored_settings.get("advancedTools") == Some(&Value::Bool(true));
-            // on unless turned off
-            let auto_compact = stored_settings.get("autoCompact") != Some(&Value::Bool(false));
-            let originals = if advanced {
-                originals_in(store, &branch)
-            } else {
-                Vec::new()
-            };
-            Ok::<_, Error>(Stored {
-                branch,
-                reply,
-                prompt,
-                skills,
-                chosen,
-                advanced,
-                auto_compact,
-                originals,
-            })
-        })
+        .run(move |store| stored_for(store, begun, conversation, skill))
         .await;
     let stored = match stored {
         Ok(stored) => stored,
@@ -493,26 +423,15 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
     };
     let (pictures, size) = model_facts(&app, &settings.model).await;
     let summarize = summary::Summarize {
-        prompt: stored.prompt.clone(),
+        prompt: stored.prompt,
         model: settings.model.clone(),
         size,
         pictures,
         auto: stored.auto_compact,
     };
-    // the sandbox, for a reply written anew with Advanced tool calling on, once it's built
-    let sandboxed = match kind {
-        Kind::Send | Kind::Again if stored.advanced && app.sandbox.ready().await => app
-            .sandbox
-            .inventory()
-            .await
-            .map(|inventory| tools::Sandboxed {
-                inventory,
-                originals: stored.originals,
-            }),
-        _ => None,
-    };
     let work = match stored.reply {
         Some(answer) => {
+            let sandboxed = sandbox_for(&app, kind, stored.advanced, stored.originals).await;
             let setup = run::Setup {
                 kind,
                 conversation: conversation_id,
@@ -529,20 +448,12 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
         }
         None => {
             let branch = stored.branch;
-            let cut = match kind {
-                Kind::Compact => size
-                    .and_then(|size| context::cut_for(&branch, branch.len(), size, true, pictures)),
-                _ => start
-                    .message
-                    .and_then(|id| branch.iter().position(|m| m.id == id))
-                    .filter(|&cut| cut > 0),
-            };
-            let Some(cut) = cut else {
-                app.turns.forget(&turn);
-                return refused(match kind {
-                    Kind::Compact => "There is nothing to summarize.",
-                    _ => "No message comes before that one.",
-                });
+            let cut = match summary_cut(kind, &branch, message, size, pictures) {
+                Ok(cut) => cut,
+                Err(why) => {
+                    app.turns.forget(&turn);
+                    return refused(why);
+                }
             };
             let keep = kind == Kind::Compact;
             let job = summary::summary_turn(
@@ -561,6 +472,100 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
     reply(StatusCode::OK, json!({"turn": turn.id}))
 }
 
+/// Reads what the page asks a turn with, or answers why it can't be one.
+async fn read_start(request: Request) -> Result<Start, Response> {
+    let Ok(bytes) = axum::body::to_bytes(request.into_body(), MAX_START).await else {
+        return Err(reply(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            json!({"error": "Request too large."}),
+        ));
+    };
+    let start: Start = serde_json::from_slice(&bytes).map_err(|_| refused("Invalid JSON body."))?;
+    let settings = &start.settings;
+    if settings.model.trim().is_empty() {
+        return Err(refused("Choose a model first."));
+    }
+    if settings
+        .temperature
+        .is_some_and(|t| !(0.0..=2.0).contains(&t))
+    {
+        return Err(refused("The temperature must be between 0 and 2."));
+    }
+    Ok(start)
+}
+
+/// Begins a turn in the store, and reads what it is written with: the prompt, the skills, and
+/// what Settings say of tools and compaction.
+fn stored_for(
+    store: &Store,
+    begun: Begun,
+    conversation: Conversation,
+    chosen: Option<String>,
+) -> Result<Stored, Error> {
+    let prompt_id = conversation.prompt_id.clone();
+    let (branch, reply) = begun.save(store, conversation)?;
+    let prompt = prompt_text(store, prompt_id.as_deref())?;
+    let skills = request::usable(store.skills()?);
+    let chosen = chosen.and_then(|id| skills.iter().find(|s| s.id == id).cloned());
+    let settings = store.settings()?;
+    let advanced = settings.get("advancedTools") == Some(&Value::Bool(true));
+    // on unless turned off
+    let auto_compact = settings.get("autoCompact") != Some(&Value::Bool(false));
+    let originals = if advanced {
+        originals_in(store, &branch)
+    } else {
+        Vec::new()
+    };
+    Ok(Stored {
+        branch,
+        reply,
+        prompt,
+        skills,
+        chosen,
+        advanced,
+        auto_compact,
+        originals,
+    })
+}
+
+/// The sandbox, for a reply written anew with Advanced tool calling on, once it's built.
+async fn sandbox_for(
+    app: &Arc<App>,
+    kind: Kind,
+    advanced: bool,
+    originals: Vec<tools::Attached>,
+) -> Option<tools::Sandboxed> {
+    if !matches!(kind, Kind::Send | Kind::Again) || !advanced || !app.sandbox.ready().await {
+        return None;
+    }
+    let inventory = app.sandbox.inventory().await?;
+    Some(tools::Sandboxed {
+        inventory,
+        originals,
+    })
+}
+
+/// Where a summary turn cuts the branch, the messages before it being the ones summarized:
+/// "Summarize now" where the context has room again, a fork's summary at the `message` it
+/// names. Or why there is nothing to summarize.
+fn summary_cut(
+    kind: Kind,
+    branch: &[Message],
+    message: Option<String>,
+    size: Option<u64>,
+    pictures: bool,
+) -> Result<usize, &'static str> {
+    match kind {
+        Kind::Compact => size
+            .and_then(|size| context::cut_for(branch, branch.len(), size, true, pictures))
+            .ok_or("There is nothing to summarize."),
+        _ => message
+            .and_then(|id| branch.iter().position(|m| m.id == id))
+            .filter(|&cut| cut > 0)
+            .ok_or("No message comes before that one."),
+    }
+}
+
 /// What a turn begins with in the store.
 enum Begun {
     /// the question, and its reply
@@ -571,6 +576,70 @@ enum Begun {
     Continue(String),
     /// nothing: the summary is of what is there
     Summary,
+}
+
+impl Begun {
+    /// What a turn of `kind` begins with, of the messages the page sent; or why it can't begin.
+    fn of(
+        kind: Kind,
+        question: Option<Message>,
+        reply: Option<String>,
+        asked: Option<String>,
+    ) -> Result<Self, &'static str> {
+        match (kind, question, reply, asked) {
+            (Kind::Send, Some(question), Some(reply), _) => {
+                if question.role != Role::User {
+                    return Err("The question must be the user's.");
+                }
+                let created = now_ms().max(question.created + 1);
+                let answer = empty_reply(reply, &question.id, created);
+                Ok(Begun::Send(question, answer))
+            }
+            (Kind::Again, _, Some(reply), Some(asked)) => {
+                Ok(Begun::Again(empty_reply(reply, &asked, now_ms())))
+            }
+            (Kind::Continue, _, Some(reply), _) => Ok(Begun::Continue(reply)),
+            (Kind::Compact | Kind::Summary, ..) => Ok(Begun::Summary),
+            _ => Err("The turn's messages are missing."),
+        }
+    }
+
+    /// The id of the reply the turn writes; empty for a summary, which writes none.
+    fn reply_id(&self) -> &str {
+        match self {
+            Begun::Send(_, answer) | Begun::Again(answer) => &answer.id,
+            Begun::Continue(reply) => reply,
+            Begun::Summary => "",
+        }
+    }
+
+    /// Saves what the turn begins with. Answers the branch shown, and the reply to write as it
+    /// is saved.
+    fn save(
+        self,
+        store: &Store,
+        conversation: Conversation,
+    ) -> Result<(Vec<Message>, Option<Message>), Error> {
+        Ok(match self {
+            Begun::Send(question, answer) => (
+                store.start_turn(conversation, question, answer.clone())?,
+                Some(answer),
+            ),
+            Begun::Again(answer) => (
+                store.start_again(&conversation, answer.clone())?,
+                Some(answer),
+            ),
+            Begun::Continue(reply) => {
+                let (branch, reply) = store.start_continue(&conversation, &reply)?;
+                (branch, Some(reply))
+            }
+            Begun::Summary => {
+                let (entry, mut messages) = store.conversation(&conversation.id)?;
+                let branch = crate::store::branch(&mut messages, entry.leaf.as_deref());
+                (branch, None)
+            }
+        })
+    }
 }
 
 /// A reply to `question` as saved when it starts: empty, and being written.
@@ -622,7 +691,7 @@ async fn failed_if_it_panics(app: Arc<App>, turn: Arc<Turn>, running: tokio::tas
 }
 
 /// The text of the system prompt `id` names; empty for none, or one deleted since.
-fn prompt_text(store: &crate::store::Store, id: Option<&str>) -> Result<String, Error> {
+fn prompt_text(store: &Store, id: Option<&str>) -> Result<String, Error> {
     let Some(id) = id else {
         return Ok(String::new());
     };
