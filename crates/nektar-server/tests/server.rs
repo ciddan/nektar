@@ -3910,11 +3910,50 @@ async fn store_settings_and_prompts_are_page_only_and_theme_is_in_html() {
     );
     assert_eq!(
         call(&nektar, "GET", skills, None, &PAGE).await.json(),
-        json!([with(body, json!({"id": "s"}))])
+        json!([with(body.clone(), json!({"id": "s", "files": []}))])
     );
+
+    // a file it carries: uploaded as any file is, then named with the skill
+    let headers = [PAGE[0], ("Content-Type", "application/json")];
+    let workflow = br#"{"6": {"class_type": "CLIPTextEncode"}}"#;
+    let stored = call_raw(&nektar, "POST", "/store/files", Some(workflow), &headers).await;
+    let hash = stored.json()["hash"].as_str().unwrap().to_owned();
+    let file = json!({"name": "portrait.json", "hash": hash, "mime": "application/json",
+                      "description": "The portrait workflow.\n`prompt` takes tags."});
+    let carrying = with(body.clone(), json!({"files": [file], "updated": 8}));
+    assert_eq!(
+        call(&nektar, "PUT", skill, Some(carrying.clone()), &PAGE)
+            .await
+            .status,
+        204
+    );
+    let listed = call(&nektar, "GET", skills, None, &PAGE).await.json();
+    assert_eq!(listed[0]["files"][0]["size"], workflow.len());
+    assert_eq!(listed[0]["files"][0]["description"], file["description"]);
+    let bad_name = with(
+        carrying,
+        json!({"files": [with(file.clone(), json!({"name": "../x"}))]}),
+    );
+    let refused = call(&nektar, "PUT", skill, Some(bad_name), &PAGE).await;
+    assert_eq!(refused.status, 400);
+    assert!(refused.json()["error"].as_str().unwrap().contains("slash"));
+
     assert_eq!(
         call(&nektar, "DELETE", skill, None, &PAGE).await.status,
         204
+    );
+    assert_eq!(
+        call(
+            &nektar,
+            "GET",
+            &format!("/store/attachments/{hash}"),
+            None,
+            &PAGE
+        )
+        .await
+        .status,
+        404,
+        "its file went with it"
     );
     assert_eq!(
         call(&nektar, "GET", skills, None, &PAGE).await.json(),

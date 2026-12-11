@@ -70,6 +70,90 @@
 .library-editor textarea.area--short {
   min-height: 0;
 }
+.skill-files {
+  margin: -4px -8px 0;
+  padding: 4px 8px 8px;
+  border: 1.5px dashed transparent;
+  border-radius: 14px;
+}
+.skill-files.dragging {
+  border-color: var(--accent);
+  background: var(--accent-tint);
+}
+.skill-file {
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.skill-file__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.skill-file__head > small {
+  color: var(--ink-muted);
+  font-size: 12px;
+  margin-right: auto;
+  white-space: nowrap;
+}
+.skill-file__name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.skill-file__name span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.skill-file__name:hover span {
+  text-decoration: underline;
+}
+.skill-file__ask {
+  font-size: 13px;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+.skill-file .sbtn {
+  height: 28px;
+}
+.skill-file .btn-icon {
+  flex: none;
+  width: 28px;
+  height: 28px;
+}
+.skill-file__remove:hover {
+  color: var(--del);
+}
+.library-editor textarea.skill-file__description {
+  min-height: 0;
+  max-height: 360px;
+  field-sizing: content;
+  background: var(--surface);
+}
+.skill-files__add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.skill-files__problem {
+  margin: 0;
+  color: var(--del);
+}
 .library-editor__count {
   margin: 0;
   text-align: right;

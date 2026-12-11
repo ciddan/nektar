@@ -1,0 +1,114 @@
+<script lang="ts">
+  // The files a skill carries, each with the user's description of it: what the model reads
+  // with the skill, in place of the file itself.
+  import { saveOriginal } from './export'
+  import Icon from './Icon.svelte'
+  import {
+    addSkillFiles,
+    describeSkillFile,
+    MAX_FILE_DESCRIPTION,
+    MAX_SKILL_FILES,
+    removeSkillFile,
+    type Skill,
+  } from './skills.svelte'
+  import { byteSize } from './util'
+
+  let { skill }: { skill: Skill } = $props()
+
+  let picker = $state<HTMLInputElement>()
+  let adding = $state(false)
+  let problem = $state<string | null>(null)
+  /** the file whose × was clicked, asking before it goes */
+  let removing = $state<string | null>(null)
+  let dragging = $state(false)
+
+  // another skill shown: its own question and problem, if any
+  $effect(() => {
+    void skill.id
+    removing = null
+    problem = null
+  })
+
+  async function add(files: File[]) {
+    if (!files.length) return
+    adding = true
+    problem = await addSkillFiles(skill, files)
+    adding = false
+  }
+
+  function picked(e: Event & { currentTarget: HTMLInputElement }) {
+    const files = [...(e.currentTarget.files ?? [])]
+    e.currentTarget.value = ''
+    void add(files)
+  }
+
+  function dropped(e: DragEvent) {
+    e.preventDefault()
+    dragging = false
+    void add([...(e.dataTransfer?.files ?? [])])
+  }
+
+  function remove(name: string) {
+    removeSkillFile(skill, name)
+    removing = null
+  }
+</script>
+
+<section
+  class="field skill-files"
+  class:dragging
+  aria-label="Files"
+  ondragover={(e) => {
+    if (!e.dataTransfer?.types.includes('Files')) return
+    e.preventDefault()
+    dragging = true
+  }}
+  ondragleave={(e) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) dragging = false
+  }}
+  ondrop={dropped}
+>
+  <span>Files <small>the model reads each file's name and description with the skill, not the file</small></span>
+
+  {#each skill.files as f (f.name)}
+    <div class="skill-file">
+      <div class="skill-file__head">
+        <button class="skill-file__name" title="Save {f.name}" aria-label="Save {f.name}" onclick={() => saveOriginal(f)}>
+          <Icon name="download" size="xs" /><span>{f.name}</span>
+        </button>
+        <small>{byteSize(f.size)}</small>
+        {#if removing === f.name}
+          <span class="skill-file__ask">Remove it?</span>
+          <button class="sbtn skill-file__remove" onclick={() => remove(f.name)}>Remove</button>
+          <button class="sbtn" onclick={() => (removing = null)}>Keep</button>
+        {:else}
+          <button class="btn-icon skill-file__remove" aria-label={'Remove ' + f.name} title="Remove" onclick={() => (removing = f.name)}>
+            <Icon name="x" size="sm" />
+          </button>
+        {/if}
+      </div>
+      <textarea
+        class="area skill-file__description"
+        rows="3"
+        maxlength={MAX_FILE_DESCRIPTION}
+        aria-label={'What ' + f.name + ' is'}
+        placeholder="What this file is and how to use it. For a workflow: what each slot means and good values for it. Types and limits are filled in from ComfyUI."
+        value={f.description}
+        oninput={(e) => describeSkillFile(skill, f, e.currentTarget.value)}
+      ></textarea>
+    </div>
+  {/each}
+
+  <div class="skill-files__add">
+    <button class="sbtn" disabled={adding || skill.files.length >= MAX_SKILL_FILES} onclick={() => picker?.click()}>
+      <Icon name="plus" size="sm" />{adding ? 'Adding…' : 'Add file'}
+    </button>
+    {#if !skill.files.length}
+      <small>or drop files here: a workflow, a word list, a template…</small>
+    {/if}
+    <input type="file" multiple hidden bind:this={picker} onchange={picked} />
+  </div>
+  {#if problem}
+    <p class="sub skill-files__problem" role="alert">{problem}</p>
+  {/if}
+</section>

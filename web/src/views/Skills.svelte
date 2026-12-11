@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import Icon from '../lib/Icon.svelte'
+  import SkillFiles from '../lib/SkillFiles.svelte'
   import {
     createSkill,
     deleteSkill,
@@ -106,6 +107,7 @@
               <span>Instructions <small>what the model reads once it uses the skill</small></span>
               <textarea class="area" rows="14" placeholder="How to do the task: steps, rules, a format, examples…" value={s.text} oninput={(e) => editSkill(s, 'text', e.currentTarget.value)}></textarea>
             </label>
+            <SkillFiles skill={s} />
             {#if !s.name.trim() || !s.text.trim()}
               <p class="sub" style="margin:0">A skill needs a name and instructions before the model can use it.</p>
             {/if}

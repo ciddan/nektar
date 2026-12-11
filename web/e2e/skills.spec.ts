@@ -1,6 +1,7 @@
 // Skills: instructions for one kind of task each, kept in a library. The model sees their names
 // and descriptions, and loads the one that fits with use_skill; or the user picks one for a
 // message. A loaded skill goes with the conversation's later turns, and survives a summary.
+import { readFile } from 'node:fs/promises'
 import { SUMMARY, type ChatBody, type ChatMessage } from './fake-flm'
 import { expect, test } from './fixtures'
 import {
@@ -189,4 +190,69 @@ test('without skills, the model is offered no tools', async ({ page, app, flm })
   expect(flm.last.tools).toBeUndefined()
   await page.getByRole('button', { name: 'Options' }).click()
   await expect(page.locator('.pop.open')).not.toContainText('Skill for this message')
+})
+
+test('a skill carries files, each with its description', async ({ page, app }) => {
+  await seedSkills(app)
+  await page.goto(app + '#skills')
+  await page.getByRole('button', { name: /^Image prompts when/ }).click()
+  const files = page.getByRole('region', { name: 'Files' })
+  const picker = files.locator('input[type=file]')
+  const workflow = '{"6": {"class_type": "CLIPTextEncode", "_meta": {"title": "@prompt"}}}'
+  await picker.setInputFiles([
+    { name: 'portrait.json', mimeType: 'application/json', buffer: Buffer.from(workflow) },
+    { name: 'negatives.txt', mimeType: 'text/plain', buffer: Buffer.from('blurry, extra fingers') },
+  ])
+  const description = files.getByLabel('What portrait.json is')
+  await expect(description).toBeVisible()
+  await expect(files.getByLabel('What negatives.txt is')).toBeVisible()
+  await expect(files).toContainText('21 B')
+  // more than a line: what each slot means
+  await description.fill('The portrait workflow.\n`prompt`: comma-separated tags, subject first.')
+
+  // a second file of the same name is refused, and says why
+  await picker.setInputFiles({
+    name: 'Portrait.JSON',
+    mimeType: 'application/json',
+    buffer: Buffer.from('{}'),
+  })
+  await expect(files.getByRole('alert')).toContainText('already has a file named Portrait.JSON')
+
+  // kept on the server, in order, with the description
+  await page.reload()
+  await page.getByRole('button', { name: /^Image prompts when/ }).click()
+  await expect(files.getByLabel(/^What .* is$/)).toHaveCount(2)
+  await expect(files.locator('.skill-file__name')).toHaveText(['portrait.json', 'negatives.txt'])
+  await expect(description).toHaveValue(
+    'The portrait workflow.\n`prompt`: comma-separated tags, subject first.',
+  )
+
+  // saved again as it was
+  const download = page.waitForEvent('download')
+  await files.getByRole('button', { name: 'Save portrait.json' }).click()
+  const saved = await download
+  expect(saved.suggestedFilename()).toBe('portrait.json')
+  expect((await readFile(await saved.path())).toString()).toBe(workflow)
+
+  // a copy of the skill carries them too
+  await page.getByRole('button', { name: 'Duplicate Image prompts' }).click()
+  await expect(files.locator('.skill-file__name')).toHaveText(['portrait.json', 'negatives.txt'])
+  await page.getByRole('button', { name: /^Image prompts when/ }).click()
+
+  // removing asks first
+  await files.getByRole('button', { name: 'Remove negatives.txt' }).click()
+  await files.getByRole('button', { name: 'Keep' }).click()
+  await expect(files.getByLabel('What negatives.txt is')).toBeVisible()
+  await files.getByRole('button', { name: 'Remove negatives.txt' }).click()
+  await files.getByRole('button', { name: 'Remove', exact: true }).click()
+  await expect(files.getByLabel('What negatives.txt is')).toHaveCount(0)
+  await expect
+    .poll(async () => {
+      const skills = (await (await storeRequest(app, '/skills')).json()) as {
+        id: string
+        files: { name: string }[]
+      }[]
+      return skills.find((s) => s.id === 'image')?.files.map((f) => f.name)
+    })
+    .toEqual(['portrait.json'])
 })
