@@ -1,7 +1,8 @@
 // Turns run by the server (crates/nektar-server/src/turns): the page starts one, follows its
-// events, and stops it. The reply is written and saved whether or not a page follows it.
+// events, and stops it. The reply is written and saved whether or not a page follows it. And the
+// pictures ComfyUI makes in the background after a turn (turns/jobs.rs), followed the same way.
 import { PAGE, errorText } from './api'
-import type { ConvSummary, Msg } from './convs.svelte'
+import type { ConvSummary, ImageStep, Msg, StoredFile } from './convs.svelte'
 
 /** What the reply is written with, as the page has it when it sends. */
 export interface TurnSettings {
@@ -36,10 +37,11 @@ export type TurnStart = { conversation: ConvSummary; settings: TurnSettings } & 
   | { kind: 'summary'; message: string }
 )
 
-/** A turn as the server lists it. */
+/** A turn as the server lists it: one the page started, or Nektar's look at pictures made in the
+ * background ("event"), which the server starts. */
 export interface TurnInfo {
   turn: string
-  kind: TurnStart['kind']
+  kind: TurnStart['kind'] | 'event'
   conversation: string
   /** the reply's id, for a turn that writes one */
   reply: string
@@ -109,12 +111,69 @@ export async function runningTurn(conversation: string): Promise<TurnInfo | unde
 
 /** A turn's events after the first `seen`, each with its number, until the turn ends or the
  * stream drops; a preview, which isn't numbered, with 0. */
-export async function* turnEvents(
+export function turnEvents(
   turn: string,
   seen: number,
   signal: AbortSignal,
 ): AsyncGenerator<{ id: number; event: TurnEvent }> {
-  const response = await ask(`/turns/${encodeURIComponent(turn)}/events`, {
+  return events(`/turns/${encodeURIComponent(turn)}/events`, seen, signal)
+}
+
+/** Pictures being made in the background, for step `at` of a reply, as the server lists them. */
+export interface JobInfo {
+  job: string
+  conversation: string
+  reply: string
+  at: number
+  step: ImageStep
+  /** ComfyUI is done: the note that says so waits for the runner */
+  landed: boolean
+  /** Nektar looks at the pictures after the note */
+  look: boolean
+}
+
+/** What happens to pictures being made in the background, in order. */
+export type JobEvent =
+  /** the step as it is now, and the files it added to the reply */
+  | { type: 'step'; reply: string; at: number; step: ImageStep; files: StoredFile[] }
+  | { type: 'preview'; step: number; src: string }
+  /** ComfyUI is done; `look`: Nektar looks at the pictures once the runner is free */
+  | { type: 'landed'; look: boolean }
+  /** the note that says how it went, and Nektar's look, if there is one: its reply, and its turn
+   * to follow; nothing when the reply that asked for the pictures is gone */
+  | { type: 'end'; note?: Msg; reply?: Msg; turn?: string }
+
+/** The pictures being made in the background whose notes aren't in yet: all, or a
+ * conversation's. */
+export async function listJobs(conversation?: string): Promise<JobInfo[]> {
+  const query = conversation ? '?' + new URLSearchParams({ conversation }) : ''
+  return (await ask('/jobs' + query)).json()
+}
+
+export function jobEvents(
+  job: string,
+  seen: number,
+  signal: AbortSignal,
+): AsyncGenerator<{ id: number; event: JobEvent }> {
+  return events(`/jobs/${encodeURIComponent(job)}/events`, seen, signal)
+}
+
+export async function stopJob(job: string) {
+  await ask(`/jobs/${encodeURIComponent(job)}/stop`, { method: 'POST' })
+}
+
+/** The note goes in without Nektar's look. */
+export async function skipLook(job: string) {
+  await ask(`/jobs/${encodeURIComponent(job)}/skip`, { method: 'POST' })
+}
+
+/** Server-sent events after the first `seen`, each with its number (0: not numbered). */
+async function* events<E>(
+  path: string,
+  seen: number,
+  signal: AbortSignal,
+): AsyncGenerator<{ id: number; event: E }> {
+  const response = await ask(path, {
     headers: { 'Last-Event-ID': String(seen) },
     signal,
   })
@@ -137,7 +196,7 @@ export async function* turnEvents(
         }
         // a comment that only keeps the stream open has neither
         if (!data) continue
-        yield { id, event: JSON.parse(data) as TurnEvent }
+        yield { id, event: JSON.parse(data) as E }
       }
       if (done) return
     }

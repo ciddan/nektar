@@ -118,3 +118,26 @@ Nektar takes the pictures ComfyUI reports as saved: a Save Image node's, or a sa
 what it saved (Image Saver Simple with `show_preview` on). Previews don't count. When ComfyUI
 and llama.cpp hand the GPU over, the chat's model leaves the card while ComfyUI works and comes
 back for the answer. Chats other programs send to `/v1/chat/completions` don't get the tool.
+
+### Pictures made in the background
+
+When ComfyUI shares the GPU side by side with the chat model (Settings → ComfyUI), a picture
+doesn't hold up the chat. The model's call answers at once: the picture is queued, and the model
+isn't to describe what it hasn't seen. The reply ends, and you can write again while ComfyUI
+works. The step says "in the background" and has a Stop of its own; it keeps showing the node,
+the steps and the preview after the reply is written. A line above the message box counts the
+pictures being made (click it to go to the step), and the sidebar marks the chat with a picture.
+
+When the picture is done, it goes with the reply that asked for it, and a note says so at the end
+of the branch that reply was written on, even if you have gone to another branch since. Nektar
+reads the note as a message from Nektar, not from you. For a model that reads pictures, Nektar
+then looks at them on its own and says briefly how they came out; it doesn't make others in that
+reply. If a reply is being written when the picture lands, in any chat, the look waits for it to
+end, and the line above the message box offers to skip the look: the note goes in without it. A
+picture that couldn't be made, or that you stopped, gets a note and no look. A chat that gets a
+note or a look while you aren't in it is marked unread until you open it.
+
+The model waits for the picture in its reply when it needs it to go on (to look at it first, or
+to hand it to another workflow): its call sets `wait`. When ComfyUI and llama.cpp hand the GPU
+over, every picture is made in the reply, as before. Up to 4 pictures can be in the making in a
+chat at once. If Nektar stops while one is being made, the step shows it failed.

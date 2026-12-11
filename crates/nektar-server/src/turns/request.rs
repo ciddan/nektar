@@ -710,15 +710,26 @@ pub fn runs_text(m: &Message) -> String {
         .collect()
 }
 
+/// What the model is told of a picture it asked for in the background, at once: the same
+/// whatever became of it since, so the conversation's earlier messages read as they did, and the
+/// runner's cache of them holds. A note after says how it went (see `turns::jobs`).
+pub const QUEUED: &str = "Queued: ComfyUI makes the pictures in the background, and they come \
+    to the user in a minute or so. You haven't seen them, so don't describe them: you're told \
+    when they are done.";
+
 /// A reply's workflow runs that made pictures, as the model called them and what it was told:
 /// the slots as set, seed included, and each picture's label, to hand it to a workflow again.
+/// One made in the background, as it was queued.
 fn earlier_images(m: &Message) -> Vec<(Value, String)> {
     let made = made_pictures(m);
     list(m, "steps")
         .iter()
-        .filter(|s| s["kind"] == "image" && s["state"] == "ok")
+        .filter(|s| s["kind"] == "image" && (s["state"] == "ok" || s["background"] == true))
         .map(|s| {
             let args = json!({"skill": s["skill"], "file": s["file"], "slots": s["slots"]});
+            if s["background"] == true {
+                return (args, QUEUED.to_owned());
+            }
             let lines: Vec<String> = s["pictures"]
                 .as_array()
                 .into_iter()
@@ -803,7 +814,11 @@ pub fn image_tool() -> Value {
                             picks a random one. A slot that takes a picture takes one from this \
                             chat by its label, as \"picture 3f9a2c\": the user's, or one you \
                             made. The pictures are shown to the user in your reply; you are told \
-                            their labels, seed and size.",
+                            their labels, seed and size. ComfyUI may make them in the background: \
+                            then the call answers at once, you finish your reply, and a note \
+                            tells you when they are done. Set wait to have them in this reply, \
+                            when you need them to go on: to look at them first, or to hand one \
+                            to another workflow.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -812,6 +827,10 @@ pub fn image_tool() -> Value {
                     "slots": {
                         "type": "object",
                         "description": "a value for each slot to set, by the slot's name",
+                    },
+                    "wait": {
+                        "type": "boolean",
+                        "description": "true: wait for the pictures in this reply",
                     },
                 },
                 "required": ["skill", "file"],

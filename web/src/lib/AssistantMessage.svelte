@@ -76,6 +76,8 @@
         {:else if step.kind === 'image'}
           <ImageStep
             {step}
+            reply={msg.id}
+            at={i}
             live={streaming}
             preview={chat.preview?.reply === msg.id && chat.preview.step === i ? chat.preview.src : undefined}
           />

@@ -48,8 +48,8 @@ API client, or a phone on your tailnet.
 - **Monitor and Profiling**: what fills the context, the memory and CPU of the runner in use,
   the GPU, and where each turn's time went.
 - **From a phone**: the page installs as an app and reaches a desktop's GPU over Tailscale.
-- **ComfyUI on the same GPU**: side by side with the chat model, or taking turns on a card that
-  can't hold both.
+- **ComfyUI on the same GPU**: side by side with the chat model, making pictures in the
+  background while the chat goes on, or taking turns on a card that can't hold both.
 - **For agents**: an OpenAI-compatible API at the same address, with `/v1/responses` translated
   to chat completions for agents such as Codex.
 

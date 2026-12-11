@@ -5,6 +5,7 @@
 import { contextSize, cutFor } from './context.svelte'
 import {
   branchQuestion,
+  fromStored,
   keepCur,
   newConv,
   newMsg,
@@ -17,7 +18,8 @@ import {
   type Msg,
 } from './convs.svelte'
 import { engine } from './engine.svelte'
-import { getConversation } from './store-api'
+import { getConversation, markRead } from './store-api'
+import { loadJobs } from './jobs.svelte'
 import { afterAllWrites } from './store-writes.svelte'
 import {
   TurnError,
@@ -271,6 +273,8 @@ function applyEvent(conv: Conv, a: Msg | null, event: TurnEvent) {
       break
     case 'reply':
       Object.assign(a, event.fields)
+      // pictures being made in the background: followed from now on (jobs.svelte.ts)
+      if (event.fields.steps?.some((s) => s.kind === 'image' && s.background)) void loadJobs()
       break
     case 'preview':
       chat.preview = { reply: a.id, step: event.step, src: event.src }
@@ -356,6 +360,7 @@ function turnEnded(a: Msg) {
   abort = null
   store.answering = null
   void refreshConversations()
+  void loadJobs()
 }
 
 /** The settings a turn is written with, as the page has them now. */
@@ -491,6 +496,11 @@ export async function joinTurn(conv: Conv) {
   }
   // a summary being written writes no reply
   if (info.kind === 'compact' || info.kind === 'summary') return
+  await followReply(conv, a, info.turn)
+}
+
+/** Follows turn `turn`, which writes reply `a` in `conv`, as the page's own. */
+async function followReply(conv: Conv, a: Msg, turn: string) {
   chat.busy = true
   chat.replying = true
   chat.compactFailed = null
@@ -502,7 +512,44 @@ export async function joinTurn(conv: Conv) {
   chat.tAway = 0
   chat.awaySince = 0
   store.answering = conv
-  const end = await followTurn(info.turn, (event) => applyEvent(conv, a, event))
+  const end = await followTurn(turn, (event) => applyEvent(conv, a, event))
   if (!end) await savedReply(conv, a)
   turnEnded(a)
+}
+
+/** Message `m` in `conv`, as the server put it there: on the shown branch, if it follows its end,
+ * else beside it. */
+function place(conv: Conv, m: Msg) {
+  if ([...conv.messages, ...conv.branches].some((n) => n.id === m.id)) return
+  if (conv.messages.at(-1)?.id === m.parent) conv.messages.push(m)
+  else conv.branches.push(m)
+}
+
+/** Pictures made in the background are done: the note that says so is in conversation `id`, and
+ * Nektar's look at them, `reply`, is written by turn `turn`, if there is one. The page shows
+ * them where it has the conversation, and follows the look, from wherever it is. */
+export async function noteArrived(id: string, note: Msg, reply?: Msg, turn?: string) {
+  const here = [store.cur, store.answering].find((c) => c?.id === id) ?? null
+  if (here) {
+    place(here, note)
+    if (reply) place(here, reply)
+  }
+  const shown = async () => {
+    if (store.cur?.id !== id) return
+    await markRead(id).catch(() => {})
+  }
+  await shown()
+  void refreshConversations()
+  if (!turn || !reply) return
+  // the page's own reply ends first: the server waits for it
+  for (let tries = 0; chat.busy && tries < 50; tries++) {
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  if (chat.busy) return
+  const conv = here ?? (await getConversation(id).then(fromStored, () => null))
+  const a = conv && [...conv.messages, ...conv.branches].find((m) => m.id === reply.id)
+  if (!conv || !a) return
+  await followReply(conv, a, turn)
+  await shown()
+  void refreshConversations()
 }

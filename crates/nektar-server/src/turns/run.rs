@@ -16,9 +16,10 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::context::{COMPACT_AT, cut_for, guess_messages, guess_tokens, tokens_used};
+use super::jobs::{IN_FLIGHT, Job, Landed};
 use super::request::{
-    IMAGE_TOOL, InPaths, LABEL_LENGTH, Picture, RUN_TOOL, SKILL_FILE_TOOL, SKILL_TOOL, UsedFile,
-    UsedSkill, WORKFLOW_FOR_IMAGES, api_message, api_messages, branch_pictures,
+    IMAGE_TOOL, InPaths, LABEL_LENGTH, Picture, QUEUED, RUN_TOOL, SKILL_FILE_TOOL, SKILL_TOOL,
+    UsedFile, UsedSkill, WORKFLOW_FOR_IMAGES, api_message, api_messages, branch_pictures,
     changed_skill_exchange, changed_skill_text, count_pictures, cut, field_text, image_tool,
     load_skill, picture_label, run_system, run_tool, sent_from, size_text, skill_exchange,
     skill_file_tool, skill_text, skill_tool, skills_in, skills_system, system_split, system_text,
@@ -159,9 +160,14 @@ impl Reply {
         self.turn.emit(json!({"type": "reasoning", "text": text}));
     }
 
-    /// Sets one of the reply's other fields: its web steps, sources, skills.
-    fn set(&mut self, field: &str, value: Value) {
+    /// Sets one of the reply's other fields: its web steps, sources, skills. The steps and files
+    /// of pictures being made in the background are as their jobs have them, which are newer.
+    fn set(&mut self, field: &str, mut value: Value) {
         self.message.body.insert(field.into(), value.clone());
+        if field == "steps" || field == "files" {
+            self.app.jobs.merge_into(&mut self.message);
+            value = self.message.body[field].clone();
+        }
         self.turn
             .emit(json!({"type": "reply", "fields": {field: value}}));
     }
@@ -177,12 +183,20 @@ impl Reply {
 
     async fn save(&mut self) {
         self.saved = Instant::now();
+        self.app.jobs.merge_into(&mut self.message);
         let message = self.message.clone();
         let conversation = self.conversation.clone();
+        let app = self.app.clone();
+        // what pictures being made in the background have of it, as the save begins: a job may
+        // have saved a newer step since
         let saved = self
             .app
             .store
-            .run(move |store| store.save_reply(&conversation, &message))
+            .run(move |store| {
+                store.save_reply_merged(&conversation, &message, |reply| {
+                    app.jobs.merge_into(reply);
+                })
+            })
             .await;
         if let Err(error) = saved {
             eprintln!("nektar: saving the reply being written: {error}");
@@ -216,7 +230,7 @@ struct Round {
 }
 
 /// How a round ended early.
-enum Stopped {
+pub(super) enum Stopped {
     /// the user stopped it
     ByUser,
     Failed(String),
@@ -458,6 +472,9 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     let mut images = ImageRuns {
         runs: 0,
         in_chat: branch_pictures(&branch),
+        background: app.comfy_side_by_side(),
+        settings: settings.clone(),
+        looking: kind == Kind::Event,
     };
     let outcome: Result<(), Stopped> = async {
         if *stop.borrow() {
@@ -1144,9 +1161,15 @@ async fn what_files_are<'a>(
 const IMAGE_CALLS: usize = 4;
 const IMAGE_LIMIT: Duration = Duration::from_secs(10 * 60);
 
+/// What the model is told when it calls for pictures while it looks at those it made.
+const NO_PICTURES_NOW: &str = "Don't make pictures now: tell the user how those you made came \
+    out. They ask for others if they want them.";
+
 /// Runs the workflow a call names, with a step in the reply for it; the pictures are kept in the
 /// store and named on the reply (`files`). Answers what the model is given and the pictures'
-/// hashes; stops the job when the user stops the turn.
+/// hashes; stops the job when the user stops the turn. When ComfyUI shares the GPU side by side
+/// and the model doesn't wait, ComfyUI makes them in the background, followed by a job (see
+/// [`super::jobs`]), and the call answers at once.
 async fn generate_image(
     app: &Arc<App>,
     call: &Call,
@@ -1165,6 +1188,7 @@ async fn generate_image(
     let skill = args["skill"].as_str().unwrap_or("").trim().to_owned();
     let file = args["file"].as_str().unwrap_or("").trim().to_owned();
     let values = args["slots"].as_object().cloned().unwrap_or_default();
+    let wait = args["wait"].as_bool().unwrap_or(false);
     let mut steps = reply.field("steps");
     steps.push(
         json!({"kind": "image", "skill": skill, "file": file, "slots": values,
@@ -1174,10 +1198,19 @@ async fn generate_image(
     reply.set("steps", json!(steps));
     let mut step = steps[at].clone();
 
+    if images.looking {
+        return Ok(failed(reply, at, step, NO_PICTURES_NOW.to_owned()));
+    }
     if images.runs >= IMAGE_CALLS {
         let why = format!(
             "At most {IMAGE_CALLS} workflow runs an answer: answer now with what you made."
         );
+        return Ok(failed(reply, at, step, why));
+    }
+    let background = images.background && !wait;
+    if background && app.jobs.making_in(&reply.conversation) >= IN_FLIGHT {
+        let why =
+            format!("{IN_FLIGHT} pictures are being made already: wait for them, or set wait.");
         return Ok(failed(reply, at, step, why));
     }
     let filled =
@@ -1193,12 +1226,16 @@ async fn generate_image(
     step["slots"] = json!(filled.set);
     step["state"] = json!("queued");
     step["started"] = json!(crate::store::now_ms());
+    if background {
+        step["background"] = json!(true);
+    }
     set_step(reply, at, &step);
     reply.save().await;
-    reply.phase("generating");
-    let started = Instant::now();
+    if !background {
+        reply.phase("generating");
+    }
     // what ComfyUI says of the job as it runs: the node, and the sampler's steps
-    let mut following = match app.comfy.follow(base, &reply.message.id).await {
+    let following = match app.comfy.follow(base, &reply.message.id).await {
         Ok(following) => Some(following),
         Err(why) => {
             eprintln!("nektar: following the picture's progress: {why}");
@@ -1214,11 +1251,136 @@ async fn generate_image(
         Err(why) => return Ok(failed(reply, at, step, why)),
     };
 
-    let previews_from = previews_from(&filled.graph);
+    if background {
+        let job = Job::new(
+            &reply.conversation,
+            &reply.message.id,
+            at,
+            step.clone(),
+            images.settings.clone(),
+        );
+        app.jobs.add(job.clone());
+        set_step(reply, at, &step);
+        tokio::spawn(run_job(
+            app.clone(),
+            job,
+            base.to_owned(),
+            id,
+            following,
+            filled,
+            step,
+        ));
+        return Ok((QUEUED.to_owned(), Vec::new()));
+    }
 
-    // follow the job until it ends, and stop it if the user stops the turn
+    let started = Instant::now();
+    let made = follow_comfy(
+        app,
+        &mut Sink::Reply(reply),
+        base,
+        &id,
+        following,
+        &filled.graph,
+        at,
+        &mut step,
+        stop,
+    )
+    .await?;
+    let made = match made {
+        Ok(made) => made,
+        Err(why) => return Ok(failed(reply, at, step, why)),
+    };
+    let seconds = started.elapsed().as_secs_f64();
+    let kept = keep_pictures(app, made).await;
+    let mut files = reply.field("files");
+    files.extend(kept.files);
+    reply.set("files", json!(files));
+    // a later run in this answer may be handed them
+    images
+        .in_chat
+        .extend(kept.hashes.iter().map(|hash| Picture {
+            hash: hash.clone(),
+            name: None,
+        }));
+    step["state"] = json!("ok");
+    step["pictures"] = json!(kept.hashes);
+    step["seconds"] = json!((seconds * 10.0).round() / 10.0);
+    set_step(reply, at, &step);
+    reply.save().await;
+
+    let answer = format!(
+        "Made {} with {} in {:.0} s, shown to the user in your reply:\n{}\nSlots set: {}.",
+        count_pictures(kept.hashes.len()),
+        step["file"].as_str().unwrap_or_default(),
+        seconds,
+        kept.lines.join("\n"),
+        slots_set(&filled),
+    );
+    Ok((answer, kept.hashes))
+}
+
+/// The slots a run set, as the model is told them.
+fn slots_set(filled: &comfy::Filled) -> String {
+    let set: Vec<String> = filled
+        .set
+        .iter()
+        .map(|(name, value)| format!("{name} = {value}"))
+        .collect();
+    if set.is_empty() {
+        "none".to_owned()
+    } else {
+        set.join(", ")
+    }
+}
+
+/// Where a picture being made shows how it goes: on the reply being written, or, made in the
+/// background, on its job.
+enum Sink<'a> {
+    Reply(&'a mut Reply),
+    Job(&'a Arc<App>, &'a Job),
+}
+
+impl Sink<'_> {
+    /// The step as it is now; saved at once with `now`, else in time.
+    async fn step(&mut self, at: usize, step: &Value, now: bool) {
+        match self {
+            Sink::Reply(reply) => {
+                set_step(reply, at, step);
+                if now {
+                    reply.save().await;
+                } else {
+                    reply.save_in_time().await;
+                }
+            }
+            Sink::Job(app, job) => job.set_step(app, step.clone(), None, now).await,
+        }
+    }
+
+    fn preview(&self, preview: Option<Value>) {
+        match self {
+            Sink::Reply(reply) => reply.turn.show_preview(preview),
+            Sink::Job(_, job) => job.feed.show_preview(preview),
+        }
+    }
+}
+
+/// Follows ComfyUI's job `id` until it ends, keeping `step` up to date in `sink`, and stops it
+/// if the user stops it. Answers the pictures made, or why there are none.
+#[allow(clippy::too_many_arguments)]
+async fn follow_comfy(
+    app: &Arc<App>,
+    sink: &mut Sink<'_>,
+    base: &str,
+    id: &str,
+    mut following: Option<comfy::Following>,
+    graph: &serde_json::Map<String, Value>,
+    at: usize,
+    step: &mut Value,
+    stop: &mut watch::Receiver<bool>,
+) -> Result<Result<Vec<comfy::Made>, String>, Stopped> {
+    let previews_from = previews_from(graph);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let waiting = app.comfy.wait(base, &id, IMAGE_LIMIT, move |state| {
+    let waiting = app.comfy.wait(base, id, IMAGE_LIMIT, move |state| {
         let _ = tx.send(state.clone());
     });
     tokio::pin!(waiting);
@@ -1235,11 +1397,10 @@ async fn generate_image(
                     }
                     _ => {
                         step["state"] = json!("running");
-                        forget(&mut step, &["ahead"]);
+                        forget(step, &["ahead"]);
                     }
                 }
-                set_step(reply, at, &step);
-                reply.save().await;
+                sink.step(at, step, true).await;
             }
             Some((job, progress)) = next_progress(&mut following) => {
                 if job != id {
@@ -1247,7 +1408,7 @@ async fn generate_image(
                 }
                 if let comfy::Progress::Preview(preview) = progress {
                     if preview.from == previews_from {
-                        reply.turn.show_preview(Some(json!({
+                        sink.preview(Some(json!({
                             "type": "preview",
                             "step": at,
                             "src": format!("data:{};base64,{}", preview.mime, preview.data),
@@ -1256,45 +1417,49 @@ async fn generate_image(
                     continue;
                 }
                 step["state"] = json!("running");
-                forget(&mut step, &["ahead"]);
+                forget(step, &["ahead"]);
                 match progress {
                     comfy::Progress::Node(node) => {
-                        step["node"] = json!(comfy::node_name(&filled.graph, &node));
-                        forget(&mut step, &["progress"]);
+                        step["node"] = json!(comfy::node_name(graph, &node));
+                        forget(step, &["progress"]);
                     }
                     comfy::Progress::Steps { done, of } => step["progress"] = json!([done, of]),
                     comfy::Progress::Preview(_) => {}
                 }
-                set_step(reply, at, &step);
                 // a node is news to a page that reloads; a step of one is soon old
-                if step.get("progress").is_none() {
-                    reply.save().await;
-                } else {
-                    reply.save_in_time().await;
-                }
+                let now = step.get("progress").is_none();
+                sink.step(at, step, now).await;
             }
             _ = stopped(stop) => {
-                reply.turn.show_preview(None);
-                app.comfy.cancel(base, &id).await;
+                sink.preview(None);
+                app.comfy.cancel(base, id).await;
                 step["state"] = json!("stopped");
-                forget(&mut step, &["ahead", "node", "progress"]);
-                set_step(reply, at, &step);
+                forget(step, &["ahead", "node", "progress"]);
+                sink.step(at, step, false).await;
                 return Err(Stopped::ByUser);
             }
         }
     };
     drop(following);
-    reply.turn.show_preview(None);
-    forget(&mut step, &["ahead", "node", "progress"]);
-    let made = match made {
-        Ok(made) => made,
-        Err(why) => return Ok(failed(reply, at, step, why)),
-    };
-    let seconds = started.elapsed().as_secs_f64();
+    sink.preview(None);
+    forget(step, &["ahead", "node", "progress"]);
+    Ok(made)
+}
 
-    let mut kept = reply.field("files");
-    let mut hashes = Vec::new();
-    let mut lines = Vec::new();
+/// Pictures made, kept in the store: as the reply names them (`files`), their hashes, and a line
+/// for each to tell the model.
+struct Kept {
+    files: Vec<Value>,
+    hashes: Vec<String>,
+    lines: Vec<String>,
+}
+
+async fn keep_pictures(app: &Arc<App>, made: Vec<comfy::Made>) -> Kept {
+    let mut kept = Kept {
+        files: Vec::new(),
+        hashes: Vec::new(),
+        lines: Vec::new(),
+    };
     for picture in made {
         let mime = sandbox::mime_for(&picture.filename);
         let size = picture.bytes.len();
@@ -1311,8 +1476,9 @@ async fn generate_image(
                 continue;
             }
         };
-        kept.push(json!({"name": picture.filename, "hash": hash, "mime": mime, "size": size}));
-        lines.push(match dimensions {
+        kept.files
+            .push(json!({"name": picture.filename, "hash": hash, "mime": mime, "size": size}));
+        kept.lines.push(match dimensions {
             Some((width, height)) => format!(
                 "- {}: {} ({width}×{height})",
                 picture_label(&hash),
@@ -1320,38 +1486,85 @@ async fn generate_image(
             ),
             None => format!("- {}: {}", picture_label(&hash), picture.filename),
         });
-        hashes.push(hash);
+        kept.hashes.push(hash);
     }
-    reply.set("files", json!(kept));
-    // a later run in this answer may be handed them
-    images.in_chat.extend(hashes.iter().map(|hash| Picture {
-        hash: hash.clone(),
-        name: None,
-    }));
-    step["state"] = json!("ok");
-    step["pictures"] = json!(hashes);
-    step["seconds"] = json!((seconds * 10.0).round() / 10.0);
-    set_step(reply, at, &step);
-    reply.save().await;
+    kept
+}
 
-    let set: Vec<String> = filled
-        .set
-        .iter()
-        .map(|(name, value)| format!("{name} = {value}"))
-        .collect();
-    let count = count_pictures(hashes.len());
-    let answer = format!(
-        "Made {count} with {} in {:.0} s, shown to the user in your reply:\n{}\nSlots set: {}.",
-        step["file"].as_str().unwrap_or_default(),
-        seconds,
-        lines.join("\n"),
-        if set.is_empty() {
-            "none".to_owned()
-        } else {
-            set.join(", ")
+/// A picture made in the background: ComfyUI followed until it is done, the reply's step kept
+/// up to date, and then the note that says how it went waits for the runner (see
+/// [`super::jobs`]).
+async fn run_job(
+    app: Arc<App>,
+    job: Arc<Job>,
+    base: String,
+    id: String,
+    following: Option<comfy::Following>,
+    filled: comfy::Filled,
+    mut step: Value,
+) {
+    let mut stop = job.feed.stop.subscribe();
+    let started = Instant::now();
+    let file = step["file"].as_str().unwrap_or_default().to_owned();
+    let made = follow_comfy(
+        &app,
+        &mut Sink::Job(&app, &job),
+        &base,
+        &id,
+        following,
+        &filled.graph,
+        job.at,
+        &mut step,
+        &mut stop,
+    )
+    .await;
+    let landed = match made {
+        Err(_) => Landed {
+            note: format!("(Nektar: the user stopped the pictures you queued with {file}.)"),
+            state: "stopped",
+            pictures: Vec::new(),
+        },
+        Ok(Err(why)) => {
+            step["state"] = json!("err");
+            step["err"] = json!(why);
+            Landed {
+                note: format!(
+                    "(Nektar: the pictures you queued with {file} couldn't be made: {why})"
+                ),
+                state: "err",
+                pictures: Vec::new(),
+            }
         }
-    );
-    Ok((answer, hashes))
+        Ok(Ok(made)) => {
+            let seconds = started.elapsed().as_secs_f64();
+            let kept = keep_pictures(&app, made).await;
+            step["state"] = json!("ok");
+            step["pictures"] = json!(kept.hashes);
+            step["seconds"] = json!((seconds * 10.0).round() / 10.0);
+            job.set_step(&app, step.clone(), Some(kept.files), true)
+                .await;
+            let landed = Landed {
+                note: format!(
+                    "(Nektar: the {} you queued with {file} {} done, shown to the user with \
+                     your reply that asked for them:\n{}\nSlots set: {}.\nIf you can see them \
+                     here, tell the user briefly how they came out. Don't make others unless the \
+                     user asks.)",
+                    count_pictures(kept.hashes.len()),
+                    if kept.hashes.len() == 1 { "is" } else { "are" },
+                    kept.lines.join("\n"),
+                    slots_set(&filled),
+                ),
+                state: "ok",
+                pictures: kept.hashes,
+            };
+            job.land(landed);
+            super::jobs::post_waiting(app.clone()).await;
+            return;
+        }
+    };
+    job.set_step(&app, step, None, true).await;
+    job.land(landed);
+    super::jobs::post_waiting(app.clone()).await;
 }
 
 /// Where the previews of a job of `graph` are taken from: KJNodes' Model Preview Override where
@@ -1539,6 +1752,13 @@ fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
 struct ImageRuns {
     runs: usize,
     in_chat: Vec<Picture>,
+    /// ComfyUI makes pictures in the background, unless the model waits for them: it shares the
+    /// GPU side by side with the chat model
+    background: bool,
+    /// what the reply is written with, for Nektar's look at pictures made in the background
+    settings: TurnSettings,
+    /// Nektar's look at pictures made in the background: no more are made in it
+    looking: bool,
 }
 
 /// What the model is told of the pictures it is shown after a tool's answer.

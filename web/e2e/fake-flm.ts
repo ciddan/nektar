@@ -176,7 +176,7 @@ export class FakeFlm {
    * answer gets a call to it */
   readCall: { skill: string; file: string } | null = null
   /** after loading a skill, the model makes a picture with its workflow (generate_image) */
-  imageCall: { skill: string; file: string; slots?: object } | null = null
+  imageCall: { skill: string; file: string; slots?: object; wait?: boolean } | null = null
   /** words the model thinks before it calls a tool, 150 ms apart */
   thinkBeforeTools = ''
   disconnects = 0

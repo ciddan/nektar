@@ -352,6 +352,8 @@ pub struct App {
     session_token: String,
     store: store::Store,
     turns: turns::Turns,
+    /// pictures ComfyUI makes in the background, for a turn that is over
+    jobs: turns::jobs::Jobs,
     /// where the chat's model runs code
     sandbox: Arc<sandbox::Sandbox>,
 }
@@ -367,6 +369,13 @@ impl App {
     /// ComfyUI's address, as the settings have it: where skills' workflows run.
     fn comfy_address(&self) -> Option<String> {
         self.llama_serve.settings().comfyui
+    }
+
+    /// ComfyUI shares the GPU side by side with the chat model, as the settings have it: it
+    /// makes pictures while the chat goes on (see [`turns::jobs`]).
+    fn comfy_side_by_side(&self) -> bool {
+        let settings = self.llama_serve.settings();
+        settings.comfyui.is_some() && !settings.hand_over
     }
 
     /// ComfyUI's address, when llama.cpp's models hand the GPU over to it and back, as the
@@ -535,6 +544,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
         session_token: new_session_token(),
         store,
         turns: turns::Turns::default(),
+        jobs: turns::jobs::Jobs::default(),
         sandbox: Arc::new(sandbox::Sandbox::new(
             config.podman.clone(),
             config.data_dir.join("sandbox"),
