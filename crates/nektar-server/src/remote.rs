@@ -19,17 +19,15 @@
 //! requests go without it from then on.
 
 use std::collections::{HashMap, HashSet};
-use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::State;
+use axum::http::StatusCode;
 use axum::response::Response;
 use serde_json::{Map, Value, json};
 
-use crate::guards::{is_from_page, is_page_change, not_from_page};
 use crate::json::reply;
 use crate::serve_settings::{self, RemoteSettings};
 use crate::upstream::Upstream;
@@ -192,27 +190,12 @@ impl Remote {
 }
 
 /// `GET /remote`.
-pub async fn status(
-    State(app): State<Arc<App>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-) -> Response {
-    if !is_from_page(&app, &headers, peer) {
-        return not_from_page();
-    }
+pub async fn status(State(app): State<Arc<App>>) -> Response {
     reply(StatusCode::OK, status_of(&app).await)
 }
 
 /// `POST /remote/settings`.
-pub async fn save(
-    State(app): State<Arc<App>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if !is_from_page(&app, &headers, peer) || !is_page_change(&headers) {
-        return not_from_page();
-    }
+pub async fn save(State(app): State<Arc<App>>, body: Bytes) -> Response {
     let error = |status, why: String| reply(status, json!({"error": why}));
     let Some(file) = app.config.config_file.as_deref() else {
         let why = "Nektar has no config file to keep the settings in.".to_owned();

@@ -36,6 +36,12 @@ const CONTENT_TYPES: [(&str, &str); 14] = [
     ("webmanifest", "application/manifest+json"),
 ];
 
+/// What the page may never do, whatever gets into it: be shown in another site's frame (which
+/// could trick clicks onto it), load plugins, or have its relative addresses re-pointed. The
+/// page needs none of them. Scripts aren't restricted here: the reply preview's frame takes this
+/// policy over, and the pages models write carry their scripts inline.
+const PAGE_POLICY: &str = "frame-ancestors 'none'; object-src 'none'; base-uri 'none'";
+
 #[cfg(not(debug_assertions))]
 #[derive(RustEmbed)]
 #[folder = "../../web/dist/"]
@@ -91,6 +97,20 @@ pub async fn serve(app: &App, path: &str, headers: &HeaderMap, peer: SocketAddr)
     let response_headers = response.headers_mut();
     response_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     response_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(caching));
+    response_headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if extension == "html" {
+        response_headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(PAGE_POLICY),
+        );
+        response_headers.insert(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("no-referrer"),
+        );
+    }
     if extension == "html" && gets_session_cookie(app, headers, peer) {
         let cookie = format!(
             "{SESSION_COOKIE}={}; HttpOnly; SameSite=Strict; Path=/",

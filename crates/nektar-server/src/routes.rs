@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::chat::chat;
 use crate::flm::{context_tokens, filter_models};
-use crate::guards::{check_api_caller, is_from_page, is_page_change, not_from_page, session_auth};
+use crate::guards::{check_api_caller, require_page, session_auth};
 use crate::json::{self, reply};
 use crate::llama;
 use crate::responses::responses;
@@ -42,6 +42,23 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/health", get(health))
         .route("/profile", get(profile))
         .route("/gpu/free", post(free_gpu))
+        .merge(page_only(app.clone()))
+        .nest("/store", crate::store_routes::router(app.clone()))
+        .nest("/turns", crate::turns::router(app.clone()))
+        .fallback(static_page)
+        .layer(middleware::from_fn_with_state(
+            app.clone(),
+            check_api_caller,
+        ))
+        // Each route sets its own limit.
+        .layer(DefaultBodyLimit::disable())
+        .with_state(app)
+}
+
+/// The routes only the page may use, besides the store's and the turns': each is behind
+/// [`require_page`], so one added here is closed to everything else.
+fn page_only(app: Arc<App>) -> Router<Arc<App>> {
+    Router::new()
         .route(
             "/web/providers",
             get(web_providers).post(save_web_providers),
@@ -73,16 +90,7 @@ pub fn router(app: Arc<App>) -> Router {
             "/llama/pull",
             get(llama::pull).post(llama::pull).delete(llama::pull),
         )
-        .nest("/store", crate::store_routes::router(app.clone()))
-        .nest("/turns", crate::turns::router(app.clone()))
-        .fallback(static_page)
-        .layer(middleware::from_fn_with_state(
-            app.clone(),
-            check_api_caller,
-        ))
-        // Each route sets its own limit.
-        .layer(DefaultBodyLimit::disable())
-        .with_state(app)
+        .route_layer(middleware::from_fn_with_state(app, require_page))
 }
 
 type Caller = ConnectInfo<SocketAddr>;
@@ -364,14 +372,7 @@ async fn profile(State(app): State<Arc<App>>) -> Response {
 
 /// `GET /flm/serve`: the settings flm serve starts with, whether it runs, and who started it;
 /// and the installed models, to load one at start.
-async fn serve_status(
-    State(app): State<Arc<App>>,
-    ConnectInfo(peer): Caller,
-    headers: HeaderMap,
-) -> Response {
-    if !is_from_page(&app, &headers, peer) {
-        return not_from_page();
-    }
+async fn serve_status(State(app): State<Arc<App>>) -> Response {
     let mut status = app.flm_serve.status().await;
     if status["available"] == true {
         let mut models: Vec<String> = app
@@ -389,15 +390,7 @@ async fn serve_status(
 
 /// `POST /flm/serve/settings {"start", "model", "ctx_len", "power_mode", "extra_args"}`: saves
 /// them in the config file. They apply the next time nektar starts flm serve.
-async fn save_serve_settings(
-    State(app): State<Arc<App>>,
-    ConnectInfo(peer): Caller,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if !is_from_page(&app, &headers, peer) || !is_page_change(&headers) {
-        return not_from_page();
-    }
+async fn save_serve_settings(State(app): State<Arc<App>>, body: Bytes) -> Response {
     let settings = serde_json::from_slice::<Value>(&body)
         .map_err(|_| "Expected the settings as JSON.".to_owned())
         .and_then(|json| ServeSettings::from_json(&json));
@@ -414,14 +407,7 @@ async fn save_serve_settings(
 /// `POST /flm/serve/restart`: starts flm serve again with the saved settings, if nektar started
 /// it, or starts it if nothing runs. It answers once it has started, before it answers on its
 /// port.
-async fn restart_flm_serve(
-    State(app): State<Arc<App>>,
-    ConnectInfo(peer): Caller,
-    headers: HeaderMap,
-) -> Response {
-    if !is_from_page(&app, &headers, peer) || !is_page_change(&headers) {
-        return not_from_page();
-    }
+async fn restart_flm_serve(State(app): State<Arc<App>>) -> Response {
     let (status, why) = match app.flm_serve.restart(&app.library).await {
         Ok(()) => return reply(StatusCode::OK, app.flm_serve.status().await),
         Err(StartError::Unavailable(why)) => (StatusCode::CONFLICT, why),
@@ -438,27 +424,13 @@ async fn restart_flm_serve(
 
 /// `GET /sandbox`: whether code can run, for Settings (sandbox.rs): Podman, the image, its
 /// build and what it has.
-async fn sandbox_status(
-    State(app): State<Arc<App>>,
-    ConnectInfo(peer): Caller,
-    headers: HeaderMap,
-) -> Response {
-    if !is_from_page(&app, &headers, peer) {
-        return not_from_page();
-    }
+async fn sandbox_status(State(app): State<Arc<App>>) -> Response {
     reply(StatusCode::OK, json!(app.sandbox.status().await))
 }
 
 /// `POST /sandbox/build`: builds the sandbox's image, which downloads its base and packages.
 /// Answers at once; `GET /sandbox` follows the build.
-async fn build_sandbox(
-    State(app): State<Arc<App>>,
-    ConnectInfo(peer): Caller,
-    headers: HeaderMap,
-) -> Response {
-    if !is_from_page(&app, &headers, peer) || !is_page_change(&headers) {
-        return not_from_page();
-    }
+async fn build_sandbox(State(app): State<Arc<App>>) -> Response {
     match app.sandbox.build() {
         Ok(()) => reply(StatusCode::ACCEPTED, json!(app.sandbox.status().await)),
         Err(error) => reply(StatusCode::CONFLICT, json!({"error": error})),
@@ -466,29 +438,14 @@ async fn build_sandbox(
 }
 
 /// `GET /web/providers`: the search providers, for Settings (web.rs).
-async fn web_providers(
-    State(app): State<Arc<App>>,
-    ConnectInfo(peer): Caller,
-    headers: HeaderMap,
-) -> Response {
-    if !is_from_page(&app, &headers, peer) {
-        return not_from_page();
-    }
+async fn web_providers(State(app): State<Arc<App>>) -> Response {
     reply(StatusCode::OK, app.web.providers().await)
 }
 
 /// `POST /web/providers` `{"off": [...], "on": [...]}`: turns off DuckDuckGo and SearXNG's
 /// engines named in `off`, and on SearXNG's engines in `on`, even those it has off itself; the
 /// others are as SearXNG has them. Answers as `GET`.
-async fn save_web_providers(
-    State(app): State<Arc<App>>,
-    ConnectInfo(peer): Caller,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if !is_from_page(&app, &headers, peer) || !is_page_change(&headers) {
-        return not_from_page();
-    }
+async fn save_web_providers(State(app): State<Arc<App>>, body: Bytes) -> Response {
     let choices: Option<SearchChoices> = serde_json::from_slice::<Value>(&body)
         .ok()
         .filter(|body| body["off"].is_array())
@@ -523,15 +480,7 @@ async fn save_web_providers(
 }
 
 /// The chat's web search: `/web/status`, `/web/search?q=&n=`, `/web/page?url=&max=`.
-async fn web_search(
-    State(app): State<Arc<App>>,
-    ConnectInfo(peer): Caller,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Response {
-    if !is_from_page(&app, &headers, peer) {
-        return not_from_page();
-    }
+async fn web_search(State(app): State<Arc<App>>, uri: Uri) -> Response {
     let query: HashMap<String, String> = uri
         .query()
         .map(|q| {

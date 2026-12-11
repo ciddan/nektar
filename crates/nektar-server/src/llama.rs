@@ -23,19 +23,18 @@
 //! - `POST /llama/serve/restart`: starts it again, or starts it
 
 use std::collections::{HashMap, HashSet};
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::App;
-use crate::guards::{has_page_header, is_from_page, is_page_change, not_from_page};
+use crate::guards::{has_page_header, not_from_page};
 use crate::hf::{self, PullRequest};
 use crate::json::{error, reply};
 use crate::llama_models::{self, Device, KvCache, LocalModel, RunOptions};
@@ -46,8 +45,6 @@ use crate::system;
 
 /// The largest request body these routes read: paths and names.
 const MAX_PAYLOAD: usize = 16 << 10;
-
-type Caller = ConnectInfo<SocketAddr>;
 
 fn query(uri: &Uri) -> HashMap<String, String> {
     uri.query()
@@ -60,14 +57,7 @@ fn query(uri: &Uri) -> HashMap<String, String> {
 }
 
 /// `GET /llama/models`.
-pub async fn models(
-    State(app): State<Arc<App>>,
-    ConnectInfo(peer): Caller,
-    headers: HeaderMap,
-) -> Response {
-    if !is_from_page(&app, &headers, peer) {
-        return not_from_page();
-    }
+pub async fn models(State(app): State<Arc<App>>) -> Response {
     let configured = app.runners.llama().is_some();
     let (router, router_error) = if configured {
         app.llama_serve.wait_ready().await;
@@ -115,13 +105,8 @@ pub async fn models(
 
 /// `GET /llama/files?dir=`: by default `~/models`, else the home folder. It lists this
 /// computer's folders, so it wants the page's own header, which another site can't send.
-pub async fn files(
-    State(app): State<Arc<App>>,
-    ConnectInfo(peer): Caller,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Response {
-    if !is_from_page(&app, &headers, peer) || !has_page_header(&headers) {
+pub async fn files(uri: Uri, headers: HeaderMap) -> Response {
+    if !has_page_header(&headers) {
         return not_from_page();
     }
     let dir = match query(&uri).remove("dir").filter(|d| !d.trim().is_empty()) {
@@ -158,15 +143,7 @@ fn default_folder() -> PathBuf {
 }
 
 /// `POST /llama/models/add`.
-pub async fn add(
-    State(app): State<Arc<App>>,
-    ConnectInfo(peer): Caller,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if !is_from_page(&app, &headers, peer) || !is_page_change(&headers) {
-        return not_from_page();
-    }
+pub async fn add(State(app): State<Arc<App>>, body: Bytes) -> Response {
     if body.len() > MAX_PAYLOAD {
         return error(StatusCode::PAYLOAD_TOO_LARGE, "request too large");
     }
@@ -197,15 +174,7 @@ pub async fn add(
 }
 
 /// `POST /llama/models/remove`.
-pub async fn remove(
-    State(app): State<Arc<App>>,
-    ConnectInfo(peer): Caller,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if !is_from_page(&app, &headers, peer) || !is_page_change(&headers) {
-        return not_from_page();
-    }
+pub async fn remove(State(app): State<Arc<App>>, body: Bytes) -> Response {
     let id = serde_json::from_slice::<Value>(&body)
         .ok()
         .and_then(|b| b["id"].as_str().map(str::to_owned));
@@ -258,15 +227,7 @@ struct OptionsRequest {
 /// `POST /llama/models/options`. The router reads the new preset at once, unloading the model
 /// if it has it, so it's refused while a reply uses the model. Options the router refuses are
 /// put back.
-pub async fn options(
-    State(app): State<Arc<App>>,
-    ConnectInfo(peer): Caller,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if !is_from_page(&app, &headers, peer) || !is_page_change(&headers) {
-        return not_from_page();
-    }
+pub async fn options(State(app): State<Arc<App>>, body: Bytes) -> Response {
     let request = serde_json::from_slice::<OptionsRequest>(&body)
         .ok()
         .filter(|_| body.len() <= MAX_PAYLOAD);
@@ -366,29 +327,14 @@ pub async fn apply_presets(app: &App) -> Result<(), String> {
 }
 
 /// `GET /llama/serve`.
-pub async fn serve_status(
-    State(app): State<Arc<App>>,
-    ConnectInfo(peer): Caller,
-    headers: HeaderMap,
-) -> Response {
-    if !is_from_page(&app, &headers, peer) {
-        return not_from_page();
-    }
+pub async fn serve_status(State(app): State<Arc<App>>) -> Response {
     reply(StatusCode::OK, app.llama_serve.status().await)
 }
 
 /// `POST /llama/serve/settings`: saves them in the config file. A change to how llama-server
 /// runs starts the router nektar runs again, once no reply is in flight; a new models folder
 /// lists the models there.
-pub async fn save_serve_settings(
-    State(app): State<Arc<App>>,
-    ConnectInfo(peer): Caller,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if !is_from_page(&app, &headers, peer) || !is_page_change(&headers) {
-        return not_from_page();
-    }
+pub async fn save_serve_settings(State(app): State<Arc<App>>, body: Bytes) -> Response {
     let settings = serde_json::from_slice::<Value>(&body)
         .map_err(|_| "Expected the settings as JSON.".to_owned())
         .and_then(|json| LlamaSettings::from_json(&json));
@@ -422,14 +368,7 @@ pub async fn save_serve_settings(
 /// `POST /llama/serve/restart`: starts the router nektar runs again with the saved settings,
 /// once no reply is in flight, or starts it. It answers once it has started, before it answers
 /// on its port.
-pub async fn restart_serve(
-    State(app): State<Arc<App>>,
-    ConnectInfo(peer): Caller,
-    headers: HeaderMap,
-) -> Response {
-    if !is_from_page(&app, &headers, peer) || !is_page_change(&headers) {
-        return not_from_page();
-    }
+pub async fn restart_serve(State(app): State<Arc<App>>) -> Response {
     if !app.llama_serve.is_managed() {
         let why = match app.llama_serve.status().await["reason"].as_str() {
             Some(why) => why.to_owned(),
@@ -454,15 +393,7 @@ pub async fn restart_serve(
 
 /// `GET /llama/hf?repo=`: a repository's GGUF files, grouped, with an id to suggest, and the
 /// memory the model could use and the disk it would go on.
-pub async fn hf_lookup(
-    State(app): State<Arc<App>>,
-    ConnectInfo(peer): Caller,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Response {
-    if !is_from_page(&app, &headers, peer) {
-        return not_from_page();
-    }
+pub async fn hf_lookup(State(app): State<Arc<App>>, uri: Uri) -> Response {
     let given = query(&uri).remove("repo").unwrap_or_default();
     let repo = match hf::repo_name(&given) {
         Ok(repo) => repo,
@@ -493,22 +424,7 @@ pub async fn hf_lookup(
 }
 
 /// `/llama/pull`.
-pub async fn pull(
-    State(app): State<Arc<App>>,
-    ConnectInfo(peer): Caller,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let allowed = match method {
-        Method::POST => is_page_change(&headers),
-        Method::DELETE => has_page_header(&headers),
-        _ => true,
-    };
-    if !is_from_page(&app, &headers, peer) || !allowed {
-        return not_from_page();
-    }
+pub async fn pull(State(app): State<Arc<App>>, method: Method, uri: Uri, body: Bytes) -> Response {
     let id = query(&uri).remove("id").unwrap_or_default();
     let result = match method {
         Method::POST => {

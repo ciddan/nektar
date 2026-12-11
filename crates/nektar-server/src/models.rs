@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
 use crate::App;
-use crate::guards::{has_page_header, is_from_page, is_page_change, not_from_page, session_auth};
+use crate::guards::session_auth;
 use crate::json::reply;
 use crate::pulls::{ModelError, is_active_snapshot, store_error};
 use crate::removal::FlmStatus;
@@ -69,9 +69,6 @@ pub async fn library(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
-    if !is_from_page(&app, &headers, peer) {
-        return not_from_page();
-    }
     if query(&uri).get("refresh").is_some_and(|r| r == "1") {
         app.library.invalidate().await;
     }
@@ -84,22 +81,7 @@ pub async fn library(
 }
 
 /// `/flm/pull`.
-pub async fn pull(
-    State(app): State<Arc<App>>,
-    ConnectInfo(peer): Caller,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let allowed = match method {
-        Method::POST => is_page_change(&headers),
-        Method::DELETE => has_page_header(&headers),
-        _ => true,
-    };
-    if !is_from_page(&app, &headers, peer) || !allowed {
-        return not_from_page();
-    }
+pub async fn pull(State(app): State<Arc<App>>, method: Method, uri: Uri, body: Bytes) -> Response {
     let id = query(&uri).remove("id").unwrap_or_default();
     let result = match method {
         Method::POST => match model_payload(&body) {
@@ -161,9 +143,6 @@ pub async fn remove(
     body: Bytes,
 ) -> Response {
     let post = method == Method::POST;
-    if !is_from_page(&app, &headers, peer) || (post && !is_page_change(&headers)) {
-        return not_from_page();
-    }
     let auth = session_auth(&app, &headers, peer);
     let result = if post {
         remove_model(&app, &body, auth).await

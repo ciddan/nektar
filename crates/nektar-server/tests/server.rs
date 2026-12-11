@@ -855,6 +855,89 @@ async fn built_assets_are_kept_and_the_page_is_not() {
 }
 
 #[tokio::test]
+async fn the_page_cant_be_framed_and_its_files_arent_guessed_at() {
+    let nektar = nektar().await;
+    build_page(nektar.dir.path());
+    let page = call(&nektar, "GET", "/", None, &[]).await;
+    let policy = page.header("content-security-policy").unwrap();
+    for rule in [
+        "frame-ancestors 'none'",
+        "object-src 'none'",
+        "base-uri 'none'",
+    ] {
+        assert!(policy.contains(rule), "{rule} in {policy}");
+    }
+    assert_eq!(page.header("referrer-policy").unwrap(), "no-referrer");
+    for path in ["/", "/assets/app-1a2b.js"] {
+        let reply = call(&nektar, "GET", path, None, &[]).await;
+        assert_eq!(
+            reply.header("x-content-type-options").unwrap(),
+            "nosniff",
+            "{path}"
+        );
+    }
+}
+
+/// The routes behind `require_page` take what the page sends, and nothing less: a read needs
+/// the page's address, a change its header and a JSON body too, whichever route it is.
+#[tokio::test]
+async fn every_page_only_route_is_closed_to_others() {
+    let nektar = nektar().await;
+    let rebound = [("Host", "evil.example")];
+    let reads = [
+        "/web/providers",
+        "/web/status",
+        "/sandbox",
+        "/flm/models",
+        "/flm/pull",
+        "/flm/remove?model=qwen3:0.6b",
+        "/flm/serve",
+        "/remote",
+        "/llama/serve",
+        "/llama/models",
+        "/llama/hf?repo=a/b",
+        "/llama/pull",
+    ];
+    for path in reads {
+        let reply = call(&nektar, "GET", path, None, &rebound).await;
+        assert_eq!(reply.status, 403, "GET {path} under another name");
+    }
+    let changes = [
+        "/web/providers",
+        "/sandbox/build",
+        "/flm/pull",
+        "/flm/remove",
+        "/flm/serve/settings",
+        "/flm/serve/restart",
+        "/remote/settings",
+        "/llama/serve/settings",
+        "/llama/serve/restart",
+        "/llama/models/add",
+        "/llama/models/remove",
+        "/llama/models/options",
+        "/llama/pull",
+    ];
+    for path in changes {
+        // a JSON body, as `call` sends it, but not the page's header
+        let reply = call(&nektar, "POST", path, Some(json!({})), &[]).await;
+        assert_eq!(reply.status, 403, "POST {path} without the page's header");
+        // the header, but a form's body, which another site can send without asking
+        let form = [("X-Nektar-UI", "1"), ("Content-Type", "text/plain")];
+        let reply = call_raw(&nektar, "POST", path, Some(b"{}"), &form).await;
+        assert_eq!(reply.status, 403, "POST {path} without a JSON body");
+    }
+    for path in ["/flm/pull?id=x", "/llama/pull?id=x"] {
+        let reply = call(&nektar, "DELETE", path, None, &[]).await;
+        assert_eq!(reply.status, 403, "DELETE {path} without the page's header");
+    }
+    // and the page itself is let in: refused, if at all, for what it asked
+    let reply = call(&nektar, "GET", "/sandbox", None, &[]).await;
+    assert_eq!(reply.status, 200);
+    let reply = call(&nektar, "POST", "/flm/pull", Some(json!({})), &PAGE).await;
+    assert_eq!(reply.status, 400, "{}", reply.text());
+}
+
+#[tokio::test]
 async fn an_unbuilt_page_says_how_to_build_it() {
     let nektar = nektar().await;
     let reply = call(&nektar, "GET", "/", None, &[]).await;

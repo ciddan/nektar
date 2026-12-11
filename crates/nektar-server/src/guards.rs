@@ -15,7 +15,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -171,6 +171,28 @@ pub fn is_page_change(headers: &HeaderMap) -> bool {
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.starts_with("application/json"));
     has_page_header(headers) && json
+}
+
+/// For the routes only the page may use: refuses a request that isn't from it. To read, being
+/// the page is enough; to change something, the request carries the page's header too, and to
+/// send a change, a JSON body. A route in this layer is closed to everything else without a
+/// line of its own.
+pub async fn require_page(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let headers = request.headers();
+    let allowed = match *request.method() {
+        Method::GET | Method::HEAD => true,
+        Method::DELETE => has_page_header(headers),
+        _ => is_page_change(headers),
+    };
+    if !allowed || !is_from_page(&app, headers, peer) {
+        return not_from_page();
+    }
+    next.run(request).await
 }
 
 /// The 403 for a request that isn't from the page.

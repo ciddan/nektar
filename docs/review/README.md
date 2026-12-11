@@ -43,6 +43,13 @@ the page talked to it.
 Suggested order of work: 3 and 4 first (an afternoon, and they close the cheapest holes), then 9,
 then 1, which makes 5 much easier to do in steps.
 
+## Since the review
+
+| # | What changed | What is still open |
+|---|--------------|--------------------|
+| 3 | HTML responses carry `frame-ancestors 'none'; object-src 'none'; base-uri 'none'` and `Referrer-Policy: no-referrer`; every page file carries `nosniff` (`page.rs`). The reply preview still runs its scripts, in Chromium and in the desktop app's WebKitGTK. | `script-src 'self'`, which needs the preview moved off `srcdoc` |
+| 4 | The page-only routes sit in one router behind `guards::require_page` (`routes.rs`, `page_only`); the 30 hand-written checks and the handler parameters that served them are gone. The rules are the same as before, by method. A test lists every such route and checks it refuses others. | Requiring the page's header on reads (the fourth security point), which changes the documented API and the two `EventSource` streams |
+
 ## What was run
 
 | Check | Result |
