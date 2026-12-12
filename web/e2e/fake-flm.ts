@@ -179,6 +179,8 @@ export class FakeFlm {
   imageCall: { skill: string; file: string; slots?: object } | null = null
   /** words the model thinks before it calls a tool, 150 ms apart */
   thinkBeforeTools = ''
+  /** a reply to stream piece by piece, `delay` ms apart, in place of the usual one */
+  replyPieces: string[] | null = null
   disconnects = 0
   /** what the backend searched DuckDuckGo for */
   readonly searches: string[] = []
@@ -306,10 +308,9 @@ export class FakeFlm {
       ? [this.title].filter(Boolean)
       : asked.includes('Summarize the conversation')
         ? [SUMMARY]
-        : slow
-          ? Array<string>(200).fill('x')
-          : ['Hello', ' there', '!']
-    await this.stream(res, body, words, slow, asked.includes('long one') ? 'length' : 'stop')
+        : (this.replyPieces ?? (slow ? Array<string>(200).fill('x') : ['Hello', ' there', '!']))
+    const paced = slow || (!naming && this.replyPieces !== null)
+    await this.stream(res, body, words, paced, asked.includes('long one') ? 'length' : 'stop')
   }
 
   /** A reply that only calls a tool, as FLM streams a tool call. */

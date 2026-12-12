@@ -1,9 +1,9 @@
 <script lang="ts">
-  // An answer as Markdown, finished or still streaming. The text is split at its code blocks;
-  // Svelte then updates only the segment that changed, so the prose above a code block is not
-  // redrawn and a code block keeps its scroll position while it grows.
+  // A message as Markdown, finished or still streaming. The text is split at its top-level code
+  // blocks; Svelte then updates only the segment that changed, so the prose above a code block is
+  // not redrawn and a code block keeps its scroll position while it grows.
   import CodeBlock from './CodeBlock.svelte'
-  import { mdBlock, splitFences, type Source } from './markdown'
+  import { segments, type Source } from './markdown'
 
   let {
     text,
@@ -11,15 +11,15 @@
     streaming = false,
   }: { text: string; sources?: Source[] | null; streaming?: boolean } = $props()
 
-  const segments = $derived(splitFences(text))
+  const parts = $derived(segments(text, sources))
 </script>
 
 <div class="md">
-  {#each segments as segment, i (i)}
+  {#each parts as segment, i (i)}
     {#if segment.kind === 'code'}
       <CodeBlock code={segment.text} lang={segment.lang} />
     {:else}
-      <div class="mdseg">{@html mdBlock(segment.text, sources)}</div>
+      <div class="mdseg">{@html segment.html}</div>
     {/if}
   {/each}
   {#if streaming && text}<span class="caret"></span>{/if}

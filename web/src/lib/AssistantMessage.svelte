@@ -9,7 +9,7 @@
   import Icon from './Icon.svelte'
   import Lightbox from './Lightbox.svelte'
   import Markdown from './Markdown.svelte'
-  import { isHtmlPage, splitFences } from './markdown'
+  import { codeBlocks, isHtmlPage } from './markdown'
   import MessageEditor from './MessageEditor.svelte'
   import { openPreview } from './preview.svelte'
   import Reasoning from './Reasoning.svelte'
@@ -37,7 +37,7 @@
   const s = $derived(msg.stats)
 
   // whole web pages in the reply (finished code blocks), each openable in the side panel
-  const pages = $derived(splitFences(msg.content).filter(isHtmlPage))
+  const pages = $derived(codeBlocks(msg.content).filter(isHtmlPage))
   const pageName = (k: number) => (pages.length > 1 ? `page-${k + 1}.html` : 'page.html')
   const kilobytes = (text: string) => fmt(new Blob([text]).size / 1024) + ' KB'
 
