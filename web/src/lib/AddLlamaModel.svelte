@@ -15,6 +15,7 @@
   let tab = $state<'huggingface' | 'local'>('huggingface')
   let folder = $state<LlamaFolder | null>(null)
   let dirInput = $state('')
+  let dirField = $state<HTMLInputElement>()
   let browsing = $state(false)
   let error = $state('')
 
@@ -58,8 +59,10 @@
       const listed = await api.llamaFolder(dir)
       if (request !== browseRequest) return
       folder = listed
-      // the folder as the server spelled it, unless another was typed meanwhile
-      if (dirInput === typed) dirInput = listed.dir
+      // the folder as the server spelled it, unless another was typed meanwhile, or the field is
+      // being typed in: the first reading, of the home folder, can land just as typing starts
+      const typing = document.activeElement === dirField && dir !== typed
+      if (dirInput === typed && !typing) dirInput = listed.dir
       preselect()
     } catch (e) {
       if (request === browseRequest) error = e instanceof Error ? e.message : String(e)
@@ -162,7 +165,14 @@
     >
       <div class="field grow">
         <label for="llama-folder">Folder</label>
-        <input id="llama-folder" class="input" type="text" bind:value={dirInput} spellcheck="false" />
+        <input
+          id="llama-folder"
+          class="input"
+          type="text"
+          bind:this={dirField}
+          bind:value={dirInput}
+          spellcheck="false"
+        />
       </div>
       <button class="sbtn">Open</button>
     </form>

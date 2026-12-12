@@ -95,6 +95,40 @@ test('removing a model forgets it and leaves its files', async ({
   expect(existsSync(join(folder, 'gemma-4-26B-A4B-it-Q4_K_M.gguf'))).toBe(true)
 })
 
+test('the home folder read as the dialog opens doesn’t land in a folder being typed', async ({
+  page,
+  appWithLlama,
+}, testInfo) => {
+  const folder = ggufFolder(testInfo.outputPath('gguf'))
+  // the dialog's first reading, of the home folder, held until the field is focused
+  let release!: () => void
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route(
+    (url) => url.pathname === '/llama/files' && !url.searchParams.has('dir'),
+    async (route) => {
+      await held
+      await route.continue()
+    },
+  )
+  await openLlamaSection(page, appWithLlama)
+  await page.getByRole('button', { name: 'Add a model' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Add a llama.cpp model' })
+  await dialog.getByRole('button', { name: 'On this computer' }).click()
+  const field = dialog.getByLabel('Folder', { exact: true })
+  // it lands with the field focused and still empty, where fill() is between selecting and typing
+  await field.click()
+  release()
+  await expect(dialog.getByLabel('Folders')).toBeVisible()
+  await field.pressSequentially(folder)
+  await expect(field).toHaveValue(folder)
+
+  await dialog.getByRole('button', { name: 'Open' }).click()
+  await expect(dialog.getByLabel('Model', { exact: true })).toBeVisible()
+  await expect(field).toHaveValue(folder)
+})
+
 test('without a llama-server, Models has no llama.cpp section', async ({ page, app }) => {
   await page.goto(app + '/#models')
   await expect(page.getByRole('heading', { name: 'Chat models' })).toBeVisible()
