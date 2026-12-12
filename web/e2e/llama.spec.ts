@@ -75,7 +75,7 @@ test('a model that fails to load says so in the reply', async ({ page, appWithLl
   await page.goto(appWithLlama)
   await send(page, 'hello')
   await expect(lastReply(page).locator('.notice')).toContainText(
-    "llama-server couldn't load broken (exit code 1)",
+    "llama-server couldn't load broken (exit code 1). Nektar didn't start this llama-server, so its log is wherever it runs.",
   )
   await expect(page.locator('.pill')).toHaveText('Error')
 })

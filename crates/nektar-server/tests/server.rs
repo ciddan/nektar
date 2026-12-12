@@ -2972,7 +2972,10 @@ async fn a_failed_load_is_a_502_that_says_why() {
     assert_eq!(reply.status, 502);
     let error = reply.json()["error"].to_string();
     assert!(
-        error.contains("couldn't load broken (exit code 1)"),
+        error.contains(
+            "couldn't load broken (exit code 1). Nektar didn't start this llama-server, \
+             so its log is wherever it runs."
+        ),
         "{error}"
     );
 }
@@ -3374,6 +3377,46 @@ impl Nektar {
     async fn llama_listing(&self) -> Value {
         call(self, "GET", "/llama/models", None, &PAGE).await.json()
     }
+}
+
+#[tokio::test]
+async fn a_model_that_fails_to_load_says_why_as_the_router_s_log_does() {
+    let nektar = nektar_starting_llama("").await;
+    nektar.llama_serve_state("running").await;
+    // the stand-in can't load "broken": it runs out of memory, and logs it
+    let model = nektar.gguf_folder().join("gemma-4-26B-A4B-it-Q4_K_M.gguf");
+    let reply = nektar
+        .add_llama_model(json!({"id": "broken", "model": model}))
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    let log = nektar.dir.path().join("llama-server.log");
+    let expected = format!(
+        "llama-server couldn't load broken (exit code 1):\n\
+         ggml_backend_cuda_buffer_type_alloc_buffer: allocating 9000.00 MiB on device 0: \
+         cudaMalloc failed: out of memory\n\
+         alloc_tensor_range: failed to allocate CUDA0 buffer of size 9437184000\n\
+         llama_model_load: error loading model: unable to allocate CUDA0 buffer\n\
+         The full log is in {}",
+        log.display()
+    );
+
+    let mut body = llama_chat("broken");
+    body["stream"] = json!(false);
+    let reply = call(&nektar, "POST", "/v1/chat/completions", Some(body), &[]).await;
+    assert_eq!(reply.status, 502, "{}", reply.text());
+    assert_eq!(reply.json()["error"]["message"], expected.as_str());
+
+    // and in a streamed reply, from the load after it
+    let reply = call(
+        &nektar,
+        "POST",
+        "/v1/chat/completions",
+        Some(llama_chat("broken")),
+        &[],
+    )
+    .await;
+    let events = sse_events(&reply);
+    assert_eq!(events.last().unwrap()["error"]["message"], expected.as_str());
 }
 
 #[tokio::test]

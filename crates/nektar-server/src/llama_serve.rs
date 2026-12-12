@@ -152,6 +152,12 @@ impl LlamaServe {
         self.is_managed().then(|| self.slot_dir.clone())
     }
 
+    /// The router's log, when nektar runs it.
+    pub fn log_file(&self) -> Option<PathBuf> {
+        self.is_managed()
+            .then(|| self.supervisor.log_file().to_owned())
+    }
+
     /// Where nektar reaches llama-server, when it has one.
     pub fn url(&self) -> Option<String> {
         match &self.mode {

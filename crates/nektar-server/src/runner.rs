@@ -33,6 +33,7 @@ use serde_json::{Value, json};
 use tokio::time::sleep;
 
 use crate::App;
+use crate::load_log;
 use crate::remote::Remote;
 use crate::upstream::Upstream;
 
@@ -120,6 +121,8 @@ pub struct Runners {
     active: tokio::sync::Mutex<Option<Runner>>,
     /// the router's slot folder, when nektar runs it
     slot_dir: Option<PathBuf>,
+    /// the router's log, when nektar runs it: why a model couldn't load
+    log_file: Option<PathBuf>,
     /// the slot kept there at the last hand-over, until the model loads again
     kept: Mutex<Option<KeptSlot>>,
 }
@@ -129,6 +132,7 @@ impl Runners {
         llama_url: Option<&str>,
         remote: Option<Remote>,
         slot_dir: Option<PathBuf>,
+        log_file: Option<PathBuf>,
     ) -> Result<Self, String> {
         let llama = llama_url
             .map(|url| Upstream::new(url, "llama-server").map(Arc::new))
@@ -139,6 +143,7 @@ impl Runners {
             llama_models: Mutex::default(),
             active: tokio::sync::Mutex::new(None),
             slot_dir,
+            log_file,
             kept: Mutex::new(None),
         };
         // one from before is of a model nektar no longer knows it had
@@ -495,10 +500,7 @@ impl Runners {
                 Some(LoadState::Loading) => seen_loading = true,
                 // a failure from before this load began shows until the load starts
                 Some(LoadState::Failed) if seen_loading || started.elapsed() > STALE_FAILURE => {
-                    let code = failure.map_or(String::new(), |code| format!(" (exit code {code})"));
-                    return Err(format!(
-                        "llama-server couldn't load {model}{code}. Its log says why."
-                    ));
+                    return Err(self.load_failure(model, failure).await);
                 }
                 Some(LoadState::Unloaded) if seen_loading => {
                     return Err(format!("llama-server stopped loading {model}."));
@@ -512,6 +514,37 @@ impl Runners {
                     LOAD_TIMEOUT.as_secs() / 60
                 ));
             }
+        }
+    }
+
+    /// Why `model` couldn't load, with its exit code: the lines of the router's log that say
+    /// so, and where the log is. A router nektar didn't start has its log elsewhere.
+    async fn load_failure(&self, model: &str, exit_code: Option<i64>) -> String {
+        let code = exit_code.map_or(String::new(), |code| format!(" (exit code {code})"));
+        let failed = format!("llama-server couldn't load {model}{code}");
+        let Some(log_file) = self.log_file.clone() else {
+            return format!(
+                "{failed}. Nektar didn't start this llama-server, so its log is wherever it runs."
+            );
+        };
+        let read = || {
+            let (log_file, model) = (log_file.clone(), model.to_owned());
+            tokio::task::spawn_blocking(move || load_log::cause(&log_file, &model))
+        };
+        let mut cause = read().await.unwrap_or_default();
+        if cause.is_empty() {
+            // the router may not have written the server's last lines yet
+            sleep(POLL * 2).await;
+            cause = read().await.unwrap_or_default();
+        }
+        let shown = load_log::shown_path(&log_file);
+        if cause.is_empty() {
+            format!("{failed}. Its log may say why: {shown}")
+        } else {
+            format!(
+                "{failed}:\n{}\nThe full log is in {shown}",
+                cause.join("\n")
+            )
         }
     }
 
@@ -755,7 +788,7 @@ mod tests {
         let llama = fake_flm::FakeLlama::start(0).await.unwrap();
         llama.set_load_time(Duration::from_millis(50));
         llama.keep_slots_in(dir.to_owned());
-        let runners = Runners::new(Some(&llama.url()), None, Some(dir.to_owned())).unwrap();
+        let runners = Runners::new(Some(&llama.url()), None, Some(dir.to_owned()), None).unwrap();
         runners.load_llama("gemma-4-26b-a4b").await.unwrap();
         llama.set_cached("gemma-4-26b-a4b", 56_038);
         (runners, llama)
@@ -830,7 +863,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let llama = fake_flm::FakeLlama::start(0).await.unwrap();
         llama.set_load_time(Duration::from_millis(50));
-        let runners = Runners::new(Some(&llama.url()), None, Some(dir.path().to_owned())).unwrap();
+        let runners =
+            Runners::new(Some(&llama.url()), None, Some(dir.path().to_owned()), None).unwrap();
         runners.load_llama("gemma-4-26b-a4b").await.unwrap();
         // nothing cached: no slot to keep
         runners.free_llama(true).await.unwrap();

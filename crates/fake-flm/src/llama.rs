@@ -9,7 +9,7 @@
 //!   ([`FakeLlama::read_presets_from`]), as llama.cpp does: a loaded model whose preset changed
 //!   is unloaded
 //! - `POST /models/load`, `/models/unload` `{"model"}`: a load takes [`FakeLlama::set_load_time`];
-//!   "broken" fails to load
+//!   "broken" fails to load, out of memory, which [`FakeLlama::log_loads`] writes to stderr
 //! - `POST /v1/chat/completions`: refused unless the model is loaded; streamed reasoning (unless
 //!   `chat_template_kwargs.enable_thinking` is false), content, a finish chunk, and a last chunk
 //!   with usage and timings; or one JSON reply when `stream` is false. Each request body is kept.
@@ -47,6 +47,15 @@ fn preset(model: &str) -> String {
         other => format!("[{other}]\nmodel = /models/{other}.gguf\n"),
     }
 }
+
+/// What a server that runs out of memory loading a model writes, as llama.cpp does.
+const OUT_OF_MEMORY: [&str; 5] = [
+    "ggml_backend_cuda_buffer_type_alloc_buffer: allocating 9000.00 MiB on device 0: cudaMalloc failed: out of memory",
+    "alloc_tensor_range: failed to allocate CUDA0 buffer of size 9437184000",
+    "llama_model_load: error loading model: unable to allocate CUDA0 buffer",
+    "llama_model_load_from_file_impl: failed to load model",
+    "main: exiting due to model loading error",
+];
 
 /// What `fake-llama-server --help` prints: some of llama-server's options, as it lists them.
 pub const LLAMA_HELP: &str = "\
@@ -170,6 +179,8 @@ struct Recorded {
     cached: HashMap<String, u64>,
     /// the slot actions asked for: `{"action", "slot", "model", "filename"}`
     slot_actions: Vec<Value>,
+    /// whether a load is written to stderr, as llama.cpp's router logs it
+    log_loads: bool,
 }
 
 /// The stand-in, answering in the background until dropped.
@@ -207,6 +218,7 @@ impl FakeLlama {
             slot_dir: None,
             cached: HashMap::new(),
             slot_actions: Vec::new(),
+            log_loads: false,
         }));
         let app = Router::new()
             .route("/health", get(|| async { axum::Json(json!({"status": "ok"})) }))
@@ -317,6 +329,12 @@ impl FakeLlama {
     /// How long a load takes.
     pub fn set_load_time(&self, time: Duration) {
         self.state.lock().unwrap().load_time = time;
+    }
+
+    /// Writes each load to stderr as llama.cpp's router logs it: the server it starts on a port
+    /// of its own, and what that server says, tagged with the port. "broken" runs out of memory.
+    pub fn log_loads(&self) {
+        self.state.lock().unwrap().log_loads = true;
     }
 
     /// How long a streamed reply pauses before each piece.
@@ -435,9 +453,19 @@ async fn load(State(state): State<Shared>, body: Bytes) -> Response {
         };
         state.loads.push(model.clone());
         state.status.insert(model.clone(), Status::Loading);
-        (model, state.load_time)
+        let port = 41000 + state.loads.len();
+        if state.log_loads {
+            eprintln!(
+                "srv          load: spawning server instance with name={model} on port {port}"
+            );
+            eprintln!(
+                "[{port:>5}] load_tensors: tensor 'token_embd.weight' (q4_K) cannot be used with \
+                 preferred buffer type CUDA_Host, using CPU instead"
+            );
+        }
+        (model, state.load_time, port)
     };
-    let (model, load_time) = load_time;
+    let (model, load_time, port) = load_time;
     tokio::spawn(async move {
         tokio::time::sleep(load_time).await;
         let mut state = state.lock().unwrap();
@@ -447,6 +475,12 @@ async fn load(State(state): State<Shared>, body: Bytes) -> Response {
             } else {
                 Status::Loaded
             };
+            if state.log_loads && done == Status::Failed {
+                for line in OUT_OF_MEMORY {
+                    eprintln!("[{port:>5}] {line}");
+                }
+                eprintln!("srv  operator(): instance name={model} exited with status 1");
+            }
             state.status.insert(model, done);
         }
     });

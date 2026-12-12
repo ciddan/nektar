@@ -42,7 +42,9 @@
     {#if note}<p class="sub" style="margin:0">{note}</p>{/if}
     {#if router.state === 'failed' && router.error}
       <pre class="serve-error">{router.error}</pre>
-      <p class="sub" style="margin:0">Its output is in {router.log}</p>
+    {/if}
+    {#if router.available}
+      <p class="sub" style="margin:0">Its log, with what each model writes as it loads, is in {router.log}</p>
     {/if}
     {#if llamaServe.error}<p class="serve-problem">{llamaServe.error}</p>{/if}
     {#if router.settings_error}

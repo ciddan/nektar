@@ -6,8 +6,8 @@
 //! file's models instead of the stand-in's own, and reads it again on `GET /models?reload=1`;
 //! `--host`, `--models-max`, `--no-models-autoload`, `--sleep-idle-seconds` and any other option
 //! are taken and ignored. It prints what it was started with first, for the tests to check.
-//! `--fake-fail` makes it stop at once, with an error. `--help` lists some of llama-server's
-//! options, as it does.
+//! It logs each load as llama.cpp's router does. `--fake-fail` makes it stop at once, with an
+//! error. `--help` lists some of llama-server's options, as it does.
 
 use std::time::Duration;
 
@@ -73,6 +73,8 @@ async fn main() {
         std::process::exit(1);
     });
     llama.set_load_time(load_time);
+    // its output is the router's log
+    llama.log_loads();
     if let Some(dir) = slot_dir {
         llama.keep_slots_in(dir.into());
     }

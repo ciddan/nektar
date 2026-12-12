@@ -31,6 +31,46 @@ test('a model added is given to the llama-server Nektar runs, and answers', asyn
   await expect(lastReply(page).locator('.md')).toHaveText('Hello from llama')
 })
 
+test('a model that fails to load says why, as the router’s log does, and where the log is', async ({
+  page,
+  appStartingLlama,
+}, testInfo) => {
+  const folder = ggufFolder(testInfo.outputPath('gguf'))
+  await page.goto(appStartingLlama + '/#models')
+  await page.getByRole('button', { name: 'llama.cpp', exact: true }).click()
+  await page.getByRole('button', { name: 'Add a model' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Add a llama.cpp model' })
+  await dialog.getByRole('button', { name: 'On this computer' }).click()
+  await dialog.getByLabel('Folder', { exact: true }).fill(folder)
+  await dialog.getByRole('button', { name: 'Open' }).click()
+  await dialog.getByLabel('Model', { exact: true }).selectOption(join(folder, 'Tiny-Coder.gguf'))
+  await dialog.getByLabel('Projector').selectOption('')
+  // the stand-in router can't load a model of this name: it runs out of memory
+  await dialog.getByLabel('Name in the API').fill('broken')
+  await dialog.getByRole('button', { name: 'Add model' }).click()
+  await expect(dialog).toBeHidden()
+
+  const row = page.locator('.llama .model-row', { hasText: 'broken' })
+  await row.getByRole('button', { name: /^Use / }).click()
+  await send(page, 'hello')
+  const notice = lastReply(page).locator('.notice')
+  await expect(notice).toContainText("llama-server couldn't load broken (exit code 1)")
+  const log = testInfo.outputPath('backend', 'state', 'nektar', 'llama-server.log')
+  // shown from ~ when under the home folder
+  const home = process.env.HOME ?? ''
+  const shown = home && log.startsWith(home + '/') ? '~' + log.slice(home.length) : log
+  // each of the log's lines on a line of its own
+  await expect
+    .poll(() => notice.evaluate((element) => (element as HTMLElement).innerText))
+    .toBe(
+      "Error: llama-server couldn't load broken (exit code 1):\n" +
+        'ggml_backend_cuda_buffer_type_alloc_buffer: allocating 9000.00 MiB on device 0: cudaMalloc failed: out of memory\n' +
+        'alloc_tensor_range: failed to allocate CUDA0 buffer of size 9437184000\n' +
+        'llama_model_load: error loading model: unable to allocate CUDA0 buffer\n' +
+        `The full log is in ${shown}`,
+    )
+})
+
 test('the llama.cpp card shows the router, saves its settings and starts it again', async ({
   page,
   appStartingLlama,
@@ -40,6 +80,10 @@ test('the llama.cpp card shows the router, saves its settings and starts it agai
   await expect(card.locator('.status')).toHaveText('Running, started by Nektar')
   await expect(card).toContainText(/Runs \/\S+\/target\/debug\/fake-llama-server/)
   await expect(card).toContainText('Nektar stops it when it quits')
+  await expect(card).toContainText(
+    'Its log, with what each model writes as it loads, is in ' +
+      testInfo.outputPath('backend', 'state', 'nektar', 'llama-server.log'),
+  )
 
   await card.getByLabel('Free a model after').fill('10')
   await card.getByLabel('Free a model after').blur()

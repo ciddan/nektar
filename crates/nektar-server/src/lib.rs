@@ -26,6 +26,7 @@ mod llama;
 mod llama_models;
 mod llama_options;
 mod llama_serve;
+mod load_log;
 mod models;
 mod num;
 mod nvml;
@@ -501,9 +502,13 @@ pub async fn start(config: Config) -> io::Result<Running> {
         eprintln!("nektar: no remote API: {why}");
         None
     });
-    let runners =
-        runner::Runners::new(llama_serve.url().as_deref(), remote, llama_serve.slot_dir())
-            .map_err(io::Error::other)?;
+    let runners = runner::Runners::new(
+        llama_serve.url().as_deref(),
+        remote,
+        llama_serve.slot_dir(),
+        llama_serve.log_file(),
+    )
+    .map_err(io::Error::other)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port)).await?;
     let addr = listener.local_addr()?;
     let data_dir = config.data_dir.clone();

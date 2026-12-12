@@ -191,7 +191,7 @@
     <p class="muted" style="font-size:13.5px;margin:0">The stream ended before the reply was finished.</p>
   {/if}
   {#if msg.error}
-    <div class="notice" style="border-color:var(--del);color:var(--del)">{msg.error}</div>
+    <div class="notice failure">{msg.error}</div>
   {/if}
 
   {#if msg.sources?.length}
@@ -251,6 +251,13 @@
 </div>
 
 <style>
+  /* an error may run over lines: a model that failed to load has the log's lines that say why */
+  .failure {
+    border-color: var(--del);
+    color: var(--del);
+    white-space: pre-line;
+  }
+
   .msg-asst {
     display: flex;
     flex-direction: column;
