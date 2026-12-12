@@ -404,7 +404,9 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     });
     // for the Monitor: what the system message holds besides the conversation's prompt
     body[prompt_parts::SYSTEM_SPLIT] = system_split(&branch, from, &tool_system.join("\n\n"));
-    if let Some(temperature) = settings.temperature {
+    // the model's own temperature comes in place of the page's (see crate::sampling)
+    let own = app.sampling.of(&settings.model).temperature;
+    if let Some(temperature) = own.or(settings.temperature) {
         body["temperature"] = json!(temperature);
     }
     if let Some(max) = settings.max_tokens.filter(|&max| max > 0) {

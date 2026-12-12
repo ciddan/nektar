@@ -10,7 +10,9 @@
     saveLlamaServe,
   } from '../lib/llama-serve.svelte'
   import { loadRemote, remoteApi, saveRemote } from '../lib/remote-api.svelte'
+  import ModelSampling from '../lib/ModelSampling.svelte'
   import { runnerInfo } from '../lib/runners'
+  import { loadSampling, sampling } from '../lib/sampling.svelte'
   import { settings } from '../lib/settings.svelte'
   import SandboxCard from '../lib/SandboxCard.svelte'
   import WebSearchCard from '../lib/WebSearchCard.svelte'
@@ -39,6 +41,7 @@
     void loadServe()
     void loadLlamaServe()
     void loadRemote()
+    void loadSampling()
   })
 
   const serve = $derived(flmServe.status)
@@ -143,7 +146,7 @@
         </div>
         <div class="grid2">
           <div class="field">
-            <span>Temperature <small>{fmt(settings.temp)}</small></span>
+            <span>Temperature <small>{fmt(settings.temp)}, for models without their own</small></span>
             <input type="range" class="range" min="0" max="2" step="0.1" bind:value={settings.temp} />
           </div>
           <div class="field">
@@ -162,6 +165,11 @@
             />
           </div>
         </div>
+        {#if settings.model && sampling.loaded}
+          {#key settings.model}
+            <ModelSampling model={settings.model} />
+          {/key}
+        {/if}
         <div class="field">
           <span>Reasoning</span>
           <div class="seg">

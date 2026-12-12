@@ -25,6 +25,8 @@ API client, or a phone on your tailnet.
 - **Models**: browse, download and remove FastFlowLM's catalog. Add llama.cpp models from
   Hugging Face or from GGUF files on disk, each with its own run options: context, KV cache,
   GPU or CPU, speculative decoding.
+- **Sampling per model**: any model, on any of the three, can have its own temperature, top-k,
+  top-p, min-p and repetition penalty, set in Settings and sent with each of its requests.
 - **Chat**: streaming replies with the model's reasoning in its own block, Markdown, LaTeX
   math, and a library of system prompts. HTML code blocks and linked pages open in a side
   panel.

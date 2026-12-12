@@ -58,6 +58,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/flm/serve", get(serve_status))
         .route("/flm/serve/settings", post(save_serve_settings))
         .route("/flm/serve/restart", post(restart_flm_serve))
+        .route(
+            "/models/sampling",
+            get(crate::sampling::list).post(crate::sampling::save),
+        )
         .route("/remote", get(crate::remote::status))
         .route("/remote/settings", post(crate::remote::save))
         .route("/llama/serve", get(llama::serve_status))

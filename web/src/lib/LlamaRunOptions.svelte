@@ -116,7 +116,7 @@
         id="{model.id}-extra"
         class="input"
         spellcheck="false"
-        placeholder="--temp 0.6 --top-k 20"
+        placeholder="--mlock"
         bind:value={form.extra_args}
         oninput={() => (saved = false)}
       />

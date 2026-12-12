@@ -31,8 +31,9 @@ as they are, and so is the list of what a model reads that OpenRouter and llama-
 A request there goes with OpenAI's field names: no `enable_thinking`, which isn't one of them
 (whether its model thinks is the model's), and none of its models' earlier reasoning, which
 some refuse. A model that refuses a field it can do without, such as `temperature` for
-OpenAI's reasoning models, is asked again without it, and from then on its requests go
-without it. A llama-server sends its timings with each reply, and the Monitor shows them as
+OpenAI's reasoning models, or `top_k` for OpenAI's others, is asked again without it, and from
+then on its requests go without it. So a model's sampling settings (Settings → Model) go to the
+APIs that take them, OpenRouter, vLLM or LM Studio, and drop away where they don't. A llama-server sends its timings with each reply, and the Monitor shows them as
 for llama.cpp here: its own reading and writing, with the network's time under Other. Another
 API's usage has no timings, so the Monitor times its turns as they stream: reading the prompt
 until the first token (text, reasoning or a tool call), writing after it, both over the network.
