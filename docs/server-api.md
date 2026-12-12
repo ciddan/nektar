@@ -43,3 +43,8 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   and a restart reads it again.
 - `/remote` and `/remote/settings` are the Remote API card's, for the page only: the settings,
   whether there is a key (never the key), and whether the API answers.
+- `GET /store/skills/{id}/export` answers a skill and its files as a zip file
+  (`application/zip`), for the page only, as the rest of `/store/`. `Content-Disposition`
+  names it from the skill (`filename*` in UTF-8, `filename` in ASCII). The layout, and how file
+  names are made safe in it, are in [skills.md](skills.md#exporting-a-skill). An unknown skill
+  is a 404.

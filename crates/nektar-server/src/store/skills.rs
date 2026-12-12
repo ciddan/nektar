@@ -118,6 +118,13 @@ impl Store {
         Ok(skills)
     }
 
+    pub fn skill(&self, id: &str) -> Result<Skill> {
+        self.skills()?
+            .into_iter()
+            .find(|skill| skill.id == id)
+            .ok_or(Error::Missing("Skill not found."))
+    }
+
     /// Saves a skill with the files it carries now. A file it no longer carries goes, unless
     /// something else names it.
     pub fn save_skill(&self, mut skill: Skill) -> Result<()> {

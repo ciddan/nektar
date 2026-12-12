@@ -10,6 +10,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -62,6 +63,7 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         .route("/prompts/{id}", put(save_prompt).delete(delete_prompt))
         .route("/skills", get(skills))
         .route("/skills/{id}", put(save_skill).delete(delete_skill))
+        .route("/skills/{id}/export", get(export_skill))
         .route("/settings", get(settings).put(save_settings))
         .layer(middleware::from_fn_with_state(app, check_page))
 }
@@ -520,6 +522,39 @@ async fn save_skill(
 
 async fn delete_skill(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
     saved(app.store.run(move |store| store.delete_skill(&id)).await)
+}
+
+/// A skill and its files as one zip file to save (store/skill_export.rs).
+async fn export_skill(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    let export = match app.store.run(move |store| store.export_skill(&id)).await {
+        Ok(export) => export,
+        Err(error) => return failure(error),
+    };
+    let name = utf8_percent_encode(&export.file_name, NON_ALPHANUMERIC);
+    let disposition = format!(
+        "attachment; filename=\"{}\"; filename*=UTF-8''{name}",
+        export.ascii_file_name
+    );
+    // only ASCII letters, digits, dashes, dots and percent signs: always a header's value
+    let disposition = HeaderValue::from_str(&disposition)
+        .unwrap_or_else(|_| HeaderValue::from_static("attachment"));
+    (
+        StatusCode::OK,
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/zip"),
+            ),
+            (header::CONTENT_DISPOSITION, disposition),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ),
+        ],
+        export.bytes,
+    )
+        .into_response()
 }
 
 async fn settings(State(app): State<Arc<App>>) -> Response {

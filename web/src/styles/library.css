@@ -60,6 +60,9 @@
 .library-list__empty {
   margin: 12px;
 }
+.library-list__problem {
+  margin: 8px;
+}
 .library-list__note {
   margin: 8px 12px 4px;
   font-size: 12px;

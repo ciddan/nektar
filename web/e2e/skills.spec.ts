@@ -297,6 +297,81 @@ test('a skill carries files, each with its description', async ({ page, app }) =
     .toEqual(['portrait.json'])
 })
 
+/** A zip file's entries by path, read through its directory. The server stores them as they
+ * are, not compressed. */
+function unzip(zip: Buffer): Map<string, Buffer> {
+  const end = zip.length - 22
+  expect(zip.readUInt32LE(end)).toBe(0x06054b50)
+  const entries = new Map<string, Buffer>()
+  let at = zip.readUInt32LE(end + 16)
+  for (let i = 0; i < zip.readUInt16LE(end + 10); i++) {
+    const size = zip.readUInt32LE(at + 24)
+    const nameLength = zip.readUInt16LE(at + 28)
+    const name = zip.toString('utf8', at + 46, at + 46 + nameLength)
+    const local = zip.readUInt32LE(at + 42)
+    const data = local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28)
+    entries.set(name, zip.subarray(data, data + size))
+    at += 46 + nameLength + zip.readUInt16LE(at + 30) + zip.readUInt16LE(at + 32)
+  }
+  return entries
+}
+
+test('a skill exports as a zip file with its files', async ({ page, app }) => {
+  const upload = await fetch(app + '/store/files', {
+    method: 'POST',
+    headers: { 'X-Nektar-UI': '1', 'Content-Type': 'text/plain' },
+    body: 'blurry, extra fingers',
+  })
+  const { hash } = (await upload.json()) as { hash: string }
+  const file = { name: 'negatives.txt', hash, mime: 'text/plain', description: 'What to keep out.' }
+  await storeRequest(app, '/skills/image', 'PUT', { ...IMAGE_SKILL, files: [file] })
+  await page.goto(app + '#skills')
+  await page.getByRole('button', { name: /^Image prompts when/ }).click()
+
+  // an edit still being saved goes into the export
+  await page.getByLabel(/^Instructions/).fill('Subject, light, lens.')
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Export Image prompts' }).click()
+  const saved = await download
+  expect(saved.suggestedFilename()).toBe('image-prompts-skill.zip')
+  const entries = unzip(await readFile(await saved.path()))
+  expect([...entries.keys()]).toEqual(['skill.json', 'files/negatives.txt'])
+  expect(JSON.parse(entries.get('skill.json')!.toString())).toEqual({
+    format: 'nektar-skill',
+    version: 1,
+    skill: {
+      id: 'image',
+      name: IMAGE_SKILL.name,
+      description: IMAGE_SKILL.description,
+      instructions: 'Subject, light, lens.',
+      updated: expect.any(Number),
+    },
+    files: [
+      {
+        name: 'negatives.txt',
+        path: 'files/negatives.txt',
+        description: 'What to keep out.',
+        mime: 'text/plain',
+        size: 21,
+        sha256: hash,
+      },
+    ],
+  })
+  expect(entries.get('files/negatives.txt')!.toString()).toBe('blurry, extra fingers')
+
+  // an export that fails says why
+  await page.route('**/store/skills/image/export', (route) =>
+    route.fulfill({
+      status: 500,
+      json: { error: 'The data store could not complete the request.' },
+    }),
+  )
+  await page.getByRole('button', { name: 'Export Image prompts' }).click()
+  await expect(page.getByRole('alert')).toHaveText(
+    'Couldn’t export Image prompts. The data store could not complete the request.',
+  )
+})
+
 test('the model reads a file its skill carries, and the reply shows it', async ({
   page,
   app,

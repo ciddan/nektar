@@ -4564,6 +4564,189 @@ async fn store_settings_and_prompts_are_page_only_and_theme_is_in_html() {
     );
 }
 
+/// A zip file's entries, in order, by path: each read through the central directory, checked
+/// against its local header and its CRC, and stored as it is (the export compresses nothing).
+fn unzip(zip: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let u16_at = |at: usize| usize::from(u16::from_le_bytes([zip[at], zip[at + 1]]));
+    let u32_at = |at: usize| {
+        u32::from_le_bytes(zip[at..at + 4].try_into().unwrap())
+            .try_into()
+            .unwrap()
+    };
+    // a CRC-32 worked out bit by bit, apart from the server's table
+    let crc32 = |bytes: &[u8]| {
+        let mut crc = !0u32;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    };
+    let end = zip.len() - 22;
+    assert_eq!(
+        &zip[end..end + 4],
+        b"PK\x05\x06",
+        "no comment after the directory"
+    );
+    let count = u16_at(end + 10);
+    let mut at: usize = u32_at(end + 16);
+    let mut entries = Vec::new();
+    for _ in 0..count {
+        assert_eq!(&zip[at..at + 4], b"PK\x01\x02");
+        assert_eq!(u16_at(at + 8) & 1 << 11, 1 << 11, "a UTF-8 name");
+        assert_eq!(u16_at(at + 10), 0, "stored");
+        let crc: usize = u32_at(at + 16);
+        let size: usize = u32_at(at + 24);
+        assert_eq!(u32_at(at + 20), size);
+        let name_len = u16_at(at + 28);
+        let skip = name_len + u16_at(at + 30) + u16_at(at + 32);
+        let name = String::from_utf8(zip[at + 46..at + 46 + name_len].to_vec()).unwrap();
+        let local: usize = u32_at(at + 42);
+        assert_eq!(&zip[local..local + 4], b"PK\x03\x04");
+        assert_eq!(
+            &zip[local + 30..local + 30 + u16_at(local + 26)],
+            name.as_bytes()
+        );
+        let data = local + 30 + u16_at(local + 26) + u16_at(local + 28);
+        let bytes = zip[data..data + size].to_vec();
+        assert_eq!(crc32(&bytes) as usize, crc, "{name}");
+        entries.push((name, bytes));
+        at += 46 + skip;
+    }
+    entries
+}
+
+#[tokio::test]
+async fn a_skill_exports_as_a_zip_of_its_fields_and_files() {
+    let nektar = nektar().await;
+    assert_eq!(
+        call(&nektar, "GET", "/store/skills/s/export", None, &[])
+            .await
+            .status,
+        403,
+        "the page's only"
+    );
+    let missing = call(&nektar, "GET", "/store/skills/none/export", None, &PAGE).await;
+    assert_eq!(missing.status, 404);
+    assert_eq!(missing.json()["error"], "Skill not found.");
+
+    // a skill with no files: skill.json alone
+    let bare = json!({"name": "Image prompts", "description": "for an image generator",
+                      "text": "Describe the subject,\nthen the light.", "updated": 1_797_083_131_000_i64});
+    call(&nektar, "PUT", "/store/skills/bare", Some(bare), &PAGE).await;
+    let export = call(&nektar, "GET", "/store/skills/bare/export", None, &PAGE).await;
+    assert_eq!(export.status, 200);
+    assert_eq!(export.header("content-type"), Some("application/zip"));
+    assert_eq!(export.header("cache-control"), Some("no-store"));
+    assert_eq!(
+        export.header("content-disposition"),
+        Some(
+            "attachment; filename=\"image-prompts-skill.zip\"; \
+             filename*=UTF-8''image%2Dprompts%2Dskill%2Ezip"
+        )
+    );
+    let entries = unzip(&export.body);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].0, "skill.json");
+    let manifest: Value = serde_json::from_slice(&entries[0].1).unwrap();
+    assert_eq!(
+        manifest,
+        json!({
+            "format": "nektar-skill",
+            "version": 1,
+            "skill": {"id": "bare", "name": "Image prompts", "description": "for an image generator",
+                      "instructions": "Describe the subject,\nthen the light.",
+                      "updated": 1_797_083_131_000_i64},
+            "files": [],
+        })
+    );
+
+    // files, two of them binary, with names that need making safe to unzip
+    let upload = async |bytes: &[u8], mime: &str| {
+        let headers = [PAGE[0], ("Content-Type", mime)];
+        let stored = call_raw(&nektar, "POST", "/store/files", Some(bytes), &headers).await;
+        stored.json()["hash"].as_str().unwrap().to_owned()
+    };
+    let carried: [(&str, &[u8], &str, &str); 6] = [
+        (
+            "portrait.json",
+            br#"{"6": {"class_type": "CLIPTextEncode"}}"#,
+            "application/json",
+            "The portrait workflow.\n`prompt` takes tags.",
+        ),
+        ("a:b.txt", b"colon", "text/plain", ""),
+        ("a?b.txt", b"question", "text/plain", "the second a_b"),
+        (
+            "CON.txt",
+            b"a device's name",
+            "text/plain",
+            "Windows keeps it",
+        ),
+        (
+            "trailing.",
+            &[0, 159, 255, 10, 13],
+            "application/octet-stream",
+            "binary",
+        ),
+        ("Größe.png", &[137, 80, 78, 71, 0, 0], "image/png", "größer"),
+    ];
+    let mut files = Vec::new();
+    for (name, bytes, mime, description) in carried {
+        let hash = upload(bytes, mime).await;
+        files.push(json!({"name": name, "hash": hash, "mime": mime, "description": description}));
+    }
+    let skill = json!({"name": "Größe & Co.", "description": "", "text": "Use the files.",
+                       "updated": 5, "files": files});
+    assert_eq!(
+        call(&nektar, "PUT", "/store/skills/files", Some(skill), &PAGE)
+            .await
+            .status,
+        204
+    );
+    let export = call(&nektar, "GET", "/store/skills/files/export", None, &PAGE).await;
+    assert_eq!(
+        export.header("content-disposition"),
+        Some(
+            "attachment; filename=\"gr-e-co-skill.zip\"; \
+             filename*=UTF-8''gr%C3%B6%C3%9Fe%2Dco%2Dskill%2Ezip"
+        )
+    );
+    let entries = unzip(&export.body);
+    let paths: Vec<&str> = entries.iter().map(|(path, _)| path.as_str()).collect();
+    let safe = [
+        "files/portrait.json",
+        "files/a_b.txt",
+        "files/a_b (2).txt",
+        "files/_CON.txt",
+        "files/trailing_",
+        "files/Größe.png",
+    ];
+    assert_eq!(paths[0], "skill.json");
+    assert_eq!(paths[1..], safe);
+    let manifest: Value = serde_json::from_slice(&entries[0].1).unwrap();
+    assert_eq!(
+        manifest["skill"],
+        json!({"id": "files", "name": "Größe & Co.", "description": "",
+               "instructions": "Use the files.", "updated": 5})
+    );
+    let listed = manifest["files"].as_array().unwrap();
+    assert_eq!(listed.len(), carried.len());
+    for (i, (name, bytes, mime, description)) in carried.iter().enumerate() {
+        assert_eq!(
+            listed[i],
+            json!({"name": name, "path": safe[i], "description": description, "mime": mime,
+                   "size": bytes.len(), "sha256": files[i]["hash"]}),
+        );
+        assert_eq!(entries[i + 1].1, *bytes, "{name}");
+    }
+}
+
 #[tokio::test]
 async fn store_conversation_search_edit_delete_and_fork() {
     let nektar = nektar().await;

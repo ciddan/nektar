@@ -115,6 +115,27 @@ export const putSkill = (skill: Skill) => write(skillPath(skill.id), 'PUT', skil
 
 export const removeSkill = (id: string) => write(skillPath(id), 'DELETE')
 
+/** The file name a Content-Disposition header gives: its UTF-8 `filename*`, else `filename`. */
+function attachmentName(disposition: string | null): string | null {
+  const encoded = disposition?.match(/filename\*=UTF-8''([^;\s]+)/i)?.[1]
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded)
+    } catch {
+      // not percent-encoded as it should be: the plain name follows
+    }
+  }
+  return disposition?.match(/filename="([^"]+)"/i)?.[1] ?? null
+}
+
+/** A skill and its files as one zip file (`skill.json` and `files/`), and the name the server
+ * gives it. */
+export async function getSkillExport(id: string): Promise<{ name: string; zip: Blob }> {
+  const response = await request(skillPath(id) + '/export')
+  const name = attachmentName(response.headers.get('Content-Disposition')) ?? 'skill.zip'
+  return { name, zip: await response.blob() }
+}
+
 export const getSettings = async (): Promise<Partial<Settings>> =>
   (await request('/store/settings')).json()
 

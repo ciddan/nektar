@@ -2,9 +2,11 @@
 // originals kept of attached files (Original in convs.svelte.ts), nor the files code wrote: JSON
 // names them. Each can be saved from its message. JSON also has each reply's steps (its searches,
 // and the code it ran with what that printed), its sources and the skills it loaded.
+// A skill is saved as the server zips it, with its files.
 import type { Conv, StoredFile } from './convs.svelte'
 import { findPrompt, promptName } from './prompts.svelte'
-import { getPicture } from './store-api'
+import { getPicture, getSkillExport } from './store-api'
+import { afterWrites } from './store-writes.svelte'
 
 /** A file name from the conversation's title: lower case, words joined by dashes. */
 function fileName(conv: Conv, ext: string): string {
@@ -87,4 +89,12 @@ export async function exportJson(conv: Conv, model: string | null) {
 export async function saveOriginal(file: StoredFile) {
   const blob = await getPicture(file.hash)
   download(file.name, blob, file.mime)
+}
+
+/** Saves a skill as one zip file: its fields and the files it carries. Its edits still being
+ * saved go first, so the file holds what the editor shows. */
+export async function exportSkill(id: string) {
+  await afterWrites(`skill:${id}`)
+  const { name, zip } = await getSkillExport(id)
+  download(name, zip, 'application/zip')
 }

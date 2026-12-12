@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
+  import { exportSkill } from '../lib/export'
   import Icon from '../lib/Icon.svelte'
   import SkillFiles from '../lib/SkillFiles.svelte'
   import {
@@ -18,6 +19,8 @@
   let query = $state('')
   let pending = $state<Skill | null>(null)
   let nameInput = $state<HTMLInputElement>()
+  /** why the last export failed, shown under the list */
+  let exportProblem = $state<string | null>(null)
   let deleteDialog: HTMLDialogElement
 
   const selected = $derived(findSkill(selectedId))
@@ -40,6 +43,16 @@
     await tick()
     nameInput?.focus()
     nameInput?.select()
+  }
+
+  async function saveAsFile(s: Skill) {
+    exportProblem = null
+    try {
+      await exportSkill(s.id)
+    } catch (error) {
+      const why = error instanceof Error ? error.message : ''
+      exportProblem = `Couldn’t export ${skillName(s)}. ${why}`.trim()
+    }
   }
 
   function askDelete(s: Skill) {
@@ -80,6 +93,14 @@
               <button class="btn-icon" aria-label={'Duplicate ' + name} title="Duplicate" onclick={() => add(s)}>
                 <Icon name="copy" size="sm" />
               </button>
+              <button
+                class="btn-icon"
+                aria-label={'Export ' + name}
+                title="Export: save it with its files as a zip file"
+                onclick={() => saveAsFile(s)}
+              >
+                <Icon name="download" size="sm" />
+              </button>
               <button class="btn-icon library-row__delete" aria-label={'Delete ' + name} title="Delete" onclick={() => askDelete(s)}>
                 <Icon name="x" size="sm" />
               </button>
@@ -87,6 +108,9 @@
           {:else}
             <p class="sub library-list__empty">No matching skills.</p>
           {/each}
+          {#if exportProblem}
+            <p class="notice library-list__problem" role="alert">{exportProblem}</p>
+          {/if}
           <p class="sub library-list__note" title="Estimated at four characters per token">
             Every request carries the names and descriptions, ~{nf(listTokens)} tokens.
           </p>

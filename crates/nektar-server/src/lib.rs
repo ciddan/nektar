@@ -54,6 +54,7 @@ mod turns;
 mod upstream;
 mod web;
 mod xrt;
+mod zip;
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};

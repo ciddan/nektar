@@ -39,6 +39,25 @@ read a text file with `read_skill_file` (up to 12,000 characters of it), and cod
 [sandbox](sandbox.md) finds the files in `/work/in/skills/<skill>/`. A file stays as long as a
 skill carries it, and a reply keeps the files of the skills it loaded.
 
+## Exporting a skill
+
+The download button in a skill's row in the library saves the skill as one zip file, named after
+it: `image-prompts-skill.zip`. Edits still being saved go in first. The zip holds:
+
+- `skill.json`: the skill's id, name, description (`description`), instructions
+  (`instructions`) and last edit (`updated`, in milliseconds since 1970), and each file's name,
+  where it is in the zip (`path`), description, type (`mime`), size in bytes and SHA-256 hash.
+  `"format": "nektar-skill"` and `"version": 1` say what it is, so an import can read it back.
+- `files/`: the files the skill carries, as they were added, in its order. They aren't
+  compressed.
+
+A file's name in the zip is made safe to unzip on any system. Control characters and those
+Windows refuses (`\ / : * ? " < > |`) become `_`. So does a leading dot, and trailing dots and
+spaces become one `_`. A name Windows keeps for a device (`CON`, `NUL`, `COM1`…) gets a `_` in
+front. When two names come out the same, case aside, the later one gets a number: `a:b.txt` and
+`a?b.txt` are `files/a_b.txt` and `files/a_b (2).txt`. `skill.json` keeps each file's own name
+beside its path.
+
 ## Pictures with ComfyUI
 
 A ComfyUI workflow a skill carries lets the model make pictures. Nektar needs ComfyUI's address
