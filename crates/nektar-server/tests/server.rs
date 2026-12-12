@@ -3416,7 +3416,10 @@ async fn a_model_that_fails_to_load_says_why_as_the_router_s_log_does() {
     )
     .await;
     let events = sse_events(&reply);
-    assert_eq!(events.last().unwrap()["error"]["message"], expected.as_str());
+    assert_eq!(
+        events.last().unwrap()["error"]["message"],
+        expected.as_str()
+    );
 }
 
 #[tokio::test]
