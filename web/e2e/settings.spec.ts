@@ -58,8 +58,11 @@ test('Nektar starts flm serve, saves its settings, and restarts it with them', a
   await card.getByLabel('Context length').fill('8192')
   await card.getByLabel('Context length').blur()
   await expect(card).toContainText('Restart it to apply the changes.')
-  const config = readFileSync(testInfo.outputPath('backend', 'config.toml'), 'utf8')
-  expect(config).toBe('[flm_serve]\nstart = true\nctx_len = 8192\npower_mode = "balanced"\n')
+  // each change is saved on its own, and the note shows after the first: wait for both
+  const config = () => readFileSync(testInfo.outputPath('backend', 'config.toml'), 'utf8')
+  await expect
+    .poll(config)
+    .toBe('[flm_serve]\nstart = true\nctx_len = 8192\npower_mode = "balanced"\n')
 
   await card.getByRole('button', { name: 'Restart flm serve' }).click()
   await expect(card).toContainText('Nektar stops it when it quits.')
