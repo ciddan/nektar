@@ -6,7 +6,7 @@ use serde_json::json;
 use tokio::sync::watch;
 
 use super::answer::answer_text;
-use super::request::{InPaths, api_message, system_text, with_system_prompt};
+use super::request::{InPaths, Sizes, api_message, system_text, with_system_prompt};
 use crate::App;
 use crate::store::Message;
 
@@ -57,8 +57,8 @@ pub(super) async fn name_conversation(
         return None;
     }
     let messages = vec![
-        api_message(question, false, &InPaths::new(), false),
-        api_message(reply, false, &InPaths::new(), false),
+        api_message(question, false, &InPaths::new(), &Sizes::new(), false),
+        api_message(reply, false, &InPaths::new(), &Sizes::new(), false),
         json!({"role": "user", "content": TITLE}),
     ];
     let system = system_text(

@@ -5,7 +5,6 @@ import {
   VISION_MODEL,
   chooseModel,
   comfyPng,
-  comfyWebp,
   docx,
   lastReply,
   openConversation,
@@ -73,9 +72,9 @@ test('a PDF goes as its text, and a page without text as a picture', async ({ pa
   expect(parts).toEqual([
     {
       type: 'text',
-      // each picture labelled, for the model to hand one to a workflow
+      // each picture labelled, with its size, for the model to hand one to a workflow
       text: expect.stringMatching(
-        /^Attached document "report\.pdf" \(2 pages\):\n\n\[Page 1\]\nThe NPU reads this page aloud\.\n\n\[Page 2: a scan, attached as image no\. 1\]\n\n---\n\nSummarize it\.\n\n\(Attached: picture [0-9a-f]{6}\.\)$/,
+        /^Attached document "report\.pdf" \(2 pages\):\n\n\[Page 1\]\nThe NPU reads this page aloud\.\n\n\[Page 2: a scan, attached as image no\. 1\]\n\n---\n\nSummarize it\.\n\n\(Attached: picture [0-9a-f]{6} \(\d+×\d+\)\.\)$/,
       ),
     },
     { type: 'image_url', image_url: { url: expect.stringMatching(/^data:image\/jpeg;base64,/) } },
@@ -137,7 +136,7 @@ test('a picture reaches the model and survives a reload', async ({ page, app, fl
   expect(parts).toEqual([
     {
       type: 'text',
-      text: expect.stringMatching(/^what colour\?\n\n\(Attached: picture [0-9a-f]{6}\.\)$/),
+      text: expect.stringMatching(/^what colour\?\n\n\(Attached: picture [0-9a-f]{6} \(4×4\)\.\)$/),
     },
     { type: 'image_url', image_url: { url: expect.stringMatching(/^data:image\/jpeg;base64,/) } },
   ])
@@ -160,7 +159,11 @@ const comfyPrompt = {
 }
 const comfyWorkflow = { nodes: [{ id: 3, type: 'KSampler', widgets_values: [42, 'fixed', 20] }] }
 
-test('a picture from ComfyUI brings its prompt as a document', async ({ page, app, flm }) => {
+test('a picture from ComfyUI goes as a picture alone, not with its graph', async ({
+  page,
+  app,
+  flm,
+}) => {
   await chooseModel(app, VISION_MODEL)
   await page.goto(app)
   await page.locator(imagePicker).setInputFiles({
@@ -169,67 +172,17 @@ test('a picture from ComfyUI brings its prompt as a document', async ({ page, ap
     buffer: comfyPng({ prompt: comfyPrompt, workflow: comfyWorkflow }),
   })
   await expect(page.locator('.cchip img.thumb')).toHaveCount(1)
-  await expect(page.locator('.cchip', { hasText: 'fox.comfyui-prompt.json' })).toContainText(
-    'tokens',
-  )
-  await expect(page.locator('.cchip', { hasText: 'workflow' })).toHaveCount(0)
+  await expect(page.locator('.cchip')).toHaveCount(1)
   await send(page, 'What seed?')
 
   await expect.poll(() => flm.requests.length).toBe(1)
-  const parts = flm.last.messages.at(-1)?.content
-  expect(parts).toEqual([
+  expect(flm.last.messages.at(-1)?.content).toEqual([
     {
       type: 'text',
-      text: expect.stringContaining(
-        `Attached document "fox.comfyui-prompt.json":\n\n${JSON.stringify(comfyPrompt)}`,
-      ),
+      text: expect.stringMatching(/^What seed\?\n\n\(Attached: picture [0-9a-f]{6} \(8×8\)\.\)$/),
     },
     { type: 'image_url', image_url: { url: expect.stringMatching(/^data:image\/jpeg;base64,/) } },
   ])
-})
-
-test('a ComfyUI WebP gives its prompt to a model that reads no pictures', async ({
-  page,
-  app,
-  flm,
-}) => {
-  await chooseModel(app, TEXT_MODEL)
-  await page.goto(app)
-  await page.locator(imagePicker).setInputFiles({
-    name: 'fox.webp',
-    mimeType: 'image/webp',
-    buffer: comfyWebp({ prompt: comfyPrompt, workflow: comfyWorkflow }),
-  })
-  await expect(page.locator('.hint')).toContainText('only the ComfyUI graph is attached')
-  await expect(page.locator('.cchip img.thumb')).toHaveCount(0)
-  await expect(page.locator('.cchip', { hasText: 'fox.comfyui-prompt.json' })).toBeVisible()
-  await send(page, 'What seed?')
-
-  await expect.poll(() => flm.requests.length).toBe(1)
-  const text = flm.last.messages.at(-1)?.content
-  expect(text).toContain(
-    `Attached document "fox.comfyui-prompt.json":\n\n${JSON.stringify(comfyPrompt)}`,
-  )
-})
-
-test('a ComfyUI picture with only a workflow brings that; a plain one nothing', async ({
-  page,
-  app,
-}) => {
-  await chooseModel(app, VISION_MODEL)
-  await page.goto(app)
-  await page.locator(imagePicker).setInputFiles([
-    {
-      name: 'loop.png',
-      mimeType: 'image/png',
-      buffer: comfyPng({ workflow: comfyWorkflow }, 'comf'),
-    },
-    { name: 'dot.png', mimeType: 'image/png', buffer: png() },
-  ])
-  await expect(page.locator('.cchip img.thumb')).toHaveCount(2)
-  const documents = page.locator('.cchip:not(:has(img.thumb))')
-  await expect(documents).toHaveCount(1)
-  await expect(documents).toContainText('loop.comfyui-workflow.json')
 })
 
 test("a message's pictures open large, one at a time", async ({ page, app }) => {

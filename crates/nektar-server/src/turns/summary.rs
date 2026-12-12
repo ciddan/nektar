@@ -9,7 +9,7 @@ use tokio::sync::watch;
 use super::answer::{Stopped, answer_text};
 use super::context::{guess_messages, guess_tokens};
 use super::request::{
-    InPaths, api_messages, field_text, sent_from, system_text, with_system_prompt,
+    InPaths, Sizes, api_messages, field_text, sent_from, system_text, with_system_prompt,
 };
 use super::{End, Phase, Turn, TurnEvent};
 use crate::App;
@@ -102,7 +102,13 @@ pub(super) async fn write_summary(
     } else {
         SUMMARIZE_AGAIN
     };
-    let mut messages = api_messages(&older[start..], 0, summarize.pictures, &InPaths::new());
+    let mut messages = api_messages(
+        &older[start..],
+        0,
+        summarize.pictures,
+        &InPaths::new(),
+        &Sizes::new(),
+    );
     // a summary is of what was said, not of what the model thought on the way
     for m in &mut messages {
         if let Some(m) = m.as_object_mut() {

@@ -14,7 +14,9 @@ use tokio::sync::watch;
 use super::answer::{Answer, Said, Stopped};
 use super::context::{COMPACT_AT, cut_for, tokens_used};
 use super::reply::Reply;
-use super::request::{api_messages, sent_from, system_split, system_text, with_system_prompt};
+use super::request::{
+    Sizes, api_messages, branch_pictures, sent_from, system_split, system_text, with_system_prompt,
+};
 use super::summary::{self, Summarize};
 use super::title::{self, Naming};
 use super::tools::{Call, Picturing, Sandboxed, Tools};
@@ -145,6 +147,21 @@ struct Request {
     pictures: bool,
 }
 
+/// The sizes of the pictures in `messages`, for the model to know how large each is.
+async fn picture_sizes(app: &Arc<App>, messages: &[Message]) -> Sizes {
+    let hashes: Vec<String> = branch_pictures(messages)
+        .into_iter()
+        .map(|picture| picture.hash)
+        .collect();
+    let read = app.store.run(move |store| {
+        Ok(hashes
+            .into_iter()
+            .filter_map(|hash| store.picture_size(&hash).map(|size| (hash, size)))
+            .collect())
+    });
+    read.await.unwrap_or_default()
+}
+
 /// Makes the turn's first request: the branch from its latest summary on, what the tools add to
 /// the system message, the skills the answer starts with, and the tools themselves. The reply is
 /// given the fields the tools fill in.
@@ -191,7 +208,8 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
         })
         .map(|(_, m)| m.clone())
         .collect();
-    let mut messages = api_messages(&history, from, pictures, &tools.in_paths());
+    let sizes = picture_sizes(app, &history).await;
+    let mut messages = api_messages(&history, from, pictures, &tools.in_paths(), &sizes);
     let tool_system = tools.system().join("\n\n");
     if !tool_system.is_empty() {
         messages.insert(0, json!({"role": "system", "content": tool_system}));

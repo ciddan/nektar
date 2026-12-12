@@ -1,11 +1,9 @@
 // What the user has attached to the message they are writing: pictures and documents, both read
-// here in the page (documents.ts). A picture from ComfyUI brings the graph that made it as a
-// document (comfy-metadata.ts). Both go with the next message sent. They are part of the open
+// here in the page (documents.ts). Both go with the next message sent. They are part of the open
 // chat's draft (drafts.svelte.ts); one still being read when another chat is opened lands in the
 // draft it was attached to. While "Advanced tool calling" is on, each file's original is kept
 // too, its bytes unchanged, for the sandbox and to save again; the model is never sent it. A file
 // the page can't read (an archive, a spreadsheet...) is then attached for code alone.
-import { comfyDocument } from './comfy-metadata'
 import type { Doc, Msg, StoredFile } from './convs.svelte'
 import { readDocument } from './documents'
 import { attachmentId, composer, type Draft, type PendingDoc } from './drafts.svelte'
@@ -67,25 +65,17 @@ async function keepOriginal(file: File, say: (message: string) => void) {
   }
 }
 
-/** Attaches pictures, for a model that reads them, and the ComfyUI graphs in them, for any model.
- * `say` reports a problem to the user. */
+/** Attaches pictures, for a model that reads them. `say` reports a problem to the user. */
 export async function addImages(files: File[], say: (message: string) => void) {
   if (!files.length) return
   const draft = composer.draft
-  let graphs = 0
   draft.readingImages++
   try {
-    graphs = await addComfyGraphs(files, draft)
     if (!engine.online && !engine.error) await refresh()
   } finally {
     draft.readingImages--
   }
-  if (!readsImages())
-    return say(
-      graphs
-        ? "This model doesn't read images: only the ComfyUI graph is attached."
-        : "This model doesn't read images.",
-    )
+  if (!readsImages()) return say("This model doesn't read images.")
   for (const file of files) {
     draft.readingImages++
     try {
@@ -100,26 +90,6 @@ export async function addImages(files: File[], say: (message: string) => void) {
       draft.readingImages--
     }
   }
-}
-
-/** Attaches the ComfyUI graph in each picture that has one, as a document; says how many. */
-async function addComfyGraphs(files: File[], draft: Draft): Promise<number> {
-  const found = await Promise.all(files.map((file) => comfyDocument(file).catch(() => null)))
-  let added = 0
-  for (const graph of found) {
-    if (!graph) continue
-    draft.docs.push({
-      id: attachmentId(),
-      name: graph.name,
-      state: 'ready',
-      text: graph.text,
-      pages: 0,
-      images: [],
-      note: '',
-    })
-    added++
-  }
-  return added
 }
 
 /** Whether a document is attached only for code to open: the page couldn't read it, so the model

@@ -124,13 +124,13 @@ test('a llama.cpp turn tells its pictures from the chat template', async ({
   await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
   await page.locator('.rail').getByRole('button', { name: 'Monitor' }).click()
 
-  // of the stand-in's 42: the question is a word, and the picture's label 3 more; counted again
-  // without the picture, 7 (its template puts 3 around the message); so the template is 3, and
-  // the picture the other 35
+  // of the stand-in's 42: the question is a word, and the picture's label and size 4 more;
+  // counted again without the picture, 8 (its template puts 3 around the message); so the
+  // template is 3, and the picture the other 34
   const context = page.locator('.ctxcard')
   await expect(context).toContainText('Counted by the model’s own tokenizer.')
   await expect(context.locator('tr', { hasText: 'Messages' })).toContainText('1')
-  await expect(context.locator('tr', { hasText: 'Attached files' })).toContainText('35')
+  await expect(context.locator('tr', { hasText: 'Attached files' })).toContainText('34')
   await expect(context.locator('tr', { hasText: 'Chat template' })).toContainText('3')
   await expect(context.locator('tr', { hasText: 'Pictures and chat template' })).toHaveCount(0)
 })

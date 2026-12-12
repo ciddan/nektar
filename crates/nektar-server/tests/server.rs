@@ -1086,13 +1086,13 @@ fn lora_manager_page(loras: &[Value], query: &str) -> Value {
     json!({"items": found, "total": found.len(), "page": 1, "page_size": 100, "total_pages": 1})
 }
 
-/// A PNG's first bytes, enough for its size: 64×48.
-fn png_header() -> Vec<u8> {
-    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
-    png.extend(64u32.to_be_bytes());
-    png.extend(48u32.to_be_bytes());
-    png.extend(b"\x08\x06\0\0\0");
-    png
+/// A PNG of 64×48, for its size to be read.
+fn png_picture() -> Vec<u8> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(64, 48)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    png.into_inner()
 }
 
 impl FakeComfy {
@@ -1149,7 +1149,7 @@ impl FakeComfy {
                     axum::Json(Value::Object(history))
                 }),
             )
-            .route("/view", get(|| async { png_header() }))
+            .route("/view", get(|| async { png_picture() }))
             .route(
                 "/upload/image",
                 post(|State(comfy): State<Self>, mut form: axum::extract::Multipart| async move {
@@ -7057,7 +7057,12 @@ async fn the_model_hands_a_workflow_the_user_s_picture_which_comfyui_is_sent() {
     graph["12"] = json!({"class_type": "ImageStitch",
                          "inputs": {"image1": ["10", 0], "image2": ["11", 0]}});
     let (nektar, comfy) = nektar_with_workflow_of(graph).await;
-    let picture = b"\xff\xd8 the user's cat".to_vec();
+    // the user's cat, 40×30
+    let mut picture = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(40, 30)
+        .write_to(&mut picture, image::ImageFormat::Jpeg)
+        .unwrap();
+    let picture = picture.into_inner();
     let hash = upload_file(&nektar, "image/jpeg", &picture).await;
     let label = format!("picture {}", &hash[..6]);
     nektar
@@ -7077,7 +7082,7 @@ async fn the_model_hands_a_workflow_the_user_s_picture_which_comfyui_is_sent() {
     );
     whole_turn(&nektar, start).await;
 
-    // the model sees the picture's label with the user's message, and the slot's kind
+    // the model sees the picture's label and size with the user's message, and the slot's kind
     let sent = last_with_tools(&nektar);
     let user = sent["messages"]
         .as_array()
@@ -7086,7 +7091,10 @@ async fn the_model_hands_a_workflow_the_user_s_picture_which_comfyui_is_sent() {
         .find(|m| m["role"] == "user")
         .unwrap()
         .to_string();
-    assert!(user.contains(&format!("(Attached: {label}.)")), "{user}");
+    assert!(
+        user.contains(&format!("(Attached: {label} (40×30).)")),
+        "{user}"
+    );
     assert!(tool_answers(&nektar)[0].contains("image (a picture from this chat, by its label"));
 
     // ComfyUI was sent the picture, into its input folder, and the job loads it from there
@@ -7681,13 +7689,17 @@ async fn the_model_makes_a_picture_with_a_skill_s_workflow() {
     let file = &reply["files"][0];
     assert_eq!(
         (&file["name"], &file["mime"], &file["size"]),
-        (&json!("nektar_00001_.png"), &json!("image/png"), &json!(29))
+        (
+            &json!("nektar_00001_.png"),
+            &json!("image/png"),
+            &json!(png_picture().len())
+        )
     );
     let hash = file["hash"].as_str().unwrap();
     let path = format!("/store/attachments/{hash}");
     assert_eq!(
         call(&nektar, "GET", &path, None, &PAGE).await.body,
-        png_header()
+        png_picture()
     );
     let step = &reply["steps"][0];
     assert_eq!(

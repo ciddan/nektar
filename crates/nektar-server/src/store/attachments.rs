@@ -189,6 +189,16 @@ impl Store {
         Ok((mime, bytes))
     }
 
+    /// A stored picture's width and height in pixels, read from its header: none for a picture
+    /// Nektar can't read, or one not stored.
+    pub fn picture_size(&self, hash: &str) -> Option<(u32, u32)> {
+        if !valid_hash(hash) {
+            return None;
+        }
+        let file = fs::File::open(self.attachments.join(hash)).ok()?;
+        preview::size(io::BufReader::new(file))
+    }
+
     /// A picture to show at a few hundred pixels: its preview, made once and kept, or the
     /// picture itself when it is small or of a type Nektar doesn't resize ([`preview::make`]).
     pub fn preview(&self, hash: &str) -> Result<(String, Vec<u8>)> {
@@ -295,6 +305,11 @@ pub(super) mod tests {
         let mut png = io::Cursor::new(Vec::new());
         noisy.write_to(&mut png, image::ImageFormat::Png).unwrap();
         let hash = store.upload("image/png", png.get_ref()).unwrap();
+        // its size is the picture's, not the preview's
+        assert_eq!(store.picture_size(&hash), Some((1600, 900)));
+        let text = store.upload("text/plain", b"not a picture").unwrap();
+        assert_eq!(store.picture_size(&text), None);
+        assert_eq!(store.picture_size("0123456789abcdef"), None);
 
         let (mime, preview) = store.preview(&hash).unwrap();
         assert_eq!(mime, "image/jpeg");

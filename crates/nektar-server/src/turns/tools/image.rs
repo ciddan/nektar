@@ -14,6 +14,7 @@ use super::loras;
 use super::skills::{file_bytes, loaded_file};
 use crate::App;
 use crate::comfy::{self, JobState, Workflow};
+use crate::preview;
 use crate::sandbox;
 use crate::turns::answer::{Stopped, stopped};
 use crate::turns::jobs::{self, IN_FLIGHT, Job, Landed};
@@ -354,7 +355,7 @@ async fn keep_pictures(app: &Arc<App>, made: Vec<comfy::Made>) -> Kept {
     for picture in made {
         let mime = sandbox::mime_for(&picture.filename);
         let size = picture.bytes.len();
-        let dimensions = png_size(&picture.bytes);
+        let dimensions = preview::size(std::io::Cursor::new(&picture.bytes));
         let bytes = picture.bytes;
         let stored = app.store.run(move |store| store.upload(mime, &bytes)).await;
         let hash = match stored {
@@ -626,16 +627,6 @@ fn find_picture<'a>(pictures: &'a [Picture], given: &Value) -> Result<&'a Pictur
             LABEL_LENGTH
         )),
     }
-}
-
-/// A PNG's width and height, from its header.
-fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
-    let header = bytes.get(..24)?;
-    if &header[..8] != b"\x89PNG\r\n\x1a\n" || &header[12..16] != b"IHDR" {
-        return None;
-    }
-    let number = |at: usize| u32::from_be_bytes(header[at..at + 4].try_into().expect("four bytes"));
-    Some((number(16), number(20)))
 }
 
 /// An answer's workflow runs: how many it has made, and the pictures in the conversation a run

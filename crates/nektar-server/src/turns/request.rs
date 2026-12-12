@@ -196,6 +196,17 @@ pub fn picture_label(hash: &str) -> String {
     format!("picture {}", &hash[..hash.len().min(LABEL_LENGTH)])
 }
 
+/// Pictures' widths and heights in pixels, by hash: those the store could read.
+pub type Sizes = HashMap<String, (u32, u32)>;
+
+/// A picture's label, with its size when it is known: "picture 3f9a2c (1280×960)".
+fn sized_label(hash: &str, sizes: &Sizes) -> String {
+    match sizes.get(hash) {
+        Some((width, height)) => format!("{} ({width}×{height})", picture_label(hash)),
+        None => picture_label(hash),
+    }
+}
+
 /// The hash's first characters a picture's label shows.
 pub const LABEL_LENGTH: usize = 6;
 
@@ -265,11 +276,17 @@ fn in_names_of<'a>(m: &Message, in_paths: &'a InPaths) -> Vec<&'a str> {
 
 /// One message as the request sends it. Its pictures go by their address in the store, which
 /// the chat route makes into data, and only to a model that reads them (`pictures`); the text
-/// names them, for the model to hand one to a workflow. A question's files are named as the
+/// names them, with their sizes (`sizes`), for the model to hand one to a workflow. A question's files are named as the
 /// sandbox has them (`in_paths`): here, where they came, and not in the run tool, whose
 /// description goes at the top of the prompt, where a change makes the model read it all again.
 /// An answer's reasoning goes with it only when `reasoning`: see [`api_messages`].
-pub fn api_message(m: &Message, pictures: bool, in_paths: &InPaths, reasoning: bool) -> Value {
+pub fn api_message(
+    m: &Message,
+    pictures: bool,
+    in_paths: &InPaths,
+    sizes: &Sizes,
+    reasoning: bool,
+) -> Value {
     let images: Vec<&str> = list(m, "images").iter().filter_map(Value::as_str).collect();
     let mut text = message_text(m);
     let mut add = |line: String| {
@@ -280,7 +297,7 @@ pub fn api_message(m: &Message, pictures: bool, in_paths: &InPaths, reasoning: b
         };
     };
     if m.role == Role::User && !images.is_empty() {
-        let labels: Vec<String> = images.iter().map(|hash| picture_label(hash)).collect();
+        let labels: Vec<String> = images.iter().map(|hash| sized_label(hash, sizes)).collect();
         add(format!("(Attached: {}.)", labels.join(", ")));
     }
     let names = in_names_of(m, in_paths);
@@ -409,6 +426,7 @@ pub fn api_messages(
     first: usize,
     pictures: bool,
     in_paths: &InPaths,
+    sizes: &Sizes,
 ) -> Vec<Value> {
     let mut out = Vec::new();
     let last_question = messages.iter().rposition(|m| m.role == Role::User);
@@ -422,7 +440,7 @@ pub fn api_messages(
         // whose words the model would copy
         if m.role == Role::Assistant {
             let mut exchange = run_exchange(m, &(first + k).to_string());
-            exchange.extend(image_exchange(m, &(first + k).to_string()));
+            exchange.extend(image_exchange(m, &(first + k).to_string(), sizes));
             let names = in_names_of(m, in_paths);
             if let Some(last) = exchange.iter_mut().rfind(|e| e["role"] == "tool")
                 && !names.is_empty()
@@ -436,7 +454,7 @@ pub fn api_messages(
             out.extend(exchange);
         }
         let after_question = last_question.is_none_or(|q| k > q);
-        out.push(api_message(m, pictures, in_paths, after_question));
+        out.push(api_message(m, pictures, in_paths, sizes, after_question));
     }
     join_neighbours(out)
 }
@@ -720,7 +738,7 @@ pub fn run_exchange(m: &Message, key: &str) -> Vec<Value> {
 pub fn runs_text(m: &Message) -> String {
     earlier_runs(m)
         .into_iter()
-        .chain(earlier_images(m))
+        .chain(earlier_images(m, &Sizes::new()))
         .map(|(args, note)| args.to_string() + &note)
         .collect()
 }
@@ -733,9 +751,9 @@ pub const QUEUED: &str = "Queued: ComfyUI is making the pictures, and this reply
     are, Nektar adds them to the chat in a message of its own, and you reply to that.";
 
 /// A reply's workflow runs that made pictures, as the model called them and what it was told:
-/// the slots as set, seed included, and each picture's label, to hand it to a workflow again.
-/// One made in the background, as it was queued.
-fn earlier_images(m: &Message) -> Vec<(Value, String)> {
+/// the slots as set, seed included, and each picture's label and size (when `sizes` has it), to
+/// hand it to a workflow again. One made in the background, as it was queued.
+fn earlier_images(m: &Message, sizes: &Sizes) -> Vec<(Value, String)> {
     let made = made_pictures(m);
     list(m, "steps")
         .iter()
@@ -756,7 +774,12 @@ fn earlier_images(m: &Message) -> Vec<(Value, String)> {
                         .find(|(h, _)| h == hash)
                         .and_then(|(_, name)| name.clone())
                         .unwrap_or_default();
-                    format!("- {}: {name}", picture_label(hash))
+                    match sizes.get(hash) {
+                        Some((width, height)) => {
+                            format!("- {}: {name} ({width}×{height})", picture_label(hash))
+                        }
+                        None => format!("- {}: {name}", picture_label(hash)),
+                    }
                 })
                 .collect();
             let note = format!(
@@ -776,8 +799,8 @@ pub fn count_pictures(n: usize) -> String {
 }
 
 /// A reply's earlier workflow runs, as calls and answers.
-pub fn image_exchange(m: &Message, key: &str) -> Vec<Value> {
-    earlier_images(m)
+pub fn image_exchange(m: &Message, key: &str, sizes: &Sizes) -> Vec<Value> {
+    earlier_images(m, sizes)
         .into_iter()
         .enumerate()
         .flat_map(|(i, (args, note))| {
@@ -1068,7 +1091,7 @@ mod tests {
             message("assistant", "Done.", json!({"steps": steps})),
             message("user", "Thanks", json!({})),
         ];
-        let sent = api_messages(&branch, 4, false, &InPaths::new());
+        let sent = api_messages(&branch, 4, false, &InPaths::new(), &Sizes::new());
         let roles: Vec<&str> = sent.iter().map(|m| m["role"].as_str().unwrap()).collect();
         assert_eq!(
             roles,
@@ -1200,7 +1223,7 @@ mod tests {
         );
 
         // a later turn has the run replayed, with the pictures' labels and the slots as set
-        let sent = api_messages(&branch, 0, false, &InPaths::new());
+        let sent = api_messages(&branch, 0, false, &InPaths::new(), &Sizes::new());
         assert_eq!(sent[0]["content"], "a fox\n\n(Attached: picture aaaaaa.)");
         assert_eq!(
             sent[1]["tool_calls"][0]["function"],
@@ -1214,6 +1237,23 @@ mod tests {
         );
         assert_eq!(sent[3], json!({"role": "assistant", "content": "Here."}));
         assert!(runs_text(&branch[1]).contains("picture bbbbbb"));
+
+        // and with the sizes the store could read
+        let sizes: Sizes = [
+            ("aaaaaaaa00".to_owned(), (1280, 960)),
+            ("bbbbbbbb11".to_owned(), (1664, 2096)),
+        ]
+        .into();
+        let sent = api_messages(&branch, 0, false, &InPaths::new(), &sizes);
+        assert_eq!(
+            sent[0]["content"],
+            "a fox\n\n(Attached: picture aaaaaa (1280×960).)"
+        );
+        assert_eq!(
+            sent[2]["content"],
+            "Made 2 pictures with p.json, shown to the user in your reply:\n\
+             - picture bbbbbb: nektar_00001_.png (1664×2096)\n- picture cccccc: nektar_00002_.png"
+        );
     }
 
     #[test]
@@ -1249,7 +1289,7 @@ mod tests {
         .into_iter()
         .map(|(hash, name)| (hash.to_owned(), name.to_owned()))
         .collect();
-        let sent = api_messages(&branch, 0, false, &in_paths);
+        let sent = api_messages(&branch, 0, false, &in_paths, &Sizes::new());
         assert_eq!(
             sent[0]["content"],
             "What's in these?\n\n(In /work/in: notes.md, photo.png.)"
@@ -1270,7 +1310,7 @@ mod tests {
             "And this?\n\n(In /work/in: notes (2).md.)"
         );
         // without the sandbox, nothing is said of it
-        let plain = api_messages(&branch, 0, false, &InPaths::new());
+        let plain = api_messages(&branch, 0, false, &InPaths::new(), &Sizes::new());
         assert_eq!(plain[0]["content"], "What's in these?");
     }
 
@@ -1285,14 +1325,20 @@ mod tests {
         let text = "Attached document \"a.pdf\" (2 pages):\n\nHello\n\n---\n\nWhat is \
                     this?\n\n(Attached: picture abc.)";
         assert_eq!(
-            api_messages(std::slice::from_ref(&m), 0, true, &InPaths::new()),
+            api_messages(
+                std::slice::from_ref(&m),
+                0,
+                true,
+                &InPaths::new(),
+                &Sizes::new()
+            ),
             [json!({"role": "user", "content": [
                 {"type": "text", "text": text},
                 {"type": "image_url", "image_url": {"url": "/store/attachments/abc"}},
             ]})]
         );
         assert_eq!(
-            api_messages(&[m], 0, false, &InPaths::new()),
+            api_messages(&[m], 0, false, &InPaths::new(), &Sizes::new()),
             [json!({"role": "user", "content": text})]
         );
     }
@@ -1308,7 +1354,7 @@ mod tests {
                 json!({"reasoning": "hm", "skills": [{"name": "S", "text": "do it"}]}),
             ),
         ];
-        let sent = api_messages(&branch, 4, false, &InPaths::new());
+        let sent = api_messages(&branch, 4, false, &InPaths::new(), &Sizes::new());
         assert_eq!(sent[0], json!({"role": "user", "content": "one\n\ntwo"}));
         assert_eq!(sent[1]["tool_calls"][0]["id"], "call_skill_6_0");
         assert_eq!(sent[2]["role"], "tool");
@@ -1330,14 +1376,14 @@ mod tests {
             message("user", "two", json!({})),
             message("assistant", "going on", json!({"reasoning": "thought two"})),
         ];
-        let sent = api_messages(&branch, 0, false, &InPaths::new());
+        let sent = api_messages(&branch, 0, false, &InPaths::new(), &Sizes::new());
         // an earlier answer as it was said
         assert_eq!(sent[1], json!({"role": "assistant", "content": "first"}));
         // the answer being continued, with its reasoning
         assert_eq!(sent[3]["reasoning_content"], "thought two");
         // a new question: no answer keeps its reasoning
         let asked = [&branch[..], &[message("user", "three", json!({}))]].concat();
-        let sent = api_messages(&asked, 0, false, &InPaths::new());
+        let sent = api_messages(&asked, 0, false, &InPaths::new(), &Sizes::new());
         assert!(
             sent.iter().all(|m| m.get("reasoning_content").is_none()),
             "{sent:?}"

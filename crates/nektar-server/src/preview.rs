@@ -2,7 +2,7 @@
 //! hundred pixels wide, a model's vision reads it at about a thousand, and ComfyUI's are
 //! megabytes, more than a browser keeps in its cache and than is worth sending a model each turn.
 
-use std::io::Cursor;
+use std::io::{BufRead, Cursor, Read, Seek};
 
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat};
@@ -64,6 +64,44 @@ pub fn make(mime: &str, bytes: &[u8]) -> Result<Option<(&'static str, Vec<u8>)>,
     Ok(Some((mime, out.into_inner())))
 }
 
+/// A picture's width and height in pixels, from its header alone: none for a type Nektar doesn't
+/// read (JPEG, PNG, WebP and AVIF it does).
+pub fn size(mut picture: impl BufRead + Seek) -> Option<(u32, u32)> {
+    let read = image::ImageReader::new(&mut picture)
+        .with_guessed_format()
+        .ok()
+        .and_then(|reader| reader.into_dimensions().ok());
+    read.or_else(|| {
+        picture.rewind().ok()?;
+        avif_size(picture)
+    })
+}
+
+/// How far into an AVIF its size is looked for: its header, where the properties are.
+const AVIF_HEADER: u64 = 64 * 1024;
+
+/// An AVIF's width and height. The image crate reads AVIF only with a decoder Nektar isn't built
+/// with, but the size is written plainly in the header, in "ispe" (image spatial extents) boxes:
+/// one for the picture, and one for each tile when it is made of tiles, so the largest.
+fn avif_size(picture: impl Read) -> Option<(u32, u32)> {
+    let mut head = Vec::new();
+    picture.take(AVIF_HEADER).read_to_end(&mut head).ok()?;
+    if !matches!(head.get(4..12)?, b"ftypavif" | b"ftypavis") {
+        return None;
+    }
+    // each box: its length, "ispe", a version and flags, then the width and height
+    let number = |at: usize| {
+        let bytes = head.get(at..at + 4)?;
+        Some(u32::from_be_bytes(bytes.try_into().ok()?))
+    };
+    head.windows(4)
+        .enumerate()
+        .filter(|(_, kind)| *kind == b"ispe")
+        .filter_map(|(at, _)| Some((number(at + 8)?, number(at + 12)?)))
+        .filter(|&(width, height)| width > 0 && height > 0)
+        .max_by_key(|&(width, height)| u64::from(width) * u64::from(height))
+}
+
 /// A preview's type, from its first bytes: what [`make`] writes.
 pub fn mime_of(bytes: &[u8]) -> &'static str {
     if bytes.starts_with(b"\x89PNG") {
@@ -77,6 +115,55 @@ pub fn mime_of(bytes: &[u8]) -> &'static str {
 mod tests {
     use super::*;
     use image::{Rgb, RgbImage, Rgba, RgbaImage};
+
+    #[test]
+    fn a_picture_s_size_is_read_from_its_header_whatever_its_type() {
+        let picture = DynamicImage::ImageRgb8(noisy(48, 30));
+        for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP] {
+            let mut bytes = Cursor::new(Vec::new());
+            picture.write_to(&mut bytes, format).unwrap();
+            let bytes = bytes.into_inner();
+            assert_eq!(size(Cursor::new(&bytes)), Some((48, 30)), "{format:?}");
+            // the header alone is enough
+            assert_eq!(
+                size(Cursor::new(&bytes[..bytes.len() / 2])),
+                Some((48, 30)),
+                "{format:?}"
+            );
+        }
+        assert_eq!(size(Cursor::new(b"not a picture")), None);
+    }
+
+    /// An AVIF's header as far as its size: its type, then its properties' "ispe" boxes.
+    fn avif_header(brand: &[u8; 4], sizes: &[(u32, u32)]) -> Vec<u8> {
+        let mut avif = Vec::new();
+        avif.extend(24u32.to_be_bytes());
+        avif.extend(b"ftyp");
+        avif.extend(brand);
+        avif.extend(b"\0\0\0\0mif1miaf");
+        avif.extend(b"\0\0\0\x0cmeta\0\0\0\0");
+        for (width, height) in sizes {
+            avif.extend(20u32.to_be_bytes());
+            avif.extend(b"ispe\0\0\0\0");
+            avif.extend(width.to_be_bytes());
+            avif.extend(height.to_be_bytes());
+        }
+        avif
+    }
+
+    #[test]
+    fn an_avif_s_size_is_its_largest_ispe() {
+        // a picture of tiles: one for each tile, and the whole
+        let tiled = avif_header(b"avif", &[(512, 512), (1920, 1080), (512, 512)]);
+        assert_eq!(size(Cursor::new(&tiled)), Some((1920, 1080)));
+        assert_eq!(
+            size(Cursor::new(avif_header(b"avis", &[(640, 480)]))),
+            Some((640, 480))
+        );
+        // a HEIC is written the same way, but isn't sent as a picture
+        assert_eq!(size(Cursor::new(avif_header(b"heic", &[(640, 480)]))), None);
+        assert_eq!(size(Cursor::new(avif_header(b"avif", &[]))), None);
+    }
 
     /// A noisy picture, which doesn't compress: as large as a real photograph of its size.
     fn noisy(width: u32, height: u32) -> RgbImage {
