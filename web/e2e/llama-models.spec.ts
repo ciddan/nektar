@@ -15,7 +15,7 @@ async function addFrom(page: Page, folder: string) {
   await page.getByRole('button', { name: 'Add a model' }).click()
   const dialog = page.getByRole('dialog', { name: 'Add a llama.cpp model' })
   await dialog.getByRole('button', { name: 'On this computer' }).click()
-  await dialog.getByLabel('Folder').fill(folder)
+  await dialog.getByLabel('Folder', { exact: true }).fill(folder)
   await dialog.getByRole('button', { name: 'Open' }).click()
   return dialog
 }

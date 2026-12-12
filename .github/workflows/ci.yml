@@ -20,8 +20,12 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # line numbers in a backtrace, and no more: faster to compile and link, and a smaller cache
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
+  # The Rust job saves its cache when its own steps pass, whatever the browser tests do after it,
+  # and only from main: a pull request reads main's cache and leaves it as it was.
   checks:
     name: Format, lint and test
     runs-on: ubuntu-24.04
@@ -48,6 +52,8 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install the page's packages
         run: pnpm --dir web install --frozen-lockfile
@@ -67,10 +73,56 @@ jobs:
       - name: Run the Rust tests
         run: cargo test --workspace
 
+      # what the browser tests run, built with the tests' own features: every dependency is
+      # already compiled, and only the programs are linked
+      - name: Build the browser tests' programs
+        run: |
+          cargo build --workspace --all-targets
+          tar -cf programs.tar -C target/debug nektar-server fake-flm-cli fake-llama-server \
+            fake-openai fake-hf libfake_nvml.so
+      - uses: actions/upload-artifact@v7
+        with:
+          name: programs
+          path: programs.tar
+          retention-days: 1
+
+  browser:
+    name: Browser tests
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+          cache: true
+          cache_dependency_path: web/pnpm-lock.yaml
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - name: Install the page's packages
+        run: pnpm --dir web install --frozen-lockfile
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: programs
+      # a tar, as an artifact keeps no file modes
+      - name: Unpack the programs
+        run: mkdir -p target/debug && tar -xf programs.tar -C target/debug
+
+      # the browser itself is kept by Playwright's version, in the lockfile; its system packages
+      # are installed each time
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('web/pnpm-lock.yaml') }}
       - name: Install Chromium
         run: pnpm --dir web exec playwright install --with-deps chromium
       - name: Run the browser tests
         run: pnpm --dir web e2e
+        env:
+          NEKTAR_E2E_PREBUILT: '1'
       - name: Keep the traces of failed browser tests
         if: failure()
         uses: actions/upload-artifact@v7
