@@ -115,7 +115,11 @@ test('a reply written again takes the old one’s place, which is kept as a bran
   await expect(page.locator('.msg-asst')).toHaveCount(1)
 })
 
-test('a second turn sends the first, with its reasoning', async ({ page, app, flm }) => {
+test('a second turn sends the first as it was said, without its reasoning', async ({
+  page,
+  app,
+  flm,
+}) => {
   await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'first')
@@ -128,11 +132,9 @@ test('a second turn sends the first, with its reasoning', async ({ page, app, fl
     { role: 'user', content: 'first' },
     { role: 'user', content: 'second' },
   ])
-  expect(reply).toEqual({
-    role: 'assistant',
-    content: 'Hello there!',
-    reasoning_content: 'Let me think.',
-  })
+  // the reasoning stays in the page, not in what the model is sent again
+  expect(reply).toEqual({ role: 'assistant', content: 'Hello there!' })
+  await expect(page.locator('.msg-asst').first()).toContainText('Let me think.')
 })
 
 test('conversations survive a reload', async ({ page, app }) => {
