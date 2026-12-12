@@ -57,6 +57,7 @@ const BUSY_PHASES: Phase[] = [
   'reading',
   'thinking',
   'writing',
+  'calling',
   'searching',
   'running',
   'summarizing',
@@ -149,7 +150,7 @@ export class Mascot {
     )
       this.work(['read'])
     else if (phase === 'thinking') this.work(['lean'])
-    else if (phase === 'writing') {
+    else if (phase === 'writing' || phase === 'calling') {
       const t = this.work(['fly1', 'fly2'], 14)
       this.tween(300, (k) => (this.lift = -8 * k), t).catch(() => {})
     } else if (!BUSY_PHASES.includes(previous)) return

@@ -64,7 +64,8 @@ cargo run -p fake-flm --bin fake-hf -- --root DIR --port 18081
 And a stand-in OpenAI-compatible API, `fake-openai`, at `http://127.0.0.1:PORT/api/v1` with the
 key `sk-fake-key`, as OpenRouter's routes are laid out. It lists a model as OpenAI does, one as
 OpenRouter does (with a context and pictures), one that refuses `temperature`, and an embedding
-model that can't chat.
+model that can't chat. The first refuses `top_k`, `min_p` and `repetition_penalty`, as OpenAI
+does.
 
 ```bash
 cargo run -p fake-flm --bin fake-openai -- --port 18090

@@ -1,11 +1,14 @@
 // Pictures the model makes with a ComfyUI workflow a skill carries (generate_image): the step in
-// the reply, the pictures with it, and Stop taking the job off ComfyUI's queue.
+// the reply, the pictures with it, and Stop taking the job off ComfyUI's queue. And pictures made
+// in the background, ComfyUI sharing the GPU side by side: the chat goes on, and a note says when
+// they are done, with Nektar's look at them.
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
+  VISION_MODEL,
   chooseModel,
   lastReply,
   openConversation,
@@ -206,6 +209,8 @@ test('the model makes a picture with a skill’s workflow, and the reply shows i
     skill: 'Portraits',
     file: 'portrait.json',
     slots: { prompt: 'a red fox\nin snow', loras: { film_grain_v2: 0.6 } },
+    // in the reply, not in the background
+    wait: true,
   }
   await page.goto(app)
   await send(page, 'a fox, please')
@@ -216,6 +221,8 @@ test('the model makes a picture with a skill’s workflow, and the reply shows i
     'Made a picture with portrait.json from Portraits',
   )
   await expect(step.locator('summary small')).toHaveText(/^\d+(\.\d)? s$/)
+  // ComfyUI shares the GPU side by side: the step says the model waited for it
+  await expect(step.locator('.waited')).toHaveText('waited')
   // it opens to the slots as set, the prompt in full
   await step.locator('summary').click()
   await expect(step.locator('dt')).toHaveText(['prompt', 'loras'])
@@ -266,7 +273,7 @@ test('Stop takes the picture being made off ComfyUI’s queue', async ({ page, a
   await chooseModel(app, TEXT_MODEL)
   await withWorkflow(app, comfy.url)
   flm.skillCall = 'Portraits'
-  flm.imageCall = { skill: 'Portraits', file: 'portrait.json' }
+  flm.imageCall = { skill: 'Portraits', file: 'portrait.json', wait: true }
   flm.thinkBeforeTools = 'A portrait, then: the workflow it needs.'
   await page.goto(app)
   await send(page, 'a fox, please')
@@ -309,5 +316,92 @@ test('Stop takes the picture being made off ComfyUI’s queue', async ({ page, a
   await expect.poll(() => comfy.deleted).toEqual([{ delete: ['job-1'] }])
   await step.locator('summary').click()
   await expect(step).toContainText('No slots set')
+  comfy.close()
+})
+
+test('a picture made in the background lets the chat go on, then lands with Nektar’s look', async ({
+  page,
+  app,
+  flm,
+}) => {
+  const comfy = await fakeComfy()
+  comfy.hold = true
+  await chooseModel(app, VISION_MODEL)
+  await withWorkflow(app, comfy.url)
+  flm.skillCall = 'Portraits'
+  flm.imageCall = { skill: 'Portraits', file: 'portrait.json' }
+  await page.goto(app)
+  await send(page, 'a fox, please')
+  // the reply is written, the picture still being made
+  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  const step = page.locator('.img').first()
+  await expect(step.locator('summary')).toContainText('Makes a picture with portrait.json')
+  await expect(step.locator('summary')).toContainText('in the background')
+  const making = page.locator('.jobs')
+  await expect(making).toContainText(/1 picture in the making · \d+ s/)
+  const sidebar = page.getByTitle('Conversations')
+  const row = page.locator('.navsession', { hasText: 'a fox, please' })
+  await sidebar.click()
+  await expect(row.locator('.nav-making')).toBeVisible()
+  await sidebar.click()
+  // its job keeps the step up to date: the node, its steps, and the newest preview
+  comfy.progress = true
+  await expect(step.locator('summary small')).toHaveText(/^Positive · step 3 of 20 · \d+ s$/)
+  await expect(step.getByRole('img', { name: 'Preview so far' })).toBeVisible()
+
+  // meanwhile the chat goes on, and then the user goes to a new chat
+  flm.skillCall = null
+  flm.imageCall = null
+  await send(page, 'a name for it?')
+  await expect(page.locator('.msg-asst')).toHaveCount(2)
+  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await sidebar.click()
+  await page.getByRole('button', { name: 'New chat' }).click()
+  if (!(await row.isVisible())) await sidebar.click()
+
+  // done: the chat is marked for something new, and opened, it shows the note and the look
+  comfy.hold = false
+  await expect(row.locator('.nav-unread')).toBeVisible()
+  await expect(row.locator('.nav-making')).toHaveCount(0)
+  await row.click()
+  await expect(row.locator('.nav-unread')).toHaveCount(0)
+  if (await row.isVisible()) await sidebar.click()
+  const note = page.getByRole('note')
+  await expect(note).toContainText(/The picture is done · asked for at \d/)
+  await expect(note.locator('img')).toHaveCount(1)
+  await expect(page.locator('.msg-asst')).toHaveCount(3)
+  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(step.locator('summary')).toContainText('Made a picture with portrait.json')
+  await expect(step.locator('summary')).not.toContainText('in the background')
+  await expect(step.locator('.waited')).toHaveCount(0)
+  await expect(making).toHaveCount(0)
+  // the look was sent the picture with the note
+  const said = flm.requests.at(-1)?.messages.at(-1)?.content
+  expect(Array.isArray(said) && said.some((part) => part.type === 'image_url')).toBe(true)
+  // the note leads up to the picture's step
+  await note.getByRole('button', { name: 'Go to it' }).click()
+  await expect(step).toBeInViewport()
+  comfy.close()
+})
+
+test('a picture made in the background has its own Stop', async ({ page, app, flm }) => {
+  const comfy = await fakeComfy()
+  comfy.hold = true
+  await chooseModel(app, TEXT_MODEL)
+  await withWorkflow(app, comfy.url)
+  flm.skillCall = 'Portraits'
+  flm.imageCall = { skill: 'Portraits', file: 'portrait.json' }
+  await page.goto(app)
+  await send(page, 'a fox, please')
+  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  const step = lastReply(page).locator('.img')
+  await expect(step.locator('summary small')).toHaveText('queued')
+  // the reply is written: the composer's Stop is gone, the step has its own
+  await step.getByRole('button', { name: 'Stop this picture' }).click()
+  await expect(step.locator('summary')).toContainText('Stopped making a picture')
+  await expect.poll(() => comfy.deleted).toEqual([{ delete: ['job-1'] }])
+  // with a note that says so, and no look
+  await expect(page.getByRole('note')).toContainText('You stopped the picture')
+  await expect(page.locator('.msg-asst')).toHaveCount(1)
   comfy.close()
 })

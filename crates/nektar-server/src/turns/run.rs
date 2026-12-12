@@ -17,7 +17,7 @@ use super::reply::Reply;
 use super::request::{api_messages, sent_from, system_split, system_text, with_system_prompt};
 use super::summary::{self, Summarize};
 use super::title::{self, Naming};
-use super::tools::{Call, Sandboxed, Tools};
+use super::tools::{Call, Picturing, Sandboxed, Tools};
 use super::{End, Kind, Phase, Turn, TurnEvent, TurnSettings};
 use crate::App;
 use crate::chat::{Load, Own};
@@ -167,10 +167,14 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
         (skills, chosen)
     };
     let web = settings.web && !cont;
-    // ComfyUI, where skills' workflows make pictures
-    let comfy = app.comfy_address().filter(|_| !cont);
+    let picturing = Picturing {
+        comfy: app.comfy_address().filter(|_| !cont),
+        settings: settings.clone(),
+        looking: kind == Kind::Event,
+    };
     let sandboxed = sandboxed.filter(|_| !cont);
-    let mut tools = Tools::new(app, web, skills, chosen.as_ref(), sandboxed, comfy, branch).await;
+    let chosen_now = chosen.as_ref();
+    let mut tools = Tools::new(app, web, skills, chosen_now, sandboxed, picturing, branch).await;
 
     // From the latest summary on. A past turn with no answer text (stopped while reasoning) is not
     // sent back: the model never saw a turn that is all reasoning, and answers it by thinking out
@@ -211,7 +215,9 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
         "stream": true,
         "stream_options": {"include_usage": true},
     });
-    if let Some(temperature) = settings.temperature {
+    // the model's own temperature comes in place of the page's (see crate::sampling)
+    let own = app.sampling.of(&settings.model).temperature;
+    if let Some(temperature) = own.or(settings.temperature) {
         body["temperature"] = json!(temperature);
     }
     if let Some(max) = settings.max_tokens.filter(|&max| max > 0) {
@@ -412,15 +418,21 @@ async fn stream_round(
                 reply.phase(Phase::Reading);
                 clock.load_s = Some(load_s);
             }
-            Said::Chunk(chunk) => read_chunk(&chunk, &mut round, reply, clock),
+            Said::Chunk(chunk) => read_chunk(&chunk, &mut round, reply, clock)?,
         }
         reply.save_in_time().await;
     }
     Ok(round)
 }
 
-/// One of the runner's events, into the round and the reply.
-fn read_chunk(chunk: &Value, round: &mut Round, reply: &mut Reply, clock: &mut Clock) {
+/// One of the runner's events, into the round and the reply. A model going round in circles is
+/// stopped there.
+fn read_chunk(
+    chunk: &Value,
+    round: &mut Round,
+    reply: &mut Reply,
+    clock: &mut Clock,
+) -> Result<(), Stopped> {
     if let Some(usage) = chunk.get("usage").filter(|u| u.is_object()) {
         round.usage = Some(usage.clone());
     }
@@ -428,10 +440,17 @@ fn read_chunk(chunk: &Value, round: &mut Round, reply: &mut Reply, clock: &mut C
         round.timings = Some(timings.clone());
     }
     let Some(choice) = chunk["choices"].get(0) else {
-        return;
+        return Ok(());
     };
     let delta = &choice["delta"];
-    for call in delta["tool_calls"].as_array().into_iter().flatten() {
+    let calls = delta["tool_calls"]
+        .as_array()
+        .filter(|calls| !calls.is_empty());
+    if calls.is_some() {
+        // its calls' arguments: a picture's prompt may take the model a while to write
+        reply.phase(Phase::Calling);
+    }
+    for call in calls.into_iter().flatten() {
         let i = call["index"]
             .as_u64()
             .map_or(round.calls.len(), |i| i as usize);
@@ -457,6 +476,9 @@ fn read_chunk(chunk: &Value, round: &mut Round, reply: &mut Reply, clock: &mut C
         clock.first.get_or_insert_with(Instant::now);
         clock.pieces += 1;
         round.reasoning.push_str(reasoning);
+        if reasoning.contains('\n') {
+            stop_a_loop(&round.reasoning)?;
+        }
         reply.add_reasoning(reasoning);
         if reply.turn.phase_now() != Some(Phase::Writing) {
             reply.phase(Phase::Thinking);
@@ -466,12 +488,64 @@ fn read_chunk(chunk: &Value, round: &mut Round, reply: &mut Reply, clock: &mut C
         clock.first.get_or_insert_with(Instant::now);
         clock.pieces += 1;
         round.text.push_str(text);
+        if text.contains('\n') {
+            stop_a_loop(&round.text)?;
+        }
         reply.add_content(text);
         reply.phase(Phase::Writing);
     }
     if let Some(finish) = choice["finish_reason"].as_str() {
         round.finish = Some(finish.to_owned());
     }
+    Ok(())
+}
+
+/// How many times in a row the same lines come before Nektar stops a reply as a loop.
+const LOOP_REPEATS: usize = 6;
+/// The fewest characters lines must have to count as a loop: short ones, as a table's rule or a
+/// list's dash, may well repeat.
+const LOOP_CHARS: usize = 24;
+/// The most lines that repeat together as one loop.
+const LOOP_LINES: usize = 4;
+
+/// Stops the round when the model is going round in circles, writing the same lines over and over
+/// at the end of `text`, which it would do until its tokens run out.
+fn stop_a_loop(text: &str) -> Result<(), Stopped> {
+    let Some(repeated) = looping(text) else {
+        return Ok(());
+    };
+    let mut quoted: String = repeated.chars().take(120).collect();
+    if quoted.len() < repeated.len() {
+        quoted.push('…');
+    }
+    Err(Stopped::Failed(format!(
+        "the model went round in circles, writing \"{quoted}\" {LOOP_REPEATS} times in a row, \
+         so Nektar stopped it"
+    )))
+}
+
+/// The lines the end of `text` repeats: a block of one to [`LOOP_LINES`] lines, the same
+/// [`LOOP_REPEATS`] times or more in a row. Blank lines don't count; the last line counts once
+/// it ends.
+fn looping(text: &str) -> Option<String> {
+    let ended = text.ends_with('\n');
+    let mut lines: Vec<&str> = text
+        .rsplit('\n')
+        .skip(usize::from(!ended))
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(LOOP_LINES * LOOP_REPEATS)
+        .collect();
+    lines.reverse();
+    (1..=LOOP_LINES).find_map(|size| {
+        let block = lines.get(lines.len().checked_sub(size)?..)?;
+        let chars: usize = block.iter().map(|line| line.chars().count()).sum();
+        let repeats = lines
+            .rchunks_exact(size)
+            .take_while(|chunk| chunk == &block)
+            .count();
+        (chars >= LOOP_CHARS && repeats >= LOOP_REPEATS).then(|| block.join(" "))
+    })
 }
 
 /// The reply's stats, as the page made them: tokens, speeds, the time to the first token and
@@ -516,4 +590,42 @@ fn stats(last: &Round, clock: &Clock, out_total: Option<u64>, from: usize) -> Va
         "tps": tps,
         "from": from,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::looping;
+
+    #[test]
+    fn a_line_said_six_times_in_a_row_is_a_loop() {
+        let line = "Wait, I'll call generate_image for the first one.";
+        let five = format!("Let me think.\n\n{}", format!("{line}\n\n").repeat(5));
+        assert_eq!(looping(&five), None);
+        let six = format!("{five}{line}\n");
+        assert_eq!(looping(&six).as_deref(), Some(line));
+        // the line being written doesn't count until it ends
+        assert_eq!(looping(&format!("{five}{line}")), None);
+    }
+
+    #[test]
+    fn a_few_lines_said_over_and_over_are_a_loop() {
+        let lines = "Actually, I'll do all four.\nWait, I'll call it for the first one.\n";
+        assert_eq!(
+            looping(&lines.repeat(6)).as_deref(),
+            Some("Actually, I'll do all four. Wait, I'll call it for the first one.")
+        );
+        assert_eq!(looping(&lines.repeat(5)), None);
+    }
+
+    #[test]
+    fn short_lines_that_repeat_are_no_loop() {
+        // a table's rows, a list of dashes: short, and often the same
+        assert_eq!(looping(&"| --- | --- |\n".repeat(10)), None);
+        assert_eq!(looping(&"-\n".repeat(30)), None);
+        // nor lines that only look alike
+        let steps: String = (1..=10)
+            .map(|i| format!("Step {i}: call the tool once more.\n"))
+            .collect();
+        assert_eq!(looping(&steps), None);
+    }
 }

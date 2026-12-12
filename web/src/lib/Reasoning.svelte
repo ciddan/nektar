@@ -4,7 +4,7 @@
   // becomes the default for the next replies.
   import { saveReasoningOpen, type Msg } from './convs.svelte'
   import Icon from './Icon.svelte'
-  import { mdBlock } from './markdown'
+  import { renderMarkdown } from './markdown'
   import { settings } from './settings.svelte'
   import { nf } from './util'
 
@@ -40,7 +40,7 @@
     <small class="tcount">{nf(msg.reasoning?.length ?? 0)} characters</small>
     <Icon name="chev" size="sm" />
   </summary>
-  <div class="thinking__body" bind:this={body}>{@html mdBlock(msg.reasoning ?? '')}</div>
+  <div class="thinking__body" bind:this={body}>{@html renderMarkdown(msg.reasoning ?? '')}</div>
 </details>
 
 <style>

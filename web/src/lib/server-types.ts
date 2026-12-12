@@ -1,7 +1,7 @@
 // Written by the server's tests from its own types (crates/nektar-server/src/page_types.rs).
 // Don't edit it: change the Rust type, then run
 //   NEKTAR_WRITE_TYPES=1 cargo test -p nektar-server page_types
-import type { Msg } from './convs.svelte'
+import type { Msg, StoredFile } from './convs.svelte'
 
 /**
  * Who a message is from.
@@ -11,12 +11,12 @@ export type Role = "user" | "assistant";
 /**
  * What a turn does.
  */
-export type TurnKind = "send" | "again" | "continue" | "compact" | "summary";
+export type TurnKind = "send" | "again" | "continue" | "compact" | "summary" | "event" | "picture";
 
 /**
  * What a turn is doing, as the page shows it.
  */
-export type TurnPhase = "waiting" | "loading" | "reading" | "thinking" | "writing" | "searching" | "running" | "generating" | "summarizing";
+export type TurnPhase = "waiting" | "loading" | "reading" | "thinking" | "writing" | "calling" | "searching" | "running" | "generating" | "summarizing";
 
 /**
  * How a turn's work ended: with one of these.
@@ -37,12 +37,20 @@ error?: string,
 /**
  * the user stopped a summary
  */
-stopped?: boolean, };
+stopped?: boolean, 
+/**
+ * a job's: the note that says how its pictures went, as it is in the conversation
+ */
+note?: Msg, 
+/**
+ * a job's: the turn that writes Nektar's look at the pictures, whose reply `reply` is
+ */
+turn?: string, };
 
 /**
  * One event of a turn.
  */
-export type TurnEvent = { "type": "start", reply: Msg, } | { "type": "content", text: string, } | { "type": "reasoning", text: string, } | { "type": "reply", fields: Partial<Msg>, } | { "type": "phase", phase: TurnPhase, } | { "type": "title", title: string, } | { "type": "summary", message: string, summary: string, } | { "type": "preview", step: number, src: string, } | { "type": "end" } & TurnEnd;
+export type TurnEvent = { "type": "start", reply: Msg, } | { "type": "content", text: string, } | { "type": "reasoning", text: string, } | { "type": "reply", fields: Partial<Msg>, } | { "type": "phase", phase: TurnPhase, } | { "type": "title", title: string, } | { "type": "summary", message: string, summary: string, } | { "type": "preview", step: number, src: string, } | { "type": "step", reply: string, at: number, step: Step, files: StoredFile[], } | { "type": "landed", look: boolean, } | { "type": "end" } & TurnEnd;
 
 /**
  * How far a step is.
@@ -134,7 +142,16 @@ seconds?: number,
 /**
  * the pictures' hashes, which the reply's `files` has
  */
-pictures?: Array<string>, err?: string, };
+pictures?: Array<string>, err?: string, 
+/**
+ * ComfyUI makes them in the background, followed by a job once the reply's turn is over
+ * (see `turns::jobs`)
+ */
+background?: boolean, 
+/**
+ * they could have been made in the background: the model waited for them
+ */
+waited?: boolean, };
 
 /**
  * A step of a reply, as it is kept: one of the kinds below, which `kind` names.

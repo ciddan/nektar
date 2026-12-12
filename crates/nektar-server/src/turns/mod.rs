@@ -13,10 +13,14 @@
 //! One turn runs at a time, as the page has always had it; another is refused with 409 and the
 //! turn that runs. A turn's events stay until its conversation's next turn starts, or for ten
 //! minutes after it ends; after that the saved reply has it all.
+//!
+//! Pictures ComfyUI makes in the background are followed the same way, under `/jobs` (see
+//! [`jobs`]); when one is done, the server starts a turn of its own, Nektar's look at it.
 
 mod answer;
 pub(crate) mod context;
 mod events;
+pub mod jobs;
 mod reply;
 pub mod request;
 mod run;
@@ -71,6 +75,11 @@ pub enum Kind {
     Compact,
     /// a summary of what comes before a message, for a conversation forked from it
     Summary,
+    /// Nektar's look at pictures it made in the background, after the note that they are done:
+    /// started by the server, not a page
+    Event,
+    /// pictures being made in the background: not a turn, but followed as one (see [`jobs`])
+    Picture,
 }
 
 /// A reply being written, or written a moment ago, and what happened to it.
@@ -399,32 +408,20 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
             return failure(error);
         }
     };
-    let (pictures, size) = model_facts(&app, &settings.model).await;
-    let summarize = summary::Summarize {
-        prompt: stored.prompt,
-        model: settings.model.clone(),
-        size,
-        pictures,
-        auto: stored.auto_compact,
-    };
-    let work = match stored.reply {
+    let work = match stored.reply.clone() {
         Some(answer) => {
-            let sandboxed = sandbox_for(&app, kind, stored.advanced, stored.originals).await;
-            let setup = run::Setup {
-                kind,
-                conversation: conversation_id,
-                given,
-                branch: stored.branch,
-                reply: answer,
-                skills: stored.skills,
-                chosen: stored.chosen,
-                settings,
-                summarize,
-                sandboxed,
-            };
+            let setup = reply_setup(&app, &turn, given, stored, answer, settings).await;
             tokio::spawn(run::run(app.clone(), turn.clone(), setup))
         }
         None => {
+            let (pictures, size) = model_facts(&app, &settings.model).await;
+            let summarize = summary::Summarize {
+                prompt: stored.prompt,
+                model: settings.model.clone(),
+                size,
+                pictures,
+                auto: stored.auto_compact,
+            };
             let branch = stored.branch;
             let cut = match summary_cut(kind, &branch, message, size, pictures) {
                 Ok(cut) => cut,
@@ -446,8 +443,41 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
             tokio::spawn(job)
         }
     };
-    tokio::spawn(failed_if_it_panics(app, turn.clone(), work));
+    tokio::spawn(watch_turn(app, turn.clone(), work));
     reply(StatusCode::OK, json!({"turn": turn.id}))
+}
+
+/// What a reply is written from: what the store has for the turn, the reply `answer` as it was
+/// saved at the start, and what its model is.
+async fn reply_setup(
+    app: &Arc<App>,
+    turn: &Turn,
+    given: String,
+    stored: Stored,
+    answer: Message,
+    settings: TurnSettings,
+) -> run::Setup {
+    let (pictures, size) = model_facts(app, &settings.model).await;
+    let summarize = summary::Summarize {
+        prompt: stored.prompt,
+        model: settings.model.clone(),
+        size,
+        pictures,
+        auto: stored.auto_compact,
+    };
+    let sandboxed = sandbox_for(app, turn.kind, stored.advanced, stored.originals).await;
+    run::Setup {
+        kind: turn.kind,
+        conversation: turn.conversation.clone(),
+        given,
+        branch: stored.branch,
+        reply: answer,
+        skills: stored.skills,
+        chosen: stored.chosen,
+        settings,
+        summarize,
+        sandboxed,
+    }
 }
 
 /// Reads what the page asks a turn with, or answers why it can't be one.
@@ -513,7 +543,8 @@ async fn sandbox_for(
     advanced: bool,
     originals: Vec<tools::Attached>,
 ) -> Option<tools::Sandboxed> {
-    if !matches!(kind, Kind::Send | Kind::Again) || !advanced || !app.sandbox.ready().await {
+    let anew = matches!(kind, Kind::Send | Kind::Again | Kind::Event);
+    if !anew || !advanced || !app.sandbox.ready().await {
         return None;
     }
     let inventory = app.sandbox.inventory().await?;
@@ -554,6 +585,8 @@ enum Begun {
     Continue(String),
     /// nothing: the summary is of what is there
     Summary,
+    /// a note of pictures made in the background, and the reply that looks at them
+    Event(Message, Message),
 }
 
 impl Begun {
@@ -578,6 +611,7 @@ impl Begun {
             }
             (Kind::Continue, _, Some(reply), _) => Ok(Begun::Continue(reply)),
             (Kind::Compact | Kind::Summary, ..) => Ok(Begun::Summary),
+            (Kind::Event | Kind::Picture, ..) => Err("Only Nektar starts a turn of that kind."),
             _ => Err("The turn's messages are missing."),
         }
     }
@@ -585,7 +619,7 @@ impl Begun {
     /// The id of the reply the turn writes; empty for a summary, which writes none.
     fn reply_id(&self) -> &str {
         match self {
-            Begun::Send(_, answer) | Begun::Again(answer) => &answer.id,
+            Begun::Send(_, answer) | Begun::Again(answer) | Begun::Event(_, answer) => &answer.id,
             Begun::Continue(reply) => reply,
             Begun::Summary => "",
         }
@@ -616,6 +650,10 @@ impl Begun {
                 let branch = crate::store::branch(&mut messages, entry.leaf.as_deref());
                 (branch, None)
             }
+            Begun::Event(note, answer) => (
+                store.add_event(&conversation.id, note, Some(answer.clone()))?,
+                Some(answer),
+            ),
         })
     }
 }
@@ -635,12 +673,25 @@ fn empty_reply(id: String, question: &str, created: i64) -> Message {
     }
 }
 
+/// Waits for a turn's task: then the runner is free for a note of pictures made in the
+/// background that waited for it, and Nektar's look at them (see [`jobs`]). (Boxed: the look is
+/// a turn, watched in turn.)
+fn watch_turn(
+    app: Arc<App>,
+    turn: Arc<Turn>,
+    running: tokio::task::JoinHandle<()>,
+) -> futures_util::future::BoxFuture<'static, ()> {
+    Box::pin(async move {
+        if running.await.is_err() {
+            failed(&app, &turn).await;
+        }
+        jobs::post_waiting(app.clone()).await;
+    })
+}
+
 /// Ends a turn whose task panicked, its reply saved as failed, so the conversation isn't left
 /// answering.
-async fn failed_if_it_panics(app: Arc<App>, turn: Arc<Turn>, running: tokio::task::JoinHandle<()>) {
-    if running.await.is_ok() {
-        return;
-    }
+async fn failed(app: &Arc<App>, turn: &Turn) {
     let failed = "Error: Nektar failed while writing the reply.";
     if matches!(turn.kind, Kind::Compact | Kind::Summary) {
         turn.finish(End::failed(failed));
@@ -766,18 +817,23 @@ struct After {
     after: Option<usize>,
 }
 
-/// The turn's events as server-sent events, `id:` numbering each from 1, after the one the page
-/// last had; and the newest preview of a picture being made, with no `id:`, as it isn't one of
-/// them.
+/// The turn's events as server-sent events (see [`event_stream`]).
 async fn events(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
     Query(after): Query<After>,
     headers: HeaderMap,
 ) -> Response {
-    let Some(turn) = app.turns.get(&id) else {
-        return reply(StatusCode::NOT_FOUND, json!({"error": "No such turn."}));
-    };
+    match app.turns.get(&id) {
+        Some(turn) => event_stream(turn, after, &headers),
+        None => reply(StatusCode::NOT_FOUND, json!({"error": "No such turn."})),
+    }
+}
+
+/// A turn's events (or a job's) as server-sent events, `id:` numbering each from 1, after the
+/// one the page last had; and the newest preview of a picture being made, with no `id:`, as it
+/// isn't one of them.
+fn event_stream(turn: Arc<Turn>, after: After, headers: &HeaderMap) -> Response {
     let last = headers
         .get("last-event-id")
         .and_then(|v| v.to_str().ok())

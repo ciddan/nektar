@@ -546,7 +546,7 @@ pub fn skill_tool(skills: &[Skill]) -> Value {
         "type": "function",
         "function": {
             "name": SKILL_TOOL,
-            "description": "Load a skill's instructions. Call it before answering when one of the skills fits the request, then follow what it says.",
+            "description": "Load a skill's instructions, with the names of the files it carries. Call it before answering when one of the skills fits the request, then follow what it says yourself.",
             "parameters": {
                 "type": "object",
                 "properties": {"name": {"type": "string", "enum": names, "description": "the skill"}},
@@ -573,7 +573,11 @@ pub fn skills_system(skills: &[Skill]) -> String {
     format!(
         "You have skills: instructions for particular kinds of tasks. When the request fits one of them, \
          call {SKILL_TOOL} with its name before you answer, and follow its instructions. Use a skill \
-         only when it fits; for anything else, answer as usual.\n\nSkills:\n{}",
+         only when it fits; for anything else, answer as usual.\n\n\
+         A skill is instructions for you, not a service to send work to: {SKILL_TOOL} takes only \
+         the skill's name, and answers with its instructions and the names of the files it \
+         carries, which you can't know before. Then you do the work yourself, as they say. Load \
+         each skill you mean to follow, one that another skill names too.\n\nSkills:\n{}",
         lines.join("\n")
     )
 }
@@ -710,15 +714,26 @@ pub fn runs_text(m: &Message) -> String {
         .collect()
 }
 
+/// What the model is told of a picture it asked for in the background, at once: the same
+/// whatever became of it since, so the conversation's earlier messages read as they did, and the
+/// runner's cache of them holds. A note after says how it went (see `turns::jobs`).
+pub const QUEUED: &str = "Queued: ComfyUI makes the pictures in the background, and they come \
+    to the user in a minute or so. You haven't seen them, so don't describe them: you're told \
+    when they are done.";
+
 /// A reply's workflow runs that made pictures, as the model called them and what it was told:
 /// the slots as set, seed included, and each picture's label, to hand it to a workflow again.
+/// One made in the background, as it was queued.
 fn earlier_images(m: &Message) -> Vec<(Value, String)> {
     let made = made_pictures(m);
     list(m, "steps")
         .iter()
-        .filter(|s| s["kind"] == "image" && s["state"] == "ok")
+        .filter(|s| s["kind"] == "image" && (s["state"] == "ok" || s["background"] == true))
         .map(|s| {
             let args = json!({"skill": s["skill"], "file": s["file"], "slots": s["slots"]});
+            if s["background"] == true {
+                return (args, QUEUED.to_owned());
+            }
             let lines: Vec<String> = s["pictures"]
                 .as_array()
                 .into_iter()
@@ -790,30 +805,52 @@ pub fn skill_file_tool() -> Value {
 
 /// The tool that runs a loaded skill's ComfyUI workflow. Its shape never changes with the skills
 /// loaded: a tool list that changed partway through a turn would have the model read its whole
-/// prompt again.
-pub fn image_tool() -> Value {
-    json!({
-        "type": "function",
-        "function": {
-            "name": IMAGE_TOOL,
-            "description": "Make pictures with ComfyUI, by running a workflow that a skill you \
+/// prompt again. It changes with how ComfyUI shares the GPU: side by side, the pictures are made
+/// in the background unless the model waits for them; handing the GPU over, a call always waits.
+pub fn image_tool(background: bool) -> Value {
+    const WORKFLOW: &str = "Make pictures with ComfyUI, by running a workflow that a skill you \
                             have loaded carries: its list of files says which files are \
                             workflows, and what each slot takes. Give values only for the slots \
                             you mean to set: the others keep the workflow's own. A seed of -1 \
                             picks a random one. A slot that takes a picture takes one from this \
                             chat by its label, as \"picture 3f9a2c\": the user's, or one you \
-                            made. The pictures are shown to the user in your reply; you are told \
-                            their labels, seed and size.",
+                            made.";
+    let mut properties = json!({
+        "skill": {"type": "string", "description": "the skill's name"},
+        "file": {"type": "string", "description": "the workflow file's name"},
+        "slots": {
+            "type": "object",
+            "description": "a value for each slot to set, by the slot's name",
+        },
+    });
+    let description = if background {
+        properties["wait"] = json!({
+            "type": "boolean",
+            "description": "true: this reply waits for the pictures, only to go on from them",
+        });
+        format!(
+            "{WORKFLOW} ComfyUI makes them in the background while the chat goes on: the call \
+             answers at once, and you finish your reply without them. When they are done they \
+             are shown to the user with your reply, and a note brings them to you, with their \
+             labels and seed, to see and comment on then. So you needn't wait to show them, and \
+             don't describe them before you've seen them. Make several in the same round, as \
+             parallel calls. Set wait only when this reply can't go on without them: to make \
+             the next picture from one of them, or to hand one to another workflow."
+        )
+    } else {
+        format!(
+            "{WORKFLOW} The call waits for them: they are shown to the user in your reply, and \
+             you are told their labels, seed and size."
+        )
+    };
+    json!({
+        "type": "function",
+        "function": {
+            "name": IMAGE_TOOL,
+            "description": description,
             "parameters": {
                 "type": "object",
-                "properties": {
-                    "skill": {"type": "string", "description": "the skill's name"},
-                    "file": {"type": "string", "description": "the workflow file's name"},
-                    "slots": {
-                        "type": "object",
-                        "description": "a value for each slot to set, by the slot's name",
-                    },
-                },
+                "properties": properties,
                 "required": ["skill", "file"],
             },
         },
@@ -936,6 +973,33 @@ pub fn used_skill(skill: &UsedSkill, chosen: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_side_by_side_are_offered_in_the_background_and_handed_over_always_wait() {
+        let side_by_side = image_tool(true);
+        let function = &side_by_side["function"];
+        let description = function["description"].as_str().unwrap();
+        assert!(
+            description.contains("ComfyUI makes them in the background"),
+            "{description}"
+        );
+        assert!(description.contains("Set wait only when"), "{description}");
+        assert_eq!(
+            function["parameters"]["properties"]["wait"]["type"],
+            "boolean"
+        );
+
+        let handed_over = image_tool(false);
+        let function = &handed_over["function"];
+        let description = function["description"].as_str().unwrap();
+        assert!(description.ends_with("The call waits for them: they are shown to the user in your reply, and you are told their labels, seed and size."), "{description}");
+        assert!(!description.contains("background"), "{description}");
+        assert_eq!(function["parameters"]["properties"]["wait"], Value::Null);
+        // what both make pictures with is described the same
+        let start =
+            |tool: &Value| tool["function"]["description"].as_str().unwrap()[..200].to_owned();
+        assert_eq!(start(&side_by_side), start(&handed_over));
+    }
 
     fn message(role: &str, content: &str, body: Value) -> Message {
         Message {

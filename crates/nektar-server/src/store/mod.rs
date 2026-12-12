@@ -184,6 +184,32 @@ impl Store {
         Ok(())
     }
 
+    /// Each model's sampling settings (see [`crate::sampling`]).
+    pub fn sampling(&self) -> Result<crate::sampling::ByModel> {
+        let value: Option<String> = self
+            .connect()?
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'sampling'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(value
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?
+            .unwrap_or_default())
+    }
+
+    pub fn save_sampling(&self, by_model: &crate::sampling::ByModel) -> Result<()> {
+        self.connect()?.execute(
+            "INSERT INTO settings (key, value) VALUES ('sampling', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [serde_json::to_string(by_model)?],
+        )?;
+        Ok(())
+    }
+
     pub fn save_settings(&self, settings: Map<String, Value>) -> Result<()> {
         self.connect()?.execute(
             "INSERT INTO settings (key, value) VALUES ('page', ?1)
@@ -197,6 +223,23 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_model_s_sampling_settings_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        assert!(store.sampling().unwrap().is_empty());
+        let gemma = crate::sampling::Sampling {
+            temperature: Some(1.0),
+            top_k: Some(64),
+            top_p: Some(0.95),
+            ..Default::default()
+        };
+        let by_model = crate::sampling::ByModel::from([("gemma-4".to_owned(), gemma)]);
+        store.save_sampling(&by_model).unwrap();
+        let reopened = Store::open(dir.path()).unwrap();
+        assert_eq!(reopened.sampling().unwrap(), by_model);
+    }
 
     #[test]
     fn the_search_providers_turned_off_are_kept() {

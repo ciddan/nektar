@@ -102,9 +102,14 @@ Each model has **Run options** under its row:
   one of them;
 - speculative decoding with its draft model, off by default. With Gemma 4's MTP draft, a short
   code reply came at 35 tokens a second here, against 15–18 without; prose gains little;
-- extra arguments: any other `llama-server` option, such as `--temp 0.6`. Nektar checks them
+- extra arguments: any other `llama-server` option, such as `--mlock`. Nektar checks them
   against what `llama-server --help` lists, as a preset with an option llama.cpp doesn't know
   stops the router, and refuses those it sets itself.
+
+Sampling (temperature, top-k, top-p, min-p, repetition penalty) is set in Settings → Model, for
+the chosen model, rather than here: Nektar sends it with each request, so a change needs no
+reload. A sampling option among the extra arguments, such as `--temp 0.6`, still works, as
+llama-server's default for the fields a request leaves out.
 
 They are kept in the model's `model.json`. After a model is added or removed, or its options
 change, Nektar has the router read its presets again (`GET /models?reload=1`, in llama.cpp

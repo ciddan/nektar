@@ -21,6 +21,7 @@
   import { NO_RUNNER, engine, readsImages, refresh } from './engine.svelte'
   import Icon from './Icon.svelte'
   import Mascot from './mascot/Mascot.svelte'
+  import PictureJobs from './PictureJobs.svelte'
   import { settings } from './settings.svelte'
   import { findSkill, usableSkills } from './skills.svelte'
 
@@ -191,6 +192,7 @@
 
 <div class="dock">
   <AttachChips />
+  <PictureJobs />
   <div class="composer-wrap">
     {#if settings.mascot}<Mascot />{/if}
     {@render above?.()}

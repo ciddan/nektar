@@ -1,12 +1,12 @@
-// LaTeX to MathML, drawn by the browser itself: carried over unchanged from colibri's page
-// (ui/index.html, Apache-2.0). Plain JS on purpose: its types are in math.d.ts.
+// LaTeX to MathML, drawn by the browser itself: carried over from colibri's page (ui/index.html,
+// Apache-2.0), where only the cutting of formulas out of the text was left behind (markdown-math.ts
+// finds them now). Plain JS on purpose: its types are in math.d.ts.
 import { esc } from './util'
 
 /* ================================================= math: LaTeX to MathML, drawn by the browser itself
-   Models write math as LaTeX. Each formula is cut out of the text before the markdown escapes it,
-   turned into MathML here and put back last, so the escaping of the page is unchanged. Every
-   character of a formula goes through esc(); an attribute is never taken from the text but for a
-   color name that passes a pattern. A formula this cannot read stays as the text it was. */
+   Models write math as LaTeX. The markdown parser hands each formula here, to be turned into
+   MathML. Every character of a formula goes through esc(); an attribute is never taken from the
+   text but for a color name that passes a pattern. A formula this cannot read stays as the text it was. */
 const TEXT_SYMS=s=>{const o={};const a=s.trim().split(/\s+/);for(let k=0;k<a.length;k+=2)o[a[k]]=a[k+1];return o};
 const TX={
   greek:TEXT_SYMS('alpha α beta β gamma γ delta δ epsilon ϵ varepsilon ε zeta ζ eta η theta θ vartheta ϑ iota ι kappa κ varkappa ϰ lambda λ mu μ nu ν xi ξ omicron ο pi π varpi ϖ rho ρ varrho ϱ sigma σ varsigma ς tau τ upsilon υ phi ϕ varphi φ chi χ psi ψ omega ω digamma ϝ'),
@@ -287,37 +287,8 @@ function texMath(src){let i=0,depth=0,font='';const n=src.length,E=esc;
   return table(rs,rs.some(r=>r.cells.length>1)?'aligned':'gathered')}
 
 const MATH_CACHE=new Map();
-function texToMathML(src,display){const key=(display?'D':'I')+src;if(MATH_CACHE.has(key))return MATH_CACHE.get(key);
+export function texToMathML(src,display){const key=(display?'D':'I')+src;if(MATH_CACHE.has(key))return MATH_CACHE.get(key);
   let h=null;if(src.trim()&&src.length<=20000){try{const body=texMath(src);
     h=`<math${display?' display="block"':''}><semantics>${body.startsWith('<mrow>')?body:`<mrow>${body}</mrow>`}<annotation encoding="application/x-tex">${esc(src.trim())}</annotation></semantics></math>`;
     if(display)h=`<span class="mathblock">${h}</span>`}catch(e){h=null}}
   if(MATH_CACHE.size>500)MATH_CACHE.clear();MATH_CACHE.set(key,h);return h}
-
-/* Cut the formulas out of a markdown block: $$..$$ and \[..\] as display math, $..$ and \(..\)
-   inline, a bare \begin{align}..\end{align} (and equation, gather, multline) as display math.
-   An inline $ follows Pandoc: a non-space right after the opening $, a non-space right before the
-   closing one, and no digit right after it, so "$5 and $10" stays text. `Code` and the address
-   of a [link](https://...) are left alone, \$ is a dollar. Each formula leaves a mark of two control characters the escaping keeps. */
-export function mathCut(text){if(!/[$\\]/.test(text))return {s:text,list:[]};
-  text=text.replace(/[\u0002\u0003]/g,'');let out='',i=0;const list=[],n=text.length;
-  const put=(src,disp,rawText)=>{const h=texToMathML(src,disp);if(h==null){out+=rawText;return}list.push(h);out+='\u0002'+(list.length-1)+'\u0003'};
-  while(i<n){const c=text[i];
-    if(c==='`'){const j=text.indexOf('`',i+1);if(j<0){out+=text.slice(i);break}out+=text.slice(i,j+1);i=j+1;continue}
-    if(c===']'&&text[i+1]==='('){const m=/^\]\(https?:\/\/[^)\s]+\)/.exec(text.slice(i,i+2100));if(m){out+=m[0];i+=m[0].length;continue}}
-    if(c==='\\'){const d=text[i+1];
-      if(d==='$'){out+='$';i+=2;continue}
-      if(d==='('||d==='['){const close=d==='('?'\\)':'\\]',j=text.indexOf(close,i+2);
-        if(j>=0&&(d==='['||!text.slice(i+2,j).includes('\n\n'))){put(text.slice(i+2,j),d==='[',text.slice(i,j+2));i=j+2;continue}}
-      if(d==='b'){const m=/^\\begin\{(equation|align|gather|multline|eqnarray|alignat)(\*?)\}/.exec(text.slice(i,i+30));
-        if(m){const end=`\\end{${m[1]}${m[2]}}`,j=text.indexOf(end,i);if(j>=0){const s=text.slice(i,j+end.length);put(s,true,s);i=j+end.length;continue}}}
-      out+=c+(d||'');i+=d?2:1;continue}
-    if(c==='$'){
-      if(text[i+1]==='$'){const j=text.indexOf('$$',i+2);if(j>i+2){put(text.slice(i+2,j),true,text.slice(i,j+2));i=j+2;continue}out+='$$';i+=2;continue}
-      const nx=text[i+1];
-      if(nx&&!/\s/.test(nx)){let j=i+1;const par=text.indexOf('\n\n',i),tick=text.indexOf('`',i),end=Math.min(par<0?n:par,tick<0?n:tick);
-        while((j=text.indexOf('$',j))>0&&text[j-1]==='\\')j++;
-        if(j>i+1&&j<end&&!/\s/.test(text[j-1])&&!/[0-9]/.test(text[j+1]||'')){put(text.slice(i+1,j),false,text.slice(i,j+1));i=j+1;continue}}
-      out+=c;i++;continue}
-    out+=c;i++}
-  return {s:out,list}}
-export const mathPut=(html,list)=>list.length?html.replace(/\u0002(\d+)\u0003/g,(m,k)=>list[+k]||''):html;

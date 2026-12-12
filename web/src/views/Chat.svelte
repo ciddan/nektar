@@ -10,6 +10,7 @@
   import ForkDialog from '../lib/ForkDialog.svelte'
   import Icon from '../lib/Icon.svelte'
   import Lightbox from '../lib/Lightbox.svelte'
+  import PictureNote from '../lib/PictureNote.svelte'
   import ModelMenu from '../lib/ModelMenu.svelte'
   import PromptPicker from '../lib/PromptPicker.svelte'
   import { settings } from '../lib/settings.svelte'
@@ -105,7 +106,13 @@
     {#if store.loading}<p role="status">Loading conversation…</p>{/if}
     {#each messages as m, i (m.id)}
       {#if m.summary}<SummaryDivider summary={m.summary} />{/if}
-      {#if m.role === 'user'}
+      {#if m.event}
+        <PictureNote
+          note={m}
+          asked={messages.find((n) => n.id === m.about)}
+          onenlarge={(images, index) => (enlarged = { images, index })}
+        />
+      {:else if m.role === 'user'}
         <UserMessage
           msg={m}
           siblings={siblingsOf(m)}

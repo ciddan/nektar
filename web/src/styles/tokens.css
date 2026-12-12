@@ -7,6 +7,18 @@
   --dur: 160ms;
   --nav-w: 272px;
   --rail: 62px;
+  /* code highlighting (highlight.ts): code blocks are dark in both themes, so one set serves
+     both; each is 5.5:1 or more against either theme's --code-bg, comments the quietest */
+  --hl-keyword: #b3b1ff;
+  --hl-string: #8fd9a8;
+  --hl-number: #ff9a5c;
+  --hl-comment: #8b92a0;
+  --hl-title: #7fcdf5;
+  --hl-type: #f8c96a;
+  --hl-attr: #f0a6c8;
+  --hl-meta: #c3c8d2;
+  --hl-add: #4ad08a;
+  --hl-del: #ff7a88;
 }
 [data-theme='dark'] {
   --bg: #111318;

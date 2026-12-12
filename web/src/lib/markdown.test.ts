@@ -1,10 +1,27 @@
-// What mdBlock writes is put into the page as HTML ({@html}), so what a model or a web page can
-// make it write is the page's defence against script injection. These tests read its output as
-// a browser would (parse5 follows the HTML standard's parsing) and check that it holds nothing
+// What markdown.ts writes is put into the page as HTML ({@html}), so what a model or a web page
+// can make it write is the page's defence against script injection. These tests read its output
+// as a browser would (parse5 follows the HTML standard's parsing) and check that it holds nothing
 // but the elements and attributes the renderer writes itself.
 import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5'
 import { describe, expect, test } from 'vitest'
-import { isHtmlPage, mdBlock, splitFences, type Source } from './markdown'
+import { highlight } from './highlight'
+import { codeBlocks, isHtmlPage, renderMarkdown, segments, type Source } from './markdown'
+
+/** What a message shows of `text` as HTML: the Markdown between its code blocks, which
+ * Markdown.svelte draws as CodeBlocks. */
+const prose = (text: string, sources: Source[] | null = null) =>
+  segments(text, sources)
+    .map((seg) => (seg.kind === 'prose' ? seg.html : ''))
+    .join('')
+
+/** The same on one line, as the tests below spell it. */
+const mdBlock = (text: string, sources: Source[] | null = null) =>
+  prose(text, sources).replaceAll('\n', '')
+
+/** All the HTML the page makes of `text`: a message's prose, and a reasoning's whole text, its
+ * code blocks drawn too. */
+const written = (text: string, sources: Source[] | null = null) =>
+  prose(text, sources) + renderMarkdown(text)
 
 type Node = DefaultTreeAdapterTypes.ChildNode
 type Element = DefaultTreeAdapterTypes.Element
@@ -15,9 +32,13 @@ const MATHML = 'http://www.w3.org/1998/Math/MathML'
 const HTML_ELEMENTS: Record<string, string[]> = {
   p: [],
   br: [],
+  hr: [],
   strong: [],
   em: [],
+  s: [],
+  blockquote: [],
   code: ['class'],
+  pre: [],
   a: ['href', 'target', 'rel', 'class', 'title'],
   ul: [],
   ol: ['start'],
@@ -31,9 +52,10 @@ const HTML_ELEMENTS: Record<string, string[]> = {
   thead: [],
   tbody: [],
   tr: [],
-  th: [],
-  td: [],
-  // a displayed formula's wrapper
+  // a column's alignment
+  th: ['style'],
+  td: ['style'],
+  // a displayed formula's wrapper, a code block's language, and highlighted code's tokens
   span: ['class'],
 }
 
@@ -60,9 +82,14 @@ const CLASSES = new Set([
   'mdh',
   'tablewrap',
   'table mdtable',
+  'codeblock',
+  'codehead',
   'mathblock',
   'mathunk',
 ])
+/** A highlighted token's class, as highlight.js writes it: "hljs-title function_", and
+ * "language-javascript" around a language inside another. */
+const TOKEN_CLASS = /^(hljs-[a-z_-]+( [a-z_-]+_)*|language-[a-z0-9_-]+)$/
 
 /** What is wrong with one element, if anything. */
 function fault(element: Element): string | null {
@@ -74,9 +101,12 @@ function fault(element: Element): string | null {
   if (!allowed) return `<${tagName}> is not an element the renderer writes`
   for (const { name, value } of attrs) {
     if (!allowed.has(name)) return `<${tagName} ${name}> is not an attribute the renderer writes`
-    if (name === 'href' && value !== '#' && !/^https?:\/\//i.test(value))
+    if (name === 'href' && value !== '#' && !/^(https?:|mailto:)/i.test(value))
       return `a link to ${value}`
-    if (name === 'class' && !CLASSES.has(value)) return `class="${value}"`
+    if (name === 'class' && !CLASSES.has(value) && !(tagName === 'span' && TOKEN_CLASS.test(value)))
+      return `class="${value}"`
+    if (!inMath && name === 'style' && !/^text-align:(left|right|center)$/.test(value))
+      return `style="${value}"`
     if (name === 'target' && value !== '_blank') return `target="${value}"`
     if (name === 'rel' && value !== 'noopener') return `rel="${value}"`
     if (name === 'start' && !/^\d{1,9}$/.test(value)) return `start="${value}"`
@@ -128,6 +158,10 @@ describe('the checker itself', () => {
     ['<math><annotation-xml encoding="text/html"><p>x</p></annotation-xml></math>', 'annotation'],
     ['<svg><script>alert(1)</script></svg>', '<svg>'],
     ['<code class="evil">a</code>', 'class="evil"'],
+    ['<code class="hljs-keyword">a</code>', 'class="hljs-keyword"'],
+    ['<span class="hljs-keyword evil">a</span>', 'class="hljs-keyword evil"'],
+    ['<td style="background:url(https://example.com/x)">a</td>', 'style="background'],
+    ['<img src="https://example.com/x.png">', '<img>'],
   ])('finds what is wrong with %s', (html, wrong) => {
     expect(faults(html).join('\n')).toContain(wrong)
   })
@@ -137,6 +171,9 @@ describe('the checker itself', () => {
       faults('<p>a <a href="https://example.com" target="_blank" rel="noopener">b</a></p>'),
     ).toEqual([])
     expect(faults('<math display="block"><mrow><mi>x</mi></mrow></math>')).toEqual([])
+    expect(
+      faults('<span class="hljs-title function_">a</span><td style="text-align:right">1</td>'),
+    ).toEqual([])
   })
 })
 
@@ -155,7 +192,29 @@ const HOSTILE = [
   '| <img src=x onerror=alert(1)> | b |\n|---|---|\n| <script>alert(1)</script> | d |',
   '`<img src=x onerror=alert(1)>`',
   '**<img src=x onerror=alert(1)>** and *<svg onload=alert(1)>*',
-  // links: only http and https, and nothing in the address ends the attribute
+  '> <img src=x onerror=alert(1)>',
+  '~~<img src=x onerror=alert(1)>~~',
+  '&#x3C;script&#x3E;alert(1)&#x3C;/script&#x3E;',
+  '| a | b |\n|:-:|--:|\n| <svg onload=alert(1)> | d |',
+  // pictures aren't fetched: one is a link to it, if its address is one
+  '![x](https://example.com/x.png)',
+  '![x](javascript:alert(1))',
+  '![<img src=x onerror=alert(1)>](https://example.com/x.png "\\"><script>alert(1)</script>")',
+  // code blocks: the language is a fence's own text, and so is the code
+  '```"><img src=x onerror=alert(1)>\n<script>alert(1)</script>\n```',
+  '```html\n</code></pre><script>alert(1)</script>\n```',
+  '- a\n  ```js"onmouseover="alert(1)\n  </code><img src=x onerror=alert(1)>\n  ```',
+  '> ```<script>\n> <svg onload=alert(1)>',
+  '~~~html onclick=alert(1)\n<img src=x onerror=alert(1)>',
+  // links: only http, https and mailto, and nothing in the address ends the attribute
+  '<javascript:alert(1)>',
+  '<https://example.com/"onmouseover="alert(1)>',
+  'https://example.com/"><img src=x onerror=alert(1)>',
+  'mailto:a@example.com"><img src=x onerror=alert(1)>',
+  '[a][b]\n\n[b]: javascript:alert(1)',
+  '[a][b]\n\n[b]: https://example.com/ "\\"><img src=x onerror=alert(1)>"',
+  '[click](https://example.com "\\" onmouseover=\\"alert(1)")',
+  "[click](https://example.com '\"><script>alert(1)</script>')",
   '[click](javascript:alert(1))',
   '[click](JaVaScRiPt:alert(1))',
   '[click](data:text/html,<script>alert(1)</script>)',
@@ -203,10 +262,7 @@ const HOSTILE = [
   '$\\begin{matrix} a & b$',
   '$\\undefinedcommand{<script>alert(1)</script>}$',
   '$' + '{'.repeat(300) + 'x' + '}'.repeat(300) + '$',
-  // the marks formulas leave in the text while it is escaped can't be written by hand
-  '\u00020\u0003 $x$ \u00021\u0003 <script>alert(1)</script>',
-  '\u00020\u0003<img src=x onerror=alert(1)>',
-  '[click](https://example.com/\u00020\u0003) $x" onclick="alert(1)$',
+  '[click](https://example.com/) $x" onclick="alert(1)$',
   '[$x$](https://example.com/$y$)',
   '`$x$` and $`<img src=x onerror=alert(1)>`$',
 ]
@@ -218,17 +274,17 @@ const SOURCES: Source[] = [
   { url: 'data:text/html,<script>alert(1)</script>' },
 ]
 
-describe('what mdBlock writes holds only what the renderer writes', () => {
+describe('what markdown.ts writes holds only what the renderer writes', () => {
   test.each(HOSTILE)('%j', (text) => {
-    expect(faults(mdBlock(text))).toEqual([])
-    expect(faults(mdBlock(text + ' [1] [2, 3] [1,2]', SOURCES))).toEqual([])
+    expect(faults(written(text))).toEqual([])
+    expect(faults(written(text + ' [1] [2, 3] [1,2]', SOURCES))).toEqual([])
   })
 
   test('at every point of a reply as it is written', () => {
     for (const text of HOSTILE) {
       for (let end = 1; end < text.length; end++) {
         const part = text.slice(0, end)
-        expect(faults(mdBlock(part, SOURCES)), JSON.stringify(part)).toEqual([])
+        expect(faults(written(part, SOURCES)), JSON.stringify(part)).toEqual([])
       }
     }
   })
@@ -239,7 +295,23 @@ describe('what mdBlock writes holds only what the renderer writes', () => {
       ['\n\n', '](', 'https://example.com/', 'javascript:', '$$', '\\(', '\\)', '\\[', '\\]'],
       ['\\color{', '\\text{', '\\begin{array}{', '\\end{array}', '\\frac', '\\left', '\\right'],
       ['<script>', '<img src=x onerror=alert(1)>', ' onclick="alert(1)"', '\u0002', '0\u0003'],
-      ['x', '1', '1. ', '- ', '# ', '| a | b |', '[1]', '**', 'red'],
+      [
+        'x',
+        '1',
+        '1. ',
+        '- ',
+        '# ',
+        '| a | b |',
+        '[1]',
+        '**',
+        'red',
+        '> ',
+        '~~',
+        '![',
+        '```',
+        '~~~',
+      ],
+      ['|---|:-:|', '[b]: ', 'mailto:', '<https://example.com/', '&#x3C;', '    ', '\n```html\n'],
     ].flat()
     // the same pieces each run: a failure can be run again
     let seed = 20261211
@@ -249,7 +321,7 @@ describe('what mdBlock writes holds only what the renderer writes', () => {
     }
     for (let run = 0; run < 3000; run++) {
       const text = Array.from({ length: 2 + next(14) }, () => pieces[next(pieces.length)]).join('')
-      expect(faults(mdBlock(text, SOURCES)), JSON.stringify(text)).toEqual([])
+      expect(faults(written(text, SOURCES)), JSON.stringify(text)).toEqual([])
     }
   })
 
@@ -257,6 +329,30 @@ describe('what mdBlock writes holds only what the renderer writes', () => {
     const text = '<img src=x onerror=alert(1)> & "quotes" \'too\''
     expect(shown(mdBlock(text))).toBe(text)
     expect(shown(mdBlock('`<b>` and [<i>](https://example.com)'))).toBe('<b> and <i>')
+    // and code is shown as code, under its language
+    expect(shown(renderMarkdown('```html\n<script>alert(1)</script>\n```'))).toBe(
+      'html<script>alert(1)</script>\n\n',
+    )
+  })
+
+  test('highlighted code is the code, in spans', () => {
+    const code = [
+      ['html', '<img src=x onerror=alert(1)><script>alert("</script>")</script>'],
+      ['js', 'const a = "</code><img src=x onerror=alert(1)>" // <script>alert(1)</script>'],
+      ['markdown', '# <svg onload=alert(1)>\n[a](javascript:alert(1)) <b onclick="x()">'],
+      ['bash', 'echo "<img src=x onerror=alert(1)>" && cat <<EOF\n</span><script>\nEOF'],
+      ['svelte', '<script>alert(1)</script>{@html "<img src=x onerror=alert(1)>"}'],
+    ] as const
+    for (const [lang, text] of code) {
+      const html = highlight(text, lang)
+      expect(html, lang).not.toBeNull()
+      expect(html, lang).toContain('<span class="hljs-')
+      expect(faults(`<pre><code>${html}</code></pre>`), lang).toEqual([])
+      expect(shown(html!), lang).toBe(text)
+    }
+    // a language it doesn't know, or none, is not highlighted: the page shows the text
+    expect(highlight('<script>', 'nosuchlanguage')).toBeNull()
+    expect(highlight('<script>', '')).toBeNull()
   })
 
   test('a source that is no web address links nowhere', () => {
@@ -277,46 +373,71 @@ describe('markdown', () => {
   })
 
   test('headings start at the third level, under the page’s own', () => {
-    expect(mdBlock('# A\n## B\n#### D')).toBe(
-      '<h3 class="mdh">A</h3><h4 class="mdh">B</h4><h6 class="mdh">D</h6>',
+    expect(mdBlock('# A\n## B\n#### D\n###### F')).toBe(
+      '<h3 class="mdh">A</h3><h4 class="mdh">B</h4><h6 class="mdh">D</h6><h6 class="mdh">F</h6>',
     )
-    // five marks are no heading, nor is a mark without a space
-    expect(mdBlock('##### E')).toBe('<p>##### E</p>')
+    // a mark without a space is no heading
     expect(mdBlock('#hash')).toBe('<p>#hash</p>')
   })
 
-  test('inline code, bold, italics and links', () => {
-    expect(mdBlock('`code` **bold** *it* [a link](https://example.com/a?b=1&c=2)')).toBe(
-      '<p><code class="inl">code</code> <strong>bold</strong> <em>it</em> ' +
+  test('inline code, bold, italics, struck text and links', () => {
+    expect(mdBlock('`code` **bold** *it* ~~no~~ [a link](https://example.com/a?b=1&c=2)')).toBe(
+      '<p><code class="inl">code</code> <strong>bold</strong> <em>it</em> <s>no</s> ' +
         '<a href="https://example.com/a?b=1&amp;c=2" target="_blank" rel="noopener">a link</a></p>',
     )
     // a star with a space after it is a star
     expect(mdBlock('2 * 3 * 4')).toBe('<p>2 * 3 * 4</p>')
-    // only a web address is a link
+    // only a web address, or one for mail, is a link
     expect(mdBlock('[a](ftp://example.com) [b](/local) [c](mailto:a@example.com)')).toBe(
-      '<p>[a](ftp://example.com) [b](/local) [c](mailto:a@example.com)</p>',
+      '<p>[a](ftp://example.com) [b](/local) ' +
+        '<a href="mailto:a@example.com" target="_blank" rel="noopener">c</a></p>',
     )
   })
 
-  test('bulleted lists, past blank lines between items', () => {
-    expect(mdBlock('- a\n* b\n\n- c\n\nafter')).toBe(
-      '<ul><li>a</li><li>b</li><li>c</li></ul><p>after</p>',
+  test('a web address is a link when it is written with its scheme', () => {
+    expect(mdBlock('see https://example.com/a and main.rs')).toBe(
+      '<p>see <a href="https://example.com/a" target="_blank" rel="noopener">' +
+        'https://example.com/a</a> and main.rs</p>',
     )
+  })
+
+  test('a picture is a link to it, and isn’t fetched', () => {
+    expect(mdBlock('![a fox](https://example.com/fox.png)')).toBe(
+      '<p>!<a href="https://example.com/fox.png" target="_blank" rel="noopener">a fox</a></p>',
+    )
+  })
+
+  test('indented text stays text, and a quote is a quote', () => {
+    expect(mdBlock('    let a = 1')).toBe('<p>let a = 1</p>')
+    expect(mdBlock('> said')).toBe('<blockquote><p>said</p></blockquote>')
+  })
+
+  test('bulleted lists', () => {
+    expect(mdBlock('- a\n- b\n\nafter')).toBe('<ul><li>a</li><li>b</li></ul><p>after</p>')
   })
 
   test('numbered lists, which count on from where they start', () => {
-    expect(mdBlock('1. a\n2) b')).toBe('<ol><li>a</li><li>b</li></ol>')
+    expect(mdBlock('1. a\n2. b')).toBe('<ol><li>a</li><li>b</li></ol>')
     expect(mdBlock('3. c\n4. d')).toBe('<ol start="3"><li>c</li><li>d</li></ol>')
     expect(mdBlock('- a\n1. b')).toBe('<ul><li>a</li></ul><ol><li>b</li></ol>')
     // a number too long to be an item's is text
     expect(mdBlock('1234567890. x')).toBe('<p>1234567890. x</p>')
   })
 
-  test('tables, without their rule line', () => {
+  test('tables, without their rule line, which aligns the columns', () => {
     expect(mdBlock('| a | b |\n|---|:--|\n| 1 | **2** |')).toBe(
       '<div class="tablewrap"><table class="table mdtable">' +
-        '<thead><tr><th>a</th><th>b</th></tr></thead>' +
-        '<tbody><tr><td>1</td><td><strong>2</strong></td></tr></tbody></table></div>',
+        '<thead><tr><th>a</th><th style="text-align:left">b</th></tr></thead>' +
+        '<tbody><tr><td>1</td><td style="text-align:left"><strong>2</strong></td></tr></tbody>' +
+        '</table></div>',
+    )
+  })
+
+  test('a code block in a list is drawn where it is, under its language', () => {
+    // (a language the highlighter doesn't know, so the code is the same before it has loaded)
+    expect(mdBlock('- so:\n  ```Mermaid title\n  graph TD\n  ```')).toBe(
+      '<ul><li>so:<div class="codeblock"><div class="codehead"><span>mermaid</span></div>' +
+        '<pre><code>graph TD</code></pre></div></li></ul>',
     )
   })
 
@@ -333,7 +454,10 @@ describe('markdown', () => {
 
   test('formulas become MathML, and money stays money', () => {
     expect(mdBlock('$x^2$')).toMatch(/^<p><math><semantics>.*<msup>.*<\/semantics><\/math><\/p>$/)
-    expect(mdBlock('$$x$$')).toMatch(/^<p><span class="mathblock"><math display="block">/)
+    expect(mdBlock('$$x$$')).toMatch(/^<span class="mathblock"><math display="block">/)
+    expect(mdBlock('so $$x$$ it is')).toMatch(
+      /^<p>so <span class="mathblock"><math display="block">/,
+    )
     expect(mdBlock('\\(x\\) and \\[y\\]')).toMatch(/<math>.*<math display="block">/)
     expect(mdBlock('It costs $5 and $10.')).toBe('<p>It costs $5 and $10.</p>')
     expect(mdBlock('\\$5')).toBe('<p>$5</p>')
@@ -359,33 +483,35 @@ describe('markdown', () => {
 
 describe('fenced code blocks', () => {
   test('split a reply into prose and code', () => {
-    expect(splitFences('before\n```JS title\nlet a\n```\nafter')).toEqual([
-      { kind: 'prose', text: 'before\n', lang: '', closed: true },
+    expect(segments('before\n```JS title\nlet a\n```\nafter')).toEqual([
+      { kind: 'prose', html: '<p>before</p>\n' },
       { kind: 'code', text: 'let a\n', lang: 'js', closed: true },
-      { kind: 'prose', text: '\nafter', lang: '', closed: true },
+      { kind: 'prose', html: '<p>after</p>\n' },
     ])
-    expect(splitFences('just prose')).toEqual([
-      { kind: 'prose', text: 'just prose', lang: '', closed: true },
-    ])
-    expect(splitFences('')).toEqual([])
+    expect(segments('just prose')).toEqual([{ kind: 'prose', html: '<p>just prose</p>\n' }])
+    expect(segments('')).toEqual([])
   })
 
   test('one still being written runs to the end', () => {
-    expect(splitFences('a\n```py\nprint(1)\n``')).toEqual([
-      { kind: 'prose', text: 'a\n', lang: '', closed: true },
+    expect(segments('a\n```py\nprint(1)\n``')).toEqual([
+      { kind: 'prose', html: '<p>a</p>\n' },
       { kind: 'code', text: 'print(1)\n``', lang: 'py', closed: false },
+    ])
+    expect(codeBlocks('```py\nprint(1)\n```\n```\n')).toEqual([
+      { kind: 'code', text: 'print(1)\n', lang: 'py', closed: true },
+      { kind: 'code', text: '', lang: '', closed: false },
     ])
   })
 
   test('a whole HTML page can be previewed once its block has closed', () => {
-    const [page] = splitFences('```html\n<p>hi</p>\n```')
+    const [page] = codeBlocks('```html\n<p>hi</p>\n```')
     expect(isHtmlPage(page!)).toBe(true)
-    const [unnamed] = splitFences('```\n<!DOCTYPE html><html></html>\n```')
+    const [unnamed] = codeBlocks('```\n<!DOCTYPE html><html></html>\n```')
     expect(isHtmlPage(unnamed!)).toBe(true)
-    const [writing] = splitFences('```html\n<p>hi')
+    const [writing] = codeBlocks('```html\n<p>hi')
     expect(isHtmlPage(writing!)).toBe(false)
-    const [script] = splitFences('```js\nlet a\n```')
+    const [script] = codeBlocks('```js\nlet a\n```')
     expect(isHtmlPage(script!)).toBe(false)
-    expect(isHtmlPage({ kind: 'prose', text: '<html>', lang: '', closed: true })).toBe(false)
+    expect(isHtmlPage({ kind: 'prose', html: '<html>' })).toBe(false)
   })
 })

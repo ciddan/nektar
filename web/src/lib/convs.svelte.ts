@@ -16,6 +16,7 @@ import { settings } from './settings.svelte'
 import {
   getConversation,
   getConversations,
+  markRead,
   postFork,
   putConversation,
   putMessage,
@@ -97,6 +98,13 @@ export interface Msg {
   skills?: UsedSkill[]
   /** when its text was last edited, in milliseconds */
   edited?: number
+  /** A note from Nektar, not the user: pictures made in the background are done ("picture"). The
+   * model reads it; the page shows it as a line of its own. */
+  event?: 'picture'
+  /** the note's: the reply that asked for the pictures, its step, and how it went */
+  about?: string
+  step?: number
+  state?: 'ok' | 'err' | 'stopped'
 }
 
 export interface ConvSummary {
@@ -107,6 +115,8 @@ export interface ConvSummary {
   promptId: string | null
   /** in the server's list: whether it has a draft (drafts.svelte.ts) */
   draft?: boolean
+  /** in the server's list: something happened in it while no page showed it */
+  unread?: boolean
 }
 
 export interface Conv extends ConvSummary {
@@ -152,7 +162,7 @@ function splitBranch(all: Msg[], leaf: string | null | undefined) {
 }
 
 /** The page's conversation from the server's. */
-function fromStored({ leaf, messages, ...summary }: StoredConv): Conv {
+export function fromStored({ leaf, messages, ...summary }: StoredConv): Conv {
   return { ...summary, ...splitBranch(messages, leaf) }
 }
 
@@ -257,6 +267,14 @@ export function newConv(): Conv {
   return store.cur
 }
 
+/** The conversation is shown: what happened in it while it wasn't is read. */
+function readNow(id: string) {
+  const listed = store.convs.find((c) => c.id === id)
+  if (!listed?.unread) return
+  listed.unread = false
+  void markRead(id).catch(() => {})
+}
+
 export async function openConv(id: string) {
   const request = ++openRequest
   store.loading = false
@@ -265,9 +283,11 @@ export async function openConv(id: string) {
   const here = store.answering?.id === id ? store.answering : pending.get(id)
   if (here) {
     store.cur = here
+    readNow(id)
     return
   }
   store.loading = true
+  readNow(id)
   try {
     const conv = fromStored(await getConversation(id))
     if (request === openRequest && !deleting.has(id)) {

@@ -323,6 +323,28 @@ export async function cancelLlamaPull(id: string): Promise<void> {
 export const setLlamaOptions = (id: string, options: LlamaRunOptions) =>
   postJson<{ model: LlamaModel }>('/llama/models/options', { id, ...options })
 
+// ---- each model's sampling settings (/models/sampling)
+
+/** A model's sampling settings; one left out keeps its runner's default. */
+export interface Sampling {
+  temperature?: number
+  top_k?: number
+  top_p?: number
+  min_p?: number
+  repetition_penalty?: number
+}
+
+export interface SamplingListing {
+  /** by model id: only the models that have settings */
+  models: Record<string, Sampling>
+}
+
+export const modelSampling = () => getJson<SamplingListing>('/models/sampling')
+
+/** Sets a model's settings: those left out or null are unset. */
+export const saveModelSampling = (model: string, sampling: Record<keyof Sampling, number | null>) =>
+  postJson<SamplingListing>('/models/sampling', { model, ...sampling })
+
 const pullUrl = (id: string) => '/flm/pull?' + new URLSearchParams({ id })
 
 export const currentPull = () => getJson<ModelPull | null>('/flm/pull')

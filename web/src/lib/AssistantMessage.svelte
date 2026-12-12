@@ -9,7 +9,7 @@
   import Icon from './Icon.svelte'
   import Lightbox from './Lightbox.svelte'
   import Markdown from './Markdown.svelte'
-  import { isHtmlPage, splitFences } from './markdown'
+  import { codeBlocks, isHtmlPage } from './markdown'
   import MessageEditor from './MessageEditor.svelte'
   import { openPreview } from './preview.svelte'
   import Reasoning from './Reasoning.svelte'
@@ -37,7 +37,7 @@
   const s = $derived(msg.stats)
 
   // whole web pages in the reply (finished code blocks), each openable in the side panel
-  const pages = $derived(splitFences(msg.content).filter(isHtmlPage))
+  const pages = $derived(codeBlocks(msg.content).filter(isHtmlPage))
   const pageName = (k: number) => (pages.length > 1 ? `page-${k + 1}.html` : 'page.html')
   const kilobytes = (text: string) => fmt(new Blob([text]).size / 1024) + ' KB'
 
@@ -76,6 +76,8 @@
         {:else if step.kind === 'image'}
           <ImageStep
             {step}
+            reply={msg.id}
+            at={i}
             live={streaming}
             preview={chat.preview?.reply === msg.id && chat.preview.step === i ? chat.preview.src : undefined}
           />
@@ -104,7 +106,12 @@
     </div>
   {/if}
 
-  {#if waiting}
+  {#if streaming && chat.phase === 'calling'}
+    <!-- the arguments stream unseen: a picture's prompt can take the model a minute to write -->
+    <div class="status-line">
+      <span class="dots"><i></i><i></i><i></i></span>Writing the calls to its tools
+    </div>
+  {:else if waiting}
     <div class="status-line">
       <span class="dots"><i></i><i></i><i></i></span>{chat.phase === 'searching'
         ? 'Searching the web'

@@ -18,7 +18,6 @@ pub use self::code::{Attached, Sandboxed};
 use self::code::{Coding, RUN_ROUNDS};
 use self::image::{IMAGE_CALLS, ImageRuns};
 use self::web::WEB_ROUNDS;
-use super::Phase;
 use super::answer::{Stopped, stopped};
 use super::reply::Reply;
 use super::request::{
@@ -27,12 +26,24 @@ use super::request::{
     skill_exchange, skill_file_tool, skill_tool, skills_in, skills_system, today, used_skill,
     web_system, web_tools,
 };
+use super::{Phase, TurnSettings};
 use crate::App;
 use crate::sandbox;
 use crate::store::{Message, Skill};
 
 /// How many times one answer may call tools at all: the searches, and loading skills.
 const MAX_ROUNDS: usize = WEB_ROUNDS + 3;
+
+/// How an answer makes pictures.
+pub(super) struct Picturing {
+    /// ComfyUI's address, where the skills' workflows make pictures
+    pub(super) comfy: Option<String>,
+    /// what the reply is written with: Nektar's look at pictures made in the background is
+    /// written with them too
+    pub(super) settings: TurnSettings,
+    /// the answer is Nektar's look at pictures made in the background: no more are made in it
+    pub(super) looking: bool,
+}
 
 /// The tools an answer has, and what they have done in it so far.
 pub(super) struct Tools {
@@ -61,17 +72,22 @@ pub(super) struct Tools {
 
 impl Tools {
     /// The tools of an answer to `branch`: web search when `web`, the `skills` to load and the
-    /// one the user `chosen`, the sandbox and ComfyUI where there are any. An answer going on
-    /// from a reply that was cut off is given none of them.
+    /// one the user `chosen`, the sandbox and ComfyUI (`picturing`) where there are any. An
+    /// answer going on from a reply that was cut off is given none of them.
     pub(super) async fn new(
         app: &Arc<App>,
         web: bool,
         skills: Vec<Skill>,
         chosen: Option<&Skill>,
         sandboxed: Option<Sandboxed>,
-        comfy: Option<String>,
+        picturing: Picturing,
         branch: &[Message],
     ) -> Self {
+        let Picturing {
+            comfy,
+            settings,
+            looking,
+        } = picturing;
         let what = match &comfy {
             Some(base) => {
                 let files = skills.iter().chain(chosen).flat_map(|s| &s.files);
@@ -94,6 +110,9 @@ impl Tools {
             images: ImageRuns {
                 runs: 0,
                 in_chat: branch_pictures(branch),
+                background: app.comfy_side_by_side(),
+                settings,
+                looking,
             },
             files: false,
             workflows: false,
@@ -214,7 +233,7 @@ impl Tools {
             tools.push(skill_file_tool());
         }
         if self.workflows {
-            tools.push(image_tool());
+            tools.push(image_tool(self.images.background));
         }
         if let Some(coding) = &self.coding {
             tools.push(run_tool(&coding.sandboxed.inventory));

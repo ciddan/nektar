@@ -8,7 +8,8 @@
 //!   `stream` is false. Each request body is kept.
 //!
 //! A message containing "slow" streams 200 pieces [`FakeFlm::set_delay`] apart, so a test can
-//! stop it midway; [`FakeFlm::disconnects`] counts streams the client left early.
+//! stop it midway; [`FakeFlm::disconnects`] counts streams the client left early. One containing
+//! "in circles" thinks the same line over and over, at the same pace, as a model in a loop.
 
 mod hf;
 mod llama;
@@ -259,14 +260,22 @@ async fn chat(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
         .into_response();
     }
 
-    let slow = request
+    let said = request
         .get("messages")
-        .is_some_and(|m| m.to_string().contains("slow"));
+        .map(Value::to_string)
+        .unwrap_or_default();
+    let slow = said.contains("slow");
+    let circles = said.contains("in circles");
     let events = match call {
         Some((name, args)) => call_events(&request, &model, &name, &args),
+        None if circles => circle_events(&model),
         None => reply_events(&request, &model, slow),
     };
-    let pace = if slow { delay } else { Duration::ZERO };
+    let pace = if slow || circles {
+        delay
+    } else {
+        Duration::ZERO
+    };
     let stream = futures_util::stream::unfold(
         (
             events.into_iter(),
@@ -316,6 +325,27 @@ fn call_events(request: &Value, model: &Value, name: &str, args: &Value) -> Vec<
             json!({"id": "c1", "object": "chat.completion.chunk", "choices": [], "usage": usage()}),
         );
     }
+    let mut events: Vec<String> = data.iter().map(|d| format!("data: {d}\n\n")).collect();
+    events.push("data: [DONE]\n\n".to_owned());
+    events
+}
+
+/// The SSE events of a model thinking in a loop: one line, 40 times, and then an answer.
+fn circle_events(model: &Value) -> Vec<String> {
+    let chunk = |delta: Value| {
+        json!({"id": "c1", "object": "chat.completion.chunk", "model": model,
+               "choices": [{"index": 0, "delta": delta, "finish_reason": null}]})
+    };
+    let mut data = vec![chunk(
+        json!({"role": "assistant", "reasoning_content": "Let me think.\n\n"}),
+    )];
+    for _ in 0..40 {
+        data.push(chunk(
+            json!({"reasoning_content": "Wait, I'll call the tool for the first one."}),
+        ));
+        data.push(chunk(json!({"reasoning_content": "\n\n"})));
+    }
+    data.push(chunk(json!({"content": "Done."})));
     let mut events: Vec<String> = data.iter().map(|d| format!("data: {d}\n\n")).collect();
     events.push("data: [DONE]\n\n".to_owned());
     events

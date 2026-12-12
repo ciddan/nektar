@@ -17,8 +17,9 @@
 //! a streamed reply starts with `{"object": "nektar.load", "state": "waiting", "for": "ComfyUI"}`,
 //! and goes on once it's done.
 //!
-//! A model of the remote API that refuses a field it can do without, such as `temperature`, is
-//! asked again without it (see [`crate::remote`]).
+//! A model's sampling settings fill in the fields the request leaves out (see
+//! [`crate::sampling`]). A model of the remote API that refuses a field it can do without, such
+//! as `temperature`, is asked again without it (see [`crate::remote`]).
 //!
 //! Stopping a reply needs nothing special: when its reader goes away, the server drops the reply
 //! it was sending, which drops the runner's reply, which closes its connection, and it stops.
@@ -60,8 +61,9 @@ static NEXT_TURN: AtomicU64 = AtomicU64::new(1);
 
 /// The `object` of the events that tell an HTTP caller about a model's load.
 const LOAD_EVENT: &str = "nektar.load";
-/// How many fields a request to the remote API may go without.
-const MAX_REFUSED: usize = 3;
+/// How many fields a request to the remote API may go without: a model's sampling settings may
+/// be several an API doesn't take.
+const MAX_REFUSED: usize = 6;
 
 /// What a reply says before its first piece, when its model isn't ready.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -264,7 +266,7 @@ impl Call {
     /// a removal can't take its model away. Refused while one is doing so.
     async fn new(app: &Arc<App>, ask: Ask) -> Result<Self, ModelError> {
         let Ask {
-            request,
+            mut request,
             path,
             headers,
             auth,
@@ -273,6 +275,9 @@ impl Call {
         let prompt = Prompt::of(&request, own.split.as_ref());
         let model = request.get("model").cloned().unwrap_or(Value::Null);
         let runner = app.runner_for(model.as_str()).await;
+        if let Some(model) = model.as_str() {
+            app.sampling.of(model).fill(&mut request, runner);
+        }
         let mut request = translate(request, runner);
         if runner == Runner::Remote
             && let (Some(remote), Some(model)) = (app.runners.remote(), model.as_str())

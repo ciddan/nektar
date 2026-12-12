@@ -5,6 +5,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use ts_rs::TS;
 
+use super::steps::Step;
 use crate::store::Message;
 
 /// What a turn is doing, as the page shows it.
@@ -20,6 +21,8 @@ pub enum Phase {
     Reading,
     Thinking,
     Writing,
+    /// the model writes a tool call's arguments: a picture's prompt may take it a while
+    Calling,
     /// the web is searched, or a page of it read
     Searching,
     /// code runs in the sandbox
@@ -69,7 +72,20 @@ pub enum TurnEvent<'a> {
         step: usize,
         src: &'a str,
     },
-    /// the turn's work is done
+    /// a job's: step `at` of `reply` as it is now, and the files the job added to the reply
+    Step {
+        reply: &'a str,
+        at: usize,
+        step: Step<'a>,
+        #[ts(type = "StoredFile[]")]
+        files: &'a [Value],
+    },
+    /// a job's: ComfyUI is done, and its note waits for the runner; with `look`, Nektar looks
+    /// at the pictures then
+    Landed {
+        look: bool,
+    },
+    /// the turn's work is done; a job's note is in the conversation, or there is none
     End(End<'a>),
 }
 
@@ -90,6 +106,13 @@ pub struct End<'a> {
     /// the user stopped a summary
     #[serde(skip_serializing_if = "Option::is_none")]
     stopped: Option<bool>,
+    /// a job's: the note that says how its pictures went, as it is in the conversation
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(type = "Msg", optional)]
+    note: Option<&'a Message>,
+    /// a job's: the turn that writes Nektar's look at the pictures, whose reply `reply` is
+    #[serde(skip_serializing_if = "Option::is_none")]
+    turn: Option<&'a str>,
 }
 
 impl<'a> End<'a> {
@@ -117,6 +140,24 @@ impl<'a> End<'a> {
     pub fn stopped() -> Self {
         End {
             stopped: Some(true),
+            ..End::default()
+        }
+    }
+
+    /// A job's end: its note, with no look at the pictures.
+    pub fn note(note: &'a Message) -> Self {
+        End {
+            note: Some(note),
+            ..End::default()
+        }
+    }
+
+    /// A job's end: its note, and Nektar's look, which `turn` writes as `reply`.
+    pub fn look(note: &'a Message, reply: &'a Message, turn: &'a str) -> Self {
+        End {
+            note: Some(note),
+            reply: Some(reply),
+            turn: Some(turn),
             ..End::default()
         }
     }
@@ -212,6 +253,60 @@ mod tests {
         assert_eq!(
             sent(&TurnEvent::End(End::stopped())),
             json!({"type": "end", "stopped": true})
+        );
+    }
+
+    #[test]
+    fn a_job_tells_its_step_that_it_landed_and_its_note() {
+        use crate::turns::steps::{ImageStep, State};
+
+        let step = ImageStep {
+            skill: "Portraits".into(),
+            file: "portrait.json".into(),
+            slots: Map::new(),
+            state: State::Running,
+            ahead: None,
+            node: None,
+            progress: None,
+            started: None,
+            seconds: None,
+            pictures: None,
+            err: None,
+            background: Some(true),
+            waited: None,
+        };
+        let files = [json!({"name": "fox.png", "hash": "abc"})];
+        assert_eq!(
+            sent(&TurnEvent::Step {
+                reply: "r1",
+                at: 0,
+                step: Step::Image(&step),
+                files: &files,
+            }),
+            json!({"type": "step", "reply": "r1", "at": 0, "files": [{"name": "fox.png", "hash": "abc"}],
+                   "step": {"kind": "image", "skill": "Portraits", "file": "portrait.json",
+                            "slots": {}, "state": "running", "background": true}})
+        );
+        assert_eq!(
+            sent(&TurnEvent::Landed { look: true }),
+            json!({"type": "landed", "look": true})
+        );
+        let message = |id: &str, role: &str| -> Message {
+            serde_json::from_value(json!({"id": id, "role": role, "content": ""})).unwrap()
+        };
+        let (note, reply) = (message("n1", "user"), message("r2", "assistant"));
+        let as_sent = |message: &Message| serde_json::to_value(message).unwrap();
+        assert_eq!(
+            sent(&TurnEvent::End(End::note(&note))),
+            json!({"type": "end", "note": as_sent(&note)})
+        );
+        assert_eq!(
+            sent(&TurnEvent::End(End::look(&note, &reply, "t2"))),
+            json!({"type": "end", "note": as_sent(&note), "reply": as_sent(&reply), "turn": "t2"})
+        );
+        assert_eq!(
+            sent(&TurnEvent::End(End::default())),
+            json!({"type": "end"})
         );
     }
 }

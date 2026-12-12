@@ -1,11 +1,42 @@
 <script lang="ts">
   // Pictures the model made with a skill's ComfyUI workflow: a line that says where the job is,
   // opening to the slots it set, and while ComfyUI works, its newest preview of the picture. The
-  // pictures themselves are with the reply's files.
+  // pictures themselves are with the reply's files. Made in the background, the line says so, its
+  // job keeps it up to date after the reply is written, and it has its own Stop. One the model
+  // waited for, when it could have been made in the background, says that.
   import type { ImageStep } from './convs.svelte'
   import Icon from './Icon.svelte'
+  import { jobFor } from './jobs.svelte'
+  import { stopJob } from './turns-api'
 
-  let { step, live, preview }: { step: ImageStep; live: boolean; preview?: string } = $props()
+  let {
+    step,
+    reply,
+    at,
+    live: writing,
+    preview: fromTurn,
+  }: {
+    step: ImageStep
+    /** the reply's id, and the step's place in it */
+    reply: string
+    at: number
+    /** the reply is being written */
+    live: boolean
+    preview?: string
+  } = $props()
+
+  const job = $derived(step.background ? jobFor(reply, at) : undefined)
+  const live = $derived(writing || (!!job && !job.landed))
+  const preview = $derived(fromTurn ?? job?.preview)
+  let stopping = $state(false)
+
+  function stopIt(e: MouseEvent) {
+    // (in the summary: not a click that opens it)
+    e.preventDefault()
+    if (!job || stopping) return
+    stopping = true
+    void stopJob(job.job).catch(() => (stopping = false))
+  }
 
   const working = $derived(step.state === 'run' || step.state === 'queued' || step.state === 'running')
 
@@ -56,7 +87,7 @@
   }
 </script>
 
-<div class="img is-{step.state}">
+<div class="img is-{step.state}" id="step-{reply}-{at}">
 <details>
   <summary>
     <Icon name="image" size="sm" />
@@ -64,7 +95,22 @@
     {#if working && live}
       <span class="dots"><i></i><i></i><i></i></span>
     {/if}
+    {#if step.background && working}
+      <span class="later" title="ComfyUI makes it while the chat goes on"
+        ><Icon name="timer" size="xs" />in the background</span
+      >
+    {/if}
+    {#if step.waited}
+      <span class="waited" title="The model waited for it in its reply, rather than in the background"
+        >waited</span
+      >
+    {/if}
     <small>{ending}</small>
+    {#if job && working && live}
+      <button class="stopjob" onclick={stopIt} disabled={stopping} aria-label="Stop this picture"
+        >{stopping ? 'Stopping' : 'Stop'}</button
+      >
+    {/if}
     <!-- the bar first: the chevron stays the line's last child -->
     {#if step.state === 'running' && step.progress && live}
       <span
@@ -154,6 +200,39 @@
   .img b {
     color: var(--ink-soft);
     font-weight: 600;
+  }
+  .later {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 8px;
+    border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+    border-radius: 999px;
+    color: var(--accent-text);
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .waited {
+    padding: 1px 8px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    color: var(--ink-muted);
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .stopjob {
+    padding: 1px 8px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: none;
+    color: var(--ink-muted);
+    font: inherit;
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .stopjob:hover:not(:disabled) {
+    color: var(--ink);
+    border-color: var(--ink-muted);
   }
   .img small {
     font-size: 11.5px;

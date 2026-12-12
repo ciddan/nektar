@@ -58,6 +58,8 @@
     reading: 'reading',
     thinking: 'thinking',
     writing: 'writing',
+    // the model writes its calls' arguments
+    calling: 'writing',
     searching: 'searching',
     running: 'running',
     generating: 'generating',

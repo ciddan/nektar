@@ -25,6 +25,8 @@ API client, or a phone on your tailnet.
 - **Models**: browse, download and remove FastFlowLM's catalog. Add llama.cpp models from
   Hugging Face or from GGUF files on disk, each with its own run options: context, KV cache,
   GPU or CPU, speculative decoding.
+- **Sampling per model**: any model, on any of the three, can have its own temperature, top-k,
+  top-p, min-p and repetition penalty, set in Settings and sent with each of its requests.
 - **Chat**: streaming replies with the model's reasoning in its own block, Markdown, LaTeX
   math, and a library of system prompts. HTML code blocks and linked pages open in a side
   panel.
@@ -32,7 +34,8 @@ API client, or a phone on your tailnet.
   versions, delete one message, or fork a conversation at any message. Export as Markdown or
   JSON, and import the JSON again.
 - **Replies that outlast the page**: the server writes each reply, so it carries on when the
-  window closes or the phone sleeps.
+  window closes or the phone sleeps. A reply whose model goes round in circles, thinking or
+  writing the same lines six times in a row, is stopped and says so.
 - **Long conversations**: a meter shows how much of the model's context the conversation fills.
   Before a turn that would fill more than 70% of it, the model summarizes the older messages
   and is sent the summary in their place; the messages stay on screen. A click on the meter
@@ -48,8 +51,8 @@ API client, or a phone on your tailnet.
 - **Monitor and Profiling**: what fills the context, the memory and CPU of the runner in use,
   the GPU, and where each turn's time went.
 - **From a phone**: the page installs as an app and reaches a desktop's GPU over Tailscale.
-- **ComfyUI on the same GPU**: side by side with the chat model, or taking turns on a card that
-  can't hold both.
+- **ComfyUI on the same GPU**: side by side with the chat model, making pictures in the
+  background while the chat goes on, or taking turns on a card that can't hold both.
 - **For agents**: an OpenAI-compatible API at the same address, with `/v1/responses` translated
   to chat completions for agents such as Codex.
 

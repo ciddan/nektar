@@ -28,6 +28,11 @@ export const getConversations = async (q = ''): Promise<ConvSummary[]> =>
 export const getConversation = async (id: string): Promise<StoredConv> =>
   (await request(conversationPath(id))).json()
 
+/** A page has shown the conversation: what happened in it meanwhile is read. */
+export async function markRead(id: string) {
+  await request(conversationPath(id) + '/read', { method: 'POST' })
+}
+
 export const putConversation = (conv: ConvSummary & { leaf?: string | null }) =>
   write(conversationPath(conv.id), 'PUT', conv)
 

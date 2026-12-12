@@ -75,3 +75,39 @@ test('Nektar starts flm serve, saves its settings, and restarts it with them', a
   await card.getByLabel('Extra arguments').blur()
   await expect(card.locator('.serve-problem')).toContainText('Nektar sets the port')
 })
+
+test("a model's own sampling settings go with its replies", async ({ page, app, flm }) => {
+  await chooseModel(app, TEXT_MODEL)
+  await page.goto(`${app}/#settings`)
+  const form = page.locator('form.sampling')
+  await expect(form).toContainText('Sampling for')
+  await expect(form.getByLabel('Temperature')).toHaveAttribute('placeholder', '0.7, as above')
+  await form.getByLabel('Temperature').fill('1')
+  await form.getByLabel('Top-k').fill('64')
+  await form.getByLabel('Top-p').fill('0.95')
+  await form.getByRole('button', { name: 'Save' }).click()
+  await expect(form).toContainText('Saved.')
+
+  await page.reload()
+  await expect(form.getByLabel('Top-k')).toHaveValue('64')
+  await expect(form.getByLabel('Min-p')).toHaveValue('')
+
+  // the reply's request, not the title's
+  const replyRequest = () => flm.requests.filter((r) => r.max_tokens !== 24).at(-1)
+  await page.locator('.rail').getByRole('button', { name: 'Chat' }).click()
+  await send(page, 'hello')
+  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  expect(replyRequest()).toMatchObject({ temperature: 1, top_k: 64, top_p: 0.95 })
+  expect(replyRequest()).not.toHaveProperty('min_p')
+  expect(replyRequest()).not.toHaveProperty('repetition_penalty')
+
+  // emptied, the temperature is Settings' one again
+  await page.locator('.rail').getByRole('button', { name: 'Settings' }).click()
+  await form.getByLabel('Temperature').fill('')
+  await form.getByRole('button', { name: 'Save' }).click()
+  await expect(form).toContainText('Saved.')
+  await page.locator('.rail').getByRole('button', { name: 'Chat' }).click()
+  await send(page, 'again')
+  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  expect(replyRequest()).toMatchObject({ temperature: 0.7, top_k: 64, top_p: 0.95 })
+})

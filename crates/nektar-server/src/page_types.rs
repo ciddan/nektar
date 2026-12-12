@@ -31,7 +31,7 @@ const HEADER: &str = "\
 // Written by the server's tests from its own types (crates/nektar-server/src/page_types.rs).
 // Don't edit it: change the Rust type, then run
 //   NEKTAR_WRITE_TYPES=1 cargo test -p nektar-server page_types
-import type { Msg } from './convs.svelte'
+import type { Msg, StoredFile } from './convs.svelte'
 ";
 
 /// One type's declaration, with its comment, exported.

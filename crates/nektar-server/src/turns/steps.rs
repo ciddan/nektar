@@ -107,7 +107,7 @@ pub struct ReadStep {
 }
 
 /// Pictures the model made with a ComfyUI workflow a loaded skill carries.
-#[derive(Serialize, TS)]
+#[derive(Clone, Serialize, TS)]
 #[ts(optional_fields)]
 pub struct ImageStep {
     pub skill: String,
@@ -137,6 +137,13 @@ pub struct ImageStep {
     pub pictures: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub err: Option<String>,
+    /// ComfyUI makes them in the background, followed by a job once the reply's turn is over
+    /// (see `turns::jobs`)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background: Option<bool>,
+    /// they could have been made in the background: the model waited for them
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waited: Option<bool>,
 }
 
 impl ImageStep {
@@ -246,6 +253,8 @@ mod tests {
             seconds: None,
             pictures: None,
             err: None,
+            background: None,
+            waited: None,
         };
         assert_eq!(
             kept(Step::Image(&step)),

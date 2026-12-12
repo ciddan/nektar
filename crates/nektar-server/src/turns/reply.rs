@@ -71,9 +71,14 @@ impl Reply {
         self.turn.emit(TurnEvent::Reasoning { text });
     }
 
-    /// Sets one of the reply's other fields: its web steps, sources, skills.
-    pub(super) fn set(&mut self, field: &str, value: Value) {
+    /// Sets one of the reply's other fields: its web steps, sources, skills. The steps and files
+    /// of pictures being made in the background are as their jobs have them, which are newer.
+    pub(super) fn set(&mut self, field: &str, mut value: Value) {
         self.message.body.insert(field.into(), value.clone());
+        if field == "steps" || field == "files" {
+            self.app.jobs.merge_into(&mut self.message);
+            value = self.message.body[field].clone();
+        }
         let fields = Map::from_iter([(field.to_owned(), value)]);
         self.turn.emit(TurnEvent::Reply { fields });
     }
@@ -104,12 +109,20 @@ impl Reply {
 
     pub(super) async fn save(&mut self) {
         self.saved = Instant::now();
+        self.app.jobs.merge_into(&mut self.message);
         let message = self.message.clone();
         let conversation = self.conversation.clone();
+        let app = self.app.clone();
+        // what pictures being made in the background have of it, as the save begins: a job may
+        // have saved a newer step since
         let saved = self
             .app
             .store
-            .run(move |store| store.save_reply(&conversation, &message))
+            .run(move |store| {
+                store.save_reply_merged(&conversation, &message, |reply| {
+                    app.jobs.merge_into(reply);
+                })
+            })
             .await;
         if let Err(error) = saved {
             eprintln!("nektar: saving the reply being written: {error}");

@@ -40,6 +40,7 @@ mod removal;
 mod responses;
 mod routes;
 mod runner;
+mod sampling;
 mod sandbox;
 mod serve_settings;
 mod store;
@@ -340,6 +341,8 @@ pub struct App {
     library: library::ModelLibrary,
     activity: flm::Activity,
     web: web::WebSearch,
+    /// each model's sampling settings
+    sampling: sampling::ModelSampling,
     removal: removal::Removal,
     pulls: pulls::Pulls,
     /// downloads of llama.cpp's models from Hugging Face
@@ -355,6 +358,8 @@ pub struct App {
     session_token: String,
     store: store::Store,
     turns: turns::Turns,
+    /// pictures ComfyUI makes in the background, for a turn that is over
+    jobs: turns::jobs::Jobs,
     /// where the chat's model runs code
     sandbox: Arc<sandbox::Sandbox>,
 }
@@ -370,6 +375,13 @@ impl App {
     /// ComfyUI's address, as the settings have it: where skills' workflows run.
     fn comfy_address(&self) -> Option<String> {
         self.llama_serve.settings().comfyui
+    }
+
+    /// ComfyUI shares the GPU side by side with the chat model, as the settings have it: it
+    /// makes pictures while the chat goes on (see [`turns::jobs`]).
+    fn comfy_side_by_side(&self) -> bool {
+        let settings = self.llama_serve.settings();
+        settings.comfyui.is_some() && !settings.hand_over
     }
 
     /// ComfyUI's address, when llama.cpp's models hand the GPU over to it and back, as the
@@ -494,7 +506,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port)).await?;
     let addr = listener.local_addr()?;
     let data_dir = config.data_dir.clone();
-    let (store, search_choices) = tokio::task::spawn_blocking(move || {
+    let (store, search_choices, sampling) = tokio::task::spawn_blocking(move || {
         let store = store::Store::open(&data_dir).map_err(|error| {
             io::Error::other(format!(
                 "opening Nektar data in {}: {error}",
@@ -505,7 +517,11 @@ pub async fn start(config: Config) -> io::Result<Running> {
             eprintln!("nektar: could not read the web search settings: {error}");
             store::SearchChoices::default()
         });
-        Ok::<_, io::Error>((store, search_choices))
+        let sampling = store.sampling().unwrap_or_else(|error| {
+            eprintln!("nektar: could not read the models' sampling settings: {error}");
+            sampling::ByModel::default()
+        });
+        Ok::<_, io::Error>((store, search_choices, sampling))
     })
     .await
     .map_err(io::Error::other)??;
@@ -518,6 +534,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
         library: library::ModelLibrary::new(config.flm_bin.clone(), config.flm_paths.clone()),
         activity: flm::Activity::default(),
         web,
+        sampling: sampling::ModelSampling::new(sampling),
         gpu: gpu::Gpu::default(),
         comfy: comfy::Comfy::default(),
         removal: removal::Removal::default(),
@@ -538,6 +555,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
         session_token: new_session_token(),
         store,
         turns: turns::Turns::default(),
+        jobs: turns::jobs::Jobs::default(),
         sandbox: Arc::new(sandbox::Sandbox::new(
             config.podman.clone(),
             config.data_dir.join("sandbox"),
