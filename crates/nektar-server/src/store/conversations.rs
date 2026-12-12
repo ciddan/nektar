@@ -449,16 +449,20 @@ impl Store {
         let event_id = event.id.clone();
         let follows_leaf = event.parent.is_some() && conversation.leaf == event.parent;
         let last = reply.as_ref().map_or(event_id.clone(), |r| r.id.clone());
-        self.save_message(id, event)?;
+        // in one transaction, so no one reads the note before the conversation is unread
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::write_message(&tx, id, event)?;
         if let Some(reply) = reply {
-            self.save_message(id, reply)?;
+            Self::write_message(&tx, id, reply)?;
         }
-        self.connect()?.execute(
+        tx.execute(
             "UPDATE conversations SET unread = 1,
                  leaf_id = CASE WHEN ?1 THEN ?2 ELSE leaf_id END
              WHERE id = ?3",
             params![follows_leaf, last, id],
         )?;
+        tx.commit()?;
         let (_, mut messages) = self.conversation(id)?;
         Ok(branch(&mut messages, Some(&event_id)))
     }
@@ -606,21 +610,36 @@ impl Store {
     /// Saves a message, new or edited, under its parent. Nothing else in the tree changes. A
     /// message keeps the parent it was first saved with.
     pub fn save_message(&self, id: &str, message: Message) -> Result<()> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let old_images = Self::write_message(&tx, id, message)?;
+        tx.commit()?;
+        if !old_images.is_empty() {
+            self.remove_files(&mut db);
+        }
+        Ok(())
+    }
+
+    /// Writes `message` into conversation `id` within `tx`, for save_message and add_event.
+    /// Answers the attachments the message had before, which may be left unused now.
+    fn write_message(
+        tx: &rusqlite::Transaction<'_>,
+        id: &str,
+        message: Message,
+    ) -> Result<Vec<String>> {
         if !valid_message_id(&message.id) {
             return Err(Error::Invalid("Invalid message id."));
         }
         let images = attachments_of(&message.body)?;
-        let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now_ms();
-        Self::touch(&tx, id, now)?;
+        Self::touch(tx, id, now)?;
         if let Some(parent) = &message.parent
-            && (parent == &message.id || !Self::has_message(&tx, id, parent)?)
+            && (parent == &message.id || !Self::has_message(tx, id, parent)?)
         {
             return Err(Error::Missing("The message's parent was not found."));
         }
         for hash in &images {
-            if !Self::has_attachment(&tx, hash)? {
+            if !Self::has_attachment(tx, hash)? {
                 return Err(Error::Missing("Attachment not found."));
             }
         }
@@ -637,7 +656,7 @@ impl Store {
             ));
         }
 
-        let old_images = Self::message_attachments(&tx, id, Some(&message.id))?;
+        let old_images = Self::message_attachments(tx, id, Some(&message.id))?;
         let created = if message.created > 0 {
             message.created
         } else {
@@ -670,7 +689,7 @@ impl Store {
             )?;
         }
         for hash in skill_files_of(&message.body) {
-            if Self::has_attachment(&tx, hash)? {
+            if Self::has_attachment(tx, hash)? {
                 tx.execute(
                     "INSERT OR IGNORE INTO message_attachments (conversation_id, message_id, hash)
                      VALUES (?1, ?2, ?3)",
@@ -678,12 +697,8 @@ impl Store {
                 )?;
             }
         }
-        Self::queue_unused_files(&tx, &old_images)?;
-        tx.commit()?;
-        if !old_images.is_empty() {
-            self.remove_files(&mut db);
-        }
-        Ok(())
+        Self::queue_unused_files(tx, &old_images)?;
+        Ok(old_images)
     }
 
     /// Saves the reader's preference without rewriting the turn.
