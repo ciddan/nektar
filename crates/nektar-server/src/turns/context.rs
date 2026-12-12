@@ -54,13 +54,9 @@ pub fn guess_tokens(text: &str) -> u64 {
     text.chars().count().div_ceil(CHARS_PER_TOKEN) as u64
 }
 
-/// A guess at the tokens a message takes when it is sent; `pictures`: the model reads them.
+/// A guess at the tokens a message takes when it is sent; `pictures`: the model reads them. An
+/// answer's reasoning isn't sent again (see `api_messages`), so it isn't counted.
 fn guess_message(m: &Message, pictures: bool) -> u64 {
-    let reasoning = if m.role == Role::Assistant {
-        field_text(m, "reasoning")
-    } else {
-        ""
-    };
     let images = m
         .body
         .get("images")
@@ -86,7 +82,7 @@ fn guess_message(m: &Message, pictures: bool) -> u64 {
         .collect();
     // and the code it ran
     let runs = runs_text(m);
-    guess_tokens(&(message_text(m) + reasoning + &skills + &runs)) + images
+    guess_tokens(&(message_text(m) + &skills + &runs)) + images
 }
 
 /// A guess at the tokens messages take when they are sent.
@@ -115,9 +111,11 @@ pub fn tokens_used(messages: &[Message], end: usize, system: &str, pictures: boo
         else {
             continue;
         };
+        // the model's count of what it wrote includes its reasoning, which isn't sent again
         let out = stats
             .and_then(|s| s.get("out"))
             .and_then(Value::as_u64)
+            .filter(|_| field_text(m, "reasoning").trim().is_empty())
             .unwrap_or_else(|| guess_message(m, pictures));
         return prompt + out + guess_messages(&shown[k + 1..], pictures);
     }
@@ -190,9 +188,9 @@ mod tests {
             "images": ["h1"], "skills": [{"name": "N", "text": "TT", "files": [
                 {"name": "a.json", "hash": "h", "description": "ab"}]}]}),
         );
-        // abc, def, N, TT, a.json and ab: 17 characters
-        assert_eq!(guess_message(&m, false), 6);
-        assert_eq!(guess_message(&m, true), 6 + IMAGE_TOKENS);
+        // abc, N, TT, a.json and ab: 14 characters; the reasoning isn't sent again
+        assert_eq!(guess_message(&m, false), 5);
+        assert_eq!(guess_message(&m, true), 5 + IMAGE_TOKENS);
     }
 
     #[test]
@@ -208,6 +206,17 @@ mod tests {
             .body
             .insert("stats".into(), json!({"prompt": 500, "out": 40, "from": 2}));
         assert_eq!(tokens_used(&messages, 4, "sys", false), 1 + 40);
+
+        // a reply that reasoned: its count of what it wrote includes the reasoning, which isn't
+        // sent again, so the reply is guessed from its text
+        messages[1].body.insert(
+            "stats".into(),
+            json!({"prompt": 500, "out": 4000, "from": 0}),
+        );
+        messages[1]
+            .body
+            .insert("reasoning".into(), json!("x".repeat(12_000)));
+        assert_eq!(tokens_used(&messages, 4, "system", false), 500 + 10 + 20);
     }
 
     #[test]

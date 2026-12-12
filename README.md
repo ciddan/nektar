@@ -29,7 +29,9 @@ API client, or a phone on your tailnet.
   top-p, min-p and repetition penalty, set in Settings and sent with each of its requests.
 - **Chat**: streaming replies with the model's reasoning in its own block, Markdown, LaTeX
   math, and a library of system prompts. HTML code blocks and linked pages open in a side
-  panel.
+  panel. Earlier replies go back to the model as they were said, without their reasoning,
+  whatever its chat template would keep; within a reply, its reasoning goes back with its tool
+  calls.
 - **Conversations as trees**: edit a question or a reply, ask again and switch between the
   versions, delete one message, or fork a conversation at any message. Export as Markdown or
   JSON, and import the JSON again.

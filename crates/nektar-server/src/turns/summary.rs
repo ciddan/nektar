@@ -103,6 +103,12 @@ pub(super) async fn write_summary(
         SUMMARIZE_AGAIN
     };
     let mut messages = api_messages(&older[start..], 0, summarize.pictures, &InPaths::new());
+    // a summary is of what was said, not of what the model thought on the way
+    for m in &mut messages {
+        if let Some(m) = m.as_object_mut() {
+            m.remove("reasoning_content");
+        }
+    }
     messages.push(json!({"role": "user", "content": format!("{SUMMARIZE}{again}")}));
     let body = json!({
         "model": summarize.model,

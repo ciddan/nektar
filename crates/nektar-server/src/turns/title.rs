@@ -57,8 +57,8 @@ pub(super) async fn name_conversation(
         return None;
     }
     let messages = vec![
-        api_message(question, false, &InPaths::new()),
-        api_message(reply, false, &InPaths::new()),
+        api_message(question, false, &InPaths::new(), false),
+        api_message(reply, false, &InPaths::new(), false),
         json!({"role": "user", "content": TITLE}),
     ];
     let system = system_text(
