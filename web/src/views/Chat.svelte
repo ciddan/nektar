@@ -13,6 +13,8 @@
   import PictureNote from '../lib/PictureNote.svelte'
   import ModelMenu from '../lib/ModelMenu.svelte'
   import PromptPicker from '../lib/PromptPicker.svelte'
+  import QueuedMessages from '../lib/QueuedMessages.svelte'
+  import { loadQueue, shownQueue, watchQueue } from '../lib/queue.svelte'
   import { settings } from '../lib/settings.svelte'
   import SummaryDivider from '../lib/SummaryDivider.svelte'
   import UserMessage from '../lib/UserMessage.svelte'
@@ -32,10 +34,15 @@
   let enlarged = $state<{ images: string[]; index: number } | null>(null)
 
   // A conversation opened while the server writes its reply (this page reloaded, or another
-  // started it) shows the reply being written.
+  // started it) shows the reply being written, and what is queued after it.
   $effect(() => {
     const conv = store.cur
-    if (conv) untrack(() => void joinTurn(conv))
+    untrack(() => {
+      void loadQueue(conv?.id).then(() => {
+        if (conv) watchQueue()
+      })
+      if (conv) void joinTurn(conv)
+    })
   })
 
   // The thread follows the reply only while the reader stays at the bottom: scrolling up lets
@@ -59,9 +66,9 @@
     farFromEnd = 0
   }
   $effect(() => {
-    // anything that grows the last message
+    // anything that grows the last message, or what is queued after it
     const m = messages.at(-1)
-    void [messages.length, m?.content, m?.reasoning, m?.steps?.length, m?.stats]
+    void [messages.length, m?.content, m?.reasoning, m?.steps?.length, m?.stats, shownQueue().length]
     if (stickToEnd) requestAnimationFrame(toEnd)
   })
   // a newly opened conversation starts at its end
@@ -131,6 +138,7 @@
         />
       {/if}
     {/each}
+    <QueuedMessages />
     {#if answeringHere() && !chat.replying}
       <p class="status-line" role="status">
         <span class="dots"><i></i><i></i><i></i></span>Summarizing the earlier messages

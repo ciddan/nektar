@@ -138,6 +138,7 @@
           >
             <span>{c.title}</span>
             {#if hasDraft(c)}<em class="navdraft" title="A message written here, not sent yet">Draft</em>{/if}
+            {#if c.queued}<em class="navdraft" title="Messages waiting to be sent here">Queued {c.queued}</em>{/if}
             {#if jobsIn(c.id).some((j) => !j.landed)}
               <span class="nav-making" title="A picture is being made in this chat"
                 ><Icon name="image" size="xs" /></span

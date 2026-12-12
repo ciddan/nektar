@@ -90,7 +90,7 @@ test('a stream of the reply that drops is followed again from where it was', asy
   await expect(writing(page)).toHaveCount(0)
 })
 
-test('a second reply waits for the one being written, in another chat', async ({
+test('a message from a second page waits in its queue for the reply being written', async ({
   page,
   context,
   app,
@@ -103,9 +103,15 @@ test('a second reply waits for the one being written, in another chat', async ({
   await expect(lastReply(page).locator('.md')).toContainText('xxx')
   const other = await context.newPage()
   await other.goto(app)
+  // that page doesn't know Nektar is busy: the server says so, and the message is queued
   await send(other, 'Hello')
-  await expect(lastReply(other)).toContainText('Nektar is answering in another chat.')
+  await expect(other.locator('.queued__turn')).toContainText('Hello')
+  await expect(other.locator('.msg-user')).toHaveCount(0)
   await expect(lastReply(page).locator('.md')).toHaveText(FULL, { timeout: 15_000 })
+  // then sent, and answered, on that page
+  await expect(other.locator('.msg-user')).toHaveText('Hello')
+  await expect(lastReply(other).locator('.md')).toHaveText('Hello there!')
+  await expect(other.locator('.queued__turn')).toHaveCount(0)
 })
 
 test('a reply written again goes on through a reload, beside the one before', async ({

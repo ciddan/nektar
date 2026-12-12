@@ -159,3 +159,60 @@ async function* events<E>(
     reader.cancel().catch(() => {})
   }
 }
+
+/** A message waiting in a branch's queue, as the server keeps it (store/queue.rs): sent after
+ * `after`, with what was attached, the skill chosen for it and the settings it is written with. */
+export interface QueuedMsg extends Pick<Msg, 'images' | 'docs' | 'files'> {
+  /** the page's id for the question, which it keeps once sent */
+  id: string
+  conversation: string
+  /** the message it follows; null for a chat's first */
+  after: string | null
+  created: number
+  /** it waits for the user to resume its queue */
+  held: boolean
+  /** the user asked to send it now */
+  ahead: boolean
+  content: string
+  skill: string | null
+  settings: TurnSettings
+}
+
+/** What the page sends to queue a message: the server sets the rest. */
+export type QueueAsk = Omit<QueuedMsg, 'conversation' | 'created' | 'held' | 'ahead'>
+
+/** A message sent from a queue, as the turn before it says when it ends. */
+export type TurnNext = Extract<TurnEvent, { type: 'next' }>
+
+const queuedPath = (id: string) => '/queue/' + encodeURIComponent(id)
+
+/** A conversation's queued messages, every branch's, in the order they go. */
+export const getQueue = (conversation: string): Promise<QueuedMsg[]> =>
+  getJson('/queue?' + new URLSearchParams({ conversation }))
+
+/** Queues a message in `conversation`, which the server saves first if it is new. */
+export const postQueue = (conversation: ConvSummary, message: QueueAsk): Promise<QueuedMsg> =>
+  postJson('/queue', { conversation, message })
+
+/** Takes a message out of its queue; answers it. */
+export async function removeQueued(id: string): Promise<QueuedMsg> {
+  return (await request(queuedPath(id), { method: 'DELETE' })).json()
+}
+
+/** Sends a queued message now: the reply being written stops, and this one goes next. */
+export async function sendQueued(id: string) {
+  await request(queuedPath(id) + '/send', { method: 'POST' })
+}
+
+/** A held queue, the one after `after` in `conversation`, goes on; or is emptied. */
+export async function changeQueue(
+  how: 'resume' | 'clear',
+  conversation: string,
+  after: string | null,
+) {
+  await request('/queue/' + how, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ conversation, after }),
+  })
+}

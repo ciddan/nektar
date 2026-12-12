@@ -1,7 +1,8 @@
 // A chat turn, run by the server: the page starts it, follows its events onto the conversation,
 // and can stop it. The server builds the request, streams the reply, searches the web and loads
 // skills, summarizes the older messages when the context is full, names a new conversation, and
-// saves it all as it goes, whether or not a page follows.
+// saves it all as it goes, whether or not a page follows. A message written while it answers is
+// queued (queue.svelte.ts), and the turn that ends says which queued message the server sent next.
 import {
   branchQuestion,
   fromStored,
@@ -28,7 +29,9 @@ import {
   turnEvents,
   type TurnEnd,
   type TurnEvent,
+  type TurnNext,
 } from './turns-api'
+import { dequeued, enqueue, loadQueue, shownQueue } from './queue.svelte'
 import { leftWriting, loadBegan, readBegan, startClock, tokenCame } from './turn-clock.svelte'
 import type { TurnPhase } from './server-types'
 import { settings } from './settings.svelte'
@@ -64,6 +67,10 @@ export const chat = $state({
 
 /** What stops the turn the page is busy with, before the server has it. */
 let abort: AbortController | null = null
+/** Settles once the reply the page last asked for has started on the server, or couldn't: a
+ * message queued after it needs it saved. */
+let started: Promise<void> = Promise.resolve()
+export const turnStarted = () => started
 
 /** A turn begins: the page is busy with it, a reply's or only a summary's, and its clock runs.
  * Answers what stops it. */
@@ -210,6 +217,9 @@ function applyEvent(conv: Conv, a: Msg | null, event: TurnEvent) {
       conv.title = event.title
       void refreshConversations()
       return
+    case 'next':
+      void queuedStarted(event)
+      return
   }
   if (!a) return
   switch (event.type) {
@@ -312,10 +322,12 @@ function turnEnded(a: Msg) {
   finish(a.finish === 'error' ? 'error' : a.finish === 'aborted' ? 'stopped' : 'idle')
   void refreshConversations()
   void loadJobs()
+  // a stopped reply holds what was queued after it
+  void loadQueue()
 }
 
 /** The settings a turn is written with, as the page has them now. */
-const turnSettings = () => ({
+export const turnSettings = () => ({
   model: settings.model!,
   temperature: settings.temp,
   reasoning: settings.reason,
@@ -325,7 +337,7 @@ const turnSettings = () => ({
 
 /** Waits, a moment at most, for what the server reads a turn from: the conversation, its prompt,
  * the skills. */
-const afterSaves = () =>
+export const afterSaves = () =>
   Promise.race([afterAllWrites(), new Promise((resolve) => setTimeout(resolve, 3000))])
 
 /**
@@ -353,6 +365,28 @@ async function replyTurn(kind: 'send' | 'again' | 'continue') {
   // the skill chosen in the open chat's draft, which goes with it
   const chosen = kind === 'send' ? findSkill(composer.draft.skill) : undefined
   if (kind === 'send') composer.draft.skill = null
+  let markStarted!: () => void
+  started = new Promise((resolve) => (markStarted = resolve))
+  const turn = await startReply(kind, cur, a, at, ctl, chosen?.id ?? null).finally(markStarted)
+  if (!turn) return
+  void refreshConversations()
+  // stopped while it started
+  if (ctl.signal.aborted) void stopTurn(turn).catch(() => {})
+  const end = await followTurn(turn, (event) => applyEvent(cur, a, event))
+  if (!end) await savedReply(cur, a)
+  turnEnded(a)
+}
+
+/** Has the server start `replyTurn`'s reply `a`, after the saves it reads the turn from; answers
+ * the turn, or null when it didn't start (and the page has ended it as it should). */
+async function startReply(
+  kind: 'send' | 'again' | 'continue',
+  cur: Conv,
+  a: Msg,
+  at: number,
+  ctl: AbortController,
+  chosen: string | null,
+): Promise<string | null> {
   await afterSaves()
   chat.phase = 'reading'
   // the reply is timed from here: the saves aren't the model's time
@@ -370,13 +404,17 @@ async function replyTurn(kind: 'send' | 'again' | 'continue') {
             kind,
             question: $state.snapshot(cur.messages[at]!) as Msg,
             reply: a.id,
-            skill: chosen?.id ?? null,
+            skill: chosen,
           }
         : kind === 'again'
           ? { conversation, settings: now, kind, asked: cur.messages[at]!.id, reply: a.id }
           : { conversation, settings: now, kind, reply: a.id },
     )
   } catch (e) {
+    if (kind === 'send' && !ctl.signal.aborted && e instanceof RequestError && e.status === 409) {
+      // Nektar answers elsewhere, as another page asked: the question waits in the queue
+      if (await queueInstead(cur, at, chosen)) return null
+    }
     // not started: the page keeps what it showed, as it would a turn that failed
     if (ctl.signal.aborted) a.finish = 'aborted'
     else {
@@ -385,14 +423,21 @@ async function replyTurn(kind: 'send' | 'again' | 'continue') {
     }
     turnEnded(a)
     saveTurn(cur, kind === 'send' ? at : cur.messages.length - 1)
-    return
+    return null
   }
-  void refreshConversations()
-  // stopped while it started
-  if (ctl.signal.aborted) void stopTurn(turn).catch(() => {})
-  const end = await followTurn(turn, (event) => applyEvent(cur, a, event))
-  if (!end) await savedReply(cur, a)
-  turnEnded(a)
+  return turn
+}
+
+/** The question at `at`, sent while Nektar answered elsewhere, queued in place of its reply.
+ * False when it couldn't be: the question and its reply are as they were. */
+async function queueInstead(cur: Conv, at: number, skill: string | null): Promise<boolean> {
+  const [question, reply] = cur.messages.splice(at)
+  finish('idle')
+  const { content, images, docs, files } = $state.snapshot(question!) as Msg
+  const why = await enqueue(content, { images, docs, files }, skill)
+  if (!why) return true
+  cur.messages.push(question!, reply!)
+  return false
 }
 
 /**
@@ -428,18 +473,63 @@ async function summaryTurn(
 /** Follows the reply being written in `conv`, if one is, as when the page is opened again while
  * the server writes it. */
 export async function joinTurn(conv: Conv) {
-  if (chat.busy || !conv.messages.length) return
+  if (chat.busy || (!conv.messages.length && !shownQueue().length)) return
   const info = await runningTurn(conv.id).catch(() => undefined)
   if (chat.busy || store.cur !== conv) return
-  const a = conv.messages.find((m) => m.id === info?.reply) ?? conv.messages.at(-1)!
   if (!info) {
     // ended after the conversation was read: as the server saved it
-    if (a.finish === 'running') await savedReply(conv, a)
+    const a = conv.messages.at(-1)
+    if (a?.finish === 'running') await savedReply(conv, a)
     return
   }
   // a summary being written writes no reply
   if (info.kind === 'compact' || info.kind === 'summary') return
-  await followReply(conv, a, info.turn)
+  // A queued message the server sent, which this page hasn't seen go. The server lists its turn
+  // a moment before the question and reply are saved: they are read again until they are there.
+  // The reply is followed only into its own message, never another in its place.
+  for (let tries = 0; !known(conv, info.reply) && tries < 10; tries++) {
+    if (tries) await new Promise((resolve) => setTimeout(resolve, 200))
+    await catchUp(conv)
+    if (chat.busy || store.cur !== conv) return
+  }
+  const a = known(conv, info.reply)
+  if (a) await followReply(conv, a, info.turn)
+}
+
+/** Message `id` of `conv`, on the shown branch or beside it. */
+export const known = (conv: Conv, id: string) =>
+  [...conv.messages, ...conv.branches].find((m) => m.id === id)
+
+/** The messages the server has of `conv` that the page doesn't, put where they go: queued
+ * messages it sent while the page followed no turn. */
+export async function catchUp(conv: Conv) {
+  const saved = await getConversation(conv.id).catch(() => null)
+  if (!saved) return
+  const all = fromStored(saved)
+  const missing = [...all.messages, ...all.branches].toSorted((m, n) => m.created - n.created)
+  for (const m of missing) place(conv, m)
+  for (const m of missing) dequeued(m.id)
+}
+
+/** A queued message was sent as turn `next.turn`, after the turn the page followed: the page
+ * shows it, and follows its reply, from wherever it is. */
+async function queuedStarted(next: TurnNext) {
+  dequeued(next.question.id)
+  // the turn before it ends first on this page
+  for (let tries = 0; chat.busy && tries < 100; tries++) {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  if (chat.busy) return
+  const here = store.cur?.id === next.conversation ? store.cur : null
+  if (here) {
+    place(here, next.question)
+    place(here, next.reply)
+  }
+  void refreshConversations()
+  const conv = here ?? (await getConversation(next.conversation).then(fromStored, () => null))
+  const a = conv && [...conv.messages, ...conv.branches].find((m) => m.id === next.reply.id)
+  if (!conv || !a || chat.busy) return
+  await followReply(conv, a, next.turn)
 }
 
 /** Follows turn `turn`, which writes reply `a` in `conv`, as the page's own. */
@@ -456,7 +546,7 @@ async function followReply(conv: Conv, a: Msg, turn: string) {
  * else beside it. */
 function place(conv: Conv, m: Msg) {
   if ([...conv.messages, ...conv.branches].some((n) => n.id === m.id)) return
-  if (conv.messages.at(-1)?.id === m.parent) conv.messages.push(m)
+  if ((conv.messages.at(-1)?.id ?? null) === (m.parent ?? null)) conv.messages.push(m)
   else conv.branches.push(m)
 }
 

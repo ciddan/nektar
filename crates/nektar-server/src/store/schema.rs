@@ -12,13 +12,14 @@ use super::{Result, Store};
 /// first makes version 1 of an empty database. SQLite's `user_version` holds the version a store
 /// is at, and opening it runs the ones it hasn't had, in one transaction. A migration, once
 /// released, is never changed: a new one follows it.
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 7] = [
     include_str!("../../migrations/001_initial.sql"),
     include_str!("../../migrations/002_skills.sql"),
     include_str!("../../migrations/003_tree.sql"),
     include_str!("../../migrations/004_drafts.sql"),
     include_str!("../../migrations/005_skill_files.sql"),
     include_str!("../../migrations/006_unread.sql"),
+    include_str!("../../migrations/007_queue.sql"),
 ];
 
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -72,6 +73,10 @@ impl Store {
         // nor a picture ComfyUI was making for one in the background
         if let Err(error) = Self::fail_background_pictures(&db) {
             eprintln!("nektar: could not mark pictures made at the last stop failed: {error}");
+        }
+        // nor a queued message sent without the user there to see it go
+        if let Err(error) = Self::hold_all_queued(&db) {
+            eprintln!("nektar: could not hold the queued messages: {error}");
         }
         if let Err(error) = Self::drop_old_drafts(&db) {
             eprintln!("nektar: could not drop old drafts: {error}");

@@ -1,0 +1,284 @@
+//! Messages written while Nektar answers, sent one at a time as the runner is free: each waits
+//! in its branch's queue in the store (store/queue.rs), and the server sends the next when a
+//! turn ends (`watch_turn`), as it posts a picture's note, whether or not a page is open.
+//!
+//! - `POST /queue` queues a message, `{conversation, message}`: the conversation as the page has
+//!   it (saved first if it is new), and the message with `after`, what it follows, and the
+//!   settings it is written with. Sent at once when nothing runs.
+//! - `GET /queue?conversation=`: a conversation's queued messages, every branch's.
+//! - `DELETE /queue/{id}` takes one out, and answers it.
+//! - `POST /queue/{id}/send` sends one now: the reply being written is stopped, and its queue
+//!   held, and this one goes next, ahead of every other, held or not.
+//! - `POST /queue/resume` and `POST /queue/clear`, `{conversation, after}`: a held queue goes on,
+//!   or is emptied.
+//!
+//! A reply stopped by the user, or cut short by an error, holds the queue that follows it.
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::extract::{Path, Query, Request, State};
+use axum::http::StatusCode;
+use axum::middleware;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::json;
+
+use super::{Kind, Turn, TurnSettings, empty_reply, reply_setup, run, stored_from, watch_turn};
+use crate::App;
+use crate::json::reply;
+use crate::store::{Conversation, Message, Queued};
+use crate::store_routes::{check_page, failure, json_body, parse};
+
+pub fn router(app: Arc<App>) -> Router<Arc<App>> {
+    Router::new()
+        .route("/", get(listed).post(enqueue))
+        .route("/{id}", delete(remove))
+        .route("/{id}/send", post(send_now))
+        .route("/resume", post(resume))
+        .route("/clear", post(clear))
+        .layer(middleware::from_fn_with_state(app, check_page))
+}
+
+/// A queued message sent: the turn that writes its reply, and the two as saved.
+pub struct Next {
+    pub turn: String,
+    pub conversation: String,
+    pub question: Message,
+    pub reply: Message,
+}
+
+/// Sends the next queued message, if the runner is free and one waits. One that can't be sent
+/// (its settings or its conversation gone wrong) is dropped, and the next is tried.
+pub async fn start_next(app: &Arc<App>) -> Option<Next> {
+    loop {
+        let item = match app.store.run(|store| store.next_queued()).await {
+            Ok(Some(item)) => item,
+            Ok(None) => return None,
+            Err(error) => {
+                eprintln!("nektar: reading the queued messages: {error}");
+                return None;
+            }
+        };
+        let reply_id = crate::random_hex(32);
+        let Ok(turn) = app.turns.begin(Kind::Send, &item.conversation, &reply_id) else {
+            return None;
+        };
+        let id = item.id.clone();
+        match send(app, &turn, item).await {
+            Ok(next) => return Some(next),
+            Err(why) => {
+                eprintln!("nektar: sending a queued message: {why}");
+                app.turns.forget(&turn);
+                let _ = app.store.run(move |store| store.remove_queued(&id)).await;
+            }
+        }
+    }
+}
+
+/// Sends queued message `item` as turn `turn`, which has the runner.
+async fn send(app: &Arc<App>, turn: &Arc<Turn>, item: Queued) -> Result<Next, String> {
+    let settings: TurnSettings =
+        serde_json::from_value(item.settings).map_err(|e| format!("its settings: {e}"))?;
+    settings.check()?;
+    let (id, reply_id, skill) = (item.id, turn.reply.clone(), item.skill);
+    let stored = app
+        .store
+        .run(move |store| {
+            let started =
+                store.start_queued(&id, |q| empty_reply(reply_id, &q.id, q.created + 1))?;
+            let prompt_id = started.conversation.prompt_id.clone();
+            let stored = stored_from(
+                store,
+                started.branch,
+                Some(started.answer.clone()),
+                prompt_id.as_deref(),
+                skill,
+            )?;
+            Ok((
+                started.conversation.title,
+                stored,
+                started.question,
+                started.answer,
+            ))
+        })
+        .await;
+    let (given, stored, question, answer) = stored.map_err(|e| e.to_string())?;
+    let setup = reply_setup(app, turn, given, stored, answer.clone(), settings).await;
+    let work = tokio::spawn(run::run(app.clone(), turn.clone(), setup));
+    tokio::spawn(watch_turn(app.clone(), turn.clone(), work));
+    Ok(Next {
+        turn: turn.id.clone(),
+        conversation: turn.conversation.clone(),
+        question,
+        reply: answer,
+    })
+}
+
+/// Holds the queue that follows a reply the user stopped, or that ended in an error or early:
+/// what was queued after it isn't sent without the user.
+pub async fn hold_if_cut_short(app: &Arc<App>, turn: &Turn) {
+    if turn.reply.is_empty() || matches!(turn.kind, Kind::Compact | Kind::Summary) {
+        return;
+    }
+    let (conversation, id) = (turn.conversation.clone(), turn.reply.clone());
+    let held = app
+        .store
+        .run(move |store| {
+            let (_, messages) = store.conversation(&conversation)?;
+            let finish = messages
+                .iter()
+                .find(|m| m.id == id)
+                .and_then(|m| m.body.get("finish"))
+                .and_then(|f| f.as_str())
+                .map(str::to_owned);
+            let cut_short = !matches!(finish.as_deref(), Some("stop" | "length"));
+            if cut_short {
+                store.hold_queue(&conversation, Some(&id), true)?;
+            }
+            Ok(())
+        })
+        .await;
+    if let Err(error) = held {
+        eprintln!("nektar: holding a queue: {error}");
+    }
+}
+
+/// Sends the next queued message, unless a turn runs or is ending: that one's end does.
+fn go_on(app: &Arc<App>) {
+    if app.turns.idle() {
+        let app = app.clone();
+        tokio::spawn(async move { start_next(&app).await });
+    }
+}
+
+#[derive(Deserialize)]
+struct Enqueue {
+    conversation: Conversation,
+    message: Queued,
+}
+
+/// A request's JSON body, read, or the answer that it isn't one.
+async fn body<T: DeserializeOwned>(request: Request) -> Result<T, Response> {
+    let bytes = json_body(request).await?;
+    parse(&bytes).map_err(failure)
+}
+
+async fn enqueue(State(app): State<Arc<App>>, request: Request) -> Response {
+    let asked: Enqueue = match body(request).await {
+        Ok(asked) => asked,
+        Err(response) => return response,
+    };
+    let Enqueue {
+        conversation,
+        message,
+    } = asked;
+    let settings = serde_json::from_value::<TurnSettings>(message.settings.clone());
+    if let Err(why) = settings
+        .as_ref()
+        .map_err(|_| "Invalid settings.")
+        .and_then(|s| s.check())
+    {
+        return reply(StatusCode::BAD_REQUEST, json!({"error": why}));
+    }
+    let saved = app
+        .store
+        .run(move |store| store.enqueue(&conversation, message))
+        .await;
+    match saved {
+        Ok(saved) => {
+            go_on(&app);
+            reply(StatusCode::OK, json!(saved))
+        }
+        Err(error) => failure(error),
+    }
+}
+
+#[derive(Deserialize)]
+struct Which {
+    conversation: String,
+}
+
+async fn listed(State(app): State<Arc<App>>, Query(which): Query<Which>) -> Response {
+    match app
+        .store
+        .run(move |store| store.queued(&which.conversation))
+        .await
+    {
+        Ok(items) => reply(StatusCode::OK, json!(items)),
+        Err(error) => failure(error),
+    }
+}
+
+async fn remove(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    match app.store.run(move |store| store.remove_queued(&id)).await {
+        Ok(item) => reply(StatusCode::OK, json!(item)),
+        Err(error) => failure(error),
+    }
+}
+
+async fn send_now(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    if let Err(error) = app.store.run(move |store| store.send_queued_now(&id)).await {
+        return failure(error);
+    }
+    match app.turns.running() {
+        // its end sends this one
+        Some(running) => running.stop(),
+        // a conversation being named meanwhile gives way
+        None => {
+            let app = app.clone();
+            tokio::spawn(async move { start_next(&app).await });
+        }
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+#[derive(Deserialize)]
+struct Branch {
+    conversation: String,
+    /// the message the queue follows; none for a chat's first message
+    after: Option<String>,
+}
+
+async fn resume(State(app): State<Arc<App>>, request: Request) -> Response {
+    let branch: Branch = match body(request).await {
+        Ok(branch) => branch,
+        Err(response) => return response,
+    };
+    let Branch {
+        conversation,
+        after,
+    } = branch;
+    let resumed = app
+        .store
+        .run(move |store| store.hold_queue(&conversation, after.as_deref(), false))
+        .await;
+    match resumed {
+        Ok(_) => {
+            go_on(&app);
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(error) => failure(error),
+    }
+}
+
+async fn clear(State(app): State<Arc<App>>, request: Request) -> Response {
+    let branch: Branch = match body(request).await {
+        Ok(branch) => branch,
+        Err(response) => return response,
+    };
+    let Branch {
+        conversation,
+        after,
+    } = branch;
+    let cleared = app
+        .store
+        .run(move |store| store.clear_queue(&conversation, after.as_deref()))
+        .await;
+    match cleared {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => failure(error),
+    }
+}

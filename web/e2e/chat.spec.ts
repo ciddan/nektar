@@ -65,12 +65,14 @@ test('another chat can be read while a reply is written, and the reply goes on i
   await expect(page.locator('.msg-user')).toHaveText('Earlier message')
   await expect(page.locator('.msg-asst')).toHaveCount(0)
 
-  // here nothing can be sent or stopped
-  await expect(page.locator('.send')).toHaveAttribute('title', 'Send')
-  await expect(page.locator('.dock .hint')).toContainText('still answering in another chat')
+  // here nothing can be stopped, and a message waits for the reply (queue.spec.ts): taken back
+  await expect(page.locator('.send')).toHaveAttribute('title', 'Queue the message')
+  await expect(page.locator('.dock .hint')).toContainText('answering in another chat')
   await page.keyboard.press('Escape')
   await send(page, 'not yet')
   await expect(page.locator('.msg-user')).toHaveCount(1)
+  await page.locator('.queued__turn').getByTitle('Remove it').click()
+  await expect(page.locator('.queued__turn')).toHaveCount(0)
 
   // a new chat can be started too
   await page.locator('.nav-new').click()

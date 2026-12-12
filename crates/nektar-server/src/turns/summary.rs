@@ -62,7 +62,6 @@ pub async fn summary_turn(
         Err(Stopped::ByUser) => turn.finish(End::stopped()),
         Err(Stopped::Failed(why)) => turn.finish(End::failed(&why)),
     }
-    turn.end();
 }
 
 /// Has the model summarize the messages of `branch` before `cut`, with the summary already made

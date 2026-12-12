@@ -117,6 +117,8 @@ export interface ConvSummary {
   draft?: boolean
   /** in the server's list: something happened in it while no page showed it */
   unread?: boolean
+  /** in the server's list: how many messages wait in its queues (queue.svelte.ts) */
+  queued?: number
 }
 
 export interface Conv extends ConvSummary {

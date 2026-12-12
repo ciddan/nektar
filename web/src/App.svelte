@@ -20,6 +20,7 @@
   import Prompts from './views/Prompts.svelte'
   import Skills from './views/Skills.svelte'
   import Settings from './views/Settings.svelte'
+  import { shownQueue } from './lib/queue.svelte'
 
   let navOpen = $state(false)
   const toggleNav = () => (navOpen = !navOpen)
@@ -69,7 +70,7 @@
 <div
   class="app"
   data-nav={navOpen ? 'open' : 'closed'}
-  data-chat={store.cur?.messages.length ? 'on' : 'off'}
+  data-chat={store.cur?.messages.length || shownQueue().length ? 'on' : 'off'}
   data-preview={preview.open && route.view === 'chat' ? 'open' : 'closed'}
   data-view={route.view}
   data-mode="text"

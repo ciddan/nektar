@@ -137,12 +137,12 @@ async fn write<T: DeserializeOwned + Send + 'static>(
     }
 }
 
-fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
+pub(crate) fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
     serde_json::from_slice(bytes).map_err(|_| Error::Invalid("Invalid JSON body."))
 }
 
 /// A request's JSON body, or the answer that it has none.
-async fn json_body(request: Request) -> Result<axum::body::Bytes, Response> {
+pub(crate) async fn json_body(request: Request) -> Result<axum::body::Bytes, Response> {
     let is_json = request
         .headers()
         .get(header::CONTENT_TYPE)

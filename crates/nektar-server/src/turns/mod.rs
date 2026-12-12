@@ -16,11 +16,15 @@
 //!
 //! Pictures ComfyUI makes in the background are followed the same way, under `/jobs` (see
 //! [`jobs`]); when one is done, the server starts a turn of its own, Nektar's look at it.
+//!
+//! Messages written while Nektar answers wait in a queue, under `/queue` (see [`queue`]); the
+//! server sends each when the runner is free, and the turn that ended says which turn it began.
 
 mod answer;
 pub(crate) mod context;
 mod events;
 pub mod jobs;
+pub mod queue;
 mod reply;
 pub mod request;
 mod run;
@@ -239,6 +243,20 @@ impl Turns {
 
     /// A new turn, unless one is running: then that one. A conversation being named meanwhile
     /// isn't: the new turn needs the runner.
+    /// No turn is running, nor is one that ended still at its last work (naming its
+    /// conversation, saying what runs next).
+    fn idle(&self) -> bool {
+        self.turns
+            .lock()
+            .iter()
+            .all(|t| t.log.lock().ended.is_some())
+    }
+
+    /// The turn running, if one is.
+    fn running(&self) -> Option<Arc<Turn>> {
+        self.turns.lock().iter().find(|t| t.is_running()).cloned()
+    }
+
     fn begin(&self, kind: Kind, conversation: &str, reply: &str) -> Result<Arc<Turn>, Arc<Turn>> {
         let mut turns = self.turns.lock();
         if let Some(running) = turns.iter().find(|t| t.is_running()) {
@@ -489,17 +507,21 @@ async fn read_start(request: Request) -> Result<Start, Response> {
         ));
     };
     let start: Start = serde_json::from_slice(&bytes).map_err(|_| refused("Invalid JSON body."))?;
-    let settings = &start.settings;
-    if settings.model.trim().is_empty() {
-        return Err(refused("Choose a model first."));
-    }
-    if settings
-        .temperature
-        .is_some_and(|t| !(0.0..=2.0).contains(&t))
-    {
-        return Err(refused("The temperature must be between 0 and 2."));
-    }
+    start.settings.check().map_err(refused)?;
     Ok(start)
+}
+
+impl TurnSettings {
+    /// Why a reply can't be written with these, if it can't.
+    fn check(&self) -> Result<(), &'static str> {
+        if self.model.trim().is_empty() {
+            return Err("Choose a model first.");
+        }
+        if self.temperature.is_some_and(|t| !(0.0..=2.0).contains(&t)) {
+            return Err("The temperature must be between 0 and 2.");
+        }
+        Ok(())
+    }
 }
 
 /// Begins a turn in the store, and reads what it is written with: the prompt, the skills, and
@@ -512,7 +534,18 @@ fn stored_for(
 ) -> Result<Stored, Error> {
     let prompt_id = conversation.prompt_id.clone();
     let (branch, reply) = begun.save(store, conversation)?;
-    let prompt = prompt_text(store, prompt_id.as_deref())?;
+    stored_from(store, branch, reply, prompt_id.as_deref(), chosen)
+}
+
+/// What a turn begun in the store is written with, of its branch and its reply.
+fn stored_from(
+    store: &Store,
+    branch: Vec<Message>,
+    reply: Option<Message>,
+    prompt_id: Option<&str>,
+    chosen: Option<String>,
+) -> Result<Stored, Error> {
+    let prompt = prompt_text(store, prompt_id)?;
     let skills = request::usable(store.skills()?);
     let chosen = chosen.and_then(|id| skills.iter().find(|s| s.id == id).cloned());
     let settings = store.settings()?;
@@ -674,8 +707,10 @@ fn empty_reply(id: String, question: &str, created: i64) -> Message {
 }
 
 /// Waits for a turn's task: then the runner is free for a note of pictures made in the
-/// background that waited for it, and Nektar's look at them (see [`jobs`]). (Boxed: the look is
-/// a turn, watched in turn.)
+/// background that waited for it, and Nektar's look at them (see [`jobs`]), and then for the
+/// next queued message (see [`queue`]), which the turn's last event names. A reply stopped or
+/// failed holds the queue that follows it. (Boxed: the look and the next message are turns,
+/// watched in turn.)
 fn watch_turn(
     app: Arc<App>,
     turn: Arc<Turn>,
@@ -685,7 +720,22 @@ fn watch_turn(
         if running.await.is_err() {
             failed(&app, &turn).await;
         }
+        queue::hold_if_cut_short(&app, &turn).await;
         jobs::post_waiting(app.clone()).await;
+        let next = queue::start_next(&app).await;
+        if let Some(next) = &next {
+            turn.emit(TurnEvent::Next {
+                turn: &next.turn,
+                conversation: &next.conversation,
+                question: &next.question,
+                reply: &next.reply,
+            });
+        }
+        turn.end();
+        // a message queued while this turn ended, after the look above for one
+        if next.is_none() {
+            queue::start_next(&app).await;
+        }
     })
 }
 
@@ -695,7 +745,6 @@ async fn failed(app: &Arc<App>, turn: &Turn) {
     let failed = "Error: Nektar failed while writing the reply.";
     if matches!(turn.kind, Kind::Compact | Kind::Summary) {
         turn.finish(End::failed(failed));
-        turn.end();
         return;
     }
     let (conversation, id) = (turn.conversation.clone(), turn.reply.clone());
@@ -716,7 +765,6 @@ async fn failed(app: &Arc<App>, turn: &Turn) {
         Ok(Some(reply)) => turn.finish(End::reply(&reply)),
         _ => turn.finish(End::failed(failed)),
     }
-    turn.end();
 }
 
 /// The text of the system prompt `id` names; empty for none, or one deleted since.

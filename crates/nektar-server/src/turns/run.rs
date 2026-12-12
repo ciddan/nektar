@@ -117,7 +117,7 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
             turn.emit(TurnEvent::Title { title });
         }
     }
-    turn.end();
+    // the log is closed by `watch_turn`, once it has said what runs next
 }
 
 /// What a turn's first request is made of.

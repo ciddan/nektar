@@ -87,6 +87,16 @@ pub enum TurnEvent<'a> {
     },
     /// the turn's work is done; a job's note is in the conversation, or there is none
     End(End<'a>),
+    /// after the end: a queued message was sent, `question`, and turn `turn` writes its reply,
+    /// `reply`, in conversation `conversation`
+    Next {
+        turn: &'a str,
+        conversation: &'a str,
+        #[ts(type = "Msg")]
+        question: &'a Message,
+        #[ts(type = "Msg")]
+        reply: &'a Message,
+    },
 }
 
 /// How a turn's work ended: with one of these.

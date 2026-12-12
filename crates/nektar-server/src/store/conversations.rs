@@ -27,6 +27,9 @@ pub struct Conversation {
     /// store, not saved with the rest
     #[serde(default)]
     pub unread: bool,
+    /// how many messages wait in its queues (see [`Store::enqueue`]); set by the store, not saved
+    #[serde(default)]
+    pub queued: u32,
 }
 
 /// Who a message is from.
@@ -73,6 +76,7 @@ fn conversation(row: &Row<'_>) -> rusqlite::Result<Conversation> {
         leaf: row.get(5)?,
         draft: row.get(6)?,
         unread: row.get(7)?,
+        queued: row.get(8)?,
     })
 }
 
@@ -86,7 +90,7 @@ pub(super) fn valid_message_id(id: &str) -> bool {
 
 /// The attachments a message names: its pictures (`images`, hashes) and the originals of what was
 /// attached (`files`, each `{name, hash, mime, size}`).
-fn attachments_of(body: &Map<String, Value>) -> Result<Vec<&str>> {
+pub(super) fn attachments_of(body: &Map<String, Value>) -> Result<Vec<&str>> {
     let images = match body.get("images") {
         None => &[][..],
         Some(Value::Array(images)) => images,
@@ -165,7 +169,8 @@ impl Store {
         let db = self.connect()?;
         let mut stmt = db.prepare(
             "SELECT id, title, created, updated, prompt_id, leaf_id,
-                 EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = c.id), unread
+                 EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = c.id), unread,
+                 (SELECT COUNT(*) FROM queued AS q WHERE q.conversation_id = c.id)
              FROM conversations AS c
              WHERE ?1 IS NULL OR c.title LIKE ?1 ESCAPE '!'
                 OR EXISTS (SELECT 1 FROM messages AS m WHERE m.conversation_id = c.id
@@ -190,7 +195,8 @@ impl Store {
             .query_row(
                 "SELECT id, title, created, updated, prompt_id, leaf_id,
                  EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = conversations.id),
-                 unread
+                 unread,
+                 (SELECT COUNT(*) FROM queued AS q WHERE q.conversation_id = conversations.id)
                  FROM conversations WHERE id = ?1",
                 [id],
                 conversation,
@@ -622,7 +628,7 @@ impl Store {
 
     /// Writes `message` into conversation `id` within `tx`, for save_message and add_event.
     /// Answers the attachments the message had before, which may be left unused now.
-    fn write_message(
+    pub(super) fn write_message(
         tx: &rusqlite::Transaction<'_>,
         id: &str,
         message: Message,
@@ -745,6 +751,11 @@ impl Store {
             "UPDATE conversations SET leaf_id = ?1 WHERE id = ?2 AND leaf_id = ?3",
             params![parent, id, message],
         )?;
+        // a queue that followed it follows its parent
+        tx.execute(
+            "UPDATE queued SET after_id = ?1 WHERE conversation_id = ?2 AND after_id = ?3",
+            params![parent, id, message],
+        )?;
         let old_images = Self::message_attachments(&tx, id, Some(message))?;
         tx.execute(
             "DELETE FROM messages WHERE conversation_id = ?1 AND id = ?2",
@@ -773,7 +784,8 @@ impl Store {
             .query_row(
                 "SELECT id, title, created, updated, prompt_id, leaf_id,
                  EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = conversations.id),
-                 unread
+                 unread,
+                 (SELECT COUNT(*) FROM queued AS q WHERE q.conversation_id = conversations.id)
                  FROM conversations WHERE id = ?1",
                 [id],
                 conversation,
@@ -813,6 +825,7 @@ impl Store {
             leaf: kept.last().map(|m| m.id.clone()),
             draft: false,
             unread: false,
+            queued: 0,
         };
         tx.execute(
             "INSERT INTO conversations (id, title, created, updated, prompt_id, leaf_id)
@@ -884,7 +897,7 @@ impl Store {
         )?)
     }
 
-    fn has_message(db: &Connection, id: &str, message: &str) -> Result<bool> {
+    pub(super) fn has_message(db: &Connection, id: &str, message: &str) -> Result<bool> {
         Ok(db.query_row(
             "SELECT EXISTS(SELECT 1 FROM messages WHERE conversation_id = ?1 AND id = ?2)",
             params![id, message],
@@ -924,6 +937,7 @@ pub(super) mod tests {
             leaf: None,
             draft: false,
             unread: false,
+            queued: 0,
         }
     }
 

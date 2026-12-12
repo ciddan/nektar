@@ -1,0 +1,214 @@
+// Messages written while Nektar answers: each waits in its branch's queue on the server, which
+// sends them one at a time, each after the reply before it (crates/nektar-server/src/turns/
+// queue.rs). The page shows the open chat's queue under the shown branch, and follows a queued
+// message's reply when the turn before it says it has begun (chat.svelte.ts).
+import {
+  afterSaves,
+  answeringHere,
+  catchUp,
+  chat,
+  joinTurn,
+  known,
+  turnSettings,
+  turnStarted,
+} from './chat.svelte'
+import {
+  keepCur,
+  newConv,
+  refreshConversations,
+  store,
+  summaryOf,
+  type Conv,
+  type Msg,
+} from './convs.svelte'
+import { attachmentId, composer } from './drafts.svelte'
+import { settings } from './settings.svelte'
+import {
+  changeQueue,
+  getQueue,
+  postQueue,
+  removeQueued,
+  sendQueued,
+  type QueueAsk,
+  type QueuedMsg,
+} from './turns-api'
+
+export const queue = $state({
+  /** the conversation whose queued messages these are */
+  conv: '',
+  /** its queued messages, every branch's, in the order they go */
+  items: [] as QueuedMsg[],
+})
+
+const failure = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+/** The open chat's queued messages on the shown branch: those following one of its messages,
+ * or the chat's first. */
+export function shownQueue(): QueuedMsg[] {
+  const cur = store.cur
+  if (!cur || queue.conv !== cur.id) return []
+  const shown = new Set(cur.messages.map((m) => m.id))
+  return queue.items.filter((q) => q.after === null || shown.has(q.after))
+}
+
+/** Reads the queued messages of the open chat, or of `id`, again. */
+export async function loadQueue(id = store.cur?.id ?? '') {
+  if (!id) {
+    queue.conv = ''
+    queue.items = []
+    return
+  }
+  const items = await getQueue(id).catch(() => null)
+  if (!items || (store.cur?.id ?? '') !== id) return
+  queue.conv = id
+  queue.items = items
+}
+
+/** A queued message has been sent: it is no longer in the queue. */
+export function dequeued(id: string) {
+  queue.items = queue.items.filter((q) => q.id !== id)
+}
+
+/**
+ * Queues what the user wrote in the open chat, after the shown branch's last message: the reply
+ * being written, when Nektar answers here. Answers why it couldn't, or null.
+ */
+export async function enqueue(
+  text: string,
+  extra: Pick<Msg, 'images' | 'docs' | 'files'>,
+  skill: string | null,
+): Promise<string | null> {
+  if (!settings.model) return 'Choose a model first.'
+  const cur = store.cur ?? newConv()
+  keepCur(extra.docs?.[0]?.name || text || 'Image')
+  const ask: QueueAsk = {
+    id: crypto.randomUUID(),
+    after: cur.messages.at(-1)?.id ?? null,
+    content: text,
+    ...extra,
+    skill,
+    settings: turnSettings(),
+  }
+  if (queue.conv !== cur.id) {
+    queue.conv = cur.id
+    queue.items = []
+  }
+  // shown at once, as the server will have it
+  queue.items.push({ ...ask, conversation: cur.id, created: Date.now(), held: false, ahead: false })
+  // the reply being written must be saved before a message can follow it
+  if (answeringHere()) await turnStarted()
+  await afterSaves()
+  try {
+    const saved = await postQueue(summaryOf(cur), ask)
+    const at = queue.items.findIndex((q) => q.id === ask.id)
+    // (gone: sent already, its reply followed)
+    if (at >= 0) queue.items[at] = saved
+  } catch (e) {
+    dequeued(ask.id)
+    return "Couldn't queue the message: " + failure(e)
+  }
+  void refreshConversations()
+  watchQueue()
+  return null
+}
+
+/** Takes a queued message out; with `edit`, back into the message box, to change it. */
+export async function unqueue(q: QueuedMsg, edit: boolean) {
+  dequeued(q.id)
+  let taken: QueuedMsg
+  try {
+    taken = await removeQueued(q.id)
+  } catch {
+    // sent meanwhile, or gone: as the server has it
+    await loadQueue()
+    return
+  }
+  void refreshConversations()
+  if (!edit) return
+  const draft = composer.draft
+  draft.text = taken.content
+  draft.skill = taken.skill
+  const original = (name: string) => taken.files?.find((f) => f.name === name)
+  const docs = taken.docs ?? []
+  draft.docs = docs.map((d) => ({
+    id: attachmentId(),
+    name: d.name,
+    state: 'ready',
+    text: d.text,
+    pages: d.pages ?? 0,
+    images: [],
+    note: '',
+    original: original(d.name),
+  }))
+  // a document's scans went with the pictures: they are pictures now
+  draft.images = (taken.images ?? []).map((hash, k) => ({
+    id: attachmentId(),
+    name: `Picture ${k + 1}`,
+    hash,
+  }))
+}
+
+/** Sends a queued message now: the reply being written stops, and its queue waits. */
+export async function sendNow(q: QueuedMsg) {
+  q.ahead = true
+  await sendQueued(q.id).catch(() => {})
+  watchQueue()
+}
+
+/** A held queue, the one after `after`, goes on; or is emptied. */
+export async function resumeQueue(after: string | null, how: 'resume' | 'clear') {
+  const conv = queue.conv
+  if (!conv) return
+  for (const q of queue.items) if (q.after === after) q.held = false
+  if (how === 'clear') queue.items = queue.items.filter((q) => q.after !== after)
+  await changeQueue(how, conv, after).catch(() => {})
+  void refreshConversations()
+  // the watch reads the queue again, and shows what the server sent from it
+  if (how === 'resume') watchQueue()
+  else await loadQueue()
+}
+
+let watching: ReturnType<typeof setInterval> | null = null
+/** Queued messages of the open chat the server has sent that the page doesn't show yet, each
+ * with the times it was looked for. */
+const unseen = new Map<string, number>()
+/** How many times a sent message is looked for: one another page removed never comes. */
+const LOOKS = 10
+
+/**
+ * While the open chat has queued messages that will go, or sent ones the page doesn't show yet,
+ * and the page follows no turn: looks for what the server began. The page follows a turn it
+ * learns of from the turn before it, but not one begun by another page, a Send, a Resume, or
+ * after a summary.
+ */
+export function watchQueue() {
+  if (watching) return
+  let looking = false
+  watching = setInterval(() => {
+    const cur = store.cur
+    const waiting = queue.items.some((q) => !q.held || q.ahead)
+    if (!cur || queue.conv !== cur.id || (!waiting && !unseen.size)) {
+      clearInterval(watching!)
+      watching = null
+      unseen.clear()
+      return
+    }
+    if (chat.busy || looking) return
+    looking = true
+    void look(cur).finally(() => (looking = false))
+  }, 1000)
+}
+
+/** One look at the open chat `cur`: its queue read again, what left it shown, and the reply
+ * being written followed. */
+async function look(cur: Conv) {
+  const before = queue.items.map((q) => q.id)
+  await loadQueue(cur.id)
+  for (const id of before) if (!queue.items.some((q) => q.id === id)) unseen.set(id, 0)
+  if (unseen.size) await catchUp(cur)
+  for (const [id, looks] of unseen) {
+    if (known(cur, id) || looks + 1 >= LOOKS) unseen.delete(id)
+    else unseen.set(id, looks + 1)
+  }
+  await joinTurn(cur)
+}

@@ -1,7 +1,8 @@
 <script lang="ts">
   // The message box under a conversation: the open chat's draft with what is attached to it, the
-  // options beside it, and sending. Files dropped anywhere on the page, or pasted into the box,
-  // are attached.
+  // options beside it, and sending. While Nektar answers, a message is queued instead
+  // (queue.svelte.ts), and the stop button beside it stops the reply. Files dropped anywhere on
+  // the page, or pasted into the box, are attached.
   import { untrack, type Snippet } from 'svelte'
   import AttachChips from './AttachChips.svelte'
   import {
@@ -22,6 +23,7 @@
   import Icon from './Icon.svelte'
   import Mascot from './mascot/Mascot.svelte'
   import PictureJobs from './PictureJobs.svelte'
+  import { enqueue } from './queue.svelte'
   import { settings } from './settings.svelte'
   import { findSkill, usableSkills } from './skills.svelte'
 
@@ -42,8 +44,9 @@
   const draft = $derived(composer.draft)
   /** the skill the user chose for the next message */
   const nextSkill = $derived(findSkill(draft.skill))
+  /** what is written can go: sent, or queued while Nektar answers */
   const canSend = $derived(
-    !chat.busy && !store.loading && !stillReading() && (draft.text.trim().length > 0 || hasAttachments()),
+    !store.loading && !stillReading() && (draft.text.trim().length > 0 || hasAttachments()),
   )
   let plusOpen = $state(false)
   let input: HTMLTextAreaElement | undefined = $state()
@@ -58,7 +61,7 @@
 
   // ---- the hint line under the box
 
-  const ELSEWHERE = 'Nektar is still answering in another chat.'
+  const ELSEWHERE = 'Nektar is answering in another chat: a message waits for it.'
   const CHOOSE_MODEL = 'Choose a model first.'
 
   /** A touchscreen's keyboard has no Shift+Enter: there Enter makes a new line, and the send
@@ -76,16 +79,15 @@
   }
   const hint = $derived.by(() => {
     if (said) return said
-    if (answeringHere()) return touch ? '' : 'Esc to stop'
+    if (answeringHere()) return touch ? '' : 'Enter to queue · Esc to stop'
     return chat.busy ? ELSEWHERE : keysHint
   })
 
   // ---- sending
 
-  /** The send button, and Enter: stops the reply being written here, else sends the message. */
+  /** The send button, and Enter: sends the message, or queues it while Nektar answers. */
   function press() {
-    if (answeringHere()) stop()
-    else void send()
+    void send()
   }
 
   /** Why the message can't go now, as the hint line says it; null when it can. */
@@ -99,8 +101,8 @@
   }
 
   async function send() {
-    if (chat.busy) return say(ELSEWHERE)
     if (store.loading) return
+    if (chat.busy) return queue()
     // a server that didn't answer a moment ago may answer now
     if (!engine.online && !engine.error) {
       const current = store.cur
@@ -125,6 +127,34 @@
     saveDraftNow()
     onsend()
     await submit(text, extra)
+  }
+
+  /** Queues what is written, to be sent when Nektar is done with what comes before it. */
+  async function queue() {
+    let text = draft.text.trim()
+    if (!text && !hasAttachments()) return
+    const why = whyNot()
+    if (why) {
+      if (why === CHOOSE_MODEL) onneedmodel()
+      return say(why)
+    }
+    const skill = draft.skill
+    const extra = take()
+    if (!text && extra.docs)
+      text =
+        extra.docs.length === 1
+          ? 'Read the document and tell me what it is about.'
+          : 'Read the documents and tell me what they are about.'
+    draft.text = ''
+    draft.skill = null
+    saveDraftNow()
+    onsend()
+    const failed = await enqueue(text, extra, skill)
+    if (failed) {
+      say(failed)
+      // what was written comes back, unless something new was
+      if (!draft.text.trim()) draft.text = text
+    }
   }
 
   function onkeydown(e: KeyboardEvent) {
@@ -251,13 +281,17 @@
         {onkeydown}
         {onpaste}
       ></textarea>
-      <button
-        class="send"
-        class:ready={canSend}
-        class:stop={answeringHere()}
-        title={answeringHere() ? 'Stop' : 'Send'}
-        onclick={press}><Icon name={answeringHere() ? 'stop' : 'up'} size="sm" /></button
-      >
+      {#if answeringHere()}
+        <button class="send stop" title="Stop" onclick={stop}><Icon name="stop" size="sm" /></button>
+      {/if}
+      {#if !answeringHere() || canSend}
+        <button
+          class="send"
+          class:ready={canSend}
+          title={chat.busy ? 'Queue the message' : 'Send'}
+          onclick={press}><Icon name="up" size="sm" /></button
+        >
+      {/if}
     </div>
   </div>
   <div class="hint">

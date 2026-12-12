@@ -6093,6 +6093,277 @@ async fn a_turn_goes_on_with_no_page_watching_and_stops_when_asked() {
     assert!(nektar.flm.stream_ended(Duration::from_secs(5)).await);
 }
 
+// ------------------------------------------------------------------ queued messages
+
+/// Queues message `id` in conversation `conversation`, after `after`.
+async fn enqueue(nektar: &Nektar, conversation: &str, id: &str, after: Option<&str>) -> Reply {
+    let asked = json!({
+        "conversation": {"id": conversation, "title": "Queue", "created": 1, "updated": 1, "promptId": null},
+        "message": {
+            "id": id, "after": after, "content": format!("Queued {id}"), "skill": null,
+            "settings": {"model": "qwen3:0.6b"},
+        },
+    });
+    call(nektar, "POST", "/queue", Some(asked), &PAGE).await
+}
+
+/// A turn's events, followed to its end: the stream closes once it has said what runs next.
+async fn followed(nektar: &Nektar, turn: &str) -> Vec<Value> {
+    let events = call(nektar, "GET", &format!("/turns/{turn}/events"), None, &PAGE).await;
+    turn_events(&events).into_iter().map(|(_, e)| e).collect()
+}
+
+/// The turn a turn's events say runs next, with its question and reply.
+fn next_of(events: &[Value]) -> Option<&Value> {
+    events.iter().find(|e| e["type"] == "next")
+}
+
+async fn queue_of(nektar: &Nektar, conversation: &str) -> Value {
+    let path = format!("/queue?conversation={conversation}");
+    call(nektar, "GET", &path, None, &PAGE).await.json()
+}
+
+async fn start_turn(nektar: &Nektar, conversation: &str, q: &str, r: &str) -> String {
+    let start = turn_request(
+        conversation,
+        question(q, None, "slow please"),
+        r,
+        json!({"model": "qwen3:0.6b"}),
+    );
+    let started = call(nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    started.json()["turn"].as_str().unwrap().to_owned()
+}
+
+/// Waits until no turn runs, nor ends.
+async fn all_quiet(nektar: &Nektar) {
+    for _ in 0..200 {
+        let running = call(nektar, "GET", "/turns", None, &PAGE).await.json();
+        if running == json!([]) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("a turn was still running");
+}
+
+#[tokio::test]
+async fn messages_queued_while_nektar_answers_are_sent_in_turn_each_after_its_reply() {
+    let nektar = nektar().await;
+    nektar.flm.set_delay(Duration::from_millis(5));
+    let turn = start_turn(&nektar, "chat", "q1", "r1").await;
+    // two in the branch being answered, and one in another chat between them
+    let first = enqueue(&nektar, "chat", "n1", Some("r1")).await;
+    assert_eq!(first.status, 200, "{}", first.text());
+    assert_eq!(first.json()["held"], false);
+    assert_eq!(enqueue(&nektar, "other", "o1", None).await.status, 200);
+    assert_eq!(enqueue(&nektar, "chat", "n2", Some("r1")).await.status, 200);
+    let listed = queue_of(&nektar, "chat").await;
+    assert_eq!(listed[0]["id"], "n1");
+    assert_eq!(listed[0]["content"], "Queued n1");
+    assert_eq!(listed[1]["id"], "n2");
+    let conversations = call(&nektar, "GET", "/store/conversations", None, &PAGE)
+        .await
+        .json();
+    let count = |id: &str| {
+        conversations
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == id)
+            .map(|c| c["queued"].clone())
+    };
+    assert_eq!(count("chat"), Some(json!(2)));
+    assert_eq!(count("other"), Some(json!(1)));
+
+    // each turn says which runs next: oldest first, across chats
+    let events = followed(&nektar, &turn).await;
+    let next = next_of(&events).expect("the first queued message runs next");
+    assert_eq!(events.last().unwrap()["type"], "next");
+    assert_eq!(next["conversation"], "chat");
+    assert_eq!(next["question"]["id"], "n1");
+    assert_eq!(next["question"]["parent"], "r1");
+    assert_eq!(next["question"]["content"], "Queued n1");
+    let r_n1 = next["reply"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(next["reply"]["parent"], "n1");
+
+    let events = followed(&nektar, next["turn"].as_str().unwrap()).await;
+    let next = next_of(&events).unwrap();
+    assert_eq!(next["conversation"], "other");
+    assert_eq!(next["question"]["id"], "o1");
+    assert_eq!(next["question"]["parent"], Value::Null);
+
+    let events = followed(&nektar, next["turn"].as_str().unwrap()).await;
+    let next = next_of(&events).unwrap();
+    assert_eq!(next["question"]["id"], "n2");
+    // the rest of a queue follows the reply before it
+    assert_eq!(next["question"]["parent"], r_n1.as_str());
+    let r_n2 = next["reply"]["id"].as_str().unwrap().to_owned();
+
+    let events = followed(&nektar, next["turn"].as_str().unwrap()).await;
+    assert!(next_of(&events).is_none());
+    assert_eq!(
+        finished_reply(&nektar, "chat", &r_n2).await["finish"],
+        "stop"
+    );
+    assert_eq!(queue_of(&nektar, "chat").await, json!([]));
+    let detail = call(&nektar, "GET", "/store/conversations/chat", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(detail["leaf"], r_n2.as_str());
+    let sent = nektar.flm.requests();
+    let asked = sent
+        .iter()
+        .rev()
+        .find(|r| r["messages"].as_array().is_some_and(|m| m.len() == 5))
+        .expect("the last reply was asked with the whole branch");
+    let contents: Vec<_> = asked["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["content"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(contents[0], "slow please");
+    assert_eq!(contents[2], "Queued n1");
+    assert_eq!(contents[4], "Queued n2");
+}
+
+#[tokio::test]
+async fn a_stopped_reply_holds_its_queue_until_resumed_and_send_sends_one_alone() {
+    let nektar = nektar().await;
+    nektar.flm.set_delay(Duration::from_millis(20));
+    let turn = start_turn(&nektar, "chat", "q1", "r1").await;
+    for id in ["n1", "n2"] {
+        assert_eq!(enqueue(&nektar, "chat", id, Some("r1")).await.status, 200);
+    }
+    let stopped = call(&nektar, "POST", &format!("/turns/{turn}/stop"), None, &PAGE).await;
+    assert_eq!(stopped.status, 204);
+    let events = followed(&nektar, &turn).await;
+    assert!(next_of(&events).is_none());
+    assert_eq!(
+        finished_reply(&nektar, "chat", "r1").await["finish"],
+        "aborted"
+    );
+    all_quiet(&nektar).await;
+    let held = queue_of(&nektar, "chat").await;
+    assert_eq!(held[0]["held"], true);
+    assert_eq!(held[1]["held"], true);
+    // a message joining a held queue waits with it
+    let joined = enqueue(&nektar, "chat", "n3", Some("r1")).await;
+    assert_eq!(joined.json()["held"], true);
+    assert_eq!(
+        call(&nektar, "DELETE", "/queue/n3", None, &PAGE)
+            .await
+            .json()["content"],
+        "Queued n3"
+    );
+
+    // Send: that one alone, after the stopped reply; the other stays held, after it
+    let sent = call(&nektar, "POST", "/queue/n2/send", None, &PAGE).await;
+    assert_eq!(sent.status, 204);
+    let mut reply_of_n2 = Value::Null;
+    for _ in 0..100 {
+        reply_of_n2 = call(&nektar, "GET", "/turns?conversation=chat", None, &PAGE)
+            .await
+            .json()[0]["reply"]
+            .clone();
+        if !reply_of_n2.is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let r_n2 = reply_of_n2.as_str().expect("n2 is sent").to_owned();
+    assert_eq!(saved_message(&nektar, "chat", "n2").await["parent"], "r1");
+    finished_reply(&nektar, "chat", &r_n2).await;
+    all_quiet(&nektar).await;
+    let left = queue_of(&nektar, "chat").await;
+    assert_eq!(left.as_array().unwrap().len(), 1);
+    assert_eq!(left[0]["id"], "n1");
+    assert_eq!(left[0]["held"], true);
+    assert_eq!(left[0]["after"], r_n2.as_str());
+
+    // Resume: the queue goes on
+    let branch = json!({"conversation": "chat", "after": r_n2});
+    let resumed = call(&nektar, "POST", "/queue/resume", Some(branch), &PAGE).await;
+    assert_eq!(resumed.status, 204);
+    let mut sent_n1 = Value::Null;
+    for _ in 0..200 {
+        sent_n1 = saved_message(&nektar, "chat", "n1").await;
+        if !sent_n1.is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(sent_n1["parent"], r_n2.as_str());
+    assert_eq!(queue_of(&nektar, "chat").await, json!([]));
+    all_quiet(&nektar).await;
+}
+
+#[tokio::test]
+async fn send_stops_the_reply_being_written_and_goes_first() {
+    let nektar = nektar().await;
+    nektar.flm.set_delay(Duration::from_millis(20));
+    let turn = start_turn(&nektar, "chat", "q1", "r1").await;
+    assert_eq!(enqueue(&nektar, "chat", "n1", Some("r1")).await.status, 200);
+    assert_eq!(enqueue(&nektar, "other", "o1", None).await.status, 200);
+    let sent = call(&nektar, "POST", "/queue/o1/send", None, &PAGE).await;
+    assert_eq!(sent.status, 204);
+    let events = followed(&nektar, &turn).await;
+    let next = next_of(&events).expect("o1 runs next");
+    assert_eq!(next["question"]["id"], "o1");
+    assert_eq!(
+        finished_reply(&nektar, "chat", "r1").await["finish"],
+        "aborted"
+    );
+    followed(&nektar, next["turn"].as_str().unwrap()).await;
+    all_quiet(&nektar).await;
+    // the stopped reply's queue waits
+    let held = queue_of(&nektar, "chat").await;
+    assert_eq!(held[0]["id"], "n1");
+    assert_eq!(held[0]["held"], true);
+    let cleared = json!({"conversation": "chat", "after": "r1"});
+    let cleared = call(&nektar, "POST", "/queue/clear", Some(cleared), &PAGE).await;
+    assert_eq!(cleared.status, 204);
+    assert_eq!(queue_of(&nektar, "chat").await, json!([]));
+}
+
+#[tokio::test]
+async fn a_message_queued_while_nothing_runs_is_sent_at_once_and_a_queue_is_checked() {
+    let nektar = nektar().await;
+    let plain = [("Content-Type", "application/json")];
+    let asked = json!({"conversation": {"id": "c", "title": "Q", "created": 1, "updated": 1, "promptId": null},
+                       "message": {"id": "n1", "content": "Hi", "settings": {"model": "qwen3:0.6b"}}});
+    let refused = call(&nektar, "POST", "/queue", Some(asked), &plain).await;
+    assert_eq!(refused.status, 403);
+    let no_model = json!({"conversation": {"id": "c", "title": "Q", "created": 1, "updated": 1, "promptId": null},
+                          "message": {"id": "n1", "content": "Hi", "settings": {"model": " "}}});
+    let refused = call(&nektar, "POST", "/queue", Some(no_model), &PAGE).await;
+    assert_eq!(refused.status, 400);
+    assert_eq!(
+        enqueue(&nektar, "c", "n0", Some("nowhere")).await.status,
+        404
+    );
+
+    let queued = enqueue(&nektar, "c", "n1", None).await;
+    assert_eq!(queued.status, 200);
+    let mut reply = Value::Null;
+    for _ in 0..100 {
+        let detail = call(&nektar, "GET", "/store/conversations/c", None, &PAGE)
+            .await
+            .json();
+        if let Some(leaf) = detail["leaf"].as_str() {
+            reply = finished_reply(&nektar, "c", leaf).await;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(reply["parent"], "n1");
+    assert_eq!(reply["finish"], "stop");
+    assert_eq!(queue_of(&nektar, "c").await, json!([]));
+    all_quiet(&nektar).await;
+}
+
 #[tokio::test]
 async fn a_turn_sends_the_branch_from_its_summary_with_the_prompt_and_the_chosen_skill() {
     let nektar = nektar().await;
