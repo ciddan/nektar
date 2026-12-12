@@ -21,10 +21,12 @@
 
   const step = (by: number) => (index = (index + by + images.length) % images.length)
 
+  // Escape is handled here rather than by the dialog, and marked as handled, so the page's own
+  // Escape doesn't also stop a reply
   function onkeydown(e: KeyboardEvent) {
-    if (!many) return
-    if (e.key === 'ArrowLeft') step(-1)
-    else if (e.key === 'ArrowRight') step(1)
+    if (e.key === 'Escape') onclose()
+    else if (many && e.key === 'ArrowLeft') step(-1)
+    else if (many && e.key === 'ArrowRight') step(1)
     else return
     e.preventDefault()
   }
@@ -35,7 +37,7 @@
   }
 </script>
 
-<!-- the dialog handles Escape itself; the click closes it from beside the picture -->
+<!-- the keys are handled above; the click closes it from beside the picture -->
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <dialog
   class="lightbox"

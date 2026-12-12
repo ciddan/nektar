@@ -267,6 +267,35 @@ test('the model makes a picture with a skill’s workflow, and the reply shows i
   comfy.close()
 })
 
+test('Escape that closes the reply’s picture leaves the reply going', async ({
+  page,
+  app,
+  flm,
+}) => {
+  const comfy = await fakeComfy()
+  await chooseModel(app, TEXT_MODEL)
+  await withWorkflow(app, comfy.url)
+  flm.skillCall = 'Portraits'
+  flm.imageCall = { skill: 'Portraits', file: 'portrait.json', wait: true }
+  await page.goto(app)
+  // the reply after the picture is a slow one, still going while the picture is shown large
+  await send(page, 'a slow fox, please')
+  await expect(lastReply(page).locator('.md')).toContainText('xxx')
+
+  const lightbox = page.locator('dialog.lightbox')
+  await lastReply(page).locator('.outpic').click()
+  await expect(lightbox).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(lightbox).toHaveCount(0)
+  await expect(page.locator('.send')).toHaveAttribute('title', 'Stop')
+  expect(flm.disconnects).toBe(0)
+
+  // with nothing to close, it stops the reply
+  await page.keyboard.press('Escape')
+  await expect(lastReply(page)).toContainText('Stopped.')
+  comfy.close()
+})
+
 test('Stop takes the picture being made off ComfyUI’s queue', async ({ page, app, flm }) => {
   const comfy = await fakeComfy()
   comfy.hold = true

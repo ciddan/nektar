@@ -73,10 +73,10 @@
     requestAnimationFrame(toEnd)
   })
 
-  /** Escape stops the reply, unless it closes something: the pictures shown large, a menu, the
-   * title being edited */
+  /** Escape stops the reply, unless it closes something: a picture shown large, a menu, the
+   * title being edited. Each of those marks its Escape as handled. */
   function stopOnEscape(e: KeyboardEvent) {
-    if (e.key !== 'Escape' || e.defaultPrevented || enlarged) return
+    if (e.key !== 'Escape' || e.defaultPrevented) return
     if (answeringHere()) stop()
   }
 </script>
