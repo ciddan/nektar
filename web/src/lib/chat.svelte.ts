@@ -187,7 +187,9 @@ const beforeLoaded = (phase: Phase) => phase === 'waiting' || phase === 'loading
 
 /** A phase the server names, as the page shows it, with the times the clock needs. */
 function enterPhase(phase: TurnPhase) {
-  if (phase !== 'thinking' && phase !== 'writing' && phase !== 'calling') leftWriting()
+  // writing a tool call's arguments sends the page no text, so it counts as time away, as the tool
+  // itself does: else the live speed would sink while a picture's prompt is written
+  if (phase !== 'thinking' && phase !== 'writing') leftWriting()
   if (phase === 'loading') loadBegan()
   else if (beforeLoaded(chat.phase) && !beforeLoaded(phase)) readBegan()
   chat.phase = phase

@@ -7198,12 +7198,18 @@ async fn a_picture_made_in_the_background_comes_with_a_note_and_nektar_s_look() 
         json!({"model": "qwen3.6-hauhau:35b-a3b", "web": false}),
     );
     whole_turn(&nektar, start).await;
-    // the call answered at once: the model is told it's queued, and not to describe it
+    // the call answered at once: the model is told it's queued, to finish this reply without
+    // them, and that they come later in a message of Nektar's own
     let queued = tool_answers(&nektar)[1].clone();
     assert!(
-        queued.starts_with("Queued: ComfyUI makes the pictures"),
+        queued.starts_with("Queued: ComfyUI is making the pictures"),
         "{queued}"
     );
+    assert!(
+        queued.contains("Finish it now without describing them"),
+        "{queued}"
+    );
+    assert!(queued.contains("in a message of its own"), "{queued}");
 
     // the question, the reply, the note, and the look
     let messages = messages_when(&nektar, "chat", 4).await;

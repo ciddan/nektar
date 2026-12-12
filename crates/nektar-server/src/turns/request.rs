@@ -717,9 +717,9 @@ pub fn runs_text(m: &Message) -> String {
 /// What the model is told of a picture it asked for in the background, at once: the same
 /// whatever became of it since, so the conversation's earlier messages read as they did, and the
 /// runner's cache of them holds. A note after says how it went (see `turns::jobs`).
-pub const QUEUED: &str = "Queued: ComfyUI makes the pictures in the background, and they come \
-    to the user in a minute or so. You haven't seen them, so don't describe them: you're told \
-    when they are done.";
+pub const QUEUED: &str = "Queued: ComfyUI is making the pictures, and this reply can't see or \
+    show them. Finish it now without describing them, and don't pretend they're done. When they \
+    are, Nektar adds them to the chat in a message of its own, and you reply to that.";
 
 /// A reply's workflow runs that made pictures, as the model called them and what it was told:
 /// the slots as set, seed included, and each picture's label, to hand it to a workflow again.
@@ -830,10 +830,11 @@ pub fn image_tool(background: bool) -> Value {
         });
         format!(
             "{WORKFLOW} ComfyUI makes them in the background while the chat goes on: the call \
-             answers at once, and you finish your reply without them. When they are done they \
-             are shown to the user with your reply, and a note brings them to you, with their \
-             labels and seed, to see and comment on then. So you needn't wait to show them, and \
-             don't describe them before you've seen them. Make several in the same round, as \
+             answers at once, and you finish this reply without them. Later, when they are \
+             done, Nektar shows them to the user under this reply, and sends you a message of \
+             its own with them, their labels and seed: you answer it as a new turn, and that's \
+             when you see them and say how they came out. So you needn't wait to show them, and \
+             don't describe them before then. Make several in the same round, as \
              parallel calls. Set wait only when this reply can't go on without them: to make \
              the next picture from one of them, or to hand one to another workflow."
         )
