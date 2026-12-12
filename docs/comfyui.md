@@ -21,6 +21,12 @@ gigabyte or more for that while: turn **Keep the prompt cache** off in Settings 
 read the prompt again instead (`keep_cache = false` in `[llama_server]`). A llama-server started
 elsewhere keeps no slot.
 
+How long the model takes to load again depends mostly on how much of its file Linux still holds
+in memory: ComfyUI's models can push part of it out while a workflow runs, and that part is read
+from disk again. Before a model Nektar registered loads, Nektar asks Linux to read what's
+missing ahead, all at once, and the log says how it went, as in `loaded qwen4-35b-a3b in 9.8 s,
+with 17.4 of 23.0 GB of its files in memory`.
+
 Handing over takes Nektar's extension in ComfyUI, which asks Nektar for the GPU before each
 workflow (`POST /gpu/free`). Link it into ComfyUI's `custom_nodes` from the checkout, so a pull
 updates it too, and start ComfyUI again:

@@ -34,6 +34,7 @@ use tokio::time::sleep;
 
 use crate::App;
 use crate::load_log;
+use crate::page_cache;
 use crate::remote::Remote;
 use crate::upstream::Upstream;
 
@@ -253,7 +254,7 @@ impl Runners {
                 }
                 *active = Some(Runner::Llama);
                 match model {
-                    Some(model) => self.load_llama(model).await,
+                    Some(model) => self.load_llama(model, || model_files(app, model)).await,
                     None => Ok(0.0),
                 }
             }
@@ -446,7 +447,13 @@ impl Runners {
 
     /// Loads `model` on the router, freeing any other it has, and waits until it's loaded.
     /// A server that isn't a router (no status in its list) has its one model loaded already.
-    async fn load_llama(&self, model: &str) -> Result<f64, String> {
+    /// Loads `model` (its `files`, asked for only when it loads), unless it is loaded. Answers
+    /// how long the load took, in seconds: none when it was loaded.
+    async fn load_llama(
+        &self,
+        model: &str,
+        files: impl FnOnce() -> Vec<PathBuf>,
+    ) -> Result<f64, String> {
         let upstream = self.llama.as_ref().ok_or("no llama-server")?;
         let models = self
             .raw_llama_models()
@@ -468,6 +475,19 @@ impl Runners {
             state = LoadState::Unloaded;
         }
         self.unload_llama(Some(model)).await?;
+
+        // what of its files the page cache still holds, for the log, and the rest read ahead
+        let files = files();
+        let cached = if files.is_empty() {
+            None
+        } else {
+            let paths = files.clone();
+            tokio::task::spawn_blocking(move || page_cache::cached(&paths))
+                .await
+                .ok()
+        };
+        let reading_ahead = (!files.is_empty())
+            .then(|| tokio::task::spawn_blocking(move || page_cache::read_ahead(&files)));
 
         let started = Instant::now();
         if state != LoadState::Loading {
@@ -495,7 +515,11 @@ impl Runners {
                 Some(LoadState::Loaded) => {
                     // the prompt cache kept while ComfyUI had the GPU, counted as the load's
                     self.restore_slot(model).await;
-                    return Ok(started.elapsed().as_secs_f64());
+                    let load_s = started.elapsed().as_secs_f64();
+                    if let Some(cached) = cached {
+                        log_load(model, load_s, cached, reading_ahead).await;
+                    }
+                    return Ok(load_s);
                 }
                 Some(LoadState::Loading) => seen_loading = true,
                 // a failure from before this load began shows until the load starts
@@ -592,6 +616,37 @@ impl Runners {
         }
         Ok(())
     }
+}
+
+/// The files of `model` as Nektar registered it: the model, and its projector and draft, which
+/// load with it. None for a model the router has from elsewhere.
+fn model_files(app: &App, model: &str) -> Vec<PathBuf> {
+    app.llama_models
+        .get(model)
+        .map(|registered| registered.files.into_iter().map(|f| f.path).collect())
+        .unwrap_or_default()
+}
+
+/// Says in the log how long `model` took to load, how much of its files the page cache held
+/// before, and how long asking for the rest to be read ahead took, when that's done.
+async fn log_load(
+    model: &str,
+    load_s: f64,
+    cached: page_cache::Cached,
+    reading_ahead: Option<tokio::task::JoinHandle<Duration>>,
+) {
+    let ahead = match reading_ahead {
+        Some(task) if task.is_finished() => task
+            .await
+            .map(|took| format!(", the rest asked for in {:.1} s", took.as_secs_f64()))
+            .unwrap_or_default(),
+        Some(_) => ", the rest still being asked for".to_owned(),
+        None => String::new(),
+    };
+    eprintln!(
+        "nektar: loaded {model} in {load_s:.1} s, with {} of its files in memory{ahead}",
+        page_cache::describe(cached)
+    );
 }
 
 /// Of the router's slots (`GET /slots`), the one with the longest prompt cached: the chat's.
@@ -789,7 +844,10 @@ mod tests {
         llama.set_load_time(Duration::from_millis(50));
         llama.keep_slots_in(dir.to_owned());
         let runners = Runners::new(Some(&llama.url()), None, Some(dir.to_owned()), None).unwrap();
-        runners.load_llama("gemma-4-26b-a4b").await.unwrap();
+        runners
+            .load_llama("gemma-4-26b-a4b", Vec::new)
+            .await
+            .unwrap();
         llama.set_cached("gemma-4-26b-a4b", 56_038);
         (runners, llama)
     }
@@ -812,14 +870,20 @@ mod tests {
         assert_eq!(llama.slot_actions().len(), 1);
         assert!(file.exists());
 
-        runners.load_llama("gemma-4-26b-a4b").await.unwrap();
+        runners
+            .load_llama("gemma-4-26b-a4b", Vec::new)
+            .await
+            .unwrap();
         assert_eq!(llama.slot_actions()[1]["action"], "restore");
         assert_eq!(llama.slot_actions()[1]["slot"], 1);
         assert_eq!(llama.cached("gemma-4-26b-a4b"), 56_038);
         // used once
         assert!(!file.exists());
         runners.unload_llama(None).await.unwrap();
-        runners.load_llama("gemma-4-26b-a4b").await.unwrap();
+        runners
+            .load_llama("gemma-4-26b-a4b", Vec::new)
+            .await
+            .unwrap();
         assert_eq!(llama.slot_actions().len(), 2);
     }
 
@@ -830,13 +894,16 @@ mod tests {
         let file = dir.path().join(KEPT_SLOT);
 
         runners.free_llama(true).await.unwrap();
-        runners.load_llama("qwen3-4b").await.unwrap();
+        runners.load_llama("qwen3-4b", Vec::new).await.unwrap();
         assert_eq!(llama.slot_actions().len(), 1, "only the save");
         assert!(!file.exists(), "dropped");
 
         // kept again, then the model's options change while ComfyUI works
         runners.unload_llama(None).await.unwrap();
-        runners.load_llama("gemma-4-26b-a4b").await.unwrap();
+        runners
+            .load_llama("gemma-4-26b-a4b", Vec::new)
+            .await
+            .unwrap();
         llama.set_cached("gemma-4-26b-a4b", 900);
         runners.free_llama(true).await.unwrap();
         assert!(file.exists());
@@ -844,7 +911,10 @@ mod tests {
         assert!(file.exists(), "another model's options");
         runners.forget_slot(Some("gemma-4-26b-a4b"));
         assert!(!file.exists());
-        runners.load_llama("gemma-4-26b-a4b").await.unwrap();
+        runners
+            .load_llama("gemma-4-26b-a4b", Vec::new)
+            .await
+            .unwrap();
         assert_eq!(llama.slot_actions().len(), 2, "two saves, no restore");
     }
 
@@ -865,19 +935,28 @@ mod tests {
         llama.set_load_time(Duration::from_millis(50));
         let runners =
             Runners::new(Some(&llama.url()), None, Some(dir.path().to_owned()), None).unwrap();
-        runners.load_llama("gemma-4-26b-a4b").await.unwrap();
+        runners
+            .load_llama("gemma-4-26b-a4b", Vec::new)
+            .await
+            .unwrap();
         // nothing cached: no slot to keep
         runners.free_llama(true).await.unwrap();
         assert!(llama.slot_actions().is_empty());
         assert!(llama.loaded().is_empty());
 
         // a router without a slot folder refuses, and the model is freed all the same
-        runners.load_llama("gemma-4-26b-a4b").await.unwrap();
+        runners
+            .load_llama("gemma-4-26b-a4b", Vec::new)
+            .await
+            .unwrap();
         llama.set_cached("gemma-4-26b-a4b", 500);
         runners.free_llama(true).await.unwrap();
         assert_eq!(llama.slot_actions().len(), 1);
         assert!(llama.loaded().is_empty());
-        runners.load_llama("gemma-4-26b-a4b").await.unwrap();
+        runners
+            .load_llama("gemma-4-26b-a4b", Vec::new)
+            .await
+            .unwrap();
         assert_eq!(llama.slot_actions().len(), 1, "nothing to read back");
     }
 }

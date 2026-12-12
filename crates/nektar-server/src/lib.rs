@@ -31,6 +31,7 @@ mod models;
 mod num;
 mod nvml;
 mod page;
+mod page_cache;
 #[cfg(test)]
 mod page_types;
 mod preview;
