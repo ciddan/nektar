@@ -6,3 +6,13 @@ members = ["crates/nektar-server", "crates/fake-flm", "crates/fake-nvml", "src-t
 edition = "2024"
 license = "Apache-2.0"
 publish = false
+
+# What every crate here is held to beyond Clippy's defaults: `cargo clippy -- -D warnings` (CI's)
+# makes each an error. A place that means otherwise says so with `#[expect(.., reason = "..")]`.
+[workspace.lints.clippy]
+# (parking_lot's guards already refuse to cross an await in a spawned task; this names the rule)
+await_holding_lock = "deny"
+needless_pass_by_ref_mut = "warn"
+# a number cut short by `as`: see crates/nektar-server/src/num.rs
+cast_possible_truncation = "warn"
+too_many_lines = "warn"

@@ -18,6 +18,7 @@ use serde_json::{Map, Value, json};
 
 use crate::catalog::{Catalog, Entries};
 use crate::json::{is_truthy, number};
+use crate::num::count;
 use crate::prompt_parts::Uncounted;
 use crate::runner::Runner;
 
@@ -389,15 +390,15 @@ pub fn turn_record(measured: &Measured, facts: &TurnFacts) -> Option<Value> {
     let num = |key: &str| number(usage.unwrap_or(&empty).get(key));
     let time = |key: &str| number(timings.unwrap_or(&empty).get(key));
     let cached = match usage.and_then(|u| u.get("prompt_tokens_details")) {
-        Some(Value::Object(details)) => number(details.get("cached_tokens")) as u64,
-        _ => time("cache_n") as u64,
+        Some(Value::Object(details)) => count(number(details.get("cached_tokens"))),
+        _ => count(time("cache_n")),
     };
-    let prompt = match num("prompt_tokens") as u64 {
-        0 => (time("prompt_n") + time("cache_n")) as u64,
+    let prompt = match count(num("prompt_tokens")) {
+        0 => count(time("prompt_n") + time("cache_n")),
         n => n,
     };
-    let completion = match num("completion_tokens") as u64 {
-        0 => time("predicted_n") as u64,
+    let completion = match count(num("completion_tokens")) {
+        0 => count(time("predicted_n")),
         n => n,
     };
     let prefix_cache = usage
@@ -446,8 +447,8 @@ pub fn turn_record(measured: &Measured, facts: &TurnFacts) -> Option<Value> {
         turn["prefill_tps"] = json!(time("prompt_per_second"));
         turn["decode_tps"] = json!(time("predicted_per_second"));
         if let Some(drafted) = timings.and_then(|t| t.get("draft_n")) {
-            turn["draft_tokens"] = json!(number(Some(drafted)) as u64);
-            turn["draft_accepted"] = json!(time("draft_n_accepted") as u64);
+            turn["draft_tokens"] = json!(count(number(Some(drafted))));
+            turn["draft_accepted"] = json!(count(time("draft_n_accepted")));
         }
     } else {
         turn["load_s"] = json!(num("load_duration") + facts.load_s);

@@ -27,6 +27,7 @@ mod llama_models;
 mod llama_options;
 mod llama_serve;
 mod models;
+mod num;
 mod nvml;
 mod page;
 #[cfg(test)]
@@ -565,17 +566,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
     });
     let service = routes::router(app.clone()).into_make_service_with_connect_info::<SocketAddr>();
     let task = tokio::spawn(async move { axum::serve(listener, service).await });
-    let starting = app.clone();
-    tokio::spawn(async move { starting.flm_serve.start_at_launch(&starting.library).await });
-    let starting = app.clone();
-    tokio::spawn(async move { starting.sandbox.clean_up().await });
-    let starting = app.clone();
-    tokio::spawn(async move {
-        starting
-            .llama_serve
-            .start_at_launch(&starting.llama_models)
-            .await;
-    });
+    start_at_launch(&app);
     // the presets, for a router started by hand to read
     if app.runners.llama().is_some()
         && !app.llama_serve.is_managed()
@@ -587,11 +578,29 @@ pub async fn start(config: Config) -> io::Result<Running> {
     Ok(Running { addr, app, task })
 }
 
+/// Starts flm serve and llama-server, if nektar is to, and clears away the sandbox's
+/// containers a run before this one left: each in its own time, while the server answers.
+fn start_at_launch(app: &Arc<App>) {
+    let starting = app.clone();
+    tokio::spawn(async move { starting.flm_serve.start_at_launch(&starting.library).await });
+    let starting = app.clone();
+    tokio::spawn(async move { starting.sandbox.clean_up().await });
+    let starting = app.clone();
+    tokio::spawn(async move {
+        starting
+            .llama_serve
+            .start_at_launch(&starting.llama_models)
+            .await;
+    });
+}
+
 fn new_session_token() -> String {
     random_hex(64)
 }
 
-/// `digits` random hex digits, for ids and tokens.
+/// `digits` random hex digits, for ids and tokens. The session token is one, and it is what
+/// tells the page from any other caller: `rand::random` draws from a generator made for
+/// secrets, seeded by the system, and whatever replaces it here must be one too.
 fn random_hex(digits: usize) -> String {
     (0..digits)
         .map(|_| char::from_digit(u32::from(rand::random::<u8>() & 15), 16).expect("a hex digit"))

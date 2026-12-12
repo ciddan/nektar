@@ -1,0 +1,40 @@
+//! Numbers that come from outside, a runner's JSON or FLM's output or the clock, as the whole
+//! numbers the code counts with. Each conversion says what becomes of a number that doesn't fit,
+//! where an `as` would cut it short without a word.
+
+use std::time::Duration;
+
+/// A float as a count: its whole part; 0 for one below zero or that is no number, and the
+/// largest count for one past it.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a float cast to an integer saturates, which is what a count wants"
+)]
+pub fn count(n: f64) -> u64 {
+    n.max(0.0) as u64
+}
+
+/// A time in milliseconds, as the store and the page keep them.
+pub fn millis(time: Duration) -> i64 {
+    i64::try_from(time.as_millis()).unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_count_is_never_below_zero_nor_cut_short() {
+        assert_eq!(count(12.9), 12);
+        assert_eq!(count(-3.0), 0);
+        assert_eq!(count(f64::NAN), 0);
+        assert_eq!(count(f64::INFINITY), u64::MAX);
+        assert_eq!(count(1e30), u64::MAX);
+    }
+
+    #[test]
+    fn a_time_too_long_for_the_store_is_the_longest_it_keeps() {
+        assert_eq!(millis(Duration::from_secs(2)), 2000);
+        assert_eq!(millis(Duration::MAX), i64::MAX);
+    }
+}

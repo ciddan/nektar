@@ -18,6 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use crate::num::count;
+
 pub const MIB: f64 = 1024.0 * 1024.0;
 
 /// One model's files in a pull.
@@ -79,7 +81,7 @@ impl PullProgress {
             }
         } else if let Some(megabytes) = planned_total(text) {
             // FLM labels the unit MB but divides by 1024 twice when it prints this plan.
-            batch.total = Some((megabytes * MIB).round() as u64);
+            batch.total = Some(count((megabytes * MIB).round()));
             self.reading_files = true;
         } else if let Some(name) = transferring(text) {
             self.add_file(name);

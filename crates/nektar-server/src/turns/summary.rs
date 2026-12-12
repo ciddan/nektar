@@ -13,6 +13,7 @@ use super::request::{
 };
 use super::{End, Phase, Turn, TurnEvent};
 use crate::App;
+use crate::num::count;
 use crate::store::{Message, Role};
 
 /// A context size to plan a summary with, when the model's isn't known.
@@ -109,7 +110,7 @@ pub(super) async fn write_summary(
         "temperature": 0.2,
         "enable_thinking": false,
         "stream": true,
-        "max_completion_tokens": longest as u64,
+        "max_completion_tokens": count(longest),
     });
     let summary = answer_text(app, &body, false, Some((turn, Phase::Summarizing)), stop).await?;
     let summary = summary.trim();

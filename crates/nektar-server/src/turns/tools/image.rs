@@ -55,21 +55,7 @@ pub(super) async fn generate_image(
     let file = args["file"].as_str().unwrap_or("").trim().to_owned();
     let values = args["slots"].as_object().cloned().unwrap_or_default();
     let wait = args["wait"].as_bool().unwrap_or(false);
-    let mut step = ImageStep {
-        skill: skill.clone(),
-        file: file.clone(),
-        slots: values.clone(),
-        state: State::Run,
-        ahead: None,
-        node: None,
-        progress: None,
-        started: None,
-        seconds: None,
-        pictures: None,
-        err: None,
-        background: None,
-        waited: None,
-    };
+    let mut step = ImageStep::asked(&skill, &file, values.clone());
     let at = reply.add_step(Step::Image(&step));
 
     if images.looking {
@@ -149,13 +135,26 @@ pub(super) async fn generate_image(
         return Ok((QUEUED.to_owned(), Vec::new()));
     }
 
-    let started = Instant::now();
-    let mut comfy = Queued {
+    let comfy = Queued {
         base: base.to_owned(),
         id,
         following,
         filled,
     };
+    make_in_reply(app, reply, comfy, (at, step), stop, images).await
+}
+
+/// Follows a job ComfyUI has until its pictures are made, in the reply, and keeps them: what
+/// the model is told of them, and their hashes.
+async fn make_in_reply(
+    app: &Arc<App>,
+    reply: &mut Reply,
+    mut comfy: Queued,
+    (at, mut step): (usize, ImageStep),
+    stop: &mut watch::Receiver<bool>,
+    images: &mut ImageRuns,
+) -> Result<(String, Vec<String>), Stopped> {
+    let started = Instant::now();
     let made = follow_comfy(
         app,
         &mut Sink::Reply(reply),

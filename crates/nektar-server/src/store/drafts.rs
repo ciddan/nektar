@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::attachments::{Original, valid_hash};
 use super::conversations::valid_message_id;
 use super::{Error, Result, Store, now_ms};
+use crate::num::millis;
 
 /// The key of the new chat's draft: it has no conversation until its first message is sent.
 pub const NEW_CHAT: &str = "new";
@@ -135,7 +136,7 @@ impl Store {
 
     /// Drops the drafts not saved in DRAFTS_KEPT, and those of conversations that are gone.
     pub(super) fn drop_old_drafts(db: &Connection) -> Result<()> {
-        let before = now_ms() - DRAFTS_KEPT.as_millis() as i64;
+        let before = now_ms() - millis(DRAFTS_KEPT);
         db.execute(
             "DELETE FROM drafts WHERE updated < ?1
                 OR (conversation_id != ?2
@@ -336,7 +337,7 @@ mod tests {
             };
             store.save_draft(id, unsent).unwrap();
         }
-        let long_ago = now_ms() - DRAFTS_KEPT.as_millis() as i64 - 60_000;
+        let long_ago = now_ms() - millis(DRAFTS_KEPT) - 60_000;
         store
             .connect()
             .unwrap()

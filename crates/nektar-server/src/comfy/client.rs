@@ -515,7 +515,7 @@ mod tests {
     fn preview_with_metadata() -> Vec<u8> {
         let about = br#"{"image_type": "image/png", "prompt_id": "job-1", "node_id": "3"}"#;
         let mut bytes = vec![0, 0, 0, 4];
-        bytes.extend((about.len() as u32).to_be_bytes());
+        bytes.extend(u32::try_from(about.len()).unwrap().to_be_bytes());
         bytes.extend(about);
         bytes.extend([0x89, b'P', b'N', b'G']);
         bytes

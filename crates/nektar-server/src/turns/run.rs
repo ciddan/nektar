@@ -451,9 +451,9 @@ fn read_chunk(
         reply.phase(Phase::Calling);
     }
     for call in calls.into_iter().flatten() {
-        let i = call["index"]
-            .as_u64()
-            .map_or(round.calls.len(), |i| i as usize);
+        let Some(i) = call_place(call, round.calls.len()) else {
+            continue;
+        };
         if round.calls.len() <= i {
             round.calls.resize(i + 1, Call::default());
         }
@@ -498,6 +498,20 @@ fn read_chunk(
         round.finish = Some(finish.to_owned());
     }
     Ok(())
+}
+
+/// The most tool calls one answer of the model's holds: a piece of a call numbered past it is
+/// dropped, as the calls are a list as long as the highest number.
+const MOST_CALLS: usize = 64;
+
+/// Where a piece of a tool call goes among the `so_far` calls of its answer: where the runner's
+/// `index` says, or after the last when it gives none. None past [`MOST_CALLS`].
+fn call_place(call: &Value, so_far: usize) -> Option<usize> {
+    let place = match call["index"].as_u64() {
+        Some(index) => usize::try_from(index).ok()?,
+        None => so_far,
+    };
+    (place < MOST_CALLS).then_some(place)
 }
 
 /// How many times in a row the same lines come before Nektar stops a reply as a loop.
@@ -594,7 +608,21 @@ fn stats(last: &Round, clock: &Clock, out_total: Option<u64>, from: usize) -> Va
 
 #[cfg(test)]
 mod tests {
-    use super::looping;
+    use serde_json::json;
+
+    use super::{MOST_CALLS, call_place, looping};
+
+    #[test]
+    fn a_tool_call_goes_where_its_number_says_within_reason() {
+        assert_eq!(call_place(&json!({"index": 0}), 0), Some(0));
+        assert_eq!(call_place(&json!({"index": 2}), 1), Some(2));
+        // a runner that doesn't number its calls: each piece is a call of its own
+        assert_eq!(call_place(&json!({"id": "a"}), 3), Some(3));
+        // a number no answer has would make a list that long
+        assert_eq!(call_place(&json!({"index": MOST_CALLS}), 0), None);
+        assert_eq!(call_place(&json!({"index": u64::MAX}), 0), None);
+        assert_eq!(call_place(&json!({}), MOST_CALLS), None);
+    }
 
     #[test]
     fn a_line_said_six_times_in_a_row_is_a_loop() {

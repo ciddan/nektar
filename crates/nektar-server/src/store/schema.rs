@@ -47,7 +47,8 @@ impl Store {
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
         match version {
             0..SCHEMA_VERSION => {
-                for migration in &MIGRATIONS[version as usize..] {
+                let done = usize::try_from(version).unwrap_or_default();
+                for migration in MIGRATIONS.iter().skip(done) {
                     tx.execute_batch(migration)?;
                 }
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;

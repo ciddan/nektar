@@ -223,6 +223,22 @@ fn conflict(message: impl Into<String>) -> ModelError {
     ModelError::new(StatusCode::CONFLICT, message)
 }
 
+/// A model's folder can be deleted: it is there, and is the folder itself, not a link to one.
+fn is_a_folder_of_its_own(folder: &Path) -> Result<(), ModelError> {
+    if folder.is_symlink() {
+        return Err(conflict(
+            "This model’s folder is a symbolic link. Check its location in FastFlowLM.",
+        ));
+    }
+    if !folder.is_dir() {
+        return Err(ModelError::new(
+            StatusCode::NOT_FOUND,
+            "This model has no files in the local FastFlowLM store.",
+        ));
+    }
+    Ok(())
+}
+
 /// The folder removing `tag` deletes, and the models that go with it. The folder must be the
 /// one FLM itself would delete: the same in nektar's catalog and in the one FLM reads, not a
 /// link, and not one an alternate source names differently.
@@ -274,17 +290,7 @@ async fn targets(app: &App, tag: &str) -> Result<Targets, ModelError> {
         }
     }
     let folder = folders[0].clone();
-    if folder.is_symlink() {
-        return Err(conflict(
-            "This model’s folder is a symbolic link. Check its location in FastFlowLM.",
-        ));
-    }
-    if !folder.is_dir() {
-        return Err(ModelError::new(
-            StatusCode::NOT_FOUND,
-            "This model has no files in the local FastFlowLM store.",
-        ));
-    }
+    is_a_folder_of_its_own(&folder)?;
 
     let own_folder: HashMap<&str, Option<PathBuf>> = inventory
         .keys()

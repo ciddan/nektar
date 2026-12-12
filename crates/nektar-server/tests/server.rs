@@ -1,4 +1,8 @@
 //! nektar's server in front of a stand-in `flm serve` (the fake-flm crate).
+#![allow(
+    clippy::too_many_lines,
+    reason = "a test tells one story from its start to its end"
+)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -6072,7 +6076,8 @@ async fn long_conversation(nektar: &Nektar) -> Value {
         .iter()
         .find(|m| m["id"] == "qwen3:0.6b")
         .and_then(|m| m["context_length"].as_u64())
-        .unwrap() as usize;
+        .unwrap();
+    let size = usize::try_from(size).unwrap();
     // each about 0.4 of the context at three characters to a token
     let long = |c: &str| c.repeat(size * 6 / 5);
     let meta = json!({"title": "Long", "created": 1, "updated": 1, "promptId": null, "leaf": "a1"});

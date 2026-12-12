@@ -1,13 +1,12 @@
 //! The routes nektar answers itself, and the ones it passes on to the model runners.
 
-use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Query, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
@@ -437,7 +436,6 @@ pub(crate) struct SystemUse {
     gpu_own_memory: Option<bool>,
 }
 
-/// `/profile`: the finished turns, with FLM's timings.
 /// `GET /profile`: the turns recorded. The latest's prompt is counted by its llama.cpp model's
 /// tokenizer the first time it's asked for (see [`crate::prompt_parts::count`]).
 async fn profile(State(app): State<Arc<App>>) -> Response {
@@ -569,18 +567,26 @@ async fn save_web_providers(State(app): State<Arc<App>>, body: Bytes) -> Respons
     reply(StatusCode::OK, app.web.providers().await)
 }
 
+/// What the web search's routes take in an address's query. The numbers are read as text, so
+/// one that is none is refused in the routes' own words.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct WebAsked {
+    /// `/web/search`: what to search for, and how many results
+    q: String,
+    n: Option<String>,
+    /// `/web/page`: the page, and the most of its text to answer, in characters
+    url: String,
+    max: Option<String>,
+}
+
 /// The chat's web search: `/web/status`, `/web/search?q=&n=`, `/web/page?url=&max=`.
-async fn web_search(State(app): State<Arc<App>>, uri: Uri) -> Response {
-    let query: HashMap<String, String> = uri
-        .query()
-        .map(|q| {
-            url::form_urlencoded::parse(q.as_bytes())
-                .into_owned()
-                .collect()
-        })
-        .unwrap_or_default();
-    let text = |key: &str| query.get(key).map_or("", String::as_str);
-    let number = |key: &str, default: i64| match query.get(key) {
+async fn web_search(
+    State(app): State<Arc<App>>,
+    uri: Uri,
+    Query(asked): Query<WebAsked>,
+) -> Response {
+    let number = |key: &str, given: &Option<String>, default: i64| match given {
         None => Ok(default),
         Some(value) => value
             .trim()
@@ -589,12 +595,12 @@ async fn web_search(State(app): State<Arc<App>>, uri: Uri) -> Response {
     };
     let result = match uri.path() {
         "/web/status" => Ok(app.web.status().await),
-        "/web/search" => match number("n", 6) {
-            Ok(n) => app.web.search(text("q"), n).await,
+        "/web/search" => match number("n", &asked.n, 6) {
+            Ok(n) => app.web.search(&asked.q, n).await,
             Err(error) => Err(error),
         },
-        "/web/page" => match number("max", 5000) {
-            Ok(max) => app.web.page(text("url"), max).await,
+        "/web/page" => match number("max", &asked.max, 5000) {
+            Ok(max) => app.web.page(&asked.url, max).await,
             Err(error) => Err(error),
         },
         _ => return reply(StatusCode::NOT_FOUND, json!({"error": "no such route"})),

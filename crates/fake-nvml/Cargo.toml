@@ -7,5 +7,8 @@ publish.workspace = true
 
 # A stand-in for NVIDIA's NVML library, libnvidia-ml.so, for the tests: nektar loads it in its
 # place (NEKTAR_NVML) and reads one GPU from it.
+[lints]
+workspace = true
+
 [lib]
 crate-type = ["cdylib"]

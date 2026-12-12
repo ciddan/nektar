@@ -17,6 +17,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::num::millis;
+
 pub use self::conversations::{Conversation, Message, Role, branch};
 pub use self::drafts::Draft;
 pub use self::skills::{Skill, SkillFile};
@@ -91,10 +93,11 @@ pub struct Prompt {
 }
 
 pub fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64
+    millis(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default(),
+    )
 }
 
 impl Store {

@@ -203,11 +203,12 @@ fn serve(state: &Hf, path: &Path, key: &str, headers: &HeaderMap) -> Response {
     }
     let total = bytes.len() as u64;
     let from = start.unwrap_or(0).min(total);
-    let body = bytes.split_off(from as usize);
+    let body = bytes.split_off(usize::try_from(from).expect("within the file"));
     let length = body.len();
     let break_at = state
         .break_after
-        .filter(|&n| (n as usize) < length && state.broken.insert(key.to_owned()));
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|&n| n < length && state.broken.insert(key.to_owned()));
     let pace = state.pace;
     drop(state);
 
@@ -220,7 +221,7 @@ fn serve(state: &Hf, path: &Path, key: &str, headers: &HeaderMap) -> Response {
         // the whole length promised, part of it sent, then the connection drops
         Some(n) => {
             use futures_util::StreamExt;
-            let sent = Bytes::copy_from_slice(&body[..n as usize]);
+            let sent = Bytes::copy_from_slice(&body[..n]);
             let pieces =
                 futures_util::stream::iter([Ok(sent)]).chain(futures_util::stream::once(async {
                     // after what was sent has arrived
@@ -272,7 +273,7 @@ fn decode(path: &str) -> String {
             && i + 2 < bytes.len()
             && let (Some(high), Some(low)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
         {
-            out.push((high * 16 + low) as u8);
+            out.push(u8::try_from(high * 16 + low).expect("two hex digits"));
             i += 3;
         } else {
             out.push(bytes[i]);

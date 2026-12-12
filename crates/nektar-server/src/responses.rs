@@ -39,30 +39,40 @@ const FINISH_REASONS: [&str; 5] = [
     "content_filter",
 ];
 
+/// A request's body as JSON, or the refusal of one that is missing, too large or not JSON.
+async fn read_request(body: Body) -> Result<Value, Response> {
+    let raw = match to_bytes(body, MAX_BODY).await {
+        Ok(raw) if !raw.is_empty() => raw,
+        Ok(_) => {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "request body missing or too large",
+            ));
+        }
+        Err(_) => {
+            return Err(error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "request body missing or too large",
+            ));
+        }
+    };
+    serde_json::from_slice(&raw).map_err(|e| {
+        error(
+            StatusCode::BAD_REQUEST,
+            format!("not a Responses request: {e}"),
+        )
+    })
+}
+
 pub async fn responses(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request,
 ) -> Response {
     let (parts, body) = request.into_parts();
-    let raw = match to_bytes(body, MAX_BODY).await {
-        Ok(raw) if !raw.is_empty() => raw,
-        Ok(_) => return error(StatusCode::BAD_REQUEST, "request body missing or too large"),
-        Err(_) => {
-            return error(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "request body missing or too large",
-            );
-        }
-    };
-    let body: Value = match serde_json::from_slice(&raw) {
+    let body = match read_request(body).await {
         Ok(body) => body,
-        Err(e) => {
-            return error(
-                StatusCode::BAD_REQUEST,
-                format!("not a Responses request: {e}"),
-            );
-        }
+        Err(refusal) => return refusal,
     };
     let (chat, custom) = match to_chat(&body) {
         Ok(translated) => translated,

@@ -98,7 +98,7 @@ fn read_string(reader: &mut impl Read) -> io::Result<String> {
     if len > MAX_STRING {
         return Err(invalid(format!("a string of {len} bytes")));
     }
-    let mut bytes = Vec::with_capacity(len as usize);
+    let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or_default());
     reader.take(len).read_to_end(&mut bytes)?;
     if bytes.len() as u64 != len {
         return Err(io::ErrorKind::UnexpectedEof.into());
@@ -132,7 +132,7 @@ fn read_value(reader: &mut impl Read, kind: u32) -> io::Result<Value> {
                 skip_elements(reader, element, len)?;
                 return Ok(json!({"skipped_array": len}));
             }
-            let mut items = Vec::with_capacity(len as usize);
+            let mut items = Vec::with_capacity(usize::try_from(len).unwrap_or_default());
             for _ in 0..len {
                 items.push(read_value(reader, element)?);
             }

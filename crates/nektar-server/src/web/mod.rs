@@ -307,7 +307,9 @@ impl WebSearch {
     fn remember(&self, provider: &str, engines: BTreeMap<String, usize>, unresponsive: Vec<Value>) {
         let at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_millis() as u64);
+            .map_or(0, |since| {
+                u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+            });
         *self.last.lock() = json!({
             "provider": provider, "at": at, "engines": engines, "unresponsive": unresponsive,
         });

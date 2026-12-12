@@ -147,6 +147,25 @@ pub struct ImageStep {
 }
 
 impl ImageStep {
+    /// The step of a call as the model made it, before ComfyUI has it.
+    pub fn asked(skill: &str, file: &str, slots: Map<String, Value>) -> Self {
+        Self {
+            skill: skill.to_owned(),
+            file: file.to_owned(),
+            slots,
+            state: State::Run,
+            ahead: None,
+            node: None,
+            progress: None,
+            started: None,
+            seconds: None,
+            pictures: None,
+            err: None,
+            background: None,
+            waited: None,
+        }
+    }
+
     /// Takes off what only holds while the job runs.
     pub fn no_longer_running(&mut self) {
         (self.ahead, self.node, self.progress) = (None, None, None);

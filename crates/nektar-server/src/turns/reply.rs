@@ -44,7 +44,7 @@ impl Reply {
         self.turn.phase(phase);
     }
 
-    pub(super) fn content(&mut self) -> &str {
+    pub(super) fn content(&self) -> &str {
         &self.message.content
     }
 

@@ -6,15 +6,15 @@
 //! - `GET /flm/remove?model=`: what removing a model takes; `POST /flm/remove {"model",
 //!   "affected_models", "loaded"}` removes it
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
-use axum::extract::{ConnectInfo, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
+use axum::extract::{ConnectInfo, Query, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
@@ -32,14 +32,16 @@ const KEEPALIVE: Duration = Duration::from_secs(10);
 
 type Caller = ConnectInfo<SocketAddr>;
 
-fn query(uri: &Uri) -> HashMap<String, String> {
-    uri.query()
-        .map(|q| {
-            url::form_urlencoded::parse(q.as_bytes())
-                .into_owned()
-                .collect()
-        })
-        .unwrap_or_default()
+/// What these routes take in an address's query; each of them reads its own.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+pub struct Asked {
+    /// `/flm/models`: "1" to read the catalog anew
+    refresh: String,
+    /// `/flm/pull`: the download to follow or stop
+    id: String,
+    /// `/flm/remove`: the model
+    model: String,
 }
 
 /// The request's JSON object, which must name a model.
@@ -66,10 +68,10 @@ fn model_payload(body: &[u8]) -> Result<(String, Map<String, Value>), ModelError
 pub async fn library(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): Caller,
-    uri: Uri,
+    Query(asked): Query<Asked>,
     headers: HeaderMap,
 ) -> Response {
-    if query(&uri).get("refresh").is_some_and(|r| r == "1") {
+    if asked.refresh == "1" {
         app.library.invalidate().await;
     }
     let auth = session_auth(&app, &headers, peer);
@@ -81,8 +83,12 @@ pub async fn library(
 }
 
 /// `/flm/pull`.
-pub async fn pull(State(app): State<Arc<App>>, method: Method, uri: Uri, body: Bytes) -> Response {
-    let id = query(&uri).remove("id").unwrap_or_default();
+pub async fn pull(
+    State(app): State<Arc<App>>,
+    method: Method,
+    Query(Asked { id, .. }): Query<Asked>,
+    body: Bytes,
+) -> Response {
     let result = match method {
         Method::POST => match model_payload(&body) {
             Ok((model, _)) => app.pulls.start(&app, &model).await,
@@ -138,7 +144,7 @@ pub async fn remove(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): Caller,
     method: Method,
-    uri: Uri,
+    Query(asked): Query<Asked>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -147,9 +153,8 @@ pub async fn remove(
     let result = if post {
         remove_model(&app, &body, auth).await
     } else {
-        let tag = query(&uri).remove("model").unwrap_or_default();
         app.removal
-            .preview(&app, &tag, async || loaded_models(&app, auth).await)
+            .preview(&app, &asked.model, async || loaded_models(&app, auth).await)
             .await
     };
     match result {

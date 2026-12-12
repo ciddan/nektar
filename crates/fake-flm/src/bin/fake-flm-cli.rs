@@ -317,7 +317,8 @@ fn download(target: &Path, size: usize) -> std::io::Result<()> {
     let mut part = target.as_os_str().to_owned();
     part.push(".part");
     let mut file = OpenOptions::new().create(true).append(true).open(&part)?;
-    let mut remaining = size.saturating_sub(file.metadata()?.len() as usize);
+    let mut remaining =
+        size.saturating_sub(usize::try_from(file.metadata()?.len()).unwrap_or(usize::MAX));
     let chunk = [b'x'; CHUNK];
     while remaining > 0 {
         sleep(Duration::from_millis(80));

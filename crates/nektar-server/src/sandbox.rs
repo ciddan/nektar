@@ -442,6 +442,10 @@ impl Sandbox {
     }
 
     /// Runs `code` in a container of its own, with the turn's folder.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one straight line, and the arguments that confine the container read best in one place"
+    )]
     pub async fn run(
         &self,
         folder: &TurnFolder,

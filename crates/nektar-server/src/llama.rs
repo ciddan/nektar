@@ -25,13 +25,13 @@
 //! - `POST /llama/serve/restart`: reads the config file again, and starts the router again, or
 //!   starts it
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::State;
-use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -50,14 +50,16 @@ use crate::system;
 /// The largest request body these routes read: paths and names.
 const MAX_PAYLOAD: usize = 16 << 10;
 
-fn query(uri: &Uri) -> HashMap<String, String> {
-    uri.query()
-        .map(|q| {
-            url::form_urlencoded::parse(q.as_bytes())
-                .into_owned()
-                .collect()
-        })
-        .unwrap_or_default()
+/// What these routes take in an address's query; each of them reads its own.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct Asked {
+    /// `/llama/files`: the folder to list
+    dir: String,
+    /// `/llama/hf`: the repository
+    repo: String,
+    /// `/llama/pull`: the download to follow or stop
+    id: String,
 }
 
 /// `GET /llama/models`.
@@ -109,13 +111,13 @@ pub async fn models(State(app): State<Arc<App>>) -> Response {
 
 /// `GET /llama/files?dir=`: by default `~/models`, else the home folder. It lists this
 /// computer's folders, so it wants the page's own header, which another site can't send.
-pub async fn files(uri: Uri, headers: HeaderMap) -> Response {
+pub async fn files(Query(asked): Query<Asked>, headers: HeaderMap) -> Response {
     if !has_page_header(&headers) {
         return not_from_page();
     }
-    let dir = match query(&uri).remove("dir").filter(|d| !d.trim().is_empty()) {
-        Some(dir) => PathBuf::from(dir.trim()),
-        None => default_folder(),
+    let dir = match asked.dir.trim() {
+        "" => default_folder(),
+        dir => PathBuf::from(dir),
     };
     let listed = tokio::task::spawn_blocking(move || llama_models::browse(&dir)).await;
     match listed {
@@ -457,9 +459,8 @@ pub async fn restart_serve(State(app): State<Arc<App>>) -> Response {
 
 /// `GET /llama/hf?repo=`: a repository's GGUF files, grouped, with an id to suggest, and the
 /// memory the model could use and the disk it would go on.
-pub async fn hf_lookup(State(app): State<Arc<App>>, uri: Uri) -> Response {
-    let given = query(&uri).remove("repo").unwrap_or_default();
-    let repo = match hf::repo_name(&given) {
+pub async fn hf_lookup(State(app): State<Arc<App>>, Query(asked): Query<Asked>) -> Response {
+    let repo = match hf::repo_name(&asked.repo) {
         Ok(repo) => repo,
         Err(why) => return error(StatusCode::BAD_REQUEST, why),
     };
@@ -488,8 +489,12 @@ pub async fn hf_lookup(State(app): State<Arc<App>>, uri: Uri) -> Response {
 }
 
 /// `/llama/pull`.
-pub async fn pull(State(app): State<Arc<App>>, method: Method, uri: Uri, body: Bytes) -> Response {
-    let id = query(&uri).remove("id").unwrap_or_default();
+pub async fn pull(
+    State(app): State<Arc<App>>,
+    method: Method,
+    Query(Asked { id, .. }): Query<Asked>,
+    body: Bytes,
+) -> Response {
     let result = match method {
         Method::POST => {
             let request = serde_json::from_slice::<PullRequest>(&body)

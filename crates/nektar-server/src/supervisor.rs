@@ -126,11 +126,20 @@ struct Process<S> {
     /// its process group: it and what it starts
     group: i32,
     started: S,
+    /// how far it has come: the task that follows it and `stop` say, and those who wait for it
+    /// to answer or to go are told
+    stage: watch::Sender<Stage>,
+}
+
+/// How far a started server has come.
+#[derive(Clone, Copy, Default)]
+struct Stage {
     /// it answers on its port
     ready: bool,
     /// nektar is stopping it
     stopping: bool,
-    exited: watch::Receiver<bool>,
+    /// it has exited
+    gone: bool,
 }
 
 impl<S: Send + 'static> Supervisor<S> {
@@ -169,7 +178,7 @@ impl<S: Send + 'static> Supervisor<S> {
                 return Err(why);
             }
         };
-        let (exited_tx, exited) = watch::channel(false);
+        let stage = watch::Sender::new(Stage::default());
         let group = child
             .id()
             .and_then(|id| i32::try_from(id).ok())
@@ -178,9 +187,7 @@ impl<S: Send + 'static> Supervisor<S> {
             process: Some(Process {
                 group,
                 started,
-                ready: false,
-                stopping: false,
-                exited,
+                stage: stage.clone(),
             }),
             failure: None,
         };
@@ -191,7 +198,7 @@ impl<S: Send + 'static> Supervisor<S> {
             self.run.clone(),
             addresses,
             self.log_file.clone(),
-            exited_tx,
+            stage,
         ));
         Ok(())
     }
@@ -230,7 +237,7 @@ impl<S: Send + 'static> Supervisor<S> {
     pub fn state(&self) -> Option<State> {
         let run = self.run.lock();
         run.process.as_ref().map(|process| {
-            if process.ready {
+            if process.stage.borrow().ready {
                 State::Running
             } else {
                 State::Starting
@@ -256,35 +263,32 @@ impl<S: Send + 'static> Supervisor<S> {
 
     /// Waits, up to `limit`, for a server nektar is starting to answer on its port.
     pub async fn wait_ready(&self, limit: Duration) {
-        let waiting = async {
-            loop {
-                let starting = {
-                    let run = self.run.lock();
-                    run.process
-                        .as_ref()
-                        .is_some_and(|p| !p.ready && !p.stopping)
-                };
-                if !starting {
-                    return;
-                }
-                sleep(Duration::from_millis(100)).await;
-            }
+        let starting = self
+            .run
+            .lock()
+            .process
+            .as_ref()
+            .map(|p| p.stage.subscribe());
+        let Some(mut stage) = starting else {
+            return;
         };
-        let _ = timeout(limit, waiting).await;
+        // (one being stopped, or gone, won't answer)
+        let settled = stage.wait_for(|stage| stage.ready || stage.stopping || stage.gone);
+        let _ = timeout(limit, settled).await;
     }
 
     /// Stops the server nektar started, and waits until it has gone.
     pub async fn stop(&self) {
-        let (group, mut exited) = {
-            let mut run = self.run.lock();
-            let Some(process) = run.process.as_mut() else {
+        let (group, mut stage) = {
+            let run = self.run.lock();
+            let Some(process) = run.process.as_ref() else {
                 return;
             };
-            process.stopping = true;
-            (process.group, process.exited.clone())
+            process.stage.send_modify(|stage| stage.stopping = true);
+            (process.group, process.stage.subscribe())
         };
         signal_group(group, libc::SIGTERM);
-        if timeout(STOP_TIMEOUT, exited.wait_for(|gone| *gone))
+        if timeout(STOP_TIMEOUT, stage.wait_for(|stage| stage.gone))
             .await
             .is_err()
         {
@@ -293,15 +297,15 @@ impl<S: Send + 'static> Supervisor<S> {
                 self.name
             );
             signal_group(group, libc::SIGKILL);
-            let _ = timeout(Duration::from_secs(2), exited.wait_for(|gone| *gone)).await;
+            let _ = timeout(Duration::from_secs(2), stage.wait_for(|stage| stage.gone)).await;
         }
     }
 
     /// Asks the server nektar started to stop, without waiting: for when nektar can't.
     pub fn stop_now(&self) {
-        let mut run = self.run.lock();
-        if let Some(process) = run.process.as_mut() {
-            process.stopping = true;
+        let run = self.run.lock();
+        if let Some(process) = run.process.as_ref() {
+            process.stage.send_modify(|stage| stage.stopping = true);
             signal_group(process.group, libc::SIGTERM);
         }
     }
@@ -315,7 +319,7 @@ async fn follow<S>(
     run: Arc<Mutex<Run<S>>>,
     addresses: Vec<SocketAddr>,
     log_file: PathBuf,
-    exited: watch::Sender<bool>,
+    stage: watch::Sender<Stage>,
 ) {
     let answering = async {
         while !answers(&addresses).await {
@@ -325,24 +329,18 @@ async fn follow<S>(
     let status = tokio::select! {
         status = child.wait() => status,
         () = answering => {
-            if let Some(process) = run.lock().process.as_mut()
-                && process.group == group
-            {
-                process.ready = true;
-            }
+            stage.send_modify(|stage| stage.ready = true);
             child.wait().await
         }
     };
     {
         let mut run = run.lock();
         // (a server started since, after this one wouldn't stop, isn't this one's to clear)
-        if let Some(process) = run.process.take_if(|p| p.group == group)
-            && !process.stopping
-        {
+        if run.process.take_if(|p| p.group == group).is_some() && !stage.borrow().stopping {
             run.failure = Some(failure(name, status, &log_file));
         }
     }
-    let _ = exited.send(true);
+    stage.send_modify(|stage| stage.gone = true);
 }
 
 /// Why a server ended by itself, with the last lines it wrote.
@@ -425,6 +423,16 @@ mod tests {
         supervisor.wait_ready(Duration::from_secs(5)).await;
         assert_eq!(supervisor.state(), Some(State::Running));
         drop(listener);
+        // (the port is the test's, so it answered before the script had run: its line comes)
+        for _ in 0..100 {
+            if !fs::read_to_string(supervisor.log_file())
+                .unwrap()
+                .is_empty()
+            {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
 
         supervisor.stop().await;
         assert_eq!(supervisor.state(), None);
@@ -437,6 +445,48 @@ mod tests {
             fs::read_to_string(supervisor.log_file()).unwrap(),
             "started\n"
         );
+    }
+
+    #[tokio::test]
+    async fn the_wait_for_a_server_ends_when_it_is_stopped_or_goes() {
+        use std::time::Instant;
+
+        let dir = tempfile::tempdir().unwrap();
+        let supervisor = Arc::new(Supervisor::new(
+            "test server",
+            dir.path().join("server.log"),
+        ));
+        // nothing answers on its port, so it is never ready
+        let addresses = Target::loopback(free_port().unwrap()).addresses;
+        let long = Duration::from_secs(30);
+        supervisor
+            .start(shell("sleep 30"), addresses.clone(), ())
+            .unwrap();
+        let waiting = {
+            let supervisor = supervisor.clone();
+            tokio::spawn(async move {
+                let since = Instant::now();
+                supervisor.wait_ready(long).await;
+                since.elapsed()
+            })
+        };
+        sleep(Duration::from_millis(100)).await;
+        supervisor.stop().await;
+        assert!(waiting.await.unwrap() < Duration::from_secs(5));
+
+        // one that ends by itself
+        supervisor
+            .start(shell("sleep 0.2; exit 3"), addresses, ())
+            .unwrap();
+        let since = Instant::now();
+        supervisor.wait_ready(long).await;
+        assert!(since.elapsed() < Duration::from_secs(5));
+
+        // and with none started, there is nothing to wait for
+        gone(&supervisor).await;
+        let since = Instant::now();
+        supervisor.wait_ready(long).await;
+        assert!(since.elapsed() < Duration::from_secs(1));
     }
 
     #[tokio::test]

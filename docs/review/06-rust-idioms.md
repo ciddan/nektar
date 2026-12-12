@@ -258,3 +258,52 @@ that holds the registry's lock and reads through it afterwards.
 - **`eprintln!` as the log.** 39 call sites write `nektar: ...` to stderr. For a desktop app and
   a systemd user service that is adequate, and it avoids a dependency. If levels or timestamps
   are ever wanted, `tracing` slots in at those call sites.
+
+### What was done
+
+Each point above, in its order.
+
+- **A database connection per call** stays as it is, now with a number behind it. In a release
+  build on the review's machine, opening the connection and setting its two pragmas takes 8 µs;
+  a settings read through a new connection takes 71 µs against 2 µs on one already open, as
+  SQLite reads the schema again for each. So the design costs about 70 µs an operation: one a
+  second while a reply is written, one for each page load. A shared connection would need every
+  one of the 41 call sites checked for a second `connect` while the first is held, to save
+  that.
+- **Quadratic reasoning append** was settled with finding 5: the reasoning is appended in place.
+- **`Reply::content`** takes `&self`.
+- **Doc comments.** `models` had its comment by then; `profile` has one opening sentence, the
+  current one.
+- **`Kind`** was already serialized by serde, since finding 5 gave the page its type.
+- **Polling where a channel exists.** A started server's ready, stopping and gone are one
+  `Stage` in a `watch` channel (`supervisor.rs`), which the task that follows the server and
+  `stop` write and `wait_ready` and `stop` wait on. `wait_ready` is one `wait_for` where it
+  was a loop that locked and slept 100 ms, and returns the moment the server answers. The two
+  flags and the second channel that said the same things are gone. A test,
+  `the_wait_for_a_server_ends_when_it_is_stopped_or_goes`, waits 30 s for a server that never
+  answers and is let go at once by a stop, by the server ending, and by there being none.
+- **Query strings parsed by hand.** `models.rs`, `llama.rs` and the web search's route in
+  `routes.rs` take axum's `Query` with a struct of what they read; the two copies of
+  `query(&uri)` are gone. The web search's numbers stay text in the struct, so one that is no
+  number is still refused in the route's own words. One edge differs: a key given twice
+  (`?id=a&id=b`) is now a 400 from axum, where the last one won.
+- **`as` casts.** The 25 that could cut a number short are conversions that say what becomes
+  of one that doesn't fit: `num::count` for a float from a runner's or FLM's output (never
+  below zero, never wrapped), `num::millis` for a time, `try_from` elsewhere. One of them was
+  more than style: a runner's `index` for a tool call became the length of the round's list of
+  calls, so an index of four billion asked for that many. `call_place` in `turns/run.rs` drops
+  a piece numbered past 64, with a test. The casts Clippy counts as losing a sign or precision
+  (35 in the server, most of them a token count shown as a float) are as they were.
+- **Lint configuration.** The workspace's `Cargo.toml` has the table, and each of the four
+  crates takes it: `await_holding_lock` denied, and `needless_pass_by_ref_mut`,
+  `cast_possible_truncation` and `too_many_lines` warned, which CI's `-D warnings` makes
+  errors. `too_many_lines` found five functions. Four are shorter: `generate_image` (146
+  lines after main's background pictures) hands a job it queued to `make_in_reply` and takes
+  its step from `ImageStep::asked`; `lib::start`, `removal::targets` and
+  `responses::responses` each gave up one part with a name (`start_at_launch`,
+  `is_a_folder_of_its_own`, `read_request`). `Sandbox::run` is marked with `#[expect]` and the
+  reason given under finding 11. The integration tests allow long functions for the file: a
+  test tells one story.
+- **`rand` for the session token.** `random_hex` says that its generator must stay one made
+  for secrets.
+- **`eprintln!` as the log** stays, as the point itself concludes.

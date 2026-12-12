@@ -25,6 +25,10 @@ pnpm --dir web verify
 pnpm --dir web test
 ```
 
+Clippy also holds every crate to the lints in the root `Cargo.toml`'s `[workspace.lints.clippy]`.
+CI runs it with `-- -D warnings`, so each warning there is an error. A place that means otherwise
+says so with `#[expect(.., reason = "..")]`.
+
 `pnpm --dir web fmt` formats with oxfmt. Oxlint checks the scripts in `.svelte` files.
 
 `pnpm --dir web test` runs the page's unit tests ([Vitest](https://vitest.dev), the
