@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises'
 import { expect, test } from './fixtures'
 import { VISION_MODEL, chooseModel, png, savedMessages, send, storeRequest } from './helpers'
 
-const documentPicker = "input[type=file][accept*='.pdf']"
+// any file while advanced tool calling is on, so no `accept` to find it by
+const documentPicker = 'input[type=file]:not([accept])'
 const imagePicker = "input[type=file][accept='image/*']"
 
 const photo = png(64, 48)

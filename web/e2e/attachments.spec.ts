@@ -49,6 +49,9 @@ test('an unreadable document is refused with a reason', async ({ page, app }) =>
     buffer: Buffer.from([0xd0, 0xcf, 0x11, 0xe0]),
   })
   await expect(page.locator('.hint')).toContainText('save it as .docx or PDF')
+  await expect(page.locator('.hint')).toContainText(
+    'With advanced tool calling on, code could open it.',
+  )
   await expect(page.locator('.cchip', { hasText: 'old.doc' })).toHaveCount(0, { timeout: 8000 })
 })
 

@@ -37,7 +37,7 @@
 
   /** while a reply is written here, the conversation can't be changed under it */
   const busy = $derived(answeringHere())
-  /** the pictures' originals, which have no chip of their own as the documents' do */
+  /** the originals without a document's chip: the pictures', and files attached for code only */
   const otherFiles = $derived(msg.files?.filter((f) => !msg.docs?.some((d) => d.name === f.name)) ?? [])
 </script>
 

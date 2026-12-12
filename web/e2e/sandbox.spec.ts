@@ -140,3 +140,31 @@ test('code that fails shows red, with its errors', async ({ page, app, flm }) =>
   await expect(errors).toContainText('no such file')
   await expect(lastReply(page).locator('.outchip')).toHaveCount(0)
 })
+
+test('a file the page cannot read is attached for code: the model is sent its name only', async ({
+  page,
+  app,
+  flm,
+}) => {
+  await sandboxOn(app)
+  // the start of a zip: binary, so the page can't read it as a document
+  const archive = Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.alloc(26)])
+  flm.runCall = { language: 'bash', code: 'wc -c < in/data.zip' }
+  await page.goto(app)
+  // with the sandbox on, the picker takes any file
+  const picker = page.locator('input[type=file]:not([accept])')
+  await picker.setInputFiles({ name: 'data.zip', mimeType: 'application/zip', buffer: archive })
+  await expect(page.locator('.cchip', { hasText: 'data.zip' })).toContainText('for code · 30 B')
+  await send(page, 'Unpack it.')
+
+  // the code finds it in /work/in, as it was attached
+  const step = lastReply(page).locator('details.run')
+  await step.locator('summary').click()
+  await expect(step.locator('.codeblock').nth(1)).toContainText('30')
+
+  // the model is told where it is, and given no document for it
+  const question = flm.requests[0].messages.at(-1)?.content
+  expect(question).toBe('Unpack it.\n\n(In /work/in: data.zip.)')
+  // the message offers it to save again
+  await expect(page.locator('.msg-user .msgdoc--save')).toHaveText(['data.zip'])
+})

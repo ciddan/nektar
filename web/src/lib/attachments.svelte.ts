@@ -3,7 +3,8 @@
 // document (comfy-metadata.ts). Both go with the next message sent. They are part of the open
 // chat's draft (drafts.svelte.ts); one still being read when another chat is opened lands in the
 // draft it was attached to. While "Advanced tool calling" is on, each file's original is kept
-// too, its bytes unchanged, for the sandbox and to save again; the model is never sent it.
+// too, its bytes unchanged, for the sandbox and to save again; the model is never sent it. A file
+// the page can't read (an archive, a spreadsheet...) is then attached for code alone.
 import { comfyDocument } from './comfy-metadata'
 import type { Doc, Msg, StoredFile } from './convs.svelte'
 import { readDocument } from './documents'
@@ -11,6 +12,7 @@ import { attachmentId, composer, type Draft, type PendingDoc } from './drafts.sv
 import { engine, readsImages, refresh } from './engine.svelte'
 import { settings } from './settings.svelte'
 import { MAX_ORIGINAL, uploadOriginal, uploadPicture } from './store-api'
+import { byteSize } from './util'
 
 /** the longer side of an attached picture: larger ones are scaled down before sending */
 const IMAGE_SIDE = 1280
@@ -120,7 +122,14 @@ async function addComfyGraphs(files: File[], draft: Draft): Promise<number> {
   return added
 }
 
-/** Attaches documents; each shows as reading until its text is read. */
+/** Whether a document is attached only for code to open: the page couldn't read it, so the model
+ * is sent no text of it, only its name in /work/in. */
+const forCodeOnly = (d: PendingDoc) =>
+  d.state === 'ready' && !d.text && !d.images.length && !!d.original
+
+/** Attaches documents; each shows as reading until its text is read. One the page can't read (an
+ * archive, a spreadsheet, a database...) is attached for code to open, when its original was kept;
+ * else it is refused. */
 export async function addDocs(files: File[], say: (message: string) => void) {
   const draft = composer.draft
   await Promise.all(
@@ -137,8 +146,10 @@ export async function addDocs(files: File[], say: (message: string) => void) {
       })
       // the reactive copy, to fill in once read (gone if the user removed it meanwhile)
       const doc = () => draft.docs.find((d) => d.id === id)
+      // never rejects: it says what went wrong
+      const kept = keepOriginal(file, say)
       try {
-        const [read, original] = await Promise.all([readDocument(file), keepOriginal(file, say)])
+        const [read, original] = await Promise.all([readDocument(file), kept])
         if (!doc()) return
         const images = await Promise.all(
           read.images.map(async (url) => {
@@ -159,11 +170,21 @@ export async function addDocs(files: File[], say: (message: string) => void) {
         if (d.images.length && !readsImages())
           say('Some pages are scans: only a model that reads images can see them.')
       } catch (e) {
+        const why = e instanceof Error ? e.message : String(e)
+        const original = await kept
         const d = doc()
         if (!d) return
+        if (original) {
+          Object.assign(d, { state: 'ready', note: `Not read here (${why}): code can open it.` })
+          d.original = original
+          return
+        }
         d.state = 'failed'
-        d.note = e instanceof Error ? e.message : String(e)
-        say(`Couldn't read ${file.name}: ${d.note}`)
+        d.note = why
+        say(
+          `Couldn't read ${file.name}: ${why}` +
+            (settings.advancedTools ? '' : '. With advanced tool calling on, code could open it.'),
+        )
         setTimeout(() => remove(id, draft), 5000)
       }
     }),
@@ -188,7 +209,10 @@ export function remove(id: number, draft: Draft = composer.draft) {
 export function take(): Pick<Msg, 'images' | 'docs' | 'files'> {
   const draft = composer.draft
   const ready = draft.docs.filter((d) => d.state === 'ready')
-  const docs: Doc[] = ready.map((d) => ({ name: d.name, pages: d.pages, text: d.text }))
+  // one for code only has no text for the model: the server names its original in /work/in
+  const docs: Doc[] = ready
+    .filter((d) => !forCodeOnly(d))
+    .map((d) => ({ name: d.name, pages: d.pages, text: d.text }))
   const images = [
     ...draft.images.map((i) => i.hash),
     ...(readsImages() ? ready.flatMap((d) => d.images) : []),
@@ -209,6 +233,7 @@ export function take(): Pick<Msg, 'images' | 'docs' | 'files'> {
 export function docLabel(d: PendingDoc): string {
   if (d.state === 'reading') return 'reading...'
   if (d.state === 'failed') return "couldn't read"
+  if (forCodeOnly(d)) return `for code · ${byteSize(d.original!.size)}`
   const parts: string[] = []
   if (d.pages) parts.push(`${d.pages} ${d.pages === 1 ? 'page' : 'pages'}`)
   if (d.text) parts.push(`~${tokenEstimate(d.text).toLocaleString('en-US')} tokens`)

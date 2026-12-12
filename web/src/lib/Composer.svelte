@@ -211,7 +211,9 @@
             </button>
           {/if}
           <button onclick={() => docPicker?.click()}>
-            <Icon name="file" size="sm" />Attach a document<small>PDF, Word, text</small>
+            <Icon name="file" size="sm" />Attach a document<small
+              >{settings.advancedTools ? 'PDF, Word, text; any file for code' : 'PDF, Word, text'}</small
+            >
           </button>
           {#if engine.webOk}
             <button onclick={() => (settings.web = !settings.web)}>
@@ -280,7 +282,15 @@
 </div>
 
 <input type="file" accept="image/*" multiple hidden bind:this={imagePicker} onchange={(e) => picked(e, addImages)} />
-<input type="file" accept={DOC_TYPES} multiple hidden bind:this={docPicker} onchange={(e) => picked(e, addDocs)} />
+<!-- with advanced tool calling on, any file: one the page can't read is attached for code -->
+<input
+  type="file"
+  accept={settings.advancedTools ? undefined : DOC_TYPES}
+  multiple
+  hidden
+  bind:this={docPicker}
+  onchange={(e) => picked(e, addDocs)}
+/>
 
 <style>
   .dock {
