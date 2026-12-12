@@ -40,8 +40,8 @@ To install the desktop app, build its packages (see [Packages](packages.md)).
 
 ## Where the data lives
 
-The desktop app and local browsers share chats, prompts, skills and page preferences through the
-server. They live in Nektar's data folder, `$XDG_DATA_HOME/nektar` (`~/.local/share/nektar`):
+The desktop app and local browsers share chats, prompts, skills, page preferences and each
+model's sampling settings through the server. They live in Nektar's data folder, `$XDG_DATA_HOME/nektar` (`~/.local/share/nektar`):
 `nektar.db`, with pictures in `attachments/`, and llama.cpp's models, each with its run options,
 in `models/`. A picture attached but never sent is deleted a day later. Set `NEKTAR_DATA` to use
 another folder with either binary, or pass `--data-dir` to `nektar-server`; llama.cpp's models

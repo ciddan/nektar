@@ -16,6 +16,16 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
 - Chat requests are renamed into FLM's fields (`enable_thinking` to `think`,
   `max_completion_tokens` to `max_tokens`), or for llama.cpp `enable_thinking` goes into
   `chat_template_kwargs`, and always ask for usage.
+- Each model's sampling settings (`temperature`, `top_k`, `top_p`, `min_p`,
+  `repetition_penalty`) go into every chat request for it, `/v1/responses`' too, as request
+  fields: FLM, llama-server and most remote APIs read them per request, so a change reloads
+  nothing. They fill in what a request leaves out; a field the request sets keeps its value.
+  A turn the server writes takes the model's own temperature in place of the page's one, which
+  is for the models without their own. A setting a model doesn't have isn't sent, and its
+  runner's default holds: llama-server's, FLM's for that model, or the API's. llama-server gets
+  the penalty as `repeat_penalty`. `GET /models/sampling` lists them by model, and
+  `POST /models/sampling {"model", ...}` sets one model's, a field left out or null being
+  unset; they're the page's only, and kept in the store.
 - A streamed chat for a llama.cpp model the router hasn't loaded begins with a
   `{"object": "nektar.load", "state": "loading"}` event and another with `"loaded"` and
   `load_s` once the model is in memory, so the page can show the load. A load that fails then

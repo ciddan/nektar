@@ -29,6 +29,9 @@
   import Lightbox from '../lib/Lightbox.svelte'
   import Markdown from '../lib/Markdown.svelte'
   import Mascot from '../lib/mascot/Mascot.svelte'
+  import PictureNote from '../lib/PictureNote.svelte'
+  import { jobsIn, type Job } from '../lib/jobs.svelte'
+  import { skipLook } from '../lib/turns-api'
   import ModelMenu from '../lib/ModelMenu.svelte'
   import PromptPicker from '../lib/PromptPicker.svelte'
   import SummaryDivider from '../lib/SummaryDivider.svelte'
@@ -57,6 +60,26 @@
   const canSend = $derived(!chat.busy && !store.loading && !stillReading() && (draft.text.trim().length > 0 || hasAttachments()))
 
   const ELSEWHERE = 'Nektar is still answering in another chat.'
+
+  // Pictures made in the background for this chat: those ComfyUI is making, and those done whose
+  // look waits for the reply being written.
+  const making = $derived(jobsIn(store.cur?.id).filter((j) => !j.landed))
+  const ready = $derived(jobsIn(store.cur?.id).filter((j) => j.landed && j.look))
+  let now = $state(Date.now())
+  $effect(() => {
+    if (!making.length) return
+    now = Date.now()
+    const tick = setInterval(() => (now = Date.now()), 1000)
+    return () => clearInterval(tick)
+  })
+  const makingFor = $derived.by(() => {
+    const started = making.map((j) => j.step.started ?? now)
+    return started.length ? Math.max(0, Math.round((now - Math.min(...started)) / 1000)) : 0
+  })
+  const toStep = (job: Job) =>
+    document
+      .getElementById(`step-${job.reply}-${job.at}`)
+      ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
 
   // The composer shows the open chat's draft.
   $effect(() => {
@@ -255,7 +278,13 @@
     {#if store.loading}<p role="status">Loading conversation…</p>{/if}
     {#each messages as m, i (m.id)}
       {#if m.summary}<SummaryDivider summary={m.summary} />{/if}
-      {#if m.role === 'user'}
+      {#if m.event}
+        <PictureNote
+          note={m}
+          asked={messages.find((n) => n.id === m.about)}
+          onenlarge={(images, index) => (enlarged = { images, index })}
+        />
+      {:else if m.role === 'user'}
         <div class="turn-user">
         <div class="msg-user" class:msg-user--editing={editing === m.id}>
           {#if m.docs?.length || m.files?.length}
@@ -336,6 +365,22 @@
 
 <div class="dock">
   <AttachChips />
+  {#if making.length || ready.length}
+    <div class="jobs" role="status">
+      {#if making.length}
+        <button class="jobline" title="Go to it" onclick={() => toStep(making[0]!)}>
+          <span class="jobdot"></span>
+          {making.length === 1 ? '1 picture' : `${making.length} pictures`} in the making · {makingFor} s
+        </button>
+      {/if}
+      {#each ready as job (job.job)}
+        <span class="jobline jobline--ready">
+          <Icon name="check" size="xs" />Picture ready · Nektar looks at it after this reply
+        </span>
+        <button class="sbtn" onclick={() => void skipLook(job.job).catch(() => {})}>Skip the look</button>
+      {/each}
+    </div>
+  {/if}
   <div class="composer-wrap">
     {#if settings.mascot}<Mascot />{/if}
     {#if messages.length && farFromEnd > 160}
@@ -653,6 +698,52 @@
     flex: none;
     padding: 0 24px 18px;
     position: relative;
+  }
+  /* the pictures being made in the background, above the composer */
+  .jobs {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    max-width: 930px;
+    margin: 0 auto 8px;
+    font-size: 12.5px;
+    color: var(--ink-muted);
+  }
+  .jobline {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 11px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface);
+    color: inherit;
+    font: inherit;
+    font-variant-numeric: tabular-nums;
+  }
+  button.jobline {
+    cursor: pointer;
+  }
+  button.jobline:hover {
+    color: var(--ink);
+  }
+  .jobdot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+    animation: making 1.2s ease-in-out infinite;
+  }
+  @keyframes making {
+    50% {
+      opacity: 0.35;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .jobdot {
+      animation: none;
+    }
   }
   .composer-wrap {
     position: relative;

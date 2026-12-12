@@ -3,6 +3,7 @@
   import { chat } from './chat.svelte'
   import { addConversation, deleteConv, newConv, openConv, refreshConversations, shownConversations, store, type ConvSummary } from './convs.svelte'
   import { hasDraft } from './drafts.svelte'
+  import { jobsIn } from './jobs.svelte'
   import Icon from './Icon.svelte'
   import { ImportError, importJson } from './import'
   import { go } from './router.svelte'
@@ -69,6 +70,8 @@
 
   /** a reply is being written in it, so it can't be deleted yet */
   const answering = (c: ConvSummary) => chat.busy && store.answering?.id === c.id
+  /** something happened in it while it wasn't shown: Nektar looked at a picture it made */
+  const unread = (c: ConvSummary) => !!c.unread && c.id !== store.cur?.id && !answering(c)
 
   let picker: HTMLInputElement
   let importing = $state(false)
@@ -127,6 +130,7 @@
           <div
             class="navsession"
             class:is-current={c.id === store.cur?.id}
+            class:is-unread={unread(c)}
             role="button"
             tabindex="0"
             onclick={() => open(c)}
@@ -134,6 +138,14 @@
           >
             <span>{c.title}</span>
             {#if hasDraft(c)}<em class="navdraft" title="A message written here, not sent yet">Draft</em>{/if}
+            {#if jobsIn(c.id).some((j) => !j.landed)}
+              <span class="nav-making" title="A picture is being made in this chat"
+                ><Icon name="image" size="xs" /></span
+              >
+            {/if}
+            {#if unread(c)}
+              <i class="nav-unread" title="Something new in this chat"></i>
+            {/if}
             <small>{when(c)}</small>
             {#if answering(c)}
               <i class="nav-answering" title="Nektar is answering in this chat"></i>
@@ -269,6 +281,22 @@
   .navsession small {
     color: var(--ink-muted);
     font-size: 11.5px;
+  }
+  .navsession.is-unread > span:first-child {
+    color: var(--ink);
+    font-weight: 600;
+  }
+  /* a picture being made in the background, and something new: beside the time */
+  .nav-making {
+    display: inline-flex;
+    color: var(--accent-text);
+  }
+  .nav-unread {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
   }
   /* a chat with a message written and not sent, as messaging apps mark one */
   .navdraft {

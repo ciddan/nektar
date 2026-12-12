@@ -5493,7 +5493,14 @@ async fn a_skill_changed_since_it_was_loaded_loads_again_when_asked_for() {
 
     // unchanged: what the model has stands
     nektar.flm.call_tool("use_skill", json!({"name": "Haiku"}));
-    whole_turn(&nektar, ask(2, "a1")).await;
+    let events = whole_turn(&nektar, ask(2, "a1")).await;
+    // while the model writes its call, the page is told so
+    let phases: Vec<&str> = events
+        .iter()
+        .filter(|e| e["type"] == "phase")
+        .map(|e| e["phase"].as_str().unwrap())
+        .collect();
+    assert!(phases.contains(&"calling"), "{phases:?}");
     assert_eq!(
         answered(&nektar),
         "The skill \"Haiku\" is already loaded: follow its instructions."
@@ -5541,6 +5548,38 @@ async fn whole_turn(nektar: &Nektar, start: Value) -> Vec<Value> {
     let turn = started.json()["turn"].as_str().unwrap().to_owned();
     let events = call(nektar, "GET", &format!("/turns/{turn}/events"), None, &PAGE).await;
     turn_events(&events).into_iter().map(|(_, e)| e).collect()
+}
+
+#[tokio::test]
+async fn a_reply_that_goes_round_in_circles_is_stopped() {
+    let nektar = nektar().await;
+    nektar.flm.set_delay(Duration::from_millis(5));
+    let events = whole_turn(
+        &nektar,
+        turn_request(
+            "chat",
+            question("q1", None, "Think in circles"),
+            "r1",
+            json!({"model": "qwen3:0.6b"}),
+        ),
+    )
+    .await;
+    let reply = &events.last().unwrap()["reply"];
+    assert_eq!(reply["finish"], "error");
+    assert_eq!(
+        reply["error"],
+        "Error: the model went round in circles, writing \"Wait, I'll call the tool for the first \
+         one.\" 6 times in a row, so Nektar stopped it"
+    );
+    // the thinking so far stays, and the model was left before it was done
+    assert!(
+        reply["reasoning"]
+            .as_str()
+            .unwrap()
+            .starts_with("Let me think.")
+    );
+    assert_eq!(reply["content"], "");
+    assert_eq!(nektar.flm.disconnects(), 1);
 }
 
 fn summary_request(conversation: &str, kind: &str, message: Option<&str>) -> Value {
@@ -6210,7 +6249,7 @@ async fn the_model_hands_a_workflow_the_user_s_picture_which_comfyui_is_sent() {
         .call_tool("use_skill", json!({"name": "Portraits"}));
     nektar.flm.call_tool(
         "generate_image",
-        json!({"skill": "Portraits", "file": "portrait.json", "slots": {"image": label}}),
+        json!({"wait": true, "skill": "Portraits", "file": "portrait.json", "slots": {"image": label}}),
     );
     let mut asked = question("q1", None, "Make this cat a painting");
     asked["images"] = json!([hash]);
@@ -6272,7 +6311,7 @@ async fn a_picture_slot_refuses_a_picture_the_chat_doesnt_have() {
         .call_tool("use_skill", json!({"name": "Portraits"}));
     nektar.flm.call_tool(
         "generate_image",
-        json!({"skill": "Portraits", "file": "portrait.json", "slots": {"image": "picture 3f9a2c"}}),
+        json!({"wait": true, "skill": "Portraits", "file": "portrait.json", "slots": {"image": "picture 3f9a2c"}}),
     );
     let start = turn_request(
         "chat",
@@ -6297,7 +6336,7 @@ async fn a_skill_chosen_again_after_it_changed_gives_the_model_its_new_files() {
         .call_tool("use_skill", json!({"name": "Portraits"}));
     nektar.flm.call_tool(
         "generate_image",
-        json!({"skill": "Portraits", "file": "portrait.json", "slots": {"prompt": "a fox"}}),
+        json!({"wait": true, "skill": "Portraits", "file": "portrait.json", "slots": {"prompt": "a fox"}}),
     );
     let start = turn_request(
         "chat",
@@ -6327,7 +6366,7 @@ async fn a_skill_chosen_again_after_it_changed_gives_the_model_its_new_files() {
     // chosen for the next question, its new file is the one the model can run
     nektar.flm.call_tool(
         "generate_image",
-        json!({"skill": "Portraits", "file": "portrait-v2.json", "slots": {"prompt": "a hen"}}),
+        json!({"wait": true, "skill": "Portraits", "file": "portrait-v2.json", "slots": {"prompt": "a hen"}}),
     );
     let mut start = turn_request(
         "chat",
@@ -6358,7 +6397,7 @@ async fn a_skill_that_changed_since_the_model_loaded_it_is_given_again() {
         .call_tool("use_skill", json!({"name": "Portraits"}));
     nektar.flm.call_tool(
         "generate_image",
-        json!({"skill": "Portraits", "file": "portrait.json", "slots": {"prompt": "a fox"}}),
+        json!({"wait": true, "skill": "Portraits", "file": "portrait.json", "slots": {"prompt": "a fox"}}),
     );
     let settings = json!({"model": "qwen3.6-hauhau:35b-a3b", "web": false});
     let start = turn_request(
@@ -6388,7 +6427,7 @@ async fn a_skill_that_changed_since_the_model_loaded_it_is_given_again() {
     // the next question doesn't choose it, and the model doesn't load it again: it's told
     nektar.flm.call_tool(
         "generate_image",
-        json!({"skill": "Portraits", "file": "portrait-v2.json", "slots": {"prompt": "a hen"}}),
+        json!({"wait": true, "skill": "Portraits", "file": "portrait-v2.json", "slots": {"prompt": "a hen"}}),
     );
     let start = turn_request(
         "chat",
@@ -6441,7 +6480,7 @@ async fn the_model_makes_a_picture_with_a_skill_s_workflow() {
         .call_tool("use_skill", json!({"name": "Portraits"}));
     nektar.flm.call_tool(
         "generate_image",
-        json!({"skill": "portraits", "file": "portrait.json", "slots": {"prompt": "a fox, {\"x\": 1}"}}),
+        json!({"wait": true, "skill": "portraits", "file": "portrait.json", "slots": {"prompt": "a fox, {\"x\": 1}"}}),
     );
     let start = turn_request(
         "chat",
@@ -6516,6 +6555,12 @@ async fn the_model_makes_a_picture_with_a_skill_s_workflow() {
     );
     assert_eq!(step["slots"], json!({"prompt": "a fox, {\"x\": 1}"}));
     assert_eq!(step["pictures"], json!([hash]));
+    // ComfyUI shares the GPU side by side, so it could have been made in the background: the
+    // model waited for it
+    assert_eq!(
+        (&step["waited"], &step["background"]),
+        (&json!(true), &Value::Null)
+    );
 
     // a model that reads pictures is shown them, after the tool's answer
     let messages = sent["messages"].as_array().unwrap();
@@ -6536,18 +6581,18 @@ async fn a_workflow_run_the_model_asks_for_wrongly_is_refused_with_why() {
     // not loaded yet
     nektar.flm.call_tool(
         "generate_image",
-        json!({"skill": "Portraits", "file": "portrait.json"}),
+        json!({"wait": true, "skill": "Portraits", "file": "portrait.json"}),
     );
     nektar
         .flm
         .call_tool("use_skill", json!({"name": "Portraits"}));
     nektar.flm.call_tool(
         "generate_image",
-        json!({"skill": "Portraits", "file": "portrait.json", "slots": {"cfg": 4}}),
+        json!({"wait": true, "skill": "Portraits", "file": "portrait.json", "slots": {"cfg": 4}}),
     );
     nektar.flm.call_tool(
         "generate_image",
-        json!({"skill": "Portraits", "file": "portrait.json", "slots": {"prompt": 3}}),
+        json!({"wait": true, "skill": "Portraits", "file": "portrait.json", "slots": {"prompt": 3}}),
     );
     whole_turn(
         &nektar,
@@ -6593,7 +6638,7 @@ async fn stopping_the_reply_takes_the_picture_off_comfyui_s_queue() {
         .call_tool("use_skill", json!({"name": "Portraits"}));
     nektar.flm.call_tool(
         "generate_image",
-        json!({"skill": "Portraits", "file": "portrait.json"}),
+        json!({"wait": true, "skill": "Portraits", "file": "portrait.json"}),
     );
     let start = turn_request(
         "chat",
@@ -6662,4 +6707,573 @@ async fn stopping_the_reply_takes_the_picture_off_comfyui_s_queue() {
     let state = comfy.state.lock().unwrap();
     assert_eq!(state.deleted, [json!({"delete": ["job-1"]})]);
     assert!(state.interrupted.is_empty());
+}
+
+// Pictures made in the background, ComfyUI sharing the GPU side by side (the stand-in's config
+// doesn't hand it over): the call answers at once, a job follows ComfyUI, and a note says when
+// the pictures are done, with Nektar's look at them for a model that reads pictures.
+
+/// A conversation's messages, every branch's, as the store has them.
+async fn all_messages(nektar: &Nektar, conversation: &str) -> Vec<Value> {
+    let detail = call(
+        nektar,
+        "GET",
+        &format!("/store/conversations/{conversation}"),
+        None,
+        &PAGE,
+    )
+    .await
+    .json();
+    detail["messages"].as_array().cloned().unwrap_or_default()
+}
+
+/// Waits until the conversation has `count` messages, the last finished; answers them.
+async fn messages_when(nektar: &Nektar, conversation: &str, count: usize) -> Vec<Value> {
+    for _ in 0..200 {
+        let messages = all_messages(nektar, conversation).await;
+        let done = messages.len() == count
+            && messages
+                .iter()
+                .all(|m| m["role"] == "user" || m["finish"] != "running");
+        if done {
+            return messages;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!(
+        "the conversation didn't come to {count} messages: {:#}",
+        json!(all_messages(nektar, conversation).await)
+    );
+}
+
+/// The jobs not over yet, in a conversation.
+async fn jobs_in(nektar: &Nektar, conversation: &str) -> Vec<Value> {
+    let path = format!("/jobs?conversation={conversation}");
+    call(nektar, "GET", &path, None, &PAGE)
+        .await
+        .json()
+        .as_array()
+        .cloned()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_picture_made_in_the_background_comes_with_a_note_and_nektar_s_look() {
+    let (nektar, comfy) = nektar_with_workflow().await;
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    nektar.flm.call_tool(
+        "generate_image",
+        json!({"skill": "Portraits", "file": "portrait.json", "slots": {"prompt": "a fox"}}),
+    );
+    let start = turn_request(
+        "chat",
+        question("q1", None, "A fox, please"),
+        "r1",
+        json!({"model": "qwen3.6-hauhau:35b-a3b", "web": false}),
+    );
+    whole_turn(&nektar, start).await;
+    // the call answered at once: the model is told it's queued, and not to describe it
+    let queued = tool_answers(&nektar)[1].clone();
+    assert!(
+        queued.starts_with("Queued: ComfyUI makes the pictures"),
+        "{queued}"
+    );
+
+    // the question, the reply, the note, and the look
+    let messages = messages_when(&nektar, "chat", 4).await;
+    let reply = &messages[1];
+    let step = &reply["steps"][0];
+    assert_eq!(
+        (&step["state"], &step["background"]),
+        (&json!("ok"), &json!(true)),
+        "{step}"
+    );
+    assert_eq!(step["waited"], Value::Null);
+    let hash = reply["files"][0]["hash"].as_str().unwrap();
+    assert_eq!(step["pictures"], json!([hash]));
+    assert_eq!(comfy.state.lock().unwrap().prompts.len(), 1);
+
+    let note = &messages[2];
+    assert_eq!(
+        (
+            &note["role"],
+            &note["parent"],
+            &note["event"],
+            &note["about"]
+        ),
+        (
+            &json!("user"),
+            &json!("r1"),
+            &json!("picture"),
+            &json!("r1")
+        )
+    );
+    assert_eq!(note["images"], json!([hash]));
+    let said = note["content"].as_str().unwrap();
+    assert!(
+        said.starts_with("(Nektar: the picture you queued with portrait.json is done"),
+        "{said}"
+    );
+    let look = &messages[3];
+    assert_eq!(
+        (&look["role"], &look["parent"], &look["finish"]),
+        (&json!("assistant"), &note["id"], &json!("stop"))
+    );
+
+    // the look was sent the picture with the note, and the earlier call as it was answered
+    let sent = last_with_tools(&nektar);
+    let sent_messages = sent["messages"].as_array().unwrap();
+    let last = sent_messages.last().unwrap();
+    assert_eq!(last["role"], "user");
+    assert!(
+        last["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("(Nektar: the picture"),
+        "{last}"
+    );
+    assert!(
+        last["content"][1]["image_url"]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
+    let answers = tool_answers(&nektar);
+    assert!(answers.iter().any(|a| a == &queued), "{answers:?}");
+
+    // the conversation is unread until a page shows it
+    let listed = call(&nektar, "GET", "/store/conversations", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(listed[0]["unread"], true, "{listed}");
+    let read = call(
+        &nektar,
+        "POST",
+        "/store/conversations/chat/read",
+        None,
+        &PAGE,
+    )
+    .await;
+    assert_eq!(read.status, 204);
+    let listed = call(&nektar, "GET", "/store/conversations", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(listed[0]["unread"], false);
+    assert!(jobs_in(&nektar, "chat").await.is_empty());
+}
+
+#[tokio::test]
+async fn a_model_that_can_t_see_pictures_gets_the_note_alone_before_the_next_question() {
+    let (nektar, _comfy) = nektar_with_workflow().await;
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    nektar.flm.call_tool(
+        "generate_image",
+        json!({"skill": "Portraits", "file": "portrait.json"}),
+    );
+    let settings = json!({"model": "qwen3:0.6b", "web": false});
+    whole_turn(
+        &nektar,
+        turn_request(
+            "chat",
+            question("q1", None, "A fox"),
+            "r1",
+            settings.clone(),
+        ),
+    )
+    .await;
+    let messages = messages_when(&nektar, "chat", 3).await;
+    let note = &messages[2];
+    assert_eq!(
+        (&note["parent"], &note["event"]),
+        (&json!("r1"), &json!("picture"))
+    );
+    // no look: the note is the shown branch's end
+    let detail = call(&nektar, "GET", "/store/conversations/chat", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(detail["leaf"], note["id"]);
+
+    // the next question follows it, and the model reads them as one
+    let next = question("q2", note["id"].as_str(), "Thanks!");
+    whole_turn(&nektar, turn_request("chat", next, "r2", settings)).await;
+    let sent = nektar.flm.requests().pop().unwrap();
+    let last = sent["messages"].as_array().unwrap().last().unwrap().clone();
+    let text = last["content"].as_str().unwrap();
+    assert!(
+        text.starts_with("(Nektar: the picture you queued"),
+        "{text}"
+    );
+    assert!(text.ends_with("\n\nThanks!"), "{text}");
+}
+
+#[tokio::test]
+async fn the_note_goes_on_the_branch_the_picture_was_asked_on() {
+    let (nektar, comfy) = nektar_with_workflow().await;
+    comfy.state.lock().unwrap().hold = true;
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    nektar.flm.call_tool(
+        "generate_image",
+        json!({"skill": "Portraits", "file": "portrait.json"}),
+    );
+    let settings = json!({"model": "qwen3:0.6b", "web": false});
+    whole_turn(
+        &nektar,
+        turn_request(
+            "chat",
+            question("q1", None, "A fox"),
+            "r1",
+            settings.clone(),
+        ),
+    )
+    .await;
+    assert_eq!(jobs_in(&nektar, "chat").await.len(), 1);
+    // the chat goes on meanwhile, and then the user writes the first question again
+    whole_turn(
+        &nektar,
+        turn_request(
+            "chat",
+            question("q2", Some("r1"), "And?"),
+            "r2",
+            settings.clone(),
+        ),
+    )
+    .await;
+    whole_turn(
+        &nektar,
+        turn_request("chat", question("q1b", None, "A hen"), "r1b", settings),
+    )
+    .await;
+
+    comfy.state.lock().unwrap().hold = false;
+    let messages = messages_when(&nektar, "chat", 7).await;
+    let note = messages.iter().find(|m| m["event"] == "picture").unwrap();
+    assert_eq!(note["parent"], "r2");
+    // the branch shown stays the one the user went to
+    let detail = call(&nektar, "GET", "/store/conversations/chat", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(detail["leaf"], "r1b");
+    assert_eq!(detail["unread"], true);
+}
+
+#[tokio::test]
+async fn a_picture_made_in_the_background_can_be_stopped() {
+    let (nektar, comfy) = nektar_with_workflow().await;
+    comfy.state.lock().unwrap().hold = true;
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    nektar.flm.call_tool(
+        "generate_image",
+        json!({"skill": "Portraits", "file": "portrait.json"}),
+    );
+    whole_turn(
+        &nektar,
+        turn_request(
+            "chat",
+            question("q1", None, "A fox"),
+            "r1",
+            json!({"model": "qwen3.6-hauhau:35b-a3b", "web": false}),
+        ),
+    )
+    .await;
+    let jobs = jobs_in(&nektar, "chat").await;
+    let job = jobs[0]["job"].as_str().unwrap();
+    assert_eq!(
+        (&jobs[0]["reply"], &jobs[0]["at"]),
+        (&json!("r1"), &json!(0))
+    );
+    let stopped = call(&nektar, "POST", &format!("/jobs/{job}/stop"), None, &PAGE).await;
+    assert_eq!(stopped.status, 204);
+
+    // stopped, with a note and no look
+    let messages = messages_when(&nektar, "chat", 3).await;
+    assert_eq!(messages[1]["steps"][0]["state"], "stopped");
+    assert_eq!(messages[2]["state"], "stopped");
+    assert_eq!(
+        comfy.state.lock().unwrap().deleted,
+        [json!({"delete": ["job-1"]})]
+    );
+    // the job's events end with the note
+    let events = call(&nektar, "GET", &format!("/jobs/{job}/events"), None, &PAGE).await;
+    let events: Vec<Value> = turn_events(&events).into_iter().map(|(_, e)| e).collect();
+    let end = events.last().unwrap();
+    assert_eq!(
+        (&end["type"], &end["note"]["id"]),
+        (&json!("end"), &messages[2]["id"])
+    );
+    assert!(end.get("turn").is_none());
+}
+
+#[tokio::test]
+async fn the_look_waits_for_the_reply_being_written_and_can_be_skipped() {
+    let (nektar, comfy) = nektar_with_workflow().await;
+    comfy.state.lock().unwrap().hold = true;
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    nektar.flm.call_tool(
+        "generate_image",
+        json!({"skill": "Portraits", "file": "portrait.json"}),
+    );
+    let settings = json!({"model": "qwen3.6-hauhau:35b-a3b", "web": false});
+    whole_turn(
+        &nektar,
+        turn_request(
+            "chat",
+            question("q1", None, "A fox"),
+            "r1",
+            settings.clone(),
+        ),
+    )
+    .await;
+    let job = jobs_in(&nektar, "chat").await[0]["job"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // a slow reply in another chat holds the runner while the picture lands
+    nektar.flm.set_delay(Duration::from_millis(15));
+    let other = call(
+        &nektar,
+        "POST",
+        "/turns",
+        Some(turn_request(
+            "other",
+            question("o1", None, "Hi, slowly"),
+            "or1",
+            settings,
+        )),
+        &PAGE,
+    )
+    .await;
+    let other = other.json()["turn"].as_str().unwrap().to_owned();
+    comfy.state.lock().unwrap().hold = false;
+    for _ in 0..200 {
+        if jobs_in(&nektar, "chat").await[0]["landed"] == true {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let waiting = &jobs_in(&nektar, "chat").await[0];
+    assert_eq!(
+        (&waiting["landed"], &waiting["look"]),
+        (&json!(true), &json!(true))
+    );
+    assert_eq!(
+        all_messages(&nektar, "chat").await.len(),
+        2,
+        "the note waits"
+    );
+    let skipped = call(&nektar, "POST", &format!("/jobs/{job}/skip"), None, &PAGE).await;
+    assert_eq!(skipped.status, 204);
+
+    call(
+        &nektar,
+        "GET",
+        &format!("/turns/{other}/events"),
+        None,
+        &PAGE,
+    )
+    .await;
+    // then the note goes in, without the look
+    let messages = messages_when(&nektar, "chat", 3).await;
+    assert_eq!(messages[2]["event"], "picture");
+}
+
+// ------------------------------------------------------------------ each model's sampling
+
+async fn set_sampling(nektar: &Nektar, settings: Value) -> Reply {
+    call(nektar, "POST", "/models/sampling", Some(settings), &PAGE).await
+}
+
+#[tokio::test]
+async fn a_model_s_sampling_settings_fill_what_its_requests_leave_out() {
+    let nektar = nektar().await;
+    let gemma = json!({"model": "qwen3:0.6b", "temperature": 1.0, "top_k": 64, "top_p": 0.95,
+                       "repetition_penalty": 1.1, "min_p": null});
+    let saved = set_sampling(&nektar, gemma).await;
+    assert_eq!(saved.status, 200, "{}", saved.text());
+    let listed = call(&nektar, "GET", "/models/sampling", None, &PAGE).await;
+    let expected = json!({"models": {"qwen3:0.6b": {"temperature": 1.0, "top_k": 64,
+                                                    "top_p": 0.95, "repetition_penalty": 1.1}}});
+    assert_eq!(listed.json(), expected);
+    assert_eq!(saved.json(), expected);
+
+    let mut chat = chat_body("hi");
+    chat.as_object_mut().unwrap().remove("temperature");
+    let reply = call(&nektar, "POST", "/v1/chat/completions", Some(chat), &[]).await;
+    assert_eq!(reply.status, 200);
+    let sent = nektar.flm.last().unwrap();
+    assert_eq!(
+        (
+            &sent["temperature"],
+            &sent["top_k"],
+            &sent["top_p"],
+            &sent["repetition_penalty"]
+        ),
+        (&json!(1.0), &json!(64), &json!(0.95), &json!(1.1))
+    );
+    assert!(sent.get("min_p").is_none(), "unset: FLM's default holds");
+
+    // a request that sets a field keeps it
+    let chat = with(chat_body("hi"), json!({"top_k": 20}));
+    call(&nektar, "POST", "/v1/chat/completions", Some(chat), &[]).await;
+    let sent = nektar.flm.last().unwrap();
+    assert_eq!(
+        (&sent["temperature"], &sent["top_k"]),
+        (&json!(0.7), &json!(20))
+    );
+
+    // with none set, the model has no settings any more
+    let cleared = set_sampling(&nektar, json!({"model": "qwen3:0.6b"})).await;
+    assert_eq!(cleared.json(), json!({"models": {}}));
+    call(
+        &nektar,
+        "POST",
+        "/v1/chat/completions",
+        Some(chat_body("hi")),
+        &[],
+    )
+    .await;
+    assert!(nektar.flm.last().unwrap().get("top_k").is_none());
+}
+
+#[tokio::test]
+async fn sampling_settings_are_the_page_s_to_change_and_checked() {
+    let nektar = nektar().await;
+    let gemma = json!({"model": "qwen3:0.6b", "top_k": 64});
+    let foreign = call(
+        &nektar,
+        "POST",
+        "/models/sampling",
+        Some(gemma.clone()),
+        &[],
+    )
+    .await;
+    assert_eq!(foreign.status, 403);
+    let refused = |settings: Value| {
+        let nektar = &nektar;
+        async move {
+            let reply = set_sampling(nektar, settings).await;
+            assert_eq!(reply.status, 400, "{}", reply.text());
+            reply.json()["error"].as_str().unwrap().to_owned()
+        }
+    };
+    let hot = json!({"model": "qwen3:0.6b", "temperature": 3});
+    assert!(refused(hot).await.contains("temperature"));
+    let wide = json!({"model": "qwen3:0.6b", "top_p": 1.5});
+    assert!(refused(wide).await.contains("Top-p"));
+    let unknown = json!({"model": "qwen3:0.6b", "top_z": 3});
+    assert!(refused(unknown).await.contains("Expected"));
+    assert!(refused(json!({"top_k": 64})).await.contains("Expected"));
+    let nameless = json!({"model": " ", "top_k": 64});
+    assert!(refused(nameless).await.contains("Name the model"));
+    let listed = call(&nektar, "GET", "/models/sampling", None, &PAGE).await;
+    assert_eq!(listed.json(), json!({"models": {}}));
+}
+
+#[tokio::test]
+async fn a_llama_model_gets_the_repetition_penalty_by_llama_server_s_name() {
+    let (nektar, llama) = nektar_with_llama(Options::default()).await;
+    let settings = json!({"model": "gemma-4-26b-a4b", "temperature": 1.0, "top_k": 64,
+                          "top_p": 0.95, "min_p": 0.0, "repetition_penalty": 1.05});
+    assert_eq!(set_sampling(&nektar, settings).await.status, 200);
+    let chat = llama_chat("gemma-4-26b-a4b");
+    let reply = call(&nektar, "POST", "/v1/chat/completions", Some(chat), &[]).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    let sent = llama.requests().last().unwrap().clone();
+    assert_eq!(
+        (
+            &sent["temperature"],
+            &sent["top_k"],
+            &sent["top_p"],
+            &sent["min_p"],
+            &sent["repeat_penalty"]
+        ),
+        (
+            &json!(1.0),
+            &json!(64),
+            &json!(0.95),
+            &json!(0.0),
+            &json!(1.05)
+        )
+    );
+    assert!(sent.get("repetition_penalty").is_none());
+}
+
+#[tokio::test]
+async fn a_model_s_own_temperature_comes_in_place_of_the_page_s_in_a_turn() {
+    let nektar = nektar().await;
+    let own = json!({"model": "qwen3:0.6b", "temperature": 1.0, "top_k": 64});
+    assert_eq!(set_sampling(&nektar, own).await.status, 200);
+    let settings = json!({"model": "qwen3:0.6b", "temperature": 0.5});
+    let start = turn_request("chat", question("q1", None, "Hi"), "r1", settings.clone());
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    finished_reply(&nektar, "chat", "r1").await;
+    // the turn's request, not the title's
+    let turn_sent = |requests: Vec<Value>| {
+        requests
+            .into_iter()
+            .rfind(|r| r["max_tokens"] != 24)
+            .unwrap()
+    };
+    let sent = turn_sent(nektar.flm.requests());
+    assert_eq!(
+        (&sent["temperature"], &sent["top_k"]),
+        (&json!(1.0), &json!(64))
+    );
+
+    // without its own, the page's
+    let own = json!({"model": "qwen3:0.6b", "top_k": 64});
+    assert_eq!(set_sampling(&nektar, own).await.status, 200);
+    let start = turn_request("chat2", question("q2", None, "Hi"), "r2", settings);
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    finished_reply(&nektar, "chat2", "r2").await;
+    let sent = turn_sent(nektar.flm.requests());
+    assert_eq!(
+        (&sent["temperature"], &sent["top_k"]),
+        (&json!(0.5), &json!(64))
+    );
+}
+
+#[tokio::test]
+async fn sampling_fields_a_remote_model_refuses_are_left_out_from_then_on() {
+    let (nektar, api) = nektar_with_remote().await;
+    let settings = json!({"model": "gpt-fake", "top_k": 40, "top_p": 0.9, "min_p": 0.05});
+    assert_eq!(set_sampling(&nektar, settings).await.status, 200);
+    for _ in 0..2 {
+        let chat = remote_chat("gpt-fake");
+        let reply = call(&nektar, "POST", "/v1/chat/completions", Some(chat), &[]).await;
+        assert_eq!(reply.status, 200, "{}", reply.text());
+    }
+    let sent: Vec<(bool, bool, Value)> = api
+        .requests()
+        .iter()
+        .map(|r| {
+            (
+                r.get("top_k").is_some(),
+                r.get("min_p").is_some(),
+                r["top_p"].clone(),
+            )
+        })
+        .collect();
+    // asked again without each it refuses, and the next time without them at once; what it
+    // takes stays
+    assert_eq!(
+        sent,
+        [
+            (true, true, json!(0.9)),
+            (false, true, json!(0.9)),
+            (false, false, json!(0.9)),
+            (false, false, json!(0.9)),
+        ]
+    );
 }

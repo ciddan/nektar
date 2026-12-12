@@ -78,6 +78,11 @@ pub async fn responses(
         Err(refusal) => return refusal,
     };
     let runner = app.runner_for(chat["model"].as_str()).await;
+    let mut chat = chat;
+    let model = chat["model"].as_str().unwrap_or_default().to_owned();
+    if let Value::Object(fields) = &mut chat {
+        app.sampling.of(&model).fill(fields, runner);
+    }
     // the reply's share of the GPU goes with the admission, as long as the reply
     let share = match app.prepare(runner, chat["model"].as_str()).await {
         Ok((_, share)) => share,

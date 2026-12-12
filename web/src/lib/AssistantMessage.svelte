@@ -76,6 +76,8 @@
         {:else if step.kind === 'image'}
           <ImageStep
             {step}
+            reply={msg.id}
+            at={i}
             live={streaming}
             preview={chat.preview?.reply === msg.id && chat.preview.step === i ? chat.preview.src : undefined}
           />
@@ -104,7 +106,12 @@
     </div>
   {/if}
 
-  {#if waiting}
+  {#if streaming && chat.phase === 'calling'}
+    <!-- the arguments stream unseen: a picture's prompt can take the model a minute to write -->
+    <div class="status-line">
+      <span class="dots"><i></i><i></i><i></i></span>Writing the calls to its tools
+    </div>
+  {:else if waiting}
     <div class="status-line">
       <span class="dots"><i></i><i></i><i></i></span>{chat.phase === 'searching'
         ? 'Searching the web'

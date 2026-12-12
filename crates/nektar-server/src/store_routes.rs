@@ -42,6 +42,7 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
                 .delete(delete_conversation),
         )
         .route("/conversations/{id}/fork", post(fork))
+        .route("/conversations/{id}/read", post(mark_read))
         .route(
             "/conversations/{id}/messages/{message}",
             put(save_message)
@@ -291,6 +292,18 @@ async fn save_reasoning_open(
         store.save_reasoning_open(&id, &message, value.think_open)
     })
     .await
+}
+
+/// A page has shown the conversation: what happened in it meanwhile is read.
+async fn mark_read(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    match app
+        .store
+        .run(move |store| store.set_unread(&id, false))
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => failure(error),
+    }
 }
 
 async fn upload(State(app): State<Arc<App>>, request: Request) -> Response {

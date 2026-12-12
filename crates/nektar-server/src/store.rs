@@ -16,12 +16,13 @@ use crate::preview;
 /// first makes version 1 of an empty database. SQLite's `user_version` holds the version a store
 /// is at, and opening it runs the ones it hasn't had, in one transaction. A migration, once
 /// released, is never changed: a new one follows it.
-const MIGRATIONS: [&str; 5] = [
+const MIGRATIONS: [&str; 6] = [
     include_str!("../migrations/001_initial.sql"),
     include_str!("../migrations/002_skills.sql"),
     include_str!("../migrations/003_tree.sql"),
     include_str!("../migrations/004_drafts.sql"),
     include_str!("../migrations/005_skill_files.sql"),
+    include_str!("../migrations/006_unread.sql"),
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 /// The key of the new chat's draft: it has no conversation until its first message is sent.
@@ -89,6 +90,10 @@ pub struct Conversation {
     /// whether it has a draft; set by the store, not saved
     #[serde(default)]
     pub draft: bool,
+    /// something happened in it while no page showed it (see [`Store::add_event`]); set by the
+    /// store, not saved with the rest
+    #[serde(default)]
+    pub unread: bool,
 }
 
 /// A message in a conversation's tree: `parent` is the message it follows, None for a first one.
@@ -247,6 +252,7 @@ fn conversation(row: &Row<'_>) -> rusqlite::Result<Conversation> {
         prompt_id: row.get(4)?,
         leaf: row.get(5)?,
         draft: row.get(6)?,
+        unread: row.get(7)?,
     })
 }
 
@@ -408,6 +414,10 @@ impl Store {
              WHERE role = 'assistant' AND json_extract(body, '$.finish') = 'running'",
             [],
         )?;
+        // nor a picture ComfyUI was making for one in the background
+        if let Err(error) = Self::fail_background_pictures(&db) {
+            eprintln!("nektar: could not mark pictures made at the last stop failed: {error}");
+        }
         if let Err(error) = Self::drop_old_drafts(&db) {
             eprintln!("nektar: could not drop old drafts: {error}");
         }
@@ -416,6 +426,44 @@ impl Store {
         }
         store.remove_files(&mut db);
         Ok(store)
+    }
+
+    /// The pictures being made in the background when the server stopped, marked failed: no one
+    /// follows them any more.
+    fn fail_background_pictures(db: &Connection) -> Result<()> {
+        let mut stmt = db.prepare(
+            "SELECT conversation_id, id, body FROM messages
+             WHERE role = 'assistant' AND body LIKE '%\"background\":true%'",
+        )?;
+        let rows: Vec<(String, String, String)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (conversation, id, body) in rows {
+            let mut body: Map<String, Value> = serde_json::from_str(&body)?;
+            let Some(steps) = body.get_mut("steps").and_then(Value::as_array_mut) else {
+                continue;
+            };
+            let mut changed = false;
+            for step in steps.iter_mut().filter(|s| s["background"] == true) {
+                if matches!(step["state"].as_str(), Some("run" | "queued" | "running")) {
+                    step["state"] = "err".into();
+                    step["err"] = "The server restarted while ComfyUI made this picture.".into();
+                    if let Some(step) = step.as_object_mut() {
+                        for field in ["ahead", "node", "progress"] {
+                            step.remove(field);
+                        }
+                    }
+                    changed = true;
+                }
+            }
+            if changed {
+                db.execute(
+                    "UPDATE messages SET body = ?1 WHERE conversation_id = ?2 AND id = ?3",
+                    params![serde_json::to_string(&body)?, conversation, id],
+                )?;
+            }
+        }
+        Ok(())
     }
 
     /// Before a store that has data is migrated, a copy of it as it was, beside it: `nektar.db.v2`
@@ -458,7 +506,8 @@ impl Store {
         let db = self.connect()?;
         let mut stmt = db.prepare(
             "SELECT id, title, created, updated, prompt_id, leaf_id,
-                 EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = c.id) FROM conversations AS c
+                 EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = c.id), unread
+             FROM conversations AS c
              WHERE ?1 IS NULL OR c.title LIKE ?1 ESCAPE '!'
                 OR EXISTS (SELECT 1 FROM messages AS m WHERE m.conversation_id = c.id
                            AND m.content LIKE ?1 ESCAPE '!')
@@ -481,7 +530,8 @@ impl Store {
         let conversation = tx
             .query_row(
                 "SELECT id, title, created, updated, prompt_id, leaf_id,
-                 EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = conversations.id)
+                 EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = conversations.id),
+                 unread
                  FROM conversations WHERE id = ?1",
                 [id],
                 conversation,
@@ -659,14 +709,138 @@ impl Store {
     /// Reasoning block open meanwhile.
     /// The files it names (`files`: those code wrote in the sandbox) are kept with it.
     pub fn save_reply(&self, id: &str, reply: &Message) -> Result<()> {
+        self.save_reply_merged(id, reply, |_| {})
+    }
+
+    /// [`Store::save_reply`], with what `merge` puts in the reply as the transaction begins: what
+    /// another writer changes meanwhile, which a reply being written would undo (see
+    /// `turns::jobs`).
+    pub fn save_reply_merged(
+        &self,
+        id: &str,
+        reply: &Message,
+        merge: impl FnOnce(&mut Message),
+    ) -> Result<()> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut reply = reply.clone();
+        merge(&mut reply);
+        Self::write_reply(&tx, id, &reply)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Changes a saved reply with `change`, read and saved again in one transaction, so a turn
+    /// saving it meanwhile isn't undone; nothing when it isn't there, or `change` answers false.
+    /// Answers the reply as saved.
+    pub fn update_reply(
+        &self,
+        id: &str,
+        message: &str,
+        change: impl FnOnce(&mut Message) -> bool,
+    ) -> Result<Option<Message>> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let row = tx
+            .query_row(
+                "SELECT parent_id, created, role, content, body FROM messages
+                 WHERE conversation_id = ?1 AND id = ?2 AND role = 'assistant'",
+                params![id, message],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((parent, created, role, content, body)) = row else {
+            return Ok(None);
+        };
+        let mut reply = Message {
+            id: message.to_owned(),
+            parent,
+            created,
+            role,
+            content,
+            body: serde_json::from_str(&body)?,
+        };
+        if !change(&mut reply) {
+            return Ok(None);
+        }
+        Self::write_reply(&tx, id, &reply)?;
+        tx.commit()?;
+        Ok(Some(reply))
+    }
+
+    /// Saves a note of something that happened in conversation `id` while no one asked
+    /// (`event`, a user message the model reads), and the reply that answers it, if one does,
+    /// empty. The shown branch moves to them only if it ended where the note goes, so a page
+    /// showing another branch keeps it. The conversation is marked unread. Answers the branch
+    /// to the note.
+    pub fn add_event(
+        &self,
+        id: &str,
+        event: Message,
+        reply: Option<Message>,
+    ) -> Result<Vec<Message>> {
+        let (conversation, _) = self.conversation(id)?;
+        let event_id = event.id.clone();
+        let follows_leaf = event.parent.is_some() && conversation.leaf == event.parent;
+        let last = reply.as_ref().map_or(event_id.clone(), |r| r.id.clone());
+        self.save_message(id, event)?;
+        if let Some(reply) = reply {
+            self.save_message(id, reply)?;
+        }
+        self.connect()?.execute(
+            "UPDATE conversations SET unread = 1,
+                 leaf_id = CASE WHEN ?1 THEN ?2 ELSE leaf_id END
+             WHERE id = ?3",
+            params![follows_leaf, last, id],
+        )?;
+        let (_, mut messages) = self.conversation(id)?;
+        Ok(branch(&mut messages, Some(&event_id)))
+    }
+
+    /// Marks conversation `id` read, or unread.
+    pub fn set_unread(&self, id: &str, unread: bool) -> Result<()> {
+        self.connect()?.execute(
+            "UPDATE conversations SET unread = ?1 WHERE id = ?2",
+            params![unread, id],
+        )?;
+        Ok(())
+    }
+
+    /// The end of the branch `from` was written on: from it down, the oldest of each message's
+    /// replies, as later ones are edits and answers written again, beside it.
+    pub fn branch_end_from(&self, id: &str, from: &str) -> Result<Option<String>> {
+        let (_, messages) = self.conversation(id)?;
+        if !messages.iter().any(|m| m.id == from) {
+            return Ok(None);
+        }
+        let mut end = from.to_owned();
+        // (oldest first, as the store reads them)
+        while let Some(next) = messages
+            .iter()
+            .find(|m| m.parent.as_deref() == Some(end.as_str()))
+        {
+            end = next.id.clone();
+        }
+        Ok(Some(end))
+    }
+
+    /// Saves a reply's text and the rest in `tx`, keeping whether the reader left its Reasoning
+    /// block open, and the files it names.
+    fn write_reply(tx: &rusqlite::Transaction<'_>, id: &str, reply: &Message) -> Result<()> {
         let mut body = reply.body.clone();
         body.remove("thinkOpen");
         let mut files = attachments_of(&body)?;
         files.extend(skill_files_of(&body));
         files.sort_unstable();
         files.dedup();
-        let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let count = tx.execute(
             "UPDATE messages SET content = ?1,
                  body = CASE WHEN json_type(body, '$.thinkOpen') IS NULL THEN ?2
@@ -677,7 +851,7 @@ impl Store {
         if count == 0 {
             return Err(Error::Missing("Message not found."));
         }
-        let mut old_files = Self::message_attachments(&tx, id, Some(&reply.id))?;
+        let mut old_files = Self::message_attachments(tx, id, Some(&reply.id))?;
         old_files.sort_unstable();
         if old_files != files {
             tx.execute(
@@ -685,7 +859,7 @@ impl Store {
                 params![id, reply.id],
             )?;
             for hash in &files {
-                if Self::has_attachment(&tx, hash)? {
+                if Self::has_attachment(tx, hash)? {
                     tx.execute(
                         "INSERT OR IGNORE INTO message_attachments (conversation_id, message_id, hash)
                          VALUES (?1, ?2, ?3)",
@@ -693,10 +867,9 @@ impl Store {
                     )?;
                 }
             }
-            Self::queue_unused_files(&tx, &old_files)?;
+            Self::queue_unused_files(tx, &old_files)?;
         }
-        Self::touch(&tx, id, now_ms())?;
-        tx.commit()?;
+        Self::touch(tx, id, now_ms())?;
         Ok(())
     }
 
@@ -891,7 +1064,8 @@ impl Store {
         let source = tx
             .query_row(
                 "SELECT id, title, created, updated, prompt_id, leaf_id,
-                 EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = conversations.id)
+                 EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = conversations.id),
+                 unread
                  FROM conversations WHERE id = ?1",
                 [id],
                 conversation,
@@ -930,6 +1104,7 @@ impl Store {
             prompt_id: source.prompt_id,
             leaf: kept.last().map(|m| m.id.clone()),
             draft: false,
+            unread: false,
         };
         tx.execute(
             "INSERT INTO conversations (id, title, created, updated, prompt_id, leaf_id)
@@ -1494,6 +1669,32 @@ impl Store {
         Ok(())
     }
 
+    /// Each model's sampling settings (see [`crate::sampling`]).
+    pub fn sampling(&self) -> Result<crate::sampling::ByModel> {
+        let value: Option<String> = self
+            .connect()?
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'sampling'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(value
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?
+            .unwrap_or_default())
+    }
+
+    pub fn save_sampling(&self, by_model: &crate::sampling::ByModel) -> Result<()> {
+        self.connect()?.execute(
+            "INSERT INTO settings (key, value) VALUES ('sampling', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [serde_json::to_string(by_model)?],
+        )?;
+        Ok(())
+    }
+
     pub fn save_settings(&self, settings: Map<String, Value>) -> Result<()> {
         self.connect()?.execute(
             "INSERT INTO settings (key, value) VALUES ('page', ?1)
@@ -1519,6 +1720,7 @@ mod tests {
             prompt_id: None,
             leaf: None,
             draft: false,
+            unread: false,
         }
     }
 
@@ -1658,6 +1860,47 @@ mod tests {
         let store = Store::open(dir.path()).unwrap();
         assert_eq!(saved(&store).body["finish"], json!("incomplete"));
         assert_eq!(saved(&store).content, "Hel");
+    }
+
+    #[test]
+    fn a_picture_made_in_the_background_at_a_restart_has_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let entry: Conversation = serde_json::from_value(
+            json!({"id": "chat", "title": "Chat", "created": 1, "updated": 1, "promptId": null}),
+        )
+        .unwrap();
+        let question = message("q", None, "A fox", &[]);
+        let reply: Message = serde_json::from_value(json!({"id": "r", "parent": "q",
+            "role": "assistant", "content": "It's on its way.", "finish": "stop", "steps": [
+                {"kind": "image", "state": "running", "background": true, "node": "KSampler",
+                 "progress": [3, 8]},
+                {"kind": "image", "state": "ok", "background": true},
+                {"kind": "image", "state": "running"}]}))
+        .unwrap();
+        store.start_turn(entry, question, reply).unwrap();
+        // the step's job changes it meanwhile, and the reply's text is as it was
+        let changed = store
+            .update_reply("chat", "r", |reply| {
+                reply.body["steps"][0]["progress"] = json!([4, 8]);
+                true
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(changed.content, "It's on its way.");
+
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        let (_, messages) = store.conversation("chat").unwrap();
+        let steps = &messages.iter().find(|m| m.id == "r").unwrap().body["steps"];
+        assert_eq!(
+            steps[0],
+            json!({"kind": "image", "state": "err", "background": true,
+                   "err": "The server restarted while ComfyUI made this picture."})
+        );
+        // one done stays so, and one in a turn is the turn's
+        assert_eq!(steps[1]["state"], "ok");
+        assert_eq!(steps[2]["state"], "running");
     }
 
     #[test]
@@ -2432,6 +2675,23 @@ mod tests {
         store.save_search_choices(&choices).unwrap();
         let reopened = Store::open(dir.path()).unwrap();
         assert_eq!(reopened.search_choices().unwrap(), choices);
+    }
+
+    #[test]
+    fn each_model_s_sampling_settings_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        assert!(store.sampling().unwrap().is_empty());
+        let gemma = crate::sampling::Sampling {
+            temperature: Some(1.0),
+            top_k: Some(64),
+            top_p: Some(0.95),
+            ..Default::default()
+        };
+        let by_model = crate::sampling::ByModel::from([("gemma-4".to_owned(), gemma)]);
+        store.save_sampling(&by_model).unwrap();
+        let reopened = Store::open(dir.path()).unwrap();
+        assert_eq!(reopened.sampling().unwrap(), by_model);
     }
 
     #[test]

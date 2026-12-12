@@ -4,7 +4,9 @@ ComfyUI and llama.cpp's models can share one GPU. Give Nektar ComfyUI's address 
 ComfyUI, and choose how they share it:
 
 - **Side by side**, the default. Both keep their models on the card, and neither waits for the
-  other. The card has to hold a chat model and an image model's work at once.
+  other. The card has to hold a chat model and an image model's work at once. Pictures a skill's
+  workflow makes come in the background, while the chat goes on (see
+  [Skills](skills.md#pictures-made-in-the-background)).
 - **Hand over**, for a card that can't. They take turns. A workflow waits for the reply being
   written to end, then llama.cpp's model leaves the card. A chat that comes while ComfyUI has
   work waits for it to finish, and says so; then ComfyUI's models leave the card, and the
