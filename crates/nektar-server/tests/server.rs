@@ -4748,6 +4748,76 @@ async fn a_skill_exports_as_a_zip_of_its_fields_and_files() {
 }
 
 #[tokio::test]
+async fn an_exported_skill_imports_as_a_new_one_with_its_files() {
+    let nektar = nektar().await;
+    let zip_headers = [PAGE[0], ("Content-Type", "application/zip")];
+    let refused = call_raw(&nektar, "POST", "/store/skills", Some(b"PK"), &[]).await;
+    assert_eq!(refused.status, 403, "the page's only");
+    let refused = call(&nektar, "POST", "/store/skills", Some(json!({})), &PAGE).await;
+    assert_eq!(refused.status, 415);
+    let refused = call_raw(
+        &nektar,
+        "POST",
+        "/store/skills",
+        Some(b"not a zip"),
+        &zip_headers,
+    )
+    .await;
+    assert_eq!(refused.status, 400);
+    assert_eq!(refused.json()["error"], "The file isn't a zip file.");
+
+    let file_headers = [PAGE[0], ("Content-Type", "image/png")];
+    let picture: &[u8] = &[137, 80, 78, 71, 0, 0, 255];
+    let stored = call_raw(
+        &nektar,
+        "POST",
+        "/store/files",
+        Some(picture),
+        &file_headers,
+    )
+    .await;
+    let hash = stored.json()["hash"].as_str().unwrap().to_owned();
+    let skill = json!({"name": "Größe", "description": "when it's big", "text": "Scale it.",
+                       "updated": 5, "files": [{"name": "a?b.png", "hash": hash,
+                       "mime": "image/png", "description": "a reference"}]});
+    call(&nektar, "PUT", "/store/skills/big", Some(skill), &PAGE).await;
+    let zip = call(&nektar, "GET", "/store/skills/big/export", None, &PAGE)
+        .await
+        .body;
+
+    let imported = call_raw(&nektar, "POST", "/store/skills", Some(&zip), &zip_headers).await;
+    assert_eq!(imported.status, 200);
+    let imported = imported.json();
+    let id = imported["id"].as_str().unwrap();
+    assert_ne!(id, "big");
+    assert!(imported["updated"].as_i64().unwrap() > 5, "now");
+    assert_eq!(
+        imported,
+        json!({"id": id, "name": "Größe (imported)", "description": "when it's big",
+               "text": "Scale it.", "updated": imported["updated"],
+               "files": [{"name": "a?b.png", "hash": hash, "mime": "image/png",
+                          "size": picture.len(), "description": "a reference"}]})
+    );
+    let listed = call(&nektar, "GET", "/store/skills", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(listed[0], imported, "first, as the newest");
+    assert_eq!(listed.as_array().unwrap().len(), 2);
+
+    // its files are its own: deleting the skill it came from leaves them
+    call(&nektar, "DELETE", "/store/skills/big", None, &PAGE).await;
+    let file = call(
+        &nektar,
+        "GET",
+        &format!("/store/attachments/{hash}"),
+        None,
+        &PAGE,
+    )
+    .await;
+    assert_eq!(file.body, picture);
+}
+
+#[tokio::test]
 async fn store_conversation_search_edit_delete_and_fork() {
     let nektar = nektar().await;
     let path = "/store/conversations/chat";

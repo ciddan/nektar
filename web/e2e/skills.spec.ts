@@ -372,6 +372,48 @@ test('a skill exports as a zip file with its files', async ({ page, app }) => {
   )
 })
 
+test('an exported skill imports as a new one, with its files', async ({ page, app }) => {
+  const upload = await fetch(app + '/store/files', {
+    method: 'POST',
+    headers: { 'X-Nektar-UI': '1', 'Content-Type': 'text/plain' },
+    body: 'blurry, extra fingers',
+  })
+  const { hash } = (await upload.json()) as { hash: string }
+  const file = { name: 'negatives.txt', hash, mime: 'text/plain', description: 'What to keep out.' }
+  await storeRequest(app, '/skills/image', 'PUT', { ...IMAGE_SKILL, files: [file] })
+  const zip = Buffer.from(await (await storeRequest(app, '/skills/image/export')).arrayBuffer())
+  await storeRequest(app, '/skills/image', 'DELETE')
+
+  const importing = async (name: string, buffer: Buffer) => {
+    const chooser = page.waitForEvent('filechooser')
+    await page.getByRole('button', { name: 'Import a skill' }).click()
+    await (await chooser).setFiles({ name, mimeType: 'application/zip', buffer })
+  }
+  // from the empty library; a file that isn't an export says why
+  await page.goto(app + '#skills')
+  await importing('notes.zip', Buffer.from('not a zip'))
+  await expect(page.getByRole('alert')).toHaveText(
+    "Couldn’t import notes.zip. The file isn't a zip file.",
+  )
+  await importing('image-prompts-skill.zip', zip)
+  const name = page.getByRole('textbox', { name: 'Name', exact: true })
+  await expect(name).toHaveValue('Image prompts')
+  await expect(page.getByLabel(/^Instructions/)).toHaveValue(IMAGE_SKILL.text)
+  const files = page.getByRole('region', { name: 'Files' })
+  await expect(files.getByLabel('What negatives.txt is')).toHaveValue('What to keep out.')
+  await expect(page.getByRole('alert')).toHaveCount(0)
+
+  // again, beside it: a name another skill has gets "(imported)"
+  await importing('image-prompts-skill.zip', zip)
+  await expect(name).toHaveValue('Image prompts (imported)')
+  await expect(page.getByRole('button', { name: /^Image prompts/ })).toHaveCount(2)
+  const saving = page.waitForEvent('download')
+  await files.getByRole('button', { name: 'Save negatives.txt' }).click()
+  expect((await readFile(await (await saving).path())).toString()).toBe('blurry, extra fingers')
+  await page.reload()
+  await expect(page.getByRole('button', { name: /^Image prompts \(imported\)/ })).toBeVisible()
+})
+
 test('the model reads a file its skill carries, and the reply shows it', async ({
   page,
   app,

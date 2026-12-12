@@ -8,6 +8,7 @@
     deleteSkill,
     editSkill,
     findSkill,
+    importSkill,
     skillName,
     skillPreview,
     skills,
@@ -19,8 +20,10 @@
   let query = $state('')
   let pending = $state<Skill | null>(null)
   let nameInput = $state<HTMLInputElement>()
-  /** why the last export failed, shown under the list */
-  let exportProblem = $state<string | null>(null)
+  /** why the last import or export failed, shown under the list */
+  let problem = $state<string | null>(null)
+  let importPicker = $state<HTMLInputElement>()
+  let importing = $state(false)
   let deleteDialog: HTMLDialogElement
 
   const selected = $derived(findSkill(selectedId))
@@ -45,14 +48,30 @@
     nameInput?.select()
   }
 
+  const reason = (error: unknown) => (error instanceof Error ? error.message : '')
+
   async function saveAsFile(s: Skill) {
-    exportProblem = null
+    problem = null
     try {
       await exportSkill(s.id)
     } catch (error) {
-      const why = error instanceof Error ? error.message : ''
-      exportProblem = `Couldn’t export ${skillName(s)}. ${why}`.trim()
+      problem = `Couldn’t export ${skillName(s)}. ${reason(error)}`.trim()
     }
+  }
+
+  async function picked(e: Event & { currentTarget: HTMLInputElement }) {
+    const zip = e.currentTarget.files?.[0]
+    e.currentTarget.value = ''
+    if (!zip) return
+    problem = null
+    importing = true
+    try {
+      selectedId = await importSkill(zip)
+      query = ''
+    } catch (error) {
+      problem = `Couldn’t import ${zip.name}. ${reason(error)}`.trim()
+    }
+    importing = false
   }
 
   function askDelete(s: Skill) {
@@ -79,6 +98,7 @@
               <input type="search" aria-label="Search skills" placeholder="Search skills" bind:value={query} />
             </label>
             <button class="sbtn sbtn--primary" onclick={() => add()}><Icon name="plus" size="sm" />New skill</button>
+            {@render importButton(true)}
           </div>
           {#each filtered as s (s.id)}
             {@const name = skillName(s)}
@@ -108,8 +128,8 @@
           {:else}
             <p class="sub library-list__empty">No matching skills.</p>
           {/each}
-          {#if exportProblem}
-            <p class="notice library-list__problem" role="alert">{exportProblem}</p>
+          {#if problem}
+            <p class="notice library-list__problem" role="alert">{problem}</p>
           {/if}
           <p class="sub library-list__note" title="Estimated at four characters per token">
             Every request carries the names and descriptions, ~{nf(listTokens)} tokens.
@@ -150,11 +170,31 @@
           model sees each skill's name and when to use it, and loads the one that fits your message. You can also pick one
           for a message beside the message box.
         </p>
-        <button class="sbtn sbtn--primary" onclick={() => add()}><Icon name="plus" size="sm" />New skill</button>
+        <div class="row">
+          <button class="sbtn sbtn--primary" onclick={() => add()}><Icon name="plus" size="sm" />New skill</button>
+          {@render importButton(false)}
+        </div>
+        {#if problem}
+          <p class="notice" role="alert">{problem}</p>
+        {/if}
       </section>
     {/if}
   </div>
 </div>
+
+{#snippet importButton(compact: boolean)}
+  <button
+    class={compact ? 'btn-icon' : 'sbtn'}
+    aria-label="Import a skill"
+    title="Import a skill from a zip file a skill's export made"
+    disabled={importing}
+    onclick={() => importPicker?.click()}
+  >
+    <Icon name="upload" size="sm" />{#if !compact}Import{/if}
+  </button>
+{/snippet}
+
+<input type="file" accept=".zip,application/zip" hidden aria-label="Skill to import" bind:this={importPicker} onchange={picked} />
 
 <dialog class="card library-delete" aria-labelledby="skill-delete-title" bind:this={deleteDialog}>
   <h2 class="h2" id="skill-delete-title">Delete {pending ? skillName(pending) : 'skill'}?</h2>

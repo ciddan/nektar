@@ -26,6 +26,20 @@ pub struct Original {
     pub size: u64,
 }
 
+/// A media type alone, `type/subtype`, without parameters.
+pub fn plain_mime(mime: &str) -> bool {
+    let token = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"!#$&-^_.+".contains(&c))
+    };
+    mime.len() <= 127
+        && mime
+            .split_once('/')
+            .is_some_and(|(kind, sub)| token(kind) && token(sub))
+}
+
 pub fn valid_hash(hash: &str) -> bool {
     hash.len() == 64
         && hash

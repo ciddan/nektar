@@ -18,9 +18,11 @@ use serde_json::json;
 use crate::App;
 use crate::guards::{has_page_header, is_from_page, not_from_page};
 use crate::json::reply;
-use crate::store::{Conversation, Draft, Error, Message, Prompt, Skill, Store};
+use crate::store::{Conversation, Draft, Error, Message, Prompt, Skill, Store, plain_mime};
 
 const MAX_JSON: usize = 64 << 20;
+/// a skill's export: its files, at most 32 MB, and skill.json
+const MAX_SKILL_ZIP: usize = 64 << 20;
 const MAX_PICTURE: usize = 16 << 20;
 /// an original kept beside what the model is sent (store/attachments.rs, `Original`)
 const MAX_FILE: usize = 100 << 20;
@@ -61,7 +63,7 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         )
         .route("/prompts", get(prompts))
         .route("/prompts/{id}", put(save_prompt).delete(delete_prompt))
-        .route("/skills", get(skills))
+        .route("/skills", get(skills).post(import_skill))
         .route("/skills/{id}", put(save_skill).delete(delete_skill))
         .route("/skills/{id}/export", get(export_skill))
         .route("/settings", get(settings).put(save_settings))
@@ -371,20 +373,6 @@ async fn upload_file(State(app): State<Arc<App>>, request: Request) -> Response 
     )
 }
 
-/// A media type alone, `type/subtype`, without parameters.
-fn plain_mime(mime: &str) -> bool {
-    let token = |part: &str| {
-        !part.is_empty()
-            && part
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"!#$&-^_.+".contains(&c))
-    };
-    mime.len() <= 127
-        && mime
-            .split_once('/')
-            .is_some_and(|(kind, sub)| token(kind) && token(sub))
-}
-
 async fn attachment(State(app): State<Arc<App>>, Path(hash): Path<String>) -> Response {
     match app.store.run(move |store| store.attachment(&hash)).await {
         Ok((mime, bytes)) => stored_file(mime, bytes),
@@ -555,6 +543,28 @@ async fn export_skill(State(app): State<Arc<App>>, Path(id): Path<String>) -> Re
         export.bytes,
     )
         .into_response()
+}
+
+/// A skill from a zip file an export made, saved as a new skill: the skill as saved.
+async fn import_skill(State(app): State<Arc<App>>, request: Request) -> Response {
+    let is_zip = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(';').next() == Some("application/zip"));
+    if !is_zip {
+        return reply(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            json!({"error": "Expected a zip file."}),
+        );
+    }
+    let Ok(zip) = to_bytes(request.into_body(), MAX_SKILL_ZIP).await else {
+        return reply(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            json!({"error": "The zip file is too large for a skill."}),
+        );
+    };
+    result(app.store.run(move |store| store.import_skill(&zip)).await)
 }
 
 async fn settings(State(app): State<Arc<App>>) -> Response {

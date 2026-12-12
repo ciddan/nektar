@@ -2,7 +2,7 @@
 // request fits one (see chat.svelte.ts), or which the user picks for a message.
 import type { StoredFile } from './convs.svelte'
 import { composer } from './drafts.svelte'
-import { getSkills, putSkill, removeSkill, uploadOriginal } from './store-api'
+import { getSkills, importSkillZip, putSkill, removeSkill, uploadOriginal } from './store-api'
 import { queueWrite } from './store-writes.svelte'
 
 export interface Skill {
@@ -79,6 +79,14 @@ export function createSkill(copy?: Skill): string {
   skills.items.unshift(skill)
   persist(skill)
   return id
+}
+
+/** Adds the skill in a zip file a skill's export made, as a new skill: the server saves it,
+ * its files with it. Its id, or the reason it was refused (thrown). */
+export async function importSkill(zip: File): Promise<string> {
+  const skill = await importSkillZip(zip)
+  skills.items.unshift({ ...skill, files: skill.files ?? [] })
+  return skill.id
 }
 
 export function editSkill(s: Skill, field: 'name' | 'description' | 'text', value: string) {

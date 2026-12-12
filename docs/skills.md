@@ -39,7 +39,7 @@ read a text file with `read_skill_file` (up to 12,000 characters of it), and cod
 [sandbox](sandbox.md) finds the files in `/work/in/skills/<skill>/`. A file stays as long as a
 skill carries it, and a reply keeps the files of the skills it loaded.
 
-## Exporting a skill
+## Exporting and importing a skill
 
 The download button in a skill's row in the library saves the skill as one zip file, named after
 it: `image-prompts-skill.zip`. Edits still being saved go in first. The zip holds:
@@ -47,7 +47,7 @@ it: `image-prompts-skill.zip`. Edits still being saved go in first. The zip hold
 - `skill.json`: the skill's id, name, description (`description`), instructions
   (`instructions`) and last edit (`updated`, in milliseconds since 1970), and each file's name,
   where it is in the zip (`path`), description, type (`mime`), size in bytes and SHA-256 hash.
-  `"format": "nektar-skill"` and `"version": 1` say what it is, so an import can read it back.
+  `"format": "nektar-skill"` and `"version": 1` say what it is, so an import can read it.
 - `files/`: the files the skill carries, as they were added, in its order. They aren't
   compressed.
 
@@ -57,6 +57,25 @@ spaces become one `_`. A name Windows keeps for a device (`CON`, `NUL`, `COM1`â€
 front. When two names come out the same, case aside, the later one gets a number: `a:b.txt` and
 `a?b.txt` are `files/a_b.txt` and `files/a_b (2).txt`. `skill.json` keeps each file's own name
 beside its path.
+
+The upload button beside **New skill** (**Import**, in an empty library) adds the skill a zip
+file holds as a new skill, with its files, beside any it was exported from. It gets its own
+id, and the time of the import as its last edit. A name another skill has gets " (imported)"
+after it, then " (imported 2)". Each file keeps the name `skill.json` gives it, not its path in
+the zip.
+
+Nektar refuses, saying why:
+
+- a file that isn't a zip, or a damaged one;
+- a zip without `skill.json`, or whose `skill.json` isn't a Nektar skill's or misses a field;
+- a skill exported by a newer Nektar (a higher `version`);
+- a file `skill.json` names that the zip doesn't hold, or whose bytes don't match its `sha256`;
+- files a skill can't carry: more than 10, too large, a name with a slash, two of one name.
+
+Nektar reads only zips whose files are stored as they are, as its exports are. A zip made again
+with a tool that compresses its files (a file manager's "Compress", or `zip` without `-0`) is
+refused; `zip -0 -r skill.zip skill.json files` makes one Nektar reads. A file's `mime` and
+`sha256` may be left out of `skill.json`: the file is then taken as it is.
 
 ## Pictures with ComfyUI
 

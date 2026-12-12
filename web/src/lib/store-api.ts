@@ -115,6 +115,16 @@ export const putSkill = (skill: Skill) => write(skillPath(skill.id), 'PUT', skil
 
 export const removeSkill = (id: string) => write(skillPath(id), 'DELETE')
 
+/** Saves the skill an exported zip file holds as a new skill, and answers it as saved. */
+export async function importSkillZip(zip: Blob): Promise<Skill> {
+  const response = await request('/store/skills', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/zip' },
+    body: zip,
+  })
+  return response.json()
+}
+
 /** The file name a Content-Disposition header gives: its UTF-8 `filename*`, else `filename`. */
 function attachmentName(disposition: string | null): string | null {
   const encoded = disposition?.match(/filename\*=UTF-8''([^;\s]+)/i)?.[1]

@@ -1,7 +1,7 @@
-//! A zip file, written whole in memory: each entry stored as it is, not compressed, with a
-//! UTF-8 name. Enough for an export, which any unzip tool and file manager opens, without a
-//! crate for it. Entries are small (a skill's files are at most 32 MB together), so there is no
-//! zip64.
+//! A zip file, written whole in memory and read back: each entry stored as it is, not
+//! compressed, with a UTF-8 name. Enough for an export, which any unzip tool and file manager
+//! opens, and to import one, without a crate for it. Entries are small (a skill's files are at
+//! most 32 MB together), so there is no zip64.
 
 /// The CRC-32 a zip keeps of each entry (the IEEE polynomial, reflected), by its table.
 const CRC_TABLE: [u32; 256] = {
@@ -152,6 +152,103 @@ impl ZipWriter {
     }
 }
 
+/// A file in a zip: its path, with `/` between folders, and its bytes.
+pub struct ZipEntry<'a> {
+    pub path: String,
+    pub bytes: &'a [u8],
+}
+
+/// Why a zip couldn't be read.
+#[derive(Debug, PartialEq)]
+pub enum ReadError {
+    /// no zip's directory at its end
+    NotZip,
+    /// a compressed, encrypted or zip64 entry: what this reader doesn't do
+    Unsupported,
+    /// a part outside the file, or bytes that don't match their CRC
+    Damaged,
+}
+
+/// The files a zip holds, in the order its directory lists them; folders are left out. Every
+/// offset and size is checked against the bytes there are, as the zip comes from outside.
+pub fn read_zip(zip: &[u8]) -> Result<Vec<ZipEntry<'_>>, ReadError> {
+    let end = directory_end(zip).ok_or(ReadError::NotZip)?;
+    let count = read16(zip, end + 10).ok_or(ReadError::Damaged)?;
+    let offset = read32(zip, end + 16).ok_or(ReadError::Damaged)?;
+    if count == 0xFFFF || offset == 0xFFFF_FFFF {
+        return Err(ReadError::Unsupported);
+    }
+    let mut at = usize::try_from(offset).map_err(|_| ReadError::Damaged)?;
+    let mut entries = Vec::new();
+    for _ in 0..count {
+        let (entry, next) = read_entry(zip, at)?;
+        entries.extend(entry);
+        at = next;
+    }
+    Ok(entries)
+}
+
+/// Where the directory's end record starts: the last one whose comment reaches the file's end.
+fn directory_end(zip: &[u8]) -> Option<usize> {
+    let last = zip.len().checked_sub(22)?;
+    let first = last.saturating_sub(0xFFFF);
+    (first..=last).rev().find(|&at| {
+        read32(zip, at) == Some(0x0605_4b50)
+            && read16(zip, at + 20).map(usize::from) == Some(zip.len() - at - 22)
+    })
+}
+
+/// The entry the directory lists at `at`, unless it is a folder, and where the next is listed.
+fn read_entry(zip: &[u8], at: usize) -> Result<(Option<ZipEntry<'_>>, usize), ReadError> {
+    use ReadError::{Damaged, Unsupported};
+    let field16 = |offset| read16(zip, at + offset).map(usize::from).ok_or(Damaged);
+    let field32 = |offset| read32(zip, at + offset).ok_or(Damaged);
+    if field32(0)? != 0x0201_4b50 {
+        return Err(Damaged);
+    }
+    let (flags, method) = (field16(8)?, field16(10)?);
+    let crc = field32(16)?;
+    let (stored, size) = (field32(20)?, field32(24)?);
+    let name_len = field16(28)?;
+    let next = at + 46 + name_len + field16(30)? + field16(32)?;
+    let name = part(zip, at + 46, name_len).ok_or(Damaged)?;
+    let path = String::from_utf8_lossy(name).into_owned();
+    if path.ends_with('/') {
+        return Ok((None, next));
+    }
+    if flags & 1 == 1 || method != 0 || size == 0xFFFF_FFFF {
+        return Err(Unsupported);
+    }
+    if stored != size {
+        return Err(Damaged);
+    }
+    let local = usize::try_from(field32(42)?).map_err(|_| Damaged)?;
+    if read32(zip, local) != Some(0x0403_4b50) {
+        return Err(Damaged);
+    }
+    let local_name = read16(zip, local + 26).ok_or(Damaged)?;
+    let local_extra = read16(zip, local + 28).ok_or(Damaged)?;
+    let data = local + 30 + usize::from(local_name) + usize::from(local_extra);
+    let size = usize::try_from(size).map_err(|_| Damaged)?;
+    let bytes = part(zip, data, size).ok_or(Damaged)?;
+    if crc32(bytes) != crc {
+        return Err(Damaged);
+    }
+    Ok((Some(ZipEntry { path, bytes }), next))
+}
+
+fn part(zip: &[u8], at: usize, len: usize) -> Option<&[u8]> {
+    zip.get(at..at.checked_add(len)?)
+}
+
+fn read16(zip: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(part(zip, at, 2)?.try_into().ok()?))
+}
+
+fn read32(zip: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(part(zip, at, 4)?.try_into().ok()?))
+}
+
 fn put16(out: &mut Vec<u8>, n: u16) {
     out.extend_from_slice(&n.to_le_bytes());
 }
@@ -233,6 +330,94 @@ mod tests {
         assert_eq!(dos_time(0), (0, 1 << 5 | 1), "before 1980: its first day");
         assert_eq!(dos_time(-1), (0, 1 << 5 | 1));
         assert_eq!(dos_time(i64::MAX).1 >> 9, 127, "past 2107: its last");
+    }
+
+    fn written(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut zip = ZipWriter::new(0);
+        for (path, bytes) in entries {
+            zip.add(path, bytes).unwrap();
+        }
+        zip.finish().unwrap()
+    }
+
+    fn read(zip: &[u8]) -> Result<Vec<(String, Vec<u8>)>, ReadError> {
+        Ok(read_zip(zip)?
+            .into_iter()
+            .map(|entry| (entry.path, entry.bytes.to_vec()))
+            .collect())
+    }
+
+    #[test]
+    fn a_zip_reads_back_as_it_was_written() {
+        let zip = written(&[("skill.json", b"{}"), ("files/größe.bin", &[0, 255, 7])]);
+        assert_eq!(
+            read(&zip).unwrap(),
+            [
+                ("skill.json".to_owned(), b"{}".to_vec()),
+                ("files/größe.bin".to_owned(), vec![0, 255, 7]),
+            ]
+        );
+        assert_eq!(read(&written(&[])).unwrap(), []);
+
+        // a comment after the directory, as some tools write
+        let mut commented = zip.clone();
+        let comment_len = commented.len() - 2;
+        commented[comment_len..].copy_from_slice(&7u16.to_le_bytes());
+        commented.extend_from_slice(b"comment");
+        assert_eq!(read(&commented).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_folder_entry_is_left_out() {
+        let zip = written(&[("files/", b""), ("files/a.txt", b"a")]);
+        assert_eq!(
+            read(&zip).unwrap(),
+            [("files/a.txt".to_owned(), b"a".to_vec())]
+        );
+    }
+
+    #[test]
+    fn a_zip_that_isnt_one_or_is_damaged_or_compressed_is_refused() {
+        let zip = written(&[("a.txt", b"words")]);
+        assert_eq!(read(b"").unwrap_err(), ReadError::NotZip);
+        assert_eq!(read(b"{\"format\": 1}").unwrap_err(), ReadError::NotZip);
+        assert_eq!(read(&zip[..zip.len() - 1]).unwrap_err(), ReadError::NotZip);
+
+        let at = |zip: &[u8], what: &[u8]| zip.windows(what.len()).position(|w| w == what).unwrap();
+        let mut flipped = zip.clone();
+        let data = at(&flipped, b"words");
+        flipped[data] = b'W';
+        assert_eq!(read(&flipped).unwrap_err(), ReadError::Damaged, "its CRC");
+
+        let mut deflated = zip.clone();
+        let entry = at(&deflated, b"PK\x01\x02");
+        deflated[entry + 10] = 8;
+        assert_eq!(read(&deflated).unwrap_err(), ReadError::Unsupported);
+        let mut encrypted = zip.clone();
+        encrypted[entry + 8] |= 1;
+        assert_eq!(read(&encrypted).unwrap_err(), ReadError::Unsupported);
+
+        // offsets and sizes past the file's end, or that wrap around
+        let local_offset: &[(usize, u32)] = &[(42, 0xFFFF_FFF0)];
+        let sizes: &[(usize, u32)] = &[(20, 0x7FFF_FFFF), (24, 0x7FFF_FFFF)];
+        let sizes_differ: &[(usize, u32)] = &[(20, 3)];
+        for fields in [local_offset, sizes, sizes_differ] {
+            let mut broken = zip.clone();
+            for &(field, value) in fields {
+                broken[entry + field..entry + field + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            assert_eq!(read(&broken).unwrap_err(), ReadError::Damaged, "{fields:?}");
+        }
+        let mut long_name = zip.clone();
+        long_name[entry + 28..entry + 30].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        assert_eq!(read(&long_name).unwrap_err(), ReadError::Damaged);
+        let mut far = zip.clone();
+        let end = far.len() - 22;
+        far[end + 16..end + 20].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
+        assert_eq!(read(&far).unwrap_err(), ReadError::Damaged);
+        let mut zip64 = zip;
+        zip64[end + 10..end + 12].copy_from_slice(&[0xFF, 0xFF]);
+        assert_eq!(read(&zip64).unwrap_err(), ReadError::Unsupported);
     }
 
     #[test]

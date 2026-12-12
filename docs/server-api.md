@@ -44,7 +44,10 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
 - `/remote` and `/remote/settings` are the Remote API card's, for the page only: the settings,
   whether there is a key (never the key), and whether the API answers.
 - `GET /store/skills/{id}/export` answers a skill and its files as a zip file
-  (`application/zip`), for the page only, as the rest of `/store/`. `Content-Disposition`
-  names it from the skill (`filename*` in UTF-8, `filename` in ASCII). The layout, and how file
-  names are made safe in it, are in [skills.md](skills.md#exporting-a-skill). An unknown skill
-  is a 404.
+  (`application/zip`), and `POST /store/skills` with such a zip (`Content-Type:
+  application/zip`, at most 64 MB) saves the skill it holds as a new one and answers it, as
+  `GET /store/skills` lists it. Both are for the page only, as the rest of `/store/`. The
+  export's `Content-Disposition` names it from the skill (`filename*` in UTF-8, `filename` in
+  ASCII). The layout, how file names are made safe in it, and what an import refuses (a 400
+  that says why) are in [skills.md](skills.md#exporting-and-importing-a-skill). Exporting an
+  unknown skill is a 404.
