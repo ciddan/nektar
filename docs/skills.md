@@ -4,7 +4,10 @@ A system prompt applies to a whole chat; a skill applies when a message calls fo
 has a name, a description of when to use it, and instructions. Every request tells the model
 each skill's name and description, about a line each, and gives it a `use_skill` tool. When a
 message fits a skill, the model calls the tool with its name and gets the instructions back,
-then answers following them. A dozen long skills cost little until one is used.
+then answers following them. A dozen long skills cost little until one is used. The model is
+told that a skill is instructions for it to follow itself, not a service to send work to, and
+that a skill's files are named when it's loaded: a skill that names another tells it to load
+that one too.
 
 The reply says which skill it used, and whether the model or you chose it. To choose one
 yourself, which suits a small model that chooses poorly, pick it under "Skill for this message"
@@ -137,7 +140,9 @@ end, and the line above the message box offers to skip the look: the note goes i
 picture that couldn't be made, or that you stopped, gets a note and no look. A chat that gets a
 note or a look while you aren't in it is marked unread until you open it.
 
-The model waits for the picture in its reply when it needs it to go on (to look at it first, or
-to hand it to another workflow): its call sets `wait`. When ComfyUI and llama.cpp hand the GPU
-over, every picture is made in the reply, as before. Up to 4 pictures can be in the making in a
+The model is told that its pictures are made in the background, show themselves with its reply,
+and come back to it in the note. It waits for a picture in its reply only when the reply can't go
+on without it (to make the next picture from it, or to hand it to another workflow): its call sets
+`wait`, and the step says "waited". When ComfyUI and llama.cpp hand the GPU over, every picture is
+made in the reply, as before, and the model isn't offered `wait`. Up to 4 pictures can be in the making in a
 chat at once. If Nektar stops while one is being made, the step shows it failed.

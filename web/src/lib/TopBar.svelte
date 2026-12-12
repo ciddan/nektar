@@ -34,6 +34,7 @@
     reading: { s: 'reading', text: 'Reading the prompt' },
     thinking: { s: 'tool', text: 'Thinking' },
     writing: { s: 'gen', text: 'Writing' },
+    calling: { s: 'gen', text: 'Writing tool calls' },
     searching: { s: 'tool', text: 'Searching the web' },
     running: { s: 'tool', text: 'Running code' },
     generating: { s: 'tool', text: 'Making a picture' },

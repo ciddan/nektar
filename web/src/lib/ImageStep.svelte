@@ -2,7 +2,8 @@
   // Pictures the model made with a skill's ComfyUI workflow: a line that says where the job is,
   // opening to the slots it set, and while ComfyUI works, its newest preview of the picture. The
   // pictures themselves are with the reply's files. Made in the background, the line says so, its
-  // job keeps it up to date after the reply is written, and it has its own Stop.
+  // job keeps it up to date after the reply is written, and it has its own Stop. One the model
+  // waited for, when it could have been made in the background, says that.
   import type { ImageStep } from './convs.svelte'
   import Icon from './Icon.svelte'
   import { jobFor } from './jobs.svelte'
@@ -97,6 +98,11 @@
     {#if step.background && working}
       <span class="later" title="ComfyUI makes it while the chat goes on"
         ><Icon name="timer" size="xs" />in the background</span
+      >
+    {/if}
+    {#if step.waited}
+      <span class="waited" title="The model waited for it in its reply, rather than in the background"
+        >waited</span
       >
     {/if}
     <small>{ending}</small>
@@ -203,6 +209,14 @@
     border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
     border-radius: 999px;
     color: var(--accent-text);
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .waited {
+    padding: 1px 8px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    color: var(--ink-muted);
     font-size: 11px;
     white-space: nowrap;
   }

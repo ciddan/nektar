@@ -449,7 +449,7 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
             tools.push(skill_file_tool());
         }
         if images_on {
-            tools.push(image_tool());
+            tools.push(image_tool(app.comfy_side_by_side()));
         }
         if let Some(coding) = &coding {
             tools.push(run_tool(&coding.sandboxed.inventory));
@@ -960,7 +960,14 @@ fn read_chunk(
         return Ok(());
     };
     let delta = &choice["delta"];
-    for call in delta["tool_calls"].as_array().into_iter().flatten() {
+    let calls = delta["tool_calls"]
+        .as_array()
+        .filter(|calls| !calls.is_empty());
+    if calls.is_some() {
+        // its calls' arguments: a picture's prompt may take the model a while to write
+        reply.phase("calling");
+    }
+    for call in calls.into_iter().flatten() {
         let i = call["index"]
             .as_u64()
             .map_or(round.calls.len(), |i| i as usize);
@@ -986,6 +993,9 @@ fn read_chunk(
         clock.first.get_or_insert_with(Instant::now);
         clock.pieces += 1;
         round.reasoning.push_str(reasoning);
+        if reasoning.contains('\n') {
+            stop_a_loop(&round.reasoning)?;
+        }
         reply.add_reasoning(reasoning);
         if reply.turn.phase_now() != "writing" {
             reply.phase("thinking");
@@ -995,6 +1005,9 @@ fn read_chunk(
         clock.first.get_or_insert_with(Instant::now);
         clock.pieces += 1;
         round.text.push_str(text);
+        if text.contains('\n') {
+            stop_a_loop(&round.text)?;
+        }
         reply.add_content(text);
         reply.phase("writing");
     }
@@ -1002,6 +1015,54 @@ fn read_chunk(
         round.finish = Some(finish.to_owned());
     }
     Ok(())
+}
+
+/// How many times in a row the same lines come before Nektar stops a reply as a loop.
+const LOOP_REPEATS: usize = 6;
+/// The fewest characters lines must have to count as a loop: short ones, as a table's rule or a
+/// list's dash, may well repeat.
+const LOOP_CHARS: usize = 24;
+/// The most lines that repeat together as one loop.
+const LOOP_LINES: usize = 4;
+
+/// Stops the round when the model is going round in circles, writing the same lines over and over
+/// at the end of `text`, which it would do until its tokens run out.
+fn stop_a_loop(text: &str) -> Result<(), Stopped> {
+    let Some(repeated) = looping(text) else {
+        return Ok(());
+    };
+    let mut quoted: String = repeated.chars().take(120).collect();
+    if quoted.len() < repeated.len() {
+        quoted.push('…');
+    }
+    Err(Stopped::Failed(format!(
+        "the model went round in circles, writing \"{quoted}\" {LOOP_REPEATS} times in a row, \
+         so Nektar stopped it"
+    )))
+}
+
+/// The lines the end of `text` repeats: a block of one to [`LOOP_LINES`] lines, the same
+/// [`LOOP_REPEATS`] times or more in a row. Blank lines don't count; the last line counts once
+/// it ends.
+fn looping(text: &str) -> Option<String> {
+    let ended = text.ends_with('\n');
+    let mut lines: Vec<&str> = text
+        .rsplit('\n')
+        .skip(usize::from(!ended))
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(LOOP_LINES * LOOP_REPEATS)
+        .collect();
+    lines.reverse();
+    (1..=LOOP_LINES).find_map(|size| {
+        let block = lines.get(lines.len().checked_sub(size)?..)?;
+        let chars: usize = block.iter().map(|line| line.chars().count()).sum();
+        let repeats = lines
+            .rchunks_exact(size)
+            .take_while(|chunk| chunk == &block)
+            .count();
+        (chars >= LOOP_CHARS && repeats >= LOOP_REPEATS).then(|| block.join(" "))
+    })
 }
 
 /// What a failed answer says went wrong.
@@ -1228,6 +1289,9 @@ async fn generate_image(
     step["started"] = json!(crate::store::now_ms());
     if background {
         step["background"] = json!(true);
+    } else if images.background {
+        // it could have been made in the background: the model waited for it
+        step["waited"] = json!(true);
     }
     set_step(reply, at, &step);
     reply.save().await;
@@ -1543,14 +1607,18 @@ async fn run_job(
             step["seconds"] = json!((seconds * 10.0).round() / 10.0);
             job.set_step(&app, step.clone(), Some(kept.files), true)
                 .await;
+            let (made, it, how) = if kept.hashes.len() == 1 {
+                ("picture".to_string(), "it", "it came")
+            } else {
+                (count_pictures(kept.hashes.len()), "them", "they came")
+            };
+            let are = if kept.hashes.len() == 1 { "is" } else { "are" };
             let landed = Landed {
                 note: format!(
-                    "(Nektar: the {} you queued with {file} {} done, shown to the user with \
-                     your reply that asked for them:\n{}\nSlots set: {}.\nIf you can see them \
-                     here, tell the user briefly how they came out. Don't make others unless the \
-                     user asks.)",
-                    count_pictures(kept.hashes.len()),
-                    if kept.hashes.len() == 1 { "is" } else { "are" },
+                    "(Nektar: the {made} you queued with {file} {are} done, shown to the user \
+                     with your reply that asked for {it}:\n{}\nSlots set: {}.\nIf you can see \
+                     {it} here, tell the user briefly how {how} out. Don't make others unless \
+                     the user asks.)",
                     kept.lines.join("\n"),
                     slots_set(&filled),
                 ),
@@ -2210,11 +2278,44 @@ fn stats(last: &Round, clock: &Clock, out_total: Option<u64>, from: usize) -> Va
 
 #[cfg(test)]
 mod tests {
-    use super::{Picture, clean_title, cut, find_picture, previews_from, run_answer};
+    use super::{Picture, clean_title, cut, find_picture, looping, previews_from, run_answer};
     use crate::comfy::PreviewFrom;
     use crate::sandbox::{OutFile, Run};
     use crate::turns::request::run_tool;
     use serde_json::{Value, json};
+
+    #[test]
+    fn a_line_said_six_times_in_a_row_is_a_loop() {
+        let line = "Wait, I'll call generate_image for the first one.";
+        let five = format!("Let me think.\n\n{}", format!("{line}\n\n").repeat(5));
+        assert_eq!(looping(&five), None);
+        let six = format!("{five}{line}\n");
+        assert_eq!(looping(&six).as_deref(), Some(line));
+        // the line being written doesn't count until it ends
+        assert_eq!(looping(&format!("{five}{line}")), None);
+    }
+
+    #[test]
+    fn a_few_lines_said_over_and_over_are_a_loop() {
+        let lines = "Actually, I'll do all four.\nWait, I'll call it for the first one.\n";
+        assert_eq!(
+            looping(&lines.repeat(6)).as_deref(),
+            Some("Actually, I'll do all four. Wait, I'll call it for the first one.")
+        );
+        assert_eq!(looping(&lines.repeat(5)), None);
+    }
+
+    #[test]
+    fn short_lines_that_repeat_are_no_loop() {
+        // a table's rows, a list of dashes: short, and often the same
+        assert_eq!(looping(&"| --- | --- |\n".repeat(10)), None);
+        assert_eq!(looping(&"-\n".repeat(30)), None);
+        // nor lines that only look alike
+        let steps: String = (1..=10)
+            .map(|i| format!("Step {i}: call the tool once more.\n"))
+            .collect();
+        assert_eq!(looping(&steps), None);
+    }
 
     #[test]
     fn long_output_is_cut_saying_how_much() {

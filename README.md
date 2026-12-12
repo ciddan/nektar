@@ -32,7 +32,8 @@ API client, or a phone on your tailnet.
   versions, delete one message, or fork a conversation at any message. Export as Markdown or
   JSON, and import the JSON again.
 - **Replies that outlast the page**: the server writes each reply, so it carries on when the
-  window closes or the phone sleeps.
+  window closes or the phone sleeps. A reply whose model goes round in circles, thinking or
+  writing the same lines six times in a row, is stopped and says so.
 - **Long conversations**: a meter shows how much of the model's context the conversation fills.
   Before a turn that would fill more than 70% of it, the model summarizes the older messages
   and is sent the summary in their place; the messages stay on screen. A click on the meter

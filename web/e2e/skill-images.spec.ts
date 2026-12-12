@@ -221,6 +221,8 @@ test('the model makes a picture with a skill’s workflow, and the reply shows i
     'Made a picture with portrait.json from Portraits',
   )
   await expect(step.locator('summary small')).toHaveText(/^\d+(\.\d)? s$/)
+  // ComfyUI shares the GPU side by side: the step says the model waited for it
+  await expect(step.locator('.waited')).toHaveText('waited')
   // it opens to the slots as set, the prompt in full
   await step.locator('summary').click()
   await expect(step.locator('dt')).toHaveText(['prompt', 'loras'])
@@ -371,6 +373,7 @@ test('a picture made in the background lets the chat go on, then lands with Nekt
   await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
   await expect(step.locator('summary')).toContainText('Made a picture with portrait.json')
   await expect(step.locator('summary')).not.toContainText('in the background')
+  await expect(step.locator('.waited')).toHaveCount(0)
   await expect(making).toHaveCount(0)
   // the look was sent the picture with the note
   const said = flm.requests.at(-1)?.messages.at(-1)?.content

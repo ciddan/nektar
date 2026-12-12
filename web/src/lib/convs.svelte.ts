@@ -106,6 +106,8 @@ export interface ImageStep {
   err?: string
   /** ComfyUI makes them in the background, while the chat goes on (jobs.svelte.ts) */
   background?: boolean
+  /** it could have been made in the background, but the model waited for it in its reply */
+  waited?: boolean
 }
 
 export type Step = WebStep | RunStep | ReadStep | ImageStep

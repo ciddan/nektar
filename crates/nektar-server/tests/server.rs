@@ -5493,7 +5493,14 @@ async fn a_skill_changed_since_it_was_loaded_loads_again_when_asked_for() {
 
     // unchanged: what the model has stands
     nektar.flm.call_tool("use_skill", json!({"name": "Haiku"}));
-    whole_turn(&nektar, ask(2, "a1")).await;
+    let events = whole_turn(&nektar, ask(2, "a1")).await;
+    // while the model writes its call, the page is told so
+    let phases: Vec<&str> = events
+        .iter()
+        .filter(|e| e["type"] == "phase")
+        .map(|e| e["phase"].as_str().unwrap())
+        .collect();
+    assert!(phases.contains(&"calling"), "{phases:?}");
     assert_eq!(
         answered(&nektar),
         "The skill \"Haiku\" is already loaded: follow its instructions."
@@ -5541,6 +5548,38 @@ async fn whole_turn(nektar: &Nektar, start: Value) -> Vec<Value> {
     let turn = started.json()["turn"].as_str().unwrap().to_owned();
     let events = call(nektar, "GET", &format!("/turns/{turn}/events"), None, &PAGE).await;
     turn_events(&events).into_iter().map(|(_, e)| e).collect()
+}
+
+#[tokio::test]
+async fn a_reply_that_goes_round_in_circles_is_stopped() {
+    let nektar = nektar().await;
+    nektar.flm.set_delay(Duration::from_millis(5));
+    let events = whole_turn(
+        &nektar,
+        turn_request(
+            "chat",
+            question("q1", None, "Think in circles"),
+            "r1",
+            json!({"model": "qwen3:0.6b"}),
+        ),
+    )
+    .await;
+    let reply = &events.last().unwrap()["reply"];
+    assert_eq!(reply["finish"], "error");
+    assert_eq!(
+        reply["error"],
+        "Error: the model went round in circles, writing \"Wait, I'll call the tool for the first \
+         one.\" 6 times in a row, so Nektar stopped it"
+    );
+    // the thinking so far stays, and the model was left before it was done
+    assert!(
+        reply["reasoning"]
+            .as_str()
+            .unwrap()
+            .starts_with("Let me think.")
+    );
+    assert_eq!(reply["content"], "");
+    assert_eq!(nektar.flm.disconnects(), 1);
 }
 
 fn summary_request(conversation: &str, kind: &str, message: Option<&str>) -> Value {
@@ -6516,6 +6555,12 @@ async fn the_model_makes_a_picture_with_a_skill_s_workflow() {
     );
     assert_eq!(step["slots"], json!({"prompt": "a fox, {\"x\": 1}"}));
     assert_eq!(step["pictures"], json!([hash]));
+    // ComfyUI shares the GPU side by side, so it could have been made in the background: the
+    // model waited for it
+    assert_eq!(
+        (&step["waited"], &step["background"]),
+        (&json!(true), &Value::Null)
+    );
 
     // a model that reads pictures is shown them, after the tool's answer
     let messages = sent["messages"].as_array().unwrap();
@@ -6745,6 +6790,7 @@ async fn a_picture_made_in_the_background_comes_with_a_note_and_nektar_s_look() 
         (&json!("ok"), &json!(true)),
         "{step}"
     );
+    assert_eq!(step["waited"], Value::Null);
     let hash = reply["files"][0]["hash"].as_str().unwrap();
     assert_eq!(step["pictures"], json!([hash]));
     assert_eq!(comfy.state.lock().unwrap().prompts.len(), 1);
@@ -6767,7 +6813,7 @@ async fn a_picture_made_in_the_background_comes_with_a_note_and_nektar_s_look() 
     assert_eq!(note["images"], json!([hash]));
     let said = note["content"].as_str().unwrap();
     assert!(
-        said.starts_with("(Nektar: the 1 picture you queued with portrait.json is done"),
+        said.starts_with("(Nektar: the picture you queued with portrait.json is done"),
         "{said}"
     );
     let look = &messages[3];
@@ -6785,7 +6831,7 @@ async fn a_picture_made_in_the_background_comes_with_a_note_and_nektar_s_look() 
         last["content"][0]["text"]
             .as_str()
             .unwrap()
-            .starts_with("(Nektar: the 1 picture"),
+            .starts_with("(Nektar: the picture"),
         "{last}"
     );
     assert!(
@@ -6858,7 +6904,7 @@ async fn a_model_that_can_t_see_pictures_gets_the_note_alone_before_the_next_que
     let last = sent["messages"].as_array().unwrap().last().unwrap().clone();
     let text = last["content"].as_str().unwrap();
     assert!(
-        text.starts_with("(Nektar: the 1 picture you queued"),
+        text.starts_with("(Nektar: the picture you queued"),
         "{text}"
     );
     assert!(text.ends_with("\n\nThanks!"), "{text}");

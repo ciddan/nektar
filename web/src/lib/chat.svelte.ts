@@ -41,6 +41,8 @@ export type Phase =
   | 'reading'
   | 'thinking'
   | 'writing'
+  /** writing calls to its tools */
+  | 'calling'
   | 'searching'
   | 'running'
   | 'generating'
@@ -231,7 +233,7 @@ function counted() {
 
 /** A phase the server names, as the page shows it, with the times the stats need. */
 function enterPhase(phase: string) {
-  const writing = phase === 'thinking' || phase === 'writing'
+  const writing = phase === 'thinking' || phase === 'writing' || phase === 'calling'
   if (chat.tFirst && !writing && !chat.awaySince) chat.awaySince = performance.now()
   if (phase === 'loading' || phase === 'waiting') chat.phase = loadPhase(phase)
   else {
