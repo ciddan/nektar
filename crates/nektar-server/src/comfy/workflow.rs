@@ -16,8 +16,8 @@
 use serde_json::{Map, Value, json};
 
 use super::lora::{
-    MAX_LORA_STRENGTH, active_loras, check_installed, lora_entries, lora_names, lora_tags,
-    switch_loras,
+    Loras, MAX_LORA_STRENGTH, Others, active_loras, check_installed, lora_entries, lora_names,
+    lora_tags, switch_loras,
 };
 
 /// Most pictures one run may make, in a slot named `batch_size`.
@@ -78,8 +78,8 @@ pub enum Kind {
     YesNo,
     Choice(Vec<String>),
     /// LoraManager's list of LoRAs, as the file has it: the model switches on those it names, at
-    /// the strength it gives, and no others
-    Loras(Value),
+    /// the strength it gives, and no others; it may add others ComfyUI has
+    Loras(Loras),
     /// a picture ComfyUI loads from its input folder (Load Image's `image`): one from the chat,
     /// which Nektar uploads there first ([`Comfy::upload`])
     Picture,
@@ -191,7 +191,10 @@ impl Workflow {
             .map(|slot| {
                 if lora_entries(&slot.default).is_some() {
                     check_installed(info, &slot.name, &slot.default)?;
-                    return Ok(Kind::Loras(slot.default.clone()));
+                    return Ok(Kind::Loras(Loras {
+                        list: slot.default.clone(),
+                        others: Others::NotAsked,
+                    }));
                 }
                 let target = &slot.targets[0];
                 let spec = input_spec(info, &target.class, &target.input).ok_or_else(|| {
@@ -311,6 +314,33 @@ impl Workflow {
         Ok(())
     }
 
+    /// The slots that take LoRAs, by name.
+    pub fn lora_slots<'a>(&'a self, kinds: &[Kind]) -> Vec<&'a str> {
+        self.slots
+            .iter()
+            .zip(kinds)
+            .filter(|(_, kind)| matches!(kind, Kind::Loras(_)))
+            .map(|(slot, _)| slot.name.as_str())
+            .collect()
+    }
+
+    /// The LoRAs the lists of the slots of LoRAs name; none when it has no such slot.
+    pub fn nominated_loras(&self, kinds: &[Kind]) -> Option<Vec<String>> {
+        let lists: Vec<&Loras> = kinds
+            .iter()
+            .filter_map(|kind| match kind {
+                Kind::Loras(loras) => Some(loras),
+                _ => None,
+            })
+            .collect();
+        (!lists.is_empty()).then(|| {
+            lists
+                .iter()
+                .flat_map(|loras| lora_names(&loras.list))
+                .collect()
+        })
+    }
+
     /// The slots that take a picture from the chat, by name.
     pub fn picture_slots<'a>(&'a self, kinds: &[Kind]) -> Vec<&'a str> {
         self.slots
@@ -332,9 +362,10 @@ impl Workflow {
                 let what = match kinds.and_then(|kinds| kinds.get(i)) {
                     Some(kind) => kind_text(kind),
                     None => match &slot.default {
-                        lora if lora_entries(lora).is_some() => {
-                            kind_text(&Kind::Loras(lora.clone()))
-                        }
+                        lora if lora_entries(lora).is_some() => kind_text(&Kind::Loras(Loras {
+                            list: lora.clone(),
+                            others: Others::NotAsked,
+                        })),
                         Value::String(_) => "text".to_owned(),
                         Value::Bool(_) => "yes or no".to_owned(),
                         Value::Number(n) if n.is_i64() || n.is_u64() => "whole number".to_owned(),
@@ -505,14 +536,18 @@ fn kind_text(kind: &Kind) -> String {
         Kind::Picture => "a picture from this chat, by its label, as \"picture 3f9a2c\"; left \
                           out, its node is bypassed"
             .to_owned(),
-        Kind::Loras(list) => {
-            let names = lora_names(list);
+        Kind::Loras(loras) => {
+            let names = lora_names(&loras.list);
+            let each = format!(
+                "LoRAs to switch on, each by name with a strength from -{MAX_LORA_STRENGTH} to \
+                 {MAX_LORA_STRENGTH}"
+            );
             if names.is_empty() {
-                "LoRAs, but the workflow names none to choose from".to_owned()
+                format!("{each} ({{}} for none): those of its base model that find_loras finds")
             } else {
                 format!(
-                    "LoRAs to switch on, each by name with a strength from -{MAX_LORA_STRENGTH} \
-                     to {MAX_LORA_STRENGTH}, the others off ({{}} for none): {}",
+                    "{each}, the others off ({{}} for none): its own {}, or others of its base \
+                     model that find_loras finds",
                     names.join(", ")
                 )
             }
@@ -585,7 +620,7 @@ fn check(name: &str, kind: &Kind, value: &Value) -> Result<Value, String> {
             Some(choice) => Ok(json!(choice)),
             None => wrong(&kind_text(kind)),
         },
-        Kind::Loras(list) => switch_loras(name, list, value),
+        Kind::Loras(loras) => switch_loras(name, loras, value),
         // the label is made the picture's name in ComfyUI before it is checked (turns/run.rs)
         Kind::Picture => match value.as_str() {
             Some(uploaded) if uploaded.starts_with(&format!("{UPLOAD_FOLDER}/")) => {

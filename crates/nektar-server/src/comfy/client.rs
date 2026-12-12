@@ -1,5 +1,5 @@
 //! ComfyUI as the server asks it: what its nodes take, a job queued, waited for and stopped,
-//! and the pictures it made.
+//! and the pictures it made; and LoraManager, in ComfyUI, for what its LoRAs are.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -7,10 +7,18 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 
+use super::lora::LoraInfo;
 use super::workflow::UPLOAD_FOLDER;
 
 /// How long ComfyUI's `/object_info` is kept before it is asked again.
 const INFO_KEPT: Duration = Duration::from_secs(10 * 60);
+
+/// Where LoraManager lists the LoRAs it knows, a page at a time.
+const LORA_LIST: &str = "/api/lm/loras/list";
+
+/// The most LoRAs LoraManager gives in a page, and the most pages read.
+const LORA_PAGE: usize = 100;
+const MAX_LORA_PAGES: usize = 50;
 
 /// How long a question to ComfyUI may take; `/object_info` is large.
 const ASK_TIMEOUT: Duration = Duration::from_secs(20);
@@ -20,6 +28,9 @@ const POLL: Duration = Duration::from_secs(1);
 
 /// Most of ComfyUI's errors the model is given, in characters.
 const MAX_ERROR: usize = 2000;
+
+/// Something asked of ComfyUI, kept: the address it came from, and when.
+type Kept<T> = Mutex<Option<(String, Instant, Arc<T>)>>;
 
 /// Where a job is: waiting behind others, running, or done.
 #[derive(Debug, Clone, PartialEq)]
@@ -37,12 +48,15 @@ pub struct Made {
 }
 
 /// ComfyUI, as the server asks it: what it has, and the jobs it runs. Only these paths are asked:
-/// `/object_info`, `/prompt`, `/queue`, `/history/{id}`, `/view`, `/interrupt` and the websocket
-/// `/ws`; the address is the one in the settings, never the model's.
+/// `/object_info`, `/prompt`, `/queue`, `/history/{id}`, `/view`, `/interrupt`, the websocket
+/// `/ws`, and LoraManager's `/api/lm/loras/list`; the address is the one in the settings, never
+/// the model's.
 pub struct Comfy {
     client: reqwest::Client,
     /// `/object_info`, by the address it came from, and when
-    info: Mutex<Option<(String, Instant, Arc<Value>)>>,
+    info: Kept<Value>,
+    /// LoraManager's LoRAs, by the address they came from, and when
+    loras: Kept<Vec<LoraInfo>>,
     /// how often a job's state is asked
     poll: Duration,
 }
@@ -52,6 +66,7 @@ impl Default for Comfy {
         Comfy {
             client: reqwest::Client::default(),
             info: Mutex::default(),
+            loras: Mutex::default(),
             poll: POLL,
         }
     }
@@ -69,6 +84,83 @@ impl Comfy {
         let info = Arc::new(self.get(base, "/object_info").await?);
         *self.info.lock() = Some((base.to_owned(), Instant::now(), info.clone()));
         Ok(info)
+    }
+
+    /// Every LoRA LoraManager knows, kept for a while as `/object_info` is; or why it didn't
+    /// say, as when ComfyUI hasn't LoraManager.
+    pub async fn loras(&self, base: &str) -> Result<Arc<Vec<LoraInfo>>, String> {
+        if let Some((from, at, loras)) = self.loras.lock().as_ref()
+            && from == base
+            && at.elapsed() < INFO_KEPT
+        {
+            return Ok(loras.clone());
+        }
+        let mut loras = Vec::new();
+        for page in 1..=MAX_LORA_PAGES {
+            let params = [
+                ("page", page.to_string()),
+                ("page_size", LORA_PAGE.to_string()),
+            ];
+            let params = params.each_ref().map(|(k, v)| (*k, v.as_str()));
+            let answer = self.lora_list(base, &params).await?;
+            loras.extend(lora_items(&answer));
+            if answer["total_pages"].as_u64().unwrap_or(1) <= page as u64 {
+                break;
+            }
+        }
+        let loras = Arc::new(loras);
+        *self.loras.lock() = Some((base.to_owned(), Instant::now(), loras.clone()));
+        Ok(loras)
+    }
+
+    /// The LoRAs of `base_models` that LoraManager finds for `query`, by their names, titles and
+    /// tags, words a little off included; every one of them for no query. Answers a page of them,
+    /// and how many it found in all.
+    pub async fn find_loras(
+        &self,
+        base: &str,
+        query: &str,
+        base_models: &[String],
+    ) -> Result<(Vec<LoraInfo>, usize), String> {
+        let size = LORA_PAGE.to_string();
+        let mut params = vec![("page_size", size.as_str())];
+        if !query.trim().is_empty() {
+            params.extend([
+                ("search", query.trim()),
+                ("fuzzy_search", "true"),
+                ("search_tags", "true"),
+            ]);
+        }
+        params.extend(base_models.iter().map(|b| ("base_model", b.as_str())));
+        let answer = self.lora_list(base, &params).await?;
+        let found = lora_items(&answer);
+        let total = answer["total"]
+            .as_u64()
+            .map_or(found.len(), |n| usize::try_from(n).unwrap_or(usize::MAX));
+        Ok((found, total))
+    }
+
+    /// A page of LoraManager's list, as `params` ask.
+    async fn lora_list(&self, base: &str, params: &[(&str, &str)]) -> Result<Value, String> {
+        let address = reqwest::Url::parse_with_params(&url(base, LORA_LIST), params)
+            .map_err(|e| e.to_string())?;
+        let didnt = |why: String| format!("LoraManager didn't answer: {why}");
+        let response = self
+            .client
+            .get(address)
+            .timeout(ASK_TIMEOUT)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|e| didnt(e.without_url().to_string()))?;
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|e| didnt(e.without_url().to_string()))?;
+        serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .filter(|answer| answer["items"].is_array())
+            .ok_or_else(|| didnt("its answer isn't a list of LoRAs".to_owned()))
     }
 
     /// Queues `graph`; answers the job's id, or ComfyUI's reasons for refusing it.
@@ -289,6 +381,16 @@ impl Comfy {
     }
 }
 
+/// The LoRAs a page of LoraManager's list has.
+fn lora_items(answer: &Value) -> Vec<LoraInfo> {
+    answer["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(LoraInfo::from_item)
+        .collect()
+}
+
 pub(super) fn url(base: &str, path: &str) -> String {
     format!("{}{path}", base.trim_end_matches('/'))
 }
@@ -367,9 +469,35 @@ mod tests {
         interrupted: Vec<Value>,
         deleted: Vec<Value>,
         info_asked: usize,
+        /// what LoraManager's list was asked, each time
+        lora_asks: Vec<String>,
     }
 
     impl Fake {
+        /// LoraManager's list, with 150 LoRAs: lora-0 to lora-149.
+        async fn lora_list(
+            axum::extract::State(fake): axum::extract::State<Fake>,
+            axum::extract::RawQuery(query): axum::extract::RawQuery,
+        ) -> axum::Json<Value> {
+            let query = query.unwrap_or_default();
+            fake.state.lock().lora_asks.push(query.clone());
+            let asked = |key: &str| {
+                query
+                    .split('&')
+                    .find_map(|pair| pair.strip_prefix(&format!("{key}="))?.parse::<usize>().ok())
+            };
+            let (page, size) = (asked("page").unwrap_or(1), asked("page_size").unwrap_or(20));
+            let items: Vec<Value> = (0..150)
+                .skip((page - 1) * size)
+                .take(size)
+                .map(|n| json!({"file_name": format!("lora-{n}"), "base_model": "Krea 2"}))
+                .collect();
+            axum::Json(
+                json!({"items": items, "total": 150, "page": page, "page_size": size,
+                              "total_pages": 150_usize.div_ceil(size)}),
+            )
+        }
+
         async fn start(fail: bool) -> (Self, String) {
             use axum::extract::{Path, Query, State};
             use axum::routing::{get, post};
@@ -383,6 +511,7 @@ mod tests {
                         axum::Json(info())
                     }),
                 )
+                .route("/api/lm/loras/list", get(Fake::lora_list))
                 .route(
                     "/prompt",
                     post(|State(fake): State<Fake>, body: String| async move {
@@ -656,5 +785,37 @@ mod tests {
         let comfy = fast();
         let error = comfy.object_info("http://127.0.0.1:9").await.unwrap_err();
         assert!(error.starts_with("ComfyUI didn't answer"), "{error}");
+        let error = comfy.loras("http://127.0.0.1:9").await.unwrap_err();
+        assert!(error.starts_with("LoraManager didn't answer"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn lora_manager_s_list_is_read_page_by_page_and_kept() {
+        let (fake, url) = Fake::start(false).await;
+        let comfy = fast();
+        let loras = comfy.loras(&url).await.unwrap();
+        assert_eq!(loras.len(), 150);
+        assert_eq!(loras[149].name, "lora-149");
+        comfy.loras(&url).await.unwrap();
+        assert_eq!(
+            fake.state.lock().lora_asks,
+            ["page=1&page_size=100", "page=2&page_size=100"],
+            "kept"
+        );
+
+        // a search asks LoraManager, for the base models given
+        let base_models = ["Krea 2".to_owned(), "SDXL 1.0".to_owned()];
+        let (found, total) = comfy
+            .find_loras(&url, " soft light ", &base_models)
+            .await
+            .unwrap();
+        assert_eq!((found.len(), total), (100, 150));
+        assert_eq!(
+            fake.state.lock().lora_asks[2],
+            "page_size=100&search=soft+light&fuzzy_search=true&search_tags=true\
+             &base_model=Krea+2&base_model=SDXL+1.0"
+        );
+        comfy.find_loras(&url, "", &[]).await.unwrap();
+        assert_eq!(fake.state.lock().lora_asks[3], "page_size=100");
     }
 }

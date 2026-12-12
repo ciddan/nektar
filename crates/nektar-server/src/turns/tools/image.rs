@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::Call;
+use super::loras;
 use super::skills::{file_bytes, loaded_file};
 use crate::App;
 use crate::comfy::{self, JobState, Workflow};
@@ -495,7 +496,16 @@ async fn fill_workflow(
     let bytes = file_bytes(app, carried).await?;
     let workflow = Workflow::read(&bytes)?;
     let info = app.comfy.object_info(base).await?;
-    let kinds = workflow.kinds(&info)?;
+    let mut kinds = workflow.kinds(&info)?;
+    // a slot of LoRAs given a value may take others than its own: which, LoraManager says
+    let sets_loras = workflow
+        .lora_slots(&kinds)
+        .iter()
+        .any(|slot| values.contains_key(*slot));
+    if sets_loras && let Some(nominated) = workflow.nominated_loras(&kinds) {
+        let others = loras::others(app, base, &info, &carried.description, &nominated).await;
+        comfy::allow_loras(&mut kinds, &others);
+    }
     // each picture the model hands a slot, by its label, put in ComfyUI's input folder first
     let mut values = values.clone();
     let mut labels = Vec::new();

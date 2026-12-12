@@ -1016,6 +1016,71 @@ struct ComfyState {
     interrupted: Vec<Value>,
     /// the pictures put in its input folder: the form's fields, and the file's name and bytes
     uploads: Vec<(Value, String, Vec<u8>)>,
+    /// LoraManager's list of LoRAs, when it has LoraManager; and what the list was asked
+    loras: Option<Vec<Value>>,
+    lora_asks: Vec<String>,
+}
+
+/// The LoRA files the stand-in ComfyUI has, as its LoRA loader lists them.
+const COMFY_LORAS: [&str; 4] = [
+    "krea 2/style/FieldHush_SoloLoRA_Kr2v1.safetensors",
+    "krea 2/fictional/CrunchyBanana_Character_Jenny2.safetensors",
+    "ZiT/ZIMAGE_jenny_zit.safetensors",
+    "mystery_jenny.safetensors",
+];
+
+/// What LoraManager says of those LoRAs: two for Krea 2, one for another base model, and one
+/// whose base model it doesn't know; and one the stand-in ComfyUI doesn't have.
+fn lora_manager_list() -> Vec<Value> {
+    vec![
+        json!({"file_name": "FieldHush_SoloLoRA_Kr2v1", "model_name": "FieldHush SoloLoRA",
+               "base_model": "Krea 2", "folder": "krea 2/style", "tags": ["illustration", "style"],
+               "civitai": {"trainedWords": ["FieldHush style"]}, "notes": "", "usage_tips": "{}",
+               "exclude": false}),
+        json!({"file_name": "CrunchyBanana_Character_Jenny2",
+               "model_name": "[KREA2] Fictional Character - Jenny", "base_model": "Krea 2",
+               "folder": "krea 2/fictional", "tags": ["woman", "character"],
+               "civitai": {"trainedWords": ["woman"]}, "notes": "Best in close ups.",
+               "usage_tips": "{\"strength\": 0.8}", "exclude": false}),
+        json!({"file_name": "ZIMAGE_jenny_zit", "model_name": "Jenny ZIT",
+               "base_model": "ZImageTurbo", "folder": "ZiT", "tags": ["character"],
+               "civitai": {}, "notes": "", "usage_tips": "{}", "exclude": false}),
+        json!({"file_name": "mystery_jenny", "model_name": "mystery_jenny",
+               "base_model": "Unknown", "folder": "", "tags": [], "civitai": {}, "notes": "",
+               "usage_tips": "{}", "exclude": false}),
+        json!({"file_name": "Jenny_gone_krea2", "model_name": "Jenny, deleted",
+               "base_model": "Krea 2", "folder": "", "tags": [], "civitai": {}, "notes": "",
+               "usage_tips": "{}", "exclude": false}),
+    ]
+}
+
+/// A page of LoraManager's list, as `query` asks: those of its base models whose name, title
+/// (or tags, with search_tags) have each word searched for.
+fn lora_manager_page(loras: &[Value], query: &str) -> Value {
+    let url = reqwest::Url::parse(&format!("http://comfy/?{query}")).unwrap();
+    let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+    let asked = |key: &str| pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+    let bases: Vec<&String> = pairs
+        .iter()
+        .filter(|(k, _)| k == "base_model")
+        .map(|(_, v)| v)
+        .collect();
+    let search = asked("search").unwrap_or_default().to_lowercase();
+    let tags = asked("search_tags").as_deref() == Some("true");
+    let found: Vec<Value> = loras
+        .iter()
+        .filter(|lora| bases.is_empty() || bases.iter().any(|b| lora["base_model"] == b.as_str()))
+        .filter(|lora| {
+            let mut text = format!("{} {}", lora["file_name"], lora["model_name"]);
+            if tags {
+                text.push_str(&lora["tags"].to_string());
+            }
+            let text = text.to_lowercase();
+            search.split_whitespace().all(|word| text.contains(word))
+        })
+        .cloned()
+        .collect();
+    json!({"items": found, "total": found.len(), "page": 1, "page_size": 100, "total_pages": 1})
 }
 
 /// A PNG's first bytes, enough for its size: 64×48.
@@ -1133,7 +1198,22 @@ impl FakeComfy {
                             "image": [["example.png"], {"image_upload": true}]}}},
                         "ImageStitch": {"input": {"required": {"image1": ["IMAGE"]},
                                                   "optional": {"image2": ["IMAGE"]}}},
+                        "LoraLoader": {"input": {"required": {"lora_name": [COMFY_LORAS]}}},
+                        "Lora Stacker (LoraManager)": {"input": {"required": {
+                            "text": ["AUTOCOMPLETE_TEXT_LORAS", {}]}}},
                     }))
+                }),
+            )
+            .route(
+                "/api/lm/loras/list",
+                get(|State(comfy): State<Self>, axum::extract::RawQuery(query): axum::extract::RawQuery| async move {
+                    let query = query.unwrap_or_default();
+                    let mut state = comfy.state.lock().unwrap();
+                    state.lora_asks.push(query.clone());
+                    match &state.loras {
+                        Some(loras) => Ok(axum::Json(lora_manager_page(loras, &query))),
+                        None => Err(axum::http::StatusCode::NOT_FOUND),
+                    }
                 }),
             )
             .route(
@@ -6676,6 +6756,12 @@ async fn nektar_with_workflow() -> (Nektar, FakeComfy) {
 
 /// nektar with the stand-in ComfyUI, and the skill Portraits carrying `graph` as portrait.json.
 async fn nektar_with_workflow_of(graph: Value) -> (Nektar, FakeComfy) {
+    nektar_with_workflow_described(graph, "The portrait workflow.").await
+}
+
+/// nektar with the stand-in ComfyUI, and the skill Portraits carrying `graph` as portrait.json,
+/// which `description` describes.
+async fn nektar_with_workflow_described(graph: Value, description: &str) -> (Nektar, FakeComfy) {
     let (comfy, _task) = FakeComfy::start().await;
     let config = format!("[llama_server]\ncomfyui = \"{}\"\n", comfy.url);
     let nektar = nektar_with(Options {
@@ -6688,7 +6774,7 @@ async fn nektar_with_workflow_of(graph: Value) -> (Nektar, FakeComfy) {
     let skill = json!({"name": "Portraits", "description": "pictures of people",
         "text": "Write tags.", "updated": 1, "files": [
             {"name": "portrait.json", "hash": hash, "mime": "application/json",
-             "description": "The portrait workflow."}]});
+             "description": description}]});
     call(
         &nektar,
         "PUT",
@@ -6796,6 +6882,266 @@ async fn a_picture_slot_refuses_a_picture_the_chat_doesnt_have() {
     );
     assert!(comfy.state.lock().unwrap().uploads.is_empty());
     assert!(comfy.state.lock().unwrap().prompts.is_empty());
+}
+
+/// A workflow with LoraManager's stacker as its slot `loras`, naming `own`, each off.
+fn lora_workflow(own: &[&str]) -> Value {
+    let list: Vec<Value> = own
+        .iter()
+        .map(|name| {
+            json!({"name": name, "strength": 1, "active": false, "expanded": false,
+                   "clipStrength": 1, "selected": false, "locked": false})
+        })
+        .collect();
+    let mut graph = small_workflow();
+    graph["64"] = json!({"class_type": "Lora Stacker (LoraManager)", "_meta": {"title": "@loras"},
+                         "inputs": {"text": "", "loras": {"__value__": list}}});
+    graph
+}
+
+/// Asks the model's queued calls in one turn of the conversation "chat".
+async fn turn_with_calls(nektar: &Nektar) {
+    let start = turn_request(
+        "chat",
+        question("q1", None, "Jenny in a field"),
+        "r1",
+        json!({"model": "qwen3.6-hauhau:35b-a3b", "web": false}),
+    );
+    whole_turn(nektar, start).await;
+}
+
+#[tokio::test]
+async fn the_model_finds_a_lora_of_the_workflow_s_base_model_and_switches_it_on() {
+    let (nektar, comfy) =
+        nektar_with_workflow_of(lora_workflow(&["FieldHush_SoloLoRA_Kr2v1"])).await;
+    comfy.state.lock().unwrap().loras = Some(lora_manager_list());
+    let file = json!({"skill": "Portraits", "file": "portrait.json"});
+    let with = |more: Value| {
+        let mut args = file.clone();
+        args.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        args
+    };
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    nektar
+        .flm
+        .call_tool("find_loras", with(json!({"query": "jenny"})));
+    for loras in [
+        json!({"CrunchyBanana_Character_Jenny2": 0.8}),
+        json!({"ZIMAGE_jenny_zit": 1}),
+        json!({"jeny": 1}),
+    ] {
+        nektar.flm.call_tool(
+            "generate_image",
+            with(json!({"wait": true, "slots": {"loras": loras}})),
+        );
+    }
+    turn_with_calls(&nektar).await;
+
+    let sent = last_with_tools(&nektar);
+    let tools: Vec<&str> = sent["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        tools,
+        [
+            "use_skill",
+            "read_skill_file",
+            "generate_image",
+            "find_loras"
+        ]
+    );
+    let answers = tool_answers(&nektar);
+    // the slot says it takes others, found with find_loras
+    assert!(
+        answers[0].contains(
+            "loras (LoRAs to switch on, each by name with a strength from -5 to 5, the others \
+             off ({} for none): its own FieldHush_SoloLoRA_Kr2v1, or others of its base model \
+             that find_loras finds)"
+        ),
+        "{}",
+        answers[0]
+    );
+    // only Krea 2's, and only those ComfyUI has: the one LoraManager knows no base model of,
+    // and the one for ZImageTurbo, aren't found
+    assert_eq!(
+        answers[1],
+        "The LoRAs for Krea 2 that match \"jenny\":\n- CrunchyBanana_Character_Jenny2 (\"[KREA2] \
+         Fictional Character - Jenny\", Krea 2, in krea 2/fictional). Trigger words: woman. \
+         Tags: woman, character. Usage tips: strength 0.8. Notes: Best in close ups.\nGive the \
+         slot loras a LoRA by its name, with a strength: {\"name\": 0.8}. Write the trigger \
+         words of a LoRA you switch on into the prompt."
+    );
+    let asks = comfy.state.lock().unwrap().lora_asks.clone();
+    assert!(
+        asks.contains(
+            &"page_size=100&search=jenny&fuzzy_search=true&search_tags=true&base_model=Krea+2"
+                .to_owned()
+        ),
+        "{asks:?}"
+    );
+
+    // set, it goes on the end of the stacker's list, on
+    assert!(
+        answers[2].starts_with("Made 1 picture with portrait.json"),
+        "{}",
+        answers[2]
+    );
+    let prompts = comfy.state.lock().unwrap().prompts.clone();
+    assert_eq!(prompts.len(), 1);
+    let stacker = &prompts[0]["prompt"]["64"]["inputs"];
+    assert_eq!(
+        stacker["loras"]["__value__"],
+        json!([
+            {"name": "FieldHush_SoloLoRA_Kr2v1", "strength": 1, "active": false,
+             "expanded": false, "clipStrength": 1, "selected": false, "locked": false},
+            {"name": "CrunchyBanana_Character_Jenny2", "strength": 0.8, "active": true,
+             "expanded": false, "clipStrength": 0.8, "selected": false, "locked": false},
+        ])
+    );
+    assert_eq!(
+        stacker["text"],
+        "<lora:CrunchyBanana_Character_Jenny2:0.80>"
+    );
+
+    // one for another base model, and a name a little off, are refused with the closest
+    assert_eq!(
+        answers[3],
+        "Error: ComfyUI has no LoRA \"ZIMAGE_jenny_zit\" for Krea 2. The closest are \
+         CrunchyBanana_Character_Jenny2. find_loras searches them."
+    );
+    assert_eq!(
+        answers[4],
+        "Error: ComfyUI has no LoRA \"jeny\" for Krea 2. The closest are \
+         CrunchyBanana_Character_Jenny2. find_loras searches them."
+    );
+}
+
+#[tokio::test]
+async fn without_lora_manager_find_loras_gives_comfyui_s_lora_files_unfiltered() {
+    let (nektar, comfy) =
+        nektar_with_workflow_of(lora_workflow(&["FieldHush_SoloLoRA_Kr2v1"])).await;
+    let file = json!({"skill": "Portraits", "file": "portrait.json"});
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    let mut find = file.clone();
+    find["query"] = json!("jenny");
+    nektar.flm.call_tool("find_loras", find);
+    let mut make = file.clone();
+    make["wait"] = json!(true);
+    make["slots"] = json!({"loras": {"ZIMAGE_jenny_zit": 0.5}});
+    nektar.flm.call_tool("generate_image", make);
+    turn_with_calls(&nektar).await;
+
+    let answers = tool_answers(&nektar);
+    let (why, found) = answers[1].split_once('\n').unwrap();
+    assert!(
+        why.starts_with("LoraManager didn't answer: ")
+            && why.ends_with(
+                ", so Nektar can't say which LoRAs fit the workflow's base model, nor what they \
+                 are: these are the names of LoRA files ComfyUI has, not filtered. Use one only \
+                 if its name or the skill says it fits."
+            ),
+        "{why}"
+    );
+    assert_eq!(
+        found,
+        "LoRA files that match \"jenny\":\n- CrunchyBanana_Character_Jenny2\n- \
+         ZIMAGE_jenny_zit\n- mystery_jenny\nGive the slot loras a LoRA by its name, with a \
+         strength: {\"name\": 0.8}. Write the trigger words of a LoRA you switch on into the \
+         prompt."
+    );
+    // any LoRA ComfyUI has is taken
+    assert!(answers[2].starts_with("Made 1 picture"), "{}", answers[2]);
+    let prompts = comfy.state.lock().unwrap().prompts.clone();
+    assert_eq!(
+        prompts[0]["prompt"]["64"]["inputs"]["text"],
+        "<lora:ZIMAGE_jenny_zit:0.50>"
+    );
+}
+
+#[tokio::test]
+async fn a_workflow_without_loras_of_its_own_goes_by_the_base_model_its_description_names() {
+    let file = json!({"skill": "Portraits", "file": "portrait.json"});
+    let mut make = file.clone();
+    make["wait"] = json!(true);
+    make["slots"] = json!({"loras": {"FieldHush_SoloLoRA_Kr2v1": 1}});
+
+    // no line: no base model, so nothing to choose from
+    let (nektar, comfy) = nektar_with_workflow_of(lora_workflow(&[])).await;
+    comfy.state.lock().unwrap().loras = Some(lora_manager_list());
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    nektar.flm.call_tool("find_loras", file.clone());
+    nektar.flm.call_tool("generate_image", make.clone());
+    turn_with_calls(&nektar).await;
+    let answers = tool_answers(&nektar);
+    assert!(
+        answers[0].contains(
+            "loras (LoRAs to switch on, each by name with a strength from -5 to 5 ({} for \
+             none): those of its base model that find_loras finds)"
+        ),
+        "{}",
+        answers[0]
+    );
+    assert_eq!(
+        answers[1],
+        "The slot loras takes only the workflow's own LoRAs (it names none): the workflow's \
+         base model isn't known: its file's description has no line \"Base model: …\", and \
+         LoraManager doesn't know the base model of a LoRA the workflow names. The user can add \
+         that line to the description."
+    );
+    assert!(
+        answers[2].starts_with(
+            "Error: The slot loras has no LoRA \"FieldHush_SoloLoRA_Kr2v1\", and takes no \
+             others: the workflow's base model isn't known"
+        ),
+        "{}",
+        answers[2]
+    );
+    assert!(comfy.state.lock().unwrap().prompts.is_empty());
+
+    // with the line, Krea 2's
+    let (nektar, comfy) = nektar_with_workflow_described(
+        lora_workflow(&[]),
+        "Pictures of people.\nBase model: Krea 2",
+    )
+    .await;
+    comfy.state.lock().unwrap().loras = Some(lora_manager_list());
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    nektar.flm.call_tool("find_loras", file.clone());
+    nektar.flm.call_tool("generate_image", make);
+    turn_with_calls(&nektar).await;
+    let answers = tool_answers(&nektar);
+    let names: Vec<&str> = answers[1]
+        .lines()
+        .filter_map(|line| line.strip_prefix("- ")?.split(' ').next())
+        .collect();
+    assert_eq!(
+        names,
+        ["FieldHush_SoloLoRA_Kr2v1", "CrunchyBanana_Character_Jenny2"]
+    );
+    assert!(
+        answers[1].starts_with("The LoRAs for Krea 2:\n"),
+        "{}",
+        answers[1]
+    );
+    assert!(answers[2].starts_with("Made 1 picture"), "{}", answers[2]);
+    let prompts = comfy.state.lock().unwrap().prompts.clone();
+    assert_eq!(
+        prompts[0]["prompt"]["64"]["inputs"]["text"],
+        "<lora:FieldHush_SoloLoRA_Kr2v1:1.00>"
+    );
 }
 
 #[tokio::test]
@@ -6967,7 +7313,15 @@ async fn the_model_makes_a_picture_with_a_skill_s_workflow() {
         .iter()
         .map(|t| t["function"]["name"].as_str().unwrap())
         .collect();
-    assert_eq!(tools, ["use_skill", "read_skill_file", "generate_image"]);
+    assert_eq!(
+        tools,
+        [
+            "use_skill",
+            "read_skill_file",
+            "generate_image",
+            "find_loras"
+        ]
+    );
     let answers = tool_answers(&nektar);
     // the model is told the file is a workflow, and what its slots take
     assert!(

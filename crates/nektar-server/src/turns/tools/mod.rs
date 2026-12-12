@@ -1,10 +1,11 @@
 //! The tools a turn's answer may call between rounds: web search (web.rs), the skills'
-//! instructions and files (skills.rs), their ComfyUI workflows (image.rs), and code in the
-//! sandbox (code.rs). [`Tools`] holds which of them an answer has, and what they have done in
+//! instructions and files (skills.rs), their ComfyUI workflows (image.rs) and the LoRAs those
+//! may take (loras.rs), and code in the sandbox (code.rs). [`Tools`] holds which of them an answer has, and what they have done in
 //! it so far.
 
 mod code;
 mod image;
+mod loras;
 mod skills;
 mod web;
 
@@ -21,10 +22,10 @@ use self::web::WEB_ROUNDS;
 use super::answer::{Stopped, stopped};
 use super::reply::Reply;
 use super::request::{
-    IMAGE_TOOL, InPaths, RUN_TOOL, SKILL_FILE_TOOL, SKILL_TOOL, UsedSkill, WORKFLOW_FOR_IMAGES,
-    branch_pictures, changed_skill_exchange, image_tool, load_skill, run_system, run_tool,
-    skill_exchange, skill_file_tool, skill_tool, skills_in, skills_system, today, used_skill,
-    web_system, web_tools,
+    IMAGE_TOOL, InPaths, LORAS_TOOL, RUN_TOOL, SKILL_FILE_TOOL, SKILL_TOOL, UsedSkill,
+    WORKFLOW_FOR_IMAGES, branch_pictures, changed_skill_exchange, image_tool, load_skill,
+    loras_tool, run_system, run_tool, skill_exchange, skill_file_tool, skill_tool, skills_in,
+    skills_system, today, used_skill, web_system, web_tools,
 };
 use super::{Phase, TurnSettings};
 use crate::App;
@@ -33,6 +34,9 @@ use crate::store::{Message, Skill};
 
 /// How many times one answer may call tools at all: the searches, and loading skills.
 const MAX_ROUNDS: usize = WEB_ROUNDS + 3;
+
+/// How many more rounds an answer that may make pictures has, to search LoRAs in.
+const LORA_ROUNDS: usize = 2;
 
 /// How an answer makes pictures.
 pub(super) struct Picturing {
@@ -234,6 +238,7 @@ impl Tools {
         }
         if self.workflows {
             tools.push(image_tool(self.images.background));
+            tools.push(loras_tool());
         }
         if let Some(coding) = &self.coding {
             tools.push(run_tool(&coding.sandboxed.inventory));
@@ -244,7 +249,11 @@ impl Tools {
     /// How many rounds of the answer may call tools.
     pub(super) fn max_rounds(&self) -> usize {
         let runs = if self.coding.is_some() { RUN_ROUNDS } else { 0 };
-        let images = if self.workflows { IMAGE_CALLS } else { 0 };
+        let images = if self.workflows {
+            IMAGE_CALLS + LORA_ROUNDS
+        } else {
+            0
+        };
         MAX_ROUNDS + runs + images
     }
 
@@ -275,6 +284,12 @@ impl Tools {
                 let (answer, made) = made.await?;
                 self.made.extend(made);
                 Ok(answer)
+            }
+            (LORAS_TOOL, _, Some(base)) if self.workflows => {
+                tokio::select! {
+                    answer = loras::find_loras(app, call, loaded, base) => Ok(answer),
+                    _ = stopped(stop) => Err(Stopped::ByUser),
+                }
             }
             (SKILL_FILE_TOOL, _, _) if self.files => {
                 Ok(skills::read_skill_file(app, call, reply, loaded).await)
@@ -316,9 +331,16 @@ impl Tools {
     }
 }
 
-/// Whether a tool is one of web search's: any but the skills' and the sandbox's.
+/// Whether a tool is one of web search's: any but the skills', the sandbox's and the pictures'.
 fn searching_tool(name: &str) -> bool {
-    ![SKILL_TOOL, SKILL_FILE_TOOL, RUN_TOOL, IMAGE_TOOL].contains(&name)
+    ![
+        SKILL_TOOL,
+        SKILL_FILE_TOOL,
+        RUN_TOOL,
+        IMAGE_TOOL,
+        LORAS_TOOL,
+    ]
+    .contains(&name)
 }
 
 /// A tool call as the stream gives it, in pieces.

@@ -1,0 +1,244 @@
+//! The LoRA tool: the LoRAs a loaded skill's workflow may take besides those it names, searched
+//! with LoraManager (in ComfyUI) by name, subject or style. Without LoraManager, by the names of
+//! the LoRA files ComfyUI has.
+
+use std::sync::Arc;
+
+use serde_json::Value;
+
+use super::Call;
+use super::skills::{file_bytes, loaded_file};
+use crate::App;
+use crate::comfy::{self, LoraInfo, NO_BASE_MODEL, Others, Workflow};
+use crate::turns::request::{UsedSkill, cut};
+
+/// Most LoRAs one search answers with.
+const MOST_FOUND: usize = 20;
+
+/// Most of a LoRA's notes the model is given, in characters.
+const NOTES_TEXT: usize = 400;
+
+/// LoraManager's node that adds the trigger words of the LoRAs that are on to the prompt, as the
+/// workflow runs.
+const TRIGGER_WORD_NODE: &str = "TriggerWord Toggle (LoraManager)";
+
+/// Searches the LoRAs a loaded skill's workflow may take, as a call asks. Answers what the model
+/// is given.
+pub(super) async fn find_loras(
+    app: &Arc<App>,
+    call: &Call,
+    loaded: &[UsedSkill],
+    base: &str,
+) -> String {
+    let args: Value = serde_json::from_str(if call.args.is_empty() {
+        "{}"
+    } else {
+        &call.args
+    })
+    .unwrap_or(Value::Null);
+    let skill = args["skill"].as_str().unwrap_or("").trim();
+    let file = args["file"].as_str().unwrap_or("").trim();
+    let query = args["query"].as_str().unwrap_or("").trim();
+    match search(app, base, loaded, (skill, file), query).await {
+        Ok(answer) => answer,
+        Err(why) => format!("Error: {why}"),
+    }
+}
+
+/// The LoRAs a workflow's slots take besides their own (`nominated`), as ComfyUI (`info`) and
+/// LoraManager say: those of the base model its file's `description` names, or that its own are
+/// for.
+pub(super) async fn others(
+    app: &Arc<App>,
+    base: &str,
+    info: &Value,
+    description: &str,
+    nominated: &[String],
+) -> Others {
+    let installed = comfy::installed_loras(info);
+    let library = app.comfy.loras(base).await;
+    let library = library
+        .as_deref()
+        .map(Vec::as_slice)
+        .map_err(String::as_str);
+    comfy::other_loras(installed.as_deref(), library, description, nominated)
+}
+
+/// The search's answer, or why there is none.
+async fn search(
+    app: &Arc<App>,
+    base: &str,
+    loaded: &[UsedSkill],
+    (skill, file): (&str, &str),
+    query: &str,
+) -> Result<String, String> {
+    let (_, carried) = loaded_file(loaded, skill, file)?;
+    let bytes = file_bytes(app, carried).await?;
+    let workflow = Workflow::read(&bytes)?;
+    let info = app.comfy.object_info(base).await?;
+    let kinds = workflow.kinds(&info)?;
+    let Some(nominated) = workflow.nominated_loras(&kinds) else {
+        return Err(format!(
+            "The workflow {} has no slot that takes LoRAs.",
+            carried.name
+        ));
+    };
+    let slots = workflow.lora_slots(&kinds).join(" and ");
+    let trigger_words = if workflow.classes().contains(&TRIGGER_WORD_NODE) {
+        "The workflow adds the trigger words of the LoRAs that are on to the prompt itself."
+    } else {
+        "Write the trigger words of a LoRA you switch on into the prompt."
+    };
+    let how = format!(
+        "Give the slot {slots} a LoRA by its name, with a strength: {{\"name\": 0.8}}. \
+         {trigger_words}"
+    );
+    match others(app, base, &info, &carried.description, &nominated).await {
+        Others::OfBase { base_models, names } => {
+            let found = app.comfy.find_loras(base, query, &base_models).await?;
+            Ok(of_base(
+                query,
+                found,
+                &base_models,
+                &names,
+                &nominated,
+                &how,
+            ))
+        }
+        Others::Unfiltered { names, why } => Ok(unfiltered(query, names, &why, &nominated, &how)),
+        Others::NoBaseModel | Others::NotAsked => {
+            let listed = if nominated.is_empty() {
+                "it names none".to_owned()
+            } else {
+                nominated.join(", ")
+            };
+            Ok(format!(
+                "The slot {slots} takes only the workflow's own LoRAs ({listed}): \
+                 {NO_BASE_MODEL}."
+            ))
+        }
+    }
+}
+
+/// What LoraManager `found` (a page of them, and how many in all) of those the slot takes
+/// (`names`, of `base_models`), as the model is told it, with `how` to use them.
+fn of_base(
+    query: &str,
+    (found, total): (Vec<LoraInfo>, usize),
+    base_models: &[String],
+    names: &[String],
+    own: &[String],
+    how: &str,
+) -> String {
+    let page = found.len();
+    let found: Vec<LoraInfo> = found
+        .into_iter()
+        .filter(|lora| lora.fits(base_models) && names.contains(&lora.name))
+        .collect();
+    let of = base_models.join(" or ");
+    if found.is_empty() {
+        return if query.is_empty() {
+            format!("ComfyUI has no LoRA for {of}.")
+        } else {
+            format!(
+                "No LoRA for {of} matches \"{query}\". Search with fewer or other words, or with \
+                 none to list them all."
+            )
+        };
+    }
+    let more = found.len() > MOST_FOUND || total > page;
+    let lines: Vec<String> = found
+        .iter()
+        .take(MOST_FOUND)
+        .map(|lora| lora_line(lora, is_own(own, &lora.name)))
+        .collect();
+    let what = format!("The LoRAs for {of}");
+    format!("{}\n{how}", found_list(query, &what, &lines, more))
+}
+
+/// The LoRA files ComfyUI has (`names`) that match `query`, when LoraManager didn't answer
+/// (`why`), as the model is told them, with `how` to use them.
+fn unfiltered(query: &str, names: Vec<String>, why: &str, own: &[String], how: &str) -> String {
+    let mut all: Vec<String> = own.to_vec();
+    all.extend(names.into_iter().filter(|name| !is_own(own, name)));
+    let found = comfy::search_names(query, &all);
+    if found.is_empty() {
+        return format!(
+            "{why}, so this searched only the names of the LoRA files ComfyUI has, and none \
+             matches \"{query}\". Search with fewer or other words, or with none to list them \
+             all."
+        );
+    }
+    let lines: Vec<String> = found
+        .iter()
+        .take(MOST_FOUND)
+        .map(|name| {
+            let mark = if is_own(own, name) {
+                " (the workflow's own)"
+            } else {
+                ""
+            };
+            format!("- {name}{mark}")
+        })
+        .collect();
+    format!(
+        "{why}, so Nektar can't say which LoRAs fit the workflow's base model, nor what they \
+         are: these are the names of LoRA files ComfyUI has, not filtered. Use one only if its \
+         name or the skill says it fits.\n{}\n{how}",
+        found_list(query, "LoRA files", &lines, found.len() > MOST_FOUND)
+    )
+}
+
+/// Whether a LoRA is one of the workflow's own.
+fn is_own(own: &[String], name: &str) -> bool {
+    own.iter().any(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// The LoRAs found, `what` they are first; `more` when there are more than these.
+fn found_list(query: &str, what: &str, lines: &[String], more: bool) -> String {
+    let head = if query.is_empty() {
+        what.to_owned()
+    } else {
+        format!("{what} that match \"{query}\"")
+    };
+    let more = if more {
+        format!(", the first {MOST_FOUND}: more words find fewer")
+    } else {
+        String::new()
+    };
+    format!("{head}{more}:\n{}", lines.join("\n"))
+}
+
+/// A LoRA as the model is told of it: the name to give the slot, then what it is.
+fn lora_line(lora: &LoraInfo, own: bool) -> String {
+    let mut about = Vec::new();
+    if !lora.title.is_empty() && lora.title != lora.name {
+        about.push(format!("\"{}\"", lora.title));
+    }
+    about.push(lora.base_model.clone());
+    if !lora.folder.is_empty() {
+        about.push(format!("in {}", lora.folder));
+    }
+    if own {
+        about.push("the workflow's own".to_owned());
+    }
+    let mut line = format!("- {} ({})", lora.name, about.join(", "));
+    if !lora.trigger_words.is_empty() {
+        line.push_str(&format!(
+            ". Trigger words: {}",
+            lora.trigger_words.join(", ")
+        ));
+    }
+    if !lora.tags.is_empty() {
+        line.push_str(&format!(". Tags: {}", lora.tags.join(", ")));
+    }
+    if !lora.usage_tips.is_empty() {
+        line.push_str(&format!(". Usage tips: {}", lora.usage_tips));
+    }
+    if !lora.notes.is_empty() {
+        let notes = cut(&lora.notes, NOTES_TEXT).replace('\n', " ");
+        line.push_str(&format!(". Notes: {}", notes.trim_end_matches('.')));
+    }
+    line.push('.');
+    line
+}

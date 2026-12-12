@@ -68,20 +68,43 @@ is the workflow's to limit, and the skill's instructions to keep in bounds.
 
 ### LoRAs
 
-`@loras` on LoraManager's Lora Stacker or Lora Loader lets the model choose LoRAs, from those
-you put in the node's list. Add the ones the model may use, and switch off those it shouldn't
-use unasked: the export keeps them, off. The model is told their names, and switches on the ones
-it wants, each at a strength: `{"film_grain_v2": 0.6}`, or `<lora:film_grain_v2:0.6>`. The rest
-go off, `{}` switches all of them off, and leaving the slot out keeps the list as exported.
-Nektar refuses a LoRA the list doesn't have, a strength past -5 or 5 (slider LoRAs go well
-past 1), and a workflow whose list names a LoRA ComfyUI doesn't have.
+`@loras` on LoraManager's Lora Stacker or Lora Loader lets the model choose LoRAs: those you put
+in the node's list, and any other LoRA ComfyUI has for the workflow's base model. Add to the list
+the ones the model should know of, and switch off those it shouldn't use unasked: the export
+keeps them, off. The model is told their names, and switches on the ones it wants, each at a
+strength: `{"film_grain_v2": 0.6}`, or `<lora:film_grain_v2:0.6>`. The rest go off, `{}`
+switches all of them off, and leaving the slot out keeps the list as exported. A LoRA the list
+doesn't have goes on the end of it, on.
+
+The model finds the others with a `find_loras` tool, which it has whenever it has
+`generate_image`. It searches LoraManager's list by name, title and tags, a word a little off
+included, and answers each LoRA's name for the slot, its base model, folder, trigger words, tags,
+usage tips and your notes from LoraManager.
+
+Only LoRAs of the workflow's base model are found and taken, as an SDXL LoRA on Krea 2 fails or
+makes noise. Nektar learns the base model from LoraManager, by the LoRAs the list names. A
+workflow whose list names none says it in a line of the file's description:
+
+```
+Base model: Krea 2
+```
+
+as LoraManager spells it (one line each, for more than one). The line wins over the list's
+LoRAs. A LoRA whose base model LoraManager doesn't know, or that you exclude there, is never
+found or taken. With no base model to go by, the slot takes only its own list, and the model is
+told why. Without LoraManager's list (an older LoraManager, say), `find_loras` searches the names
+of the LoRA files ComfyUI has, and says it couldn't tell which fit; any of them is taken.
+
+Nektar refuses a name it doesn't take, with the closest names it does; a strength past -5 or 5
+(slider LoRAs go well past 1); and a workflow whose list names a LoRA ComfyUI doesn't have.
 
 The file's description is where the model learns what each LoRA is for and the strengths that
 suit it. Trigger words depend on the workflow: with LoraManager's TriggerWord Toggle fed by the
 stacker and joined to the prompt, ComfyUI adds the words of the LoRAs that are on as it runs.
 Export such a workflow with every LoRA off, or the toggle keeps the words it saved and adds them
-when the model switches all LoRAs off. Without the toggle, the description should give each
-LoRA's words, for the model to put in the prompt.
+when the model switches all LoRAs off. Without the toggle, the model is told to put a LoRA's
+words in the prompt: `find_loras` gives them, and the description should give those of the
+list's own.
 
 ### Pictures from the chat
 

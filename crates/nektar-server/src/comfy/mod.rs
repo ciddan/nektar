@@ -10,5 +10,8 @@ mod progress;
 mod workflow;
 
 pub use self::client::{Comfy, JobState, Made};
+pub use self::lora::{
+    LoraInfo, NO_BASE_MODEL, Others, allow_loras, installed_loras, other_loras, search_names,
+};
 pub use self::progress::{Following, KJ_PREVIEW_NODE, PreviewFrom, Progress};
 pub use self::workflow::{Filled, Workflow, node_name, recognize};

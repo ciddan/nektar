@@ -19,6 +19,8 @@ pub const SKILL_TOOL: &str = "use_skill";
 pub const SKILL_FILE_TOOL: &str = "read_skill_file";
 /// The tool the model runs a loaded skill's ComfyUI workflow with.
 pub const IMAGE_TOOL: &str = "generate_image";
+/// The tool the model searches the LoRAs a workflow may take with.
+pub const LORAS_TOOL: &str = "find_loras";
 /// How a skill's file reads to the model when it is a workflow that runs: then its slots.
 pub const WORKFLOW_FOR_IMAGES: &str = "ComfyUI workflow for generate_image.";
 /// Where the sandbox has the files of the skills loaded, each skill's in a folder of its name.
@@ -852,6 +854,33 @@ pub fn image_tool(background: bool) -> Value {
             "parameters": {
                 "type": "object",
                 "properties": properties,
+                "required": ["skill", "file"],
+            },
+        },
+    })
+}
+
+/// The tool that searches the LoRAs a loaded skill's workflow may take. It comes with
+/// [`image_tool`], whether or not a workflow has a slot of LoRAs: the list of tools stays the
+/// same, and the call says when one hasn't.
+pub fn loras_tool() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": LORAS_TOOL,
+            "description": "Search the LoRAs a workflow's slot of LoRAs takes: besides the \
+                            workflow's own, any that ComfyUI has for the workflow's base model. \
+                            Answers each one's name to give the slot, its base model, trigger \
+                            words, tags and the user's notes. Search by a few words of its name, \
+                            subject or style, as \"watercolor\" or \"jenny\": fewer words find \
+                            more, and none lists them all.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "skill": {"type": "string", "description": "the skill's name"},
+                    "file": {"type": "string", "description": "the workflow file's name"},
+                    "query": {"type": "string", "description": "a few words to search by"},
+                },
                 "required": ["skill", "file"],
             },
         },
