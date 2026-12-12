@@ -1,95 +1,260 @@
-# Code review, December 2026
+# Code review: what is left to do
 
-A review of the whole project at commit `4ae87876` (branch `background-pictures`, the same commit
-as `main`), made in a worktree on branch `claude/code-review`. The uncommitted work in the main
-checkout (the unread-conversations migration) is not part of it.
+The actions still open from the December 2026 review, checked against the code at `8be8b9f7`.
+Each is meant to be a branch of its own. Where one waits on another, it says so.
 
-It looks at four things: unnecessary complexity, idiomatic Rust, how the UI code is factored, and
-security for an app meant for personal use on a trusted network. It also covers the test suites
-and where coverage is thin.
+The threat model throughout: one user, their own machines, a trusted network.
 
-## Verdict
+| # | Action | Area | Size |
+|---|--------|------|------|
+| [S1](#s1-require-the-pages-header-on-reads) | Require the page's header on reads | Security | Small |
+| [S2](#s2-script-src-self-for-the-page) | `script-src 'self'` for the page | Security | Medium |
+| [S3](#s3-a-login-for-the-proxy) | A login for the proxy | Security | Small |
+| [S4](#s4-a-secret-for-local-callers) | A secret for local callers | Security | Large |
+| [S5](#s5-the-config-only-arguments-are-found-by-name) | The config-only arguments are found by name | Security | Medium |
+| [S6](#s6-smaller-security-points) | Smaller security points | Security | Small |
+| [T1](#t1-type-the-rest-of-a-reply) | Type the rest of a reply | Types | Medium |
+| [T2](#t2-type-the-remaining-route-replies) | Type the remaining route replies | Types | Medium |
+| [T3](#t3-one-shape-for-an-error) | One shape for an error | Types | Small |
+| [T4](#t4-name-the-settings-the-server-reads) | Name the settings the server reads | Types | Small |
+| [T5](#t5-split-apits-by-area) | Split `api.ts` by area | Types | Small |
+| [X1](#x1-run-ci-for-the-first-time) | Run CI for the first time | Tests | Small |
+| [X2](#x2-two-browser-tests-fail-now-and-then) | Two browser tests fail now and then | Tests | Small |
+| [X3](#x3-the-turn-loops-limits-and-failures) | The turn loop's limits and failures | Tests | Small |
+| [X4](#x4-the-runners-supervision) | The runners' supervision | Tests | Small |
+| [X5](#x5-the-real-sandbox-test-in-ci) | The real sandbox test in CI | Tests | Small |
+| [X6](#x6-split-testsserverrs) | Split `tests/server.rs` | Tests | Small |
+| [X7](#x7-files-without-unit-tests) | Files without unit tests | Tests | Medium |
+| [X8](#x8-measure-coverage-and-run-webkit) | Measure coverage, and run WebKit | Tests | Small |
+| [R1](#r1-review-the-code-that-came-from-main) | Review the code that came from main | Review | Medium |
+| [R2](#r2-smaller-points) | Smaller points | Rust, comments | Small |
 
-The code is in good shape. Clippy's default lints are clean across the workspace, `cargo fmt` and
-`oxfmt` are clean, the TypeScript has no `any` or `@ts-ignore`, every test passes, and the security
-design is more careful than most personal projects: the SSRF guard resolves names itself, the
-sandbox drops every privilege it can, stored files can't run as pages, and the Tauri window gives
-the page two commands and nothing else.
+Suggested order: X1 first, as every later branch leans on CI. Then S1 and S3, which are cheap
+and close the widest openings. T2 before T5. The rest as it suits.
 
-The largest opportunities are structural, and they come from one piece of history: the turn used
-to be run by the page and now runs in the server, but the server still talks to itself the way
-the page talked to it.
+## Security
 
-## Findings, most valuable first
+### S1. Require the page's header on reads
 
-| # | Finding | Kind | Gain | Effort | Where |
-|---|---------|------|------|--------|-------|
-| 1 | The server calls its own HTTP handlers, forging a page request and parsing its own SSE | Complexity | High | Medium | [01](01-server-calls-itself-over-http.md) |
-| 2 | Anyone who can send the page's header can make Nektar run any program | Security | High | Small to medium | [02](02-page-authority-and-hardening.md#1-the-pages-authority-is-the-users-shell) |
-| 3 | No Content-Security-Policy or framing rule on the page | Security | High | Small | [02](02-page-authority-and-hardening.md#2-no-content-security-policy-and-no-framing-rule) |
-| 4 | Page-only checks are written by hand in about 30 handlers, in three strengths | Security, complexity | Medium | Small | [02](02-page-authority-and-hardening.md#3-the-page-only-check-is-written-by-hand-in-each-handler) |
-| 5 | `serde_json::Value` is the domain model: messages, events, steps and settings are untyped | Rust idiom | High | Large, can be done in steps | [03](03-json-as-the-domain-model.md) |
-| 6 | The context arithmetic exists twice, in TypeScript and in Rust, kept equal by hand | Complexity | Medium | Small | [03](03-json-as-the-domain-model.md#the-same-logic-in-two-languages) |
-| 7 | The page's types mirror the server's JSON by hand, and errors come in two shapes | Complexity | Medium | Medium | [03](03-json-as-the-domain-model.md#the-pages-types-are-a-hand-made-copy) |
-| 8 | No CI, no coverage tool, and no unit tests for the page's pure logic | Tests | Medium | Small | [04](04-tests-and-coverage.md) |
-| 9 | A starting server removes every Nektar sandbox container, another instance's too | Bug | Medium | Small | [02](02-page-authority-and-hardening.md#5-a-starting-server-removes-another-instances-containers) |
-| 10 | `Chat.svelte` and `Settings.svelte` hold several components' worth each | UI | Medium | Small | [05](05-ui-factoring.md) |
-| 11 | Five files over 1,200 lines mix separable concerns; `run` is 321 lines | Complexity | Medium | Medium | [06](06-rust-idioms.md#large-files-and-long-functions) |
-| 12 | Errors are `String` in 85 signatures | Rust idiom | Medium | Medium | [06](06-rust-idioms.md#errors-are-strings) |
-| 13 | 102 `lock().unwrap()` beside 6 poison-tolerant locks | Rust idiom | Low | Small | [06](06-rust-idioms.md#two-policies-for-a-poisoned-lock) |
-| 14 | Three fetch wrappers, repeated turn-state resets, FLM-only wording | UI | Low | Small | [05](05-ui-factoring.md) |
-| 15 | Smaller Rust points: a connection per query, quadratic reasoning append, misplaced docs | Rust idiom | Low | Small | [06](06-rust-idioms.md#smaller-points) |
+`guards::require_page` lets any `GET` through that comes under the right `Host`, without the
+`X-Nektar-UI` header. A plain `<img src="http://127.0.0.1:8790/web/search?q=...">` on any site
+passes. The other site can't read the answer, but `GET /web/search`, `/web/page`, `/llama/hf`
+and `/flm/models?refresh=1` make the server act: enough of them trip DuckDuckGo's bot check and
+switch web search off for five minutes.
 
-Suggested order of work: 3 and 4 first (an afternoon, and they close the cheapest holes), then 9,
-then 1, which makes 5 much easier to do in steps.
+- In `require_page` (`crates/nektar-server/src/guards.rs`), ask `has_page_header` of `GET` and
+  `HEAD` too.
+- The page already sends the header with every request (`web/src/lib/http.ts`), except from the
+  two `EventSource`s that follow a download, which can't: `llamaPullEvents` and `pullEvents` in
+  `api.ts`, used by `llama-models.svelte.ts` and `model-library.svelte.ts`. Read those streams
+  with `fetch`, as `events` in `turns-api.ts` does.
+- It changes the documented API: `docs/server-api.md`, and the test that lists the page-only
+  routes and checks each refuses others.
 
-## Since the review
+### S2. `script-src 'self'` for the page
 
-| # | What changed | What is still open |
-|---|--------------|--------------------|
-| 3 | HTML responses carry `frame-ancestors 'none'; object-src 'none'; base-uri 'none'` and `Referrer-Policy: no-referrer`; every page file carries `nosniff` (`page.rs`). The reply preview still runs its scripts, in Chromium and in the desktop app's WebKitGTK. | `script-src 'self'`, which needs the preview moved off `srcdoc` |
-| 4 | The page-only routes sit in one router behind `guards::require_page` (`routes.rs`, `page_only`); the 30 hand-written checks and the handler parameters that served them are gone. The rules are the same as before, by method. A test lists every such route and checks it refuses others. | Requiring the page's header on reads (the fourth security point), which changes the documented API and the two `EventSource` streams |
-| 9 | A sandbox container's label carries a hash of the data folder's sandbox path (`nektar-sandbox=<hash>`, `sandbox.rs`), and a starting server removes only those with its own. | Containers an older build left behind carry the bare label and are no longer removed; each ends by itself within its 30-second limit |
-| 1 | A turn gets its reply from `chat::ask` as a stream of events, without a request to the server's own route; the forged page headers, the aside header and the in-band system split are gone ([details](01-server-calls-itself-over-http.md#what-was-done)). Turns' replies are now counted as completed, not cancelled. | Typed deltas in place of `Value` in the turn loop, which is finding 5 |
-| 5 | A turn's events, its phase, a message's role and a reply's steps are typed (`turns/events.rs`, `turns/steps.rs`), each with a test of its JSON; the page is sent what it was ([details](03-json-as-the-domain-model.md#what-was-done)). A reply's reasoning is appended in place, which settles that part of finding 15. | `sources`, `skills`, `files` and `stats`; the replies of the routes not named under 7 |
-| 6 | The server answers the context numbers (`GET /turns/context`), and the page's meter asks for them; the page's copy of the arithmetic and of its constants is gone ([details](03-json-as-the-domain-model.md#what-was-done-about-the-two-copies)). | While a reply is written the meter moves every two seconds, not with every token |
-| 7 | The replies of `/health`, `/flm/serve`, `/llama/serve`, `/remote`, `/sandbox` and the downloads are structs (finding 5's step 4), and `ts-rs` writes the page's types from them and from a turn's events and steps into `web/src/lib/server-types.ts`. The file is checked in; a test fails when it is stale ([details](03-json-as-the-domain-model.md#what-was-done-about-the-pages-types)). | 18 interfaces in `api.ts`, and `Msg` and `Stats`, are still by hand; the two error shapes; settings as a free-form map |
-| 8 | A CI workflow runs the format, lint and test commands and the Chromium tests on each push and pull request. The page has unit tests (Vitest): 152, of which the markdown and formula ones check as a browser would that hostile text stays text. Coverage has a command for the page, and a job for Rust ([details](04-tests-and-coverage.md#what-was-done)). | The workflow has not run yet: it runs once pushed. Rust line coverage is still unmeasured here. `documents.ts`, and the review's test gaps 3 to 7 |
-| 2 | Settings no longer chooses what Nektar runs. The llama-server command, and any extra argument that could start a program or name a place to write (for the router, for a model, and for `flm serve`), are set in `config.toml` only; the routes refuse them, Settings shows the command read-only, and a restart from Settings reads the file again (`config_only.rs`; [details](02-page-authority-and-hardening.md#what-was-done)). The parameters a model runs with, and its own files (LoRA, grammar, chat template), stay Settings' to set, from any device. | A caller with the page's authority can still read a local file as a model or an adapter, move the models folder, point Nektar at another llama-server or remote API, and read every chat: the proxy login and the per-install secret (options 2 and 3) are not done. For `flm`, and for llama-server when its `--help` can't be read, an argument is judged by its name and its value alone |
-| 10 | `Chat.svelte` is the thread, with the user's message and the message box as `UserMessage.svelte` and `Composer.svelte`; `send()` is three functions. Settings' Remote API, flm serve, llama.cpp and ComfyUI cards are components, and `Settings.svelte` lists them ([details](05-ui-factoring.md#what-was-done)). Nothing a user sees changed: the browser tests pass as they were, and screenshots of 14 scenes match before and after. | The rest of [05](05-ui-factoring.md) is finding 14: a turn's start written four times, three fetch wrappers, and the small things |
-| 11 | The five files are folders of one concern a file: `turns/` (the loop, the reply, the stream reader, summaries, titles, and `tools/`), `store/`, `comfy/`, `hf/` and `web/`, with the web guard in a file of its own. `run` is 90 lines over `first_request`, `write_rounds` and `finish`, and the tools are a `Tools` struct with a `match` on the tool's name. `turns::start`, `responses::to_chat` and the web tool are each under 100 lines ([details](06-rust-idioms.md#what-was-done)). Behaviour is unchanged: every test passes as it was. | `Sandbox::run` (126 lines) is still long, for the reason given there, and says so where the lint would; `generate_image` was split with finding 15 |
-| 12 | Where a caller answers by the kind of failure, the failure has a kind: `RegistryError` for the llama.cpp models (400, 404 or 500 by whose fault it is, where each route guessed one status for all), `HubError` for Hugging Face (a repository that isn't there is a 404, no longer a 502), and `StartError::explain` in place of the same match written twice. `store::Error` is a `std::error::Error` ([details](06-rust-idioms.md#what-was-done-1)). | ComfyUI's, the runner's and Settings' failures are still strings, deliberately: each is only ever shown, and its callers all answer alike. The two error shapes, from finding 7 |
-| 13 | One policy: the server and the desktop shell lock with `parking_lot`, which doesn't poison, so a panic while a lock is held no longer makes every later request that touches it panic too. Its guards aren't `Send`, so holding one across an `.await` in a task doesn't compile ([details](06-rust-idioms.md#what-was-done-2)). | `fake-flm` and the integration tests keep `lock().unwrap()`, where a panic should fail the test |
-| 14 | One `request` in `http.ts` for every call the page makes, with the page's header and the status on its errors ([details](05-ui-factoring.md#what-was-done-3)). A turn's start is `begin()` and its end `finish()`, and its times are a clock in a module of their own ([details](05-ui-factoring.md#what-was-done-2)). The page says "No model runner is answering", one action closes the menus, and no lint warning is left ([details](05-ui-factoring.md#what-was-done-4)). | `api.ts` is not split by area, which waits on finding 7's hand-written interfaces; `math.js` is unchanged |
-| 15 | The supervisor tells those who wait for a server that it answers, is being stopped or has gone, where they asked ten times a second. A query is read by axum's `Query` into a struct in the three files that parsed it by hand. A number from outside is converted where it could be cut short (`num.rs`), and a runner's number for a tool call can no longer make a list that long. The workspace has a lint table, which CI holds as errors, and the five functions it found over 100 lines are four shorter ones and one marked. The stale comment, the `&mut self` that only read and the note on the session token's generator are done ([details](06-rust-idioms.md#what-was-done-3)). | A database connection per call stays: it costs about 70 µs an operation, measured. `eprintln!` stays the log. The casts that lose a sign or precision (35 in the server) are not in the lint table |
+The page puts model output and fetched web text into the DOM as HTML (`Markdown.svelte`,
+`Reasoning.svelte`). `markdown.ts` and `math.js` are what stands between a prompt injection and
+script on the page's origin, which has the page's authority. The page's policy (`PAGE_POLICY` in
+`page.rs`) forbids framing, plugins and `<base>`, but not inline script.
 
-## What was run
+`index.html` has no inline script, so the page is ready for `script-src 'self'`. The obstacle is
+the reply preview: `PreviewPanel.svelte` shows a model-written page through `srcdoc`, and a
+`srcdoc` frame inherits its parent's policy, so its inline scripts would stop.
 
-| Check | Result |
-|-------|--------|
-| `cargo fmt --all --check` | clean |
-| `cargo clippy --workspace --all-targets` | no warnings |
-| `cargo clippy -p nektar-server -- -W clippy::pedantic -W clippy::nursery` | 501 warnings, 207 of them missing backticks in docs; the ones worth acting on are in [06](06-rust-idioms.md) |
-| `cargo test -p nektar-server -p fake-flm` | 184 unit and 129 integration tests pass, 1 ignored |
-| `cargo test -p nektar-server -- --ignored real_sandbox` | passes against the machine's Podman and `localhost/nektar-sandbox:1` |
-| `cargo test -p nektar` (the desktop shell) | 2 pass |
-| `pnpm --dir web verify` | passes; oxlint gives 3 `no-shadow` warnings |
-| `pnpm --dir web e2e` (Chromium) | 147 pass in 59 s |
+- Load the preview from a document of its own (a static `/preview-frame.html` with its own
+  permissive policy, still `sandbox="allow-scripts"`), and hand it the HTML by `postMessage`.
+- Then add `script-src 'self'` to `PAGE_POLICY`.
+- Try it in Chromium and in the desktop app's WebKitGTK before relying on it.
 
-Not run: the `webkit` Playwright project, and `pnpm e2e:app`, which opens desktop windows in a
-graphical session. Line coverage could not be measured: see [04](04-tests-and-coverage.md).
+### S3. A login for the proxy
 
-## How much was read
+Behind the proxy (`--allow-host`), every request arrives from loopback, so anyone who can reach
+Caddy has the page's authority: every chat, the models folder, which runner Nektar talks to, and
+reading a local file as a model or an adapter. `docs/phone.md` says the tailnet is the login.
+That holds for a tailnet of one person's devices and not for a shared one.
 
-Read in full: `lib.rs`, `guards.rs`, `routes.rs`, `page.rs`, `turns/mod.rs`, `turns/context.rs`,
-`store_routes.rs`, `store_images.rs`, `models.rs`, `supervisor.rs`, `json.rs`, the three files of
-`src-tauri`, and in the page `chat.svelte.ts`, `markdown.ts`, `context.svelte.ts`,
-`Markdown.svelte`, `PreviewPanel.svelte` and the script of `Chat.svelte`.
+- Caddy can do it without touching Nektar: `basic_auth`, or `forward_auth` against Tailscale's
+  identity. Write it into `docs/phone.md` as the default for a tailnet that isn't one person's.
 
-Read in part: `turns/run.rs` (the first 1,000 lines), `store.rs` (the first 530), `chat.rs`,
-`responses.rs`, `llama.rs`, `hf.rs`, `sandbox.rs`.
+### S4. A secret for local callers
 
-Outlined and searched, not read line by line: `comfy.rs`, `web.rs`, `llama_models.rs`,
-`serve_settings.rs`, `runner.rs`, `remote.rs`, `pulls.rs`, `removal.rs`, the `fake-flm` crate,
-and the rest of the page's components. Findings about these come from their structure and from
-targeted searches, and say so where it matters.
+On loopback, being on the machine and sending the page's header is all it takes: another
+account, a container with host networking, a sandboxed desktop app with network access. There is
+no secret (the session cookie only stands in for FLM's API key, and any local process can fetch
+it from `/`).
+
+Only worth doing if other local users are in scope. A token in a `0600` file that the desktop app
+passes to its window, or a Unix socket for the app. It is the only thing that tells local
+processes apart, and it costs the most.
+
+### S5. The config-only arguments are found by name
+
+`config_only.rs` keeps Settings from adding an extra argument that starts a program or names a
+place to write. It decides by the option's name, by what `llama-server --help` calls its value,
+and by whether the value reads as a path or a URL. Two gaps:
+
+- A future `llama-server` option that runs something under a name the rules don't catch would
+  pass. It is a deny-list over someone else's program.
+- For `flm`, whose options Nektar doesn't read, and for `llama-server` when `--help` can't be
+  run, an argument is judged by name and value alone: a relative file name under an unknown
+  option passes.
+
+Turning it round would close both: Settings may set the options on a list Nektar keeps (the
+numbers and switches a model runs with, and the model's own files), and everything else is the
+config file's.
+
+### S6. Smaller security points
+
+- **The session cookie has no `Secure` attribute** (`page.rs`). Add it when the request came
+  under an allowed host, which is when the page is served through the proxy over HTTPS.
+- **`PR_SET_PDEATHSIG` follows the thread that started the server** (`supervisor.rs`). It is
+  right while `start` runs on a tokio worker. A start moved into `spawn_blocking` would have the
+  runner killed when that thread is reaped. A debug assertion, or a long-lived thread that does
+  the starting, would make it hold by construction.
+- **`pasted_files`** (`src-tauri/src/files.rs`) reads the file addresses on the clipboard
+  whenever the page asks, not only during a paste. Low risk; tie it to a paste if that is cheap.
+
+## Types the server and the page share
+
+`ts-rs` writes `web/src/lib/server-types.ts` from the Rust types listed in `page_types.rs`, and a
+test fails when the file is stale. What isn't a struct in Rust yet is still written by hand in
+the page, where a field renamed in Rust is a silent `undefined`.
+
+### T1. Type the rest of a reply
+
+A reply's `sources`, `skills`, `files` and `stats` are still JSON in `Message::body`, written and
+read by key. Give each a struct, as its steps have (`turns/steps.rs`), and list them in
+`page_types.rs`. Then `Msg` and `Stats` in `convs.svelte.ts` can come from the server's types.
+
+Leave as JSON: a step read back from a saved reply (an older Nektar's may have fewer fields),
+and the request a turn sends its model, which is the runner's shape.
+
+### T2. Type the remaining route replies
+
+Still built with `json!`:
+
+- the model listings, `/v1/models` and `/llama/models`. `llama.rs` patches `suggested_id` into a
+  value that is already serialized, in two places; the field belongs in the struct.
+- `/web/providers`, `/profile`, and the store's routes.
+- `/jobs` (`Job::describe` in `turns/jobs.rs`) and `/models/sampling` (`sampling.rs`).
+- a download's snapshot, which is a struct when written but travels to the page's stream as a
+  `Value`; `pulls::is_active_snapshot` reads its phase by name.
+
+Each one typed takes its hand-written copy out of the page: 20 interfaces in `api.ts`, 3 in
+`turns-api.ts`, 3 in `store-api.ts`, and what the page sends to start a turn.
+
+### T3. One shape for an error
+
+`json::error` writes `{"error": {"message": ...}}` (30 uses). `reply(status, json!({"error":
+text}))` writes `{"error": "text"}` (44 uses). The page's `errorText` in `http.ts` accepts both.
+Keep the OpenAI shape for `/v1`, pick one for everything else, and give it a helper so the
+`json!` isn't written out each time.
+
+### T4. Name the settings the server reads
+
+`Store::settings` returns `Map<String, Value>`, and the server reads three keys out of it by
+name: `theme` (`page.rs`), `advancedTools` and `autoCompact` (`turns/mod.rs`). A struct with
+those three and `#[serde(flatten)] rest: Map<String, Value>` for the keys only the page cares
+about would name what the server depends on.
+
+### T5. Split `api.ts` by area
+
+`web/src/lib/api.ts` is 418 lines for six unrelated areas: models, llama.cpp, Hugging Face,
+serve settings, the remote API, web search, the sandbox. Split it beside the state module that
+uses each part. After T2, which deletes most of its interfaces.
+
+## Tests
+
+### X1. Run CI for the first time
+
+`.github/workflows/ci.yml` has never run, as nothing has been pushed. It runs the format check,
+Clippy with warnings as errors, the Rust tests, `pnpm verify`, the unit tests and the Chromium
+tests. Every command in it passes locally with `CI=1`. Push, and fix what a clean machine finds.
+Its coverage job runs only when started by hand.
+
+### X2. Two browser tests fail now and then
+
+Each failed once in a full Chromium run that came straight after a rebuild, then passed every
+time when run alone and in the full runs after:
+
+- `e2e/skills.spec.ts`, "a skill is written in the library and offered to the model": after a
+  reload the editor's Instructions field was empty, so the reload came before the save landed.
+- `e2e/llama-serve.spec.ts`, "without its command, the card says so and Models points there".
+  Its failure output was not kept.
+
+Find what each waits on too little, before CI makes them a habit of rerunning.
+
+### X3. The turn loop's limits and failures
+
+No test in `tests/server.rs` for:
+
+- a model that keeps calling tools until `Tools::max_rounds`;
+- the search past the limit in one answer ("Search limit reached", `turns/tools/mod.rs`);
+- a call to a tool that doesn't exist;
+- a turn whose task panics (`watch_turn` and `failed` in `turns/mod.rs`).
+
+The stand-in FLM can be scripted to return tool calls, so each is a short test.
+
+### X4. The runners' supervision
+
+`llama_serve.rs` and `flm_serve.rs` have one unit test each and `pulls.rs` two; the integration
+tests carry them through the stand-ins. `supervisor.rs` has the harness for more. Worth a test
+each: a runner that never answers on its port and runs into the start timeout, and a restart
+while a start is in flight.
+
+### X5. The real sandbox test in CI
+
+The default suite checks the arguments passed to a fake Podman. The one test that proves the
+network is off and the filesystem read-only,
+`real_sandbox_runs_code_shut_off_from_the_network_and_the_machine`, is ignored unless asked for
+(`cargo test -p nektar-server -- --ignored`). Run it in CI if the image can be built there. It
+takes 11 seconds.
+
+### X6. Split `tests/server.rs`
+
+It is 7,703 lines, the largest file in the repository. Keep one binary for link time, and split
+the source into modules under `tests/server/` (`store.rs`, `turns.rs`, `llama.rs`, `guards.rs`,
+and so on) with the shared harness in `mod.rs`.
+
+### X7. Files without unit tests
+
+- `web/src/lib/documents.ts`: the text taken from a PDF or a Word file and sent to the model. It
+  needs pdf.js, which wants a browser, so it has only `attachments.spec.ts`.
+- `web/src/lib/math.js`: plain JavaScript, minified in style, on the path from model output to
+  `{@html}`. `markdown.test.ts` feeds it hostile formulas; the commands those don't reach are
+  untested.
+- `src-tauri/src/exports.rs`: saving a download through a dialog. It depends on the desktop-app
+  suite, which needs a graphical session.
+- `crates/nektar-server/src/turns/jobs.rs`: no unit tests; the integration tests carry it.
+
+### X8. Measure coverage, and run WebKit
+
+Line coverage of the Rust code has never been measured: the review's machine has no `llvm-cov`
+that reads `rustc`'s profiles. The commands are in `docs/development.md`, and the workflow's
+coverage job does the same. The `webkit` Playwright project has not been run either, as WebKit
+can't launch on that machine.
+
+## Review
+
+### R1. Review the code that came from main
+
+Merged after the review, and never looked at for complexity, idiom, structure or security:
+
+- pictures made in the background: `turns/jobs.rs`, the background path in
+  `turns/tools/image.rs`, and in the page `jobs.svelte.ts`, `PictureNote.svelte` and
+  `PictureJobs.svelte`;
+- each model's sampling settings: `sampling.rs`, `sampling.svelte.ts`, `ModelSampling.svelte`;
+- the reply that goes round in circles, stopped in `turns/run.rs` (`stop_a_loop`);
+- Markdown with markdown-it: `markdown.ts`, `markdown-math.ts`, `highlight.ts`,
+  `highlighting.svelte.ts`. `markdown.test.ts` checks that hostile text stays text in what
+  these write; the code itself was not read as the old renderer was.
+
+### R2. Smaller points
+
+- **Comments that name files that are gone.** `store.rs` in `web/src/lib/skills.svelte.ts`
+  (twice) and in `crates/nektar-server/src/web/mod.rs`; `turns/run.rs` in `comfy/workflow.rs`.
+  The store is `store/`, and the picture tool is `turns/tools/image.rs`.
+- **Casts that lose a sign or precision.** 35 in the server, most of them a token count shown as
+  a float. The workspace's lint table covers only the casts that cut a number short. Add
+  `cast_sign_loss` and `cast_possible_wrap` if they are wanted held too.
