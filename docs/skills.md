@@ -133,6 +133,10 @@ found or taken. With no base model to go by, the slot takes only its own list, a
 told why. Without LoraManager's list (an older LoraManager, say), `find_loras` searches the names
 of the LoRA files ComfyUI has, and says it couldn't tell which fit; any of them is taken.
 
+Nektar keeps ComfyUI's and LoraManager's lists for 10 minutes, but `find_loras` always asks
+LoraManager. A LoRA you add in ComfyUI is found and taken at once: a name Nektar doesn't know
+has it ask both lists again before refusing.
+
 Nektar refuses a name it doesn't take, with the closest names it does; a strength past -5 or 5
 (slider LoRAs go well past 1); and a workflow whose list names a LoRA ComfyUI doesn't have.
 

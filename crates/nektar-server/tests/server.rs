@@ -1019,6 +1019,9 @@ struct ComfyState {
     /// LoraManager's list of LoRAs, when it has LoraManager; and what the list was asked
     loras: Option<Vec<Value>>,
     lora_asks: Vec<String>,
+    /// LoRA files added to those it has from the start, and how often /object_info was asked
+    added_loras: Vec<String>,
+    info_asks: usize,
 }
 
 /// The LoRA files the stand-in ComfyUI has, as its LoRA loader lists them.
@@ -1189,7 +1192,11 @@ impl FakeComfy {
             )
             .route(
                 "/object_info",
-                get(|| async {
+                get(|State(comfy): State<Self>| async move {
+                    let mut state = comfy.state.lock().unwrap();
+                    state.info_asks += 1;
+                    let mut loras: Vec<&str> = COMFY_LORAS.to_vec();
+                    loras.extend(state.added_loras.iter().map(String::as_str));
                     axum::Json(json!({
                         "CLIPTextEncode": {"input": {"required": {
                             "text": ["STRING", {"multiline": true}], "clip": ["CLIP"]}}},
@@ -1198,7 +1205,7 @@ impl FakeComfy {
                             "image": [["example.png"], {"image_upload": true}]}}},
                         "ImageStitch": {"input": {"required": {"image1": ["IMAGE"]},
                                                   "optional": {"image2": ["IMAGE"]}}},
-                        "LoraLoader": {"input": {"required": {"lora_name": [COMFY_LORAS]}}},
+                        "LoraLoader": {"input": {"required": {"lora_name": [loras]}}},
                         "Lora Stacker (LoraManager)": {"input": {"required": {
                             "text": ["AUTOCOMPLETE_TEXT_LORAS", {}]}}},
                     }))
@@ -7274,6 +7281,69 @@ async fn the_model_finds_a_lora_of_the_workflow_s_base_model_and_switches_it_on(
         "Error: ComfyUI has no LoRA \"jeny\" for Krea 2. The closest are \
          CrunchyBanana_Character_Jenny2. find_loras searches them."
     );
+}
+
+#[tokio::test]
+async fn a_lora_added_in_comfyui_since_its_lists_were_kept_is_taken() {
+    let (nektar, comfy) =
+        nektar_with_workflow_of(lora_workflow(&["FieldHush_SoloLoRA_Kr2v1"])).await;
+    comfy.state.lock().unwrap().loras = Some(lora_manager_list());
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    let make = |loras: Value| {
+        nektar.flm.call_tool(
+            "generate_image",
+            json!({"skill": "Portraits", "file": "portrait.json", "wait": true,
+                   "slots": {"loras": loras}}),
+        );
+    };
+    let settings = json!({"model": "qwen3.6-hauhau:35b-a3b", "web": false});
+
+    // a first picture: ComfyUI's lists are asked, and kept
+    make(json!({"CrunchyBanana_Character_Jenny2": 0.8}));
+    let first = question("q1", None, "Jenny in a field");
+    whole_turn(&nektar, turn_request("chat", first, "r1", settings.clone())).await;
+    let answers = tool_answers(&nektar);
+    assert!(answers[1].starts_with("Made 1 picture"), "{answers:?}");
+    let asked = {
+        let state = comfy.state.lock().unwrap();
+        (state.info_asks, state.lora_asks.len())
+    };
+
+    // the user adds a LoRA in ComfyUI; the model, finding it, sets it: it's in neither list
+    // kept, so they're asked again
+    {
+        let mut state = comfy.state.lock().unwrap();
+        state
+            .added_loras
+            .push("krea 2/Meadow_Kr2.safetensors".to_owned());
+        state.loras.as_mut().unwrap().push(
+            json!({"file_name": "Meadow_Kr2", "model_name": "Meadow", "base_model": "Krea 2",
+                   "folder": "krea 2", "tags": [], "civitai": {}, "notes": "",
+                   "usage_tips": "{}", "exclude": false}),
+        );
+    }
+    make(json!({"Meadow_Kr2": 0.6}));
+    let second = question("q2", Some("r1"), "Now in a meadow");
+    whole_turn(
+        &nektar,
+        turn_request("chat", second, "r2", settings.clone()),
+    )
+    .await;
+    let answers = tool_answers(&nektar);
+    assert!(
+        answers.last().unwrap().starts_with("Made 1 picture"),
+        "{answers:?}"
+    );
+    let prompts = comfy.state.lock().unwrap().prompts.clone();
+    assert_eq!(
+        prompts[1]["prompt"]["64"]["inputs"]["text"],
+        "<lora:Meadow_Kr2:0.60>"
+    );
+    let state = comfy.state.lock().unwrap();
+    assert_eq!(state.info_asks, asked.0 + 1);
+    assert_eq!(state.lora_asks.len(), asked.1 + 1);
 }
 
 #[tokio::test]

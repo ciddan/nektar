@@ -32,6 +32,14 @@ const MAX_ERROR: usize = 2000;
 /// Something asked of ComfyUI, kept: the address it came from, and when.
 type Kept<T> = Mutex<Option<(String, Instant, Arc<T>)>>;
 
+/// Forgets what's `kept`, if it came from `base`.
+fn forget<T>(kept: &Kept<T>, base: &str) {
+    let mut kept = kept.lock();
+    if kept.as_ref().is_some_and(|(from, _, _)| from == base) {
+        *kept = None;
+    }
+}
+
 /// Where a job is: waiting behind others, running, or done.
 #[derive(Debug, Clone, PartialEq)]
 pub enum JobState {
@@ -84,6 +92,13 @@ impl Comfy {
         let info = Arc::new(self.get(base, "/object_info").await?);
         *self.info.lock() = Some((base.to_owned(), Instant::now(), info.clone()));
         Ok(info)
+    }
+
+    /// Forgets what's kept of `base`'s `/object_info` and LoRAs, so they're asked again: a LoRA
+    /// added since then is in neither.
+    pub fn forget(&self, base: &str) {
+        forget(&self.info, base);
+        forget(&self.loras, base);
     }
 
     /// Every LoRA LoraManager knows, kept for a while as `/object_info` is; or why it didn't
@@ -817,5 +832,20 @@ mod tests {
         );
         comfy.find_loras(&url, "", &[]).await.unwrap();
         assert_eq!(fake.state.lock().lora_asks[3], "page_size=100");
+
+        // forgotten, the list is read again, and so is /object_info; another address's isn't
+        // forgotten
+        comfy.object_info(&url).await.unwrap();
+        let infos = fake.state.lock().info_asked;
+        comfy.forget("http://127.0.0.1:1");
+        comfy.loras(&url).await.unwrap();
+        comfy.object_info(&url).await.unwrap();
+        assert_eq!(fake.state.lock().lora_asks.len(), 4);
+        assert_eq!(fake.state.lock().info_asked, infos);
+        comfy.forget(&url);
+        comfy.loras(&url).await.unwrap();
+        comfy.object_info(&url).await.unwrap();
+        assert_eq!(fake.state.lock().lora_asks.len(), 6);
+        assert_eq!(fake.state.lock().info_asked, infos + 1);
     }
 }

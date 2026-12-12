@@ -19,7 +19,7 @@ use crate::turns::answer::{Stopped, stopped};
 use crate::turns::jobs::{self, IN_FLIGHT, Job, Landed};
 use crate::turns::reply::Reply;
 use crate::turns::request::{
-    LABEL_LENGTH, Picture, QUEUED, UsedSkill, count_pictures, picture_label,
+    LABEL_LENGTH, Picture, QUEUED, UsedFile, UsedSkill, count_pictures, picture_label,
 };
 use crate::turns::steps::{ImageStep, State, Step};
 use crate::turns::{Phase, TurnSettings};
@@ -495,16 +495,11 @@ async fn fill_workflow(
     let (_, carried) = loaded_file(loaded, skill, file)?;
     let bytes = file_bytes(app, carried).await?;
     let workflow = Workflow::read(&bytes)?;
-    let info = app.comfy.object_info(base).await?;
-    let mut kinds = workflow.kinds(&info)?;
-    // a slot of LoRAs given a value may take others than its own: which, LoraManager says
-    let sets_loras = workflow
-        .lora_slots(&kinds)
-        .iter()
-        .any(|slot| values.contains_key(*slot));
-    if sets_loras && let Some(nominated) = workflow.nominated_loras(&kinds) {
-        let others = loras::others(app, base, &info, &carried.description, &nominated).await;
-        comfy::allow_loras(&mut kinds, &others);
+    let (mut info, mut kinds) = slot_kinds(app, base, &workflow, carried, values).await?;
+    // a LoRA added in ComfyUI since its lists were kept isn't in them: they're asked again, once
+    if !workflow.takes_loras(&kinds, values) {
+        app.comfy.forget(base);
+        (info, kinds) = slot_kinds(app, base, &workflow, carried, values).await?;
     }
     // each picture the model hands a slot, by its label, put in ComfyUI's input folder first
     let mut values = values.clone();
@@ -554,6 +549,28 @@ async fn fill_workflow(
         filled.set.insert(slot, json!(label));
     }
     Ok(filled)
+}
+
+/// What ComfyUI says each of a workflow's slots takes, and what its nodes take. A slot of LoRAs
+/// given a value may take others than its own: which, LoraManager says.
+async fn slot_kinds(
+    app: &Arc<App>,
+    base: &str,
+    workflow: &Workflow,
+    carried: &UsedFile,
+    values: &serde_json::Map<String, Value>,
+) -> Result<(Arc<Value>, Vec<comfy::Kind>), String> {
+    let info = app.comfy.object_info(base).await?;
+    let mut kinds = workflow.kinds(&info)?;
+    let sets_loras = workflow
+        .lora_slots(&kinds)
+        .iter()
+        .any(|slot| values.contains_key(*slot));
+    if sets_loras && let Some(nominated) = workflow.nominated_loras(&kinds) {
+        let others = loras::others(app, base, &info, &carried.description, &nominated).await;
+        comfy::allow_loras(&mut kinds, &others);
+    }
+    Ok((info, kinds))
 }
 
 /// The picture in the conversation a slot's value names: by its label ("picture 3f9a2c", or

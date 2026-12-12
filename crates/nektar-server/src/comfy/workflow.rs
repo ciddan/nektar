@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 
 use super::lora::{
     Loras, MAX_LORA_STRENGTH, Others, active_loras, check_installed, lora_entries, lora_names,
-    lora_tags, switch_loras,
+    lora_tags, switch_loras, takes_loras,
 };
 
 /// Most pictures one run may make, in a slot named `batch_size`.
@@ -339,6 +339,18 @@ impl Workflow {
                 .flat_map(|loras| lora_names(&loras.list))
                 .collect()
         })
+    }
+
+    /// Whether each slot of LoRAs `values` gives takes every LoRA it names. One it doesn't may
+    /// be newer than what's kept of ComfyUI's lists.
+    pub fn takes_loras(&self, kinds: &[Kind], values: &Map<String, Value>) -> bool {
+        self.slots
+            .iter()
+            .zip(kinds)
+            .all(|(slot, kind)| match (kind, values.get(&slot.name)) {
+                (Kind::Loras(loras), Some(value)) => takes_loras(loras, value),
+                _ => true,
+            })
     }
 
     /// The slots that take a picture from the chat, by name.

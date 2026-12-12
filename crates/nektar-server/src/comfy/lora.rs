@@ -276,17 +276,10 @@ pub fn allow_loras(kinds: &mut [Kind], others: &Others) {
 /// name the list doesn't have is added, on, when the slot takes it ([`Others`]). `value` is
 /// `{"name": 0.6}`, or text with `<lora:name:0.6>` in it.
 pub(super) fn switch_loras(slot: &str, loras: &Loras, value: &Value) -> Result<Value, String> {
-    let wanted: Vec<(String, Value)> = match value {
-        Value::Object(map) => map
-            .iter()
-            .map(|(name, s)| (name.clone(), s.clone()))
-            .collect(),
-        Value::String(text) => lora_tag_values(text),
-        _ => {
-            return Err(format!(
-                "The slot {slot} takes the LoRAs to switch on, as {{\"name\": strength}}."
-            ));
-        }
+    let Some(wanted) = wanted_loras(value) else {
+        return Err(format!(
+            "The slot {slot} takes the LoRAs to switch on, as {{\"name\": strength}}."
+        ));
     };
     let mut switched = loras.list.clone();
     let entries = match switched.get_mut("__value__") {
@@ -297,10 +290,7 @@ pub(super) fn switch_loras(slot: &str, loras: &Loras, value: &Value) -> Result<V
     for entry in entries.iter_mut() {
         entry["active"] = json!(false);
     }
-    let others: &[String] = match &loras.others {
-        Others::OfBase { names, .. } | Others::Unfiltered { names, .. } => names,
-        Others::NotAsked | Others::NoBaseModel => &[],
-    };
+    let others = other_names(&loras.others);
     for (name, strength) in wanted {
         let listed = entries
             .iter()
@@ -327,6 +317,43 @@ pub(super) fn switch_loras(slot: &str, loras: &Loras, value: &Value) -> Result<V
         entry["clipStrength"] = json!(strength);
     }
     Ok(switched)
+}
+
+/// Whether a slot of LoRAs takes each LoRA `value` names: its own, and the others it may take.
+/// A value that names none the way a slot is given them counts as taken: filling it in says
+/// what's wrong with it.
+pub(super) fn takes_loras(loras: &Loras, value: &Value) -> bool {
+    let own = lora_names(&loras.list);
+    let others = other_names(&loras.others);
+    wanted_loras(value).is_none_or(|wanted| {
+        wanted.iter().all(|(name, _)| {
+            own.iter()
+                .chain(others)
+                .any(|known| lora_key(known) == lora_key(name))
+        })
+    })
+}
+
+/// The LoRAs a slot's `value` switches on, by name with its strength: `{"name": 0.6}`, or text
+/// with `<lora:name:0.6>` in it. None for anything else.
+fn wanted_loras(value: &Value) -> Option<Vec<(String, Value)>> {
+    match value {
+        Value::Object(map) => Some(
+            map.iter()
+                .map(|(name, s)| (name.clone(), s.clone()))
+                .collect(),
+        ),
+        Value::String(text) => Some(lora_tag_values(text)),
+        _ => None,
+    }
+}
+
+/// The LoRAs a slot takes besides its own, by name.
+fn other_names(others: &Others) -> &[String] {
+    match others {
+        Others::OfBase { names, .. } | Others::Unfiltered { names, .. } => names,
+        Others::NotAsked | Others::NoBaseModel => &[],
+    }
 }
 
 /// Why a slot of LoRAs refuses `name`: the names closest to it that it takes, or why it takes
@@ -799,6 +826,23 @@ mod tests {
                 .fill(kinds, values.as_object().unwrap())
                 .unwrap_err()
         };
+        // which it takes is known before filling it in: a name it doesn't may be a LoRA added
+        // since ComfyUI's lists were kept
+        let takes = |kinds: &[Kind], values: Value| {
+            workflow.takes_loras(kinds, values.as_object().unwrap())
+        };
+        assert!(takes(&kinds, values));
+        assert!(takes(
+            &kinds,
+            json!({"loras": "<lora:crunchybanana_character_jenny2:0.5>"})
+        ));
+        assert!(!takes(
+            &kinds,
+            json!({"loras": {"FieldHush_SoloLoRA_Kr2v1": 1, "jeny": 1}})
+        ));
+        assert!(!takes(&kinds, json!({"loras": "<lora:jeny:0.5>"})));
+        // a value it can't read is left for filling in to refuse; other slots aren't LoRAs
+        assert!(takes(&kinds, json!({"loras": 3, "prompt": "jeny"})));
         // a name a little off: the closest it takes
         assert_eq!(
             fill(&kinds, json!({"loras": {"jeny": 1}})),
