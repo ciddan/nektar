@@ -42,9 +42,12 @@ const FRESH: Duration = Duration::from_secs(30);
 /// The context of a model neither its list nor the settings give one for.
 const DEFAULT_CONTEXT: u64 = 32768;
 /// Request fields an API may refuse, which a request can do without.
-const DROPPABLE: [&str; 7] = [
+const DROPPABLE: [&str; 10] = [
     "temperature",
     "top_p",
+    "top_k",
+    "min_p",
+    "repetition_penalty",
     "max_completion_tokens",
     "max_tokens",
     "stream_options",
@@ -356,10 +359,13 @@ fn refused_field(answer: &Value) -> Option<String> {
     {
         return None;
     }
+    // quoted, or after a colon, as OpenAI's "Unrecognized request argument supplied: top_k"
     DROPPABLE
         .iter()
         .find(|field| {
-            message.contains(&format!("'{field}'")) || message.contains(&format!("\"{field}\""))
+            message.contains(&format!("'{field}'"))
+                || message.contains(&format!("\"{field}\""))
+                || message.trim_end().ends_with(&format!(": {field}"))
         })
         .map(|field| (*field).to_owned())
 }
@@ -426,6 +432,9 @@ mod tests {
         assert_eq!(refused_field(&named).as_deref(), Some("temperature"));
         let quoted = json!({"error": {"message": "Unrecognized request argument supplied: 'stream_options'"}});
         assert_eq!(refused_field(&quoted).as_deref(), Some("stream_options"));
+        let bare = json!({"error": {"message": "Unrecognized request argument supplied: top_k",
+                                    "type": "invalid_request_error", "param": null}});
+        assert_eq!(refused_field(&bare).as_deref(), Some("top_k"));
         // what a request can't do without, or another error, isn't dropped
         let messages =
             json!({"error": {"message": "Unsupported value: 'messages'", "param": "messages"}});

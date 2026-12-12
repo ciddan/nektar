@@ -37,6 +37,7 @@ mod removal;
 mod responses;
 mod routes;
 mod runner;
+mod sampling;
 mod sandbox;
 mod serve_settings;
 mod store;
@@ -337,6 +338,8 @@ pub struct App {
     library: library::ModelLibrary,
     activity: flm::Activity,
     web: web::WebSearch,
+    /// each model's sampling settings
+    sampling: sampling::ModelSampling,
     removal: removal::Removal,
     pulls: pulls::Pulls,
     /// downloads of llama.cpp's models from Hugging Face
@@ -500,7 +503,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port)).await?;
     let addr = listener.local_addr()?;
     let data_dir = config.data_dir.clone();
-    let (store, search_choices) = tokio::task::spawn_blocking(move || {
+    let (store, search_choices, sampling) = tokio::task::spawn_blocking(move || {
         let store = store::Store::open(&data_dir).map_err(|error| {
             io::Error::other(format!(
                 "opening Nektar data in {}: {error}",
@@ -511,7 +514,11 @@ pub async fn start(config: Config) -> io::Result<Running> {
             eprintln!("nektar: could not read the web search settings: {error}");
             store::SearchChoices::default()
         });
-        Ok::<_, io::Error>((store, search_choices))
+        let sampling = store.sampling().unwrap_or_else(|error| {
+            eprintln!("nektar: could not read the models' sampling settings: {error}");
+            sampling::ByModel::default()
+        });
+        Ok::<_, io::Error>((store, search_choices, sampling))
     })
     .await
     .map_err(io::Error::other)??;
@@ -524,6 +531,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
         library: library::ModelLibrary::new(config.flm_bin.clone(), config.flm_paths.clone()),
         activity: flm::Activity::default(),
         web,
+        sampling: sampling::ModelSampling::new(sampling),
         gpu: gpu::Gpu::default(),
         comfy: comfy::Comfy::default(),
         removal: removal::Removal::default(),

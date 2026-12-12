@@ -15,8 +15,9 @@
 //! A request with `X-Nektar-Aside: 1` is one the page makes on the side, such as a conversation's
 //! title: it is counted, but not recorded as a turn, so the Monitor's turns stay the chat's.
 //!
-//! A model of the remote API that refuses a field it can do without, such as `temperature`, is
-//! asked again without it (see [`crate::remote`]).
+//! A model's sampling settings fill in the fields the request leaves out (see
+//! [`crate::sampling`]). A model of the remote API that refuses a field it can do without, such
+//! as `temperature`, is asked again without it (see [`crate::remote`]).
 //!
 //! Stopping a reply needs nothing special: when the page goes away, the server drops the reply
 //! it was sending, which drops the runner's reply, which closes its connection, and it stops.
@@ -96,8 +97,9 @@ static NEXT_TURN: AtomicU64 = AtomicU64::new(1);
 
 /// The `object` of the events that tell the page about a model's load.
 const LOAD_EVENT: &str = "nektar.load";
-/// How many fields a request to the remote API may go without.
-const MAX_REFUSED: usize = 3;
+/// How many fields a request to the remote API may go without: a model's sampling settings may
+/// be several an API doesn't take.
+const MAX_REFUSED: usize = 6;
 
 pub async fn chat(
     State(app): State<Arc<App>>,
@@ -135,6 +137,9 @@ pub async fn chat(
     let model = request.get("model").cloned().unwrap_or(Value::Null);
     let runner = app.runner_for(model.as_str()).await;
     let streamed = request.get("stream") == Some(&Value::Bool(true));
+    if let Some(model) = model.as_str() {
+        app.sampling.of(model).fill(&mut request, runner);
+    }
     let mut request = translate(request, runner);
     if runner == Runner::Remote
         && let (Some(remote), Some(model)) = (app.runners.remote(), model.as_str())

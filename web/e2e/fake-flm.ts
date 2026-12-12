@@ -142,6 +142,11 @@ export interface ChatBody {
   stream?: boolean
   think?: boolean
   max_tokens?: number
+  temperature?: number
+  top_k?: number
+  top_p?: number
+  min_p?: number
+  repetition_penalty?: number
   messages: ChatMessage[]
   stream_options?: { include_usage?: boolean }
   tools?: ChatTool[]

@@ -6,8 +6,9 @@
 //!   `stream_options.include_usage` asks for it; or one JSON reply when `stream` is false
 //!
 //! Every request needs `Authorization: Bearer` [`OPENAI_KEY`], or it is refused as OpenAI
-//! refuses one. "reasoner-fake" refuses `temperature`, as OpenAI's reasoning models do. Each chat
-//! request is kept, with its headers.
+//! refuses one. "reasoner-fake" refuses `temperature`, as OpenAI's reasoning models do, and
+//! "gpt-fake" the sampling fields OpenAI doesn't have (`top_k`, `min_p`, `repetition_penalty`),
+//! as OpenAI does. Each chat request is kept, with its headers.
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -177,6 +178,18 @@ async fn chat(State(state): State<Shared>, headers: HeaderMap, body: Bytes) -> R
             "Unsupported value: 'temperature' does not support 0.7 with this model. Only the default (1) value is supported.",
             Some("temperature"),
             "unsupported_value",
+        );
+    }
+    if model == "gpt-fake"
+        && let Some(field) = ["top_k", "min_p", "repetition_penalty"]
+            .into_iter()
+            .find(|field| request.get(field).is_some())
+    {
+        return error(
+            StatusCode::BAD_REQUEST,
+            &format!("Unrecognized request argument supplied: {field}"),
+            None,
+            "invalid_request_error",
         );
     }
     let usage = json!({"prompt_tokens": 20, "completion_tokens": 3, "total_tokens": 23});
