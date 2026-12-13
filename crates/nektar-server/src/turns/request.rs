@@ -643,10 +643,14 @@ pub fn run_tool(inventory: &str) -> Value {
     let limit = crate::sandbox::TIME_LIMIT.as_secs();
     let max_files = crate::sandbox::MAX_FILES;
     let description = format!(
-        "Run Python 3 or a bash script in a sandbox: a container of its own, with no network, so \
-         nothing can be downloaded or installed. Each run starts afresh in /work and may take at \
-         most {limit} seconds and 1 GB of memory. You get the exit code and what it prints, cut \
-         at 64 KB each; print what you need to see.\n\n\
+        "Run Python 3, JavaScript or TypeScript, or a bash script in a sandbox: a container of \
+         its own, with no network, so nothing can be downloaded or installed. Each run starts \
+         afresh in /work and may take at most {limit} seconds and 1 GB of memory. You get the \
+         exit code and what it prints, cut at 64 KB each; print what you need to see.\n\n\
+         node, bun and deno run the code as an ES module, with top-level await, from /work/run. \
+         All three take TypeScript: Node only of erasable syntax (no enums or namespaces), bun \
+         and Deno whole. Deno runs with every permission, and only what is cached: import \
+         npm: and jsr: packages, not URLs.\n\n\
          /work/in holds the conversation's files, read-only: those the user attached, the \
          pictures made for it, and the files code wrote in earlier answers. The message each \
          came with names it there, as \"(In /work/in: photo.png.)\". The git repositories \
@@ -663,7 +667,7 @@ pub fn run_tool(inventory: &str) -> Value {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "language": {"type": "string", "enum": ["python", "bash"], "description": "the language of the code"},
+                    "language": {"type": "string", "enum": ["python", "bash", "node", "bun", "deno"], "description": "what runs the code: Python, bash, or JavaScript and TypeScript with Node, bun or Deno"},
                     "code": {"type": "string", "description": "the program to run, whole"},
                 },
                 "required": ["language", "code"],
@@ -675,10 +679,10 @@ pub fn run_tool(inventory: &str) -> Value {
 /// What the model is told of the run tool, and the clone tool beside it.
 pub fn run_system() -> String {
     format!(
-        "You can run code in a sandbox with the {RUN_TOOL} tool: Python or a bash script, with no \
-         network. Use it to read the files the user attached (a picture's metadata, a \
-         spreadsheet, a PDF's tables), to calculate exactly, to convert files, or to check code, \
-         rather than guessing. The user sees the code you run and what it prints, and gets the \
+        "You can run code in a sandbox with the {RUN_TOOL} tool: Python, JavaScript or \
+         TypeScript (with Node, bun or Deno), or a bash script, with no network. Use it to read \
+         the files the user attached (a picture's metadata, a spreadsheet, a PDF's tables), to \
+         calculate exactly, to convert files, or to check code, rather than guessing. The user sees the code you run and what it prints, and gets the \
          files you write to /work/out. Don't use it for what you can answer directly. To read a \
          public git repository's code, clone it with {CLONE_TOOL}: the sandbox itself can't \
          download anything."

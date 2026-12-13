@@ -7,11 +7,52 @@
 # on standard output (nektar-run). Nothing in it can reach the network or the host's disk.
 #
 # The server builds it when the switch is turned on, from these files as they are built into it;
-# by hand: podman build -t localhost/nektar-sandbox:1 deploy/sandbox
-# The tag's number goes up when this changes (SANDBOX_IMAGE in sandbox.rs).
+# by hand: podman build -t localhost/nektar-sandbox:2 deploy/sandbox
+# The tag's number goes up when this changes (IMAGE in sandbox.rs).
 
 # python:3.13.18-slim-trixie, every architecture
-FROM docker.io/library/python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+ARG PYTHON=docker.io/library/python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+
+# Node, bun and Deno, each downloaded once and checked against its release's checksum, for this
+# machine's architecture. The sandbox runs them, and has the same versions as the server's
+# fetch image would install packages with: prebuilt native packages (esbuild, sharp) are chosen
+# by the runtime's version and platform.
+FROM ${PYTHON} AS runtimes
+ARG NODE=26.15.0
+ARG NODE_AMD64=8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6
+ARG NODE_ARM64=9e5b85bcf94d014fa1790a3215f9d72974ad5832fa9f9b9459fa01d415fd30af
+ARG BUN=1.4.5
+ARG BUN_AMD64=94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb
+ARG BUN_ARM64=18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84
+ARG DENO=2.9.9
+ARG DENO_AMD64=96d071a7efe3104f3aab665ea4cfd7be8268a9b0e1ecdb4648b0108da91dd909
+ARG DENO_ARM64=038787cef2029b4c8260abfea17bbfd7b7af2d62e023d4d629d0006848c36df1
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl xz-utils unzip \
+ && rm -rf /var/lib/apt/lists/*
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) node=x64 node_sum=$NODE_AMD64 bun=x64 bun_sum=$BUN_AMD64 \
+             deno=x86_64 deno_sum=$DENO_AMD64 ;; \
+      arm64) node=arm64 node_sum=$NODE_ARM64 bun=aarch64 bun_sum=$BUN_ARM64 \
+             deno=aarch64 deno_sum=$DENO_ARM64 ;; \
+      *) echo "no Node, bun or Deno for $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac; \
+    mkdir /downloads /opt/node /opt/runtimes; cd /downloads; \
+    curl -fsSLo node.tar.xz "https://nodejs.org/dist/v$NODE/node-v$NODE-linux-$node.tar.xz"; \
+    curl -fsSLo bun.zip \
+      "https://github.com/oven-sh/bun/releases/download/bun-v$BUN/bun-linux-$bun.zip"; \
+    curl -fsSLo deno.zip \
+      "https://github.com/denoland/deno/releases/download/v$DENO/deno-$deno-unknown-linux-gnu.zip"; \
+    printf '%s  %s\n' "$node_sum" node.tar.xz "$bun_sum" bun.zip "$deno_sum" deno.zip \
+      | sha256sum -c -; \
+    tar -xJf node.tar.xz -C /opt/node --strip-components=1 --no-same-owner; \
+    unzip -jq bun.zip '*/bun' -d /opt/runtimes; \
+    unzip -jq deno.zip deno -d /opt/runtimes; \
+    chmod 0755 /opt/runtimes/bun /opt/runtimes/deno; \
+    rm -rf /downloads
+
+FROM ${PYTHON} AS sandbox
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
@@ -32,10 +73,19 @@ RUN pip install --no-cache-dir --root-user-action=ignore \
 RUN mkdir -p /opt/matplotlib && MPLCONFIGDIR=/opt/matplotlib python3 -c "import matplotlib.pyplot"
 ENV MPLCONFIGDIR=/tmp/matplotlib HOME=/tmp
 
+# Node (with npm, for a project's own scripts), bun and Deno
+COPY --from=runtimes /opt/node /opt/node
+COPY --from=runtimes /opt/runtimes/bun /opt/runtimes/deno /usr/local/bin/
+RUN ln -s /opt/node/bin/node /opt/node/bin/npm /opt/node/bin/npx /usr/local/bin/ \
+ && node --version && bun --version && deno --version
+# no checks for newer versions: there is no network to ask
+ENV DENO_NO_UPDATE_CHECK=1 DENO_NO_PROMPT=1 NO_UPDATE_NOTIFIER=1 NPM_CONFIG_UPDATE_NOTIFIER=false
+
 COPY nektar-run /usr/local/bin/nektar-run
 COPY inventory.py /opt/nektar/inventory.py
 RUN chmod 0755 /usr/local/bin/nektar-run \
- && mkdir -p /etc/nektar-sandbox /work/in /work/prev /work/out \
+ && mkdir -p /etc/nektar-sandbox /work/in /work/prev /work/out /work/run \
+      /work/node_modules /work/python-packages /work/deno \
  && python3 /opt/nektar/inventory.py > /etc/nektar-sandbox/inventory.txt
 
 WORKDIR /work

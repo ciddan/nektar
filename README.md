@@ -46,8 +46,8 @@ API client, or a phone on your tailnet.
   PowerPoint, HTML and text files read into the message.
 - **Web search**: the model searches and reads pages before it answers, through SearXNG or
   DuckDuckGo, and the reply lists its sources.
-- **Code in a sandbox**: the model can run Python or a shell script in a Podman container with
-  no network, to read an attachment, calculate, or check code.
+- **Code in a sandbox**: the model can run Python, JavaScript, TypeScript or a shell script in a
+  Podman container with no network, to read an attachment, calculate, or check code.
 - **Skills**: instructions for one kind of task each, which the model loads when a message
   calls for one.
 - **Monitor and Profiling**: what fills the context, the memory and CPU of the runner in use,

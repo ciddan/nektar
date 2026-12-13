@@ -1,27 +1,56 @@
 #!/bin/sh
-# Runs the code on standard input as $1 ("python" or "bash"), then writes a tar to standard
-# output: the code's output (stdout, stderr), its exit code (exit), and the out folder. The
-# code's own output goes to files, so the tar is all the server reads.
+# Runs the code on standard input as $1 ("python", "bash", "node", "bun" or "deno"), then writes
+# a tar to standard output: the code's output (stdout, stderr), its exit code (exit), and the out
+# folder. The code's own output goes to files, so the tar is all the server reads.
 #
 # In the container the out folder is in memory (/work/out); what earlier runs of the turn wrote
 # is copied into it first, from /work/prev. The server stops the container after its own time
 # limit; `timeout` here stops the code a little before (NEKTAR_TIME, in seconds), so its output
 # and files still come back. NEKTAR_WORK and NEKTAR_TMP move /work and /tmp, for the tests,
 # which run this script outside a container.
+#
+# Node, bun and Deno run the code from /work/run (in memory), not /tmp: an import walks up from
+# the script's folder to the packages installed for the conversation, in /work/node_modules.
+# NODE_PATH would serve require alone, not import.
 set -u
 work="${NEKTAR_WORK:-/work}"
 tmp="${NEKTAR_TMP:-/tmp}"
 cp -a "$work/prev/." "$work/out/" 2>/dev/null
 # Matplotlib's font cache, made when the image was built, where it can write (MPLCONFIGDIR)
 [ -d /opt/matplotlib ] && cp -r /opt/matplotlib "$tmp/matplotlib" 2>/dev/null
-cat > "$tmp/code"
+run_dir="$work/run"
+case "${1:-}" in
+  node) code="$run_dir/main.mts" ;;
+  bun | deno) code="$run_dir/main.ts" ;;
+  *) code="$tmp/code" ;;
+esac
+mkdir -p "$run_dir"
+cat > "$code"
 # plain output, without a terminal's colours, for the model to read
 export NO_COLOR=1 PYTHON_COLORS=0 TERM=dumb
 unset FORCE_COLOR CLICOLOR_FORCE
+# the packages installed for the conversation, where there are any: Python's before the
+# image's own, so one asked for in another version wins
+has() { [ -n "$(ls -A "$1" 2>/dev/null)" ]; }
+if has "$work/python-packages"; then
+  export PYTHONPATH="$work/python-packages${PYTHONPATH:+:$PYTHONPATH}"
+fi
+if has "$work/deno"; then
+  export DENO_DIR="$work/deno"
+else
+  export DENO_DIR="$tmp/deno"
+fi
 case "${1:-}" in
-  python) run="python3 $tmp/code" ;;
-  bash) run="bash $tmp/code" ;;
-  *) echo "nektar-run: python or bash" >&2; exit 2 ;;
+  python) run="python3 $code" ;;
+  bash) run="bash $code" ;;
+  # TypeScript too: Node strips erasable types from .mts, and runs it as an ES module
+  node) run="node $code" ;;
+  # without installing a missing package at import, which it would try otherwise
+  bun) run="bun run --no-install $code" ;;
+  # all permissions, as the container is the boundary; only what was installed, in DENO_DIR.
+  # Not --no-remote: it refuses jsr: packages too, which Deno fetches over https
+  deno) run="deno run --allow-all --cached-only $code" ;;
+  *) echo "nektar-run: python, bash, node, bun or deno" >&2; exit 2 ;;
 esac
 cd "$work"
 # shellcheck disable=SC2086

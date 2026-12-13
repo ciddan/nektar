@@ -5199,7 +5199,7 @@ async fn settings_build_the_sandbox_and_follow_the_build() {
     assert_eq!(status["failed"], Value::Null);
     assert_eq!(
         status["output"].as_array().unwrap().last().unwrap(),
-        "COMMIT localhost/nektar-sandbox:1"
+        "COMMIT localhost/nektar-sandbox:2"
     );
     assert!(
         status["inventory"]

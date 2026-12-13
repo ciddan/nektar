@@ -1,13 +1,15 @@
 <script lang="ts">
-  // Code the model ran in the sandbox: a line that says how it ended, opening to the code and
-  // what it printed. Red when the code failed or couldn't run.
+  // Code the model ran in the sandbox: a line that says what it was and how it ended ("Ran
+  // TypeScript with Deno"), opening to the code and what it printed. Red when the code failed or
+  // couldn't run.
   import CodeBlock from './CodeBlock.svelte'
   import type { RunStep } from './convs.svelte'
   import Icon from './Icon.svelte'
+  import { runLanguage } from './run-language'
 
   let { step }: { step: RunStep } = $props()
 
-  const what = $derived(step.language === 'bash' ? 'a shell script' : 'Python')
+  const language = $derived(runLanguage(step))
   const ending = $derived(
     step.state === 'run'
       ? ''
@@ -24,7 +26,11 @@
 <details class="run is-{step.state}">
   <summary>
     <Icon name="term" size="sm" />
-    <span>{step.state === 'run' ? 'Runs' : 'Ran'} <b>{what}</b></span>
+    <span>
+      {step.state === 'run' ? 'Runs' : 'Ran'} <b>{language.what}</b>{language.runtime
+        ? ` with ${language.runtime}`
+        : ''}
+    </span>
     {#if step.state === 'run'}
       <span class="dots"><i></i><i></i><i></i></span>
     {:else}
@@ -36,7 +42,7 @@
     <Icon name="chev" size="sm" />
   </summary>
   <div class="run__body">
-    <CodeBlock code={step.code} lang={step.language} />
+    <CodeBlock code={step.code} lang={language.lang} />
     {#if step.err}
       <p class="why">{step.err}</p>
     {/if}

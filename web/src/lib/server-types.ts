@@ -83,7 +83,7 @@ results: Array<number>, };
 /**
  * Code the model ran in the sandbox. What the run gave is there once it ran.
  */
-export type RunStep = { language: 'python' | 'bash', code: string, state: StepState, 
+export type RunStep = { language: 'python' | 'bash' | 'node' | 'bun' | 'deno', code: string, state: StepState, 
 /**
  * why the sandbox couldn't run it
  */

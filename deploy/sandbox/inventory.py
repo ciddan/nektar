@@ -39,6 +39,15 @@ def package(name: str, dist: str) -> str:
         return ""
 
 
+def first_word_of(*command: str) -> str:
+    """The version a command prints first, without a leading v."""
+    try:
+        out = subprocess.run(command, capture_output=True, text=True, check=False).stdout
+        return out.split()[0].removeprefix("v") if out.split() else ""
+    except OSError:
+        return ""
+
+
 def ffmpeg_version() -> str:
     try:
         first = subprocess.run(
@@ -51,6 +60,16 @@ def ffmpeg_version() -> str:
 
 packages = ", ".join(filter(None, (package(n, d) for n, d in PYTHON)))
 print(f"Python {platform.python_version()}, with {packages}.")
+runtimes = [
+    (name, first_word_of(command, "--version"))
+    for name, command in [("Node", "node"), ("bun", "bun")]
+]
+# deno --version: "deno 2.9.9 (stable, ...)"
+deno = first_word_of("sh", "-c", "deno --version | cut -d' ' -f2")
+runtimes.append(("Deno", deno))
+found = [f"{name} {v}" for name, v in runtimes if v]
+if found:
+    print(f"JavaScript and TypeScript: {', '.join(found)}.")
 for label, names in COMMANDS:
     found = [name for name in names.split() if shutil.which(name)]
     if found:

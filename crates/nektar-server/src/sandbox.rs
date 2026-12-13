@@ -28,7 +28,7 @@ use tokio::process::Command;
 use tokio::sync::Semaphore;
 
 /// The image, its number raised when deploy/sandbox changes.
-pub const IMAGE: &str = "localhost/nektar-sandbox:1";
+pub const IMAGE: &str = "localhost/nektar-sandbox:2";
 /// marks the containers nektar starts, to find those left behind: the label's name, whose value
 /// says which server's they are (`Sandbox::label`)
 const LABEL: &str = "nektar-sandbox";
@@ -55,6 +55,8 @@ pub const TIME_LIMIT: Duration = Duration::from_secs(30);
 const CODE_MARGIN: Duration = Duration::from_secs(2);
 /// the in-memory out folder's size, in MB
 const OUT_MB: usize = 50;
+/// the in-memory folder Node, bun and Deno run the code from, in MB
+const RUN_MB: usize = 16;
 /// the files kept of a turn's out folder
 pub const MAX_FILES: usize = 20;
 /// the most read of a run's tar: the out folder, and at most 64 KB of each output
@@ -71,6 +73,12 @@ const BUILD_LINES: usize = 400;
 pub enum Language {
     Python,
     Bash,
+    /// JavaScript, or TypeScript of erasable syntax, run by Node as an ES module
+    Node,
+    /// JavaScript or TypeScript, run by bun
+    Bun,
+    /// JavaScript or TypeScript, run by Deno
+    Deno,
 }
 
 impl Language {
@@ -78,6 +86,9 @@ impl Language {
         match self {
             Language::Python => "python",
             Language::Bash => "bash",
+            Language::Node => "node",
+            Language::Bun => "bun",
+            Language::Deno => "deno",
         }
     }
 }
@@ -541,6 +552,7 @@ impl Sandbox {
             .args(["--network=none", "--read-only"])
             .args(["--tmpfs", "/tmp:rw,size=256m,mode=1777"])
             .args(["--tmpfs", &format!("/work/out:rw,size={OUT_MB}m,mode=1777")])
+            .args(["--tmpfs", &format!("/work/run:rw,size={RUN_MB}m,mode=1777")])
             .args(["--cap-drop=all", "--security-opt", "no-new-privileges"])
             .args([
                 "--userns=keep-id",
@@ -1057,6 +1069,7 @@ mod tests {
             "--pids-limit=256",
             &format!("--label={}", fake.sandbox.label),
             "--tmpfs /work/out:rw,size=50m,mode=1777",
+            "--tmpfs /work/run:rw,size=16m,mode=1777",
             "-e NEKTAR_TIME=28",
         ] {
             assert!(run.contains(option), "{option} in {run}");
@@ -1064,7 +1077,38 @@ mod tests {
         let in_dir = folder.path.join("in");
         assert!(run.contains(&format!("-v {}:/work/in:ro,z", in_dir.display())));
         assert!(run.contains(&format!("-v {}:/work/prev:ro,z", folder.out().display())));
-        assert!(run.ends_with("localhost/nektar-sandbox:1 bash"), "{run}");
+        assert!(run.ends_with("localhost/nektar-sandbox:2 bash"), "{run}");
+    }
+
+    #[tokio::test]
+    async fn javascript_runs_as_a_module_from_the_run_folder() {
+        // Node from this machine's PATH, as the fake runs nektar-run outside a container
+        let has_node = std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !has_node {
+            eprintln!("no node on PATH: skipped");
+            return;
+        }
+        let fake = Fake::new().built();
+        let folder = fake.folder(&[]);
+        let code = "const answer: number = 6 * 7;\n\
+                    await Promise.resolve();\n\
+                    console.log(answer, import.meta.url);";
+        let run = fake
+            .sandbox
+            .run(&folder, Language::Node, code)
+            .await
+            .unwrap();
+        assert_eq!((run.exit, run.stderr.as_str()), (Some(0), ""), "{run:?}");
+        assert!(run.stdout.starts_with("42 file://"), "{}", run.stdout);
+        assert!(run.stdout.ends_with("/run/main.mts\n"), "{}", run.stdout);
+        let log = fake.log();
+        assert!(
+            log.lines()
+                .any(|l| l.ends_with("localhost/nektar-sandbox:2 node"))
+        );
     }
 
     #[tokio::test]
@@ -1279,6 +1323,21 @@ mod tests {
             format!("{uid}\ndot.png\n"),
             "the same user, the earlier file"
         );
+
+        // JavaScript and TypeScript, run from /work/run as modules
+        let js = |language, code: &'static str| sandbox.run(&folder, language, code);
+        for language in [Language::Node, Language::Bun, Language::Deno] {
+            let run = js(
+                language,
+                "const n: number = 6 * 7;\nawait Promise.resolve();\nconsole.log(n, import.meta.url);",
+            )
+            .await
+            .unwrap();
+            assert!(
+                run.stdout.starts_with("42 file:///work/run/main."),
+                "{language:?}: {run:?}"
+            );
+        }
 
         // nothing outside: no network, no writing but out
         let run = python(

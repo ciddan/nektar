@@ -52,7 +52,7 @@
     <span>Let the model run code in a sandbox</span>
   </label>
   <p class="sub" style="margin:0">
-    The model can run Python or a shell script in a container of its own, with no network and nothing of this
+    The model can run Python, JavaScript, TypeScript or a shell script in a container of its own, with no network and nothing of this
     machine but the files of the chat. Each picture and document is kept as it was attached, for the code to
     read, beside what the model reads (the picture scaled down, the document's text); it can be saved from its
     message. Exported conversations name these files but don't hold them.

@@ -69,7 +69,7 @@ pub struct WebStep {
 #[serde(rename_all = "camelCase")]
 #[ts(optional_fields)]
 pub struct RunStep {
-    #[ts(type = "'python' | 'bash'")]
+    #[ts(type = "'python' | 'bash' | 'node' | 'bun' | 'deno'")]
     pub language: &'static str,
     pub code: String,
     pub state: State,

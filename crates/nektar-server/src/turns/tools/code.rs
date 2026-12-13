@@ -119,6 +119,10 @@ pub(super) async fn run_code(
     let language = match args["language"].as_str() {
         Some("bash" | "sh" | "shell") => Some(Language::Bash),
         Some("python" | "python3") | None => Some(Language::Python),
+        Some("node" | "nodejs" | "javascript" | "js") => Some(Language::Node),
+        Some("bun") => Some(Language::Bun),
+        // TypeScript of any kind, which Deno runs whole: Node only strips erasable types
+        Some("deno" | "typescript" | "ts") => Some(Language::Deno),
         Some(_) => None,
     };
     let mut step = RunStep {
@@ -136,7 +140,7 @@ pub(super) async fn run_code(
     let at = reply.add_step(Step::Run(&step));
 
     let ran = match language {
-        None => Err("The language must be python or bash.".to_owned()),
+        None => Err("The language must be python, bash, node, bun or deno.".to_owned()),
         Some(_) if code.trim().is_empty() => Err("There is no code to run.".to_owned()),
         Some(language) => match folder(app, reply, coding, loaded).await {
             Ok(folder) => app.sandbox.run(folder, language, code).await,

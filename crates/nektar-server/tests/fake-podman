@@ -34,7 +34,7 @@ case "${1:-}" in
       exit 1
     fi
     touch "$dir/image"
-    echo "COMMIT localhost/nektar-sandbox:1"
+    echo "COMMIT localhost/nektar-sandbox:2"
     exit 0
     ;;
   ps)
@@ -78,7 +78,7 @@ while [ $# -gt 0 ]; do
     *) shift ;;
   esac
 done
-[ -e "$dir/image" ] || { echo "Error: localhost/nektar-sandbox:1: image not known" >&2; exit 125; }
+[ -e "$dir/image" ] || { echo "Error: localhost/nektar-sandbox:2: image not known" >&2; exit 125; }
 [ -n "$name" ] && echo $$ > "$dir/$name.pid"
 
 if [ "$entrypoint" = cat ]; then

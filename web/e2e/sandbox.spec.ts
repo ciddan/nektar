@@ -306,3 +306,50 @@ test("the user's own git hosts are kept, one a line", async ({ page, app }) => {
     "http://git.example.lan won't match: only https is cloned: write the host alone, without http://.",
   ])
 })
+
+/** a run step that ended well, as saved */
+const ranStep = (language: string, code: string) => ({
+  kind: 'run',
+  language,
+  code,
+  state: 'ok',
+  exit: 0,
+  stdout: '42\n',
+  stderr: '',
+})
+
+test('code run with Node, bun or Deno names its runtime, and TypeScript as such', async ({
+  page,
+  app,
+}) => {
+  await seedConversations(app, [
+    {
+      id: 'scripts',
+      title: 'Scripts',
+      created: 1,
+      messages: [
+        { role: 'user', content: 'Count.' },
+        {
+          role: 'assistant',
+          content: 'Forty-two.',
+          steps: [
+            ranStep('node', 'console.log(6 * 7)'),
+            ranStep('deno', 'const n: number = 6 * 7\nconsole.log(n)'),
+            ranStep('bun', 'interface A { n: number }\nconsole.log(42)'),
+          ],
+        },
+      ],
+    },
+  ])
+  await page.goto(app)
+  await openConversation(page, 'Scripts')
+  const steps = lastReply(page).locator('details.run summary > span:not(.dots)')
+  await expect(steps).toHaveText([
+    'Ran JavaScript with Node',
+    'Ran TypeScript with Deno',
+    'Ran TypeScript with bun',
+  ])
+  const deno = lastReply(page).locator('details.run').nth(1)
+  await deno.locator('summary').click()
+  await expect(deno.locator('.codehead span').first()).toHaveText('typescript')
+})
