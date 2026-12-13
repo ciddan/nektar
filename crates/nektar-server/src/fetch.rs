@@ -49,6 +49,12 @@ const CACHE_CHECK_EVERY: Duration = Duration::from_secs(2);
 /// The most kept of what an install printed, of each stream: its end, where it says what
 /// failed.
 const MAX_OUTPUT: usize = 16 * 1024;
+/// How long `podman rm` may take to stop and remove a container, and podman's own run to end
+/// after it: past that, they are given up on, and the container ends at its own `--timeout`.
+const REMOVE_WAIT: Duration = Duration::from_secs(30);
+/// How long past the install's time limit the container lives at most, by podman's own
+/// `--timeout`, should the server's stopping it fail.
+const OWN_TIMEOUT_MARGIN: Duration = Duration::from_secs(60);
 /// The lines of a build's output kept to say why it failed.
 const BUILD_LINES: usize = 30;
 
@@ -397,7 +403,7 @@ impl Fetcher {
             }
             if let Some(why) = stop {
                 running.stop().await;
-                let _ = child.wait().await;
+                let _ = tokio::time::timeout(REMOVE_WAIT, child.wait()).await;
                 return Err(why + &blocked_note(&proxy.blocked()));
             }
         };
@@ -445,6 +451,11 @@ impl Fetcher {
             .arg(format!("--label={}", self.label))
             // no network: its proxy, in this server, is its one way out (fetch_proxy.rs)
             .args(["--network=none", "--preserve-fds=1"])
+            // ended by podman itself if the server's stopping it ever fails
+            .arg(format!(
+                "--timeout={}",
+                (self.time_limit + OWN_TIMEOUT_MARGIN).as_secs()
+            ))
             .arg("--read-only")
             .args(["--tmpfs", "/tmp:rw,size=1g,mode=1777"])
             .args(["--cap-drop=all", "--security-opt", "no-new-privileges"])
@@ -612,16 +623,19 @@ impl Running {
         ["rm", "--force", "--time", "0", &self.name]
     }
 
-    /// Stops the container, and waits until it is gone.
+    /// Stops the container, and waits until it is gone, or `REMOVE_WAIT`. Until it has, the
+    /// drop still removes it: this may be stopped itself, with the reply.
     async fn stop(&mut self) {
-        if let Some(podman) = self.podman.take() {
-            let _ = Command::new(podman)
+        if let Some(podman) = &self.podman {
+            let removing = Command::new(podman)
                 .args(self.remove_args())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .status()
-                .await;
+                .kill_on_drop(true)
+                .status();
+            let _ = tokio::time::timeout(REMOVE_WAIT, removing).await;
+            self.podman = None;
         }
     }
 }
@@ -630,13 +644,25 @@ impl Drop for Running {
     fn drop(&mut self) {
         if let Some(podman) = self.podman.take() {
             // waited for here, though it blocks: the install's folders are removed as soon as
-            // this returns, and a container still writing to them would leave them behind
-            let _ = std::process::Command::new(podman)
+            // this returns, and a container still writing to them would leave them behind. At
+            // most REMOVE_WAIT: past it, the container ends at its own --timeout
+            let removing = std::process::Command::new(podman)
                 .args(self.remove_args())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .status();
+                .spawn();
+            if let Ok(mut removing) = removing {
+                let given_up = Instant::now() + REMOVE_WAIT;
+                while matches!(removing.try_wait(), Ok(None)) {
+                    if Instant::now() > given_up {
+                        let _ = removing.kill();
+                        let _ = removing.wait();
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
         }
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             let (cache, most) = (std::mem::take(&mut self.cache), self.cache_most);
@@ -835,6 +861,7 @@ pub(crate) mod tests {
             "--rm",
             "--network=none",
             "--preserve-fds=1",
+            &format!("--timeout={}", (TIME_LIMIT + OWN_TIMEOUT_MARGIN).as_secs()),
             "--read-only",
             "--cap-drop=all",
             "--security-opt no-new-privileges",
@@ -1234,6 +1261,35 @@ pub(crate) mod tests {
             far.accept().unwrap_err().kind(),
             io::ErrorKind::WouldBlock,
             "a package manager reached the host"
+        );
+    }
+
+    /// A stop stopped itself, as the reply is: the drop removes the container still.
+    #[tokio::test]
+    async fn a_stop_cut_short_still_removes_the_container() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let podman = dir.path().join("podman");
+        let log = dir.path().join("log");
+        fs::write(
+            &podman,
+            format!("#!/bin/sh\necho \"$*\" >> '{}'\nsleep 1\n", log.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&podman, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut running = Running {
+            podman: Some(podman),
+            name: "nektar-fetch-x".into(),
+            cache: dir.path().join("cache"),
+            cache_most: 1,
+        };
+        let cut = tokio::time::timeout(Duration::from_millis(200), running.stop()).await;
+        assert!(cut.is_err());
+        drop(running);
+        let removes = fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            removes,
+            "rm --force --time 0 nektar-fetch-x\nrm --force --time 0 nektar-fetch-x\n"
         );
     }
 
