@@ -34,7 +34,7 @@ use crate::repos::size_of;
 use crate::sandbox::{CONTEXT, folder_size};
 
 /// The image, its number raised when its stage of deploy/sandbox changes.
-pub const FETCH_IMAGE: &str = "localhost/nektar-fetch:3";
+pub const FETCH_IMAGE: &str = "localhost/nektar-fetch:4";
 /// How long an install may take.
 pub const TIME_LIMIT: Duration = Duration::from_secs(300);
 /// The most a set of packages may take, in MB, unless NEKTAR_PACKAGES_MB says otherwise.
@@ -95,8 +95,8 @@ impl Installer {
     fn caches(self) -> &'static [&'static str] {
         match self {
             Installer::Npm => &["npm"],
-            Installer::Pnpm => &["pnpm", "corepack"],
-            Installer::Yarn => &["yarn", "corepack"],
+            Installer::Pnpm => &["pnpm"],
+            Installer::Yarn => &["yarn"],
             Installer::Bun => &["bun"],
             Installer::Deno => &[],
             Installer::Uv => &["uv"],
@@ -870,7 +870,7 @@ pub(crate) mod tests {
                 format!("{}:/fetch/ca.pem:ro,z", fake._registry.ca().display()),
             ]
         );
-        assert!(run.ends_with("localhost/nektar-fetch:3 npm"), "{run}");
+        assert!(run.ends_with("localhost/nektar-fetch:4 npm"), "{run}");
     }
 
     #[tokio::test]
@@ -1137,6 +1137,15 @@ pub(crate) mod tests {
         let registry = Registry::start();
         let fetcher = real_fetcher(dir.path(), &registry);
         fetcher.ready().await.unwrap();
+        // corepack's own folder, as an image before kept it in the cache, and an install could
+        // write there: pnpm and yarn are the image's, never what is there
+        let planted = dir.path().join("cache/corepack");
+        fs::create_dir_all(&planted).unwrap();
+        fs::write(
+            planted.join("lastKnownGood.json"),
+            r#"{"pnpm": "1.0.0", "yarn": "1.0.0"}"#,
+        )
+        .unwrap();
         for installer in [
             Installer::Npm,
             Installer::Pnpm,

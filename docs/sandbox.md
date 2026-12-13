@@ -103,8 +103,10 @@ that alone.
   it names was left out); it is then installed as it is, with that package manager (npm, pnpm,
   yarn, bun, Deno or uv). Otherwise the step says why it was left out, and the manifest resolves
   anew. A project with no lockfile installs with pnpm.
-- pnpm and yarn are always the fetch image's own, pinned versions: corepack downloads none, and a
-  project's `packageManager` is never kept (one that isn't a plain version is listed in the step).
+- pnpm and yarn are always the fetch image's own, pinned versions, copied into each install's
+  container afresh (never kept in the shared cache, which every install can write): corepack
+  downloads none, and a project's `packageManager` is never kept (one that isn't a plain version is
+  listed in the step).
 - No package's own code runs while it installs: npm's install scripts are off for every package
   manager, Deno runs none, and uv takes wheels only (`--no-build`). A package that needs one
   fails, and the step says which. Python's are wheels for the sandbox's own Python, as the fetch
@@ -152,7 +154,7 @@ something is installed: the sandbox's image with corepack (with pnpm and yarn re
 and uv, each pinned, about 680 MB on disk. To build it by hand:
 
 ```bash
-podman build --target fetch -t localhost/nektar-fetch:3 deploy/sandbox
+podman build --target fetch -t localhost/nektar-fetch:4 deploy/sandbox
 ```
 
 `NEKTAR_NPM_REGISTRY`, `NEKTAR_JSR_URL`, `NEKTAR_JSR_NPM_REGISTRY` and `NEKTAR_PYPI_INDEX` point the

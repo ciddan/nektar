@@ -76,11 +76,13 @@ case "$installer" in
     exec npm "$@" --no-audit --no-fund --ignore-scripts --install-links=false
     ;;
   pnpm | yarn)
-    # corepack's own folder, where pnpm and yarn are, written to as it runs: the image's, put
-    # beside the cache, as the image is read-only when it runs
+    # corepack's own folder, where pnpm and yarn are, written to as it runs: the image's,
+    # copied into this container's own memory each time. Not the shared cache, which every
+    # install can write: a pnpm left there would run in the installs after it
     if [ -d /opt/corepack ]; then
-      export COREPACK_HOME="$(own_cache corepack)"
-      cp -Rn /opt/corepack/. "$COREPACK_HOME/"
+      export COREPACK_HOME="$HOME/corepack"
+      rm -rf "$COREPACK_HOME"
+      cp -R /opt/corepack "$COREPACK_HOME"
     fi
     in_copy
     if [ "$installer" = pnpm ]; then

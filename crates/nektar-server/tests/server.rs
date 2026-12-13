@@ -6074,7 +6074,7 @@ async fn python_packages_installed_for_a_script_are_on_its_path_in_later_runs_an
     let log = fs::read_to_string(dir.path().join("podman/log")).unwrap();
     let fetch = log
         .lines()
-        .find(|l| l.contains("localhost/nektar-fetch:3 uv"))
+        .find(|l| l.contains("localhost/nektar-fetch:4 uv"))
         .unwrap();
     let data = nektar.dir.path().join("data");
     let staging = data.join("packages/chat/.installing-python");
