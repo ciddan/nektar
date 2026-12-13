@@ -538,9 +538,14 @@ async function followReply(conv: Conv, a: Msg, turn: string) {
   begin(true)
   chat.phase = 'reading'
   store.answering = conv
-  const end = await followTurn(turn, (event) => applyEvent(conv, a, event))
-  if (!end) await savedReply(conv, a)
-  turnEnded(a)
+  // A conversation read from the server for this, not the open one, is made reactive as the
+  // store takes it: the events go to that copy, which the page shows once it is opened. The
+  // object read stays as it was.
+  const shown = store.answering
+  const reply = known(shown, a.id) ?? a
+  const end = await followTurn(turn, (event) => applyEvent(shown, reply, event))
+  if (!end) await savedReply(shown, reply)
+  turnEnded(reply)
 }
 
 /** Message `m` in `conv`, as the server put it there: on the shown branch, if it follows its end,

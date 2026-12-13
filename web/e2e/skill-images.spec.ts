@@ -12,6 +12,7 @@ import {
   chooseModel,
   lastReply,
   openConversation,
+  seedConversations,
   png,
   send,
   storeRequest,
@@ -432,5 +433,90 @@ test('a picture made in the background has its own Stop', async ({ page, app, fl
   // with a note that says so, and no look
   await expect(page.getByRole('note')).toContainText('You stopped the picture')
   await expect(page.locator('.msg-asst')).toHaveCount(1)
+  comfy.close()
+})
+
+test('a message queued in another chat makes its picture there, and the page shows it all', async ({
+  page,
+  app,
+  flm,
+}) => {
+  const comfy = await fakeComfy()
+  await chooseModel(app, TEXT_MODEL)
+  await withWorkflow(app, comfy.url)
+  await seedConversations(app, [
+    {
+      id: 'older',
+      title: 'An older chat',
+      created: 1,
+      messages: [
+        { role: 'user', content: 'Earlier message' },
+        { role: 'assistant', content: 'Earlier answer', finish: 'stop' },
+      ],
+    },
+  ])
+  await page.goto(app)
+  await send(page, 'a slow one')
+  await expect(lastReply(page).locator('.md')).toContainText('xxx')
+  flm.delay = 40
+  await page.getByTitle('Conversations').click()
+  await page.locator('.navsession', { hasText: 'An older chat' }).click()
+  await page.getByTitle('Conversations').click()
+  await send(page, 'a fox, please')
+  await expect(page.locator('.queued__turn')).toHaveCount(1)
+  flm.skillCall = 'Portraits'
+  flm.imageCall = { skill: 'Portraits', file: 'portrait.json', wait: true }
+  flm.thinkBeforeTools = 'A portrait then.'
+  flm.delay = 2
+
+  await expect(page.locator('.msg-user')).toHaveCount(2, { timeout: 20_000 })
+  const step = lastReply(page).locator('.img')
+  await expect(step.locator('summary')).toContainText('Made a picture with portrait.json', {
+    timeout: 15_000,
+  })
+  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  comfy.close()
+})
+
+test('a picture queued in a new chat, sent while another is shown, is all there when opened', async ({
+  page,
+  app,
+  flm,
+}) => {
+  const comfy = await fakeComfy()
+  comfy.hold = true
+  await chooseModel(app, TEXT_MODEL)
+  await withWorkflow(app, comfy.url)
+  await page.goto(app)
+  await send(page, 'a slow one')
+  await expect(lastReply(page).locator('.md')).toContainText('xxx')
+  flm.delay = 40
+  // a new chat, where the picture waits its turn
+  await page.keyboard.press('Control+Shift+O')
+  await send(page, 'a fox, please')
+  await expect(page.locator('.queued__turn')).toHaveCount(1)
+  flm.skillCall = 'Portraits'
+  flm.imageCall = { skill: 'Portraits', file: 'portrait.json', wait: true }
+  // back to the chat being answered, which ends there; the picture's turn begins meanwhile
+  const sidebar = page.getByTitle('Conversations')
+  await sidebar.click()
+  await page.locator('.navsession', { hasText: 'a slow one' }).click()
+  if (await page.locator('.navsession').first().isVisible()) await sidebar.click()
+  flm.delay = 2
+  await expect(lastReply(page).locator('.msg-stats')).toBeVisible({ timeout: 20_000 })
+  await expect.poll(() => comfy.prompts.length, { timeout: 15_000 }).toBe(1)
+
+  await sidebar.click()
+  await page.locator('.navsession', { hasText: 'a fox, please' }).click()
+  if (await page.locator('.navsession').first().isVisible()) await sidebar.click()
+  const step = lastReply(page).locator('.img')
+  await expect(step.locator('summary')).toContainText('Makes a picture with portrait.json')
+  comfy.hold = false
+  await expect(step.locator('summary')).toContainText('Made a picture with portrait.json', {
+    timeout: 15_000,
+  })
+  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
   comfy.close()
 })
