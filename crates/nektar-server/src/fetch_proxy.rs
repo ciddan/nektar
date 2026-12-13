@@ -15,7 +15,7 @@
 //! the user set (a mirror on their own network, the tests' stand-in on 127.0.0.1) may resolve to
 //! any. What is refused is recorded, and the install says which hosts it wanted.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream as StdUnixStream;
@@ -35,8 +35,15 @@ const MAX_HEAD: usize = 8 * 1024;
 const MAX_SHOWN: usize = 20;
 /// The longest name a host may have, DNS's.
 const MAX_NAME: usize = 253;
-/// How long a request's head may take to come, a name to resolve, and a registry to answer.
+/// How long a request's head may take to come.
+const HEAD_WAIT: Duration = Duration::from_secs(5);
+/// How long a name may take to resolve, and a registry to answer.
 const WAIT: Duration = Duration::from_secs(30);
+/// How long a tunnel may carry nothing either way before it is closed.
+const IDLE: Duration = Duration::from_secs(60);
+/// The most connections a container may have open through its proxy: one more waits for one to
+/// end. Each holds a socket of the server's.
+const MAX_TUNNELS: usize = 64;
 
 /// A host and port the proxy lets through.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,10 +162,13 @@ impl Proxy {
         let (blocked, tunnels) = (proxy.blocked.clone(), proxy.tunnels.clone());
         let allowed = Arc::new(allowed);
         let runtime = tokio::runtime::Handle::current();
+        let room = Arc::new(tokio::sync::Semaphore::new(MAX_TUNNELS));
         // a thread of its own: it waits on the container's asking, which blocks
         std::thread::Builder::new()
             .name("nektar-fetch-proxy".into())
-            .spawn(move || hand_over(&control, &allowed, &blocked, &tunnels, &runtime))?;
+            .spawn(move || {
+                hand_over(&control, &allowed, &blocked, &tunnels, &room, &runtime);
+            })?;
         Ok((proxy, theirs))
     }
 
@@ -178,12 +188,14 @@ impl Drop for Proxy {
     }
 }
 
-/// Hands the container a connection each time it asks for one, until it has gone.
+/// Hands the container a connection each time it asks for one, until it has gone: at most
+/// `MAX_TUNNELS` open at once, the next waiting for one to end.
 fn hand_over(
     control: &StdUnixStream,
     allowed: &Arc<Vec<Allowed>>,
     blocked: &Arc<Mutex<Blocked>>,
     tunnels: &Arc<Mutex<Vec<tokio::task::AbortHandle>>>,
+    room: &Arc<tokio::sync::Semaphore>,
     runtime: &tokio::runtime::Handle,
 ) {
     let mut byte = [0u8; 1];
@@ -192,8 +204,17 @@ fn hand_over(
             Ok(0) | Err(_) => return,
             Ok(_) => {}
         }
-        let Ok((ours, theirs)) = StdUnixStream::pair() else {
+        let Ok(permit) = runtime.block_on(room.clone().acquire_owned()) else {
             return;
+        };
+        let Ok((ours, theirs)) = StdUnixStream::pair() else {
+            // out of sockets for now: the relay is answered with none, so it closes that
+            // connection rather than wait
+            if (&*control).write_all(b"x").is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
         };
         if send_fd(control, theirs.as_raw_fd()).is_err() {
             return;
@@ -201,6 +222,7 @@ fn hand_over(
         drop(theirs);
         let (allowed, blocked) = (allowed.clone(), blocked.clone());
         let tunnel = runtime.spawn(async move {
+            let _permit = permit;
             if ours.set_nonblocking(true).is_err() {
                 return;
             }
@@ -252,7 +274,7 @@ fn send_fd(socket: &StdUnixStream, fd: RawFd) -> io::Result<()> {
 
 /// Serves one connection from the container: a tunnel to a registry, or a refusal.
 async fn serve(mut client: UnixStream, allowed: &[Allowed], blocked: &Mutex<Blocked>) {
-    let Ok(Ok((head, rest))) = tokio::time::timeout(WAIT, read_head(&mut client)).await else {
+    let Ok(Ok((head, rest))) = tokio::time::timeout(HEAD_WAIT, read_head(&mut client)).await else {
         return;
     };
     match open(&head, allowed).await {
@@ -263,7 +285,7 @@ async fn serve(mut client: UnixStream, allowed: &[Allowed], blocked: &Mutex<Bloc
                 .is_ok()
                 && registry.write_all(&rest).await.is_ok();
             if opened {
-                let _ = tokio::io::copy_bidirectional(&mut client, &mut registry).await;
+                carry(client, registry).await;
             }
         }
         Err(Refused { target, why }) => {
@@ -283,6 +305,39 @@ async fn serve(mut client: UnixStream, allowed: &[Allowed], blocked: &Mutex<Bloc
                 why.len()
             );
             let _ = client.write_all(answer.as_bytes()).await;
+        }
+    }
+}
+
+/// Carries what each of `client` and `registry` sends to the other until both have ended, or
+/// neither has sent anything for `IDLE`.
+async fn carry(client: UnixStream, registry: TcpStream) {
+    let (mut from_client, mut to_client) = client.into_split();
+    let (mut from_registry, mut to_registry) = registry.into_split();
+    let (mut up, mut down) = (vec![0u8; 16 * 1024], vec![0u8; 64 * 1024]);
+    let (mut client_open, mut registry_open) = (true, true);
+    while client_open || registry_open {
+        let step = tokio::time::timeout(IDLE, async {
+            tokio::select! {
+                read = from_client.read(&mut up), if client_open => match read {
+                    Ok(0) | Err(_) => {
+                        client_open = false;
+                        to_registry.shutdown().await
+                    }
+                    Ok(n) => to_registry.write_all(&up[..n]).await,
+                },
+                read = from_registry.read(&mut down), if registry_open => match read {
+                    Ok(0) | Err(_) => {
+                        registry_open = false;
+                        to_client.shutdown().await
+                    }
+                    Ok(n) => to_client.write_all(&down[..n]).await,
+                },
+            }
+        })
+        .await;
+        if !matches!(step, Ok(Ok(()))) {
+            return;
         }
     }
 }
@@ -542,11 +597,67 @@ mod tests {
         );
     }
 
+    /// Asks for a socket as the relay does: a byte, and one handed back.
+    fn ask(theirs: &StdUnixStream) -> StdUnixStream {
+        use std::os::fd::FromRawFd;
+        (&*theirs).write_all(b"n").unwrap();
+        let mut byte = [0u8; 1];
+        let mut iov = libc::iovec {
+            iov_base: byte.as_mut_ptr().cast(),
+            iov_len: 1,
+        };
+        let mut space = vec![0u8; 64];
+        // SAFETY: a msghdr is plain data, valid zeroed
+        let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+        message.msg_iov = &raw mut iov;
+        message.msg_iovlen = 1;
+        message.msg_control = space.as_mut_ptr().cast();
+        message.msg_controllen = space.len();
+        // SAFETY: the buffers outlive the call; the header is read only after a message with
+        // one came. Close-on-exec: the processes other tests start must not keep it open
+        unsafe {
+            let flags = libc::MSG_CMSG_CLOEXEC;
+            assert!(libc::recvmsg(theirs.as_raw_fd(), &raw mut message, flags) > 0);
+            let header = libc::CMSG_FIRSTHDR(&raw const message);
+            assert!(!header.is_null(), "no socket handed back");
+            let mut fd: RawFd = -1;
+            std::ptr::copy_nonoverlapping(
+                libc::CMSG_DATA(header),
+                (&raw mut fd).cast::<u8>(),
+                size_of::<RawFd>(),
+            );
+            StdUnixStream::from_raw_fd(fd)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_container_has_so_many_connections_open_and_the_next_waits_for_one_to_end() {
+        let (_proxy, theirs) = Proxy::start(stand_in(9)).unwrap();
+        let theirs = Arc::new(theirs);
+        let mut open: Vec<StdUnixStream> = {
+            let theirs = theirs.clone();
+            tokio::task::spawn_blocking(move || (0..MAX_TUNNELS).map(|_| ask(&theirs)).collect())
+                .await
+                .unwrap()
+        };
+        let next = tokio::task::spawn_blocking({
+            let theirs = theirs.clone();
+            move || ask(&theirs)
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            !next.is_finished(),
+            "a connection past the most was handed out"
+        );
+        // one ends, said nothing: its place is the next's
+        drop(open.remove(0));
+        let next = tokio::time::timeout(Duration::from_secs(4), next).await;
+        assert!(next.is_ok_and(|n| n.is_ok()));
+        assert_eq!(open.len(), MAX_TUNNELS - 1, "the others stay open");
+    }
+
     #[tokio::test]
     async fn a_container_is_handed_a_tunnel_to_a_registry_and_a_refusal_for_any_other() {
-        use std::io::Write;
-        use std::os::fd::FromRawFd;
-
         let registry = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = registry.local_addr().unwrap().port();
         let far = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -554,35 +665,6 @@ mod tests {
         let far_port = far.local_addr().unwrap().port();
         let (proxy, theirs) = Proxy::start(stand_in(port)).unwrap();
 
-        // as the relay asks: a byte, and a socket handed back
-        let ask = move |theirs: &StdUnixStream| {
-            (&*theirs).write_all(b"n").unwrap();
-            let mut byte = [0u8; 1];
-            let mut iov = libc::iovec {
-                iov_base: byte.as_mut_ptr().cast(),
-                iov_len: 1,
-            };
-            let mut space = vec![0u8; 64];
-            // SAFETY: a msghdr is plain data, valid zeroed
-            let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
-            message.msg_iov = &raw mut iov;
-            message.msg_iovlen = 1;
-            message.msg_control = space.as_mut_ptr().cast();
-            message.msg_controllen = space.len();
-            // SAFETY: the buffers outlive the call; the header is read only after a message
-            // with one came
-            unsafe {
-                assert!(libc::recvmsg(theirs.as_raw_fd(), &raw mut message, 0) > 0);
-                let header = libc::CMSG_FIRSTHDR(&raw const message);
-                let mut fd: RawFd = -1;
-                std::ptr::copy_nonoverlapping(
-                    libc::CMSG_DATA(header),
-                    (&raw mut fd).cast::<u8>(),
-                    size_of::<RawFd>(),
-                );
-                StdUnixStream::from_raw_fd(fd)
-            }
-        };
         let theirs = Arc::new(theirs);
         let talk = |head: String| {
             let theirs = theirs.clone();
