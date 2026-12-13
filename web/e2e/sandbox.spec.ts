@@ -389,7 +389,11 @@ test('packages the model installs show how many, for what, and what was left out
               state: 'ok',
               dropped: [['evil: github:me/evil', 'a git repository']],
               lock: 'pnpm-lock.yaml was left out: it names a package that was',
-              installed: [['vitest', '4.1.0']],
+              // twice, as a reply saved before the server listed each once may have it
+              installed: [
+                ['vitest', '4.1.0'],
+                ['vitest', '4.1.0'],
+              ],
               count: 42,
               size: 18_874_368,
               path: '/work/node_modules',
@@ -426,7 +430,7 @@ test('packages the model installs show how many, for what, and what was left out
   await expect(ok.locator('summary small').first()).toHaveText('18.0 MB')
   await expect(ok.locator('.left-out')).toHaveText('1 left out')
   await ok.locator('summary').click()
-  await expect(ok.locator('.installed')).toHaveText('vitest 4.1.0')
+  await expect(ok.locator('.installed li')).toHaveText(['vitest 4.1.0', 'vitest 4.1.0'])
   await expect(ok).toContainText('The code finds them in /work/node_modules, installed with pnpm.')
   await expect(ok.locator('.dropped')).toHaveText('evil: github:me/evil: a git repository')
   await expect(ok).toContainText('The lockfile pnpm-lock.yaml was left out')

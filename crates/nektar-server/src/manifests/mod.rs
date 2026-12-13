@@ -145,6 +145,13 @@ impl Rebuilt {
     pub fn language(&self) -> Language {
         Language::of(self.installer)
     }
+
+    /// Each package asked for once, as it was first: one may be in two lists, or on two lines.
+    fn asked_once(mut self) -> Self {
+        let mut seen = std::collections::HashSet::new();
+        self.asked.retain(|(name, _)| seen.insert(name.clone()));
+        self
+    }
 }
 
 /// The manifest at `manifest`, a file in the turn's folder, rebuilt with its lockfile and its
@@ -155,7 +162,7 @@ pub fn read(manifest: &Path, origins: &Origins) -> Result<Rebuilt, String> {
         .and_then(|n| n.to_str())
         .unwrap_or_default();
     let project = manifest.parent().ok_or("The manifest has no folder.")?;
-    match name {
+    let rebuilt = match name {
         "package.json" => npm::read(project, origins),
         "deno.json" | "deno.jsonc" => deno::read(project, name, origins),
         "pyproject.toml" | "uv.lock" => python::read_project(project, origins),
@@ -165,7 +172,8 @@ pub fn read(manifest: &Path, origins: &Origins) -> Result<Rebuilt, String> {
             "{name} isn't a manifest that can be installed: give a package.json, deno.json, \
              pyproject.toml, uv.lock or requirements.txt."
         )),
-    }
+    };
+    rebuilt.map(Rebuilt::asked_once)
 }
 
 /// A list of packages for a script without a project, as a manifest of `language`'s, rebuilt
@@ -180,15 +188,14 @@ pub fn from_packages(language: Language, packages: &[String]) -> Result<Rebuilt,
     if packages.is_empty() {
         return Err("Name the packages to install.".to_owned());
     }
-    match language {
+    let rebuilt = match language {
         Language::Node => npm::from_packages(&packages),
         Language::Deno => deno::from_packages(&packages),
         Language::Python => python::from_packages(&packages),
-    }
+    };
+    rebuilt.map(Rebuilt::asked_once)
 }
 
-/// A file of the project's, read: none when it isn't there, an error when it is too large or
-/// can't be read.
 /// Whether a lockfile's `text` says nothing: blank, or comments alone.
 fn blank(text: &str) -> bool {
     text.lines().map(str::trim).all(|line| {
@@ -196,6 +203,8 @@ fn blank(text: &str) -> bool {
     })
 }
 
+/// A file of the project's, read: none when it isn't there, an error when it is too large or
+/// can't be read.
 fn read_file(path: &Path) -> Result<Option<String>, String> {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
@@ -334,6 +343,22 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn a_package_asked_for_twice_is_listed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("package.json");
+        fs::write(
+            &manifest,
+            r#"{"dependencies": {"left-pad": "^1"}, "devDependencies": {"left-pad": "^1.1"}}"#,
+        )
+        .unwrap();
+        let rebuilt = read(&manifest, &Origins::of(&Registries::default())).unwrap();
+        assert_eq!(rebuilt.asked, [("left-pad".to_owned(), "^1".to_owned())]);
+        let listed = ["nektar-hello==1.0".to_owned(), "nektar-hello>=1".to_owned()];
+        let rebuilt = from_packages(Language::Python, &listed).unwrap();
+        assert_eq!(rebuilt.asked.len(), 1, "{:?}", rebuilt.asked);
+    }
 
     #[test]
     fn globs_match_parts_and_depths() {

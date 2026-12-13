@@ -56,7 +56,7 @@
     {/if}
     {#if step.installed?.length}
       <ul class="installed">
-        {#each step.installed as [name, version] (name)}
+        {#each step.installed as [name, version], i (`${i} ${name}`)}
           <li><b>{name}</b> {version}</li>
         {/each}
       </ul>
