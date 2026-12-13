@@ -50,8 +50,9 @@ jobs:
           node-version: 26
 
       # uv: the stand-in podman installs Python packages with it in the Rust and browser tests,
-      # which fail without it
-      - uses: astral-sh/setup-uv@v10
+      # which fail without it (the browser tests skip those). setup-uv tags no major version past
+      # v7: a full one is named.
+      - uses: astral-sh/setup-uv@v10.4.2
 
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
@@ -107,6 +108,8 @@ jobs:
           node-version: 26
       - name: Install the page's packages
         run: pnpm --dir web install --frozen-lockfile
+      # for the stand-in podman's Python packages, as in the checks
+      - uses: astral-sh/setup-uv@v10.4.2
 
       - uses: actions/download-artifact@v8
         with:
@@ -157,6 +160,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 26
+      # for the stand-in podman's Python packages, as in the checks
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Install Rust, with LLVM's coverage tools
         run: rustup toolchain install stable --profile minimal --component llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
