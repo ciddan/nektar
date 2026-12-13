@@ -47,7 +47,7 @@
   /** the section the address opens, once it's there */
   const open = $derived(sections.find((s) => s.id === route.section))
 
-  // what the tiles show; a sandbox Advanced tool calling wants is built as Settings opens, since
+  // what the tiles show; a sandbox Running code wants is built as Settings opens, since
   // a new Nektar can want an image of a new tag
   onMount(() => {
     void loadServe()

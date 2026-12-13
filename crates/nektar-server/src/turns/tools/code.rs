@@ -14,8 +14,7 @@ use crate::turns::request::{UsedSkill, cut, size_text};
 use crate::turns::steps::{RunStep, State, Step};
 
 /// How many times one answer may run code, and how much of what a run prints the model is
-/// given: Settings' "Runs in one answer" and "Output the model reads", under Advanced tool
-/// calling. Each run's output is kept as the model was given it, on the reply's step.
+/// given: Settings' "Runs in one answer" and "Output the model reads", under Running code. Each run's output is kept as the model was given it, on the reply's step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CodeLimits {
     /// the runs in one answer, and the rounds they add

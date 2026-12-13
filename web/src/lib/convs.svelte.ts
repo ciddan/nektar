@@ -64,7 +64,7 @@ export interface Doc {
 }
 
 /** A file the user attached, its bytes unchanged, kept beside what the model is sent (the scaled
- * picture, the document's text) while "Advanced tool calling" is on. */
+ * picture, the document's text) while "Running code" is on. */
 export interface Original {
   hash: string
   mime: string

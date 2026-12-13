@@ -246,6 +246,7 @@ export async function startBackend(
     registry = '',
     registryCa = '',
     builtinSkills = false,
+    podman = false,
   } = {},
 ): Promise<Backend> {
   const { modelList, modelsDir } = writeCatalog(dir)
@@ -264,8 +265,8 @@ export async function startBackend(
   env.NEKTAR_HF_URL = hfUrl || 'http://127.0.0.1:9'
   // nor the real DuckDuckGo: the stand-in FLM answers with its bot check
   env.NEKTAR_DUCKDUCKGO = flmUrl + '/duckduckgo'
-  // nor the machine's own Podman
-  env.NEKTAR_PODMAN = fakePodman(dir)
+  // nor the machine's own Podman: the stand-in, or none
+  env.NEKTAR_PODMAN = podman ? fakePodman(dir) : ''
   // nor the real package registries: the stand-in's, or port 9, where nothing answers
   const registries = registry || 'https://127.0.0.1:9'
   env.NEKTAR_NPM_REGISTRY = registries + '/npm/'

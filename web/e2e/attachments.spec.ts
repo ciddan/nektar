@@ -12,9 +12,11 @@ import {
   png,
   savedMessages,
   send,
+  storeRequest,
 } from './helpers'
 
-const documentPicker = "input[type=file][accept*='.pdf']"
+// any file while Running code is on, as it is by default; documents only while it's off
+const documentPicker = "input[type=file][multiple]:not([accept='image/*'])"
 const imagePicker = "input[type=file][accept='image/*']"
 
 /** WordprocessingML: a paragraph, and a table cell holding one */
@@ -39,8 +41,11 @@ test('a document goes with the message', async ({ page, app, flm }) => {
   expect(text).toMatch(/Read the document and tell me what it is about\.$/)
 })
 
-test('an unreadable document is refused with a reason', async ({ page, app }) => {
-  await chooseModel(app, TEXT_MODEL)
+test('with Running code off, an unreadable document is refused with a reason', async ({
+  page,
+  app,
+}) => {
+  await storeRequest(app, '/settings', 'PUT', { model: TEXT_MODEL, advancedTools: false })
   await page.goto(app)
   await page.locator(documentPicker).setInputFiles({
     name: 'old.doc',
@@ -49,7 +54,7 @@ test('an unreadable document is refused with a reason', async ({ page, app }) =>
   })
   await expect(page.locator('.hint')).toContainText('save it as .docx or PDF')
   await expect(page.locator('.hint')).toContainText(
-    'With advanced tool calling on, code could open it.',
+    'With Running code on in Settings, code could open it.',
   )
   await expect(page.locator('.cchip', { hasText: 'old.doc' })).toHaveCount(0, { timeout: 8000 })
 })

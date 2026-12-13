@@ -101,7 +101,7 @@ fn not_allowed(host: &str, own: &[String]) -> String {
     let last = allowed.pop().unwrap_or_default();
     format!(
         "{host} isn't a host repositories can be cloned from: only {} and {last}. The user can \
-         add their own git hosts in Settings, under Advanced tool calling.",
+         add their own git hosts in Settings, under Running code.",
         allowed.join(", ")
     )
 }
@@ -726,7 +726,7 @@ mod tests {
             refused,
             "10.1.2.3 isn't a host repositories can be cloned from: only github.com, gitlab.com, \
              git.home.arpa, nas.tail1234.ts.net:3000 and 192.168.1.10:3000. The user can add \
-             their own git hosts in Settings, under Advanced tool calling."
+             their own git hosts in Settings, under Running code."
         );
         let none = source("https://example.com/a/b", &[]).unwrap_err();
         assert!(none.contains("only github.com and gitlab.com."), "{none}");

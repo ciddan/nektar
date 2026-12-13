@@ -1,9 +1,9 @@
 <script lang="ts">
-  // Settings' "Advanced tool calling": the switch, and the sandbox the model runs code in:
+  // Settings' "Running code": the switch, and the sandbox the model runs code in:
   // whether Podman and the image are there, the image's build as it goes, and what it has. And
   // the user's own git hosts, which the server may clone repositories from for the code.
   // Settings loads the sandbox's state, and builds it if it's wanted, as it opens.
-  import { buildSandbox, loadSandbox, sandbox, sandboxState, turnAdvancedTools } from './sandbox.svelte'
+  import { buildSandbox, codeOn, loadSandbox, sandbox, sandboxState, turnAdvancedTools } from './sandbox.svelte'
   import { hostsFrom, whyNoMatch } from './git-hosts'
   import { CODE_OUTPUT, CODE_RUNS, settings, within } from './settings.svelte'
   import Switch from './Switch.svelte'
@@ -29,12 +29,12 @@
 </script>
 
 <div class="card form" id="advanced-tools">
-  <h2 class="h2">Advanced tool calling</h2>
+  <h2 class="h2">Running code</h2>
   <label class="row">
     <Switch
-      on={settings.advancedTools}
-      label={settings.advancedTools ? 'Turn off advanced tool calling' : 'Turn on advanced tool calling'}
-      disabled={!settings.advancedTools && status?.podman === false}
+      on={codeOn()}
+      label={codeOn() ? 'Turn off running code' : 'Turn on running code'}
+      disabled={status?.podman === false}
       onchange={turnAdvancedTools}
     />
     <span>Let the model run code in a sandbox</span>
@@ -48,7 +48,7 @@
   {#if status && !status.image && !status.building}
     <p class="sub" style="margin:0">
       {status.podman
-        ? 'Turning it on builds the sandbox the first time, which downloads about 300 MB and takes about 1 GB on disk.'
+        ? 'The sandbox is built when it’s first needed, which downloads about 300 MB and takes about 1 GB on disk.'
         : 'The sandbox runs in Podman: install it (sudo dnf install podman, or sudo pacman -S podman), then check again.'}
     </p>
   {/if}

@@ -79,14 +79,18 @@ function webSearch(): Section | null {
 function advancedTools(): Section {
   const shown = sandboxState()
   let health: Health = 'off'
-  if (settings.advancedTools && shown.ok) health = 'ok'
-  else if (settings.advancedTools && !sandbox.status?.building) health = 'problem'
+  let text = shown.text
+  if (!settings.advancedTools) text = 'Off'
+  // on by default: without Podman, off rather than a problem
+  else if (sandbox.status?.podman === false) text = 'Needs Podman'
+  else if (shown.ok) health = 'ok'
+  else if (!sandbox.status?.building) health = 'problem'
   return {
     id: 'advanced-tools',
     group: 'Tools',
-    title: 'Advanced tool calling',
+    title: 'Running code',
     health,
-    text: settings.advancedTools ? shown.text : 'Off',
+    text,
     detail: `${nf(settings.codeRuns)} runs an answer · ${nf(settings.codeOutput)} characters a run`,
   }
 }

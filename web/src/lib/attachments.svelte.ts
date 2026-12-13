@@ -1,13 +1,14 @@
 // What the user has attached to the message they are writing: pictures and documents, both read
 // here in the page (documents.ts). Both go with the next message sent. They are part of the open
 // chat's draft (drafts.svelte.ts); one still being read when another chat is opened lands in the
-// draft it was attached to. While "Advanced tool calling" is on, each file's original is kept
+// draft it was attached to. While "Running code" is on, each file's original is kept
 // too, its bytes unchanged, for the sandbox and to save again; the model is never sent it. A file
 // the page can't read (an archive, a spreadsheet...) is then attached for code alone.
 import type { Doc, Msg, StoredFile } from './convs.svelte'
 import { readDocument } from './documents'
 import { attachmentId, composer, type Draft, type PendingDoc } from './drafts.svelte'
 import { engine, readsImages, refresh } from './engine.svelte'
+import { codeOn } from './sandbox.svelte'
 import { settings } from './settings.svelte'
 import { MAX_ORIGINAL, uploadOriginal, uploadPicture } from './store-api'
 import { byteSize } from './util'
@@ -47,10 +48,10 @@ async function readImage(file: File): Promise<Blob> {
   })
 }
 
-/** The file as it is, kept in the store while "Advanced tool calling" is on; none if it is off,
+/** The file as it is, kept in the store while "Running code" is on; none if it is off,
  * or the file too large or not kept, which `say` reports. */
 async function keepOriginal(file: File, say: (message: string) => void) {
-  if (!settings.advancedTools) return undefined
+  if (!codeOn()) return undefined
   if (file.size > MAX_ORIGINAL) {
     say(`${file.name} is too large to keep as it is (at most ${MAX_ORIGINAL >> 20} MB).`)
     return undefined
@@ -151,14 +152,18 @@ export async function addDocs(files: File[], say: (message: string) => void) {
         }
         d.state = 'failed'
         d.note = why
-        say(
-          `Couldn't read ${file.name}: ${why}` +
-            (settings.advancedTools ? '' : '. With advanced tool calling on, code could open it.'),
-        )
+        say(`Couldn't read ${file.name}: ${why}${codeCould()}`)
         setTimeout(() => remove(id, draft), 5000)
       }
     }),
   )
+}
+
+/** What would let code open a file the page can't read, when code can't now. */
+function codeCould() {
+  if (codeOn()) return ''
+  if (settings.advancedTools) return '. With Podman installed, code could open it.'
+  return '. With Running code on in Settings, code could open it.'
 }
 
 /** Files dropped or pasted: pictures as pictures, anything else as a document. */

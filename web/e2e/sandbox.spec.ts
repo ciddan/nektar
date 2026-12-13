@@ -1,4 +1,4 @@
-// Settings' "Advanced tool calling" builds the sandbox when it is on and the image isn't
+// Settings' "Running code" builds the sandbox when it is on and the image isn't
 // there, and shows the build as it goes. The server's podman is the stand-in
 // (crates/nektar-server/tests/fake-podman), whose state the tests set.
 import { execFileSync } from 'node:child_process'
@@ -17,20 +17,19 @@ import {
   storeRequest,
 } from './helpers'
 
+test.use({ podman: true })
+
 /** the stand-in podman's state, for the backend the `app` fixture started */
 const state = (name: string) => join(podmanState(test.info().outputPath('backend')), name)
 
-test('turning advanced tool calling on builds the sandbox, and says what it has', async ({
+test('running code is on by default: Settings builds the sandbox, and says what it has', async ({
   page,
   app,
 }) => {
   writeFileSync(state('build-seconds'), '2')
   await page.goto(app + '/#settings/advanced-tools')
   const card = page.locator('#advanced-tools')
-  await expect(card.locator('.status')).toHaveText('Not built yet')
-  await expect(card).toContainText('downloads about 300 MB and takes about 1 GB on disk')
-
-  await card.getByRole('switch', { name: 'Turn on advanced tool calling' }).click()
+  await expect(card.getByRole('switch', { name: 'Turn off running code' })).toBeChecked()
   await expect(card.locator('.status')).toHaveText('Building the sandbox…')
   await expect(card.getByLabel("The build's output")).toContainText('STEP 1/8')
 
@@ -44,7 +43,6 @@ test('a build that fails says why, and can be tried again', async ({ page, app }
   writeFileSync(state('fail-build'), '')
   await page.goto(app + '/#settings/advanced-tools')
   const card = page.locator('#advanced-tools')
-  await card.getByRole('switch', { name: 'Turn on advanced tool calling' }).click()
 
   await expect(card.locator('.status')).toHaveText('The build failed')
   await expect(card.getByLabel("The build's output")).toContainText('the fake build fails')
@@ -55,19 +53,19 @@ test('a build that fails says why, and can be tried again', async ({ page, app }
   await expect(card.getByRole('button', { name: 'Build again' })).toHaveCount(0)
 })
 
-test('with advanced tool calling on and no image, as after a new Nektar, Settings builds it', async ({
-  page,
-  app,
-}) => {
+test("turned off, the sandbox isn't built until it is turned on again", async ({ page, app }) => {
   writeFileSync(state('build-seconds'), '1')
-  await storeRequest(app, '/settings', 'PUT', { model: TEXT_MODEL, advancedTools: true })
+  await storeRequest(app, '/settings', 'PUT', { model: TEXT_MODEL, advancedTools: false })
   await page.goto(app + '/#settings/advanced-tools')
   const card = page.locator('#advanced-tools')
+  await expect(card.locator('.status')).toHaveText('Not built yet')
+  await expect(card).toContainText('downloads about 300 MB and takes about 1 GB on disk')
+  await card.getByRole('switch', { name: 'Turn on running code' }).click()
   await expect(card.locator('.status')).toHaveText('Building the sandbox…')
   await expect(card.locator('.status')).toHaveText('The sandbox is ready', { timeout: 10_000 })
 })
 
-/** The sandbox built, and Advanced tool calling on. */
+/** The sandbox built, and Running code on. */
 async function sandboxOn(app: string) {
   writeFileSync(state('image'), '')
   await storeRequest(app, '/settings', 'PUT', { model: TEXT_MODEL, advancedTools: true })

@@ -25,7 +25,8 @@ export interface Settings {
   monitorTab: 'overview' | 'profiling'
   /** the runner whose models the Models view shows, when there are two */
   modelsRunner: 'flm' | 'llama'
-  /** "Advanced tool calling": the originals of attached files are kept, for the sandbox */
+  /** "Running code": the model runs code in the sandbox, where Podman is installed, and the
+   * originals of attached files are kept for it. On unless turned off. */
   advancedTools: boolean
   /** the user's own git hosts, `host` or `host:port`, that the sandbox's repositories may be
    * cloned from besides GitHub and GitLab */
@@ -66,7 +67,7 @@ const DEFAULTS: Settings = {
   mascot: true,
   monitorTab: 'overview',
   modelsRunner: 'flm',
-  advancedTools: false,
+  advancedTools: true,
   gitHosts: [],
   codeRuns: CODE_RUNS.default,
   codeOutput: CODE_OUTPUT.default,

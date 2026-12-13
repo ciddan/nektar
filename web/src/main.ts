@@ -16,6 +16,7 @@ import App from './App.svelte'
 
 import { refreshConversations } from './lib/convs.svelte'
 import { loadPrompts } from './lib/prompts.svelte'
+import { loadSandbox } from './lib/sandbox.svelte'
 import { loadSettings, watchSettings } from './lib/settings.svelte'
 import { loadSkills } from './lib/skills.svelte'
 
@@ -24,6 +25,8 @@ const target = document.getElementById('app')!
 async function start() {
   try {
     await Promise.all([loadSettings(), loadPrompts(), loadSkills(), refreshConversations()])
+    // whether Podman is there, for what the composer takes: not waited for
+    void loadSandbox()
   } catch {
     const notice = document.createElement('p')
     notice.className = 'notice'

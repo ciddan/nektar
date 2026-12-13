@@ -5231,7 +5231,7 @@ async fn settings_build_the_sandbox_and_follow_the_build() {
     );
 }
 
-/// A server with the stand-in podman, its image built, and Settings' "Advanced tool calling" on.
+/// A server with the stand-in podman, its image built, and Settings' "Running code" on.
 async fn sandboxed(dir: &Path) -> Nektar {
     let nektar = nektar_with(Options {
         podman: Some(fake_podman(dir)),
@@ -5480,7 +5480,7 @@ impl Drop for GitHost {
     }
 }
 
-/// A server with the stand-in podman, its image built, Settings' "Advanced tool calling" on,
+/// A server with the stand-in podman, its image built, Settings' "Running code" on,
 /// and clones trusting the stand-in git host, of at most `clone_mb`, from GitHub, GitLab and
 /// the user's `own` hosts.
 async fn cloning(dir: &Path, host: &GitHost, clone_mb: u64, own: &[&str]) -> Nektar {
@@ -5730,8 +5730,7 @@ async fn only_public_https_repositories_on_the_allowed_hosts_and_within_the_limi
     assert_eq!(
         why[0],
         "example.com isn't a host repositories can be cloned from: only github.com, gitlab.com \
-         and localhost. The user can add their own git hosts in Settings, under Advanced tool \
-         calling."
+         and localhost. The user can add their own git hosts in Settings, under Running code."
     );
     assert_eq!(steps[0]["repo"], "https://example.com/me/tools");
     assert!(why[1].starts_with("127.0.0.1 isn't a host"), "{}", why[1]);
@@ -5974,7 +5973,7 @@ fn mounts_of(run: &str) -> Vec<(&str, &str)> {
         .collect()
 }
 
-/// A server with the stand-in podman, its image built, Settings' "Advanced tool calling" on,
+/// A server with the stand-in podman, its image built, Settings' "Running code" on,
 /// and packages installed from the stand-in `registry`, at most `packages_mb` a set.
 async fn installing(dir: &Path, registry: &Registry, packages_mb: u64) -> Nektar {
     let nektar = nektar_with(Options {

@@ -24,6 +24,7 @@
   import Mascot from './mascot/Mascot.svelte'
   import PictureJobs from './PictureJobs.svelte'
   import { enqueue } from './queue.svelte'
+  import { codeOn } from './sandbox.svelte'
   import { settings } from './settings.svelte'
   import { findSkill, usableSkills } from './skills.svelte'
 
@@ -242,7 +243,7 @@
           {/if}
           <button onclick={() => docPicker?.click()}>
             <Icon name="file" size="sm" />Attach a document<small
-              >{settings.advancedTools ? 'PDF, Word, text; any file for code' : 'PDF, Word, text'}</small
+              >{codeOn() ? 'PDF, Word, text; any file for code' : 'PDF, Word, text'}</small
             >
           </button>
           {#if engine.webOk}
@@ -316,10 +317,10 @@
 </div>
 
 <input type="file" accept="image/*" multiple hidden bind:this={imagePicker} onchange={(e) => picked(e, addImages)} />
-<!-- with advanced tool calling on, any file: one the page can't read is attached for code -->
+<!-- with Running code on, any file: one the page can't read is attached for code -->
 <input
   type="file"
-  accept={settings.advancedTools ? undefined : DOC_TYPES}
+  accept={codeOn() ? undefined : DOC_TYPES}
   multiple
   hidden
   bind:this={docPicker}

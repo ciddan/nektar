@@ -373,7 +373,7 @@ struct Stored {
     prompt: String,
     skills: Vec<Skill>,
     chosen: Option<Skill>,
-    /// Settings' "Advanced tool calling" is on
+    /// Settings' "Running code" is on
     advanced: bool,
     /// Settings' Auto-compaction: a turn summarizes the older messages first when the context
     /// is too full
@@ -572,7 +572,8 @@ fn stored_from(
     skills.retain(|skill| !off.contains(&skill.id.as_str()));
     let skills = request::usable(skills);
     let chosen = chosen.and_then(|id| skills.iter().find(|s| s.id == id).cloned());
-    let advanced = settings.get("advancedTools") == Some(&Value::Bool(true));
+    // "Running code": on unless turned off; without Podman there's no sandbox all the same
+    let advanced = settings.get("advancedTools") != Some(&Value::Bool(false));
     // on unless turned off
     let auto_compact = settings.get("autoCompact") != Some(&Value::Bool(false));
     let originals = if advanced {
@@ -605,7 +606,7 @@ fn stored_from(
     })
 }
 
-/// The sandbox, for a reply written anew with Advanced tool calling on, once it's built: with
+/// The sandbox, for a reply written anew with Running code on, once it's built: with
 /// the files attached, the conversation's repositories and packages, and the hosts the
 /// repositories may be cloned from. An image that isn't there is built, for a later reply.
 async fn sandbox_for(

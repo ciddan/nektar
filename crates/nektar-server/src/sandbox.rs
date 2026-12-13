@@ -1,4 +1,4 @@
-//! The sandbox where the chat's model runs code, with Settings' "Advanced tool calling" on
+//! The sandbox where the chat's model runs code, with Settings' "Running code" on
 //! (plans/sandbox.md).
 //!
 //! Each run is a Podman container of its own, from the image deploy/sandbox describes, which
@@ -371,7 +371,7 @@ impl Sandbox {
 
     /// Whether code can run, as for `ready`; when it can't only because the image isn't built,
     /// a build is started. A new Nektar can want an image of a new tag, which nothing else would
-    /// build for those who turned Advanced tool calling on before. A build that failed isn't
+    /// build for those who turned Running code on before. A build that failed isn't
     /// tried again here: Settings says why, and builds it again when asked.
     pub async fn ready_or_build(self: &std::sync::Arc<Self>) -> bool {
         if self.ready().await {

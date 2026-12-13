@@ -1,6 +1,6 @@
 // The sandbox where the model runs code, as Settings shows it (sandbox.rs on the server): Podman,
-// the image, and the image's build, which "Advanced tool calling" starts when it is on and the
-// image isn't there.
+// the image, and the image's build, which "Running code" starts when it is on and the image isn't
+// there.
 import * as api from './api'
 import { settings } from './settings.svelte'
 
@@ -27,6 +27,10 @@ export async function loadSandbox() {
   if (sandbox.status?.building) following = setTimeout(loadSandbox, FOLLOW_EVERY)
 }
 
+/** Whether the model can run code: the setting is on, as it is by default, and Podman isn't
+ * known to be missing. Asked before the server answers, the setting alone. */
+export const codeOn = () => settings.advancedTools && sandbox.status?.podman !== false
+
 /** Where the sandbox stands, in words; `ok` once it can run code. */
 export function sandboxState(): { ok: boolean; text: string } {
   const status = sandbox.status
@@ -49,14 +53,14 @@ export async function buildSandbox() {
   await loadSandbox()
 }
 
-/** Turns "Advanced tool calling" on or off; on, the image is built if it isn't there. */
+/** Turns "Running code" on or off; on, the image is built if it isn't there. */
 export async function turnAdvancedTools(on: boolean) {
   settings.advancedTools = on
   if (on) await buildIfWanted()
 }
 
 /**
- * Builds the image when "Advanced tool calling" is on and the image isn't there: as it is
+ * Builds the image when "Running code" is on and the image isn't there: as it is
  * turned on, and as Settings opens, since a new Nektar can want an image of a new tag. A build
  * that failed is built again only when asked.
  */

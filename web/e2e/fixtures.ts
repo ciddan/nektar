@@ -48,6 +48,9 @@ interface Fixtures {
   /** the memory of an NVIDIA card the backends have, in bytes, through the stand-in NVML
    * library (0: none, only the stand-in amdgpu GPU) */
   nvidiaMemory: number
+  /** the backend has the stand-in Podman, so the model can run code, as it can by default
+   * where Podman is installed; without it, a test's requests are those it makes */
+  podman: boolean
   /** the stand-in OpenAI-compatible API's address, for Settings to set up */
   remoteApi: string
 }
@@ -57,6 +60,7 @@ export const test = base.extend<Fixtures>({
   hfBreakAfter: [0, { option: true }],
   hfPace: [0, { option: true }],
   nvidiaMemory: [0, { option: true }],
+  podman: [false, { option: true }],
 
   hf: async ({ hfBreakAfter, hfPace }, use, testInfo) => {
     const root = testInfo.outputPath('hf')
@@ -81,8 +85,11 @@ export const test = base.extend<Fixtures>({
     await flm.stop()
   },
 
-  app: async ({ flm, nvidiaMemory }, use, testInfo) => {
-    const backend = await startBackend(flm.url, testInfo.outputPath('backend'), { nvidiaMemory })
+  app: async ({ flm, nvidiaMemory, podman }, use, testInfo) => {
+    const backend = await startBackend(flm.url, testInfo.outputPath('backend'), {
+      nvidiaMemory,
+      podman,
+    })
     await use(backend.url)
     await backend.stop()
   },
@@ -103,7 +110,9 @@ export const test = base.extend<Fixtures>({
 
   appWithRegistry: async ({ flm }, use, testInfo) => {
     const registry = await startRegistry(testInfo.outputPath('registry'))
+    // for the sandbox, which installs packages from it
     const backend = await startBackend(flm.url, testInfo.outputPath('backend'), {
+      podman: true,
       registry: registry.url,
       registryCa: registry.ca,
     })

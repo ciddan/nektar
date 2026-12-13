@@ -1,6 +1,6 @@
 # Running code in a sandbox
 
-With Settings → Advanced tool calling on, the chat's model can run Python, JavaScript or TypeScript
+With Settings → Running code on, as it is by default where Podman is installed, the chat's model can run Python, JavaScript or TypeScript
 (with Node, bun or Deno), or a shell script, to read what was attached (a picture's metadata, a
 spreadsheet, a PDF's tables), calculate, or check code. Each run is a Podman container of its own,
 from the image `deploy/sandbox/` describes: no network, a read-only system, no capabilities, at most
@@ -48,7 +48,7 @@ step for it: "Cloned owner/repo at abc1234, 4.2 MB", or why it couldn't.
 What it clones is kept to little:
 
 - https URLs only, on github.com, gitlab.com, or a git host of the user's own that Settings →
-  Advanced tool calling lists, one a line, as `host` or `host:port` (a name or an address). One
+  Running code lists, one a line, as `host` or `host:port` (a name or an address). One
   listed with a port is that port alone, 443 included; one without a port is the host on any. Anything else is refused before anything is asked of the
   network, and the model is told which hosts it may use. Nothing on the user's network is allowed
   unless it is listed: a git server there that lets anyone clone (a NAS's, a Gitea) shouldn't be

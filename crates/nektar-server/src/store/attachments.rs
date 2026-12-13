@@ -19,7 +19,7 @@ use crate::preview;
 pub(super) const ABANDONED_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The file the user attached, its bytes unchanged, kept beside what the model is sent (the
-/// scaled picture, the document's text) when Settings' "Advanced tool calling" is on.
+/// scaled picture, the document's text) when Settings' "Running code" is on.
 #[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]
 pub struct Original {
     pub hash: String,

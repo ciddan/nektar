@@ -1,10 +1,12 @@
-// "Advanced tool calling" keeps the original of each file attached, beside what the model reads,
+// "Running code" keeps the original of each file attached, beside what the model reads,
 // and the message offers it to save again.
 import { readFile } from 'node:fs/promises'
 import { expect, test } from './fixtures'
-import { VISION_MODEL, chooseModel, png, savedMessages, send, storeRequest } from './helpers'
+import { VISION_MODEL, png, savedMessages, send, storeRequest } from './helpers'
 
-// any file while advanced tool calling is on, so no `accept` to find it by
+test.use({ podman: true })
+
+// any file while Running code is on, so no `accept` to find it by
 const documentPicker = 'input[type=file]:not([accept])'
 const imagePicker = "input[type=file][accept='image/*']"
 
@@ -83,8 +85,8 @@ test('the originals are kept through a reload, never sent, and saved from the me
   ])
 })
 
-test('with advanced tool calling off, no original is kept', async ({ page, app }) => {
-  await chooseModel(app, VISION_MODEL)
+test('with Running code off, no original is kept', async ({ page, app }) => {
+  await storeRequest(app, '/settings', 'PUT', { model: VISION_MODEL, advancedTools: false })
   const uploads: string[] = []
   page.on('request', (request) => uploads.push(new URL(request.url()).pathname))
   await page.goto(app)
@@ -103,12 +105,13 @@ test('with advanced tool calling off, no original is kept', async ({ page, app }
   expect(uploads).not.toContain('/store/files')
 })
 
-test('the setting is switched in Settings and kept', async ({ page, app }) => {
+test('the setting is on by default, switched off in Settings and kept', async ({ page, app }) => {
   await page.goto(app + '/#settings/advanced-tools')
-  const toggle = page.getByRole('switch', { name: 'Turn on advanced tool calling' })
+  const toggle = page.getByRole('switch', { name: 'Turn off running code' })
+  await expect(toggle).toBeChecked()
   await toggle.click()
-  await expect(page.getByRole('switch', { name: 'Turn off advanced tool calling' })).toBeChecked()
+  await expect(page.getByRole('switch', { name: 'Turn on running code' })).not.toBeChecked()
   await expect
     .poll(async () => (await (await storeRequest(app, '/settings')).json()).advancedTools)
-    .toBe(true)
+    .toBe(false)
 })

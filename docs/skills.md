@@ -89,7 +89,7 @@ into the server; their files are kept in `builtin-skills/` in the data folder, b
 
 **Skill authoring** writes a new skill, or changes one you have, and delivers it as a zip you
 add with Import: the model never adds a skill to the library itself, so you read it first. It
-needs the sandbox (Advanced tool calling), where it writes the skill's instructions and files
+needs the sandbox (Settings → Running code), where it writes the skill's instructions and files
 and runs `package_skill.py`, which checks the skill as Import would and writes the zip to the
 answer's files. For a skill that runs a ComfyUI workflow it reads `comfyui.md`, which says how
 node titles name the workflow's slots, and looks each node up with `comfy_nodes`.
