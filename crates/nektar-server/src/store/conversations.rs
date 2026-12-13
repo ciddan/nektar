@@ -751,10 +751,14 @@ impl Store {
             "UPDATE conversations SET leaf_id = ?1 WHERE id = ?2 AND leaf_id = ?3",
             params![parent, id, message],
         )?;
-        // a queue that followed it follows its parent
+        // a queue that followed it follows its parent; an edit of it goes with it
         tx.execute(
             "UPDATE queued SET after_id = ?1 WHERE conversation_id = ?2 AND after_id = ?3",
             params![parent, id, message],
+        )?;
+        tx.execute(
+            "DELETE FROM queued WHERE conversation_id = ?1 AND edits_id = ?2",
+            params![id, message],
         )?;
         let old_images = Self::message_attachments(&tx, id, Some(message))?;
         tx.execute(

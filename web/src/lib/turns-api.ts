@@ -168,6 +168,8 @@ export interface QueuedMsg extends Pick<Msg, 'images' | 'docs' | 'files'> {
   conversation: string
   /** the message it follows; null for a chat's first */
   after: string | null
+  /** the question it is a new version of, when it is an edit: it goes beside that question */
+  edits?: string | null
   created: number
   /** it waits for the user to resume its queue */
   held: boolean

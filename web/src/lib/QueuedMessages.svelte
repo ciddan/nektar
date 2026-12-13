@@ -1,7 +1,9 @@
 <script lang="ts">
   // The open chat's queued messages on the shown branch, under its last message: each as a faded
-  // question, with Send (now, alone), Edit (back into the message box) and Remove. A queue held
-  // after its reply was stopped, or failed, or the server restarted, waits for Resume.
+  // question, with Send (now, alone), Edit (back into the message box) and Remove. A queued edit
+  // says which question it is a new version of, and goes back into that question's box. A queue
+  // held after its reply was stopped, or failed, or the server restarted, waits for Resume.
+  import { store } from './convs.svelte'
   import { composer } from './drafts.svelte'
   import Icon from './Icon.svelte'
   import { resumeQueue, sendNow, shownQueue, unqueue } from './queue.svelte'
@@ -15,13 +17,27 @@
   const boxEmpty = $derived(
     !composer.draft.text.trim() && !composer.draft.images.length && !composer.draft.docs.length,
   )
+
+  /** The start of the question a queued edit is a new version of, where the chat shows it. */
+  function edited(id: string | null | undefined): string | null {
+    const m = id ? store.cur?.messages.find((n) => n.id === id) : undefined
+    if (!m) return null
+    const text = m.content.trim().replace(/\s+/g, ' ')
+    return text.length > 48 ? text.slice(0, 46) + '…' : text || 'a question'
+  }
 </script>
 
 {#if shown.length}
   <section class="queued" aria-label="Queued messages">
     {#each shown as q (q.id)}
       {@const skill = findSkill(q.skill)}
+      {@const replaces = edited(q.edits)}
       <div class="queued__turn">
+        {#if q.edits}
+          <span class="queued__edits">
+            <Icon name="edit" size="xs" />{replaces ? `New version of “${replaces}”` : 'New version of a question'}
+          </span>
+        {/if}
         <div class="queued__msg">
           {#if q.docs?.length || skill}
             <div class="queued__chips">
@@ -43,12 +59,21 @@
           <button class="btn-icon" title="Send it now" disabled={q.ahead} onclick={() => sendNow(q)}
             ><Icon name="up" size="sm" /></button
           >
-          <button
-            class="btn-icon"
-            title={boxEmpty ? 'Edit: back into the message box' : 'Empty the message box to edit it'}
-            disabled={!boxEmpty || q.ahead}
-            onclick={() => unqueue(q, true)}><Icon name="edit" size="sm" /></button
-          >
+          {#if replaces}
+            <button
+              class="btn-icon"
+              title="Edit: back into its question's box"
+              disabled={q.ahead}
+              onclick={() => unqueue(q, true)}><Icon name="edit" size="sm" /></button
+            >
+          {:else}
+            <button
+              class="btn-icon"
+              title={boxEmpty ? 'Edit: back into the message box' : 'Empty the message box to edit it'}
+              disabled={!boxEmpty || q.ahead}
+              onclick={() => unqueue(q, true)}><Icon name="edit" size="sm" /></button
+            >
+          {/if}
           <button class="btn-icon" title="Remove it" disabled={q.ahead} onclick={() => unqueue(q, false)}
             ><Icon name="trash" size="sm" /></button
           >
@@ -127,6 +152,17 @@
   .queued__actions :global(.btn-icon) {
     width: 32px;
     height: 32px;
+  }
+  .queued__edits {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 85%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--ink-muted);
   }
   .queued__state {
     margin-right: 6px;

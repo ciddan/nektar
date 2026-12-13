@@ -6329,6 +6329,45 @@ async fn send_stops_the_reply_being_written_and_goes_first() {
 }
 
 #[tokio::test]
+async fn a_queued_edit_is_sent_beside_the_question_it_edits_and_the_rest_follow_it() {
+    let nektar = nektar().await;
+    nektar.flm.set_delay(Duration::from_millis(5));
+    let turn = start_turn(&nektar, "chat", "q1", "r1").await;
+    let edit = json!({
+        "conversation": {"id": "chat", "title": "Queue", "created": 1, "updated": 1, "promptId": null},
+        "message": {
+            "id": "e1", "after": "r1", "edits": "q1", "content": "Fast, please", "skill": null,
+            "settings": {"model": "qwen3:0.6b"},
+        },
+    });
+    let queued = call(&nektar, "POST", "/queue", Some(edit), &PAGE).await;
+    assert_eq!(queued.status, 200, "{}", queued.text());
+    assert_eq!(queued.json()["edits"], "q1");
+    assert_eq!(enqueue(&nektar, "chat", "n1", Some("r1")).await.status, 200);
+
+    let events = followed(&nektar, &turn).await;
+    let next = next_of(&events).expect("the edit runs next");
+    assert_eq!(next["question"]["id"], "e1");
+    assert_eq!(next["question"]["parent"], Value::Null);
+    assert_eq!(next["question"]["content"], "Fast, please");
+    let r_e1 = next["reply"]["id"].as_str().unwrap().to_owned();
+
+    let events = followed(&nektar, next["turn"].as_str().unwrap()).await;
+    let next = next_of(&events).expect("the message queued after it runs next");
+    assert_eq!(next["question"]["id"], "n1");
+    assert_eq!(next["question"]["parent"], r_e1.as_str());
+    followed(&nektar, next["turn"].as_str().unwrap()).await;
+    all_quiet(&nektar).await;
+    // both versions of the question are kept, and the chat shows the new one
+    let detail = call(&nektar, "GET", "/store/conversations/chat", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(detail["leaf"], next["reply"]["id"]);
+    let r1 = finished_reply(&nektar, "chat", "r1").await;
+    assert_eq!(r1["parent"], "q1");
+}
+
+#[tokio::test]
 async fn a_message_queued_while_nothing_runs_is_sent_at_once_and_a_queue_is_checked() {
     let nektar = nektar().await;
     let plain = [("Content-Type", "application/json")];

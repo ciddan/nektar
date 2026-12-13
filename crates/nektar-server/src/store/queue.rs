@@ -1,7 +1,9 @@
 //! Messages queued while Nektar answers: each waits in its branch's queue, after the message it
 //! follows, until the runner is free (turns/queue.rs sends them). A branch's queue is held after
 //! its reply was stopped or failed, and every queue after a restart, until the user resumes it;
-//! a message the user sends now goes ahead of the rest.
+//! a message the user sends now goes ahead of the rest. A queued edit is sent as a new version of
+//! the question it edits, beside it, rather than at the end of its branch; it waits in the queue of
+//! the branch it was written on all the same.
 
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -26,6 +28,9 @@ pub struct Queued {
     /// the message it follows; none for a chat's first
     #[serde(default)]
     pub after: Option<String>,
+    /// the question it is a new version of, when it is an edit: it goes beside that question
+    #[serde(default)]
+    pub edits: Option<String>,
     /// when it was queued, in milliseconds; set by the store
     #[serde(default)]
     pub created: i64,
@@ -64,7 +69,7 @@ pub struct Started {
     pub answer: Message,
 }
 
-const COLUMNS: &str = "id, conversation_id, after_id, created, held, ahead, body";
+const COLUMNS: &str = "id, conversation_id, after_id, created, held, ahead, body, edits_id";
 const ORDER: &str = "ORDER BY ahead DESC, created, id";
 
 fn queued(row: &Row<'_>) -> rusqlite::Result<(Queued, String)> {
@@ -73,6 +78,7 @@ fn queued(row: &Row<'_>) -> rusqlite::Result<(Queued, String)> {
         id: row.get(0)?,
         conversation: row.get(1)?,
         after: row.get(2)?,
+        edits: row.get(7)?,
         created: row.get(3)?,
         held: row.get(4)?,
         ahead: ahead > 0,
@@ -105,6 +111,22 @@ fn end_from(messages: &[Message], from: &str) -> String {
         end = next.id.clone();
     }
     end
+}
+
+/// A queued edit's question: saved in `conversation`, and a question, not a reply.
+fn check_edited(db: &Connection, conversation: &str, edits: &str) -> Result<()> {
+    let role: Option<String> = db
+        .query_row(
+            "SELECT role FROM messages WHERE conversation_id = ?1 AND id = ?2",
+            params![conversation, edits],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match role.as_deref() {
+        None => Err(Error::Missing("The message it edits was not found.")),
+        Some("user") => Ok(()),
+        Some(_) => Err(Error::Invalid("Only a question is sent again.")),
+    }
 }
 
 impl Store {
@@ -154,6 +176,9 @@ impl Store {
         {
             return Err(Error::Missing("The message it follows was not found."));
         }
+        if let Some(edits) = &item.edits {
+            check_edited(&tx, id, edits)?;
+        }
         let taken: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM queued WHERE id = ?1)
                  OR EXISTS(SELECT 1 FROM messages WHERE conversation_id = ?2 AND id = ?1)",
@@ -179,15 +204,16 @@ impl Store {
             body: item.body.clone(),
         };
         tx.execute(
-            "INSERT INTO queued (id, conversation_id, after_id, created, held, body)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO queued (id, conversation_id, after_id, created, held, body, edits_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 item.id,
                 id,
                 item.after,
                 item.created,
                 item.held,
-                serde_json::to_string(&kept)?
+                serde_json::to_string(&kept)?,
+                item.edits
             ],
         )?;
         let mut name = tx.prepare(
@@ -283,9 +309,9 @@ impl Store {
         Ok(())
     }
 
-    /// Sends queued message `id`: the question goes at the end of the branch it follows, with the
-    /// reply `answer` makes of it, and the conversation shows them if it showed that branch. The
-    /// rest of its queue follows the reply from now on.
+    /// Sends queued message `id`: the question goes at the end of the branch it follows, or beside
+    /// the question it edits, with the reply `answer` makes of it; the conversation shows them if
+    /// it showed that branch. The rest of its queue follows the reply from now on.
     pub fn start_queued(
         &self,
         id: &str,
@@ -304,9 +330,25 @@ impl Store {
         let item = filled(item)?;
         let (entry, messages) = self.conversation(&item.conversation)?;
         let on = |id: &String| messages.iter().any(|m| &m.id == id);
-        let parent = match item.after.as_ref().filter(|after| on(after)) {
+        // the end of the branch it was queued on, which the conversation may show
+        let end = match item.after.as_ref().filter(|after| on(after)) {
             Some(after) => Some(end_from(&messages, after)),
             None => entry.leaf.clone().filter(on),
+        };
+        let mut body = item.body;
+        let parent = match &item.edits {
+            None => end.clone(),
+            Some(edits) => {
+                let edited = messages
+                    .iter()
+                    .find(|m| &m.id == edits)
+                    .ok_or(Error::Missing("The message it edits was not found."))?;
+                // a summary of what came before it stands in for that here too
+                if let Some(summary) = edited.body.get("summary") {
+                    body.insert("summary".into(), summary.clone());
+                }
+                edited.parent.clone()
+            }
         };
         let parent_created = parent
             .as_ref()
@@ -318,7 +360,7 @@ impl Store {
             created: now_ms().max(parent_created + 1),
             role: Role::User,
             content: item.content,
-            body: item.body,
+            body,
         };
         let answer = answer(&question);
 
@@ -329,7 +371,7 @@ impl Store {
         tx.execute(
             "UPDATE conversations SET leaf_id = ?1
              WHERE id = ?2 AND (leaf_id IS ?3 OR leaf_id IS NULL)",
-            params![answer.id, item.conversation, parent],
+            params![answer.id, item.conversation, end],
         )?;
         tx.execute("DELETE FROM queued WHERE id = ?1", [&item.id])?;
         tx.execute(
@@ -365,6 +407,7 @@ mod tests {
             id: id.into(),
             conversation: String::new(),
             after: after.map(str::to_owned),
+            edits: None,
             created: 0,
             held: false,
             ahead: false,
@@ -562,6 +605,64 @@ mod tests {
             .unwrap();
         assert!(store.queued("a").unwrap().iter().all(|q| q.held));
         assert_eq!(store.clear_queue("a", Some("rx2")).unwrap(), 2);
+    }
+
+    #[test]
+    fn a_queued_edit_goes_beside_the_question_it_edits_and_the_rest_follow_its_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        answered(&store, "a");
+        let summary = json!("What came before");
+        store
+            .save_message(
+                "a",
+                serde_json::from_value(json!({"id": "q", "role": "user", "content": "Hi",
+                    "summary": summary}))
+                .unwrap(),
+            )
+            .unwrap();
+        let mut edit = item("e1", Some("r"), "Hello instead");
+        edit.edits = Some("q".into());
+        let saved = store.enqueue(&chat("a"), edit).unwrap();
+        assert_eq!(saved.edits.as_deref(), Some("q"));
+        store
+            .enqueue(&chat("a"), item("n1", Some("r"), "And then"))
+            .unwrap();
+        assert_eq!(store.queued("a").unwrap()[0].edits.as_deref(), Some("q"));
+
+        let started = store.start_queued("e1", reply_to("re")).unwrap();
+        assert_eq!(started.question.parent, None);
+        assert_eq!(started.question.body.get("summary"), Some(&summary));
+        let path: Vec<_> = started.branch.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(path, ["e1"]);
+        // the conversation showed the branch it was queued on: it shows the new version
+        assert_eq!(started.conversation.leaf.as_deref(), Some("re"));
+        let left = store.queued("a").unwrap();
+        assert_eq!(left[0].after.as_deref(), Some("re"));
+        assert_eq!(left[0].edits, None);
+    }
+
+    #[test]
+    fn only_a_saved_question_can_be_edited_and_deleting_it_drops_its_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        answered(&store, "a");
+        let edit = |of: &str| {
+            let mut edit = item("e1", Some("r"), "Again");
+            edit.edits = Some(of.into());
+            edit
+        };
+        assert!(matches!(
+            store.enqueue(&chat("a"), edit("nowhere")),
+            Err(Error::Missing(_))
+        ));
+        assert!(matches!(
+            store.enqueue(&chat("a"), edit("r")),
+            Err(Error::Invalid(_))
+        ));
+        store.enqueue(&chat("a"), edit("q")).unwrap();
+        store.delete_message("a", "q").unwrap();
+        assert!(store.queued("a").unwrap().is_empty());
     }
 
     #[test]

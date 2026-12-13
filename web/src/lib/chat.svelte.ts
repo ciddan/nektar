@@ -31,7 +31,7 @@ import {
   type TurnEvent,
   type TurnNext,
 } from './turns-api'
-import { dequeued, enqueue, loadQueue, shownQueue } from './queue.svelte'
+import { dequeued, enqueue, loadQueue, queue, shownQueue } from './queue.svelte'
 import { leftWriting, loadBegan, readBegan, startClock, tokenCame } from './turn-clock.svelte'
 import type { TurnPhase } from './server-types'
 import { settings } from './settings.svelte'
@@ -514,6 +514,7 @@ export async function catchUp(conv: Conv) {
 /** A queued message was sent as turn `next.turn`, after the turn the page followed: the page
  * shows it, and follows its reply, from wherever it is. */
 async function queuedStarted(next: TurnNext) {
+  const edit = !!queue.items.find((q) => q.id === next.question.id)?.edits
   dequeued(next.question.id)
   // the turn before it ends first on this page
   for (let tries = 0; chat.busy && tries < 100; tries++) {
@@ -522,7 +523,7 @@ async function queuedStarted(next: TurnNext) {
   if (chat.busy) return
   const here = store.cur?.id === next.conversation ? store.cur : null
   if (here) {
-    place(here, next.question)
+    place(here, next.question, edit)
     place(here, next.reply)
   }
   void refreshConversations()
@@ -543,11 +544,16 @@ async function followReply(conv: Conv, a: Msg, turn: string) {
 }
 
 /** Message `m` in `conv`, as the server put it there: on the shown branch, if it follows its end,
- * else beside it. */
-function place(conv: Conv, m: Msg) {
+ * else beside it. A new version of a question on the shown branch, `edit` (a queued edit), is
+ * shown in its place, as the server shows it. */
+function place(conv: Conv, m: Msg, edit = false) {
   if ([...conv.messages, ...conv.branches].some((n) => n.id === m.id)) return
-  if ((conv.messages.at(-1)?.id ?? null) === (m.parent ?? null)) conv.messages.push(m)
-  else conv.branches.push(m)
+  const parent = m.parent ?? null
+  if ((conv.messages.at(-1)?.id ?? null) === parent) return void conv.messages.push(m)
+  const beside = edit ? conv.messages.findIndex((n) => (n.parent ?? null) === parent) : -1
+  if (beside < 0) return void conv.branches.push(m)
+  conv.branches.push(...conv.messages.splice(beside))
+  conv.messages.push(m)
 }
 
 /** Pictures made in the background are done: the note that says so is in conversation `id`, and

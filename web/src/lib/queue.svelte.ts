@@ -1,7 +1,8 @@
 // Messages written while Nektar answers: each waits in its branch's queue on the server, which
 // sends them one at a time, each after the reply before it (crates/nektar-server/src/turns/
 // queue.rs). The page shows the open chat's queue under the shown branch, and follows a queued
-// message's reply when the turn before it says it has begun (chat.svelte.ts).
+// message's reply when the turn before it says it has begun (chat.svelte.ts). An edited question
+// can wait too: it is sent as a new version beside the question it edits.
 import {
   afterSaves,
   answeringHere,
@@ -38,6 +39,9 @@ export const queue = $state({
   conv: '',
   /** its queued messages, every branch's, in the order they go */
   items: [] as QueuedMsg[],
+  /** a question to edit again in place, with the text it had in the queue, and why it went
+   * back there if it couldn't be queued */
+  reopen: null as { id: string; text: string; error: string } | null,
 })
 
 const failure = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -71,12 +75,14 @@ export function dequeued(id: string) {
 
 /**
  * Queues what the user wrote in the open chat, after the shown branch's last message: the reply
- * being written, when Nektar answers here. Answers why it couldn't, or null.
+ * being written, when Nektar answers here. With `edits`, it is a new version of that question.
+ * Answers why it couldn't, or null.
  */
 export async function enqueue(
   text: string,
   extra: Pick<Msg, 'images' | 'docs' | 'files'>,
   skill: string | null,
+  edits: string | null = null,
 ): Promise<string | null> {
   if (!settings.model) return 'Choose a model first.'
   const cur = store.cur ?? newConv()
@@ -84,6 +90,7 @@ export async function enqueue(
   const ask: QueueAsk = {
     id: crypto.randomUUID(),
     after: cur.messages.at(-1)?.id ?? null,
+    edits,
     content: text,
     ...extra,
     skill,
@@ -112,7 +119,23 @@ export async function enqueue(
   return null
 }
 
-/** Takes a queued message out; with `edit`, back into the message box, to change it. */
+/**
+ * Queues question `m` of the open chat with `text` in its place, to be sent as a new version
+ * beside it once Nektar is free, with what was attached to it and the skill chosen in the box.
+ * When it can't be queued, `m` opens to edit again, saying why.
+ */
+export async function enqueueEdit(m: Msg, text: string) {
+  const { images, docs, files } = $state.snapshot(m)
+  const skill = composer.draft.skill
+  composer.draft.skill = null
+  const failed = await enqueue(text, { images, docs, files }, skill, m.id)
+  if (!failed) return
+  composer.draft.skill = skill
+  queue.reopen = { id: m.id, text, error: failed }
+}
+
+/** Takes a queued message out; with `edit`, back to be changed: into the message box, or an edit
+ * into its question's own box, where the shown branch has it. */
 export async function unqueue(q: QueuedMsg, edit: boolean) {
   dequeued(q.id)
   let taken: QueuedMsg
@@ -125,6 +148,10 @@ export async function unqueue(q: QueuedMsg, edit: boolean) {
   }
   void refreshConversations()
   if (!edit) return
+  if (taken.edits && store.cur?.messages.some((m) => m.id === taken.edits)) {
+    queue.reopen = { id: taken.edits, text: taken.content, error: '' }
+    return
+  }
   const draft = composer.draft
   draft.text = taken.content
   draft.skill = taken.skill

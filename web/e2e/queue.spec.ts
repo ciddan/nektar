@@ -227,3 +227,52 @@ test.describe('on a touchscreen', () => {
     await expect(userTexts(page)).toHaveCount(2, { timeout: 15_000 })
   })
 })
+
+test('an edit written while Nektar answers waits in the queue, then is sent as a new version', async ({
+  page,
+  app,
+  flm,
+}) => {
+  flm.delay = 60
+  await chooseModel(app, TEXT_MODEL)
+  await page.goto(app)
+  await send(page, 'a slow one')
+  await expect(lastReply(page).locator('.md')).toContainText('xxx')
+
+  // the thread moves as the reply grows: clicked where it is
+  const question = page.locator('.turn-user').first()
+  await question.getByTitle('Edit the message').dispatchEvent('click')
+  const box = page.getByRole('textbox', { name: 'Edit the message' })
+  await box.fill('a quick one')
+  // only sent again, later: its text can't change under the reply being written
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
+  await page.getByRole('button', { name: 'Save and queue' }).dispatchEvent('click')
+  await expect(queued(page)).toHaveCount(1)
+  await expect(queued(page)).toContainText('New version of “a slow one”')
+  await expect(queued(page)).toContainText('a quick one')
+  await expect.poll(async () => (await getQueue(app)).length).toBe(1)
+
+  // Edit takes it back into its question's box, with the queued text
+  await queued(page).getByTitle("Edit: back into its question's box").dispatchEvent('click')
+  await expect(queued(page)).toHaveCount(0)
+  await expect(box).toHaveValue('a quick one')
+  await box.fill('a quick one, please')
+  await box.press('Control+Enter')
+  await expect(queued(page)).toContainText('a quick one, please')
+  await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible()
+  flm.delay = 2
+
+  // sent once the reply is done, beside the question it edits, and shown in its place
+  await expect(userTexts(page).first()).toHaveText('a quick one, please', { timeout: 15_000 })
+  await expect(queued(page)).toHaveCount(0)
+  await expect(userTexts(page)).toHaveCount(1)
+  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  const sent = flm.last.messages.filter((m) => m.role === 'user').map((m) => m.content)
+  expect(sent).toEqual(['a quick one, please'])
+  const versions = page.locator('.msg-user__actions .branch-switch')
+  await expect(versions).toHaveText('2/2')
+  await versions.getByTitle('Previous version').click()
+  await expect(userTexts(page).first()).toHaveText('a slow one')
+  await expect(lastReply(page)).toContainText('xxx')
+  await expect.poll(async () => (await getQueue(app)).length).toBe(0)
+})

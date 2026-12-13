@@ -14,7 +14,7 @@
   import ModelMenu from '../lib/ModelMenu.svelte'
   import PromptPicker from '../lib/PromptPicker.svelte'
   import QueuedMessages from '../lib/QueuedMessages.svelte'
-  import { loadQueue, shownQueue, watchQueue } from '../lib/queue.svelte'
+  import { loadQueue, queue, shownQueue, watchQueue } from '../lib/queue.svelte'
   import { settings } from '../lib/settings.svelte'
   import SummaryDivider from '../lib/SummaryDivider.svelte'
   import UserMessage from '../lib/UserMessage.svelte'
@@ -43,6 +43,12 @@
       })
       if (conv) void joinTurn(conv)
     })
+  })
+
+  // A queued edit taken back to change opens its question's box again, with the queued text.
+  $effect(() => {
+    const id = queue.reopen?.id
+    if (id && messages.some((m) => m.id === id)) editing = id
   })
 
   // The thread follows the reply only while the reader stays at the bottom: scrolling up lets

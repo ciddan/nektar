@@ -4,7 +4,8 @@
 //!
 //! - `POST /queue` queues a message, `{conversation, message}`: the conversation as the page has
 //!   it (saved first if it is new), and the message with `after`, what it follows, and the
-//!   settings it is written with. Sent at once when nothing runs.
+//!   settings it is written with; an edit names in `edits` the question it is a new version of.
+//!   Sent at once when nothing runs.
 //! - `GET /queue?conversation=`: a conversation's queued messages, every branch's.
 //! - `DELETE /queue/{id}` takes one out, and answers it.
 //! - `POST /queue/{id}/send` sends one now: the reply being written is stopped, and its queue

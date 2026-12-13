@@ -76,11 +76,9 @@
       <BranchSwitch {msg} {siblings} />
       <span class="on-hover">
         <CopyButton text={msg.content} title="Copy message" />
-        <button
-          class="btn-icon"
-          title={busy ? 'Nektar is answering in this chat' : 'Edit the message'}
-          disabled={busy}
-          onclick={() => onedit(true)}><Icon name="edit" size="sm" /></button
+        <!-- while Nektar answers here, an edit sent again waits in the queue -->
+        <button class="btn-icon" title="Edit the message" onclick={() => onedit(true)}
+          ><Icon name="edit" size="sm" /></button
         >
         <button
           class="btn-icon"

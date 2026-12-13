@@ -1,17 +1,24 @@
 <script lang="ts">
   // A message's text, edited in place. A question can be saved, or sent again as a new branch
-  // beside it; a reply can only be saved. Ctrl+Enter is the first button, Escape cancels.
-  import { chat, sendEdited } from './chat.svelte'
+  // beside it, queued while Nektar answers; a reply can only be saved. Ctrl+Enter is the first
+  // button, Escape cancels.
+  import { answeringHere, chat, sendEdited } from './chat.svelte'
   import { sentFrom } from './context.svelte'
   import { editMessage, store, type Msg } from './convs.svelte'
   import { NO_RUNNER, engine, readsImages } from './engine.svelte'
+  import { enqueueEdit, queue } from './queue.svelte'
   import { settings } from './settings.svelte'
 
   let { msg, onclose }: { msg: Msg; onclose: () => void } = $props()
 
+  /** the text it had in the queue, when it is edited again from there, and why it went back */
+  // svelte-ignore state_referenced_locally
+  const reopened = queue.reopen?.id === msg.id ? queue.reopen : null
+  if (reopened) queue.reopen = null
   // the box starts with the message's text, and is the user's from then on
   // svelte-ignore state_referenced_locally
-  let text = $state(msg.content)
+  let text = $state(reopened?.text ?? msg.content)
+  let error = $state(reopened?.error ?? '')
   let box: HTMLTextAreaElement | undefined = $state()
 
   const question = $derived(msg.role === 'user')
@@ -26,20 +33,22 @@
 
   /** Why the question can't be sent again now, if it can't. */
   const cannotSend = $derived(
-    chat.busy
-      ? 'Nektar is answering in another chat.'
-      : !settings.model
-        ? 'Choose a model first.'
-        : msg.images?.length && !readsImages()
-          ? "This model doesn't read images."
-          : !engine.online
-            ? NO_RUNNER + ': see Settings.'
-            : '',
+    !settings.model
+      ? 'Choose a model first.'
+      : msg.images?.length && !readsImages()
+        ? "This model doesn't read images."
+        : !engine.online
+          ? NO_RUNNER + ': see Settings.'
+          : '',
   )
+  /** while Nektar answers, the new version waits in the queue */
+  const queues = $derived(chat.busy)
+  /** while a reply is written here, the conversation can't be changed under it */
+  const cannotSave = $derived(answeringHere() ? 'Nektar is answering in this chat.' : '')
 
   function save() {
     const conv = store.cur
-    if (empty) return
+    if (empty || cannotSave) return
     if (conv && changed) editMessage(conv, msg, text.trim())
     onclose()
   }
@@ -48,7 +57,8 @@
     if (empty || cannotSend) return
     const edited = text.trim()
     onclose()
-    void sendEdited(msg, edited)
+    if (queues) void enqueueEdit(msg, edited)
+    else void sendEdited(msg, edited)
   }
 
   function onkeydown(event: KeyboardEvent) {
@@ -90,19 +100,31 @@
       A later summary stands in for this message: the model is sent the summary, not this text.
     </p>
   {/if}
+  {#if error}
+    <p class="editor__note" role="alert">{error}</p>
+  {/if}
   {#if question && cannotSend}
     <p class="editor__note" role="status">{cannotSend}</p>
+  {:else if question && queues}
+    <p class="editor__note" role="status">
+      Nektar is answering: the new version waits in the queue, and is sent after.
+    </p>
   {/if}
   <div class="editor__buttons">
     {#if question}
       <button
         class="sbtn sbtn--primary"
-        title="Send it as a new version, beside this one: Ctrl+Enter"
+        title={queues
+          ? 'Queue it as a new version, beside this one: Ctrl+Enter'
+          : 'Send it as a new version, beside this one: Ctrl+Enter'}
         disabled={empty || !!cannotSend}
-        onclick={send}>Save and send</button
+        onclick={send}>{queues ? 'Save and queue' : 'Save and send'}</button
       >
-      <button class="sbtn" title="Change the text, without a new reply" disabled={empty} onclick={save}
-        >Save</button
+      <button
+        class="sbtn"
+        title={cannotSave || 'Change the text, without a new reply'}
+        disabled={empty || !!cannotSave}
+        onclick={save}>Save</button
       >
     {:else}
       <button class="sbtn sbtn--primary" title="Ctrl+Enter" disabled={empty} onclick={save}>Save</button>
