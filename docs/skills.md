@@ -90,6 +90,11 @@ The model sets values in slots, which you name in node titles:
 - `@ratio=aspect_ratio` names the input when the slot's name isn't one: `CoStar Resolution Calc
   @megapixel @aspect_ratio` gives the model two slots on one node.
 - The same name on two nodes sets both.
+- `@*` makes a slot of each of the node's inputs that takes a value, under the input's own
+  name: `Optical Realism @*` opens every setting of that node. Other marks on the node come
+  first, so `@* @haze=haze_strength` renames one and opens the rest. A name `@*` gives that
+  another node's slot also has isn't joined to it: the workflow is refused until one of the two
+  is named with `@name=input`.
 
 Name nodes, not widgets: a widget's label isn't in the API export. An input another node feeds
 can't be a slot. Under the file, the skill editor says what Nektar made of it, as ComfyUI's

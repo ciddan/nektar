@@ -7,7 +7,10 @@
 //!   input the slot `prompt`; on a node with an input of that name, it is that input;
 //! - `@negative=text` makes the input `text` the slot `negative`;
 //! - other words in the title stay as they are: "Positive @prompt" is fine;
-//! - one name on two nodes is one slot that sets both, when the two take the same type.
+//! - one name on two nodes is one slot that sets both, when the two take the same type;
+//! - `@*` makes each of the node's inputs that takes a value a slot of the input's name, but
+//!   those its other marks name: `@* @haze=haze_strength`. A name `@*` gives that another node
+//!   also has is refused rather than joined: one of the two is named with `@name=input`.
 //!
 //! An input linked to another node's output (`["4", 0]`) can't be a slot. What a slot takes
 //! comes from ComfyUI (`GET /object_info`): a whole number or a number with its limits, text,
@@ -115,35 +118,27 @@ impl Workflow {
                 ));
             }
         }
-        let mut slots: Vec<Slot> = Vec::new();
+        let mut slots = Slots::default();
         for (id, node) in &graph {
             let title = node["_meta"]["title"].as_str().unwrap_or_default();
-            for word in title.split_whitespace() {
-                let Some(mark) = word.strip_prefix('@') else {
-                    continue;
-                };
+            let marks: Vec<&str> = title
+                .split_whitespace()
+                .filter_map(|word| word.strip_prefix('@'))
+                .collect();
+            let mut named = Vec::new();
+            for mark in marks.iter().filter(|mark| **mark != ALL) {
                 let (name, target) = target(id, node, mark)?;
+                named.push(target.input.clone());
                 let default = node["inputs"][&target.input].clone();
-                match slots.iter_mut().find(|s| s.name == name) {
-                    Some(slot) => {
-                        if json_type(&slot.default) != json_type(&default) {
-                            return Err(format!(
-                                "The slot @{name} is on two inputs that take different things \
-                                 ({} and {}).",
-                                describe_target(&slot.targets[0]),
-                                describe_target(&target)
-                            ));
-                        }
-                        slot.targets.push(target);
-                    }
-                    None => slots.push(Slot {
-                        name,
-                        targets: vec![target],
-                        default,
-                    }),
+                slots.add(name, target, default, false)?;
+            }
+            if marks.contains(&ALL) {
+                for (name, target, default) in every_input(id, node, &named)? {
+                    slots.add(name, target, default, true)?;
                 }
             }
         }
+        let slots = slots.all;
         if slots.is_empty() {
             return Err(
                 "No node's title names a slot. Add @name to the title of each node whose input \
@@ -399,11 +394,7 @@ fn target(id: &str, node: &Value, mark: &str) -> Result<(String, Target), String
         None => (mark, None),
     };
     let class = node["class_type"].as_str().unwrap_or_default();
-    let valid = name.starts_with(|c: char| c.is_ascii_lowercase())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-    if !valid {
+    if !is_slot_name(name) {
         return Err(format!(
             "The slot @{name} on node {id} ({class}): a slot's name is lowercase letters, digits \
              and _, starting with a letter."
@@ -447,6 +438,97 @@ fn target(id: &str, node: &Value, mark: &str) -> Result<(String, Target), String
         )),
         Some(_) => Ok((name.to_owned(), target)),
     }
+}
+
+/// The mark that makes each of a node's inputs that takes a value a slot of its name.
+const ALL: &str = "*";
+
+/// The slots read so far, and the names `@*` gave.
+#[derive(Default)]
+struct Slots {
+    all: Vec<Slot>,
+    given_by_all: Vec<String>,
+}
+
+impl Slots {
+    /// Slot `name` sets `target` too, or is a new one. One name on two nodes is one slot, unless
+    /// `@*` gave it on one of them (`by_all`): a name a node happens to have isn't joined to
+    /// another's without the workflow saying so.
+    fn add(
+        &mut self,
+        name: String,
+        target: Target,
+        default: Value,
+        by_all: bool,
+    ) -> Result<(), String> {
+        let Some(slot) = self.all.iter_mut().find(|s| s.name == name) else {
+            if by_all {
+                self.given_by_all.push(name.clone());
+            }
+            self.all.push(Slot {
+                name,
+                targets: vec![target],
+                default,
+            });
+            return Ok(());
+        };
+        if by_all || self.given_by_all.contains(&name) {
+            return Err(format!(
+                "The slot @{name} is on {} and on {}, by @* on one of them: name one with \
+                 @other_name={}.",
+                describe_target(&slot.targets[0]),
+                describe_target(&target),
+                target.input
+            ));
+        }
+        if json_type(&slot.default) != json_type(&default) {
+            return Err(format!(
+                "The slot @{name} is on two inputs that take different things ({} and {}).",
+                describe_target(&slot.targets[0]),
+                describe_target(&target)
+            ));
+        }
+        slot.targets.push(target);
+        Ok(())
+    }
+}
+
+/// The slots `@*` makes of node `id`: each of its inputs that takes a value, by its own name,
+/// but those its other marks name (`named`).
+fn every_input(
+    id: &str,
+    node: &Value,
+    named: &[String],
+) -> Result<Vec<(String, Target, Value)>, String> {
+    let class = node["class_type"].as_str().unwrap_or_default();
+    let inputs = node["inputs"].as_object().expect("checked");
+    inputs
+        .iter()
+        .filter(|(input, value)| !is_link(value) && !named.contains(input))
+        .map(|(input, value)| {
+            if !is_slot_name(input) {
+                return Err(format!(
+                    "@* on node {id} ({class}) can't make a slot of the input {input}: a slot's \
+                     name is lowercase letters, digits and _, starting with a letter. Name it \
+                     with @name={input}."
+                ));
+            }
+            let target = Target {
+                node: id.to_owned(),
+                class: class.to_owned(),
+                input: input.clone(),
+            };
+            Ok((input.clone(), target, value.clone()))
+        })
+        .collect()
+}
+
+/// A slot's name: lowercase letters, digits and _, starting with a letter.
+fn is_slot_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// An input linked to another node's output: `["4", 0]`.
@@ -823,6 +905,82 @@ pub(super) mod tests {
         graph["5"]["_meta"]["title"] = json!("@prompt=width");
         let error = read(&graph).unwrap_err();
         assert!(error.contains("take different things"), "{error}");
+    }
+
+    /// A post-processing workflow: a picture, a LUT with two slots, and an optics node with
+    /// every input open (`@*`), one of them renamed.
+    fn post_processing() -> Value {
+        json!({
+            "1": {"class_type": "LoadImage", "_meta": {"title": "@image"},
+                  "inputs": {"image": "photo.png"}},
+            "2": {"class_type": "ProPostApplyLUT", "_meta": {"title": "@lut_name @strength"},
+                  "inputs": {"image": ["1", 0], "lut_name": "Portra 400.cube", "strength": 0.45,
+                             "log": false}},
+            "3": {"class_type": "OpticalRealism",
+                  "_meta": {"title": "Optical Realism @* @haze=haze_strength"},
+                  "inputs": {"image": ["2", 0], "depth_map": ["4", 0], "lens_distortion": -0.01,
+                             "f_stop": "Manual", "haze_strength": 0.0,
+                             "monochrome_grain": true}},
+            "4": {"class_type": "DepthPro", "_meta": {"title": "Depth"},
+                  "inputs": {"image": ["1", 0]}},
+        })
+    }
+
+    #[test]
+    fn every_input_of_a_node_marked_with_a_star_is_a_slot_but_those_wired_or_named() {
+        let workflow = read(&post_processing()).unwrap();
+        let names: Vec<&str> = workflow.slots.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "image",
+                "lut_name",
+                "strength",
+                "haze",
+                "lens_distortion",
+                "f_stop",
+                "monochrome_grain"
+            ]
+        );
+        let haze = workflow.slot("haze").unwrap();
+        assert_eq!(haze.targets[0].input, "haze_strength");
+        let grain = workflow.slot("monochrome_grain").unwrap();
+        assert_eq!(
+            (grain.targets[0].node.as_str(), &grain.default),
+            ("3", &json!(true))
+        );
+        assert_eq!(node_name(&workflow.graph, "3"), "Optical Realism");
+    }
+
+    #[test]
+    fn a_name_a_star_gives_isn_t_joined_to_another_node_s() {
+        let error = |graph: &Value| read(graph).unwrap_err();
+        // the optics node has a strength too, which the LUT's slot already is
+        let mut graph = post_processing();
+        graph["3"]["inputs"]["strength"] = json!(0.3);
+        let clash = error(&graph);
+        assert!(
+            clash.contains("@strength") && clash.contains("by @*"),
+            "{clash}"
+        );
+        // either way round: a node after it naming one of the star's
+        let mut graph = post_processing();
+        graph["5"] = json!({"class_type": "Sharpen", "_meta": {"title": "@f_stop=radius"},
+                            "inputs": {"image": ["3", 0], "radius": "Manual"}});
+        assert!(error(&graph).contains("by @*"));
+        // named otherwise, both are slots
+        graph["5"]["_meta"]["title"] = json!("@sharpen_radius=radius");
+        assert!(read(&graph).unwrap().slot("sharpen_radius").is_some());
+
+        // an input whose name can't be a slot's is named in the title
+        let mut graph = post_processing();
+        graph["3"]["inputs"]["Gamma"] = json!(1.0);
+        assert!(error(&graph).contains("Name it with @name=Gamma"));
+        graph["3"]["_meta"]["title"] = json!("@* @haze=haze_strength @gamma=Gamma");
+        assert_eq!(
+            read(&graph).unwrap().slot("gamma").unwrap().targets[0].input,
+            "Gamma"
+        );
     }
 
     #[test]
