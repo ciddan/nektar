@@ -1,7 +1,8 @@
 <script lang="ts">
   // Every file in the chats: what the user attached, and what Nektar made, newest first, under
   // the day it came. A picture opens large; another file is saved; its chat opens at it. Files
-  // are deleted from every chat they're in, one at a time or selected together.
+  // are deleted from every chat they're in, one at a time or selected together: with Select, a
+  // Ctrl- or Shift-click, or on a touch screen a long press.
   import { SvelteSet } from 'svelte/reactivity'
   import { fileTag } from '../lib/chat-files'
   import {
@@ -17,6 +18,7 @@
   import { deleteFiles, files, loadFiles, saveFile, showInChat } from '../lib/files.svelte'
   import Icon from '../lib/Icon.svelte'
   import Lightbox, { type PictureDetail } from '../lib/Lightbox.svelte'
+  import { longPress } from '../lib/long-press'
   import PoseCanvas from '../lib/mascot/PoseCanvas.svelte'
   import type { KeptFile } from '../lib/server-types'
   import { storedPreview } from '../lib/stored-image'
@@ -190,7 +192,7 @@
               {@const name = displayName(file)}
               {@const isSelected = selected.has(file.hash)}
               {@const chat = file.chats[0]}
-              <li class="file-row" class:selected={isSelected}>
+              <li class="file-row" class:selected={isSelected} use:longPress={() => toggle(file)}>
                 {#if selecting}
                   <input
                     type="checkbox"
@@ -478,6 +480,11 @@
   @media (hover: none) {
     .file-row__delete {
       opacity: 1;
+    }
+    /* a long press selects: no text selection or picture menu under the finger */
+    .file-row {
+      -webkit-touch-callout: none;
+      user-select: none;
     }
   }
   .files-empty {
