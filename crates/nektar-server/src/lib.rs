@@ -15,7 +15,7 @@ mod comfy;
 mod commands;
 mod config_only;
 mod fetch;
-mod fetch_proxy;
+pub(crate) mod fetch_proxy;
 mod flm;
 mod flm_serve;
 mod gguf;

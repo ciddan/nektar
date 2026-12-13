@@ -6377,12 +6377,15 @@ async fn a_package_whose_files_are_elsewhere_is_blocked_and_the_step_says_where(
         told.starts_with("Error: uv couldn't install the packages (exit code"),
         "{told}"
     );
+    // how many, and no host's name: a package chooses those. (The installer's own words,
+    // after, name what it failed to fetch, as they always have, cut to their end.)
+    let said = told.split("\n\nThe end of what it printed").next().unwrap();
     assert!(
-        told.contains(&format!(
-            "It reached for hosts that aren't the registries', which were blocked: {elsewhere}."
-        )),
+        said.ends_with("from hosts other than the registries were blocked.")
+            || said.ends_with("1 download from a host other than the registries was blocked."),
         "{told}"
     );
+    assert!(!said.contains(&elsewhere), "{told}");
     let step = &reply["steps"][0];
     assert_eq!(step["state"], "err", "{step}");
     assert!(

@@ -10,9 +10,9 @@ use serde_json::Value;
 use super::Call;
 use super::code::{self, Coding};
 use crate::App;
-use crate::fetch::blocked_note;
+use crate::fetch::{blocked_lines, blocked_note};
 use crate::manifests::{self, Dropped, Language, Lock, Rebuilt};
-use crate::packages::{Installed, blocked_lines, language_name, set_of};
+use crate::packages::{Installed, language_name, set_of};
 use crate::sandbox::TurnFolder;
 use crate::turns::reply::Reply;
 use crate::turns::request::{UsedSkill, size_text};
@@ -193,7 +193,12 @@ async fn install(
             }
             step.state = State::Err;
             step.err = Some(failed.why);
-            step.output = failed.output.map(|o| tail(&o, STEP_OUTPUT));
+            // the hosts blocked for the user to see, not the model: a package chooses them
+            let output = failed.output.map(|o| tail(&o, STEP_OUTPUT));
+            step.output = match (blocked_lines(&failed.blocked), output) {
+                (lines, output) if lines.is_empty() => output,
+                (lines, output) => Some(lines + &output.unwrap_or_default()),
+            };
             answer
         }
     }
@@ -396,6 +401,7 @@ fn install_answer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fetch_proxy::Blocked;
 
     #[test]
     fn a_manifest_s_project_is_named_by_its_folder() {
@@ -428,7 +434,7 @@ mod tests {
             count: 7,
             size: 42_000_000,
             versions: vec![("pandas".into(), "2.2.3".into())],
-            blocked: vec![],
+            blocked: Blocked::default(),
         };
         assert_eq!(
             install_answer(&rebuilt, &installed, "/work/python-packages", None),

@@ -29,7 +29,7 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
-use crate::fetch_proxy::{self, Allowed, Proxy};
+use crate::fetch_proxy::{self, Allowed, Blocked, Proxy};
 use crate::repos::size_of;
 use crate::sandbox::{CONTEXT, folder_size};
 
@@ -208,8 +208,8 @@ pub struct Fetched {
     pub exit: Option<i32>,
     /// the end of what it printed: standard output, then its errors
     pub output: String,
-    /// the hosts and ports it reached for that the proxy refused
-    pub blocked: Vec<String>,
+    /// what it reached for that the proxy refused
+    pub blocked: Blocked,
 }
 
 impl Fetched {
@@ -502,15 +502,28 @@ impl Fetcher {
     }
 }
 
-/// What is said of the hosts an install reached for that the proxy refused, if any.
-pub fn blocked_note(blocked: &[String]) -> String {
-    if blocked.is_empty() {
-        return String::new();
+/// What the model is told of the requests the proxy refused, if any: how many, and no host's
+/// name, as those are a package's to choose (the step shows them, to the user).
+pub fn blocked_note(blocked: &Blocked) -> String {
+    match blocked.count {
+        0 => String::new(),
+        1 => " 1 download from a host other than the registries was blocked.".to_owned(),
+        n => format!(" {n} downloads from hosts other than the registries were blocked."),
     }
-    format!(
-        " It reached for hosts that aren't the registries', which were blocked: {}.",
-        blocked.join(", ")
-    )
+}
+
+/// The requests the proxy refused, as the step shows them: a line for each host named, and one
+/// for the rest.
+pub fn blocked_lines(blocked: &Blocked) -> String {
+    let mut lines: String = blocked
+        .hosts
+        .iter()
+        .map(|host| format!("blocked: {host}\n"))
+        .collect();
+    if blocked.others > 0 {
+        lines.push_str(&format!("blocked: {} more\n", blocked.others));
+    }
+    lines
 }
 
 /// What the model is told of an install that passed its size.
@@ -949,7 +962,7 @@ pub(crate) mod tests {
             assert!(!fetched.installed(), "{installer:?}: {fetched:?}");
             if at_the_proxy {
                 assert_eq!(
-                    fetched.blocked,
+                    fetched.blocked.hosts,
                     std::slice::from_ref(&elsewhere),
                     "{installer:?}: {fetched:?}"
                 );
@@ -1181,7 +1194,7 @@ pub(crate) mod tests {
             );
             assert!(!fetched.installed(), "{installer:?}: {}", fetched.output);
             assert_eq!(
-                fetched.blocked,
+                fetched.blocked.hosts,
                 std::slice::from_ref(&elsewhere),
                 "{installer:?}"
             );

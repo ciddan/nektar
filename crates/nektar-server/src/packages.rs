@@ -15,6 +15,7 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::Value;
 
 use crate::fetch::{Fetcher, Installer, Registries, blocked_note};
+use crate::fetch_proxy::Blocked;
 use crate::manifests::{Language, Origins, Rebuilt};
 use crate::sandbox::folder_size;
 
@@ -70,20 +71,26 @@ pub struct Installed {
     pub size: u64,
     /// the version installed of each package asked for, by its name, as the manifest asked
     pub versions: Vec<(String, String)>,
-    /// the hosts and ports it reached for that aren't the registries', which were blocked
-    pub blocked: Vec<String>,
+    /// what it reached for that isn't the registries', which was blocked
+    pub blocked: Blocked,
 }
 
-/// An install that failed: why, and the end of what the installer printed, where it says.
+/// An install that failed: why, the end of what the installer printed, where it says, and what
+/// the proxy refused it.
 #[derive(Debug)]
 pub struct Failed {
     pub why: String,
     pub output: Option<String>,
+    pub blocked: Blocked,
 }
 
 impl From<String> for Failed {
     fn from(why: String) -> Self {
-        Failed { why, output: None }
+        Failed {
+            why,
+            output: None,
+            blocked: Blocked::default(),
+        }
     }
 }
 
@@ -247,7 +254,8 @@ impl Packages {
                     blocked_note(&fetched.blocked),
                     hint(rebuilt.installer, &fetched.output)
                 ),
-                output: Some(blocked_lines(&fetched.blocked) + &fetched.output),
+                output: Some(fetched.output),
+                blocked: fetched.blocked,
             });
         }
         let blocked = fetched.blocked;
@@ -278,11 +286,6 @@ impl Packages {
         .map_err(|e| e.to_string())?
         .map_err(|e| Failed::from(format!("Couldn't keep the packages: {e}")))
     }
-}
-
-/// The hosts an install reached for that the proxy refused, a line each, as its step shows them.
-pub fn blocked_lines(blocked: &[String]) -> String {
-    blocked.iter().map(|b| format!("blocked: {b}\n")).collect()
 }
 
 /// A word on why an install failed, where the installer's output shows it: what the model
