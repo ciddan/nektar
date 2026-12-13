@@ -38,8 +38,9 @@ const MAX_ERROR: usize = 4000;
 const TOP_ENTRIES: usize = 40;
 /// What git is set to for a clone: https alone, and no redirect elsewhere; no credential
 /// helper; symbolic links checked out as plain files; no submodules; and given up when it gets
-/// less than 1 kB a second for half a minute, so a stalled clone ends even if this server is
-/// gone.
+/// less than 1 kB a second for nearly the two minutes a clone may take ([`TIME_LIMIT`]), so a
+/// git left running by a server that stopped ends too. Not sooner: a slow server sends next to
+/// nothing while it packs a large repository, and the clone is still well.
 const GIT_SETTINGS: [&str; 8] = [
     "protocol.allow=never",
     "protocol.https.allow=always",
@@ -48,7 +49,7 @@ const GIT_SETTINGS: [&str; 8] = [
     "core.symlinks=false",
     "submodule.recurse=false",
     "http.lowSpeedLimit=1000",
-    "http.lowSpeedTime=30",
+    "http.lowSpeedTime=110",
 ];
 /// The hosts anyone's repositories are cloned from, besides those the user names.
 pub const HOSTS: [&str; 2] = ["github.com", "gitlab.com"];
@@ -105,22 +106,48 @@ fn not_allowed(host: &str, own: &[String]) -> String {
     )
 }
 
-/// Whether `host` (on `port`, when the URL names one) is one of the user's own hosts: each
-/// `host` or `host:port`, a name or an address. One named without a port is the host on any.
-fn own(host: &Host<&str>, port: Option<u16>, hosts: &[String]) -> bool {
+/// Whether `host` on `port` is one of the user's own hosts: each `host` or `host:port`, a name
+/// or an address. One listed with a port is the host on that port alone, 443 included; one
+/// listed with none is the host on any.
+fn own(host: &Host<&str>, port: u16, hosts: &[String]) -> bool {
     hosts.iter().any(|entry| {
         let entry = entry.trim();
         let entry = entry.strip_prefix("https://").unwrap_or(entry);
         let entry = entry.trim_end_matches('/');
+        let Some((listed, listed_port)) = host_and_port(entry) else {
+            return false;
+        };
+        // an address of IPv6's written without its brackets
+        let listed = if listed.contains(':') && !listed.starts_with('[') {
+            format!("[{listed}]")
+        } else {
+            listed.to_owned()
+        };
         // read as a URL reads it: names in lower case, addresses as written the one way
-        let Ok(listed) = Url::parse(&format!("https://{entry}")) else {
+        let Ok(listed) = Url::parse(&format!("https://{listed}")) else {
             return false;
         };
         listed
             .host()
             .is_some_and(|h| h.to_string() == host.to_string())
-            && listed.port().is_none_or(|p| Some(p) == port)
+            && listed_port.is_none_or(|p| p == port)
     })
+}
+
+/// An entry's host, and the port it names, as written: a URL would drop 443, https's own, and
+/// so let the host on every port. An address of IPv6's has its port after its brackets, and
+/// none without them.
+fn host_and_port(entry: &str) -> Option<(&str, Option<u16>)> {
+    let (host, port) = match entry.rsplit_once(':') {
+        Some((host, port))
+            if (host.ends_with(']') || !host.contains(':'))
+                && port.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            (host, Some(port.parse().ok()?))
+        }
+        _ => (entry, None),
+    };
+    (!host.is_empty()).then_some((host, port))
 }
 
 /// The repository a URL the model gave names, or why it can't be cloned: on GitHub, GitLab or
@@ -191,7 +218,8 @@ pub fn source(given: &str, own_hosts: &[String]) -> Result<Source, String> {
                 own_host: false,
             })
         }
-        _ if own(&host, url.port(), own_hosts) => {
+        // a URL without a port is on https's, 443
+        _ if own(&host, url.port_or_known_default().unwrap_or(443), own_hosts) => {
             if segments.is_empty() {
                 return Err(not_a_repository());
             }
@@ -721,6 +749,17 @@ mod tests {
         assert_eq!(listed.name, "tools");
         assert!(listed.own_host);
         assert!(source("https://git.home.arpa/", &own).is_err());
+        // a port named is that port alone, 443 too; a host named without one is it on any
+        let ports = ["nas.lan:443".to_owned(), "pi.lan".to_owned()];
+        assert!(source("https://nas.lan/a", &ports).is_ok());
+        assert!(source("https://nas.lan:443/a", &ports).is_ok());
+        assert!(source("https://nas.lan:3000/a", &ports).is_err());
+        assert!(source("https://pi.lan/a", &ports).is_ok());
+        assert!(source("https://pi.lan:3000/a", &ports).is_ok());
+        let v6 = ["[fd00::1]:443".to_owned(), "fd00::2".to_owned()];
+        assert!(source("https://[fd00::1]/a", &v6).is_ok());
+        assert!(source("https://[fd00::1]:3000/a", &v6).is_err());
+        assert!(source("https://[fd00::2]:3000/a", &v6).is_ok());
         // an address with brackets or without, an entry written as a URL
         let six = ["[fd00::1]".to_owned(), "https://git.lan/".to_owned()];
         assert!(source("https://[fd00::1]/a", &six).is_ok());
