@@ -117,9 +117,11 @@ pub struct Sandbox {
     /// what the image has, once read from it
     inventory: Mutex<Option<String>>,
     runs: Semaphore,
-    /// numbers the containers
-    count: AtomicU64,
 }
+
+/// Numbers the containers, across every sandbox in the process: two containers can't share a
+/// name, and the tests make sandboxes of their own side by side.
+static COUNT: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Default)]
 struct Build {
@@ -329,7 +331,6 @@ impl Sandbox {
             build: Mutex::default(),
             inventory: Mutex::default(),
             runs: Semaphore::new(RUNS_AT_ONCE),
-            count: AtomicU64::new(0),
         }
     }
 
@@ -581,7 +582,7 @@ impl Sandbox {
         let name = format!(
             "{LABEL}-{}-{}",
             std::process::id(),
-            self.count.fetch_add(1, Ordering::Relaxed)
+            COUNT.fetch_add(1, Ordering::Relaxed)
         );
         let code_time = self
             .time_limit
