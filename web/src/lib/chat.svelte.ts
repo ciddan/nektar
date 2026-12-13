@@ -50,6 +50,7 @@ export type Phase =
   | 'searching'
   | 'running'
   | 'cloning'
+  | 'installing'
   | 'generating'
   | 'summarizing'
   | 'error'

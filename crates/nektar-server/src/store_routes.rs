@@ -221,8 +221,8 @@ async fn conversation(State(app): State<Arc<App>>, Path(id): Path<String>) -> Re
 }
 
 /// Copies part of a conversation's shown branch into a new one, and answers it as GET would.
-/// The git repositories cloned for its code go with it, so the replies copied find what they
-/// cloned.
+/// The git repositories cloned for its code and the packages installed for it go with it, so
+/// the replies copied find what they cloned and installed.
 async fn fork(State(app): State<Arc<App>>, Path(id): Path<String>, request: Request) -> Response {
     if let Some(conflict) = answering(&app, &id) {
         return conflict;
@@ -237,11 +237,17 @@ async fn fork(State(app): State<Arc<App>>, Path(id): Path<String>, request: Requ
         .run(move |store| store.fork(&from, parse(&bytes)?))
         .await;
     if let Ok((copy, _)) = &forked {
-        let (repos, to) = (app.clone(), copy.id.clone());
-        let copied = tokio::task::spawn_blocking(move || repos.repos.copy(&id, &to)).await;
+        let (repos, from, to) = (app.clone(), id.clone(), copy.id.clone());
+        let copied = tokio::task::spawn_blocking(move || repos.repos.copy(&from, &to)).await;
         if let Ok(Err(error)) = copied {
             // the fork's replies are told to clone them again
             eprintln!("nektar: could not give the fork its repositories: {error}");
+        }
+        let (packages, from, to) = (app.clone(), id.clone(), copy.id.clone());
+        let copied = tokio::task::spawn_blocking(move || packages.packages.copy(&from, &to)).await;
+        if let Ok(Err(error)) = copied {
+            // and to install them again
+            eprintln!("nektar: could not give the fork its packages: {error}");
         }
     }
     result(forked.map(Detail::from))
@@ -284,9 +290,13 @@ async fn delete_conversation(State(app): State<Arc<App>>, Path(id): Path<String>
             .await
     };
     if deleted.is_ok() {
-        // and the git repositories cloned for its code
+        // and the git repositories cloned for its code, and the packages installed for it
         let gone = app.clone();
-        let _ = tokio::task::spawn_blocking(move || gone.repos.forget(&id)).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            gone.repos.forget(&id);
+            gone.packages.forget(&id);
+        })
+        .await;
     }
     saved(deleted)
 }

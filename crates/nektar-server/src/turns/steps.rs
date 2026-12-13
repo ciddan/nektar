@@ -14,6 +14,7 @@ use ts_rs::TS;
 pub enum Step<'a> {
     Run(&'a RunStep),
     Clone(&'a CloneStep),
+    Install(&'a InstallStep),
     Read(&'a ReadStep),
     Image(&'a ImageStep),
     /// a search or a page opened: it says which itself
@@ -118,6 +119,56 @@ pub struct CloneStep {
     /// what it takes on disk, its history included, in bytes
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
+}
+
+/// Packages the server installed for the model's code: from a manifest of the conversation's
+/// files, or a list. What was asked for and what the filter dropped, once the manifest is
+/// read; what was installed, or the end of what the installer printed when it failed.
+#[derive(Serialize, TS)]
+#[ts(optional_fields)]
+pub struct InstallStep {
+    /// the manifest, as the model named it
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<String>,
+    /// the packages listed, as the model named them
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub packages: Option<Vec<String>>,
+    /// whose packages: once known
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(type = "'node' | 'deno' | 'python'")]
+    pub language: Option<&'static str>,
+    /// what they are for, as the reply names it: the manifest's folder, or the manifest
+    #[serde(rename = "for", skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// the package manager that installs them: npm, pnpm, yarn, bun, deno or uv
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(type = "'npm' | 'pnpm' | 'yarn' | 'bun' | 'deno' | 'uv'")]
+    pub installer: Option<&'static str>,
+    pub state: State,
+    /// why they weren't installed
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub err: Option<String>,
+    /// the end of what the installer printed, when it failed
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    /// what the filter left out, and why: each `[what, why]`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dropped: Option<Vec<(String, String)>>,
+    /// the lockfile: kept, or left out and why
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lock: Option<String>,
+    /// the packages asked for, each `[name, version installed]`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installed: Option<Vec<(String, String)>>,
+    /// how many packages the set has, those they depend on included
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
+    /// what the set takes on disk, in bytes
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    /// where the code finds them
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 /// A text file of a loaded skill that the model read.

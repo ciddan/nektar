@@ -1,10 +1,11 @@
 //! The tools a turn's answer may call between rounds: web search (web.rs), the skills'
 //! instructions and files (skills.rs), their ComfyUI workflows (image.rs) and the LoRAs those
-//! may take (loras.rs), code in the sandbox (code.rs) and the git repositories it reads
-//! (repo.rs). [`Tools`] holds which of them an answer has, and what they have done in it so far.
+//! may take (loras.rs), code in the sandbox (code.rs), the git repositories it reads (repo.rs)
+//! and the packages it imports (install.rs). [`Tools`] holds which of them an answer has, and what they have done in it so far.
 
 mod code;
 mod image;
+mod install;
 mod loras;
 mod repo;
 mod skills;
@@ -19,15 +20,17 @@ use tokio::sync::watch;
 pub use self::code::{Attached, Sandboxed};
 use self::code::{Coding, RUN_ROUNDS};
 use self::image::{IMAGE_CALLS, ImageRuns};
+use self::install::INSTALLS;
 use self::repo::CLONES;
 use self::web::WEB_ROUNDS;
 use super::answer::{Stopped, stopped};
 use super::reply::Reply;
 use super::request::{
-    CLONE_TOOL, IMAGE_TOOL, InPaths, LORAS_TOOL, RUN_TOOL, SKILL_FILE_TOOL, SKILL_TOOL, UsedSkill,
-    WORKFLOW_FOR_IMAGES, branch_pictures, changed_skill_exchange, clone_tool, image_tool,
-    load_skill, loras_tool, run_system, run_tool, skill_exchange, skill_file_tool, skill_tool,
-    skills_in, skills_system, today, used_skill, web_system, web_tools,
+    CLONE_TOOL, IMAGE_TOOL, INSTALL_TOOL, InPaths, LORAS_TOOL, RUN_TOOL, SKILL_FILE_TOOL,
+    SKILL_TOOL, UsedSkill, WORKFLOW_FOR_IMAGES, branch_pictures, changed_skill_exchange,
+    clone_tool, image_tool, install_tool, load_skill, loras_tool, run_system, run_tool,
+    skill_exchange, skill_file_tool, skill_tool, skills_in, skills_system, today, used_skill,
+    web_system, web_tools,
 };
 use super::{Phase, TurnSettings};
 use crate::App;
@@ -76,6 +79,8 @@ pub(super) struct Tools {
     made: Vec<String>,
     /// the most a repository cloned may take, in MB, as the clone tool says
     most_mb: u64,
+    /// the most a set of packages may take, in bytes, as the install tool says
+    most_packages: u64,
 }
 
 impl Tools {
@@ -115,6 +120,8 @@ impl Tools {
                 runs: 0,
                 clones: 0,
                 repos_given: false,
+                installs: 0,
+                packages_given: false,
             }),
             comfy,
             images: ImageRuns {
@@ -129,6 +136,7 @@ impl Tools {
             searches: 0,
             made: Vec::new(),
             most_mb: app.repos.most_mb(),
+            most_packages: app.packages.most(),
         }
     }
 
@@ -147,6 +155,7 @@ impl Tools {
                 .zip(names)
                 .collect(),
             repos: Some(coding.sandboxed.repos.iter().cloned().collect()),
+            packages: Some(coding.sandboxed.packages.iter().cloned().collect()),
         }
     }
 
@@ -253,6 +262,7 @@ impl Tools {
         if let Some(coding) = &self.coding {
             tools.push(run_tool(&coding.sandboxed.inventory));
             tools.push(clone_tool(self.most_mb, &coding.sandboxed.git_hosts));
+            tools.push(install_tool(self.most_packages));
         }
         tools
     }
@@ -260,7 +270,7 @@ impl Tools {
     /// How many rounds of the answer may call tools.
     pub(super) fn max_rounds(&self) -> usize {
         let runs = if self.coding.is_some() {
-            RUN_ROUNDS + CLONES
+            RUN_ROUNDS + CLONES + INSTALLS
         } else {
             0
         };
@@ -331,6 +341,14 @@ impl Tools {
                 };
                 cloned.ok_or_else(|| stop_step(reply, &["clone"]))
             }
+            (INSTALL_TOOL, Some(coding), _) => {
+                reply.phase(Phase::Installing);
+                let installed = tokio::select! {
+                    result = install::install_packages(app, call, reply, coding, loaded) => Some(result),
+                    _ = stopped(stop) => None,
+                };
+                installed.ok_or_else(|| stop_step(reply, &["install"]))
+            }
             (name, _, _) if !self.web || !searching_tool(name) => {
                 Ok(format!("There is no tool named {name}."))
             }
@@ -385,6 +403,7 @@ fn searching_tool(name: &str) -> bool {
         SKILL_FILE_TOOL,
         RUN_TOOL,
         CLONE_TOOL,
+        INSTALL_TOOL,
         IMAGE_TOOL,
         LORAS_TOOL,
     ]

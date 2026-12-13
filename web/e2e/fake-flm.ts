@@ -180,6 +180,9 @@ export class FakeFlm {
   /** a git repository to clone: a request that offers clone_repo and ends with the user's
    * message gets a call to it */
   cloneCall: { url: string; ref?: string } | null = null
+  /** packages to install: a request that offers install_packages and ends with the user's
+   * message gets a call to it */
+  installCall: { manifest?: string; packages?: string[]; language?: string } | null = null
   /** a skill's file to read: a request that offers read_skill_file and ends with use_skill's
    * answer gets a call to it */
   readCall: { skill: string; file: string } | null = null
@@ -311,6 +314,10 @@ export class FakeFlm {
     const offersClone = body.tools?.some((t) => t.function.name === 'clone_repo')
     if (this.cloneCall && offersClone && fromUser) {
       return this.callTool(res, body, 'clone_repo', this.cloneCall)
+    }
+    const offersInstall = body.tools?.some((t) => t.function.name === 'install_packages')
+    if (this.installCall && offersInstall && fromUser) {
+      return this.callTool(res, body, 'install_packages', this.installCall)
     }
     const offersRun = body.tools?.some((t) => t.function.name === 'run')
     if (this.runCall && offersRun && fromUser) {

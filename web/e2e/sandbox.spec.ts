@@ -1,6 +1,7 @@
 // Settings' "Advanced tool calling" builds the sandbox the first time it is turned on, and shows
 // the build as it goes. The server's podman is the stand-in (crates/nektar-server/tests/
 // fake-podman), whose state the tests set.
+import { execFileSync } from 'node:child_process'
 import { writeFileSync, rmSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -352,4 +353,139 @@ test('code run with Node, bun or Deno names its runtime, and TypeScript as such'
   const deno = lastReply(page).locator('details.run').nth(1)
   await deno.locator('summary').click()
   await expect(deno.locator('.codehead span').first()).toHaveText('typescript')
+})
+
+/** whether this machine has uv, which the stand-in podman installs Python packages with */
+function hasUv() {
+  try {
+    execFileSync('uv', ['--version'], { stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+}
+
+test('packages the model installs show how many, for what, and what was left out', async ({
+  page,
+  app,
+}) => {
+  await seedConversations(app, [
+    {
+      id: 'installed',
+      title: 'Installed',
+      created: 1,
+      messages: [
+        { role: 'user', content: 'Test my tools.' },
+        {
+          role: 'assistant',
+          content: 'The tests pass.',
+          steps: [
+            {
+              kind: 'install',
+              manifest: '/work/in/repos/tools/package.json',
+              language: 'node',
+              for: 'tools',
+              installer: 'pnpm',
+              state: 'ok',
+              dropped: [['evil: github:me/evil', 'a git repository']],
+              lock: 'pnpm-lock.yaml was left out: it names a package that was',
+              installed: [['vitest', '4.1.0']],
+              count: 42,
+              size: 18_874_368,
+              path: '/work/node_modules',
+            },
+            {
+              kind: 'install',
+              packages: ['nektar-sdist-only'],
+              language: 'python',
+              installer: 'uv',
+              state: 'err',
+              err: "uv couldn't install the packages (exit code 2).",
+              output: 'nektar-sdist-only has no wheel, and nothing is built here',
+            },
+            {
+              kind: 'install',
+              packages: ['jsr:@std/path'],
+              language: 'deno',
+              installer: 'deno',
+              state: 'stopped',
+            },
+          ],
+        },
+      ],
+    },
+  ])
+  await page.goto(app)
+  await openConversation(page, 'Installed')
+  const steps = lastReply(page).locator('details.install')
+  await expect(steps).toHaveCount(3)
+
+  const ok = steps.nth(0)
+  await expect(ok).toHaveClass(/is-ok/)
+  await expect(ok.locator('summary')).toContainText('Installed 42 npm packages for tools')
+  await expect(ok.locator('summary small').first()).toHaveText('18.0 MB')
+  await expect(ok.locator('.left-out')).toHaveText('1 left out')
+  await ok.locator('summary').click()
+  await expect(ok.locator('.installed')).toHaveText('vitest 4.1.0')
+  await expect(ok).toContainText('The code finds them in /work/node_modules, installed with pnpm.')
+  await expect(ok.locator('.dropped')).toHaveText('evil: github:me/evil: a git repository')
+  await expect(ok).toContainText('The lockfile pnpm-lock.yaml was left out')
+
+  const failed = steps.nth(1)
+  await expect(failed).toHaveClass(/is-err/)
+  await expect(failed.locator('summary')).toContainText("Couldn't install nektar-sdist-only")
+  await failed.locator('summary').click()
+  await expect(failed.locator('.why')).toHaveText("uv couldn't install the packages (exit code 2).")
+  await expect(failed.locator('.errors')).toContainText('has no wheel')
+
+  const stopped = steps.nth(2)
+  await expect(stopped.locator('summary')).toContainText('Stopped installing jsr:@std/path')
+  await expect(stopped.locator('summary small')).toHaveText('stopped by you')
+})
+
+test('packages installed while the model answers come from the registry, and it is told where', async ({
+  page,
+  appWithRegistry: app,
+  flm,
+}) => {
+  test.skip(!hasUv(), 'the stand-in podman installs Python packages with uv')
+  await sandboxOn(app)
+  flm.installCall = { packages: ['nektar-hello==1.0'], language: 'python' }
+  await page.goto(app)
+  await send(page, 'Say hello in Python.')
+
+  const step = lastReply(page).locator('details.install')
+  await expect(step).toHaveClass(/is-ok/, { timeout: 20_000 })
+  await expect(step.locator('summary')).toContainText('Installed 1 Python package')
+  await step.locator('summary').click()
+  await expect(step.locator('.installed')).toHaveText('nektar-hello 1.0')
+  await expect(step).toContainText(
+    'The code finds them in /work/python-packages, installed with uv.',
+  )
+  await expect(lastReply(page)).toContainText('Hello there!')
+
+  // and the model was told what it has, and where
+  const told = flm.requests.findLast((r) => r.messages.at(-1)?.role === 'tool')
+  expect(told?.messages.at(-1)?.content).toMatch(/^Installed 1 package with uv/)
+  expect(told?.messages.at(-1)?.content).toContain('/work/python-packages')
+})
+
+test('packages the registry does not have say why, in red', async ({
+  page,
+  appWithRegistry: app,
+  flm,
+}) => {
+  test.skip(!hasUv(), 'the stand-in podman installs Python packages with uv')
+  await sandboxOn(app)
+  flm.installCall = { packages: ['nektar-nowhere'], language: 'python' }
+  await page.goto(app)
+  await send(page, 'Use nektar-nowhere.')
+
+  const step = lastReply(page).locator('details.install')
+  await expect(step).toHaveClass(/is-err/, { timeout: 20_000 })
+  await expect(step.locator('summary')).toContainText("Couldn't install nektar-nowhere")
+  await step.locator('summary').click()
+  await expect(step.locator('.why')).toContainText("uv couldn't install the packages")
+  await expect(step.locator('.errors')).toContainText('nektar-nowhere')
+  await expect(lastReply(page)).toContainText('Hello there!')
 })

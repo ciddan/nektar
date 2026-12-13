@@ -72,6 +72,7 @@ esac
 
 # run: the options, the image, then the command
 name="" in_dir="" prev_dir="" time=28 entrypoint="" image=""
+node_modules="" deno="" python_packages=""
 project="" out="" cache="" environment=""
 newline='
 '
@@ -83,6 +84,9 @@ while [ $# -gt 0 ]; do
       case "$2" in
         *:/work/in:*) in_dir="$source" ;;
         *:/work/prev:*) prev_dir="$source" ;;
+        *:/work/node_modules:*) node_modules="$source" ;;
+        *:/work/deno:*) deno="$source" ;;
+        *:/work/python-packages:*) python_packages="$source" ;;
         *:/fetch/project:*) project="$source" ;;
         *:/fetch/out:*) out="$source" ;;
         *:/fetch/cache:*) cache="$source" ;;
@@ -132,7 +136,17 @@ work="$(mktemp -d)" tmp="$(mktemp -d)"
 mkdir "$work/out"
 ln -s "$in_dir" "$work/in"
 ln -s "$prev_dir" "$work/prev"
-NEKTAR_WORK="$work" NEKTAR_TMP="$tmp" NEKTAR_TIME="$time" sh "$run_script" "$@"
+# the conversation's packages, where it has any
+[ -n "$node_modules" ] && ln -s "$node_modules" "$work/node_modules"
+[ -n "$deno" ] && ln -s "$deno" "$work/deno"
+[ -n "$python_packages" ] && ln -s "$python_packages" "$work/python-packages"
+# and what the run was given of the registries
+old_ifs="$IFS"
+IFS="$newline"
+# shellcheck disable=SC2086
+env $environment NEKTAR_WORK="$work" NEKTAR_TMP="$tmp" NEKTAR_TIME="$time" \
+  sh "$run_script" "$@"
 status=$?
+IFS="$old_ifs"
 rm -rf "$work" "$tmp"
 exit $status

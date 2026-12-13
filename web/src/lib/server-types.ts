@@ -16,7 +16,7 @@ export type TurnKind = "send" | "again" | "continue" | "compact" | "summary" | "
 /**
  * What a turn is doing, as the page shows it.
  */
-export type TurnPhase = "waiting" | "loading" | "reading" | "thinking" | "writing" | "calling" | "searching" | "running" | "cloning" | "generating" | "summarizing";
+export type TurnPhase = "waiting" | "loading" | "reading" | "thinking" | "writing" | "calling" | "searching" | "running" | "cloning" | "installing" | "generating" | "summarizing";
 
 /**
  * How a turn's work ended: with one of these.
@@ -136,6 +136,65 @@ commit?: string,
 size?: number, };
 
 /**
+ * Packages the server installed for the model's code: from a manifest of the conversation's
+ * files, or a list. What was asked for and what the filter dropped, once the manifest is
+ * read; what was installed, or the end of what the installer printed when it failed.
+ */
+export type InstallStep = { 
+/**
+ * the manifest, as the model named it
+ */
+manifest?: string, 
+/**
+ * the packages listed, as the model named them
+ */
+packages?: Array<string>, 
+/**
+ * whose packages: once known
+ */
+language: 'node' | 'deno' | 'python', 
+/**
+ * what they are for, as the reply names it: the manifest's folder, or the manifest
+ */
+for?: string, 
+/**
+ * the package manager that installs them: npm, pnpm, yarn, bun, deno or uv
+ */
+installer: 'npm' | 'pnpm' | 'yarn' | 'bun' | 'deno' | 'uv', state: StepState, 
+/**
+ * why they weren't installed
+ */
+err?: string, 
+/**
+ * the end of what the installer printed, when it failed
+ */
+output?: string, 
+/**
+ * what the filter left out, and why: each `[what, why]`
+ */
+dropped?: Array<[string, string]>, 
+/**
+ * the lockfile: kept, or left out and why
+ */
+lock?: string, 
+/**
+ * the packages asked for, each `[name, version installed]`
+ */
+installed?: Array<[string, string]>, 
+/**
+ * how many packages the set has, those they depend on included
+ */
+count?: number, 
+/**
+ * what the set takes on disk, in bytes
+ */
+size?: number, 
+/**
+ * where the code finds them
+ */
+path?: string, };
+
+/**
  * A text file of a loaded skill that the model read.
  */
 export type ReadStep = { skill: string, file: string, state: StepState, err?: string, 
@@ -190,7 +249,7 @@ waited?: boolean, };
 /**
  * A step of a reply, as it is kept: one of the kinds below, which `kind` names.
  */
-export type Step = { "kind": "run" } & RunStep | { "kind": "clone" } & CloneStep | { "kind": "read" } & ReadStep | { "kind": "image" } & ImageStep | WebStep;
+export type Step = { "kind": "run" } & RunStep | { "kind": "clone" } & CloneStep | { "kind": "install" } & InstallStep | { "kind": "read" } & ReadStep | { "kind": "image" } & ImageStep | WebStep;
 
 /**
  * What runs a model. Written as its name in the API (see [`Runner::id`]).

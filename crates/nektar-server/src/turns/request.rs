@@ -266,6 +266,9 @@ pub struct InPaths {
     /// the repositories in `/work/in/repos`, by name; none where there is no sandbox to ask,
     /// and the clones are told as they were
     pub repos: Option<HashSet<String>>,
+    /// the languages the conversation has packages of (`node`, `deno`, `python`); none where
+    /// there is no sandbox to ask, and the installs are told as they were
+    pub packages: Option<HashSet<String>>,
 }
 
 impl InPaths {
@@ -462,8 +465,9 @@ pub fn api_messages(
         // last tool answer says where later code finds the files they gave, not the answer,
         // whose words the model would copy
         if m.role == Role::Assistant {
-            // the repositories first, as code that reads them runs after
+            // the repositories and packages first, as code that reads them runs after
             let mut exchange = clone_exchange(m, &(first + k).to_string(), in_paths);
+            exchange.extend(install_exchange(m, &(first + k).to_string(), in_paths));
             exchange.extend(run_exchange(m, &(first + k).to_string()));
             exchange.extend(image_exchange(m, &(first + k).to_string(), sizes));
             let names = in_names_of(m, in_paths);
@@ -644,8 +648,8 @@ pub fn run_tool(inventory: &str) -> Value {
     let max_files = crate::sandbox::MAX_FILES;
     let description = format!(
         "Run Python 3, JavaScript or TypeScript, or a bash script in a sandbox: a container of \
-         its own, with no network, so nothing can be downloaded or installed. Each run starts \
-         afresh in /work and may take at most {limit} seconds and 1 GB of memory. You get the \
+         its own, with no network, so nothing can be downloaded or installed from it. Each run \
+         starts afresh in /work and may take at most {limit} seconds and 1 GB of memory. You get the \
          exit code and what it prints, cut at 64 KB each; print what you need to see.\n\n\
          node, bun and deno run the code as an ES module, with top-level await, from /work/run. \
          All three take TypeScript: Node only of erasable syntax (no enums or namespaces), bun \
@@ -655,6 +659,9 @@ pub fn run_tool(inventory: &str) -> Value {
          pictures made for it, and the files code wrote in earlier answers. The message each \
          came with names it there, as \"(In /work/in: photo.png.)\". The git repositories \
          cloned with {CLONE_TOOL} are in /work/in/repos.\n\n\
+         The packages installed with {INSTALL_TOOL} are read-only in /work/node_modules (node \
+         and bun find them from code anywhere in /work), /work/python-packages (on Python's \
+         path, before the sandbox's own) and /work/deno (Deno's cache).\n\n\
          Write files for the user to /work/out: they are given to the user to download, and the \
          answer's later runs find them there. At most {max_files} files, 50 MB in all.\n\n\
          The sandbox has:\n{inventory}"
@@ -684,8 +691,9 @@ pub fn run_system() -> String {
          the files the user attached (a picture's metadata, a spreadsheet, a PDF's tables), to \
          calculate exactly, to convert files, or to check code, rather than guessing. The user sees the code you run and what it prints, and gets the \
          files you write to /work/out. Don't use it for what you can answer directly. To read a \
-         public git repository's code, clone it with {CLONE_TOOL}: the sandbox itself can't \
-         download anything."
+         public git repository's code, clone it with {CLONE_TOOL}, and to use packages the \
+         sandbox lacks, install them with {INSTALL_TOOL}: the sandbox itself can't download \
+         anything."
     )
 }
 
@@ -717,6 +725,41 @@ pub fn clone_tool(most_mb: u64, own_hosts: &[String]) -> Value {
                     "ref": {"type": "string", "description": "a branch or tag to clone; its default branch when left out"},
                 },
                 "required": ["url"],
+            },
+        },
+    })
+}
+
+pub const INSTALL_TOOL: &str = "install_packages";
+
+/// The tool that installs packages for the code, each language's at most `most` bytes.
+pub fn install_tool(most: u64) -> Value {
+    let description = format!(
+        "Install packages for the code you run: npm's for node and bun, JSR's and npm's for \
+         deno, PyPI's for python. The server installs them outside the sandbox, from the public \
+         registries alone, without running any package's install scripts, and Python's from \
+         wheels alone; your runs in this conversation, now and in later answers, find them \
+         read-only. Give manifest, the path of a project's package.json, deno.json, \
+         pyproject.toml, uv.lock or requirements.txt in /work/in or /work/out: its lockfile and \
+         workspace come with it, and a dependency that isn't on the registry by a version (git, \
+         a URL, a path) is left out. Or, for a script, give packages and their language: node \
+         takes name or name@range, deno jsr:@scope/name@range or npm:name@range, python \
+         requirements such as pandas>=2. Installing a language's packages again replaces them. \
+         At most {} of packages a language.",
+        crate::fetch::limit_text(most)
+    );
+    json!({
+        "type": "function",
+        "function": {
+            "name": INSTALL_TOOL,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "manifest": {"type": "string", "description": "the project's manifest, as /work/in/repos/<name>/package.json"},
+                    "packages": {"type": "array", "items": {"type": "string"}, "description": "packages for a script, without a manifest"},
+                    "language": {"type": "string", "enum": ["node", "deno", "python"], "description": "whose packages they are, with packages"},
+                },
             },
         },
     })
@@ -781,6 +824,85 @@ pub fn clone_exchange(m: &Message, key: &str, in_paths: &InPaths) -> Vec<Value> 
             [
                 json!({"role": "assistant", "content": "", "tool_calls": [call]}),
                 json!({"role": "tool", "tool_call_id": id, "name": CLONE_TOOL, "content": note}),
+            ]
+        })
+        .collect()
+}
+
+/// The packages a reply installed (its `install` steps, those that ended), as the call was
+/// made and a note of how it went, as the conversation's later turns send them again. A set
+/// the conversation no longer has (`in_paths`), as an import of it has none, is said to need
+/// installing again.
+fn earlier_installs(m: &Message, in_paths: &InPaths) -> Vec<(Value, String)> {
+    list(m, "steps")
+        .iter()
+        .filter(|s| s["kind"] == "install" && s["state"] != "run")
+        .map(|s| {
+            let text = |key: &str| s[key].as_str().unwrap_or_default();
+            let args = if s["manifest"].is_string() {
+                json!({"manifest": text("manifest")})
+            } else {
+                json!({"packages": s["packages"], "language": s["language"]})
+            };
+            let gone = in_paths
+                .packages
+                .as_ref()
+                .is_some_and(|languages| !languages.contains(text("language")));
+            let path = text("path");
+            let what = if text("for").is_empty() {
+                String::new()
+            } else {
+                format!(" for {}", text("for"))
+            };
+            let note = if !text("err").is_empty() {
+                format!("Error: {}", text("err"))
+            } else if s["state"] == "stopped" {
+                STOPPED.to_owned()
+            } else if gone {
+                format!(
+                    "Installed packages{what} then, but {path} isn't there now: install them \
+                     again to use them."
+                )
+            } else {
+                let asked: Vec<String> = s["installed"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| Some(format!("{} {}", p[0].as_str()?, p[1].as_str()?)))
+                    .collect();
+                let asked = if asked.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", asked.join(", "))
+                };
+                let count = s["count"].as_u64().unwrap_or(0);
+                let packages = if count == 1 { "package" } else { "packages" };
+                format!(
+                    "Installed {count} {packages}{what} with {}{asked}, {}: in {path}.",
+                    text("installer"),
+                    size_text(s["size"].as_u64().unwrap_or(0)),
+                )
+            };
+            (args, note)
+        })
+        .collect()
+}
+
+/// The packages a reply installed, each install a call and its result, as later turns send
+/// them; `key` names the calls.
+pub fn install_exchange(m: &Message, key: &str, in_paths: &InPaths) -> Vec<Value> {
+    earlier_installs(m, in_paths)
+        .into_iter()
+        .enumerate()
+        .flat_map(|(i, (args, note))| {
+            let id = format!("call_install_{key}_{i}");
+            let call = json!({
+                "id": id, "type": "function",
+                "function": {"name": INSTALL_TOOL, "arguments": args.to_string()},
+            });
+            [
+                json!({"role": "assistant", "content": "", "tool_calls": [call]}),
+                json!({"role": "tool", "tool_call_id": id, "name": INSTALL_TOOL, "content": note}),
             ]
         })
         .collect()
@@ -872,6 +994,7 @@ pub fn run_exchange(m: &Message, key: &str) -> Vec<Value> {
 pub fn runs_text(m: &Message) -> String {
     earlier_clones(m, &InPaths::new())
         .into_iter()
+        .chain(earlier_installs(m, &InPaths::new()))
         .chain(earlier_runs(m))
         .chain(earlier_images(m, &Sizes::new()))
         .map(|(args, note)| args.to_string() + &note)
@@ -1355,6 +1478,58 @@ mod tests {
     }
 
     #[test]
+    fn the_packages_a_reply_installed_go_again_and_say_when_they_are_gone() {
+        let steps = json!([
+            {"kind": "install", "manifest": "/work/in/repos/tools/package.json", "language": "node",
+             "for": "tools", "installer": "pnpm", "state": "ok", "installed": [["left-pad", "1.1.0"]],
+             "count": 3, "size": 42_000, "path": "/work/node_modules"},
+            {"kind": "install", "packages": ["nope"], "language": "python", "state": "err",
+             "err": "uv couldn't install the packages (exit code 1)."},
+            {"kind": "install", "packages": ["jsr:@std/path@1"], "language": "deno", "state": "stopped"},
+            {"kind": "install", "packages": ["numpy"], "language": "python", "state": "run"},
+        ]);
+        let branch = [
+            message("user", "Set it up", json!({})),
+            message("assistant", "Done.", json!({"steps": steps})),
+        ];
+        let sent = api_messages(&branch, 0, false, &InPaths::new(), &Sizes::new());
+        let call = &sent[1]["tool_calls"][0];
+        assert_eq!(call["id"], "call_install_1_0");
+        assert_eq!(call["function"]["name"], INSTALL_TOOL);
+        assert_eq!(
+            call["function"]["arguments"],
+            json!({"manifest": "/work/in/repos/tools/package.json"}).to_string()
+        );
+        assert_eq!(
+            sent[2]["content"],
+            "Installed 3 packages for tools with pnpm (left-pad 1.1.0), 42 kB: in /work/node_modules."
+        );
+        assert_eq!(
+            sent[3]["tool_calls"][0]["function"]["arguments"],
+            json!({"packages": ["nope"], "language": "python"}).to_string()
+        );
+        assert_eq!(
+            sent[4]["content"],
+            "Error: uv couldn't install the packages (exit code 1)."
+        );
+        assert_eq!(sent[6]["content"], STOPPED);
+        assert_eq!(sent.len(), 8);
+        assert!(runs_text(&branch[1]).contains("left-pad 1.1.0"));
+
+        // an import: the conversation has no packages
+        let none = InPaths {
+            packages: Some(HashSet::new()),
+            ..InPaths::new()
+        };
+        let sent = api_messages(&branch, 0, false, &none, &Sizes::new());
+        assert_eq!(
+            sent[2]["content"],
+            "Installed packages for tools then, but /work/node_modules isn't there now: install \
+             them again to use them."
+        );
+    }
+
+    #[test]
     fn what_is_sent_begins_at_the_latest_summary() {
         let branch = [
             message("user", "a", json!({})),
@@ -1515,6 +1690,7 @@ mod tests {
             .map(|(hash, name)| (hash.to_owned(), name.to_owned()))
             .collect(),
             repos: None,
+            packages: None,
         };
         let sent = api_messages(&branch, 0, false, &in_paths, &Sizes::new());
         assert_eq!(

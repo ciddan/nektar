@@ -14,8 +14,6 @@ mod chat;
 mod comfy;
 mod commands;
 mod config_only;
-// install_packages, which runs it, comes in the next commit
-#[allow(dead_code)]
 mod fetch;
 mod flm;
 mod flm_serve;
@@ -30,12 +28,11 @@ mod llama_models;
 mod llama_options;
 mod llama_serve;
 mod load_log;
-// install_packages, which reads them, comes in the commit after
-#[allow(dead_code)]
 mod manifests;
 mod models;
 mod num;
 mod nvml;
+mod packages;
 mod page;
 mod page_cache;
 #[cfg(test)]
@@ -415,9 +412,8 @@ pub struct App {
     sandbox: Arc<sandbox::Sandbox>,
     /// the git repositories cloned for that code, each conversation's
     repos: repos::Repos,
-    /// where the packages for that code are installed
-    #[allow(dead_code)]
-    fetcher: fetch::Fetcher,
+    /// the packages installed for that code, each conversation's
+    packages: packages::Packages,
 }
 
 impl App {
@@ -629,7 +625,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
             config.clone_mb,
             config.git_ca.clone(),
         ),
-        fetcher: fetcher(&config),
+        packages: packages(&config),
         port: addr.port(),
         config,
     });
@@ -647,21 +643,27 @@ pub async fn start(config: Config) -> io::Result<Running> {
     Ok(Running { addr, app, task })
 }
 
-/// Where packages for the sandbox's code are installed: with the sandbox's label, so the
-/// containers a server left are removed with its own.
-fn fetcher(config: &Config) -> fetch::Fetcher {
-    fetch::Fetcher::new(
+/// Where packages for the sandbox's code are kept, and how they are installed: with the
+/// sandbox's label, so the containers a server left are removed with its own.
+fn packages(config: &Config) -> packages::Packages {
+    let fetcher = fetch::Fetcher::new(
         config.podman.clone(),
         sandbox::label_for(&config.data_dir.join("sandbox")),
         config.data_dir.join("package-cache"),
         config.package_cache_mb,
         config.registries.clone(),
+    );
+    packages::Packages::new(
+        config.data_dir.join("packages"),
+        config.packages_mb,
+        fetcher,
+        config.registries.clone(),
     )
 }
 
 /// Starts flm serve and llama-server, if nektar is to, and clears away the sandbox's
-/// containers and the clones half made that a run before this one left: each in its own time,
-/// while the server answers.
+/// containers and the clones and installs half made that a run before this one left: each in
+/// its own time, while the server answers.
 fn start_at_launch(app: &Arc<App>) {
     let starting = app.clone();
     tokio::spawn(async move { starting.flm_serve.start_at_launch(&starting.library).await });
@@ -669,6 +671,8 @@ fn start_at_launch(app: &Arc<App>) {
     tokio::spawn(async move { starting.sandbox.clean_up().await });
     let starting = app.clone();
     tokio::task::spawn_blocking(move || starting.repos.clean_up());
+    let starting = app.clone();
+    tokio::task::spawn_blocking(move || starting.packages.clean_up());
     let starting = app.clone();
     tokio::spawn(async move {
         starting

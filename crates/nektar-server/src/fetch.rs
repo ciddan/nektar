@@ -156,6 +156,10 @@ impl Registries {
     }
 }
 
+/// Numbers the containers, across every fetcher in the process: two containers can't share a
+/// name.
+static COUNT: AtomicU64 = AtomicU64::new(0);
+
 /// How installs run, and where the download cache is.
 pub struct Fetcher {
     /// the podman command; none: Podman isn't installed
@@ -174,8 +178,6 @@ pub struct Fetcher {
     network: Option<String>,
     /// one build of the image at a time
     building: tokio::sync::Mutex<()>,
-    /// numbers the containers
-    count: AtomicU64,
 }
 
 /// What an install did.
@@ -185,8 +187,6 @@ pub struct Fetched {
     pub exit: Option<i32>,
     /// the end of what it printed: standard output, then its errors
     pub output: String,
-    /// what the out folder takes, in bytes
-    pub size: u64,
 }
 
 impl Fetched {
@@ -212,7 +212,6 @@ impl Fetcher {
             time_limit: TIME_LIMIT,
             network: None,
             building: tokio::sync::Mutex::new(()),
-            count: AtomicU64::new(0),
         }
     }
 
@@ -308,7 +307,7 @@ impl Fetcher {
         let name = format!(
             "nektar-fetch-{}-{}",
             std::process::id(),
-            self.count.fetch_add(1, Ordering::Relaxed)
+            COUNT.fetch_add(1, Ordering::Relaxed)
         );
         let mount = |from: &Path, to: &str, mode: &str| format!("{}:{to}:{mode},z", from.display());
         command
@@ -384,7 +383,6 @@ impl Fetcher {
         Ok(Fetched {
             exit: status.code(),
             output,
-            size,
         })
     }
 }
@@ -484,7 +482,7 @@ impl Drop for Running {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
     use std::io::BufRead;
 
@@ -631,7 +629,7 @@ mod tests {
             !modules.join("nektar-postinstall/ran").exists(),
             "its postinstall script ran"
         );
-        assert!(fetched.size > 0);
+        assert!(folder_size(&out) > 0);
 
         let log = fake.log();
         let run = log.lines().find(|l| l.starts_with("run ")).unwrap();

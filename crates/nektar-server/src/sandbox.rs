@@ -4,7 +4,8 @@
 //! Each run is a Podman container of its own, from the image deploy/sandbox describes, which
 //! nektar builds when asked: no network, a read-only system, no capabilities, and limits on
 //! memory, processes and time. It sees the turn's files read-only in `/work/in`, and what
-//! earlier runs of the turn wrote in `/work/prev`. It writes to `/work/out`, a folder in its
+//! earlier runs of the turn wrote in `/work/prev`; the conversation's packages too, read-only
+//! (packages.rs), in `/work/node_modules`, `/work/deno` and `/work/python-packages`. It writes to `/work/out`, a folder in its
 //! memory; its entry point, nektar-run, sends that folder back as a tar on standard output, with
 //! the code's output and exit code. So nothing in the container reaches the network or this
 //! machine's disk, and what comes back is read here, within limits.
@@ -26,6 +27,8 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Semaphore;
+
+use crate::packages::Mounts;
 
 /// The image, its number raised when deploy/sandbox changes.
 pub const IMAGE: &str = "localhost/nektar-sandbox:2";
@@ -168,6 +171,8 @@ pub struct TurnFolder {
     path: PathBuf,
     /// the names of the files in `in`
     files: Vec<String>,
+    /// the conversation's packages, which each run is given read-only
+    packages: Mounts,
 }
 
 impl TurnFolder {
@@ -205,6 +210,11 @@ impl TurnFolder {
             std::fs::copy(stored, path.join("in").join(name))?;
         }
         Ok(names)
+    }
+
+    /// Gives the runs after this the conversation's packages, as they are now.
+    pub fn give_packages(&mut self, packages: Mounts) {
+        self.packages = packages;
     }
 
     /// The folder has the originals named `names` in `in`: those answered by [`give_more`].
@@ -531,7 +541,11 @@ impl Sandbox {
         std::fs::create_dir_all(path.join("in"))?;
         std::fs::create_dir_all(path.join("out"))?;
         let names = in_names(originals.iter().map(|(name, _)| name.as_str()));
-        let folder = TurnFolder { path, files: names };
+        let folder = TurnFolder {
+            path,
+            files: names,
+            packages: Mounts::default(),
+        };
         for (name, (_, stored)) in folder.files.iter().zip(originals) {
             // a copy, which btrfs and XFS make without copying the bytes
             std::fs::copy(stored, folder.path.join("in").join(name))?;
@@ -586,7 +600,14 @@ impl Sandbox {
             ])
             .args(["-e", &format!("NEKTAR_TIME={}", code_time.as_secs())])
             .args(["-v", &mount(folder.path.join("in"), "/work/in")])
-            .args(["-v", &mount(out.clone(), "/work/prev")])
+            .args(["-v", &mount(out.clone(), "/work/prev")]);
+        for (set, at) in &folder.packages.folders {
+            command.args(["-v", &mount(set.clone(), at)]);
+        }
+        for (key, value) in &folder.packages.env {
+            command.args(["-e", &format!("{key}={value}")]);
+        }
+        command
             .args([IMAGE, language.as_str()])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

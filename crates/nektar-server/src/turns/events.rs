@@ -29,6 +29,8 @@ pub enum Phase {
     Running,
     /// a git repository is cloned for it
     Cloning,
+    /// packages are installed for it
+    Installing,
     /// a workflow makes a picture
     Generating,
     Summarizing,

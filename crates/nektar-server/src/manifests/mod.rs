@@ -37,8 +37,6 @@ const MAX_DEPTH: usize = 6;
 pub struct Origins {
     /// npm's registry, ending in `/`: its tarballs are under it
     pub npm: String,
-    /// JSR's, ending in `/`
-    pub jsr: String,
     /// PyPI's simple index
     pub pypi: String,
     /// where PyPI's files are, ending in `/`
@@ -59,7 +57,6 @@ impl Origins {
         };
         Origins {
             npm: slash(&registries.npm),
-            jsr: slash(&registries.jsr),
             pypi: registries.pypi.trim_end_matches('/').to_owned(),
             pypi_files,
         }

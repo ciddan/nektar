@@ -40,6 +40,9 @@ pub struct Sandboxed {
     /// the git hosts of the user's own that repositories may be cloned from, besides GitHub
     /// and GitLab
     pub git_hosts: Vec<String>,
+    /// the languages the conversation had packages of when the turn began: `node`, `deno`,
+    /// `python`
+    pub packages: Vec<String>,
 }
 
 /// The sandbox in a turn: its folder, made at the first run and removed with the turn.
@@ -51,6 +54,10 @@ pub(super) struct Coding {
     pub(super) clones: usize,
     /// the folder has the conversation's repositories as they are now: none cloned since
     pub(super) repos_given: bool,
+    /// the packages installed in the answer
+    pub(super) installs: usize,
+    /// the folder has the conversation's packages as they are now: none installed since
+    pub(super) packages_given: bool,
 }
 
 impl Coding {
@@ -179,8 +186,8 @@ pub(super) async fn run_code(
 
 /// The turn's folder in the sandbox, made the first time with copies of the originals, and given
 /// those that came since (the pictures the turn made). Each run gives it the files of the skills
-/// loaded by then, and the conversation's repositories when one was cloned since.
-async fn folder<'a>(
+/// loaded by then, and the conversation's repositories and packages when some came since.
+pub(super) async fn folder<'a>(
     app: &Arc<App>,
     reply: &Reply,
     coding: &'a mut Coding,
@@ -222,6 +229,14 @@ async fn folder<'a>(
             .map_err(|e| e.to_string())?
             .map_err(|e| format!("Couldn't give the sandbox the repositories: {e}"))?;
         coding.repos_given = true;
+    }
+    if !coding.packages_given {
+        let (app, conversation) = (app.clone(), reply.conversation.clone());
+        let mounts = tokio::task::spawn_blocking(move || app.packages.mounts(&conversation))
+            .await
+            .map_err(|e| e.to_string())?;
+        coding.folder.as_mut().expect("made").give_packages(mounts);
+        coding.packages_given = true;
     }
     let folder = coding.folder.as_ref().expect("made");
     let skills: Vec<(String, Vec<(String, PathBuf)>)> = loaded

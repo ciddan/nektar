@@ -46,6 +46,7 @@
     searching: { s: 'tool', text: 'Searching the web' },
     running: { s: 'tool', text: 'Running code' },
     cloning: { s: 'tool', text: 'Cloning a repository' },
+    installing: { s: 'tool', text: 'Installing packages' },
     generating: { s: 'tool', text: 'Making a picture' },
     summarizing: { s: 'tool', text: 'Summarizing' },
     error: { s: 'idle', text: 'Error' },

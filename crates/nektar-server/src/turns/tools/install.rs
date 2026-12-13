@@ -1,0 +1,446 @@
+//! The install tool: packages the server installs for the model's code, from a manifest of the
+//! turn's files or a list, kept with the conversation and given to its runs read-only (see
+//! packages.rs, and manifests/ for what of a manifest is kept).
+
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use serde_json::Value;
+
+use super::Call;
+use super::code::{self, Coding};
+use crate::App;
+use crate::manifests::{self, Dropped, Language, Lock, Rebuilt};
+use crate::packages::{Installed, language_name, set_of};
+use crate::sandbox::TurnFolder;
+use crate::turns::reply::Reply;
+use crate::turns::request::{UsedSkill, size_text};
+use crate::turns::steps::{InstallStep, State, Step};
+
+/// How many installs one answer may make, and the rounds it adds when it may: calls refused
+/// before anything is asked of the network (no manifest there, nothing to install) don't
+/// count.
+pub(super) const INSTALLS: usize = 3;
+/// The most of what a failed installer printed that the model is given, in characters: its
+/// end, where it says what failed.
+const MODEL_OUTPUT: usize = 3000;
+/// The most of it kept on the reply's step.
+const STEP_OUTPUT: usize = 16_000;
+/// The manifests looked for in a folder named in place of one, in this order.
+const MANIFESTS: [&str; 5] = [
+    "package.json",
+    "deno.json",
+    "deno.jsonc",
+    "pyproject.toml",
+    "requirements.txt",
+];
+
+/// Installs the packages a call asks for, with a step in the reply for it. Answers what the
+/// model is given: what was installed and where the code finds it, what the filter left out,
+/// or why nothing was installed.
+pub(super) async fn install_packages(
+    app: &Arc<App>,
+    call: &Call,
+    reply: &mut Reply,
+    coding: &mut Coding,
+    loaded: &[UsedSkill],
+) -> String {
+    let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
+    let Asked {
+        manifest,
+        packages,
+        language,
+    } = asked(&args);
+    let manifest = manifest.as_deref();
+    let mut step = InstallStep {
+        manifest: manifest.map(str::to_owned),
+        packages: manifest.is_none().then(|| packages.clone()),
+        language: language.map(language_name),
+        project: manifest.map(project_name),
+        installer: None,
+        state: State::Run,
+        err: None,
+        output: None,
+        dropped: None,
+        lock: None,
+        installed: None,
+        count: None,
+        size: None,
+        path: None,
+    };
+    let at = reply.add_step(Step::Install(&step));
+
+    let rebuilt = match (manifest, language) {
+        (Some(manifest), _) => read_manifest(app, reply, coding, loaded, manifest).await,
+        (None, Some(language)) => manifests::from_packages(language, &packages),
+        (None, None) if packages.is_empty() => Err(
+            "Give a manifest's path, as /work/in/repos/<name>/package.json, or packages with \
+             their language."
+                .to_owned(),
+        ),
+        (None, None) => {
+            Err("Say which language the packages are: node, deno or python.".to_owned())
+        }
+    };
+    let answer = match rebuilt {
+        Err(why) => {
+            step.state = State::Err;
+            step.err = Some(why.clone());
+            format!("Error: {why}")
+        }
+        Ok(_) if coding.installs >= INSTALLS => {
+            step.state = State::Err;
+            step.err = Some("Install limit reached for this answer.".to_owned());
+            "Install limit reached for this answer: go on with the packages you have.".to_owned()
+        }
+        Ok(rebuilt) => {
+            coding.installs += 1;
+            reply.set_step(at, Step::Install(&step));
+            install(app, reply, coding, &rebuilt, &mut step).await
+        }
+    };
+    reply.set_step(at, Step::Install(&step));
+    reply.save().await;
+    answer
+}
+
+/// What a call asks to install: a manifest, or packages and their language.
+struct Asked {
+    manifest: Option<String>,
+    packages: Vec<String>,
+    language: Option<Language>,
+}
+
+fn asked(args: &Value) -> Asked {
+    let manifest = args["manifest"]
+        .as_str()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_owned);
+    let packages: Vec<String> = match &args["packages"] {
+        Value::Array(list) => list
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        // a model may give them as one string
+        Value::String(list) => list
+            .split([',', ' ', '\n'])
+            .filter(|p| !p.trim().is_empty())
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    };
+    let language = match args["language"].as_str().map(str::trim) {
+        Some("node" | "nodejs" | "javascript" | "js" | "bun" | "npm") => Some(Language::Node),
+        Some("deno" | "typescript" | "ts") => Some(Language::Deno),
+        Some("python" | "python3" | "pip") => Some(Language::Python),
+        _ => None,
+    };
+    Asked {
+        manifest,
+        packages,
+        language,
+    }
+}
+
+/// Installs the project `rebuilt` for the conversation, and says so on its `step`. Answers what
+/// the model is told.
+async fn install(
+    app: &Arc<App>,
+    reply: &Reply,
+    coding: &mut Coding,
+    rebuilt: &Rebuilt,
+    step: &mut InstallStep,
+) -> String {
+    let language = rebuilt.language();
+    let path = set_of(language).1;
+    step.language = Some(language_name(language));
+    step.installer = Some(rebuilt.installer.as_str());
+    step.dropped = (!rebuilt.dropped.is_empty()).then(|| {
+        rebuilt
+            .dropped
+            .iter()
+            .map(|d| (d.what.clone(), d.why.clone()))
+            .collect()
+    });
+    step.lock = lock_text(&rebuilt.lock);
+    match app.packages.install(&reply.conversation, rebuilt).await {
+        Ok(installed) => {
+            // the runs after it are given it
+            coding.packages_given = false;
+            let answer = install_answer(rebuilt, &installed, path, step.project.as_deref());
+            step.state = State::Ok;
+            step.installed = Some(installed.versions);
+            step.count = Some(installed.count);
+            step.size = Some(installed.size);
+            step.path = Some(path.to_owned());
+            answer
+        }
+        Err(failed) => {
+            let mut answer = format!("Error: {}", failed.why);
+            answer.push_str(&dropped_text(&rebuilt.dropped));
+            if let Some(output) = &failed.output {
+                answer.push_str(&format!(
+                    "\n\nThe end of what it printed:\n{}",
+                    tail(output, MODEL_OUTPUT)
+                ));
+            }
+            step.state = State::Err;
+            step.err = Some(failed.why);
+            step.output = failed.output.map(|o| tail(&o, STEP_OUTPUT));
+            answer
+        }
+    }
+}
+
+/// The manifest at `given`, a path in the turn's folder, rebuilt: a folder stands for the
+/// manifest in it.
+async fn read_manifest(
+    app: &Arc<App>,
+    reply: &Reply,
+    coding: &mut Coding,
+    loaded: &[UsedSkill],
+    given: &str,
+) -> Result<Rebuilt, String> {
+    let folder = code::folder(app, reply, coding, loaded).await?;
+    let path = in_turn_folder(folder, given)?;
+    let origins = app.packages.origins();
+    let given = given.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let path = if path.is_dir() {
+            MANIFESTS
+                .iter()
+                .map(|name| path.join(name))
+                .find(|p| p.is_file())
+                .ok_or_else(|| {
+                    format!("{given} has no manifest: none of {}.", MANIFESTS.join(", "))
+                })?
+        } else if path.is_file() {
+            path
+        } else {
+            return Err(format!("There is no {given}."));
+        };
+        manifests::read(&path, &origins)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Where a path the model gave is in the turn's folder: under `/work/in`, or `/work/out` for
+/// the files the turn's runs wrote (`/work/prev` too). Or why it isn't one.
+fn in_turn_folder(folder: &TurnFolder, given: &str) -> Result<PathBuf, String> {
+    let path = Path::new(given.trim());
+    let (base, rest) = if let Ok(rest) = path.strip_prefix("/work/in") {
+        (folder.path().join("in"), rest)
+    } else if let Ok(rest) = path
+        .strip_prefix("/work/out")
+        .or_else(|_| path.strip_prefix("/work/prev"))
+    {
+        (folder.out(), rest)
+    } else {
+        return Err(format!(
+            "{given} isn't in /work/in or /work/out: give the manifest's path there, as \
+             /work/in/repos/<name>/package.json."
+        ));
+    };
+    if !rest.components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err(format!("{given} isn't a path within the turn's files."));
+    }
+    Ok(base.join(rest))
+}
+
+/// What the packages of a manifest at `given` are for, as the reply names them: its folder,
+/// or the manifest itself when it is at the top of /work/in or /work/out.
+fn project_name(given: &str) -> String {
+    let path = Path::new(given.trim().trim_end_matches('/'));
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+    let is_manifest = path
+        .extension()
+        .is_some_and(|e| matches!(e.to_str(), Some("json" | "jsonc" | "toml" | "txt" | "lock")));
+    let folder = if is_manifest {
+        path.parent()
+    } else {
+        Some(path)
+    };
+    match folder {
+        Some(folder)
+            if !matches!(
+                folder.to_str(),
+                Some("/work/in" | "/work/out" | "/work/prev" | "/work" | "/")
+            ) =>
+        {
+            name(folder).unwrap_or_else(|| given.to_owned())
+        }
+        _ => name(path).unwrap_or_else(|| given.to_owned()),
+    }
+}
+
+/// The lockfile, as the step says it.
+fn lock_text(lock: &Lock) -> Option<String> {
+    match lock {
+        Lock::None => None,
+        Lock::Kept(name) => Some(format!("{name} kept: it pinned the versions")),
+        Lock::Dropped { name, why } => Some(format!(
+            "{name} left out, as {why}: the versions were resolved afresh"
+        )),
+    }
+}
+
+/// What the model is told of what the filter left out.
+fn dropped_text(dropped: &[Dropped]) -> String {
+    if dropped.is_empty() {
+        return String::new();
+    }
+    let lines: Vec<String> = dropped
+        .iter()
+        .map(|d| format!("- {}: {}", d.what, d.why))
+        .collect();
+    format!(
+        "\n\nLeft out, as packages are installed from the registries alone:\n{}",
+        lines.join("\n")
+    )
+}
+
+/// The end of `text`, its last `most` characters at most.
+fn tail(text: &str, most: usize) -> String {
+    let count = text.chars().count();
+    if count <= most {
+        return text.to_owned();
+    }
+    let start = text
+        .char_indices()
+        .nth(count - most)
+        .map_or(0, |(at, _)| at);
+    format!(
+        "[cut: {} characters before]\n{}",
+        count - most,
+        &text[start..]
+    )
+}
+
+/// So many packages, as a sentence says it.
+fn packages_text(count: usize) -> String {
+    match count {
+        1 => "1 package".to_owned(),
+        n => format!("{n} packages"),
+    }
+}
+
+/// What the model is told of packages installed: how many and how large, the versions of
+/// those asked for, where the code finds them, and what was left out.
+fn install_answer(
+    rebuilt: &Rebuilt,
+    installed: &Installed,
+    path: &str,
+    project: Option<&str>,
+) -> String {
+    let language = rebuilt.language();
+    let what = project.map_or_else(String::new, |p| format!(" for {p}"));
+    let mut answer = format!(
+        "Installed {}{what} with {}, {} in all.",
+        packages_text(installed.count),
+        rebuilt.installer.as_str(),
+        size_text(installed.size)
+    );
+    answer.push(' ');
+    answer.push_str(&match language {
+        Language::Node => format!(
+            "Code finds them read-only in {path}: node and bun import them from code anywhere in \
+             /work, the run tool's and a repository's in /work/in/repos alike. Their commands are \
+             in {path}/.bin."
+        ),
+        Language::Python => format!(
+            "Code finds them read-only in {path}, on Python's path before the sandbox's own \
+             packages. Their commands are in {path}/bin."
+        ),
+        Language::Deno => format!(
+            "Deno finds them read-only in its cache, {path}: import them by the specifiers they \
+             were asked by, as jsr:@std/path@^1, and only those load. To run a project's own \
+             code, copy it to /tmp and run deno there with --cached-only."
+        ),
+    });
+    answer.push_str(&format!(
+        " Installing {} packages again replaces these.",
+        match language {
+            Language::Node => "Node",
+            Language::Deno => "Deno",
+            Language::Python => "Python",
+        }
+    ));
+    if !rebuilt.asked.is_empty() {
+        let lines: Vec<String> = rebuilt
+            .asked
+            .iter()
+            .map(
+                |(name, spec)| match installed.versions.iter().find(|(n, _)| n == name) {
+                    Some((_, version)) => format!("- {name} {version} ({spec})"),
+                    None => format!("- {name} ({spec})"),
+                },
+            )
+            .collect();
+        answer.push_str(&format!("\n\nAsked for:\n{}", lines.join("\n")));
+    }
+    answer.push_str(&dropped_text(&rebuilt.dropped));
+    if let Some(lock) = lock_text(&rebuilt.lock) {
+        answer.push_str(&format!("\n\nThe lockfile: {lock}."));
+    }
+    answer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_manifest_s_project_is_named_by_its_folder() {
+        assert_eq!(project_name("/work/in/repos/tools/package.json"), "tools");
+        assert_eq!(project_name("/work/in/repos/tools"), "tools");
+        assert_eq!(project_name("/work/in/repos/tools/"), "tools");
+        assert_eq!(
+            project_name("/work/out/requirements.txt"),
+            "requirements.txt"
+        );
+        assert_eq!(project_name("/work/in/deno.json"), "deno.json");
+    }
+
+    #[test]
+    fn the_model_is_told_what_was_installed_left_out_and_where() {
+        let mut rebuilt = manifests::from_packages(
+            Language::Python,
+            &[
+                "pandas>=2".to_owned(),
+                "nektar-hello".to_owned(),
+                "git+https://x/y".to_owned(),
+            ],
+        )
+        .unwrap();
+        rebuilt.lock = Lock::Dropped {
+            name: "uv.lock".into(),
+            why: "it pins what the filter left out".into(),
+        };
+        let installed = Installed {
+            count: 7,
+            size: 42_000_000,
+            versions: vec![("pandas".into(), "2.2.3".into())],
+        };
+        assert_eq!(
+            install_answer(&rebuilt, &installed, "/work/python-packages", None),
+            "Installed 7 packages with uv, 42.0 MB in all. Code finds them read-only in \
+             /work/python-packages, on Python's path before the sandbox's own packages. Their \
+             commands are in /work/python-packages/bin. Installing Python packages again \
+             replaces these.\n\n\
+             Asked for:\n- pandas 2.2.3 (pandas>=2)\n- nektar-hello (nektar-hello)\n\n\
+             Left out, as packages are installed from the registries alone:\n\
+             - git+https://x/y: a git repository\n\n\
+             The lockfile: uv.lock left out, as it pins what the filter left out: the versions \
+             were resolved afresh."
+        );
+    }
+
+    #[test]
+    fn a_failed_install_s_output_is_kept_by_its_end() {
+        assert_eq!(tail("abc", 5), "abc");
+        assert_eq!(tail("abcdef", 2), "[cut: 4 characters before]\nef");
+    }
+}

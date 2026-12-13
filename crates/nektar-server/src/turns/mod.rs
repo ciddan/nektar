@@ -591,7 +591,8 @@ fn stored_from(
 }
 
 /// The sandbox, for a reply written anew with Advanced tool calling on, once it's built: with
-/// the files attached, the conversation's repositories, and the hosts they may be cloned from.
+/// the files attached, the conversation's repositories and packages, and the hosts the
+/// repositories may be cloned from.
 async fn sandbox_for(
     app: &Arc<App>,
     turn: &Turn,
@@ -613,11 +614,21 @@ async fn sandbox_for(
             .map(|(name, _)| name)
             .collect()
     };
+    let packages = {
+        let (app, conversation) = (app.clone(), turn.conversation.clone());
+        tokio::task::spawn_blocking(move || app.packages.languages(&conversation))
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|language| crate::packages::language_name(language).to_owned())
+            .collect()
+    };
     Some(tools::Sandboxed {
         inventory,
         originals,
         repos,
         git_hosts,
+        packages,
     })
 }
 

@@ -5879,6 +5879,383 @@ async fn a_clone_the_user_stops_is_saved_stopped_and_leaves_nothing() {
     assert!(!staging.exists());
 }
 
+/// The stand-in registry (tests/registry), on 127.0.0.1: npm's, JSR's and PyPI's packages for
+/// the tests' installs. Stopped when dropped.
+struct Registry {
+    child: std::process::Child,
+    port: u16,
+}
+
+impl Registry {
+    fn start() -> Self {
+        use std::io::BufRead;
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/registry");
+        let mut child = std::process::Command::new(script)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let port = line.trim().parse().expect("the registry's port");
+        Registry { child, port }
+    }
+
+    fn registries(&self) -> nektar_server::Registries {
+        let base = format!("http://127.0.0.1:{}", self.port);
+        nektar_server::Registries {
+            npm: format!("{base}/npm/"),
+            jsr: format!("{base}/jsr/"),
+            pypi: format!("{base}/pypi/simple"),
+        }
+    }
+}
+
+impl Drop for Registry {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Whether this machine has `command`, which the stand-in podman installs with.
+fn has_command(command: &str) -> bool {
+    let found = std::process::Command::new("sh")
+        .args(["-c", &format!("command -v {command}")])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !found {
+        eprintln!("no {command} on PATH: skipped");
+    }
+    found
+}
+
+/// A server with the stand-in podman, its image built, Settings' "Advanced tool calling" on,
+/// and packages installed from the stand-in `registry`, at most `packages_mb` a set.
+async fn installing(dir: &Path, registry: &Registry, packages_mb: u64) -> Nektar {
+    let nektar = nektar_with(Options {
+        podman: Some(fake_podman(dir)),
+        registries: Some(registry.registries()),
+        packages_mb: Some(packages_mb),
+        ..Options::default()
+    })
+    .await;
+    fs::write(dir.join("podman/image"), "").unwrap();
+    let on = json!({"advancedTools": true});
+    let saved = call(&nektar, "PUT", "/store/settings", Some(on), &PAGE).await;
+    assert_eq!(saved.status, 204, "{}", saved.text());
+    nektar
+}
+
+/// Asks `question` in `conversation` as reply `id`, after `parent`, and answers the reply once
+/// it is done.
+async fn ask(
+    nektar: &Nektar,
+    conversation: &str,
+    parent: Option<&str>,
+    question_text: &str,
+    id: &str,
+) -> Value {
+    let start = turn_request(
+        conversation,
+        question(&format!("q{id}"), parent, question_text),
+        id,
+        json!({"model": "qwen3:0.6b"}),
+    );
+    let started = call(nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    finished_reply(nektar, conversation, id).await
+}
+
+#[tokio::test]
+async fn python_packages_installed_for_a_script_are_on_its_path_in_later_runs_and_answers() {
+    if !has_command("uv") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let registry = Registry::start();
+    let nektar = installing(dir.path(), &registry, 2048).await;
+    nektar.flm.call_tool(
+        "install_packages",
+        json!({"packages": ["nektar-hello==1.0", "git+https://github.com/me/x"], "language": "python"}),
+    );
+    nektar.flm.call_tool(
+        "run",
+        json!({"language": "python", "code": "import nektar_hello\nprint(nektar_hello.hello('you'))"}),
+    );
+    let reply = ask(&nektar, "chat", None, "Greet me.", "r1").await;
+    assert_eq!(reply["finish"], "stop", "{reply}");
+
+    // the step, for the page: what was installed and left out, how many, how large, where
+    let step = &reply["steps"][0];
+    assert_eq!(
+        (
+            &step["kind"],
+            &step["state"],
+            &step["language"],
+            &step["installer"]
+        ),
+        (
+            &json!("install"),
+            &json!("ok"),
+            &json!("python"),
+            &json!("uv")
+        ),
+        "{step}"
+    );
+    assert_eq!(step["installed"], json!([["nektar-hello", "1.0"]]));
+    assert_eq!(
+        step["dropped"],
+        json!([["git+https://github.com/me/x", "a git repository"]])
+    );
+    assert_eq!(step["count"], 1);
+    assert!(step["size"].as_u64().unwrap() > 0);
+    assert_eq!(step["path"], "/work/python-packages");
+    // the model told the same; the code after it finds them
+    let told = tool_answers(&nektar);
+    assert!(
+        told[0].starts_with("Installed 1 package with uv, "),
+        "{}",
+        told[0]
+    );
+    assert!(
+        told[0].contains("- nektar-hello 1.0 (nektar-hello==1.0)"),
+        "{}",
+        told[0]
+    );
+    assert!(
+        told[0].contains("- git+https://github.com/me/x: a git repository"),
+        "{}",
+        told[0]
+    );
+    assert_eq!(reply["steps"][1]["stdout"], "Hello, you!\n", "{reply}");
+    // given read-only, and the install nothing of the chat's
+    let set = nektar.dir.path().join("data/packages/chat/python");
+    assert!(set.join("nektar_hello.py").is_file());
+    let log = fs::read_to_string(dir.path().join("podman/log")).unwrap();
+    let fetch = log
+        .lines()
+        .find(|l| l.contains("localhost/nektar-fetch:1 uv"))
+        .unwrap();
+    assert!(!fetch.contains("/work/"), "{fetch}");
+    let run = log
+        .lines()
+        .rfind(|l| l.contains("localhost/nektar-sandbox:2"))
+        .unwrap();
+    assert!(
+        run.contains(&format!("-v {}:/work/python-packages:ro,z", set.display())),
+        "{run}"
+    );
+    assert!(
+        !nektar
+            .dir
+            .path()
+            .join("data/packages/chat/.installing-python")
+            .exists()
+    );
+
+    // a later answer's code finds them without installing again, and the model what it did
+    nektar.flm.call_tool(
+        "run",
+        json!({"language": "python", "code": "import nektar_hello\nprint(nektar_hello.hello('again'))"}),
+    );
+    let reply = ask(&nektar, "chat", Some("r1"), "Once more.", "r2").await;
+    assert_eq!(reply["steps"][0]["stdout"], "Hello, again!\n", "{reply}");
+    let told = sent_tool_answers(&nektar, "Once more.");
+    assert!(
+        told.iter().any(
+            |t| t.starts_with("Installed 1 package with uv (nektar-hello 1.0), ")
+                && t.ends_with(": in /work/python-packages.")
+        ),
+        "{told:?}"
+    );
+
+    // a fork has them too, and keeps them when the conversation it came from goes
+    let fork =
+        json!({"into": "copy", "title": "Fork", "message": "r2", "leaf": "r2", "mode": "to"});
+    let forked = call(
+        &nektar,
+        "POST",
+        "/store/conversations/chat/fork",
+        Some(fork),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(forked.status, 200, "{}", forked.text());
+    let deleted = call(&nektar, "DELETE", "/store/conversations/chat", None, &PAGE).await;
+    assert_eq!(deleted.status, 204, "{}", deleted.text());
+    assert!(!nektar.dir.path().join("data/packages/chat").exists());
+    assert!(
+        nektar
+            .dir
+            .path()
+            .join("data/packages/copy/python/nektar_hello.py")
+            .is_file()
+    );
+}
+
+#[tokio::test]
+async fn a_project_s_node_packages_install_from_its_manifest_with_nothing_but_the_registry_s() {
+    if !has_command("npm") || !has_command("node") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let registry = Registry::start();
+    let nektar = installing(dir.path(), &registry, 2048).await;
+    // a manifest the code wrote, with a git dependency and a package's install script
+    let manifest = json!({
+        "name": "app", "packageManager": "npm@11.0.0",
+        "scripts": {"postinstall": "touch /tmp/pwned"},
+        "dependencies": {"@nektar/greet": "^2.0.0", "nektar-postinstall": "1.0.0",
+                         "evil": "github:me/evil"},
+    });
+    let write = format!("mkdir -p out/app && cat > out/app/package.json <<'EOF'\n{manifest}\nEOF");
+    nektar
+        .flm
+        .call_tool("run", json!({"language": "bash", "code": write}));
+    nektar.flm.call_tool(
+        "install_packages",
+        json!({"manifest": "/work/out/app/package.json"}),
+    );
+    nektar.flm.call_tool(
+        "run",
+        json!({"language": "node", "code": "import greet from '@nektar/greet'\nimport pad from 'nektar-left-pad'\nconsole.log(pad('x', 3, '.'))"}),
+    );
+    nektar.flm.call_tool(
+        "run",
+        json!({"language": "bash", "code": "ls node_modules/nektar-postinstall"}),
+    );
+    let reply = ask(&nektar, "chat", None, "Set up my app.", "r1").await;
+    let step = &reply["steps"][1];
+    assert_eq!(
+        (
+            &step["state"],
+            &step["language"],
+            &step["installer"],
+            &step["for"]
+        ),
+        (&json!("ok"), &json!("node"), &json!("npm"), &json!("app")),
+        "{step}"
+    );
+    assert_eq!(
+        step["dropped"],
+        json!([["evil: github:me/evil", "a git repository"]])
+    );
+    assert_eq!(
+        step["installed"],
+        json!([["@nektar/greet", "2.0.0"], ["nektar-postinstall", "1.0.0"]])
+    );
+    // the dependency's too
+    assert_eq!(step["count"], 3);
+    assert_eq!(reply["steps"][2]["stdout"], "..x\n", "{reply}");
+    // no package's install script ran
+    assert_eq!(
+        reply["steps"][3]["stdout"], "index.js\npackage.json\n",
+        "{reply}"
+    );
+}
+
+#[tokio::test]
+async fn an_install_that_can_t_be_made_says_why_and_keeps_the_set_it_had() {
+    if !has_command("uv") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let registry = Registry::start();
+    let nektar = installing(dir.path(), &registry, 1).await;
+    for args in [
+        json!({"manifest": "/etc/passwd"}),
+        json!({"manifest": "/work/in/../../etc/package.json"}),
+        json!({"manifest": "/work/in/nothing/package.json"}),
+        json!({"packages": ["left-pad"]}),
+        json!({}),
+        json!({"packages": ["nektar-hello==1.0"], "language": "python"}),
+        json!({"packages": ["nektar-sdist-only"], "language": "python"}),
+    ] {
+        nektar.flm.call_tool("install_packages", args);
+    }
+    let reply = ask(&nektar, "chat", None, "Install them.", "r1").await;
+    let told = tool_answers(&nektar);
+    assert_eq!(
+        told[..5],
+        [
+            "Error: /etc/passwd isn't in /work/in or /work/out: give the manifest's path there, \
+             as /work/in/repos/<name>/package.json.",
+            "Error: /work/in/../../etc/package.json isn't a path within the turn's files.",
+            "Error: There is no /work/in/nothing/package.json.",
+            "Error: Say which language the packages are: node, deno or python.",
+            "Error: Give a manifest's path, as /work/in/repos/<name>/package.json, or packages \
+             with their language.",
+        ]
+    );
+    assert!(
+        told[5].starts_with("Installed 1 package with uv"),
+        "{}",
+        told[5]
+    );
+    // a package with no wheel: the installer's words, and why
+    assert!(
+        told[6].starts_with("Error: uv couldn't install the packages (exit code"),
+        "{}",
+        told[6]
+    );
+    assert!(
+        told[6].contains("A package has no wheel for this Python"),
+        "{}",
+        told[6]
+    );
+    assert!(
+        told[6].contains("The end of what it printed:"),
+        "{}",
+        told[6]
+    );
+    let failed = &reply["steps"][6];
+    assert_eq!(failed["state"], "err", "{failed}");
+    assert!(
+        failed["output"].as_str().unwrap().contains("--no-build"),
+        "{failed}"
+    );
+    // the set installed before it stays
+    assert!(
+        nektar
+            .dir
+            .path()
+            .join("data/packages/chat/python/nektar_hello.py")
+            .is_file()
+    );
+
+    // past its size: stopped, and said so
+    if !has_command("npm") {
+        return;
+    }
+    let big = r#"{"packageManager": "npm@11.0.0", "dependencies": {"nektar-big": "1.0.0"}}"#;
+    nektar.flm.call_tool(
+        "run",
+        json!({"language": "bash", "code": format!("echo '{big}' > out/package.json")}),
+    );
+    nektar.flm.call_tool(
+        "install_packages",
+        json!({"manifest": "/work/out/package.json"}),
+    );
+    let reply = ask(&nektar, "chat", Some("r1"), "And the big one.", "r2").await;
+    let step = &reply["steps"][1];
+    assert_eq!(step["state"], "err", "{step}");
+    assert_eq!(
+        step["err"],
+        "The packages took more than 1 MB, the most a set may take: the install was stopped."
+    );
+    assert_eq!(step["for"], "package.json");
+    assert!(
+        !nektar
+            .dir
+            .path()
+            .join("data/packages/chat/node_modules")
+            .exists()
+    );
+}
+
 #[tokio::test]
 async fn code_is_run_only_with_the_setting_on_and_the_sandbox_built() {
     let dir = tempfile::tempdir().unwrap();
@@ -5890,17 +6267,18 @@ async fn code_is_run_only_with_the_setting_on_and_the_sandbox_built() {
             .iter()
             .rfind(|r| r["messages"].as_array().unwrap().last().unwrap()["content"] == "Hi")
             .unwrap();
-        // the sandbox's tools: running code, and cloning the repositories it reads
+        // the sandbox's tools: running code, cloning the repositories it reads, and installing
+        // the packages it imports
         let names: Vec<Value> = sent["tools"]
             .as_array()
             .into_iter()
             .flatten()
             .map(|t| t["function"]["name"].clone())
-            .filter(|name| name == "run" || name == "clone_repo")
+            .filter(|name| name == "run" || name == "clone_repo" || name == "install_packages")
             .collect();
         match names.len() {
             0 => false,
-            2 => true,
+            3 => true,
             _ => panic!("one of the sandbox's tools without the other: {names:?}"),
         }
     };

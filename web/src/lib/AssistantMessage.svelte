@@ -16,6 +16,7 @@
   import { openPreview } from './preview.svelte'
   import Reasoning from './Reasoning.svelte'
   import ImageStep from './ImageStep.svelte'
+  import InstallStep from './InstallStep.svelte'
   import RunStep from './RunStep.svelte'
   import { storedPreview } from './stored-image'
   import { byteSize, fmt, host, nf, webUrl } from './util'
@@ -104,6 +105,8 @@
               {:else}at {step.commit.slice(0, 7)}, {byteSize(step.size ?? 0)}{/if}
             </small>
           </div>
+        {:else if step.kind === 'install'}
+          <InstallStep {step} />
         {:else if step.kind === 'read'}
           <div class="wstep is-{step.state}">
             <Icon name="file" size="sm" />
@@ -143,6 +146,8 @@
           ? 'Running code'
           : chat.phase === 'cloning'
           ? 'Cloning a repository'
+          : chat.phase === 'installing'
+          ? 'Installing packages'
           : chat.phase === 'generating'
           ? 'Making a picture'
           : chat.phase === 'summarizing'

@@ -1,7 +1,14 @@
 // What every browser test gets: its own stand-in FLM and its own backend in front of it, so no
 // test sees another's conversations, settings or recorded requests.
 import { test as base } from '@playwright/test'
-import { freePort, startBackend, startFakeHf, startFakeLlama, startFakeOpenAi } from './backend'
+import {
+  freePort,
+  startBackend,
+  startFakeHf,
+  startFakeLlama,
+  startFakeOpenAi,
+  startRegistry,
+} from './backend'
 import { FakeFlm } from './fake-flm'
 import { hfRepo } from './gguf'
 
@@ -13,6 +20,9 @@ interface Fixtures {
   /** the page's address, served by a backend that searches through the stand-in SearXNG beside
    * `flm` */
   appWithSearx: string
+  /** the page's address, served by a backend that installs packages from the stand-in registry
+   * (crates/nektar-server/tests/registry) */
+  appWithRegistry: string
   /** the page's address, served by a backend whose FLM is not running */
   appWithoutFlm: string
   /** the page's address, served by a backend that starts flm serve (the stand-in), as the
@@ -79,6 +89,16 @@ export const test = base.extend<Fixtures>({
     const backend = await startBackend(flm.url, testInfo.outputPath('backend'), { searx: true })
     await use(backend.url)
     await backend.stop()
+  },
+
+  appWithRegistry: async ({ flm }, use, testInfo) => {
+    const registry = await startRegistry()
+    const backend = await startBackend(flm.url, testInfo.outputPath('backend'), {
+      registry: registry.url,
+    })
+    await use(backend.url)
+    await backend.stop()
+    await registry.stop()
   },
 
   // oxlint-disable-next-line no-empty-pattern -- Playwright reads a fixture's dependencies from this pattern

@@ -42,6 +42,7 @@ function records<T>(value: unknown, valid: (r: Record<string, unknown>) => boole
 const isStep = (s: Record<string, unknown>) =>
   (s.kind === 'run' && typeof s.code === 'string') ||
   (s.kind === 'clone' && typeof s.url === 'string' && typeof s.repo === 'string') ||
+  (s.kind === 'install' && (typeof s.manifest === 'string' || Array.isArray(s.packages))) ||
   ((s.kind === 'search' || s.kind === 'open') && Array.isArray(s.results)) ||
   ((s.kind === 'read' || s.kind === 'image') &&
     typeof s.file === 'string' &&

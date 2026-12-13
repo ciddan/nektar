@@ -62,8 +62,9 @@
     calling: 'writing',
     searching: 'searching',
     running: 'running',
-    // the sandbox's work too: a repository cloned for the code
+    // the sandbox's work too: a repository cloned for the code, packages installed for it
     cloning: 'running',
+    installing: 'running',
     generating: 'generating',
     // the model writes the summary of a conversation's earlier messages
     summarizing: 'writing',
