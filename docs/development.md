@@ -38,8 +38,9 @@ imported file or a picture. What needs a page is a browser test, below.
 
 GitHub runs these checks and the browser tests on each push to `main` and each pull request
 (`.github/workflows/ci.yml`). It doesn't run the desktop app's tests, which need a graphical
-session, or the sandbox's own test, which needs Podman and the built image
-(`cargo test -p nektar-server -- --ignored`).
+session, or the sandbox's own tests, which need Podman and the built images, the sandbox's and
+the fetch image (`cargo test -p nektar-server -- --ignored`). Those install from the stand-in
+registry below, never the real ones, and one of them needs `uv` on this machine.
 
 `crates/fake-flm` also has a stand-in `flm` command, `fake-flm-cli` (its `version`, `list`,
 `pull` and `remove`, over the catalog `FLM_CONFIG_PATH` names, and a `serve` that runs the
@@ -82,6 +83,19 @@ clones. It makes a certificate for itself the first time, and prints its port; p
 
 ```bash
 crates/nektar-server/tests/git-server DIR CERTIFICATES
+```
+
+And a stand-in package registry, `crates/nektar-server/tests/registry` (Python), with a few
+packages it makes when it starts: npm's at `/npm/`, JSR's at `/jsr/` and PyPI's at
+`/pypi/simple`, over http on 127.0.0.1 (or the address it is given, for a container to reach it),
+and prints its port. Point `NEKTAR_NPM_REGISTRY`, `NEKTAR_JSR_URL` and `NEKTAR_PYPI_INDEX` at it.
+The Rust and browser tests install from it with the stand-in podman, which runs the fetch
+script with this machine's `npm`, `uv`, `bun` or `deno`; a test whose package manager isn't
+there is skipped. The browser tests give every other backend registries at port 9, where nothing
+answers.
+
+```bash
+crates/nektar-server/tests/registry
 ```
 
 Browser tests ([Playwright](https://playwright.dev), in `web/e2e/`) drive the built page in a real

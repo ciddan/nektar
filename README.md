@@ -47,7 +47,9 @@ API client, or a phone on your tailnet.
 - **Web search**: the model searches and reads pages before it answers, through SearXNG or
   DuckDuckGo, and the reply lists its sources.
 - **Code in a sandbox**: the model can run Python, JavaScript, TypeScript or a shell script in a
-  Podman container with no network, to read an attachment, calculate, or check code.
+  Podman container with no network, to read an attachment, calculate, or check code. It can
+  clone public repositories and install npm, JSR and PyPI packages, which Nektar fetches for it
+  outside the sandbox.
 - **Skills**: instructions for one kind of task each, which the model loads when a message
   calls for one.
 - **Monitor and Profiling**: what fills the context, the memory and CPU of the runner in use,

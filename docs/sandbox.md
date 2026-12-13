@@ -1,15 +1,16 @@
 # Running code in a sandbox
 
-With Settings → Advanced tool calling on, the chat's model can run Python, JavaScript or
-TypeScript (with Node, bun or Deno), or a shell script, to read what was attached (a picture's metadata, a spreadsheet, a PDF's tables), calculate, or check
-code. Each run is a Podman container of its own, from the image `deploy/sandbox/` describes: no
-network, a read-only system, no capabilities, at most 1 GB of memory, 2 CPUs, 256 processes and 30
-seconds. It sees the chat's files read-only, and writes to a 50 MB folder in its own memory, which
-comes back to Nektar when the code ends; nothing in it reaches the network or this machine's disk.
-With the switch on, each picture and document is also kept as it was attached, for the code to read.
-The model is told each file's name in `/work/in` with the message that brought it, not in the run
-tool's description: the tools come first in the prompt, and a new file there would have the server
-read the whole conversation again, where it otherwise reads only what is new.
+With Settings → Advanced tool calling on, the chat's model can run Python, JavaScript or TypeScript
+(with Node, bun or Deno), or a shell script, to read what was attached (a picture's metadata, a
+spreadsheet, a PDF's tables), calculate, or check code. Each run is a Podman container of its own,
+from the image `deploy/sandbox/` describes: no network, a read-only system, no capabilities, at most
+1 GB of memory, 2 CPUs, 256 processes and 30 seconds. It sees the chat's files read-only, and writes
+to a 50 MB folder in its own memory, which comes back to Nektar when the code ends; nothing in it
+reaches the network or this machine's disk. With the switch on, each picture and document is also
+kept as it was attached, for the code to read. The model is told each file's name in `/work/in` with
+the message that brought it, not in the run tool's description: the tools come first in the prompt,
+and a new file there would have the server read the whole conversation again, where it otherwise
+reads only what is new.
 
 It needs Podman (`sudo dnf install podman`, or `sudo pacman -S podman`). Turning the switch on the
 first time builds the image: Python and its libraries for data, pictures and documents, Node 26
@@ -25,6 +26,9 @@ podman build -t localhost/nektar-sandbox:2 deploy/sandbox
 ```
 
 Nektar finds `podman` on PATH, or where `NEKTAR_PODMAN` says, and `git` on PATH.
+
+Code finds the packages the model installed for the conversation (see [Packages](#packages))
+read-only in `/work/node_modules`, `/work/deno` and `/work/python-packages`.
 
 The run tool takes `python`, `bash`, `node`, `bun` or `deno`. Node, bun and Deno run the code as an
 ES module from `/work/run`, an in-memory folder, with top-level `await`; TypeScript too (Node only
@@ -69,3 +73,70 @@ Cloning the same URL again fetches it afresh. A fork gets the conversation's rep
 hard links, so the copy costs little. An imported conversation has none: the model is told that
 a repository its earlier replies cloned isn't there, and to clone it again. A clone or a run the
 user stops shows as stopped.
+
+## Packages
+
+The sandbox can't install anything either, for the same reason. So the model asks Nektar to, with
+the `install_packages` tool: the path of a project's manifest in `/work/in` or `/work/out` (a
+cloned repository's `package.json`, `deno.json`, `pyproject.toml` or `requirements.txt`, or a
+folder holding one), or a few packages and their language (`node`, `deno` or `python`) for a
+script. The reply shows a step for it: "Installed 42 npm packages for tools, 18 MB", opening to
+the versions asked for, what was left out and why, and, when the install failed, the end of what
+the installer printed.
+
+Nektar installs them in a container of its own, the *fetch container*, which has the network and
+nothing of the chat: none of its files, no `/work`, and none of the server's environment. Neither
+a repository nor what the model wrote is trusted, so the manifest isn't handed over as it is: the
+server reads it, keeps only what installs from the public registries, and writes a new one from
+that alone.
+
+- Kept: dependencies with a version range or tag, on npm, JSR or PyPI by name, and the links
+  between a workspace's members (npm, pnpm, yarn and bun workspaces, Deno's and uv's), members
+  inside the project's folder only.
+- Left out, and listed in the step: git repositories, URLs and tarballs, paths outside the
+  project, `deno.land/x` and other URL imports, other indexes and registries (`-i`,
+  `--extra-index-url`, `[tool.uv.sources]`, `.npmrc`), scripts, `bin`, `overrides` to anything but
+  a registry version, `packageManager` as a URL, bun's `trustedDependencies`, and yarn 1.
+- A lockfile is kept when every package in it comes from the registry with a hash (and nothing
+  it names was left out); it is then installed as it is, with that package manager (npm, pnpm,
+  yarn through corepack, bun, Deno or uv). Otherwise the step says why it was left out, and the
+  manifest resolves anew. A project with no lockfile installs with pnpm.
+- No package's own code runs while it installs: npm's install scripts are off for every package
+  manager, Deno runs none, and uv takes wheels only (`--no-build`). A package that needs one
+  fails, and the step says which. Python's are wheels for the sandbox's own Python, as the fetch
+  image is built on the sandbox's.
+
+What leaves the machine is the names and versions asked for, to the registries. The fetch
+container has general network for now, but only the package managers run in it.
+
+A conversation has a set of packages a language, in `packages/<conversation>` in Nektar's data
+folder, and its later runs find them read-only:
+
+- Node's in `/work/node_modules`: Node looks for `node_modules` in each folder above a script, so
+  code from the run tool (written to `/work/run`), in `/work/out` or in a repository in
+  `/work/in/repos` finds them. bun too.
+- Deno's in `/work/deno`, its `DENO_DIR`, with its jsr and npm packages: it runs with
+  `--cached-only`, so it finds them there and asks for nothing.
+- Python's in `/work/python-packages`, on `PYTHONPATH` before the sandbox's own packages, so a
+  newer numpy wins over the image's; their commands are in `/work/python-packages/bin`.
+
+Installing a language's packages again replaces its set. A set may take 2 GB
+(`NEKTAR_PACKAGES_MB`), and an install that would pass that stops and says so. Each install has
+five minutes, 2 GB of memory and 4 CPUs. Three installs an answer. The registries' downloads are
+kept for the next install in one cache for every chat, in `package-cache` in the data folder: it
+holds public packages only, and the oldest go once it passes 20 GB
+(`NEKTAR_PACKAGE_CACHE_MB`). As with repositories, a fork gets the conversation's sets as hard
+links, deleting the conversation deletes them, an imported one has none (the model is told to
+install them again), and a set left half made is removed when the server starts.
+
+The fetch image is a second stage of the sandbox's Containerfile, built the first time
+something is installed: the sandbox's image with corepack (with pnpm and yarn ready), bun, Deno
+and uv, each pinned, about 680 MB on disk. To build it by hand:
+
+```bash
+podman build --target fetch -t localhost/nektar-fetch:1 deploy/sandbox
+```
+
+`NEKTAR_NPM_REGISTRY`, `NEKTAR_JSR_URL` and `NEKTAR_PYPI_INDEX` point the installs at other
+registries (a mirror of the user's own), in place of registry.npmjs.org, jsr.io and PyPI. A
+lockfile is then kept only if its packages come from those.
