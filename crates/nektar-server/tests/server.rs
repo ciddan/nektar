@@ -51,6 +51,9 @@ impl Nektar {
 /// How a test's nektar differs from the default.
 #[derive(Default)]
 struct Options {
+    /// the skills that come with Nektar are listed; off by default, so a test's skills are
+    /// those it adds
+    builtin_skills: bool,
     ctx: u64,
     all_models: bool,
     /// the `flm` command; by default one that doesn't exist, so the files on disk decide
@@ -160,6 +163,7 @@ async fn nektar_with(options: Options) -> Nektar {
                 pypi: "https://127.0.0.1:9/pypi/simple".to_owned(),
             }),
         registry_ca: options.registry_ca,
+        builtin_skills: options.builtin_skills,
     };
     if let Some(text) = options.config_file {
         fs::write(dir.path().join("config.toml"), text).unwrap();

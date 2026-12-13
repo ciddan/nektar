@@ -1,0 +1,20 @@
+{
+  "id": "builtin-skill-author",
+  "name": "Skill authoring",
+  "description": "Write a new Nektar skill or change one, and deliver it as a zip the user imports: its instructions, and the files it carries with their descriptions. Use when the user asks for a skill, or to turn a process, a template or a workflow into one.",
+  "instructions": "instructions.md",
+  "files": [
+    {
+      "name": "reference.md",
+      "description": "A skill's limits (files, sizes, names, descriptions), where the model finds its files, and the zip Import reads."
+    },
+    {
+      "name": "package_skill.py",
+      "description": "Packages a skill folder (manifest.json, instructions.md and the files it lists) as the zip Import reads, after checking it as Import would; prints every problem otherwise. Run: python3 package_skill.py /tmp/<folder> -o /work/out. With --check <zip>, checks a zip instead."
+    },
+    {
+      "name": "comfyui.md",
+      "description": "Only for a skill that runs a ComfyUI workflow: the API format it must be in, how node titles name its slots (@name, @name=input, @*, @image, @loras) with code that tags them, looking inputs up with comfy_nodes, and what its description should say."
+    }
+  ]
+}

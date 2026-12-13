@@ -559,9 +559,19 @@ fn stored_from(
     chosen: Option<String>,
 ) -> Result<Stored, Error> {
     let prompt = prompt_text(store, prompt_id)?;
-    let skills = request::usable(store.skills()?);
-    let chosen = chosen.and_then(|id| skills.iter().find(|s| s.id == id).cloned());
     let settings = store.settings()?;
+    // Settings' skills turned off: those that come with Nektar, which can't be deleted
+    let off: Vec<&str> = settings
+        .get("skillsOff")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut skills = store.all_skills()?;
+    skills.retain(|skill| !off.contains(&skill.id.as_str()));
+    let skills = request::usable(skills);
+    let chosen = chosen.and_then(|id| skills.iter().find(|s| s.id == id).cloned());
     let advanced = settings.get("advancedTools") == Some(&Value::Bool(true));
     // on unless turned off
     let auto_compact = settings.get("autoCompact") != Some(&Value::Bool(false));

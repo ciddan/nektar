@@ -153,6 +153,8 @@ pub struct Config {
     /// a CA certificate the package managers trust besides the public ones: a mirror's, or the
     /// tests' stand-in registry's
     pub registry_ca: Option<PathBuf>,
+    /// list the skills that come with Nektar (store/builtin_skills.rs)
+    pub builtin_skills: bool,
 }
 
 /// FLM's address when nothing names another.
@@ -195,6 +197,8 @@ impl Config {
     ///   `NEKTAR_PYPI_INDEX`, the registries those packages come from, for the tests (npm's,
     ///   JSR's, JSR's for npm and PyPI's), and `NEKTAR_REGISTRY_CA`,
     ///   a CA certificate their package managers trust (none)
+    /// - `NEKTAR_BUILTIN_SKILLS`, `0` to list none of the skills that come with Nektar, as the
+    ///   tests do (they're listed)
     ///
     /// An unset or empty variable takes the default; a port that isn't a number is an error.
     pub fn from_env() -> Result<Self, String> {
@@ -298,6 +302,7 @@ impl Config {
             package_cache_mb,
             registries,
             registry_ca: var("NEKTAR_REGISTRY_CA").map(PathBuf::from),
+            builtin_skills: var("NEKTAR_BUILTIN_SKILLS").is_none_or(|on| on.trim() != "0"),
         })
     }
 }
@@ -574,13 +579,16 @@ pub async fn start(config: Config) -> io::Result<Running> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port)).await?;
     let addr = listener.local_addr()?;
     let data_dir = config.data_dir.clone();
+    let builtin_skills = config.builtin_skills;
     let (store, search_choices, sampling) = tokio::task::spawn_blocking(move || {
-        let store = store::Store::open(&data_dir).map_err(|error| {
-            io::Error::other(format!(
-                "opening Nektar data in {}: {error}",
-                data_dir.display()
-            ))
-        })?;
+        let store = store::Store::open(&data_dir)
+            .map_err(|error| {
+                io::Error::other(format!(
+                    "opening Nektar data in {}: {error}",
+                    data_dir.display()
+                ))
+            })?
+            .with_builtin_skills(builtin_skills);
         let search_choices = store.search_choices().unwrap_or_else(|error| {
             eprintln!("nektar: could not read the web search settings: {error}");
             store::SearchChoices::default()

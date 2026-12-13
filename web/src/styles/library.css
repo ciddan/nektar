@@ -54,6 +54,22 @@
   width: 30px;
   height: 30px;
 }
+.library-row__badge {
+  flex: none;
+  margin-left: 6px;
+}
+.library-editor__builtin {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.library-editor__builtin p {
+  flex: 1;
+  margin: 0;
+}
 .library-row__delete:hover {
   color: var(--del);
 }

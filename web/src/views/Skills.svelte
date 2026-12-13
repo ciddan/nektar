@@ -3,15 +3,19 @@
   import { exportSkill } from '../lib/export'
   import Icon from '../lib/Icon.svelte'
   import SkillFiles from '../lib/SkillFiles.svelte'
+  import Switch from '../lib/Switch.svelte'
   import {
     createSkill,
     deleteSkill,
     editSkill,
     findSkill,
     importSkill,
+    isBuiltin,
     skillName,
+    skillOn,
     skillPreview,
     skills,
+    turnSkill,
     type Skill,
   } from '../lib/skills.svelte'
   import { nf } from '../lib/util'
@@ -35,9 +39,11 @@
   })
   /** estimated at four characters per token, as the prompts are */
   const tokensOf = (text: string) => Math.ceil(text.trim().length / 4)
-  /** what every request carries: each skill's name and description */
+  /** what every request carries: each skill's name and description, of those turned on */
   const listTokens = $derived(
-    skills.items.reduce((sum, s) => sum + tokensOf(s.name + s.description) + 8, 0),
+    skills.items
+      .filter(skillOn)
+      .reduce((sum, s) => sum + tokensOf(s.name + s.description) + 8, 0),
   )
 
   async function add(copy?: Skill) {
@@ -109,6 +115,9 @@
                   <b title={name}>{name}</b>
                   <small title={skillPreview(s)}>{skillPreview(s)}</small>
                 </span>
+                {#if isBuiltin(s)}
+                  <span class="badge badge--plain library-row__badge">{skillOn(s) ? 'Built-in' : 'Off'}</span>
+                {/if}
               </button>
               <button class="btn-icon" aria-label={'Duplicate ' + name} title="Duplicate" onclick={() => add(s)}>
                 <Icon name="copy" size="sm" />
@@ -121,9 +130,11 @@
               >
                 <Icon name="download" size="sm" />
               </button>
-              <button class="btn-icon library-row__delete" aria-label={'Delete ' + name} title="Delete" onclick={() => askDelete(s)}>
-                <Icon name="x" size="sm" />
-              </button>
+              {#if !isBuiltin(s)}
+                <button class="btn-icon library-row__delete" aria-label={'Delete ' + name} title="Delete" onclick={() => askDelete(s)}>
+                  <Icon name="x" size="sm" />
+                </button>
+              {/if}
             </div>
           {:else}
             <p class="sub library-list__empty">No matching skills.</p>
@@ -138,20 +149,30 @@
 
         {#if selected}
           {@const s = selected}
+          {@const builtin = isBuiltin(s)}
           <section class="card form library-editor" aria-label="Skill editor">
+            {#if builtin}
+              <div class="library-editor__builtin">
+                <p class="sub">
+                  This skill comes with Nektar and is updated with it, so it can't be changed here. Duplicate it for a
+                  copy of your own.
+                </p>
+                <Switch on={skillOn(s)} label="Use this skill" onchange={(on) => turnSkill(s, on)} />
+              </div>
+            {/if}
             <label class="field">
               <span>Name</span>
-              <input class="input" placeholder="Untitled skill" value={s.name} bind:this={nameInput} oninput={(e) => editSkill(s, 'name', e.currentTarget.value)} />
+              <input class="input" placeholder="Untitled skill" value={s.name} readonly={builtin} bind:this={nameInput} oninput={(e) => editSkill(s, 'name', e.currentTarget.value)} />
             </label>
             <label class="field">
               <span>When to use it <small>the model reads this for every request, to choose a skill</small></span>
-              <textarea class="area area--short" rows="3" placeholder="When the user wants a prompt for an image generator…" value={s.description} oninput={(e) => editSkill(s, 'description', e.currentTarget.value)}></textarea>
+              <textarea class="area area--short" rows="3" placeholder="When the user wants a prompt for an image generator…" value={s.description} readonly={builtin} oninput={(e) => editSkill(s, 'description', e.currentTarget.value)}></textarea>
             </label>
             <label class="field">
               <span>Instructions <small>what the model reads once it uses the skill</small></span>
-              <textarea class="area" rows="14" placeholder="How to do the task: steps, rules, a format, examples…" value={s.text} oninput={(e) => editSkill(s, 'text', e.currentTarget.value)}></textarea>
+              <textarea class="area" rows="14" placeholder="How to do the task: steps, rules, a format, examples…" value={s.text} readonly={builtin} oninput={(e) => editSkill(s, 'text', e.currentTarget.value)}></textarea>
             </label>
-            <SkillFiles skill={s} />
+            <SkillFiles skill={s} readonly={builtin} />
             {#if !s.name.trim() || !s.text.trim()}
               <p class="sub" style="margin:0">A skill needs a name and instructions before the model can use it.</p>
             {/if}

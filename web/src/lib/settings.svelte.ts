@@ -34,6 +34,8 @@ export interface Settings {
   codeRuns: number
   /** how much of what a run prints the model reads, in characters */
   codeOutput: number
+  /** the skills that come with Nektar the user turned off, by id: they can't be deleted */
+  skillsOff: string[]
   /** a turn summarizes the older messages first when the context is too full */
   autoCompact: boolean
   /** the files rail beside a chat open (FilesRail.svelte) */
@@ -68,6 +70,7 @@ const DEFAULTS: Settings = {
   gitHosts: [],
   codeRuns: CODE_RUNS.default,
   codeOutput: CODE_OUTPUT.default,
+  skillsOff: [],
   autoCompact: true,
   filesRail: false,
   filesOrder: 'newest',
@@ -85,6 +88,9 @@ export async function loadSettings() {
     filesOrder: stored.filesOrder === 'oldest' ? 'oldest' : 'newest',
     gitHosts: Array.isArray(stored.gitHosts)
       ? stored.gitHosts.filter((h): h is string => typeof h === 'string')
+      : [],
+    skillsOff: Array.isArray(stored.skillsOff)
+      ? stored.skillsOff.filter((id): id is string => typeof id === 'string')
       : [],
     codeRuns: within(stored.codeRuns, CODE_RUNS),
     codeOutput: within(stored.codeOutput, CODE_OUTPUT),

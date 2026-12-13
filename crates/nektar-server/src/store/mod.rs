@@ -6,6 +6,7 @@
 //! skill_export.rs and skill_import.rs (a skill as a zip file, and back).
 
 mod attachments;
+mod builtin_skills;
 mod conversations;
 mod drafts;
 mod files;
@@ -81,6 +82,10 @@ type Result<T> = std::result::Result<T, Error>;
 pub struct Store {
     database: PathBuf,
     attachments: PathBuf,
+    /// the files of the skills that come with Nektar, by hash (builtin_skills.rs)
+    builtin_files: PathBuf,
+    /// the skills that come with Nektar are listed
+    builtin_skills: bool,
     /// smaller copies of the pictures in `attachments`, by the same hash, made when first asked for
     previews: PathBuf,
 }

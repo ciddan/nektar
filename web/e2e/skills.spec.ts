@@ -445,3 +445,64 @@ test('the model reads a file its skill carries, and the reply shows it', async (
   expect(answers[0]).toContain('- negatives.txt (text/plain, 21 bytes):\n  What to keep out.')
   expect(answers[1]).toContain('blurry, extra fingers')
 })
+
+test("a skill that comes with Nektar is read-only, turned off in the library, and duplicated as one's own", async ({
+  page,
+  appWithBuiltinSkills: app,
+  flm,
+}) => {
+  await chooseModel(app, TEXT_MODEL)
+  await page.goto(app + '#skills')
+  const list = page.getByRole('region', { name: 'Skills' })
+  const row = list.locator('.library-row', { hasText: 'Skill authoring' })
+  await expect(row.locator('.badge')).toHaveText('Built-in')
+  await expect(row.getByRole('button', { name: 'Delete Skill authoring' })).toHaveCount(0)
+  await row.getByRole('button', { name: /^Skill authoring/ }).click()
+  const editor = page.getByRole('region', { name: 'Skill editor' })
+  await expect(editor.getByLabel('Name')).toHaveAttribute('readonly')
+  await expect(editor.getByLabel('Instructions')).toHaveAttribute('readonly')
+  const files = editor.getByRole('region', { name: 'Files' })
+  await expect(files.locator('.skill-file__name')).toHaveText([
+    'reference.md',
+    'package_skill.py',
+    'comfyui.md',
+  ])
+  await expect(files.getByRole('button', { name: 'Add file' })).toBeHidden()
+  await expect(files.getByRole('button', { name: /^Remove / })).toHaveCount(0)
+
+  // offered to the model while it's on
+  await page.goto(app)
+  await send(page, 'hello')
+  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  expect(skillTool(flm.last)?.function.parameters?.properties?.name?.enum).toEqual([
+    'Skill authoring',
+  ])
+
+  // off: kept, but not offered, and so after a reload
+  await page.goto(app + '#skills')
+  await page.getByRole('switch', { name: 'Use this skill' }).click()
+  await expect(row.locator('.badge')).toHaveText('Off')
+  await page.reload()
+  await expect(page.getByRole('switch', { name: 'Use this skill' })).toHaveAttribute(
+    'aria-checked',
+    'false',
+  )
+  await page.goto(app)
+  await send(page, 'hello again')
+  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  expect(flm.last.tools).toBeUndefined()
+
+  // a duplicate is the user's own: editable, with the files, and deletable
+  await page.goto(app + '#skills')
+  await row.getByRole('button', { name: 'Duplicate Skill authoring' }).click()
+  await expect(editor.getByLabel('Name')).toHaveValue('Skill authoring (copy)')
+  await expect(editor.getByLabel('Name')).not.toHaveAttribute('readonly')
+  await editor.getByLabel('Name').fill('My skill authoring')
+  await page.reload()
+  const copy = list.locator('.library-row', { hasText: 'My skill authoring' })
+  await expect(copy.getByRole('button', { name: 'Delete My skill authoring' })).toBeVisible()
+  await copy.getByRole('button', { name: /^My skill authoring/ }).click()
+  await expect(
+    page.getByRole('region', { name: 'Files' }).locator('.skill-file__name'),
+  ).toHaveCount(3)
+})

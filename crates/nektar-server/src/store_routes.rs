@@ -542,7 +542,7 @@ async fn delete_prompt(State(app): State<Arc<App>>, Path(id): Path<String>) -> R
 }
 
 async fn skills(State(app): State<Arc<App>>) -> Response {
-    result(app.store.run(Store::skills).await)
+    result(app.store.run(Store::all_skills).await)
 }
 
 async fn save_skill(

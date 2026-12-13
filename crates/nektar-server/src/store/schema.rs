@@ -38,9 +38,22 @@ impl Store {
         builder.create(&attachments)?;
         let previews = dir.join("previews");
         builder.create(&previews)?;
+        let builtin_files = dir.join("builtin-skills");
+        builder.create(&builtin_files)?;
+        // by hash, so one there is the one compiled in
+        for builtin in super::builtin_skills::builtins() {
+            for (hash, bytes) in &builtin.files {
+                let path = builtin_files.join(hash);
+                if !path.is_file() {
+                    fs::write(&path, bytes)?;
+                }
+            }
+        }
         let store = Self {
             database: dir.join("nektar.db"),
             attachments,
+            builtin_files,
+            builtin_skills: true,
             previews,
         };
         let mut db = store.connect()?;

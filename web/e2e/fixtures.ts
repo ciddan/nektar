@@ -23,6 +23,8 @@ interface Fixtures {
   /** the page's address, served by a backend that installs packages from the stand-in registry
    * (crates/nektar-server/tests/registry) */
   appWithRegistry: string
+  /** a server that lists the skills that come with Nektar */
+  appWithBuiltinSkills: string
   /** the page's address, served by a backend whose FLM is not running */
   appWithoutFlm: string
   /** the page's address, served by a backend that starts flm serve (the stand-in), as the
@@ -87,6 +89,14 @@ export const test = base.extend<Fixtures>({
 
   appWithSearx: async ({ flm }, use, testInfo) => {
     const backend = await startBackend(flm.url, testInfo.outputPath('backend'), { searx: true })
+    await use(backend.url)
+    await backend.stop()
+  },
+
+  appWithBuiltinSkills: async ({ flm }, use, testInfo) => {
+    const backend = await startBackend(flm.url, testInfo.outputPath('backend'), {
+      builtinSkills: true,
+    })
     await use(backend.url)
     await backend.stop()
   },

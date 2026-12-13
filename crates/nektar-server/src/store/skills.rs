@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::attachments::valid_hash;
+use super::builtin_skills::{builtin_file, builtins, is_builtin};
 use super::{Error, Result, Store};
 
 /// What a model may load when a request fits it: its name and when to use it, which the model
@@ -38,6 +39,12 @@ pub struct SkillFile {
 
 /// Most files a skill carries.
 pub const SKILL_FILES: usize = 10;
+
+/// Why a skill that comes with Nektar isn't saved or deleted.
+const BUILTIN_UNCHANGED: Error = Error::Invalid(
+    "This skill comes with Nektar and can't be changed: export it, and import the zip for a copy \
+     of your own.",
+);
 
 /// Most a skill's file may weigh, and all of them together.
 pub const SKILL_FILE_BYTES: i64 = 16 << 20;
@@ -118,8 +125,25 @@ impl Store {
         Ok(skills)
     }
 
+    /// Lists the skills that come with Nektar, or none of them.
+    pub fn with_builtin_skills(mut self, on: bool) -> Self {
+        self.builtin_skills = on;
+        self
+    }
+
+    /// The skills that come with Nektar, then the user's own.
+    pub fn all_skills(&self) -> Result<Vec<Skill>> {
+        let mut all: Vec<Skill> = if self.builtin_skills {
+            builtins().iter().map(|b| b.skill.clone()).collect()
+        } else {
+            Vec::new()
+        };
+        all.extend(self.skills()?);
+        Ok(all)
+    }
+
     pub fn skill(&self, id: &str) -> Result<Skill> {
-        self.skills()?
+        self.all_skills()?
             .into_iter()
             .find(|skill| skill.id == id)
             .ok_or(Error::Missing("Skill not found."))
@@ -128,6 +152,15 @@ impl Store {
     /// Saves a skill with the files it carries now. A file it no longer carries goes, unless
     /// something else names it.
     pub fn save_skill(&self, mut skill: Skill) -> Result<()> {
+        if is_builtin(&skill.id) {
+            return Err(BUILTIN_UNCHANGED);
+        }
+        // a copy of a skill that comes with Nektar: its files become the user's own
+        for file in &skill.files {
+            if let Some((mime, bytes)) = builtin_file(&file.hash) {
+                self.upload(mime, bytes)?;
+            }
+        }
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::check_skill_files(&tx, &mut skill.files)?;
@@ -225,6 +258,9 @@ impl Store {
     }
 
     pub fn delete_skill(&self, id: &str) -> Result<()> {
+        if is_builtin(id) {
+            return Err(BUILTIN_UNCHANGED);
+        }
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let old_files = Self::skill_file_hashes(&tx, id)?;

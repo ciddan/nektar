@@ -245,6 +245,7 @@ export async function startBackend(
     allowHost = '',
     registry = '',
     registryCa = '',
+    builtinSkills = false,
   } = {},
 ): Promise<Backend> {
   const { modelList, modelsDir } = writeCatalog(dir)
@@ -272,6 +273,9 @@ export async function startBackend(
   env.NEKTAR_JSR_NPM_REGISTRY = registries + '/jsr-npm/'
   env.NEKTAR_PYPI_INDEX = registries + '/pypi/simple'
   if (registryCa) env.NEKTAR_REGISTRY_CA = registryCa
+  // none of the skills that come with Nektar, unless the test is of them: a test's skills are
+  // those it adds
+  env.NEKTAR_BUILTIN_SKILLS = builtinSkills ? '1' : '0'
 
   if (searx) env.NEKTAR_SEARX = flmUrl + '/searx'
   env.FLM_CONFIG_PATH = modelList

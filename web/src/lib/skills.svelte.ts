@@ -2,6 +2,7 @@
 // request fits one (see chat.svelte.ts), or which the user picks for a message.
 import type { StoredFile } from './convs.svelte'
 import { composer } from './drafts.svelte'
+import { settings } from './settings.svelte'
 import { getSkills, importSkillZip, putSkill, removeSkill, uploadOriginal } from './store-api'
 import { queueWrite } from './store-writes.svelte'
 
@@ -54,8 +55,20 @@ export const skillName = (s: Pick<Skill, 'name'>) => s.name.trim() || 'Untitled 
 export const skillPreview = (s: Skill) =>
   s.description.trim().split(/\r?\n/, 1)[0] || 'No description yet'
 
-/** The skills the model can choose from: those with a name and instructions. */
-export const usableSkills = () => skills.items.filter((s) => s.name.trim() && s.text.trim())
+/** A skill that comes with Nektar (store/builtin_skills.rs): updated with it, and read-only. */
+export const isBuiltin = (s: Pick<Skill, 'id'>) => s.id.startsWith('builtin-')
+
+/** Whether the model may use the skill: one that comes with Nektar can be turned off. */
+export const skillOn = (s: Pick<Skill, 'id'>) => !settings.skillsOff.includes(s.id)
+
+export function turnSkill(s: Pick<Skill, 'id'>, on: boolean) {
+  const others = settings.skillsOff.filter((id) => id !== s.id)
+  settings.skillsOff = on ? others : [...others, s.id]
+}
+
+/** The skills the model can choose from: those with a name and instructions, and not turned off. */
+export const usableSkills = () =>
+  skills.items.filter((s) => s.name.trim() && s.text.trim() && skillOn(s))
 
 function persist(skill: Skill, delay = 0) {
   const snapshot = $state.snapshot(skill)
@@ -76,7 +89,8 @@ export function createSkill(copy?: Skill): string {
     updated: Date.now(),
     files: copy ? $state.snapshot(copy.files) : [],
   }
-  skills.items.unshift(skill)
+  // after those that come with Nektar, which stay first
+  skills.items.splice(skills.items.filter(isBuiltin).length, 0, skill)
   persist(skill)
   return id
 }
@@ -85,7 +99,10 @@ export function createSkill(copy?: Skill): string {
  * its files with it. Its id, or the reason it was refused (thrown). */
 export async function importSkill(zip: File): Promise<string> {
   const skill = await importSkillZip(zip)
-  skills.items.unshift({ ...skill, files: skill.files ?? [] })
+  skills.items.splice(skills.items.filter(isBuiltin).length, 0, {
+    ...skill,
+    files: skill.files ?? [],
+  })
   return skill.id
 }
 

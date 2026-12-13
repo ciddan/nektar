@@ -14,7 +14,8 @@
   import { recognize, type Recognized } from './store-api'
   import { byteSize } from './util'
 
-  let { skill }: { skill: Skill } = $props()
+  /** `readonly`: a skill that comes with Nektar, its files to save and read only */
+  let { skill, readonly = false }: { skill: Skill; readonly?: boolean } = $props()
 
   let picker = $state<HTMLInputElement>()
   /** the picker of a file's new version, and the name of the file it replaces */
@@ -89,14 +90,14 @@
   class:dragging
   aria-label="Files"
   ondragover={(e) => {
-    if (!e.dataTransfer?.types.includes('Files')) return
+    if (readonly || !e.dataTransfer?.types.includes('Files')) return
     e.preventDefault()
     dragging = true
   }}
   ondragleave={(e) => {
     if (!e.currentTarget.contains(e.relatedTarget as Node | null)) dragging = false
   }}
-  ondrop={dropped}
+  ondrop={(e) => (readonly ? e.preventDefault() : dropped(e))}
 >
   <span>Files <small>the model reads each file's name and description with the skill, not the file</small></span>
 
@@ -107,7 +108,9 @@
           <Icon name="download" size="xs" /><span>{f.name}</span>
         </button>
         <small>{byteSize(f.size)}</small>
-        {#if removing === f.name}
+        {#if readonly}
+          <!-- nothing to change -->
+        {:else if removing === f.name}
           <span class="skill-file__ask">Remove it?</span>
           <button class="sbtn skill-file__remove" onclick={() => remove(f.name)}>Remove</button>
           <button class="sbtn" onclick={() => (removing = null)}>Keep</button>
@@ -138,23 +141,26 @@
         aria-label={'What ' + f.name + ' is'}
         placeholder="What this file is and how to use it. For a workflow: what each slot means and good values for it. Types and limits are filled in from ComfyUI."
         value={f.description}
+        {readonly}
         oninput={(e) => describeSkillFile(skill, f, e.currentTarget.value)}
       ></textarea>
     </div>
   {/each}
 
-  <div class="skill-files__add">
-    <button class="sbtn" disabled={adding || skill.files.length >= MAX_SKILL_FILES} onclick={() => picker?.click()}>
-      <Icon name="plus" size="sm" />{adding ? 'Adding…' : 'Add file'}
-    </button>
-    {#if !skill.files.length}
-      <small>or drop files here: a workflow, a word list, a template…</small>
-    {:else}
-      <small>a file named as one here replaces it, keeping its description</small>
-    {/if}
-    <input type="file" multiple hidden bind:this={picker} onchange={picked} />
-    <input type="file" hidden bind:this={replacer} onchange={pickedVersion} />
-  </div>
+  {#if !readonly}
+    <div class="skill-files__add">
+      <button class="sbtn" disabled={adding || skill.files.length >= MAX_SKILL_FILES} onclick={() => picker?.click()}>
+        <Icon name="plus" size="sm" />{adding ? 'Adding…' : 'Add file'}
+      </button>
+      {#if !skill.files.length}
+        <small>or drop files here: a workflow, a word list, a template…</small>
+      {:else}
+        <small>a file named as one here replaces it, keeping its description</small>
+      {/if}
+      <input type="file" multiple hidden bind:this={picker} onchange={picked} />
+      <input type="file" hidden bind:this={replacer} onchange={pickedVersion} />
+    </div>
+  {/if}
   {#if problem}
     <p class="sub skill-files__problem" role="alert">{problem}</p>
   {/if}

@@ -1,6 +1,7 @@
 //! The files messages, drafts and skills name, kept by their hash: a file stays while
 //! anything names it, and goes when nothing does.
 
+use super::builtin_skills::builtin_file;
 use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -163,14 +164,24 @@ impl Store {
         Ok(hash)
     }
 
-    /// Where an attachment's bytes are kept, for one with a valid hash.
+    /// Where an attachment's bytes are kept, for one with a valid hash: a built-in skill's file
+    /// in a folder of its own.
     pub fn attachment_path(&self, hash: &str) -> Option<PathBuf> {
-        valid_hash(hash).then(|| self.attachments.join(hash))
+        if !valid_hash(hash) {
+            return None;
+        }
+        if builtin_file(hash).is_some() {
+            return Some(self.builtin_files.join(hash));
+        }
+        Some(self.attachments.join(hash))
     }
 
     pub fn attachment(&self, hash: &str) -> Result<(String, Vec<u8>)> {
         if !valid_hash(hash) {
             return Err(Error::Missing("Attachment not found."));
+        }
+        if let Some((mime, bytes)) = builtin_file(hash) {
+            return Ok((mime.to_owned(), bytes.to_vec()));
         }
         let db = self.connect()?;
         let mime = db

@@ -77,6 +77,23 @@ with a tool that compresses its files (a file manager's "Compress", or `zip` wit
 refused; `zip -0 -r skill.zip skill.json files` makes one Nektar reads. A file's `mime` and
 `sha256` may be left out of `skill.json`: the file is then taken as it is.
 
+## Skills that come with Nektar
+
+Some skills come with Nektar: they're listed first in the library, marked **Built-in**, and are
+updated with each version of Nektar. They can't be changed or deleted, but they can be turned
+off with the switch in the editor, so the model is no longer offered them; the setting is kept
+(`skillsOff`, by id). **Duplicate** makes a copy of your own, with its files, to change; an
+export imported again is one too. Their sources are in `skills/` in the repository, compiled
+into the server; their files are kept in `builtin-skills/` in the data folder, by hash.
+`NEKTAR_BUILTIN_SKILLS=0` lists none, as the tests do.
+
+**Skill authoring** writes a new skill, or changes one you have, and delivers it as a zip you
+add with Import: the model never adds a skill to the library itself, so you read it first. It
+needs the sandbox (Advanced tool calling), where it writes the skill's instructions and files
+and runs `package_skill.py`, which checks the skill as Import would and writes the zip to the
+answer's files. For a skill that runs a ComfyUI workflow it reads `comfyui.md`, which says how
+node titles name the workflow's slots, and looks each node up with `comfy_nodes`.
+
 ## Pictures with ComfyUI
 
 A ComfyUI workflow a skill carries lets the model make pictures. Nektar needs ComfyUI's address

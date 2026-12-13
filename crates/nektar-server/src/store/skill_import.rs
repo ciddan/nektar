@@ -112,7 +112,7 @@ impl Store {
     /// `name (imported 2)` and on.
     fn free_name(&self, name: &str) -> Result<String> {
         let taken: Vec<String> = self
-            .skills()?
+            .all_skills()?
             .iter()
             .map(|skill| skill.name.trim().to_lowercase())
             .collect();
