@@ -321,7 +321,7 @@ impl Tools {
                     result = code::run_code(app, call, reply, coding, loaded) => Some(result),
                     _ = stopped(stop) => None,
                 };
-                ran.ok_or_else(|| stop_step(reply, "run"))
+                ran.ok_or_else(|| stop_step(reply, &["run"]))
             }
             (CLONE_TOOL, Some(coding), _) => {
                 reply.phase(Phase::Cloning);
@@ -329,17 +329,19 @@ impl Tools {
                     result = repo::clone_repo(app, call, reply, coding) => Some(result),
                     _ = stopped(stop) => None,
                 };
-                cloned.ok_or_else(|| stop_step(reply, "clone"))
+                cloned.ok_or_else(|| stop_step(reply, &["clone"]))
             }
             (name, _, _) if !self.web || !searching_tool(name) => {
                 Ok(format!("There is no tool named {name}."))
             }
             _ if self.searches < WEB_ROUNDS => {
                 reply.phase(Phase::Searching);
-                tokio::select! {
-                    result = web::web_tool(app, call, reply) => Ok(result),
-                    _ = stopped(stop) => Err(Stopped::ByUser),
-                }
+                let found = tokio::select! {
+                    result = web::web_tool(app, call, reply) => Some(result),
+                    _ = stopped(stop) => None,
+                };
+                // a search, or a page being read
+                found.ok_or_else(|| stop_step(reply, &["search", "open"]))
             }
             _ => Ok(
                 "Search limit reached for this answer: answer now with what you found, \
@@ -361,14 +363,14 @@ impl Tools {
     }
 }
 
-/// Marks the step of `kind` that was going on when the user stopped the turn as stopped, so it
-/// is saved as such rather than as still going. Answers why the call ended.
-fn stop_step(reply: &mut Reply, kind: &str) -> Stopped {
+/// Marks the step of one of `kinds` that was going on when the user stopped the turn as
+/// stopped, so it is saved as such rather than as still going. Answers why the call ended.
+fn stop_step(reply: &mut Reply, kinds: &[&str]) -> Stopped {
     let mut steps = reply.field("steps");
     if let Some(step) = steps
         .iter_mut()
         .rev()
-        .find(|s| s["kind"] == kind && s["state"] == "run")
+        .find(|s| s["state"] == "run" && kinds.iter().any(|kind| s["kind"] == *kind))
     {
         step["state"] = json!("stopped");
         reply.set("steps", json!(steps));

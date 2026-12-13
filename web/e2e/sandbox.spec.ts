@@ -295,4 +295,14 @@ test("the user's own git hosts are kept, one a line", async ({ page, app }) => {
     .toEqual(['git.example.lan', '192.168.1.10:3000', 'nas.tail1234.ts.net'])
   await page.reload()
   await expect(hosts).toHaveValue('git.example.lan\n192.168.1.10:3000\nnas.tail1234.ts.net')
+
+  // an entry that could never match is kept as written, and said to be one beside the field
+  const card = page.locator('#advanced-tools')
+  await expect(card.locator('.problem')).toHaveCount(0)
+  await hosts.fill('*.lan\nhttp://git.example.lan\ngit.example.lan')
+  await hosts.blur()
+  await expect(card.locator('.problem')).toHaveText([
+    "*.lan won't match: wildcards aren't supported: list each host on its own.",
+    "http://git.example.lan won't match: only https is cloned: write the host alone, without http://.",
+  ])
 })

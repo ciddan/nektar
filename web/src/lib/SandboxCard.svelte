@@ -4,6 +4,7 @@
   // the user's own git hosts, which the server may clone repositories from for the code.
   import { onMount } from 'svelte'
   import { buildSandbox, loadSandbox, sandbox, stopFollowing, turnAdvancedTools } from './sandbox.svelte'
+  import { hostsFrom, whyNoMatch } from './git-hosts'
   import { settings } from './settings.svelte'
   import Switch from './Switch.svelte'
 
@@ -23,15 +24,13 @@
     return { ok: true, text: 'The sandbox is ready' }
   })
 
-  /** The hosts as written, one a line (or apart by commas or spaces): each as `host` or
-   * `host:port`, without a scheme or a path's slash, and each once. */
-  function hostsFrom(text: string): string[] {
-    const hosts = text
-      .split(/[\s,]+/)
-      .map((h) => h.replace(/^https:\/\//i, '').replace(/\/+$/, ''))
-      .filter(Boolean)
-    return [...new Set(hosts)]
-  }
+  // the hosts listed that can never match a URL to clone, each with why
+  const unmatched = $derived(
+    settings.gitHosts.flatMap((host) => {
+      const why = whyNoMatch(host)
+      return why ? [{ host, why }] : []
+    }),
+  )
 
   // the build's output follows its last line
   let output: HTMLPreElement | undefined = $state()
@@ -98,6 +97,9 @@
       value={settings.gitHosts.join('\n')}
       onchange={(e) => (settings.gitHosts = hostsFrom(e.currentTarget.value))}
     ></textarea>
+    {#each unmatched as { host, why } (host)}
+      <p class="problem"><code>{host}</code> won't match: {why}.</p>
+    {/each}
     <small class="sub">
       For the code it runs, the model can have Nektar clone public repositories from GitHub and GitLab, over
       https and with no password. It can clone from a git server of your own only when it is listed here: none

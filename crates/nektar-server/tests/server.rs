@@ -1671,6 +1671,49 @@ async fn web_search_reads_duckduckgo_without_searxng() {
 }
 
 #[tokio::test]
+async fn a_search_the_user_stops_is_saved_stopped() {
+    // a search engine that takes the request and never answers
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let _held = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            held.push(socket);
+        }
+    });
+    let nektar = nektar_with(Options {
+        duckduckgo: vec![format!("http://127.0.0.1:{port}/html/")],
+        ..Options::default()
+    })
+    .await;
+    nektar
+        .flm
+        .call_tool("search", json!({"query": "hummingbirds"}));
+    let settings = json!({"model": "qwen3:0.6b", "web": true});
+    let start = turn_request("chat", question("q1", None, "Search."), "r1", settings);
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let turn = started.json()["turn"].as_str().unwrap().to_owned();
+    for _ in 0..200 {
+        if saved_message(&nektar, "chat", "r1").await["steps"][0]["kind"] == "search" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let stopped = call(&nektar, "POST", &format!("/turns/{turn}/stop"), None, &PAGE).await;
+    assert_eq!(stopped.status, 204);
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+    assert_eq!(reply["finish"], "aborted");
+    let step = &reply["steps"][0];
+    assert_eq!(
+        (&step["kind"], &step["q"], &step["state"]),
+        (&json!("search"), &json!("hummingbirds"), &json!("stopped")),
+        "{step}"
+    );
+}
+
+#[tokio::test]
 async fn after_duckduckgos_bot_check_search_is_off_for_a_while() {
     let (pages, searches, _task) = fake_duckduckgo(true).await;
     let nektar = nektar_with(Options {

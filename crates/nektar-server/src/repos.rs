@@ -321,7 +321,10 @@ impl Repos {
     }
 
     /// Gives conversation `to` the repositories of `from`, as a fork of it: each file a hard
-    /// link to its original, so a copy costs little. What `to` had goes.
+    /// link to its original, so a copy costs little. What `to` had goes. Each repository is
+    /// made beside its place and moved there once whole: one that couldn't be is left out, as
+    /// an import's are, and the fork's replies are told to clone it again. Answers the first
+    /// error, once the others are given.
     pub fn copy(&self, from: &str, to: &str) -> io::Result<()> {
         let Some(target) = self.folder(to) else {
             return Ok(());
@@ -334,10 +337,17 @@ impl Repos {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
             _ => {}
         }
+        let mut failed = None;
         for (name, kept) in repos {
-            link_tree(&kept, &target.join(name))?;
+            // named as a clone being made, so a server that stops halfway leaves it to be swept
+            let staging = Staging(target.join(format!("{CLONING}{name}")));
+            let copied = link_tree(&kept, &staging.0)
+                .and_then(|()| std::fs::rename(&staging.0, target.join(&name)));
+            if let Err(error) = copied {
+                failed.get_or_insert(error);
+            }
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
     /// Removes the clones left half made, as a server that stopped while it cloned leaves
@@ -824,5 +834,34 @@ mod tests {
         // one without any gives none
         repos.copy("nothing", "fork-2").unwrap();
         assert!(!dir.path().join("fork-2").exists());
+    }
+
+    #[test]
+    fn a_repository_a_fork_couldn_t_be_given_whole_is_left_out() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let repos = Repos::new(dir.path().to_owned(), 1, None);
+        let chat = dir.path().join("chat");
+        std::fs::create_dir_all(chat.join("tools/locked")).unwrap();
+        std::fs::write(chat.join("tools/README.md"), "Tools.").unwrap();
+        std::fs::create_dir_all(chat.join("whole")).unwrap();
+        std::fs::write(chat.join("whole/README.md"), "Whole.").unwrap();
+        // a folder that can't be read: the copy fails halfway through the repository
+        let locked = chat.join("tools/locked");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let copied = repos.copy("chat", "fork");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(copied.is_err());
+        // the fork has the one copied whole, and nothing of the other
+        assert_eq!(
+            repos.of("fork"),
+            [("whole".to_owned(), dir.path().join("fork/whole"))]
+        );
+        let left: Vec<_> = std::fs::read_dir(dir.path().join("fork"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(left, ["whole"]);
     }
 }

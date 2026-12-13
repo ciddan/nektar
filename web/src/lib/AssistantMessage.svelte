@@ -120,6 +120,7 @@
             <small>
               {#if step.state === 'run'}<span class="dots"><i></i><i></i><i></i></span>
               {:else if step.state === 'err'}{step.err}
+              {:else if step.state === 'stopped'}stopped by you
               {:else if step.kind === 'search'}{step.results.length} results
               {:else}[{step.results[0]}]{/if}
             </small>
