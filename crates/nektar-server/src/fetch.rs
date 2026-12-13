@@ -125,8 +125,9 @@ impl Registries {
             ("pnpm_config_ignore_scripts", "true".to_owned()),
             // a plain node_modules, which works copied: no store or links outside it
             ("pnpm_config_node_linker", "hoisted".to_owned()),
-            // corepack: the version a project names comes from the registry too, unasked
-            ("COREPACK_NPM_REGISTRY", bare.clone()),
+            // corepack runs the image's own pnpm and yarn, and downloads none: the rebuilt
+            // project names no version of its own
+            ("COREPACK_ENABLE_NETWORK", "0".to_owned()),
             ("COREPACK_ENABLE_DOWNLOAD_PROMPT", "0".to_owned()),
             ("COREPACK_ENABLE_AUTO_PIN", "0".to_owned()),
             ("COREPACK_DEFAULT_TO_LATEST", "0".to_owned()),

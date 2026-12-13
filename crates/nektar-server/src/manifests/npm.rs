@@ -475,12 +475,12 @@ fn find_workspace(
 }
 
 /// The package manager that installs the project in `project`: the one whose lockfile it has,
-/// or that its `packageManager` names, else pnpm. Kept in the rebuilt `out` when it names it,
-/// and the lockfiles found besides.
+/// or that its `packageManager` names, else pnpm; and the lockfiles found besides. Never the
+/// version it names: the fetch image's own pnpm and yarn install, as the version is code the
+/// project would choose.
 fn choose_installer(
     project: &Path,
     root: &Value,
-    out: &mut Map<String, Value>,
     dropped: &mut Vec<Dropped>,
 ) -> (Installer, Vec<(&'static str, Installer)>) {
     let named = root["packageManager"]
@@ -500,9 +500,7 @@ fn choose_installer(
         _ => Installer::Pnpm,
     };
     match named {
-        Some((field, Ok(manager))) if manager == installer && manager != Installer::Npm => {
-            out.insert("packageManager".into(), json!(field));
-        }
+        Some((_, Ok(manager))) if manager == installer => {}
         Some((_, Ok(Installer::Npm))) | None => {}
         Some((field, Ok(_))) => dropped.push(Dropped::new(
             format!("packageManager {field}"),
@@ -586,7 +584,7 @@ pub(super) fn read(project: &Path, origins: &Origins) -> Result<Rebuilt, String>
         ));
     }
 
-    let (installer, lockfiles) = choose_installer(project, &root, &mut rebuilt_root, &mut dropped);
+    let (installer, lockfiles) = choose_installer(project, &root, &mut dropped);
     if !member_dirs.is_empty() && installer != Installer::Pnpm {
         let mut workspaces = json!(member_dirs);
         // bun's catalogs are beside its workspaces
@@ -700,6 +698,23 @@ fn check_lockfile(
     }
 }
 
+/// `path` with its `.` and `..` worked out, if it stays within the project.
+fn normal_path(path: &Path) -> Option<String> {
+    use std::path::Component;
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.components() {
+        match part {
+            Component::Normal(name) => parts.push(name.to_str()?),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                parts.pop()?;
+            }
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(parts.join("/"))
+}
+
 fn is_member(members: &[String], path: &str) -> bool {
     let path = path.trim_start_matches("./").trim_end_matches('/');
     path.is_empty() || path == "." || members.iter().any(|m| m == path)
@@ -760,14 +775,53 @@ struct PnpmLock {
     patched_dependencies: Option<IgnoredAny>,
     pnpmfile_checksum: Option<IgnoredAny>,
     package_extensions_checksum: Option<IgnoredAny>,
-    importers: Option<Entries<IgnoredAny>>,
+    importers: Option<Entries<PnpmImporter>>,
     packages: Option<Entries<PnpmPackage>>,
+    /// each package as installed, with what it depends on (pnpm 9 and on)
+    snapshots: Option<Entries<PnpmSnapshot>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PnpmImporter {
+    dependencies: Option<Entries<PnpmDependency>>,
+    dev_dependencies: Option<Entries<PnpmDependency>>,
+    optional_dependencies: Option<Entries<PnpmDependency>>,
+}
+
+#[derive(Deserialize)]
+struct PnpmDependency {
+    /// what it resolved to: a version, or a link to a member
+    version: String,
 }
 
 #[derive(Deserialize)]
 struct PnpmPackage {
     /// how it was resolved: `integrity` alone for a package from the registry
     resolution: Option<Entries<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PnpmSnapshot {
+    /// pnpm 10 and 11 take one here when the package has none: never
+    resolution: Option<IgnoredAny>,
+    dependencies: Option<Entries<String>>,
+    optional_dependencies: Option<Entries<String>>,
+}
+
+/// Whether `version` is what pnpm records of a package from the registry: `1.2.3`, with the
+/// peers it was installed with (`1.2.3(react@18.2.0)`), or an alias's `name@1.2.3`. Not a URL
+/// or a path.
+fn pnpm_version(version: &str) -> bool {
+    let (version, peers) = version
+        .split_once('(')
+        .map_or((version, ""), |(v, peers)| (v, peers));
+    let exact = match split_at_version(version) {
+        (name, Some(version)) => valid_name(name) && exact_version(version),
+        (version, None) => exact_version(version),
+    };
+    exact && !peers.contains(':')
 }
 
 /// pnpm's: each package resolved by its integrity alone (one from elsewhere has a tarball, a
@@ -789,12 +843,50 @@ pub(super) fn check_pnpm_lock(text: &str, members: &[String]) -> Result<(), Stri
             return Err(format!("it records {key}, which the install isn't given"));
         }
     }
-    for (importer, _) in lock.importers.iter().flat_map(|i| &i.0) {
+    for (importer, entry) in lock.importers.iter().flat_map(|i| &i.0) {
         if !is_member(members, importer) {
             return Err(format!("{importer} isn't a member of the workspace"));
         }
+        let dependencies = [
+            &entry.dependencies,
+            &entry.dev_dependencies,
+            &entry.optional_dependencies,
+        ];
+        for (name, dependency) in dependencies.into_iter().flatten().flat_map(|d| &d.0) {
+            let version = &dependency.version;
+            // a member's link is relative to the importer's folder
+            let link = version.strip_prefix("link:").is_some_and(|path| {
+                let path = Path::new(importer).join(path);
+                normal_path(&path).is_some_and(|p| is_member(members, &p))
+            });
+            if !link && !pnpm_version(version) {
+                return Err(format!("{importer} has {name} at {version}"));
+            }
+        }
+    }
+    for (snapshot, entry) in lock.snapshots.iter().flat_map(|s| &s.0) {
+        if entry.resolution.is_some() {
+            return Err(format!(
+                "{snapshot} is resolved where pnpm wouldn't check it"
+            ));
+        }
+        let (_, version) = split_at_version(snapshot);
+        let dependencies = [&entry.dependencies, &entry.optional_dependencies];
+        let versions = dependencies.into_iter().flatten().flat_map(|d| &d.0);
+        if !version.is_some_and(pnpm_version)
+            || versions.clone().any(|(_, version)| !pnpm_version(version))
+        {
+            return Err(format!(
+                "{snapshot} isn't a package on the registry with its hash"
+            ));
+        }
     }
     for (package, entry) in lock.packages.iter().flat_map(|p| &p.0) {
+        if !split_at_version(package).1.is_some_and(pnpm_version) {
+            return Err(format!(
+                "{package} isn't a package on the registry with its hash"
+            ));
+        }
         let resolution = entry.resolution.as_ref().map_or(&[][..], |r| &r.0[..]);
         let fine =
             resolution.len() == 1 && resolution[0].0 == "integrity" && sha512(&resolution[0].1);
@@ -1155,8 +1247,7 @@ mod tests {
                                  "tagged": "latest"},
                 "devDependencies": {"typescript": "~5.6"},
                 "overrides": {"left-pad": "1.1.0", "nested": {".": "2.0.0"}, "ref": "$left-pad"},
-                "pnpm": {"overrides": {"a>b": "1.0.0", "c": "-"}},
-                "packageManager": "pnpm@9.15.0+sha512.abcdef"
+                "pnpm": {"overrides": {"a>b": "1.0.0", "c": "-"}}
             })
         );
         let why = |what: &str| {
@@ -1311,7 +1402,7 @@ mod tests {
     }
 
     #[test]
-    fn pnpm_yarn_and_bun_lockfiles_are_checked_alike() {
+    fn a_pnpm_lockfile_is_kept_when_each_package_is_on_the_registry_with_its_hash() {
         let members = ["packages/a".to_owned()];
         let pnpm = "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies: {}\n  packages/a: {}\n\
                     packages:\n  left-pad@1.1.0:\n    resolution: {integrity: sha512-aaaaaaaaaaaaaaaaaaaaaaaa==}\n";
@@ -1331,7 +1422,43 @@ mod tests {
             check_pnpm_lock(pnpm, &[]).is_err(),
             "an importer that isn't a member"
         );
+        // as pnpm 9 and on write it: versions in the importers, and snapshots
+        let full = "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n\
+                    \x20     left-pad:\n        specifier: ^1.0.0\n        version: 1.1.0\n\
+                    \x20     a:\n        specifier: workspace:*\n        version: link:packages/a\n\
+                    \x20 packages/a:\n    devDependencies:\n\
+                    \x20     greet:\n        specifier: ^2\n        version: 2.0.0(react@18.2.0)\n\
+                    \x20     root:\n        specifier: workspace:*\n        version: link:../..\n\
+                    packages:\n  left-pad@1.1.0:\n    resolution: {integrity: sha512-aaaaaaaaaaaaaaaaaaaaaaaa==}\n\
+                    \x20 greet@2.0.0:\n    resolution: {integrity: sha512-aaaaaaaaaaaaaaaaaaaaaaaa==}\n\
+                    snapshots:\n  left-pad@1.1.0: {}\n\
+                    \x20 greet@2.0.0(react@18.2.0):\n    dependencies:\n      left-pad: 1.1.0\n";
+        assert_eq!(check_pnpm_lock(full, &members), Ok(()));
+        for (from, to) in [
+            ("version: 1.1.0\n", "version: http://evil.example/x.tgz\n"),
+            ("version: 1.1.0\n", "version: file:../x\n"),
+            ("version: link:packages/a", "version: link:../outside"),
+            (
+                "left-pad@1.1.0: {}",
+                "left-pad@1.1.0:\n    resolution: {tarball: http://evil.example/x.tgz}",
+            ),
+            (
+                "left-pad: 1.1.0\n",
+                "left-pad: https://evil.example/x.tgz\n",
+            ),
+            (
+                "packages:\n  left-pad@1.1.0:",
+                "packages:\n  left-pad@https://evil.example/x.tgz:",
+            ),
+        ] {
+            let changed = full.replacen(from, to, 1);
+            assert_ne!(changed, full, "{to}");
+            assert!(check_pnpm_lock(&changed, &members).is_err(), "{to}");
+        }
+    }
 
+    #[test]
+    fn a_yarn_lockfile_is_kept_when_each_package_is_on_the_registry_with_its_checksum() {
         let yarn = "__metadata:\n  version: 8\n\n\"app@workspace:.\":\n  version: 0.0.0-use.local\n\
                     \x20 resolution: \"app@workspace:.\"\n  languageName: unknown\n  linkType: soft\n\n\
                     \"left-pad@npm:^1.0.0\":\n  version: 1.1.0\n  resolution: \"left-pad@npm:1.1.0\"\n\
@@ -1382,7 +1509,11 @@ mod tests {
             )
             .is_err()
         );
+    }
 
+    #[test]
+    fn a_bun_lockfile_is_kept_when_each_package_is_on_the_registry_with_its_hash() {
+        let members = ["packages/a".to_owned()];
         let bun = r#"{
           "lockfileVersion": 1,
           "workspaces": {"": {"name": "app"}, "packages/a": {"name": "a"},},
@@ -1467,10 +1598,13 @@ mod tests {
         let dir = project(&[("package.json", manifest)]);
         let rebuilt = read(dir.path(), &origins()).unwrap();
         assert_eq!(rebuilt.installer, Installer::Yarn);
-        assert_eq!(
-            json_of(&rebuilt, "package.json")["packageManager"],
-            "yarn@4.5.0"
+        // the fetch image's own yarn installs it, whatever version it names
+        assert!(
+            json_of(&rebuilt, "package.json")
+                .get("packageManager")
+                .is_none()
         );
+        assert!(rebuilt.dropped.is_empty(), "{:?}", rebuilt.dropped);
     }
 
     #[test]
