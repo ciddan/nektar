@@ -75,6 +75,15 @@ does.
 cargo run -p fake-flm --bin fake-openai -- --port 18090
 ```
 
+And a stand-in git host, `crates/nektar-server/tests/git-server` (Python), serving the bare
+repositories in a folder over https on 127.0.0.1 with `git http-backend`, for the sandbox's
+clones. It makes a certificate for itself the first time, and prints its port; point Nektar's
+`NEKTAR_GIT_CA` at the certificate. It needs `python3`, `openssl` and `git`.
+
+```bash
+crates/nektar-server/tests/git-server DIR CERTIFICATES
+```
+
 Browser tests ([Playwright](https://playwright.dev), in `web/e2e/`) drive the built page in a real
 browser. Each test starts its own stand-in FLM (`e2e/fake-flm.ts`) and its own `nektar-server`
 (`e2e/backend.ts`). Install Chromium once, then run the suite.

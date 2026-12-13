@@ -40,6 +40,7 @@ mod pull_progress;
 mod pulls;
 mod remote;
 mod removal;
+mod repos;
 mod responses;
 mod routes;
 mod runner;
@@ -132,6 +133,11 @@ pub struct Config {
     pub data_dir: PathBuf,
     /// the podman command, which runs the sandbox; none: not installed
     pub podman: Option<PathBuf>,
+    /// the most a git repository cloned for the sandbox may take, in MB
+    pub clone_mb: u64,
+    /// a CA certificate those clones trust in place of the system's, when they are from this
+    /// machine's own network: a git server's own there, or the tests'
+    pub git_ca: Option<PathBuf>,
 }
 
 /// FLM's address when nothing names another.
@@ -166,6 +172,8 @@ impl Config {
     /// - `NEKTAR_REMOTE_URL` and `NEKTAR_REMOTE_KEY`, an OpenAI-compatible API elsewhere and its
     ///   key, in place of those the config file and Settings name
     /// - `NEKTAR_PODMAN`, the podman command the sandbox runs in (`podman` on PATH; empty: none)
+    /// - `NEKTAR_CLONE_MB`, the most a git repository cloned for the sandbox may take (200), and
+    ///   `NEKTAR_GIT_CA`, a CA certificate the clones from this machine's own network trust (none)
     ///
     /// An unset or empty variable takes the default; a port that isn't a number is an error.
     pub fn from_env() -> Result<Self, String> {
@@ -181,6 +189,13 @@ impl Config {
                 .trim()
                 .parse()
                 .map_err(|_| format!("NEKTAR_PORT is not a port: {port:?}"))?,
+        };
+        let clone_mb = match var("NEKTAR_CLONE_MB") {
+            None => repos::CLONE_MB,
+            Some(mb) => mb
+                .trim()
+                .parse()
+                .map_err(|_| format!("NEKTAR_CLONE_MB is not a number: {mb:?}"))?,
         };
         let flm_paths = FlmPaths::from_env();
         let model_lists = default_model_lists(&flm_paths);
@@ -246,6 +261,8 @@ impl Config {
                 Ok(path) => Some(PathBuf::from(path)),
                 Err(_) => on_path("podman"),
             },
+            clone_mb,
+            git_ca: var("NEKTAR_GIT_CA").map(PathBuf::from),
         })
     }
 }
@@ -366,6 +383,8 @@ pub struct App {
     jobs: turns::jobs::Jobs,
     /// where the chat's model runs code
     sandbox: Arc<sandbox::Sandbox>,
+    /// the git repositories cloned for that code, each conversation's
+    repos: repos::Repos,
 }
 
 impl App {
@@ -568,6 +587,11 @@ pub async fn start(config: Config) -> io::Result<Running> {
             config.podman.clone(),
             config.data_dir.join("sandbox"),
         )),
+        repos: repos::Repos::new(
+            config.data_dir.join("repos"),
+            config.clone_mb,
+            config.git_ca.clone(),
+        ),
         port: addr.port(),
         config,
     });

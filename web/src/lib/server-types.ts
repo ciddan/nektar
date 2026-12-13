@@ -16,7 +16,7 @@ export type TurnKind = "send" | "again" | "continue" | "compact" | "summary" | "
 /**
  * What a turn is doing, as the page shows it.
  */
-export type TurnPhase = "waiting" | "loading" | "reading" | "thinking" | "writing" | "calling" | "searching" | "running" | "generating" | "summarizing";
+export type TurnPhase = "waiting" | "loading" | "reading" | "thinking" | "writing" | "calling" | "searching" | "running" | "cloning" | "generating" | "summarizing";
 
 /**
  * How a turn's work ended: with one of these.
@@ -102,6 +102,40 @@ timedOut?: boolean, stdout?: string, stderr?: string,
 files?: Array<string>, notes?: Array<string>, };
 
 /**
+ * A git repository the server cloned for the model's code. Where it is, at what commit and how
+ * large, once it is cloned.
+ */
+export type CloneStep = { 
+/**
+ * the URL as the model gave it
+ */
+url: string, 
+/**
+ * how the reply names it: `owner/repo`, or the URL when it isn't one that can be cloned
+ */
+repo: string, 
+/**
+ * the branch or tag asked for
+ */
+ref?: string, state: StepState, 
+/**
+ * why it wasn't cloned
+ */
+err?: string, 
+/**
+ * where the code finds it
+ */
+path?: string, 
+/**
+ * the commit cloned, whole
+ */
+commit?: string, 
+/**
+ * what it takes on disk, its history included, in bytes
+ */
+size?: number, };
+
+/**
  * A text file of a loaded skill that the model read.
  */
 export type ReadStep = { skill: string, file: string, state: StepState, err?: string, 
@@ -156,7 +190,7 @@ waited?: boolean, };
 /**
  * A step of a reply, as it is kept: one of the kinds below, which `kind` names.
  */
-export type Step = { "kind": "run" } & RunStep | { "kind": "read" } & ReadStep | { "kind": "image" } & ImageStep | WebStep;
+export type Step = { "kind": "run" } & RunStep | { "kind": "clone" } & CloneStep | { "kind": "read" } & ReadStep | { "kind": "image" } & ImageStep | WebStep;
 
 /**
  * What runs a model. Written as its name in the API (see [`Runner::id`]).

@@ -49,6 +49,7 @@ export type Phase =
   | 'calling'
   | 'searching'
   | 'running'
+  | 'cloning'
   | 'generating'
   | 'summarizing'
   | 'error'

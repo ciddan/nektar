@@ -6,7 +6,15 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, test } from './fixtures'
 import { podmanState } from './backend'
-import { TEXT_MODEL, lastReply, openConversation, png, send, storeRequest } from './helpers'
+import {
+  TEXT_MODEL,
+  lastReply,
+  openConversation,
+  png,
+  seedConversations,
+  send,
+  storeRequest,
+} from './helpers'
 
 /** the stand-in podman's state, for the backend the `app` fixture started */
 const state = (name: string) => join(podmanState(test.info().outputPath('backend')), name)
@@ -167,4 +175,63 @@ test('a file the page cannot read is attached for code: the model is sent its na
   expect(question).toBe('Unpack it.\n\n(In /work/in: data.zip.)')
   // the message offers it to save again
   await expect(page.locator('.msg-user .msgdoc--save')).toHaveText(['data.zip'])
+})
+
+test('a repository the server could not clone says why, in red', async ({ page, app, flm }) => {
+  await sandboxOn(app)
+  // refused before anything is asked of the network
+  flm.cloneCall = { url: 'https://example.com/me/tools' }
+  await page.goto(app)
+  await send(page, 'Read my tools.')
+
+  const reply = lastReply(page)
+  const step = reply.locator('.wstep', { hasText: "Couldn't clone" })
+  await expect(step).toHaveClass(/is-err/)
+  await expect(step.locator('b')).toHaveText('https://example.com/me/tools')
+  await expect(step.locator('small')).toContainText(
+    "example.com isn't a host repositories can be cloned from",
+  )
+  await expect(reply).toContainText('Hello there!')
+  // and the model was told why
+  const told = flm.requests.findLast((r) => r.messages.at(-1)?.role === 'tool')
+  expect(told?.messages.at(-1)?.content).toMatch(/^Error: example\.com isn't a host/)
+})
+
+test('a repository cloned shows where it is, at what commit and how large', async ({
+  page,
+  app,
+}) => {
+  await seedConversations(app, [
+    {
+      id: 'cloned',
+      title: 'Cloned',
+      created: 1,
+      messages: [
+        { role: 'user', content: 'Read my tools.' },
+        {
+          role: 'assistant',
+          content: 'It has a README.',
+          steps: [
+            {
+              kind: 'clone',
+              url: 'https://github.com/me/tools',
+              repo: 'me/tools',
+              ref: 'v1',
+              state: 'ok',
+              path: '/work/in/repos/tools',
+              commit: 'abc1234def5678',
+              size: 4_404_019,
+            },
+          ],
+        },
+      ],
+    },
+  ])
+  await page.goto(app)
+  await openConversation(page, 'Cloned')
+  const step = lastReply(page).locator('.wstep', { hasText: 'Cloned' })
+  await expect(step).toHaveClass(/is-ok/)
+  await expect(step.locator('span').first()).toHaveText('Cloned me/tools (v1)')
+  await expect(step.locator('small')).toHaveText('at abc1234, 4.2 MB')
+  await expect(step).toHaveAttribute('title', '/work/in/repos/tools, at abc1234def5678')
 })

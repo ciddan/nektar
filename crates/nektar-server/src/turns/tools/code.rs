@@ -42,6 +42,10 @@ pub(super) struct Coding {
     pub(super) sandboxed: Sandboxed,
     pub(super) folder: Option<TurnFolder>,
     pub(super) runs: usize,
+    /// the repositories cloned in the answer
+    pub(super) clones: usize,
+    /// the folder has the conversation's repositories as they are now: none cloned since
+    pub(super) repos_given: bool,
 }
 
 impl Coding {
@@ -166,7 +170,7 @@ pub(super) async fn run_code(
 
 /// The turn's folder in the sandbox, made the first time with copies of the originals, and given
 /// those that came since (the pictures the turn made). Each run gives it the files of the skills
-/// loaded by then.
+/// loaded by then, and the conversation's repositories when one was cloned since.
 async fn folder<'a>(
     app: &Arc<App>,
     reply: &Reply,
@@ -200,6 +204,15 @@ async fn folder<'a>(
             folder.now_has(names);
         }
         Some(_) => {}
+    }
+    if !coding.repos_given {
+        let path = coding.folder.as_ref().expect("made").path().to_owned();
+        let repos = app.repos.of(&reply.conversation);
+        tokio::task::spawn_blocking(move || TurnFolder::give_repos(&path, &repos))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("Couldn't give the sandbox the repositories: {e}"))?;
+        coding.repos_given = true;
     }
     let folder = coding.folder.as_ref().expect("made");
     let skills: Vec<(String, Vec<(String, PathBuf)>)> = loaded

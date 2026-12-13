@@ -447,7 +447,9 @@ pub fn api_messages(
         // last tool answer says where later code finds the files they gave, not the answer,
         // whose words the model would copy
         if m.role == Role::Assistant {
-            let mut exchange = run_exchange(m, &(first + k).to_string());
+            // the repositories first, as code that reads them runs after
+            let mut exchange = clone_exchange(m, &(first + k).to_string());
+            exchange.extend(run_exchange(m, &(first + k).to_string()));
             exchange.extend(image_exchange(m, &(first + k).to_string(), sizes));
             let names = in_names_of(m, in_paths);
             if let Some(last) = exchange.iter_mut().rfind(|e| e["role"] == "tool")
@@ -632,7 +634,8 @@ pub fn run_tool(inventory: &str) -> Value {
          at 64 KB each; print what you need to see.\n\n\
          /work/in holds the conversation's files, read-only: those the user attached, the \
          pictures made for it, and the files code wrote in earlier answers. The message each \
-         came with names it there, as \"(In /work/in: photo.png.)\".\n\n\
+         came with names it there, as \"(In /work/in: photo.png.)\". The git repositories \
+         cloned with {CLONE_TOOL} are in /work/in/repos.\n\n\
          Write files for the user to /work/out: they are given to the user to download, and the \
          answer's later runs find them there. At most {max_files} files, 50 MB in all.\n\n\
          The sandbox has:\n{inventory}"
@@ -654,15 +657,94 @@ pub fn run_tool(inventory: &str) -> Value {
     })
 }
 
-/// What the model is told of the run tool.
+/// What the model is told of the run tool, and the clone tool beside it.
 pub fn run_system() -> String {
     format!(
         "You can run code in a sandbox with the {RUN_TOOL} tool: Python or a bash script, with no \
          network. Use it to read the files the user attached (a picture's metadata, a \
          spreadsheet, a PDF's tables), to calculate exactly, to convert files, or to check code, \
          rather than guessing. The user sees the code you run and what it prints, and gets the \
-         files you write to /work/out. Don't use it for what you can answer directly."
+         files you write to /work/out. Don't use it for what you can answer directly. To read a \
+         public git repository's code, clone it with {CLONE_TOOL}: the sandbox itself can't \
+         download anything."
     )
+}
+
+pub const CLONE_TOOL: &str = "clone_repo";
+
+/// The tool that clones a git repository for the code, at most `most_mb` large.
+pub fn clone_tool(most_mb: u64) -> Value {
+    let description = format!(
+        "Clone a public git repository for the code you run: the server fetches its last commit, \
+         without history, submodules or LFS files, and your runs in this conversation, now and \
+         in later answers, find it read-only in /work/in/repos/<name>. Copy it to /tmp to change \
+         or build it. Only https URLs on github.com, gitlab.com or the user's own network \
+         (localhost, private and Tailscale addresses, .local names), at most {most_mb} MB. \
+         Cloning the same URL again fetches it afresh."
+    );
+    json!({
+        "type": "function",
+        "function": {
+            "name": CLONE_TOOL,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "the repository's https URL, as https://github.com/owner/repo"},
+                    "ref": {"type": "string", "description": "a branch or tag to clone; its default branch when left out"},
+                },
+                "required": ["url"],
+            },
+        },
+    })
+}
+
+/// The repositories a reply cloned (its `clone` steps, those that ended), as the call was made
+/// and a note of how it went, as the conversation's later turns send them again.
+fn earlier_clones(m: &Message) -> Vec<(Value, String)> {
+    list(m, "steps")
+        .iter()
+        .filter(|s| s["kind"] == "clone" && s["state"] != "run")
+        .map(|s| {
+            let text = |key: &str| s[key].as_str().unwrap_or_default();
+            let mut args = json!({"url": text("url")});
+            if !text("ref").is_empty() {
+                args["ref"] = json!(text("ref"));
+            }
+            let note = if text("err").is_empty() {
+                format!(
+                    "Cloned {} at commit {}, {}: in {}.",
+                    text("repo"),
+                    text("commit"),
+                    size_text(s["size"].as_u64().unwrap_or(0)),
+                    text("path")
+                )
+            } else {
+                format!("Error: {}", text("err"))
+            };
+            (args, note)
+        })
+        .collect()
+}
+
+/// The repositories a reply cloned, each clone a call and its result, as later turns send
+/// them; `key` names the calls.
+pub fn clone_exchange(m: &Message, key: &str) -> Vec<Value> {
+    earlier_clones(m)
+        .into_iter()
+        .enumerate()
+        .flat_map(|(i, (args, note))| {
+            let id = format!("call_clone_{key}_{i}");
+            let call = json!({
+                "id": id, "type": "function",
+                "function": {"name": CLONE_TOOL, "arguments": args.to_string()},
+            });
+            [
+                json!({"role": "assistant", "content": "", "tool_calls": [call]}),
+                json!({"role": "tool", "tool_call_id": id, "name": CLONE_TOOL, "content": note}),
+            ]
+        })
+        .collect()
 }
 
 /// The most of an earlier run's code, and of its output and errors, sent again with the
@@ -744,8 +826,9 @@ pub fn run_exchange(m: &Message, key: &str) -> Vec<Value> {
 
 /// What a reply's runs and pictures add to what is sent, for guessing its size.
 pub fn runs_text(m: &Message) -> String {
-    earlier_runs(m)
+    earlier_clones(m)
         .into_iter()
+        .chain(earlier_runs(m))
         .chain(earlier_images(m, &Sizes::new()))
         .map(|(args, note)| args.to_string() + &note)
         .collect()
@@ -1136,6 +1219,44 @@ mod tests {
         );
         assert_eq!(sent[7]["content"], "Done.");
         assert!(runs_text(&branch[1]).contains("print(6 * 7)"));
+    }
+
+    #[test]
+    fn the_repositories_a_reply_cloned_go_again_before_its_runs() {
+        let steps = json!([
+            {"kind": "run", "language": "bash", "code": "ls in/repos/tools", "state": "ok",
+             "exit": 0, "stdout": "README.md\n", "stderr": ""},
+            {"kind": "clone", "url": "https://github.com/me/tools", "repo": "me/tools",
+             "ref": "v1", "state": "ok", "path": "/work/in/repos/tools", "commit": "abc1234",
+             "size": 4_200_000},
+            {"kind": "clone", "url": "https://example.com/a/b", "repo": "https://example.com/a/b",
+             "state": "err", "err": "example.com isn't a host repositories can be cloned from."},
+            {"kind": "clone", "url": "https://github.com/me/late", "repo": "me/late",
+             "state": "run"},
+        ]);
+        let branch = [
+            message("user", "Read my tools", json!({})),
+            message("assistant", "Done.", json!({"steps": steps})),
+        ];
+        let sent = api_messages(&branch, 0, false, &InPaths::new(), &Sizes::new());
+        let call = &sent[1]["tool_calls"][0];
+        assert_eq!(call["id"], "call_clone_1_0");
+        assert_eq!(call["function"]["name"], CLONE_TOOL);
+        assert_eq!(
+            call["function"]["arguments"],
+            json!({"url": "https://github.com/me/tools", "ref": "v1"}).to_string()
+        );
+        assert_eq!(
+            sent[2]["content"],
+            "Cloned me/tools at commit abc1234, 4.2 MB: in /work/in/repos/tools."
+        );
+        assert_eq!(
+            sent[4]["content"],
+            "Error: example.com isn't a host repositories can be cloned from."
+        );
+        assert_eq!(sent[5]["tool_calls"][0]["function"]["name"], RUN_TOOL);
+        assert_eq!(sent.len(), 8);
+        assert!(runs_text(&branch[1]).contains("me/tools"));
     }
 
     #[test]

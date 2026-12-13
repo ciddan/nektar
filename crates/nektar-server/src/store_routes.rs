@@ -265,11 +265,18 @@ async fn delete_conversation(State(app): State<Arc<App>>, Path(id): Path<String>
     if let Some(conflict) = answering(&app, &id) {
         return conflict;
     }
-    saved(
+    let deleted = {
+        let id = id.clone();
         app.store
             .run(move |store| store.delete_conversation(&id))
-            .await,
-    )
+            .await
+    };
+    if deleted.is_ok() {
+        // and the git repositories cloned for its code
+        let gone = app.clone();
+        let _ = tokio::task::spawn_blocking(move || gone.repos.forget(&id)).await;
+    }
+    saved(deleted)
 }
 
 async fn save_message(

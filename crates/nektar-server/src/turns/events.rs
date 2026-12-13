@@ -27,6 +27,8 @@ pub enum Phase {
     Searching,
     /// code runs in the sandbox
     Running,
+    /// a git repository is cloned for it
+    Cloning,
     /// a workflow makes a picture
     Generating,
     Summarizing,

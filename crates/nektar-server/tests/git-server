@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+# A stand-in git host for the tests (Rust and the page's): git's smart HTTP over https, on
+# 127.0.0.1, serving the bare repositories in a folder with `git http-backend`. Nothing here
+# reaches past this machine.
+#
+#   git-server <repositories> <certificates>
+#
+# The certificate is made the first time, into <certificates>: cert.pem is what the server
+# under test is told to trust (NEKTAR_GIT_CA). The server prints its port once it listens, and
+# answers until it is stopped.
+import http.server
+import os
+import ssl
+import subprocess
+import sys
+
+root, certs = sys.argv[1], sys.argv[2]
+cert, key = os.path.join(certs, "cert.pem"), os.path.join(certs, "key.pem")
+if not os.path.exists(cert):
+    os.makedirs(certs, exist_ok=True)
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+         "-nodes", "-keyout", key, "-out", cert, "-days", "2", "-subj", "/CN=localhost",
+         "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost"],
+        check=True, capture_output=True)
+
+
+def read_chunked(stream):
+    body = b""
+    while True:
+        size = int(stream.readline().strip().split(b";")[0], 16)
+        if size == 0:
+            stream.readline()
+            return body
+        body += stream.read(size)
+        stream.readline()
+
+
+class Backend(http.server.BaseHTTPRequestHandler):
+    """Each request handed to git http-backend, as a CGI script is."""
+
+    def do_GET(self):
+        self.backend()
+
+    def do_POST(self):
+        self.backend()
+
+    def log_message(self, *args):
+        pass
+
+    def backend(self):
+        path, _, query = self.path.partition("?")
+        if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+            body = read_chunked(self.rfile)
+        else:
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": root,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_PROJECT_ROOT": root,
+            "GIT_HTTP_EXPORT_ALL": "1",
+            "REQUEST_METHOD": self.command,
+            "PATH_INFO": path,
+            "QUERY_STRING": query,
+            "CONTENT_TYPE": self.headers.get("Content-Type", ""),
+            "CONTENT_LENGTH": str(len(body)),
+            "REMOTE_ADDR": "127.0.0.1",
+        }
+        for header in ["Git-Protocol", "Content-Encoding"]:
+            if self.headers.get(header):
+                env["HTTP_" + header.upper().replace("-", "_")] = self.headers[header]
+        out = subprocess.run(["git", "http-backend"], input=body, env=env,
+                             capture_output=True).stdout
+        split = b"\r\n\r\n" if b"\r\n\r\n" in out else b"\n\n"
+        head, _, rest = out.partition(split)
+        status, headers = 200, []
+        for line in head.decode("latin-1").splitlines():
+            name, _, value = line.partition(":")
+            if name.lower() == "status":
+                status = int(value.split()[0])
+            elif name:
+                headers.append((name, value.strip()))
+        self.send_response(status)
+        for name, value in headers:
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(rest)))
+        self.end_headers()
+        self.wfile.write(rest)
+
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Backend)
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(cert, key)
+server.socket = context.wrap_socket(server.socket, server_side=True)
+print(server.server_address[1], flush=True)
+server.serve_forever()

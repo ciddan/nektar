@@ -23,7 +23,7 @@ use crate::serve_settings::{LlamaSettings, RemoteSettings, ServeSettings};
 use crate::store::{FileChat, FileOrigin, KeptFile, Role};
 use crate::supervisor::ServeState;
 use crate::turns::context::{COMPACT_AT, Use};
-use crate::turns::steps::{ImageStep, ReadStep, RunStep, State, Step, WebKind, WebStep};
+use crate::turns::steps::{CloneStep, ImageStep, ReadStep, RunStep, State, Step, WebKind, WebStep};
 use crate::turns::{End, Kind, Phase, TurnEvent};
 use crate::{flm_serve, hf, llama_serve, pulls, remote, sandbox};
 
@@ -55,6 +55,7 @@ fn declarations() -> String {
         declaration::<WebKind>(config),
         declaration::<WebStep>(config),
         declaration::<RunStep>(config),
+        declaration::<CloneStep>(config),
         declaration::<ReadStep>(config),
         declaration::<ImageStep>(config),
         declaration::<Step>(config),

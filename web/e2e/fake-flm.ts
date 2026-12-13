@@ -177,6 +177,9 @@ export class FakeFlm {
   /** code to run: a request that offers the run tool and ends with the user's message gets a
    * call to it */
   runCall: { language: 'python' | 'bash'; code: string } | null = null
+  /** a git repository to clone: a request that offers clone_repo and ends with the user's
+   * message gets a call to it */
+  cloneCall: { url: string; ref?: string } | null = null
   /** a skill's file to read: a request that offers read_skill_file and ends with use_skill's
    * answer gets a call to it */
   readCall: { skill: string; file: string } | null = null
@@ -304,6 +307,10 @@ export class FakeFlm {
     const offersSearch = body.tools?.some((t) => t.function.name === 'search')
     if (this.searchCall && offersSearch && fromUser) {
       return this.callTool(res, body, 'search', { query: this.searchCall })
+    }
+    const offersClone = body.tools?.some((t) => t.function.name === 'clone_repo')
+    if (this.cloneCall && offersClone && fromUser) {
+      return this.callTool(res, body, 'clone_repo', this.cloneCall)
     }
     const offersRun = body.tools?.some((t) => t.function.name === 'run')
     if (this.runCall && offersRun && fromUser) {

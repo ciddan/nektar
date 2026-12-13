@@ -47,7 +47,7 @@ export interface Stats {
   from?: number
 }
 
-export type { ImageStep, ReadStep, RunStep, Step, WebStep } from './server-types'
+export type { CloneStep, ImageStep, ReadStep, RunStep, Step, WebStep } from './server-types'
 
 export interface Doc {
   name: string

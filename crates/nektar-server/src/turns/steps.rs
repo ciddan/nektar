@@ -13,6 +13,7 @@ use ts_rs::TS;
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Step<'a> {
     Run(&'a RunStep),
+    Clone(&'a CloneStep),
     Read(&'a ReadStep),
     Image(&'a ImageStep),
     /// a search or a page opened: it says which itself
@@ -90,6 +91,33 @@ pub struct RunStep {
     pub files: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<Vec<String>>,
+}
+
+/// A git repository the server cloned for the model's code. Where it is, at what commit and how
+/// large, once it is cloned.
+#[derive(Serialize, TS)]
+#[ts(optional_fields)]
+pub struct CloneStep {
+    /// the URL as the model gave it
+    pub url: String,
+    /// how the reply names it: `owner/repo`, or the URL when it isn't one that can be cloned
+    pub repo: String,
+    /// the branch or tag asked for
+    #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    pub state: State,
+    /// why it wasn't cloned
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub err: Option<String>,
+    /// where the code finds it
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// the commit cloned, whole
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// what it takes on disk, its history included, in bytes
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
 }
 
 /// A text file of a loaded skill that the model read.
@@ -239,6 +267,35 @@ mod tests {
             json!({"kind": "run", "language": "python", "code": "print(1)", "state": "err",
                    "exit": null, "timedOut": true, "stdout": "1\n", "stderr": "",
                    "files": ["a.txt"], "notes": []})
+        );
+    }
+
+    #[test]
+    fn a_clone_step_says_where_the_repository_is_once_cloned() {
+        let mut step = CloneStep {
+            url: "https://github.com/me/tools".into(),
+            repo: "me/tools".into(),
+            reference: Some("v1".into()),
+            state: State::Run,
+            err: None,
+            path: None,
+            commit: None,
+            size: None,
+        };
+        assert_eq!(
+            kept(Step::Clone(&step)),
+            json!({"kind": "clone", "url": "https://github.com/me/tools", "repo": "me/tools",
+                   "ref": "v1", "state": "run"})
+        );
+        step.state = State::Ok;
+        step.path = Some("/work/in/repos/tools".into());
+        step.commit = Some("abc1234".into());
+        step.size = Some(4200);
+        assert_eq!(
+            kept(Step::Clone(&step)),
+            json!({"kind": "clone", "url": "https://github.com/me/tools", "repo": "me/tools",
+                   "ref": "v1", "state": "ok", "path": "/work/in/repos/tools",
+                   "commit": "abc1234", "size": 4200})
         );
     }
 

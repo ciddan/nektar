@@ -1,11 +1,12 @@
 //! The tools a turn's answer may call between rounds: web search (web.rs), the skills'
 //! instructions and files (skills.rs), their ComfyUI workflows (image.rs) and the LoRAs those
-//! may take (loras.rs), and code in the sandbox (code.rs). [`Tools`] holds which of them an answer has, and what they have done in
-//! it so far.
+//! may take (loras.rs), code in the sandbox (code.rs) and the git repositories it reads
+//! (repo.rs). [`Tools`] holds which of them an answer has, and what they have done in it so far.
 
 mod code;
 mod image;
 mod loras;
+mod repo;
 mod skills;
 mod web;
 
@@ -18,14 +19,15 @@ use tokio::sync::watch;
 pub use self::code::{Attached, Sandboxed};
 use self::code::{Coding, RUN_ROUNDS};
 use self::image::{IMAGE_CALLS, ImageRuns};
+use self::repo::CLONES;
 use self::web::WEB_ROUNDS;
 use super::answer::{Stopped, stopped};
 use super::reply::Reply;
 use super::request::{
-    IMAGE_TOOL, InPaths, LORAS_TOOL, RUN_TOOL, SKILL_FILE_TOOL, SKILL_TOOL, UsedSkill,
-    WORKFLOW_FOR_IMAGES, branch_pictures, changed_skill_exchange, image_tool, load_skill,
-    loras_tool, run_system, run_tool, skill_exchange, skill_file_tool, skill_tool, skills_in,
-    skills_system, today, used_skill, web_system, web_tools,
+    CLONE_TOOL, IMAGE_TOOL, InPaths, LORAS_TOOL, RUN_TOOL, SKILL_FILE_TOOL, SKILL_TOOL, UsedSkill,
+    WORKFLOW_FOR_IMAGES, branch_pictures, changed_skill_exchange, clone_tool, image_tool,
+    load_skill, loras_tool, run_system, run_tool, skill_exchange, skill_file_tool, skill_tool,
+    skills_in, skills_system, today, used_skill, web_system, web_tools,
 };
 use super::{Phase, TurnSettings};
 use crate::App;
@@ -72,6 +74,8 @@ pub(super) struct Tools {
     searches: usize,
     /// the pictures made in this round
     made: Vec<String>,
+    /// the most a repository cloned may take, in MB, as the clone tool says
+    most_mb: u64,
 }
 
 impl Tools {
@@ -109,6 +113,8 @@ impl Tools {
                 sandboxed,
                 folder: None,
                 runs: 0,
+                clones: 0,
+                repos_given: false,
             }),
             comfy,
             images: ImageRuns {
@@ -122,6 +128,7 @@ impl Tools {
             workflows: false,
             searches: 0,
             made: Vec::new(),
+            most_mb: app.repos.most_mb(),
         }
     }
 
@@ -242,13 +249,18 @@ impl Tools {
         }
         if let Some(coding) = &self.coding {
             tools.push(run_tool(&coding.sandboxed.inventory));
+            tools.push(clone_tool(self.most_mb));
         }
         tools
     }
 
     /// How many rounds of the answer may call tools.
     pub(super) fn max_rounds(&self) -> usize {
-        let runs = if self.coding.is_some() { RUN_ROUNDS } else { 0 };
+        let runs = if self.coding.is_some() {
+            RUN_ROUNDS + CLONES
+        } else {
+            0
+        };
         let images = if self.workflows {
             IMAGE_CALLS + LORA_ROUNDS
         } else {
@@ -307,6 +319,13 @@ impl Tools {
                     _ = stopped(stop) => Err(Stopped::ByUser),
                 }
             }
+            (CLONE_TOOL, Some(coding), _) => {
+                reply.phase(Phase::Cloning);
+                tokio::select! {
+                    result = repo::clone_repo(app, call, reply, coding) => Ok(result),
+                    _ = stopped(stop) => Err(Stopped::ByUser),
+                }
+            }
             (name, _, _) if !self.web || !searching_tool(name) => {
                 Ok(format!("There is no tool named {name}."))
             }
@@ -343,6 +362,7 @@ fn searching_tool(name: &str) -> bool {
         SKILL_TOOL,
         SKILL_FILE_TOOL,
         RUN_TOOL,
+        CLONE_TOOL,
         IMAGE_TOOL,
         LORAS_TOOL,
     ]

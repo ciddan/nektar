@@ -218,6 +218,41 @@ impl TurnFolder {
     }
 }
 
+impl TurnFolder {
+    /// Gives `in/repos` of the turn's folder at `path` the conversation's repositories, in
+    /// place of what it had: each its folder's name and where it is kept. Their files are
+    /// linked, not copied, as a repository may have thousands; the sandbox sees them read-only.
+    pub fn give_repos(path: &Path, repos: &[(String, PathBuf)]) -> io::Result<()> {
+        let folder = path.join("in").join(REPOS_FOLDER);
+        match std::fs::remove_dir_all(&folder) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        for (name, kept) in repos {
+            link_tree(kept, &folder.join(name))?;
+        }
+        Ok(())
+    }
+}
+
+/// `to`, made with the folders and files of `from`, each file a hard link to its original, or
+/// a copy where it can't be one. Symbolic links are left out: one could point anywhere on this
+/// machine.
+fn link_tree(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let (source, target) = (entry.path(), to.join(entry.file_name()));
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            link_tree(&source, &target)?;
+        } else if kind.is_file() && std::fs::hard_link(&source, &target).is_err() {
+            std::fs::copy(&source, &target)?;
+        }
+    }
+    Ok(())
+}
+
 impl Drop for TurnFolder {
     fn drop(&mut self) {
         if let Err(error) = std::fs::remove_dir_all(&self.path)
@@ -624,7 +659,7 @@ impl Sandbox {
 }
 
 /// Reads a stream to its end, keeping at most `most` bytes of it.
-async fn read_at_most(mut stream: impl AsyncRead + Unpin, most: usize) -> Vec<u8> {
+pub(crate) async fn read_at_most(mut stream: impl AsyncRead + Unpin, most: usize) -> Vec<u8> {
     let mut kept = Vec::new();
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
@@ -795,18 +830,22 @@ impl Drop for Running {
 /// The names the attached files `names` have in `/work/in`, in their order: each made safe, and
 /// each its own.
 pub fn in_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    // the folder of the skills' files is taken
-    let mut taken: Vec<String> = vec![SKILLS_FOLDER.to_owned()];
+    // the folders of the skills' files and the repositories are taken
+    let mut taken: Vec<String> = vec![SKILLS_FOLDER.to_owned(), REPOS_FOLDER.to_owned()];
     for name in names {
         let name = unique_name(&safe_name(name), &taken);
         taken.push(name);
     }
-    taken.split_off(1)
+    taken.split_off(2)
 }
 
 /// The folder in `/work/in` that holds the files of the skills loaded, each skill's in a folder
 /// of its name ([`safe_name`]).
 pub const SKILLS_FOLDER: &str = "skills";
+
+/// The folder in `/work/in` that holds the git repositories the conversation cloned
+/// (repos.rs), each in a folder of its own.
+pub const REPOS_FOLDER: &str = "repos";
 
 /// The media type a file written in the sandbox is kept with, by its extension.
 pub fn mime_for(name: &str) -> &'static str {
@@ -1273,8 +1312,33 @@ mod tests {
     }
 
     #[test]
-    fn an_attached_file_never_takes_the_skills_folder() {
-        assert_eq!(in_names(["skills", "a.txt"]), ["skills (2)", "a.txt"]);
+    fn an_attached_file_never_takes_the_skills_or_the_repositories_folder() {
+        assert_eq!(
+            in_names(["skills", "repos", "a.txt"]),
+            ["skills (2)", "repos (2)", "a.txt"]
+        );
+    }
+
+    #[test]
+    fn a_turn_is_given_the_repositories_without_their_symbolic_links() {
+        let fake = Fake::new();
+        let folder = fake.folder(&[]);
+        let kept = fake.dir.path().join("kept/tools");
+        fs::create_dir_all(kept.join("src")).unwrap();
+        fs::write(kept.join("src/main.py"), "print(1)").unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", kept.join("passwd")).unwrap();
+        let repos = [("tools".to_owned(), kept.clone())];
+        TurnFolder::give_repos(folder.path(), &repos).unwrap();
+        let given = folder.path().join("in/repos/tools");
+        assert_eq!(
+            fs::read_to_string(given.join("src/main.py")).unwrap(),
+            "print(1)"
+        );
+        assert!(fs::symlink_metadata(given.join("passwd")).is_err());
+        // given again, in place of what it had: a repository no longer kept goes
+        TurnFolder::give_repos(folder.path(), &[]).unwrap();
+        assert!(!folder.path().join("in/repos").exists());
+        assert!(kept.join("src/main.py").exists());
     }
 
     #[test]

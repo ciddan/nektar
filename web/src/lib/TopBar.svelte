@@ -45,6 +45,7 @@
     calling: { s: 'gen', text: 'Writing tool calls' },
     searching: { s: 'tool', text: 'Searching the web' },
     running: { s: 'tool', text: 'Running code' },
+    cloning: { s: 'tool', text: 'Cloning a repository' },
     generating: { s: 'tool', text: 'Making a picture' },
     summarizing: { s: 'tool', text: 'Summarizing' },
     error: { s: 'idle', text: 'Error' },
