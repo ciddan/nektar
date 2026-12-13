@@ -87,15 +87,18 @@ crates/nektar-server/tests/git-server DIR CERTIFICATES
 
 And a stand-in package registry, `crates/nektar-server/tests/registry` (Python), with a few
 packages it makes when it starts: npm's at `/npm/`, JSR's at `/jsr/` and PyPI's at
-`/pypi/simple`, over http on 127.0.0.1 (or the address it is given, for a container to reach it),
-and prints its port. Point `NEKTAR_NPM_REGISTRY`, `NEKTAR_JSR_URL` and `NEKTAR_PYPI_INDEX` at it.
-The Rust and browser tests install from it with the stand-in podman, which runs the fetch
-script with this machine's `npm`, `uv`, `bun` or `deno`; a test whose package manager isn't
-there is skipped. The browser tests give every other backend registries at port 9, where nothing
-answers.
+`/pypi/simple`, over https on 127.0.0.1, and prints its port. Its certificate is made in the
+folder it is given, signed by a CA of its own there, `ca.pem`. Point `NEKTAR_NPM_REGISTRY`,
+`NEKTAR_JSR_URL` and `NEKTAR_PYPI_INDEX` at it, and `NEKTAR_REGISTRY_CA` at its `ca.pem`. Its
+`nektar-elsewhere` packages have their files on another host (`NEKTAR_ELSEWHERE`, a host and
+port), which the install's proxy refuses. The Rust and browser tests install from it with the
+stand-in podman, which runs the fetch script, and its relay to the server's proxy, with this
+machine's `npm` and `uv`: the server's tests fail without the one they use, and the fetch
+module's own skip and say so. The browser tests give every other backend registries at port 9,
+where nothing answers.
 
 ```bash
-crates/nektar-server/tests/registry
+crates/nektar-server/tests/registry .dev-data/registry-certificates
 ```
 
 Browser tests ([Playwright](https://playwright.dev), in `web/e2e/`) drive the built page in a real
