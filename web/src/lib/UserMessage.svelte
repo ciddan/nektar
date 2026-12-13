@@ -9,6 +9,7 @@
   import DeleteMessage from './DeleteMessage.svelte'
   import EditedMark from './EditedMark.svelte'
   import { saveOriginal } from './export'
+  import DeletedFiles from './DeletedFiles.svelte'
   import Icon from './Icon.svelte'
   import Markdown from './Markdown.svelte'
   import MessageEditor from './MessageEditor.svelte'
@@ -64,6 +65,9 @@
         ><img use:storedImage={hash} alt="Attached" /></button
       >
     {/each}
+    {#if msg.deleted?.length}
+      <div class="msg-user__deleted"><DeletedFiles deleted={msg.deleted} /></div>
+    {/if}
     {#if editing}
       <MessageEditor {msg} onclose={() => onedit(false)} />
     {:else if msg.content}
@@ -181,6 +185,9 @@
   .msgimg:hover img,
   .msgimg:focus-visible img {
     border-color: var(--accent);
+  }
+  .msg-user__deleted {
+    margin-bottom: 8px;
   }
   .msgdocs {
     display: flex;

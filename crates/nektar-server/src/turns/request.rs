@@ -300,6 +300,14 @@ pub fn api_message(
         let labels: Vec<String> = images.iter().map(|hash| sized_label(hash, sizes)).collect();
         add(format!("(Attached: {}.)", labels.join(", ")));
     }
+    // what the Files page deleted from it (store/files.rs): it was there, and is no more
+    let deleted = list(m, "deleted").len();
+    if m.role == Role::User && deleted > 0 {
+        add(match deleted {
+            1 => "(A file attached here has since been deleted.)".to_owned(),
+            n => format!("({n} files attached here have since been deleted.)"),
+        });
+    }
     let names = in_names_of(m, in_paths);
     if m.role == Role::User && !names.is_empty() {
         add(format!("(In /work/in: {}.)", names.join(", ")));
@@ -1312,6 +1320,23 @@ mod tests {
         // without the sandbox, nothing is said of it
         let plain = api_messages(&branch, 0, false, &InPaths::new(), &Sizes::new());
         assert_eq!(plain[0]["content"], "What's in these?");
+    }
+
+    #[test]
+    fn a_question_whose_files_were_deleted_says_so() {
+        let one = json!({"name": "dusk.png", "mime": "image/png", "picture": true});
+        let say = |deleted: Value| {
+            let m = message("user", "Look", json!({"deleted": deleted}));
+            api_messages(&[m], 0, true, &InPaths::new(), &Sizes::new())[0]["content"].clone()
+        };
+        assert_eq!(
+            say(json!([one])),
+            "Look\n\n(A file attached here has since been deleted.)"
+        );
+        assert_eq!(
+            say(json!([one, one])),
+            "Look\n\n(2 files attached here have since been deleted.)"
+        );
     }
 
     #[test]

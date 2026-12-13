@@ -3,6 +3,7 @@ import type { ConvSummary, Msg, Original, StoredConv } from './convs.svelte'
 import type { Prompt } from './prompts.svelte'
 import type { Skill } from './skills.svelte'
 import type { Settings } from './settings.svelte'
+import type { KeptFile } from './server-types'
 
 const conversationPath = (id: string) => '/store/conversations/' + encodeURIComponent(id)
 const promptPath = (id: string) => '/store/prompts/' + encodeURIComponent(id)
@@ -102,6 +103,18 @@ export async function getDraft(id: string): Promise<StoredDraft | null> {
 export const putDraft = (id: string, draft: StoredDraft) => write(draftPath(id), 'PUT', draft)
 
 export const removeDraft = (id: string) => write(draftPath(id), 'DELETE')
+
+/** Every file in the chats, newest first. */
+export const getFiles = async (): Promise<KeptFile[]> => (await request('/store/files')).json()
+
+/** Deletes files from every chat they're in, and their bytes. */
+export async function deleteStoredFiles(hashes: string[]) {
+  await request('/store/files/delete', {
+    method: 'POST',
+    body: JSON.stringify({ hashes }),
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
 
 export const getPrompts = async (): Promise<Prompt[]> => (await request('/store/prompts')).json()
 

@@ -504,4 +504,51 @@ size: number | null,
  */
 can_compact: boolean, };
 
+/**
+ * Where a file came from.
+ */
+export type FileOrigin = "uploaded" | "code" | "comfyui";
+
+/**
+ * A chat a file is in, and the first message there that has it.
+ */
+export type FileChat = { id: string, title: string, message: string, };
+
+/**
+ * A file as the Files list shows it.
+ */
+export type KeptFile = { 
+/**
+ * the file shown: for a picture the user attached, its scaled copy
+ */
+hash: string, 
+/**
+ * the other files that go with it: a picture's original
+ */
+also: Array<string>, 
+/**
+ * its name, when a message gives one
+ */
+name: string | null, mime: string, 
+/**
+ * in bytes: of the original, when there is one
+ */
+size: number, 
+/**
+ * shown as a picture
+ */
+picture: boolean, origin: FileOrigin, 
+/**
+ * ComfyUI made it in the background, after the reply that asked for it
+ */
+background: boolean, 
+/**
+ * when the first message with it was saved, in milliseconds
+ */
+created: number, 
+/**
+ * the chats it is in, the first first
+ */
+chats: Array<FileChat>, };
+
 export const COMPACT_AT = 0.7

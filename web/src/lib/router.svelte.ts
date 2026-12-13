@@ -2,7 +2,7 @@
 // once it has messages: `#chat/<id>`. A bare `#chat` is a new chat.
 import { newConv, openConv, store } from './convs.svelte'
 
-const VIEWS = ['chat', 'prompts', 'skills', 'models', 'monitor', 'settings'] as const
+const VIEWS = ['chat', 'files', 'prompts', 'skills', 'models', 'monitor', 'settings'] as const
 export type View = (typeof VIEWS)[number]
 
 /** The view the address names, and for the chat the conversation, if it names one. */

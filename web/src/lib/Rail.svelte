@@ -6,6 +6,7 @@
 
   const items: { view: View; icon: string; tip: string }[] = [
     { view: 'chat', icon: 'chatb', tip: 'Chat' },
+    { view: 'files', icon: 'files', tip: 'Files' },
     { view: 'prompts', icon: 'list', tip: 'Prompts' },
     { view: 'skills', icon: 'spark2', tip: 'Skills' },
     { view: 'models', icon: 'cube', tip: 'Models' },

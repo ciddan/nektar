@@ -56,7 +56,8 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         .route("/attachments/{hash}", get(attachment))
         .route("/attachments/{hash}/recognized", get(recognized))
         .route("/attachments/{hash}/preview", get(preview))
-        .route("/files", post(upload_file))
+        .route("/files", get(files).post(upload_file))
+        .route("/files/delete", post(delete_files))
         .route(
             "/drafts/{id}",
             get(draft).put(save_draft).delete(delete_draft),
@@ -190,6 +191,25 @@ impl From<(Conversation, Vec<Message>)> for Detail {
             messages,
         }
     }
+}
+
+/// Every file in the chats, newest first (store/files.rs).
+async fn files(State(app): State<Arc<App>>) -> Response {
+    result(app.store.run(Store::files).await)
+}
+
+#[derive(Deserialize)]
+struct Hashes {
+    hashes: Vec<String>,
+}
+
+/// Deletes files from every chat they're in, and then their bytes: `{"hashes": [..]}`.
+async fn delete_files(State(app): State<Arc<App>>, request: Request) -> Response {
+    let answering = app.clone();
+    write(&app, request, move |store, Hashes { hashes }| {
+        store.delete_files(&hashes, |chat| answering.turns.running_in(chat))
+    })
+    .await
 }
 
 async fn conversation(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {

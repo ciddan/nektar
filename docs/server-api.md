@@ -51,3 +51,12 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   ASCII). The layout, how file names are made safe in it, and what an import refuses (a 400
   that says why) are in [skills.md](skills.md#exporting-and-importing-a-skill). Exporting an
   unknown skill is a 404.
+- `GET /store/files` lists every file the chats' messages name, on every branch and fork,
+  newest first: what the user attached (a picture once, with its original in `also` when one
+  was kept), what a reply's code wrote, and what ComfyUI made, each with its chats.
+  `POST /store/files/delete {"hashes": [...]}` deletes files from every message that names
+  them: their hashes leave `images`, `files` and an image step's `pictures`, and the message
+  keeps a note of each in `deleted` (`{name, mime, picture}`), which the page shows where the
+  file was and the model is told of in a line. Then the bytes and the preview go, unless a draft,
+  a queued message or a skill still names them. It is refused with a 400, and nothing changes,
+  while a reply is being written in one of those chats.

@@ -4,6 +4,7 @@
   // reply that asked, and shows them small. Nektar's look at them, when there is one, follows as a
   // reply.
   import type { Msg } from './convs.svelte'
+  import DeletedFiles from './DeletedFiles.svelte'
   import Icon from './Icon.svelte'
   import { storedImage } from './stored-image'
 
@@ -59,6 +60,9 @@
         >
       {/each}
     </div>
+  {/if}
+  {#if note.deleted?.length}
+    <DeletedFiles deleted={note.deleted} small />
   {/if}
 </div>
 

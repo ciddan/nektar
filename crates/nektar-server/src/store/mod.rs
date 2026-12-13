@@ -1,13 +1,14 @@
 //! The page's SQLite store and its content-addressed picture files. The store itself is here,
 //! with its small tables (the saved prompts, the settings); opening and migrating it is in
 //! schema.rs, and each of the rest has a file: conversations.rs (with their messages),
-//! attachments.rs (the files, and when they go), drafts.rs, queue.rs (messages waiting to be
-//! sent), skills.rs, and skill_export.rs and
-//! skill_import.rs (a skill as a zip file, and back).
+//! attachments.rs (the files, and when they go), files.rs (every chat's files, and deleting
+//! one from all of them), drafts.rs, queue.rs (messages waiting to be sent), skills.rs, and
+//! skill_export.rs and skill_import.rs (a skill as a zip file, and back).
 
 mod attachments;
 mod conversations;
 mod drafts;
+mod files;
 mod queue;
 mod schema;
 mod skill_export;
@@ -27,6 +28,9 @@ use crate::num::millis;
 pub use self::attachments::plain_mime;
 pub use self::conversations::{Conversation, Message, Role, branch};
 pub use self::drafts::Draft;
+/// for the page's types (page_types.rs)
+#[cfg(test)]
+pub use self::files::{FileChat, FileOrigin, KeptFile};
 pub use self::queue::Queued;
 pub use self::skills::{Skill, SkillFile};
 

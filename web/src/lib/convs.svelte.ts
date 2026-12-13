@@ -68,6 +68,14 @@ export interface StoredFile extends Original {
   name: string
 }
 
+/** A file deleted from a message on the Files page (store/files.rs): where it was, the chat
+ * shows that it was. */
+export interface DeletedFile {
+  name?: string
+  mime: string
+  picture: boolean
+}
+
 export interface Msg {
   /** made by the page; `m<position>` for a message from before conversations were trees */
   id: string
@@ -106,6 +114,8 @@ export interface Msg {
   about?: string
   step?: number
   state?: 'ok' | 'err' | 'stopped'
+  /** the files deleted from it, in the order they went */
+  deleted?: DeletedFile[]
 }
 
 export interface ConvSummary {
@@ -353,6 +363,16 @@ export function renameConversation(title: string, conv = store.cur) {
   saveSummary(conv)
 }
 
+/** Takes the server's copies of conversations it changed, not this page: files deleted from them
+ * (files.svelte.ts). Their writes from here are done first (`whenSaved`). */
+export async function reloadConversations(ids: string[]) {
+  for (const id of ids) if (!writing.get(id)) pending.delete(id)
+  const shown = store.cur
+  if (!shown || !ids.includes(shown.id) || store.answering?.id === shown.id) return
+  const conv = fromStored(await getConversation(shown.id))
+  if (store.cur === shown) store.cur = conv
+}
+
 /** Deletes a conversation, unless a reply is being written in it. */
 export function deleteConv(id: string) {
   if (store.answering?.id === id) return
@@ -481,8 +501,16 @@ export function branchQuestion(conv: Conv, m: Msg, text: string): Msg | undefine
   const at = conv.messages.indexOf(m)
   if (at < 0 || m.role !== 'user') return
   conv.branches.push(...conv.messages.splice(at))
-  const { images, docs, files, summary } = m
-  const question = newMsg(conv, { role: 'user', content: text, images, docs, files, summary })
+  const { images, docs, files, summary, deleted } = m
+  const question = newMsg(conv, {
+    role: 'user',
+    content: text,
+    images,
+    docs,
+    files,
+    summary,
+    deleted,
+  })
   conv.messages.push(question)
   return question
 }

@@ -7,6 +7,7 @@
   import EditedMark from './EditedMark.svelte'
   import type { Msg } from './convs.svelte'
   import { saveOriginal } from './export'
+  import DeletedFiles from './DeletedFiles.svelte'
   import Icon from './Icon.svelte'
   import Lightbox from './Lightbox.svelte'
   import Markdown from './Markdown.svelte'
@@ -154,6 +155,9 @@
         {/each}
       </div>
     </div>
+  {/if}
+  {#if msg.deleted?.length}
+    <DeletedFiles deleted={msg.deleted} />
   {/if}
   {#if enlarged !== null}
     <Lightbox
