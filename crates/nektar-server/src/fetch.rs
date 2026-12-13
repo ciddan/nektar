@@ -150,6 +150,16 @@ impl Registries {
             ("npm_config_audit", "false".to_owned()),
             ("npm_config_fund", "false".to_owned()),
             ("npm_config_update_notifier", "false".to_owned()),
+            // one retry, soon: what the proxy refuses it refuses again, and the default waits
+            // add up to minutes of the install's five
+            ("npm_config_fetch_retries", "1".to_owned()),
+            ("npm_config_fetch_retry_mintimeout", "1000".to_owned()),
+            ("npm_config_fetch_retry_maxtimeout", "2000".to_owned()),
+            ("pnpm_config_fetch_retries", "1".to_owned()),
+            ("pnpm_config_fetch_retry_mintimeout", "1000".to_owned()),
+            ("pnpm_config_fetch_retry_maxtimeout", "2000".to_owned()),
+            ("YARN_HTTP_RETRY", "1".to_owned()),
+            ("UV_HTTP_RETRIES", "1".to_owned()),
             ("pnpm_config_registry", npm.clone()),
             ("pnpm_config_ignore_scripts", "true".to_owned()),
             // a plain node_modules, which works copied: no store or links outside it
@@ -1242,13 +1252,16 @@ pub(crate) mod tests {
                 .path()
                 .join(format!("elsewhere-{}-out", installer.as_str()));
             fs::create_dir_all(&out).unwrap();
+            let started = Instant::now();
             let fetched = fetcher
                 .fetch(installer, &project, &out, 100 << 20, false)
                 .await
                 .unwrap();
             println!(
-                "{installer:?}: blocked {:?}\n{}",
-                fetched.blocked, fetched.output
+                "{installer:?}, {:?}: blocked {:?}\n{}",
+                started.elapsed(),
+                fetched.blocked,
+                fetched.output
             );
             assert!(!fetched.installed(), "{installer:?}: {}", fetched.output);
             assert_eq!(
@@ -1365,6 +1378,16 @@ pub(crate) mod tests {
             "https://registry.npmjs.org".into()
         )));
         assert!(public.contains(&("JSR_URL", "https://jsr.io/".into())));
+        // a refusal at the proxy is final: one retry each, soon
+        for (key, value) in [
+            ("npm_config_fetch_retries", "1"),
+            ("pnpm_config_fetch_retries", "1"),
+            ("pnpm_config_fetch_retry_maxtimeout", "2000"),
+            ("YARN_HTTP_RETRY", "1"),
+            ("UV_HTTP_RETRIES", "1"),
+        ] {
+            assert!(public.contains(&(key, value.into())), "{key}");
+        }
         let stand_in = Registries {
             npm: "https://127.0.0.1:4873/npm".into(),
             ..Registries::default()
