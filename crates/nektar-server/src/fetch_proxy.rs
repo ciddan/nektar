@@ -450,6 +450,8 @@ fn public_v4(ip: Ipv4Addr) -> bool {
         // shared address space (carrier-grade NAT, Tailscale's)
         || (a == 100 && (64..128).contains(&b))
         || (a == 192 && b == 0 && c == 0)
+        // 6to4 relays
+        || (a == 192 && b == 88 && c == 99)
         // benchmarking
         || (a == 198 && (18..20).contains(&b))
         // reserved
@@ -457,16 +459,38 @@ fn public_v4(ip: Ipv4Addr) -> bool {
 }
 
 fn public_v6(ip: Ipv6Addr) -> bool {
-    let first = ip.segments()[0];
+    let s = ip.segments();
+    let [a, b, c, d] = ip.octets()[12..] else {
+        unreachable!("an IPv6 address has 16 bytes")
+    };
+    let last_v4 = Ipv4Addr::new(a, b, c, d);
+    match s {
+        // NAT64's well-known prefix: the IPv4 address it reaches is its last 32 bits
+        [0x64, 0xff9b, 0, 0, 0, 0, _, _] => return public_v4(last_v4),
+        // 6to4: the IPv4 address is the next 32 bits
+        [0x2002, hi, lo, ..] => {
+            let [a, b] = hi.to_be_bytes();
+            let [c, d] = lo.to_be_bytes();
+            return public_v4(Ipv4Addr::new(a, b, c, d));
+        }
+        _ => {}
+    }
     !(ip.is_loopback()
         || ip.is_unspecified()
         || ip.is_multicast()
+        // IPv4-compatible (::a.b.c.d), long deprecated
+        || s[..6] == [0; 6]
+        // NAT64 for a network's own use
+        || (s[0] == 0x64 && s[1] == 0xff9b && s[2] == 1)
         // unique local
-        || (first & 0xfe00) == 0xfc00
-        // link-local
-        || (first & 0xffc0) == 0xfe80
+        || (s[0] & 0xfe00) == 0xfc00
+        // link-local, and site-local, long deprecated
+        || (s[0] & 0xffc0) == 0xfe80
+        || (s[0] & 0xffc0) == 0xfec0
+        // Teredo, which hides an IPv4 address
+        || (s[0] == 0x2001 && s[1] == 0)
         // documentation
-        || (first == 0x2001 && ip.segments()[1] == 0x0db8))
+        || (s[0] == 0x2001 && s[1] == 0x0db8))
 }
 
 #[cfg(test)]
@@ -540,10 +564,26 @@ mod tests {
             "fd7a:115c:a1e0::1",
             "fe80::1",
             "::ffff:192.168.1.1",
+            "192.88.99.1",
+            "64:ff9b::a9fe:a9fe",
+            "64:ff9b::7f00:1",
+            "64:ff9b:1::1",
+            "2002:c0a8:0101::1",
+            "2002:7f00:1::1",
+            "::7f00:1",
+            "::8.8.8.8",
+            "fec0::1",
+            "2001:0:4136:e378::1",
         ] {
             assert!(!public(private.parse().unwrap()), "{private}");
         }
-        for open in ["104.16.0.1", "151.101.0.223", "2606:4700::6810:1"] {
+        for open in [
+            "104.16.0.1",
+            "151.101.0.223",
+            "2606:4700::6810:1",
+            "64:ff9b::6810:1",
+            "2002:6810:1::1",
+        ] {
             assert!(public(open.parse().unwrap()), "{open}");
         }
     }
