@@ -121,7 +121,7 @@ impl Packages {
         };
         LANGUAGES
             .into_iter()
-            .filter(|&l| folder.join(set_of(l).0).is_dir())
+            .filter(|&l| real_dir(&folder.join(set_of(l).0)))
             .collect()
     }
 
@@ -252,9 +252,9 @@ impl Packages {
         let target = folder.join(name);
         let from = out.join(installer.result());
         tokio::task::spawn_blocking(move || {
-            std::fs::create_dir_all(&from)?;
+            checked_set(&from)?;
             let (count, versions) = match installer {
-                Installer::Deno => deno_versions(&out.join("deno.lock"), &asked),
+                Installer::Deno => deno_versions(&out, &asked),
                 Installer::Uv => python_versions(&from, &asked),
                 _ => node_versions(&from, &asked),
             };
@@ -344,7 +344,7 @@ fn node_versions(modules: &Path, asked: &[(String, String)]) -> (usize, Vec<(Str
     let versions = asked
         .iter()
         .filter_map(|(name, _)| {
-            let manifest = std::fs::read_to_string(modules.join(name).join("package.json")).ok()?;
+            let manifest = read_within(modules, &Path::new(name).join("package.json"))?;
             let manifest: Value = serde_json::from_str(&manifest).ok()?;
             Some((name.clone(), manifest["version"].as_str()?.to_owned()))
         })
@@ -376,11 +376,10 @@ fn python_versions(target: &Path, asked: &[(String, String)]) -> (usize, Vec<(St
     (installed.len(), versions)
 }
 
-/// Deno's packages, counted by the lockfile its install wrote, and the version of each asked
-/// for, by the specifier it was asked by.
-fn deno_versions(lock: &Path, asked: &[(String, String)]) -> (usize, Vec<(String, String)>) {
-    let lock: Value = std::fs::read_to_string(lock)
-        .ok()
+/// Deno's packages, counted by the lockfile its install wrote in `out`, and the version of each
+/// asked for, by the specifier it was asked by.
+fn deno_versions(out: &Path, asked: &[(String, String)]) -> (usize, Vec<(String, String)>) {
+    let lock: Value = read_within(out, Path::new("deno.lock"))
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or(Value::Null);
     let count = ["jsr", "npm"]
@@ -417,6 +416,62 @@ fn deno_versions(lock: &Path, asked: &[(String, String)]) -> (usize, Vec<(String
         })
         .collect();
     (count, versions)
+}
+
+/// The set an install made at `set`, checked before it is kept: a folder of its own, not a link
+/// to one elsewhere on this machine, and none of its links pointing out of it. An install that
+/// made none has an empty one.
+fn checked_set(set: &Path) -> io::Result<()> {
+    match std::fs::symlink_metadata(set) {
+        Ok(meta) if !meta.is_dir() => Err(io::Error::other(format!(
+            "{} isn't a folder",
+            set.file_name().unwrap_or_default().display()
+        ))),
+        Ok(_) => remove_links_out(set, set),
+        Err(_) => std::fs::create_dir_all(set),
+    }
+}
+
+/// Whether `path` is a folder, and not a link to one.
+fn real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+/// The text of the file at `path` within `root`, read through no link: a package's folder may
+/// be a link to a workspace's member, or anywhere else.
+fn read_within(root: &Path, path: &Path) -> Option<String> {
+    let mut at = root.to_owned();
+    for part in path.components() {
+        let Component::Normal(name) = part else {
+            return None;
+        };
+        at.push(name);
+        if std::fs::symlink_metadata(&at).ok()?.is_symlink() {
+            return None;
+        }
+    }
+    std::fs::read_to_string(at).ok()
+}
+
+/// Removes the symbolic links in `folder`, within the set at `root`, that point out of it: kept,
+/// those that stay within it, as `node_modules/.bin`'s do.
+fn remove_links_out(root: &Path, folder: &Path) -> io::Result<()> {
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            remove_links_out(root, &entry.path())?;
+        } else if kind.is_symlink() {
+            let link = std::fs::read_link(entry.path())?;
+            let within = folder
+                .strip_prefix(root)
+                .is_ok_and(|dir| stays_within(dir, &link));
+            if !within {
+                std::fs::remove_file(entry.path())?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `to`, made with the folders and files of the set `from`, within the set at `root`: each
@@ -571,7 +626,7 @@ mod tests {
             ("chalk".to_owned(), "npm:chalk@5".to_owned()),
         ];
         assert_eq!(
-            deno_versions(&lock, &asked),
+            deno_versions(dir.path(), &asked),
             (
                 3,
                 vec![
@@ -580,6 +635,45 @@ mod tests {
                 ]
             )
         );
+    }
+
+    #[test]
+    fn a_set_s_files_are_read_through_no_link_and_its_links_out_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("secret");
+        write(&secret.join("package.json"), r#"{"version": "6.6.6"}"#);
+        let modules = dir.path().join("set/node_modules");
+        write(
+            &modules.join("left-pad/package.json"),
+            r#"{"version": "1.1.0"}"#,
+        );
+        // a workspace member's link, as pnpm and npm make them
+        symlink(&secret, modules.join("member")).unwrap();
+        fs::create_dir_all(modules.join(".bin")).unwrap();
+        symlink("../left-pad/index.js", modules.join(".bin/left-pad")).unwrap();
+        symlink("/etc/passwd", modules.join(".bin/away")).unwrap();
+        symlink("../../..", modules.join(".bin/up")).unwrap();
+        let asked = [
+            ("left-pad".to_owned(), "^1".to_owned()),
+            ("member".to_owned(), "*".to_owned()),
+        ];
+        assert_eq!(
+            node_versions(&modules, &asked).1,
+            [("left-pad".into(), "1.1.0".into())]
+        );
+
+        checked_set(&modules).unwrap();
+        assert!(modules.join(".bin/left-pad").is_symlink());
+        for gone in ["member", ".bin/away", ".bin/up"] {
+            assert!(!modules.join(gone).is_symlink(), "{gone}");
+        }
+        // a set that is a link to a folder elsewhere isn't kept, nor is it one
+        let linked = dir.path().join("linked");
+        fs::create_dir_all(&linked).unwrap();
+        symlink(&secret, linked.join("node_modules")).unwrap();
+        assert!(checked_set(&linked.join("node_modules")).is_err());
+        assert!(!real_dir(&linked.join("node_modules")));
+        assert!(real_dir(&modules));
     }
 
     #[test]
