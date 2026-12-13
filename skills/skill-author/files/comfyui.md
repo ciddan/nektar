@@ -24,7 +24,9 @@ Choose a few: a prompt, a picture, a seed, a strength.
 - `@*`: a slot of each input of the node that takes a value, under the input's own name. Marks
   on the same node come first: `@* @haze=haze_strength` renames one and opens the rest. A name
   `@*` gives that another node's slot also has is refused: name one of them with
-  `@name=input`.
+  `@name=input`. `@*` may be on several nodes: `Metric Depth to Relative @* @invert_depth=invert`
+  and `Optical Realism @*` open both. (`@name=*` isn't a mark: the part after `=` is one input.)
+- Name a slot so the model knows what it does: `@invert_depth=invert`, not a bare `invert`.
 - `@image` on a Load Image node: a picture from the chat, given by its label (`picture 3f9a2c`).
   Left out, the node is bypassed.
 - `@loras` on LoraManager's Lora Stacker or Lora Loader: LoRAs to switch on, by name with a
@@ -44,6 +46,24 @@ json.dump(graph, open("/tmp/optical/optical.json", "w"), indent=2)
 ```
 
 Find a node by its `class_type`, not its id: ids differ between exports.
+
+Every input the instructions have the model change must be a slot: the model can't change any
+other input, or the titles, when it uses the skill. If a setting may need flipping (a depth map
+the wrong way round), give it a slot and say when to flip it.
+
+## The user's own workflow
+
+Best: the user attaches its API export, and you tag it and build the skill around it. When they
+want to swap in their own later, tell them, in your answer and in the workflow's description,
+how:
+
+1. In ComfyUI, put the slot marks in the node titles, the same ones as the default's, for
+   example `Load Image @image` and `Optical Realism @*`.
+2. Export it with Workflow → Export (API).
+3. In the skill library, open the skill and click **Replace** beside the workflow's file. It
+   keeps the file's name and description; the library shows the slots Nektar found in it.
+
+The instructions then fit the new workflow as long as it has the same slots.
 
 ## The workflow's description
 

@@ -45,6 +45,22 @@ format.
 - Keep the instructions to what the model needs; a long skill costs context in every answer
   that loads it.
 
+## What a skill can't do
+
+A skill's files are fixed once it's imported: the model using it reads them, and code can read
+and copy them, but nothing it does changes the skill. So its instructions mustn't tell the model
+to edit a skill's file, swap one for another, or run a file the user gives later in its place.
+Whatever should vary from one use to the next is something the model passes in: a tool's
+argument, a slot, code's input. When the user wants to change what the skill carries, the
+answer is a new version of the skill: this skill, run again, or the library (below).
+
+The user can change a skill in the library: edit its text, add files, or replace a file with
+**Replace** beside it, which keeps the file's name and description. When the user wants to
+"plug in" a file of their own, such as their own template or workflow, either:
+- ask them to attach it now, and build the skill around it; or
+- ship a working default, and tell them in your answer how to swap in theirs with Replace,
+  and what theirs must keep for the instructions to still fit.
+
 ## A skill that runs a ComfyUI workflow
 
 Only when the skill makes or changes pictures with ComfyUI: read comfyui.md first. It says
@@ -52,8 +68,16 @@ which format the workflow must be in, how its node titles name the inputs the mo
 (its slots), and how to look up what each input takes with comfy_nodes. Say each slot's range
 and a sensible default in the workflow's description.
 
+generate_image runs only a workflow the skill carries, and the model sets only its slots: the
+rest runs as exported. So the instructions may tell the model to set a slot, never to change
+another input or to tag or rewrite the workflow. An input the model should be able to change
+(an invert switch, a strength) needs a slot. When the user mentions a workflow of their own,
+ask them to attach its API export before you build the skill.
+
 ## Before you deliver
 
 - Every file is listed in the manifest, with a description.
 - The description says when to use the skill, not only what it is.
+- Everything the instructions tell the model to do, it can do with the skill as it is: each
+  value they have it set is a slot or a tool's argument.
 - The script printed "Wrote …" and no problems.

@@ -14,7 +14,7 @@
     },
     {
       "name": "comfyui.md",
-      "description": "Only for a skill that runs a ComfyUI workflow: the API format it must be in, how node titles name its slots (@name, @name=input, @*, @image, @loras) with code that tags them, looking inputs up with comfy_nodes, and what its description should say."
+      "description": "Only for a skill that runs a ComfyUI workflow: the API format it must be in, how node titles name its slots (@name, @name=input, @*, @image, @loras) with code that tags them, looking inputs up with comfy_nodes, how the user swaps in a workflow of their own, and what its description should say."
     }
   ]
 }
