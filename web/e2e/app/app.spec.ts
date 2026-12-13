@@ -37,7 +37,8 @@ async function openConversation(app: App, title: string) {
 const lastReply = (app: App) => app.session.text('.msg-asst:last-of-type .md')
 
 test('the window shows the page from its own server, the hummingbird drawn', async ({ app }) => {
-  expect(await app.session.url()).toBe(`${app.url}/`)
+  // a new chat, at its own address
+  await expect.poll(() => app.session.url()).toBe(`${app.url}/#chat`)
   // some of the canvas's pixels are painted
   const painted = await app.session.run<number>(`
     const canvas = document.querySelector('.mascot canvas')
@@ -147,7 +148,7 @@ test("a message's picture opens large in the window", async ({ app }) => {
 test('the window stays on the page', async ({ app }) => {
   await app.session.run('location.href = "https://example.com/"')
   await new Promise((resolve) => setTimeout(resolve, 500))
-  expect(await app.session.url()).toBe(`${app.url}/`)
+  expect(await app.session.url()).toBe(`${app.url}/#chat`)
 })
 
 test('a link to a new tab is left to the window, which opens it in the browser', async ({
@@ -234,7 +235,7 @@ test('a second launch forwards to the first even with a different port', async (
   })
   const code = await new Promise((exited) => second.once('exit', exited))
   expect(code).toBe(0)
-  expect(await app.session.url()).toBe(`${app.url}/`)
+  expect(await app.session.url()).toBe(`${app.url}/#chat`)
   expect(await answers(`http://127.0.0.1:${port}`)).toBe(false)
 })
 
