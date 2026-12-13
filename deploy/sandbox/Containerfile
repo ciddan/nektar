@@ -9,6 +9,12 @@
 # The server builds it when the switch is turned on, from these files as they are built into it;
 # by hand: podman build -t localhost/nektar-sandbox:2 deploy/sandbox
 # The tag's number goes up when this changes (IMAGE in sandbox.rs).
+#
+# Its second image, `fetch`, installs packages for the sandbox's code (install_packages,
+# fetch.rs): built from the same base, with the same runtimes, and the package managers. It runs
+# with network but nothing of the chat's, and only the official package managers and uv in it.
+# By hand: podman build --target fetch -t localhost/nektar-fetch:1 deploy/sandbox
+# Its tag goes up when its part changes (FETCH_IMAGE in fetch.rs).
 
 # python:3.13.18-slim-trixie, every architecture
 ARG PYTHON=docker.io/library/python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
@@ -51,6 +57,41 @@ RUN set -eu; \
     unzip -jq deno.zip deno -d /opt/runtimes; \
     chmod 0755 /opt/runtimes/bun /opt/runtimes/deno; \
     rm -rf /downloads
+
+# The fetch image: Node with corepack (no longer bundled with Node), its pnpm and yarn prepared
+# so a project that names neither doesn't download one each time; bun, Deno and uv. Its entry
+# point, nektar-fetch, installs a project's packages into the out folder it is given.
+FROM ${PYTHON} AS fetch
+ARG COREPACK=0.37.0
+ARG COREPACK_SHA512=514c0655b4f1ef3deda2b51d2625ee957ca16d4e53d4a0a95da984e6897408ea0ed7bf9bae97f6ea3cb97a166f1b42e8e2d8f6291235fdcee8424858196ad38b
+ARG PNPM=12.29.0+sha512.deae9ae2928a517c74b622f46829a861265c024d8a26f0900d551a894f026951b8c3a8bfa09cccda152d354adae29fdea33667f67ad6b19c079450a5239a2871
+# pnpm's hash is its npm tarball's; yarn's its yarn.js, as corepack checks them
+ARG YARN=4.19.0+sha512.2cb9e5a36f7f11f2bc6ff444830d87368d419e0d83b6a0fb6077d3e6fed0f476c9514dff4ba4d84b049bd34ef32954e550f264ad2fbbfebcba6c89e869530bba
+# Node's one library besides glibc's, which the sandbox has through its other packages
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libatomic1 \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=runtimes /opt/node /opt/node
+COPY --from=runtimes /opt/runtimes/bun /opt/runtimes/deno /usr/local/bin/
+# uv 0.13.15, every architecture
+COPY --from=ghcr.io/astral-sh/uv@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 \
+     /uv /uvx /usr/local/bin/
+ENV PATH=/opt/node/bin:$PATH COREPACK_HOME=/opt/corepack
+RUN set -eu; cd /tmp; \
+    python3 -c "import urllib.request as r; r.urlretrieve('https://registry.npmjs.org/corepack/-/corepack-$COREPACK.tgz', 'corepack.tgz')"; \
+    echo "$COREPACK_SHA512  corepack.tgz" | sha512sum -c -; \
+    npm install --global --no-audit --no-fund ./corepack.tgz; \
+    rm corepack.tgz; \
+    corepack enable --install-directory /usr/local/bin pnpm yarn; \
+    COREPACK_NPM_REGISTRY=https://registry.npmjs.org COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+      corepack install --global "pnpm@$PNPM" "yarn@$YARN"; \
+    chmod -R a+rX /opt/corepack; \
+    node --version; pnpm --version; yarn --version; bun --version; deno --version; uv --version
+COPY nektar-fetch /usr/local/bin/nektar-fetch
+RUN chmod 0755 /usr/local/bin/nektar-fetch && mkdir -p /fetch/project /fetch/out /fetch/cache
+ENV HOME=/tmp
+WORKDIR /fetch
+ENTRYPOINT ["/usr/local/bin/nektar-fetch"]
 
 FROM ${PYTHON} AS sandbox
 

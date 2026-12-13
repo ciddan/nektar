@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+# A stand-in package registry for the tests (Rust and the page's): npm's, JSR's and PyPI's, over
+# http on 127.0.0.1, with a few packages it makes itself when it starts. Nothing here reaches
+# past this machine.
+#
+#   registry [<address>]
+#
+# It listens on <address> (127.0.0.1, or 0.0.0.0 for a container to reach it), prints its port
+# once it listens, and answers until it is stopped:
+#
+#   /npm/<name>                    a package's versions, as registry.npmjs.org gives them
+#   /npm/<name>/-/<file>.tgz       a version's tarball
+#   /jsr/@<scope>/<name>/...       a JSR package: meta.json, <version>_meta.json, its files
+#   /pypi/simple/<name>/           a project's files, as pypi.org/simple lists them (PEP 503)
+#   /pypi/files/<file>             a wheel or an sdist
+#
+# Each URL it gives names the host the request came to, so a container that reaches it by
+# another name is sent there. The packages:
+#
+#   npm   nektar-left-pad 1.0.0, 1.1.0; @nektar/greet 2.0.0 (on nektar-left-pad ^1.0.0);
+#         nektar-postinstall 1.0.0, whose postinstall script writes `ran` in its folder;
+#         nektar-big 1.0.0, 3 MB that doesn't compress
+#   jsr   @nektar/hello 1.0.0
+#   pypi  nektar-hello 1.0 (a wheel); nektar-sdist-only 1.0 (an sdist alone, to build)
+import base64
+import hashlib
+import http.server
+import io
+import json
+import socketserver
+import sys
+import tarfile
+import zipfile
+
+
+def npm_tarball(manifest, files):
+    """A package's tarball, as npm packs it: its files under package/."""
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w:gz", format=tarfile.USTAR_FORMAT) as tar:
+        for name, text in {"package.json": json.dumps(manifest), **files}.items():
+            body = text if isinstance(text, bytes) else text.encode()
+            info = tarfile.TarInfo("package/" + name)
+            info.size, info.mode, info.mtime = len(body), 0o644, 0
+            tar.addfile(info, io.BytesIO(body))
+    return data.getvalue()
+
+
+def noise(size):
+    """Bytes that don't compress, the same each time."""
+    out, block = bytearray(), b"nektar"
+    while len(out) < size:
+        block = hashlib.sha256(block).digest()
+        out += block
+    return bytes(out[:size])
+
+
+NPM = [
+    ({"name": "nektar-left-pad", "version": "1.0.0", "main": "index.js"},
+     {"index.js": "module.exports = (s, n) => String(s).padStart(n)\n"}),
+    ({"name": "nektar-left-pad", "version": "1.1.0", "main": "index.js"},
+     {"index.js": "module.exports = (s, n, c = ' ') => String(s).padStart(n, c)\n"}),
+    ({"name": "@nektar/greet", "version": "2.0.0", "main": "index.js",
+      "dependencies": {"nektar-left-pad": "^1.0.0"}},
+     {"index.js": "const pad = require('nektar-left-pad')\n"
+                  "module.exports = (name) => pad('Hello, ' + name + '!', 20)\n"}),
+    ({"name": "nektar-postinstall", "version": "1.0.0", "main": "index.js",
+      "scripts": {"postinstall": "node -e \"require('fs').writeFileSync('ran', 'yes')\""}},
+     {"index.js": "module.exports = 1\n"}),
+    ({"name": "nektar-big", "version": "1.0.0", "main": "index.js"},
+     {"index.js": "module.exports = 1\n", "blob.bin": noise(3 << 20)}),
+]
+
+JSR = {
+    ("nektar", "hello", "1.0.0"): {
+        "mod.ts": "export const hello = (name: string): string => `Hello, ${name}!`;\n",
+        "jsr.json": json.dumps({"name": "@nektar/hello", "version": "1.0.0", "exports": "./mod.ts"}),
+    },
+}
+
+
+def wheel(name, version, module, text):
+    """A wheel of one module, for any Python 3."""
+    dist = f"{name.replace('-', '_')}-{version}"
+    files = {
+        f"{module}.py": text.encode(),
+        f"{dist}.dist-info/METADATA":
+            f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n".encode(),
+        f"{dist}.dist-info/WHEEL":
+            b"Wheel-Version: 1.0\nGenerator: nektar-registry\nRoot-Is-Purelib: true\n"
+            b"Tag: py3-none-any\n",
+    }
+    record = []
+    for path, body in files.items():
+        digest = base64.urlsafe_b64encode(hashlib.sha256(body).digest()).rstrip(b"=").decode()
+        record.append(f"{path},sha256={digest},{len(body)}")
+    record.append(f"{dist}.dist-info/RECORD,,")
+    files[f"{dist}.dist-info/RECORD"] = ("\n".join(record) + "\n").encode()
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        for path, body in files.items():
+            archive.writestr(zipfile.ZipInfo(path, (2020, 1, 1, 0, 0, 0)), body)
+    return f"{dist}-py3-none-any.whl", data.getvalue()
+
+
+def sdist(name, version):
+    """An sdist, which only a build would make anything of."""
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w:gz", format=tarfile.USTAR_FORMAT) as tar:
+        body = b"from setuptools import setup\nsetup()\n"
+        info = tarfile.TarInfo(f"{name}-{version}/setup.py")
+        info.size, info.mtime = len(body), 0
+        tar.addfile(info, io.BytesIO(body))
+    return f"{name.replace('-', '_')}-{version}.tar.gz", data.getvalue()
+
+
+PYPI = {
+    "nektar-hello": [wheel("nektar-hello", "1.0", "nektar_hello",
+                           "def hello(name):\n    return f'Hello, {name}!'\n")],
+    "nektar-sdist-only": [sdist("nektar-sdist-only", "1.0")],
+}
+
+TARBALLS = {}  # npm: (name, file) -> bytes
+PACKUMENTS = {}  # npm: name -> (versions, latest)
+for manifest, files in NPM:
+    name, version = manifest["name"], manifest["version"]
+    body = npm_tarball(manifest, files)
+    file = f"{name.split('/')[-1]}-{version}.tgz"
+    TARBALLS[(name, file)] = body
+    versions = PACKUMENTS.setdefault(name, {})
+    versions[version] = {
+        **{k: v for k, v in manifest.items() if k != "scripts"},
+        # npm says which have install scripts, as the registry does
+        **({"scripts": manifest["scripts"], "hasInstallScript": True}
+           if "scripts" in manifest else {}),
+        "file": file,
+        "integrity": "sha512-" + base64.b64encode(hashlib.sha512(body).digest()).decode(),
+        "shasum": hashlib.sha1(body).hexdigest(),
+    }
+PYPI_FILES = {file: body for files in PYPI.values() for file, body in files}
+
+
+class Registry(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def base(self):
+        return f"http://{self.headers.get('Host')}"
+
+    def send(self, body, kind="application/octet-stream", status=200):
+        if isinstance(body, (dict, list)):
+            body, kind = json.dumps(body).encode(), "application/json"
+        elif isinstance(body, str):
+            body = body.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        path = self.path.split("?")[0].replace("%2f", "/").replace("%2F", "/")
+        if path.startswith("/npm/"):
+            return self.npm(path[len("/npm/"):])
+        if path.startswith("/jsr/"):
+            return self.jsr(path[len("/jsr/"):])
+        if path.startswith("/pypi/"):
+            return self.pypi(path[len("/pypi/"):])
+        self.send({"error": "not found"}, status=404)
+
+    def npm(self, path):
+        if "/-/" in path:
+            name, file = path.split("/-/", 1)
+            if (name, file) in TARBALLS:
+                return self.send(TARBALLS[(name, file)])
+            return self.send({"error": "not found"}, status=404)
+        versions = PACKUMENTS.get(path)
+        if versions is None:
+            return self.send({"error": "Not found"}, status=404)
+        # published long ago, as yarn holds back versions too new, or of no known age
+        published = "2020-01-01T00:00:00.000Z"
+        packument = {"name": path, "dist-tags": {"latest": max(versions, key=semver)},
+                     "versions": {},
+                     "time": {"created": published, "modified": published,
+                              **{version: published for version in versions}}}
+        for version, info in versions.items():
+            entry = {k: v for k, v in info.items() if k not in ("file", "integrity", "shasum")}
+            entry["dist"] = {"tarball": f"{self.base()}/npm/{path}/-/{info['file']}",
+                             "integrity": info["integrity"], "shasum": info["shasum"]}
+            packument["versions"][version] = entry
+        self.send(packument)
+
+    def jsr(self, path):
+        parts = path.split("/")
+        if len(parts) < 3 or not parts[0].startswith("@"):
+            return self.send({"error": "not found"}, status=404)
+        scope, name, rest = parts[0][1:], parts[1], "/".join(parts[2:])
+        versions = {v: files for (s, n, v), files in JSR.items() if (s, n) == (scope, name)}
+        if rest == "meta.json" and versions:
+            return self.send({"scope": scope, "name": name, "latest": max(versions, key=semver),
+                              "versions": {v: {} for v in versions}})
+        if rest.endswith("_meta.json") and rest[:-len("_meta.json")] in versions:
+            files = versions[rest[:-len("_meta.json")]]
+            manifest = {f"/{file}": {"size": len(text.encode()),
+                                     "checksum": "sha256-" + hashlib.sha256(text.encode()).hexdigest()}
+                        for file, text in files.items()}
+            return self.send({"manifest": manifest, "exports": {".": "./mod.ts"}})
+        version, _, file = rest.partition("/")
+        if version in versions and file in versions[version]:
+            return self.send(versions[version][file], "text/typescript")
+        self.send({"error": "not found"}, status=404)
+
+    def pypi(self, path):
+        if path.startswith("simple/"):
+            project = path[len("simple/"):].strip("/").lower().replace("_", "-").replace(".", "-")
+            files = PYPI.get(project)
+            if files is None:
+                return self.send("Not found", "text/plain", 404)
+            links = "".join(
+                f'<a href="{self.base()}/pypi/files/{file}#sha256={hashlib.sha256(body).hexdigest()}">'
+                f"{file}</a>\n" for file, body in files)
+            return self.send(f"<!DOCTYPE html><html><body>\n{links}</body></html>\n",
+                             "text/html")
+        if path.startswith("files/") and path[len("files/"):] in PYPI_FILES:
+            return self.send(PYPI_FILES[path[len("files/"):]])
+        self.send("Not found", "text/plain", 404)
+
+
+def semver(version):
+    return tuple(int(part) for part in version.split("."))
+
+
+class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+
+
+address = sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1"
+server = Server((address, 0), Registry)
+print(server.server_address[1], flush=True)
+server.serve_forever()

@@ -1,11 +1,14 @@
 #!/bin/sh
 # A stand-in for podman, for the tests (Rust and the page's). It answers what nektar's sandbox
 # asks (sandbox.rs), and runs the code with the real nektar-run from deploy/sandbox, on this
-# machine, outside a container: the tests choose the code.
+# machine, outside a container: the tests choose the code. A run of the fetch image (fetch.rs)
+# runs the real nektar-fetch the same way, with this machine's package managers, with the
+# environment the run was given and nothing else: the tests point it at a stand-in registry.
 #
 # FAKE_PODMAN_DIR holds its state:
 #   log           each call's arguments, a line each
 #   image         the image is there (the build makes it)
+#   fetch-image   the fetch image is there (the build with `--target fetch` makes it)
 #   context       the build context's files, as the build was given them
 #   fail-build    the build fails
 #   build-seconds how long the build takes (0)
@@ -16,15 +19,26 @@ set -u
 dir="${FAKE_PODMAN_DIR:?FAKE_PODMAN_DIR names the fake's folder}"
 here="$(cd "$(dirname "$0")" && pwd)"
 run_script="$here/../../../deploy/sandbox/nektar-run"
+fetch_script="$here/../../../deploy/sandbox/nektar-fetch"
 echo "$*" >> "$dir/log"
 
 case "${1:-}" in
   image)
-    [ "${2:-}" = exists ] && [ -e "$dir/image" ]
+    case "${3:-}" in
+      localhost/nektar-fetch:*) [ "${2:-}" = exists ] && [ -e "$dir/fetch-image" ] ;;
+      *) [ "${2:-}" = exists ] && [ -e "$dir/image" ] ;;
+    esac
     exit
     ;;
   build)
     for context; do :; done # the last argument
+    case " $* " in
+      *" --target fetch "*)
+        [ -e "$dir/fail-build" ] && { echo "Error: the fake build fails" >&2; exit 1; }
+        touch "$dir/fetch-image"
+        exit 0
+        ;;
+    esac
     ls "$context" > "$dir/context"
     echo "STEP 1/8: FROM docker.io/library/python"
     echo "Copying blob" >&2
@@ -57,7 +71,10 @@ case "${1:-}" in
 esac
 
 # run: the options, the image, then the command
-name="" in_dir="" prev_dir="" time=28 entrypoint=""
+name="" in_dir="" prev_dir="" time=28 entrypoint="" image=""
+project="" out="" cache="" environment=""
+newline='
+'
 while [ $# -gt 0 ]; do
   case "$1" in
     --name) name="$2"; shift 2 ;;
@@ -66,18 +83,42 @@ while [ $# -gt 0 ]; do
       case "$2" in
         *:/work/in:*) in_dir="$source" ;;
         *:/work/prev:*) prev_dir="$source" ;;
+        *:/fetch/project:*) project="$source" ;;
+        *:/fetch/out:*) out="$source" ;;
+        *:/fetch/cache:*) cache="$source" ;;
       esac
       shift 2
       ;;
     -e)
       case "$2" in NEKTAR_TIME=*) time="${2#NEKTAR_TIME=}" ;; esac
+      environment="$environment$2$newline"
       shift 2
       ;;
     --entrypoint) entrypoint="$2"; shift 2 ;;
-    localhost/nektar-sandbox:*) shift; break ;;
+    localhost/nektar-sandbox:* | localhost/nektar-fetch:*) image="$1"; shift; break ;;
     *) shift ;;
   esac
 done
+
+case "$image" in
+  localhost/nektar-fetch:*)
+    [ -e "$dir/fetch-image" ] || { echo "Error: $image: image not known" >&2; exit 125; }
+    [ -n "$name" ] && echo $$ > "$dir/$name.pid"
+    [ -e "$dir/hang" ] && exec sleep 600
+    tmp="$(mktemp -d)"
+    # this machine's package managers, and only the environment the run was given
+    set -- "$@"
+    old_ifs="$IFS"
+    IFS="$newline"
+    # shellcheck disable=SC2086
+    env -i PATH="$PATH" TMPDIR="$tmp" NEKTAR_PROJECT="$project" NEKTAR_OUT="$out" \
+      NEKTAR_CACHE="$cache" $environment sh "$fetch_script" "$@"
+    status=$?
+    IFS="$old_ifs"
+    rm -rf "$tmp"
+    exit $status
+    ;;
+esac
 [ -e "$dir/image" ] || { echo "Error: localhost/nektar-sandbox:2: image not known" >&2; exit 125; }
 [ -n "$name" ] && echo $$ > "$dir/$name.pid"
 

@@ -14,6 +14,9 @@ mod chat;
 mod comfy;
 mod commands;
 mod config_only;
+// install_packages, which runs it, comes in the next commit
+#[allow(dead_code)]
+mod fetch;
 mod flm;
 mod flm_serve;
 mod gguf;
@@ -68,6 +71,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 pub use catalog::{BUILTIN_MODEL_LIST, FlmPaths, default_model_lists, default_models_dirs};
+pub use fetch::Registries;
 
 pub struct Config {
     /// 0 takes a free port
@@ -138,6 +142,13 @@ pub struct Config {
     /// a CA certificate those clones trust in place of the system's, when they are from a git
     /// host of the user's own (Settings): a server's own there, or the tests'
     pub git_ca: Option<PathBuf>,
+    /// the most a conversation's set of packages for the sandbox may take, each language's, in
+    /// MB
+    pub packages_mb: u64,
+    /// the most the packages' download cache may take, in MB
+    pub package_cache_mb: u64,
+    /// the registries packages are installed from: the public ones, or the tests' stand-ins
+    pub registries: fetch::Registries,
 }
 
 /// FLM's address when nothing names another.
@@ -174,6 +185,10 @@ impl Config {
     /// - `NEKTAR_PODMAN`, the podman command the sandbox runs in (`podman` on PATH; empty: none)
     /// - `NEKTAR_CLONE_MB`, the most a git repository cloned for the sandbox may take (200), and
     ///   `NEKTAR_GIT_CA`, a CA certificate the clones from the user's own git hosts trust (none)
+    /// - `NEKTAR_PACKAGES_MB`, the most a set of packages installed for the sandbox may take
+    ///   (2048), and `NEKTAR_PACKAGE_CACHE_MB`, their download cache (20480)
+    /// - `NEKTAR_NPM_REGISTRY`, `NEKTAR_JSR_URL` and `NEKTAR_PYPI_INDEX`, the registries those
+    ///   packages come from, for the tests (npm's, JSR's and PyPI's)
     ///
     /// An unset or empty variable takes the default; a port that isn't a number is an error.
     pub fn from_env() -> Result<Self, String> {
@@ -190,12 +205,21 @@ impl Config {
                 .parse()
                 .map_err(|_| format!("NEKTAR_PORT is not a port: {port:?}"))?,
         };
-        let clone_mb = match var("NEKTAR_CLONE_MB") {
-            None => repos::CLONE_MB,
+        let megabytes = |name: &str, default: u64| match var(name) {
+            None => Ok(default),
             Some(mb) => mb
                 .trim()
                 .parse()
-                .map_err(|_| format!("NEKTAR_CLONE_MB is not a number: {mb:?}"))?,
+                .map_err(|_| format!("{name} is not a number: {mb:?}")),
+        };
+        let clone_mb = megabytes("NEKTAR_CLONE_MB", repos::CLONE_MB)?;
+        let packages_mb = megabytes("NEKTAR_PACKAGES_MB", fetch::SET_MB)?;
+        let package_cache_mb = megabytes("NEKTAR_PACKAGE_CACHE_MB", fetch::CACHE_MB)?;
+        let public = fetch::Registries::default();
+        let registries = fetch::Registries {
+            npm: var("NEKTAR_NPM_REGISTRY").unwrap_or(public.npm),
+            jsr: var("NEKTAR_JSR_URL").unwrap_or(public.jsr),
+            pypi: var("NEKTAR_PYPI_INDEX").unwrap_or(public.pypi),
         };
         let flm_paths = FlmPaths::from_env();
         let model_lists = default_model_lists(&flm_paths);
@@ -263,6 +287,9 @@ impl Config {
             },
             clone_mb,
             git_ca: var("NEKTAR_GIT_CA").map(PathBuf::from),
+            packages_mb,
+            package_cache_mb,
+            registries,
         })
     }
 }
@@ -385,6 +412,9 @@ pub struct App {
     sandbox: Arc<sandbox::Sandbox>,
     /// the git repositories cloned for that code, each conversation's
     repos: repos::Repos,
+    /// where the packages for that code are installed
+    #[allow(dead_code)]
+    fetcher: fetch::Fetcher,
 }
 
 impl App {
@@ -507,6 +537,10 @@ impl Drop for Running {
 
 /// Binds the port on loopback and starts answering; starts flm serve and llama-server, if it
 /// should.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the app's parts made one after another, in the order they depend on each other"
+)]
 pub async fn start(config: Config) -> io::Result<Running> {
     let upstream = upstream::Upstream::new(&config.flm_url, "flm serve")
         .map(Arc::new)
@@ -592,6 +626,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
             config.clone_mb,
             config.git_ca.clone(),
         ),
+        fetcher: fetcher(&config),
         port: addr.port(),
         config,
     });
@@ -607,6 +642,18 @@ pub async fn start(config: Config) -> io::Result<Running> {
         eprintln!("nektar: {why}");
     }
     Ok(Running { addr, app, task })
+}
+
+/// Where packages for the sandbox's code are installed: with the sandbox's label, so the
+/// containers a server left are removed with its own.
+fn fetcher(config: &Config) -> fetch::Fetcher {
+    fetch::Fetcher::new(
+        config.podman.clone(),
+        sandbox::label_for(&config.data_dir.join("sandbox")),
+        config.data_dir.join("package-cache"),
+        config.package_cache_mb,
+        config.registries.clone(),
+    )
 }
 
 /// Starts flm serve and llama-server, if nektar is to, and clears away the sandbox's

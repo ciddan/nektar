@@ -88,6 +88,11 @@ struct Options {
     clone_mb: Option<u64>,
     /// a CA certificate those clones trust: the stand-in git host's
     git_ca: Option<PathBuf>,
+    /// the registries packages are installed from; by default nowhere, so no test asks the
+    /// real ones
+    registries: Option<nektar_server::Registries>,
+    /// the most a set of packages may take, in MB; by default the usual
+    packages_mb: Option<u64>,
 }
 
 async fn nektar_with(options: Options) -> Nektar {
@@ -142,6 +147,15 @@ async fn nektar_with(options: Options) -> Nektar {
         podman: options.podman,
         clone_mb: options.clone_mb.unwrap_or(200),
         git_ca: options.git_ca,
+        packages_mb: options.packages_mb.unwrap_or(2048),
+        package_cache_mb: 20 * 1024,
+        registries: options
+            .registries
+            .unwrap_or_else(|| nektar_server::Registries {
+                npm: "http://127.0.0.1:9/npm/".to_owned(),
+                jsr: "http://127.0.0.1:9/jsr/".to_owned(),
+                pypi: "http://127.0.0.1:9/pypi/simple".to_owned(),
+            }),
     };
     if let Some(text) = options.config_file {
         fs::write(dir.path().join("config.toml"), text).unwrap();

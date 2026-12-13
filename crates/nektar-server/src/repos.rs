@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use tokio::process::Command;
 use url::{Host, Url};
 
-use crate::sandbox::{link_tree, read_at_most};
+use crate::sandbox::{folder_size, link_tree, read_at_most};
 
 /// The most a repository may take on disk, its history and its files, in MB, unless
 /// NEKTAR_CLONE_MB says otherwise.
@@ -595,27 +595,11 @@ fn git_failed(errors: &str) -> String {
 }
 
 /// What a folder takes, its files' sizes added up: symbolic links are not followed.
-async fn size_of(folder: &Path) -> u64 {
+pub(crate) async fn size_of(folder: &Path) -> u64 {
     let folder = folder.to_owned();
-    tokio::task::spawn_blocking(move || {
-        let mut size = 0;
-        let mut folders = vec![folder];
-        while let Some(folder) = folders.pop() {
-            let Ok(entries) = std::fs::read_dir(&folder) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                match entry.metadata() {
-                    Ok(meta) if meta.is_dir() => folders.push(entry.path()),
-                    Ok(meta) => size += meta.len(),
-                    Err(_) => {}
-                }
-            }
-        }
-        size
-    })
-    .await
-    .unwrap_or(0)
+    tokio::task::spawn_blocking(move || folder_size(&folder))
+        .await
+        .unwrap_or(0)
 }
 
 /// A repository's top level, without `.git`: folders first, each ending in `/`.

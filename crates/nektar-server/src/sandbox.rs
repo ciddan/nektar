@@ -32,8 +32,9 @@ pub const IMAGE: &str = "localhost/nektar-sandbox:2";
 /// marks the containers nektar starts, to find those left behind: the label's name, whose value
 /// says which server's they are (`Sandbox::label`)
 const LABEL: &str = "nektar-sandbox";
-/// the build context, as nektar was built with it
-const CONTEXT: [(&str, &str); 3] = [
+/// the build context, as nektar was built with it: the sandbox's image's, and the fetch image's
+/// (fetch.rs)
+pub(crate) const CONTEXT: [(&str, &str); 4] = [
     (
         "Containerfile",
         include_str!("../../../deploy/sandbox/Containerfile"),
@@ -45,6 +46,10 @@ const CONTEXT: [(&str, &str); 3] = [
     (
         "inventory.py",
         include_str!("../../../deploy/sandbox/inventory.py"),
+    ),
+    (
+        "nektar-fetch",
+        include_str!("../../../deploy/sandbox/nektar-fetch"),
     ),
 ];
 /// what the image has, written into it when it was built (inventory.py)
@@ -246,6 +251,25 @@ impl TurnFolder {
     }
 }
 
+/// What a folder takes, its files' sizes added up, without following symbolic links.
+pub(crate) fn folder_size(folder: &Path) -> u64 {
+    let mut size = 0;
+    let mut folders = vec![folder.to_owned()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => folders.push(entry.path()),
+                Ok(kind) if kind.is_file() => size += entry.metadata().map_or(0, |m| m.len()),
+                _ => {}
+            }
+        }
+    }
+    size
+}
+
 /// `to`, made with the folders and files of `from`, each file a hard link to its original, or
 /// a copy where it can't be one. Symbolic links are left out: one could point anywhere on this
 /// machine.
@@ -276,7 +300,7 @@ impl Drop for TurnFolder {
 
 /// The label of the containers started by a server whose turns' folders are in `root`: the
 /// same for each server with that data folder, and for no other.
-fn label_for(root: &Path) -> String {
+pub(crate) fn label_for(root: &Path) -> String {
     let hash = Sha256::digest(root.as_os_str().as_encoded_bytes());
     format!("{LABEL}={}", &hex::encode(hash)[..16])
 }
@@ -1216,7 +1240,7 @@ mod tests {
         );
         assert_eq!(
             fs::read_to_string(fake.state("context")).unwrap(),
-            "Containerfile\ninventory.py\nnektar-run\n"
+            "Containerfile\ninventory.py\nnektar-fetch\nnektar-run\n"
         );
         assert_eq!(
             fake.log()

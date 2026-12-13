@@ -1,0 +1,102 @@
+#!/bin/sh
+# Installs the packages of the project in /fetch/project with $1 ("npm", "pnpm", "yarn", "bun",
+# "deno" or "uv"), into /fetch/out, for the sandbox's code (fetch.rs). The project is what the
+# server rebuilt from the chat's manifests, filtered: manifests and a checked lockfile, nothing
+# else. What comes out:
+#
+#   npm, pnpm, yarn, bun   /fetch/out/node_modules, a plain folder of packages
+#   deno                   /fetch/out/deno, a DENO_DIR with the jsr and npm packages
+#   uv                     /fetch/out/python, a folder of Python packages (`--target`)
+#
+# The server sets what keeps the install to the public registries, and its packages' own code
+# from running (registries, scripts off, wheels only, no config read): `-e` options, nothing of
+# its own environment. This sets where things go. A lockfile there is installed as it is, or
+# not at all.
+#
+# /fetch/cache is the download cache, shared by every chat's fetches: it holds public packages
+# only. NEKTAR_PROJECT, NEKTAR_OUT and NEKTAR_CACHE move the three, for the tests, which run this
+# script outside a container.
+set -eu
+project="${NEKTAR_PROJECT:-/fetch/project}"
+out="${NEKTAR_OUT:-/fetch/out}"
+cache="${NEKTAR_CACHE:-/fetch/cache}"
+installer="${1:-}"
+export HOME="${TMPDIR:-/tmp}" NO_COLOR=1 CI=true
+
+# the folder of the installer's own cache, its time touched: the cache's oldest go first
+own_cache() {
+  mkdir -p "$cache/$1"
+  touch "$cache/$1"
+  echo "$cache/$1"
+}
+
+# the JavaScript package managers install where the project is: a copy of it in the out folder
+in_copy() {
+  cp -R "$project/." "$out/"
+  cd "$out"
+}
+
+case "$installer" in
+  npm)
+    export npm_config_cache="$(own_cache npm)"
+    in_copy
+    if [ -e package-lock.json ]; then set -- ci; else set -- install; fi
+    exec npm "$@" --no-audit --no-fund --ignore-scripts --install-links=false
+    ;;
+  pnpm | yarn)
+    # corepack's own folder, where pnpm and yarn are, written to as it runs: the image's, put
+    # beside the cache, as the image is read-only when it runs
+    if [ -d /opt/corepack ]; then
+      export COREPACK_HOME="$(own_cache corepack)"
+      cp -Rn /opt/corepack/. "$COREPACK_HOME/"
+    fi
+    in_copy
+    if [ "$installer" = pnpm ]; then
+      if [ -e pnpm-lock.yaml ]; then frozen=--frozen-lockfile; else frozen=--no-frozen-lockfile; fi
+      exec pnpm install "$frozen" --ignore-scripts --config.node-linker=hoisted \
+        --config.package-import-method=copy --store-dir "$(own_cache pnpm)/store" \
+        --reporter=append-only
+    fi
+    export YARN_GLOBAL_FOLDER="$(own_cache yarn)" YARN_ENABLE_GLOBAL_CACHE=true
+    # without a lockfile it writes one, which CI would forbid
+    if [ -e yarn.lock ]; then
+      export YARN_ENABLE_IMMUTABLE_INSTALLS=true
+    else
+      export YARN_ENABLE_IMMUTABLE_INSTALLS=false
+    fi
+    exec yarn install
+    ;;
+  bun)
+    export BUN_INSTALL_CACHE_DIR="$(own_cache bun)"
+    in_copy
+    if [ -e bun.lock ]; then set -- --frozen-lockfile; else set --; fi
+    exec bun install "$@" --ignore-scripts --no-progress
+    ;;
+  deno)
+    export DENO_DIR="$out/deno"
+    in_copy
+    if [ -e deno.lock ]; then set -- --frozen; else set --; fi
+    exec deno install "$@"
+    ;;
+  uv)
+    export UV_CACHE_DIR="$(own_cache uv)" UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
+    python="$(command -v python3)"
+    requirements="$project/requirements.txt"
+    if [ -e "$project/uv.lock" ]; then
+      # the lockfile's pins, with their hashes: everything but the project and its members,
+      # which would be built
+      requirements="${TMPDIR:-/tmp}/requirements.txt"
+      (cd "$project" && uv export --frozen --all-extras --all-groups --no-emit-project \
+        --no-emit-workspace --no-header --output-file "$requirements")
+    fi
+    if [ "${NEKTAR_HASHES:-}" = 1 ]; then set -- --require-hashes; else set --; fi
+    # wheels only: an sdist would be built, which runs its code. UV_NO_BUILD doesn't reach
+    # uv pip; this does
+    exec uv pip install --python "$python" --target "$out/python" --no-build "$@" \
+      -r "$requirements"
+    ;;
+  *)
+    echo "nektar-fetch: npm, pnpm, yarn, bun, deno or uv" >&2
+    exit 2
+    ;;
+esac
