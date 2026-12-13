@@ -14,7 +14,7 @@
 #   build-seconds how long the build takes (0)
 #   hang          a run never ends, so the server has to stop it
 #   leftovers     what `ps` lists, as if containers were left from before
-#   <name>.pid    a run's process, for `kill`
+#   <name>.pid    a run's process, for `kill` and `rm --force`
 set -u
 dir="${FAKE_PODMAN_DIR:?FAKE_PODMAN_DIR names the fake's folder}"
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -55,10 +55,7 @@ case "${1:-}" in
     cat "$dir/leftovers" 2>/dev/null
     exit 0
     ;;
-  rm)
-    exit 0
-    ;;
-  kill)
+  rm | kill)
     for name; do :; done
     [ -e "$dir/$name.pid" ] && kill -KILL "$(cat "$dir/$name.pid")" 2>/dev/null
     exit 0

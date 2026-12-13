@@ -41,6 +41,9 @@ pub const SET_MB: u64 = 2048;
 pub const CACHE_MB: u64 = 20 * 1024;
 /// How often an install's size is checked while it runs.
 const CHECK_EVERY: Duration = Duration::from_millis(250);
+/// How often the download cache is measured while an install runs: it has more to walk than
+/// the out folder.
+const CACHE_CHECK_EVERY: Duration = Duration::from_secs(2);
 /// The most kept of what an install printed, of each stream: its end, where it says what
 /// failed.
 const MAX_OUTPUT: usize = 16 * 1024;
@@ -82,6 +85,19 @@ impl Installer {
             Installer::Deno => "deno",
             Installer::Uv => "python",
             _ => "node_modules",
+        }
+    }
+
+    /// The folders of the download cache it writes to, as nektar-fetch names them. Deno's
+    /// downloads are what it installs, in the out folder.
+    fn caches(self) -> &'static [&'static str] {
+        match self {
+            Installer::Npm => &["npm"],
+            Installer::Pnpm => &["pnpm", "corepack"],
+            Installer::Yarn => &["yarn", "corepack"],
+            Installer::Bun => &["bun"],
+            Installer::Deno => &[],
+            Installer::Uv => &["uv"],
         }
     }
 }
@@ -302,7 +318,6 @@ impl Fetcher {
         most: u64,
         hashes: bool,
     ) -> Result<Fetched, String> {
-        let mut command = self.podman()?;
         std::fs::create_dir_all(&self.cache)
             .map_err(|e| format!("Couldn't make the download cache: {e}"))?;
         let name = format!(
@@ -310,9 +325,96 @@ impl Fetcher {
             std::process::id(),
             COUNT.fetch_add(1, Ordering::Relaxed)
         );
+        let mut command = self.run_command(&name, installer, project, out, hashes)?;
+        // the cache within its size before this install adds to it: what the others take
+        let in_use = installer.caches();
+        let mut others = {
+            let (cache, most) = (self.cache.clone(), self.cache_most);
+            tokio::task::spawn_blocking(move || {
+                prune(&cache, most, &[]);
+                prune(&cache, most, in_use)
+            })
+            .await
+            .unwrap_or_default()
+        };
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("Couldn't start podman: {e}"))?;
+        // stopped, if it hasn't ended, before what it writes to is removed; and the cache
+        // pruned, however it ends
+        let mut running = Running {
+            podman: self.podman.clone(),
+            name: name.clone(),
+            cache: self.cache.clone(),
+            cache_most: self.cache_most,
+        };
+        let stdout = tokio::spawn(read_end(child.stdout.take().expect("piped"), MAX_OUTPUT));
+        let stderr = tokio::spawn(read_end(child.stderr.take().expect("piped"), MAX_OUTPUT));
+        let started = Instant::now();
+        let mut cache_checked = Instant::now();
+        let status = loop {
+            tokio::select! {
+                status = child.wait() => break status.map_err(|e| e.to_string())?,
+                () = tokio::time::sleep(CHECK_EVERY) => {}
+            }
+            let mut stop = None;
+            if started.elapsed() > self.time_limit {
+                stop = Some(format!(
+                    "The install took more than {} seconds, and was stopped.",
+                    self.time_limit.as_secs()
+                ));
+            } else if size_of(out).await > most {
+                stop = Some(too_large(most));
+            } else if cache_checked.elapsed() > CACHE_CHECK_EVERY {
+                cache_checked = Instant::now();
+                match self.cache_room(in_use, others).await {
+                    Ok(left) => others = left,
+                    Err(why) => stop = Some(why),
+                }
+            }
+            if let Some(why) = stop {
+                running.stop().await;
+                let _ = child.wait().await;
+                return Err(why);
+            }
+        };
+        running.podman = None;
+        let size = size_of(out).await;
+        let (stdout, stderr) = (
+            stdout.await.unwrap_or_default(),
+            stderr.await.unwrap_or_default(),
+        );
+        if size > most {
+            return Err(too_large(most));
+        }
+        let output = [stdout, stderr]
+            .iter()
+            .map(|bytes| String::from_utf8_lossy(bytes).trim().to_owned())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        Ok(Fetched {
+            exit: status.code(),
+            output,
+        })
+    }
+}
+
+impl Fetcher {
+    /// The podman command that runs container `name`: `installer` installing `project` into
+    /// `out`, with nothing of the chat's.
+    fn run_command(
+        &self,
+        name: &str,
+        installer: Installer,
+        project: &Path,
+        out: &Path,
+        hashes: bool,
+    ) -> Result<Command, String> {
+        let mut command = self.podman()?;
         let mount = |from: &Path, to: &str, mode: &str| format!("{}:{to}:{mode},z", from.display());
         command
-            .args(["run", "--rm", "--name", &name])
+            .args(["run", "--rm", "--name", name])
             .arg(format!("--label={}", self.label))
             .args(self.network.iter().map(|n| format!("--network={n}")))
             .arg("--read-only")
@@ -337,54 +439,35 @@ impl Fetcher {
             .args([FETCH_IMAGE, installer.as_str()])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = command
-            .spawn()
-            .map_err(|e| format!("Couldn't start podman: {e}"))?;
-        // an install given up on (the reply stopped) stops its container too
-        let mut running = Running {
-            podman: self.podman.clone(),
-            name: name.clone(),
-        };
-        let stdout = tokio::spawn(read_end(child.stdout.take().expect("piped"), MAX_OUTPUT));
-        let stderr = tokio::spawn(read_end(child.stderr.take().expect("piped"), MAX_OUTPUT));
-        let started = Instant::now();
-        let status = loop {
-            tokio::select! {
-                status = child.wait() => break status.map_err(|e| e.to_string())?,
-                () = tokio::time::sleep(CHECK_EVERY) => {}
+        Ok(command)
+    }
+
+    /// Whether the download cache still has room while an install writes to its folders
+    /// `in_use`, the others taking `others`: when it hasn't, the others are pruned for it.
+    /// Answers what the others take then, or why the install has to stop.
+    async fn cache_room(
+        &self,
+        in_use: &'static [&'static str],
+        others: u64,
+    ) -> Result<u64, String> {
+        let (cache, most) = (self.cache.clone(), self.cache_most);
+        tokio::task::spawn_blocking(move || {
+            let used: u64 = in_use.iter().map(|f| folder_size(&cache.join(f))).sum();
+            if others + used <= most {
+                return Ok(others);
             }
-            if started.elapsed() > self.time_limit {
+            let others = prune(&cache, most.saturating_sub(used), in_use);
+            if others + used > most {
                 return Err(format!(
-                    "The install took more than {} seconds, and was stopped.",
-                    self.time_limit.as_secs()
+                    "The download cache took more than {}, the most it may take: the install \
+                     was stopped.",
+                    limit_text(most)
                 ));
             }
-            if size_of(out).await > most {
-                return Err(too_large(most));
-            }
-        };
-        running.podman = None;
-        let size = size_of(out).await;
-        let (stdout, stderr) = (
-            stdout.await.unwrap_or_default(),
-            stderr.await.unwrap_or_default(),
-        );
-        // the cache, within its size, now that this install has added to it
-        let (cache, cache_most) = (self.cache.clone(), self.cache_most);
-        tokio::task::spawn_blocking(move || prune(&cache, cache_most));
-        if size > most {
-            return Err(too_large(most));
-        }
-        let output = [stdout, stderr]
-            .iter()
-            .map(|bytes| String::from_utf8_lossy(bytes).trim().to_owned())
-            .filter(|text| !text.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n");
-        Ok(Fetched {
-            exit: status.code(),
-            output,
+            Ok(others)
         })
+        .await
+        .unwrap_or(Ok(others))
     }
 }
 
@@ -423,15 +506,17 @@ async fn read_end(mut stream: impl AsyncRead + Unpin, most: usize) -> Vec<u8> {
     }
 }
 
-/// The download cache within `most` bytes: while it takes more, the cache of the package
-/// manager used longest ago goes, whole. nektar-fetch touches each one's folder as it uses it.
-fn prune(cache: &Path, most: u64) {
+/// The download cache's folders but those `kept` within `most` bytes: while they take more,
+/// the cache of the package manager used longest ago goes, whole. nektar-fetch touches each
+/// one's folder as it uses it. Answers what they take then.
+fn prune(cache: &Path, most: u64, kept: &[&str]) -> u64 {
     let Ok(entries) = std::fs::read_dir(cache) else {
-        return;
+        return 0;
     };
     let mut caches: Vec<(SystemTime, u64, PathBuf)> = entries
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter(|e| !kept.iter().any(|k| e.file_name() == *k))
         .map(|e| {
             let used = e
                 .metadata()
@@ -452,33 +537,56 @@ fn prune(cache: &Path, most: u64) {
             Err(error) => eprintln!("nektar: could not remove {}: {error}", path.display()),
         }
     }
+    total
 }
 
-/// A container running, which is stopped when this is dropped before the install ends.
+/// A container running. Stopped when this is dropped before the install ends (the reply was
+/// stopped), and gone before the drop returns, so the folders it wrote to can be removed
+/// after; the download cache is pruned however it ended.
 struct Running {
     /// none once it has ended
     podman: Option<PathBuf>,
     name: String,
+    cache: PathBuf,
+    cache_most: u64,
 }
 
-impl Drop for Running {
-    fn drop(&mut self) {
-        let Some(podman) = self.podman.take() else {
-            return;
-        };
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        let name = std::mem::take(&mut self.name);
-        runtime.spawn(async move {
+impl Running {
+    /// `podman rm --force` kills the container and removes it, and returns once it has.
+    fn remove_args(&self) -> [&str; 5] {
+        ["rm", "--force", "--time", "0", &self.name]
+    }
+
+    /// Stops the container, and waits until it is gone.
+    async fn stop(&mut self) {
+        if let Some(podman) = self.podman.take() {
             let _ = Command::new(podman)
-                .args(["kill", &name])
+                .args(self.remove_args())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status()
                 .await;
-        });
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(podman) = self.podman.take() {
+            // waited for here, though it blocks: the install's folders are removed as soon as
+            // this returns, and a container still writing to them would leave them behind
+            let _ = std::process::Command::new(podman)
+                .args(self.remove_args())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let (cache, most) = (std::mem::take(&mut self.cache), self.cache_most);
+            runtime.spawn_blocking(move || prune(&cache, most, &[]));
+        }
     }
 }
 
@@ -717,12 +825,22 @@ pub(crate) mod tests {
             .unwrap_err();
         assert!(refused.contains("took more than 1 seconds"), "{refused}");
         assert!(started.elapsed() < Duration::from_secs(5));
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(
-            fake.log()
-                .lines()
-                .any(|l| l.starts_with("kill nektar-fetch-"))
-        );
+        // the container gone before the answer
+        let removed = |log: &str| {
+            log.lines()
+                .filter(|l| l.starts_with("rm --force --time 0 nektar-fetch-"))
+                .count()
+        };
+        assert_eq!(removed(&fake.log()), 1);
+
+        // one given up on (its reply stopped): gone before what it wrote to is removed
+        let (project, out) = fake.project("stopped", &[("package.json", GREET)]);
+        let install = fake
+            .fetcher
+            .fetch(Installer::Npm, &project, &out, 1 << 20, false);
+        let given_up = tokio::time::timeout(Duration::from_millis(500), install).await;
+        assert!(given_up.is_err());
+        assert_eq!(removed(&fake.log()), 2);
     }
 
     #[tokio::test]
@@ -834,7 +952,7 @@ pub(crate) mod tests {
             let used = now - Duration::from_secs(age * 60);
             fs::File::open(&folder).unwrap().set_modified(used).unwrap();
         }
-        prune(dir.path(), 2500);
+        assert_eq!(prune(dir.path(), 2500, &[]), 2000);
         let mut left: Vec<String> = fs::read_dir(dir.path())
             .unwrap()
             .flatten()
@@ -842,8 +960,41 @@ pub(crate) mod tests {
             .collect();
         left.sort();
         assert_eq!(left, ["pnpm", "uv"]);
-        prune(dir.path(), 1000);
+        prune(dir.path(), 1000, &[]);
         assert!(dir.path().join("uv").exists() && !dir.path().join("pnpm").exists());
+        // the folders an install writes to stay, the others going for them
+        fs::create_dir_all(dir.path().join("npm")).unwrap();
+        fs::write(dir.path().join("npm/blob"), vec![0u8; 1000]).unwrap();
+        assert_eq!(prune(dir.path(), 0, &["uv"]), 0);
+        assert!(dir.path().join("uv").exists() && !dir.path().join("npm").exists());
+    }
+
+    #[tokio::test]
+    async fn an_install_that_fills_the_cache_past_its_size_is_stopped_the_others_going_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let fetcher = Fetcher::new(
+            None,
+            "nektar-sandbox=test".into(),
+            dir.path().to_owned(),
+            1,
+            Registries::default(),
+        );
+        let blob = |folder: &str, size: usize| {
+            fs::create_dir_all(dir.path().join(folder)).unwrap();
+            fs::write(dir.path().join(folder).join("blob"), vec![0u8; size]).unwrap();
+        };
+        blob("uv", 600 << 10);
+        blob("npm", 500 << 10);
+        // npm's grows into uv's room: uv's goes
+        assert_eq!(fetcher.cache_room(&["npm"], 600 << 10).await, Ok(0));
+        assert!(!dir.path().join("uv").exists());
+        // and past the whole cache: the install stops
+        blob("npm", 2 << 20);
+        let full = fetcher.cache_room(&["npm"], 0).await.unwrap_err();
+        assert!(
+            full.starts_with("The download cache took more than 1 MB"),
+            "{full}"
+        );
     }
 
     #[test]
