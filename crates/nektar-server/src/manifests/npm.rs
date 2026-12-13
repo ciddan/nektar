@@ -15,7 +15,7 @@ use serde::de::IgnoredAny;
 use serde_json::{Map, Value, json};
 
 use super::yaml::{self, Entries};
-use super::{Dropped, Lock, Origins, Rebuilt, members, read_file};
+use super::{Dropped, Lock, Origins, Rebuilt, blank, members, read_file};
 use crate::fetch::Installer;
 
 /// The fields of a manifest that list dependencies, each kept entry by entry.
@@ -531,6 +531,10 @@ fn keep_lockfile(
         Err("it pins dependencies the filter dropped".to_owned())
     } else {
         let text = read_file(&project.join(name))?.unwrap_or_default();
+        if blank(&text) {
+            // as if there were none: one with nothing in it pins nothing
+            return Ok(Lock::None);
+        }
         check_lockfile(name, &text, origins, member_dirs).map(|()| text)
     };
     Ok(match checked {
@@ -724,10 +728,8 @@ pub(super) fn check_package_lock(
             entry["resolved"]
                 .as_str()
                 .is_some_and(|r| is_member(members, r))
-        } else if entry["inBundle"] == true {
-            // in its parent's tarball
-            true
         } else {
+            // one `inBundle` too: npm doesn't go by that flag alone
             on_registry(entry["resolved"].as_str(), &origins.npm)
                 && entry["integrity"].as_str().is_some_and(sha512)
         };
@@ -754,6 +756,7 @@ fn sha512(integrity: &str) -> bool {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PnpmLock {
+    lockfile_version: Option<String>,
     patched_dependencies: Option<IgnoredAny>,
     pnpmfile_checksum: Option<IgnoredAny>,
     package_extensions_checksum: Option<IgnoredAny>,
@@ -771,6 +774,9 @@ struct PnpmPackage {
 /// repository or a folder), each importer a member, and no patches or hooks.
 pub(super) fn check_pnpm_lock(text: &str, members: &[String]) -> Result<(), String> {
     let lock: PnpmLock = yaml::read(text).map_err(|why| format!("it couldn't be read: {why}"))?;
+    if lock.lockfile_version.is_none() {
+        return Err("it isn't a pnpm lockfile".to_owned());
+    }
     for (key, recorded) in [
         ("patchedDependencies", &lock.patched_dependencies),
         ("pnpmfileChecksum", &lock.pnpmfile_checksum),
@@ -809,10 +815,78 @@ struct YarnEntry {
     checksum: Option<IgnoredAny>,
 }
 
+/// Whether `version` is a version and nothing else: `1.2.3`, `1.0.0-rc.1+build`.
+fn exact_version(version: &str) -> bool {
+    version.starts_with(|c: char| c.is_ascii_digit())
+        && version.len() <= 256
+        && version.split(['-', '+']).next().is_some_and(|core| {
+            core.split('.').count() == 3 && core.split('.').all(|n| !n.is_empty())
+        })
+        && version
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'+'))
+}
+
+/// Whether `locator` is yarn's for a version of a package on the registry, `name@npm:1.2.3`,
+/// with no parameters after it (`::__archiveUrl=` would fetch it from elsewhere).
+fn yarn_registry_locator(locator: &str) -> bool {
+    let (name, source) = split_at_version(locator);
+    valid_name(name)
+        && source
+            .and_then(|s| s.strip_prefix("npm:"))
+            .is_some_and(exact_version)
+}
+
+/// Whether `locator` is one of the patches built into yarn (of typescript, fsevents or
+/// resolve), on a version from the registry: `typescript@patch:typescript@npm%3A5.6.0
+/// #optional!builtin<compat/typescript>::version=5.6.0&hash=abc`.
+fn yarn_builtin_patch(locator: &str) -> bool {
+    let (name, source) = split_at_version(locator);
+    let Some(patch) = source.and_then(|s| s.strip_prefix("patch:")) else {
+        return false;
+    };
+    let Some((patched, rest)) = patch.split_once('#') else {
+        return false;
+    };
+    let (which, params) = rest.split_once("::").unwrap_or((rest, ""));
+    let patched = percent_encoding::percent_decode_str(patched).decode_utf8_lossy();
+    let builtin = ["typescript", "fsevents", "resolve"]
+        .iter()
+        .any(|&b| name == b && which == format!("optional!builtin<compat/{b}>"));
+    let params_fine = params.is_empty()
+        || params.split('&').all(|p| {
+            p.split_once('=').is_some_and(|(key, value)| {
+                matches!(key, "version" | "hash")
+                    && value
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'+'))
+            })
+        });
+    builtin
+        && params_fine
+        && yarn_registry_locator(&patched)
+        && split_at_version(&patched).0 == name
+}
+
+/// Whether a yarn.lock is yarn 1's, as yarn itself tells: a `# yarn lockfile v1` line among the
+/// comments it starts with, in any case.
+fn yarn_1_lockfile(text: &str) -> bool {
+    text.trim_start_matches('\u{feff}')
+        .lines()
+        .take_while(|line| line.starts_with('#'))
+        .any(|line| {
+            let words: Vec<String> = line[1..]
+                .split_whitespace()
+                .map(str::to_ascii_lowercase)
+                .collect();
+            words == ["yarn", "lockfile", "v1"]
+        })
+}
+
 /// yarn 2 and later's: each package from the registry (`npm:`) with its checksum, a member
 /// (`workspace:`), or one of yarn's own patches.
 pub(super) fn check_yarn_lock(text: &str, members: &[String]) -> Result<(), String> {
-    if text.lines().take(5).any(|l| l.contains("yarn lockfile v1")) {
+    if yarn_1_lockfile(text) {
         return Err("it is yarn 1's, which yarn 4 would write anew".to_owned());
     }
     let lock: Entries<YarnEntry> =
@@ -824,15 +898,13 @@ pub(super) fn check_yarn_lock(text: &str, members: &[String]) -> Result<(), Stri
         if key == "__metadata" {
             continue;
         }
-        let (_, source) = split_at_version(entry.resolution.as_deref().unwrap_or_default());
-        let source = source.unwrap_or_default();
-        let fine = if source.starts_with("npm:") {
-            entry.checksum.is_some()
-        } else if let Some(path) = source.strip_prefix("workspace:") {
+        let resolution = entry.resolution.as_deref().unwrap_or_default();
+        let (_, source) = split_at_version(resolution);
+        let fine = if let Some(path) = source.and_then(|s| s.strip_prefix("workspace:")) {
             is_member(members, path)
         } else {
-            // yarn's own patches of typescript, fsevents and resolve, built into it
-            source.starts_with("patch:") && source.contains("#optional!builtin<compat/")
+            (yarn_registry_locator(resolution) && entry.checksum.is_some())
+                || yarn_builtin_patch(resolution)
         };
         if !fine {
             return Err(format!(
@@ -1182,8 +1254,12 @@ mod tests {
         assert_eq!(rebuilt.lock, Lock::Kept("package-lock.json".into()));
         assert_eq!(file(&rebuilt, "package-lock.json"), LOCK);
 
-        // one tarball elsewhere, one without its hash, one from git
+        // one tarball elsewhere, one without its hash, one from git, one said to be bundled
         for (from, to) in [
+            (
+                "\"resolved\": \"https://registry.npmjs.org/left-pad/-/left-pad-1.1.0.tgz\"",
+                "\"inBundle\": true, \"resolved\": \"https://evil.example/x.tgz\"",
+            ),
             (
                 "https://registry.npmjs.org/left-pad/-/",
                 "https://evil.example/left-pad/-/",
@@ -1216,6 +1292,22 @@ mod tests {
         let dir = project(&[("package.json", manifest), ("package-lock.json", LOCK)]);
         let rebuilt = read(dir.path(), &origins()).unwrap();
         assert!(matches!(rebuilt.lock, Lock::Dropped { why, .. } if why.contains("dropped")));
+    }
+
+    #[test]
+    fn a_lockfile_with_nothing_in_it_is_as_none() {
+        let manifest = r#"{"name": "app", "dependencies": {"left-pad": "^1.0.0"}}"#;
+        for (name, text) in [
+            ("pnpm-lock.yaml", ""),
+            ("pnpm-lock.yaml", "# nothing\n\n"),
+            ("package-lock.json", "  \n"),
+        ] {
+            let dir = project(&[("package.json", manifest), (name, text)]);
+            let rebuilt = read(dir.path(), &origins()).unwrap();
+            assert_eq!(rebuilt.lock, Lock::None, "{name}: {text:?}");
+            assert!(!rebuilt.files.iter().any(|(n, _)| n == name));
+        }
+        assert!(check_pnpm_lock("importers: {}\n", &[]).is_err());
     }
 
     #[test]
@@ -1254,6 +1346,35 @@ mod tests {
         assert!(check_yarn_lock(&git, &[]).is_err());
         let patched = yarn.replace("#optional!builtin<compat/typescript>::", "#./my.patch::");
         assert!(check_yarn_lock(&patched, &[]).is_err());
+        // a registry version fetched from elsewhere, and a builtin patch on what isn't one
+        for (from, to) in [
+            (
+                "\"left-pad@npm:1.1.0\"",
+                "\"left-pad@npm:1.1.0::__archiveUrl=https%3A%2F%2Fevil.example%2Fx.tgz\"",
+            ),
+            ("\"left-pad@npm:1.1.0\"", "\"left-pad@npm:^1.1.0\""),
+            ("npm%3A5.6.0#", "https%3A%2F%2Fevil.example%2Fx.tgz#"),
+            (
+                "npm%3A5.6.0#",
+                "npm%3A5.6.0%3A%3A__archiveUrl%3Dhttps%3A%2F%2Fevil.example#",
+            ),
+            ("<compat/typescript>::", "<compat/resolve>::"),
+            ("hash=abc", "hash=abc&__archiveUrl=https://evil.example"),
+        ] {
+            let changed = yarn.replace(from, to);
+            assert_ne!(changed, yarn, "{to}");
+            assert!(check_yarn_lock(&changed, &[]).is_err(), "{to}");
+        }
+        // yarn 1's however its comments put it
+        for header in [
+            "# THIS IS AN AUTOGENERATED FILE.\n# Yarn Lockfile V1\n",
+            "#  yarn  lockfile  v1\r\n",
+        ] {
+            assert!(
+                check_yarn_lock(&format!("{header}{yarn}"), &[]).is_err(),
+                "{header}"
+            );
+        }
         assert!(
             check_yarn_lock(
                 "# yarn lockfile v1\n\nleft-pad@^1:\n  version \"1.1.0\"\n",

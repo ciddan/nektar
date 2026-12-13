@@ -189,6 +189,13 @@ pub fn from_packages(language: Language, packages: &[String]) -> Result<Rebuilt,
 
 /// A file of the project's, read: none when it isn't there, an error when it is too large or
 /// can't be read.
+/// Whether a lockfile's `text` says nothing: blank, or comments alone.
+fn blank(text: &str) -> bool {
+    text.lines().map(str::trim).all(|line| {
+        line.is_empty() || line.starts_with('#') || line.starts_with("//") || line == "\u{feff}"
+    })
+}
+
 fn read_file(path: &Path) -> Result<Option<String>, String> {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,

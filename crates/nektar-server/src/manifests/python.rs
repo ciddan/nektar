@@ -18,7 +18,7 @@ use std::path::Path;
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value, value};
 
 use super::npm::no_packages;
-use super::{Dropped, Lock, Origins, Rebuilt, members, read_file};
+use super::{Dropped, Lock, Origins, Rebuilt, blank, members, read_file};
 use crate::fetch::Installer;
 
 /// A package's name as the index knows it: lower case, runs of `-_.` a `-`.
@@ -648,6 +648,9 @@ fn keep_lock(
     member_dirs: &[String],
     files: &mut Vec<(String, String)>,
 ) -> Lock {
+    if blank(&lock) {
+        return Lock::None;
+    }
     let checked = if dropped.is_empty() {
         check_lock(&lock, origins, member_dirs)
     } else {
@@ -778,17 +781,20 @@ pub(super) fn check_lock(text: &str, origins: &Origins, members: &[String]) -> R
             .get("source")
             .and_then(Item::as_table_like)
             .ok_or_else(|| format!("{name} has no source"))?;
-        let local = ["editable", "virtual"]
-            .iter()
-            .find_map(|kind| source.get(kind).and_then(Item::as_str));
-        if let Some(path) = local {
+        // one way only: uv takes a `url` beside `virtual` as where the package comes from
+        let mut kinds = source.iter();
+        let (Some((kind, value)), None) = (kinds.next(), kinds.next()) else {
+            return Err(format!("{name} has a source of more than one kind"));
+        };
+        let value = value.as_str();
+        if let ("editable" | "virtual", Some(path)) = (kind, value) {
             let path = path.trim_start_matches("./");
             if path == "." || path.is_empty() || members.iter().any(|m| m == path) {
                 continue;
             }
             return Err(format!("{name} is a folder that isn't the workspace's"));
         }
-        let registry = source.get("registry").and_then(Item::as_str);
+        let registry = (kind == "registry").then_some(value).flatten();
         if registry.map(|r| r.trim_end_matches('/')) != Some(origins.pypi.as_str()) {
             return Err(format!("{name} isn't a package on the index"));
         }
@@ -803,6 +809,15 @@ pub(super) fn check_lock(text: &str, origins: &Origins, members: &[String]) -> R
             .flatten()
             .filter_map(Value::as_inline_table);
         for file in sdist.chain(wheels) {
+            // where it is, and nothing that would say elsewhere (a `path`)
+            if file
+                .iter()
+                .any(|(key, _)| !matches!(key, "url" | "hash" | "size" | "upload-time"))
+            {
+                return Err(format!(
+                    "{name} has a file that isn't on the index with its hash"
+                ));
+            }
             let url = file.get("url").and_then(Value::as_str).unwrap_or_default();
             let hash = file.get("hash").and_then(Value::as_str).unwrap_or_default();
             if !url.starts_with(&origins.pypi_files) || !valid_hash(hash) {
@@ -1033,6 +1048,30 @@ source = {{ virtual = "." }}
             r#"{ git = "https://github.com/me/attrs" }"#,
         );
         assert!(check_lock(&git, &origins(), &["packages/core".to_owned()]).is_err());
+        // a workspace's folder that uv would fetch from a URL, and a file at a path
+        for (from, to) in [
+            (
+                r#"{ virtual = "." }"#,
+                r#"{ virtual = ".", url = "https://evil.example/x.whl" }"#,
+            ),
+            (
+                r#"{ registry = "https://pypi.org/simple" }"#,
+                r#"{ registry = "https://pypi.org/simple", url = "https://evil.example/x.whl" }"#,
+            ),
+            (
+                r#"hash = "{HASH}", size = 1 }},"#,
+                r#"hash = "{HASH}", size = 1, path = "/x.whl" }},"#,
+            ),
+        ] {
+            let to = to.replace("{HASH}", HASH).replace("}},", "},");
+            let from = from.replace("{HASH}", HASH).replace("}},", "},");
+            let changed = lock.replace(&from, &to);
+            assert_ne!(changed, lock, "{to}");
+            assert!(
+                check_lock(&changed, &origins(), &["packages/core".to_owned()]).is_err(),
+                "{to}"
+            );
+        }
 
         write("uv.lock", &lock);
         // the glob reaching outside is dropped, and so the lockfile with it
