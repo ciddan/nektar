@@ -153,6 +153,17 @@ when the model switches all LoRAs off. Without the toggle, the model is told to 
 words in the prompt: `find_loras` gives them, and the description should give those of the
 list's own.
 
+### ComfyUI's nodes
+
+With ComfyUI set, an answer that has the skills' tools or the sandbox's also has `comfy_nodes`,
+which reads ComfyUI's own `/object_info`. With `search`, it lists the nodes whose class name,
+display name, category or package (a custom node's repository) have every word, at most 50; with
+none, the categories and how many nodes each has. With `node`, a class name, it gives that
+node's inputs in ComfyUI's order, each with its type, choices (the first 50), range, step,
+default and tooltip, and its outputs. The model uses it to see whether a custom node is
+installed and what each input takes, as when it writes a skill for a workflow you made: what an
+`@*` slot may be set to is there. It never gives the whole list, which is megabytes.
+
 ### Pictures from the chat
 
 `@image` on a Load Image node makes a slot that takes a picture from the conversation: one the

@@ -21,6 +21,8 @@ pub const SKILL_FILE_TOOL: &str = "read_skill_file";
 pub const IMAGE_TOOL: &str = "generate_image";
 /// The tool the model searches the LoRAs a workflow may take with.
 pub const LORAS_TOOL: &str = "find_loras";
+/// The tool the model reads what ComfyUI's nodes are with: a search, or one node's inputs.
+pub const NODES_TOOL: &str = "comfy_nodes";
 /// How a skill's file reads to the model when it is a workflow that runs: then its slots.
 pub const WORKFLOW_FOR_IMAGES: &str = "ComfyUI workflow for generate_image.";
 /// Where the sandbox has the files of the skills loaded, each skill's in a folder of its name.
@@ -1174,6 +1176,30 @@ pub fn loras_tool() -> Value {
                     "query": {"type": "string", "description": "a few words to search by"},
                 },
                 "required": ["skill", "file"],
+            },
+        },
+    })
+}
+
+/// The tool that answers what ComfyUI's nodes are, from ComfyUI itself (comfy/nodes.rs).
+pub fn nodes_tool() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": NODES_TOOL,
+            "description": "Look up the nodes installed in the user's ComfyUI, as ComfyUI \
+                            describes them. With search: the nodes whose name, category or \
+                            package (a custom node's repository) have every word, a line each. \
+                            With node, a class name: that node's inputs, each with its type, \
+                            choices, range, step, default and tooltip, and its outputs. Use it \
+                            to see what a node takes, whether a custom node is installed, or \
+                            what an input of a workflow's node can be set to.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "search": {"type": "string", "description": "words of a node's name, category or package; none lists the categories"},
+                    "node": {"type": "string", "description": "a node's class name, as \"KSampler\""},
+                },
             },
         },
     })

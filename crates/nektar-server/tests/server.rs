@@ -8761,7 +8761,8 @@ async fn the_model_finds_a_lora_of_the_workflow_s_base_model_and_switches_it_on(
             "use_skill",
             "read_skill_file",
             "generate_image",
-            "find_loras"
+            "find_loras",
+            "comfy_nodes"
         ]
     );
     let answers = tool_answers(&nektar);
@@ -9189,7 +9190,8 @@ async fn the_model_makes_a_picture_with_a_skill_s_workflow() {
             "use_skill",
             "read_skill_file",
             "generate_image",
-            "find_loras"
+            "find_loras",
+            "comfy_nodes"
         ]
     );
     let answers = tool_answers(&nektar);
@@ -9980,4 +9982,49 @@ async fn sampling_fields_a_remote_model_refuses_are_left_out_from_then_on() {
             (false, false, json!(0.9)),
         ]
     );
+}
+
+#[tokio::test]
+async fn the_model_looks_up_comfyui_s_nodes_by_a_search_and_one_by_one() {
+    let (nektar, comfy) =
+        nektar_with_workflow_of(lora_workflow(&["FieldHush_SoloLoRA_Kr2v1"])).await;
+    nektar
+        .flm
+        .call_tool("comfy_nodes", json!({"search": "image"}));
+    nektar
+        .flm
+        .call_tool("comfy_nodes", json!({"node": "CLIPTextEncode"}));
+    nektar
+        .flm
+        .call_tool("comfy_nodes", json!({"node": "LensBlur"}));
+    turn_with_calls(&nektar).await;
+
+    // offered beside the skills' tools, with ComfyUI set
+    let sent = &nektar.flm.requests()[0];
+    let names: Vec<&str> = sent["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["function"]["name"].as_str())
+        .collect();
+    assert!(names.contains(&"comfy_nodes"), "{names:?}");
+
+    let answers = tool_answers(&nektar);
+    assert_eq!(
+        answers[0],
+        "3 of ComfyUI's nodes match \"image\":\n- ImageStitch\n- LoadImage\n- SaveImage\nAsk \
+         for one by its class name, the first on its line, to see its inputs."
+    );
+    assert_eq!(
+        answers[1],
+        "- CLIPTextEncode\n\nInputs:\n- text: text, many lines\n- clip: CLIP, from another \
+         node\n\nOutputs:\n- none"
+    );
+    assert!(
+        answers[2].starts_with("Error: ComfyUI has no node \"LensBlur\": it isn't installed"),
+        "{}",
+        answers[2]
+    );
+    // the node list is asked once, and kept
+    assert_eq!(comfy.state.lock().unwrap().info_asks, 1);
 }

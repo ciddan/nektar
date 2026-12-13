@@ -6,6 +6,7 @@
 
 mod client;
 mod lora;
+pub mod nodes;
 mod progress;
 mod workflow;
 

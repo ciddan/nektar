@@ -7,6 +7,7 @@ mod code;
 mod image;
 mod install;
 mod loras;
+mod nodes;
 mod repo;
 mod skills;
 mod web;
@@ -26,11 +27,11 @@ use self::web::WEB_ROUNDS;
 use super::answer::{Stopped, stopped};
 use super::reply::Reply;
 use super::request::{
-    CLONE_TOOL, IMAGE_TOOL, INSTALL_TOOL, InPaths, LORAS_TOOL, RUN_TOOL, SKILL_FILE_TOOL,
-    SKILL_TOOL, UsedSkill, WORKFLOW_FOR_IMAGES, branch_pictures, changed_skill_exchange,
-    clone_tool, image_tool, install_tool, load_skill, loras_tool, run_system, run_tool,
-    skill_exchange, skill_file_tool, skill_tool, skills_in, skills_system, today, used_skill,
-    web_system, web_tools,
+    CLONE_TOOL, IMAGE_TOOL, INSTALL_TOOL, InPaths, LORAS_TOOL, NODES_TOOL, RUN_TOOL,
+    SKILL_FILE_TOOL, SKILL_TOOL, UsedSkill, WORKFLOW_FOR_IMAGES, branch_pictures,
+    changed_skill_exchange, clone_tool, image_tool, install_tool, load_skill, loras_tool,
+    nodes_tool, run_system, run_tool, skill_exchange, skill_file_tool, skill_tool, skills_in,
+    skills_system, today, used_skill, web_system, web_tools,
 };
 use super::{Phase, TurnSettings};
 use crate::App;
@@ -42,6 +43,9 @@ const MAX_ROUNDS: usize = WEB_ROUNDS + 3;
 
 /// How many more rounds an answer that may make pictures has, to search LoRAs in.
 const LORA_ROUNDS: usize = 2;
+
+/// How many more rounds an answer that may look up ComfyUI's nodes has, to look them up in.
+const NODE_ROUNDS: usize = 10;
 
 /// How an answer makes pictures.
 pub(super) struct Picturing {
@@ -238,6 +242,13 @@ impl Tools {
         messages
     }
 
+    /// Whether the answer may look up ComfyUI's nodes: ComfyUI is set, and the answer has the
+    /// skills' tools or the sandbox's, which a workflow is made or read with. An answer that
+    /// has neither has no tools for this one to join.
+    fn nodes(&self) -> bool {
+        self.comfy.is_some() && (!self.skills.is_empty() || self.workflows || self.coding.is_some())
+    }
+
     /// Whether the answer has any tool to call.
     pub(super) fn any(&self) -> bool {
         self.web || !self.skills.is_empty() || self.coding.is_some() || self.files || self.workflows
@@ -258,6 +269,9 @@ impl Tools {
         if self.workflows {
             tools.push(image_tool(self.images.background));
             tools.push(loras_tool());
+        }
+        if self.nodes() {
+            tools.push(nodes_tool());
         }
         if let Some(coding) = &self.coding {
             tools.push(run_tool(
@@ -282,7 +296,8 @@ impl Tools {
         } else {
             0
         };
-        MAX_ROUNDS + runs + images
+        let nodes = if self.nodes() { NODE_ROUNDS } else { 0 };
+        MAX_ROUNDS + runs + images + nodes
     }
 
     /// Answers a call of the model's: what it is given back. A tool that takes its time ends
@@ -294,6 +309,7 @@ impl Tools {
         reply: &mut Reply,
         stop: &mut watch::Receiver<bool>,
     ) -> Result<String, Stopped> {
+        let nodes = self.nodes();
         let Tools {
             skills,
             loaded,
@@ -322,6 +338,12 @@ impl Tools {
             (LORAS_TOOL, _, Some(base)) if self.workflows => {
                 tokio::select! {
                     answer = loras::find_loras(app, call, loaded, base) => Ok(answer),
+                    _ = stopped(stop) => Err(Stopped::ByUser),
+                }
+            }
+            (NODES_TOOL, _, Some(base)) if nodes => {
+                tokio::select! {
+                    answer = nodes::comfy_nodes(app, call, base) => Ok(answer),
                     _ = stopped(stop) => Err(Stopped::ByUser),
                 }
             }
@@ -409,6 +431,7 @@ fn searching_tool(name: &str) -> bool {
         INSTALL_TOOL,
         IMAGE_TOOL,
         LORAS_TOOL,
+        NODES_TOOL,
     ]
     .contains(&name)
 }
