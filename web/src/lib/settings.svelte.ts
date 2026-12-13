@@ -27,6 +27,9 @@ export interface Settings {
   modelsRunner: 'flm' | 'llama'
   /** "Advanced tool calling": the originals of attached files are kept, for the sandbox */
   advancedTools: boolean
+  /** the user's own git hosts, `host` or `host:port`, that the sandbox's repositories may be
+   * cloned from besides GitHub and GitLab */
+  gitHosts: string[]
   /** a turn summarizes the older messages first when the context is too full */
   autoCompact: boolean
   /** the files rail beside a chat open (FilesRail.svelte) */
@@ -48,6 +51,7 @@ const DEFAULTS: Settings = {
   monitorTab: 'overview',
   modelsRunner: 'flm',
   advancedTools: false,
+  gitHosts: [],
   autoCompact: true,
   filesRail: false,
   filesOrder: 'newest',
@@ -63,6 +67,9 @@ export async function loadSettings() {
     modelsRunner: stored.modelsRunner === 'llama' ? 'llama' : 'flm',
     filesRail: stored.filesRail === true,
     filesOrder: stored.filesOrder === 'oldest' ? 'oldest' : 'newest',
+    gitHosts: Array.isArray(stored.gitHosts)
+      ? stored.gitHosts.filter((h): h is string => typeof h === 'string')
+      : [],
   })
   document.documentElement.dataset.theme = settings.theme
 }
@@ -73,8 +80,9 @@ export function watchSettings() {
     $effect(() => {
       const current = $state.snapshot(settings)
       document.documentElement.dataset.theme = current.theme
+      // a list is a new one in each snapshot: compared by what it holds
       const changed = (Object.keys(current) as (keyof Settings)[]).filter(
-        (key) => current[key] !== previous[key],
+        (key) => JSON.stringify(current[key]) !== JSON.stringify(previous[key]),
       )
       if (!changed.length) return
       previous = current

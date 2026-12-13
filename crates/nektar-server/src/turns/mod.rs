@@ -380,6 +380,9 @@ struct Stored {
     auto_compact: bool,
     /// the originals of what the branch's questions attached
     originals: Vec<tools::Attached>,
+    /// Settings' git hosts of the user's own, which the sandbox's repositories may be cloned
+    /// from besides GitHub and GitLab
+    git_hosts: Vec<String>,
 }
 
 /// Starts a turn: what it begins with is saved, and the reply (or the summary) is written by a
@@ -483,7 +486,14 @@ async fn reply_setup(
         pictures,
         auto: stored.auto_compact,
     };
-    let sandboxed = sandbox_for(app, turn.kind, stored.advanced, stored.originals).await;
+    let sandboxed = sandbox_for(
+        app,
+        turn,
+        stored.advanced,
+        stored.originals,
+        stored.git_hosts,
+    )
+    .await;
     run::Setup {
         kind: turn.kind,
         conversation: turn.conversation.clone(),
@@ -557,6 +567,16 @@ fn stored_from(
     } else {
         Vec::new()
     };
+    let git_hosts = settings
+        .get("gitHosts")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .map(str::to_owned)
+        .collect();
     Ok(Stored {
         branch,
         reply,
@@ -566,24 +586,38 @@ fn stored_from(
         advanced,
         auto_compact,
         originals,
+        git_hosts,
     })
 }
 
-/// The sandbox, for a reply written anew with Advanced tool calling on, once it's built.
+/// The sandbox, for a reply written anew with Advanced tool calling on, once it's built: with
+/// the files attached, the conversation's repositories, and the hosts they may be cloned from.
 async fn sandbox_for(
     app: &Arc<App>,
-    kind: Kind,
+    turn: &Turn,
     advanced: bool,
     originals: Vec<tools::Attached>,
+    git_hosts: Vec<String>,
 ) -> Option<tools::Sandboxed> {
-    let anew = matches!(kind, Kind::Send | Kind::Again | Kind::Event);
+    let anew = matches!(turn.kind, Kind::Send | Kind::Again | Kind::Event);
     if !anew || !advanced || !app.sandbox.ready().await {
         return None;
     }
     let inventory = app.sandbox.inventory().await?;
+    let repos = {
+        let (app, conversation) = (app.clone(), turn.conversation.clone());
+        tokio::task::spawn_blocking(move || app.repos.of(&conversation))
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    };
     Some(tools::Sandboxed {
         inventory,
         originals,
+        repos,
+        git_hosts,
     })
 }
 

@@ -35,6 +35,11 @@ pub struct Attached {
 pub struct Sandboxed {
     pub inventory: String,
     pub originals: Vec<Attached>,
+    /// the conversation's repositories when the turn began, by their folders' names
+    pub repos: Vec<String>,
+    /// the git hosts of the user's own that repositories may be cloned from, besides GitHub
+    /// and GitLab
+    pub git_hosts: Vec<String>,
 }
 
 /// The sandbox in a turn: its folder, made at the first run and removed with the turn.

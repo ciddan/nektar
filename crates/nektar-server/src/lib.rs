@@ -135,8 +135,8 @@ pub struct Config {
     pub podman: Option<PathBuf>,
     /// the most a git repository cloned for the sandbox may take, in MB
     pub clone_mb: u64,
-    /// a CA certificate those clones trust in place of the system's, when they are from this
-    /// machine's own network: a git server's own there, or the tests'
+    /// a CA certificate those clones trust in place of the system's, when they are from a git
+    /// host of the user's own (Settings): a server's own there, or the tests'
     pub git_ca: Option<PathBuf>,
 }
 
@@ -173,7 +173,7 @@ impl Config {
     ///   key, in place of those the config file and Settings name
     /// - `NEKTAR_PODMAN`, the podman command the sandbox runs in (`podman` on PATH; empty: none)
     /// - `NEKTAR_CLONE_MB`, the most a git repository cloned for the sandbox may take (200), and
-    ///   `NEKTAR_GIT_CA`, a CA certificate the clones from this machine's own network trust (none)
+    ///   `NEKTAR_GIT_CA`, a CA certificate the clones from the user's own git hosts trust (none)
     ///
     /// An unset or empty variable takes the default; a port that isn't a number is an error.
     pub fn from_env() -> Result<Self, String> {
@@ -610,12 +610,15 @@ pub async fn start(config: Config) -> io::Result<Running> {
 }
 
 /// Starts flm serve and llama-server, if nektar is to, and clears away the sandbox's
-/// containers a run before this one left: each in its own time, while the server answers.
+/// containers and the clones half made that a run before this one left: each in its own time,
+/// while the server answers.
 fn start_at_launch(app: &Arc<App>) {
     let starting = app.clone();
     tokio::spawn(async move { starting.flm_serve.start_at_launch(&starting.library).await });
     let starting = app.clone();
     tokio::spawn(async move { starting.sandbox.clean_up().await });
+    let starting = app.clone();
+    tokio::task::spawn_blocking(move || starting.repos.clean_up());
     let starting = app.clone();
     tokio::spawn(async move {
         starting

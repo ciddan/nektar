@@ -7,7 +7,7 @@
 //! prompt. Two questions or two answers in a row, as deleting the message between them leaves,
 //! go as one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
@@ -258,14 +258,29 @@ fn made_pictures(m: &Message) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
-/// The conversation's files in the sandbox: each one's name in `/work/in`, by its hash.
-pub type InPaths = HashMap<String, String>;
+/// What the sandbox has of the conversation's: its files and its repositories.
+#[derive(Default)]
+pub struct InPaths {
+    /// each file's name in `/work/in`, by its hash
+    pub files: HashMap<String, String>,
+    /// the repositories in `/work/in/repos`, by name; none where there is no sandbox to ask,
+    /// and the clones are told as they were
+    pub repos: Option<HashSet<String>>,
+}
+
+impl InPaths {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
 
 /// The names in `/work/in` of the files message `m` brought, each once.
 fn in_names_of<'a>(m: &Message, in_paths: &'a InPaths) -> Vec<&'a str> {
     let mut names: Vec<&str> = Vec::new();
     for file in list(m, "files") {
-        if let Some(name) = file["hash"].as_str().and_then(|hash| in_paths.get(hash))
+        if let Some(name) = file["hash"]
+            .as_str()
+            .and_then(|hash| in_paths.files.get(hash))
             && !names.contains(&name.as_str())
         {
             names.push(name);
@@ -448,7 +463,7 @@ pub fn api_messages(
         // whose words the model would copy
         if m.role == Role::Assistant {
             // the repositories first, as code that reads them runs after
-            let mut exchange = clone_exchange(m, &(first + k).to_string());
+            let mut exchange = clone_exchange(m, &(first + k).to_string(), in_paths);
             exchange.extend(run_exchange(m, &(first + k).to_string()));
             exchange.extend(image_exchange(m, &(first + k).to_string(), sizes));
             let names = in_names_of(m, in_paths);
@@ -672,15 +687,19 @@ pub fn run_system() -> String {
 
 pub const CLONE_TOOL: &str = "clone_repo";
 
-/// The tool that clones a git repository for the code, at most `most_mb` large.
-pub fn clone_tool(most_mb: u64) -> Value {
+/// The tool that clones a git repository for the code, at most `most_mb` large, from GitHub,
+/// GitLab or the user's `own_hosts`.
+pub fn clone_tool(most_mb: u64, own_hosts: &[String]) -> Value {
+    let mut hosts: Vec<&str> = crate::repos::HOSTS.to_vec();
+    hosts.extend(own_hosts.iter().map(String::as_str));
+    let last = hosts.pop().unwrap_or_default();
     let description = format!(
         "Clone a public git repository for the code you run: the server fetches its last commit, \
          without history, submodules or LFS files, and your runs in this conversation, now and \
          in later answers, find it read-only in /work/in/repos/<name>. Copy it to /tmp to change \
-         or build it. Only https URLs on github.com, gitlab.com or the user's own network \
-         (localhost, private and Tailscale addresses, .local names), at most {most_mb} MB. \
-         Cloning the same URL again fetches it afresh."
+         or build it. Only https URLs on {} and {last}, at most {most_mb} MB. Cloning the same \
+         URL again fetches it afresh.",
+        hosts.join(", ")
     );
     json!({
         "type": "function",
@@ -700,8 +719,10 @@ pub fn clone_tool(most_mb: u64) -> Value {
 }
 
 /// The repositories a reply cloned (its `clone` steps, those that ended), as the call was made
-/// and a note of how it went, as the conversation's later turns send them again.
-fn earlier_clones(m: &Message) -> Vec<(Value, String)> {
+/// and a note of how it went, as the conversation's later turns send them again. One the
+/// sandbox no longer has (`in_paths`), as a fork or an import of the conversation has none,
+/// is said to need cloning again.
+fn earlier_clones(m: &Message, in_paths: &InPaths) -> Vec<(Value, String)> {
     list(m, "steps")
         .iter()
         .filter(|s| s["kind"] == "clone" && s["state"] != "run")
@@ -711,16 +732,30 @@ fn earlier_clones(m: &Message) -> Vec<(Value, String)> {
             if !text("ref").is_empty() {
                 args["ref"] = json!(text("ref"));
             }
-            let note = if text("err").is_empty() {
+            let path = text("path");
+            let name = path.rsplit('/').next().unwrap_or_default();
+            let gone = in_paths
+                .repos
+                .as_ref()
+                .is_some_and(|repos| !repos.contains(name));
+            let note = if !text("err").is_empty() {
+                format!("Error: {}", text("err"))
+            } else if s["state"] == "stopped" {
+                STOPPED.to_owned()
+            } else if gone {
                 format!(
-                    "Cloned {} at commit {}, {}: in {}.",
+                    "Cloned {} then, but {path} isn't there now: clone it again to use it.",
+                    text("repo")
+                )
+            } else if text("commit").is_empty() {
+                format!("Cloned {}, but it is empty: in {path}.", text("repo"))
+            } else {
+                format!(
+                    "Cloned {} at commit {}, {}: in {path}.",
                     text("repo"),
                     text("commit"),
                     size_text(s["size"].as_u64().unwrap_or(0)),
-                    text("path")
                 )
-            } else {
-                format!("Error: {}", text("err"))
             };
             (args, note)
         })
@@ -729,8 +764,8 @@ fn earlier_clones(m: &Message) -> Vec<(Value, String)> {
 
 /// The repositories a reply cloned, each clone a call and its result, as later turns send
 /// them; `key` names the calls.
-pub fn clone_exchange(m: &Message, key: &str) -> Vec<Value> {
-    earlier_clones(m)
+pub fn clone_exchange(m: &Message, key: &str, in_paths: &InPaths) -> Vec<Value> {
+    earlier_clones(m, in_paths)
         .into_iter()
         .enumerate()
         .flat_map(|(i, (args, note))| {
@@ -763,6 +798,9 @@ pub fn cut(text: &str, most: usize) -> String {
     }
 }
 
+/// What the model is told of a step the user stopped before it ended.
+const STOPPED: &str = "The user stopped it.";
+
 /// The code a reply ran (its `run` steps, those that ended): its language and code, and a note
 /// of how it ended, as the conversation's later turns send it again.
 fn earlier_runs(m: &Message) -> Vec<(Value, String)> {
@@ -777,6 +815,8 @@ fn earlier_runs(m: &Message) -> Vec<(Value, String)> {
             });
             let mut note = vec![if !text("err").is_empty() {
                 format!("It couldn't run: {}", text("err"))
+            } else if s["state"] == "stopped" {
+                STOPPED.to_owned()
             } else if s["timedOut"] == true {
                 "Stopped: it ran out of time.".to_owned()
             } else {
@@ -826,7 +866,7 @@ pub fn run_exchange(m: &Message, key: &str) -> Vec<Value> {
 
 /// What a reply's runs and pictures add to what is sent, for guessing its size.
 pub fn runs_text(m: &Message) -> String {
-    earlier_clones(m)
+    earlier_clones(m, &InPaths::new())
         .into_iter()
         .chain(earlier_runs(m))
         .chain(earlier_images(m, &Sizes::new()))
@@ -1260,6 +1300,57 @@ mod tests {
     }
 
     #[test]
+    fn a_repository_the_sandbox_no_longer_has_is_to_be_cloned_again() {
+        let steps = json!([
+            {"kind": "clone", "url": "https://github.com/me/tools", "repo": "me/tools",
+             "state": "ok", "path": "/work/in/repos/tools", "commit": "abc1234", "size": 4000},
+            {"kind": "clone", "url": "https://github.com/me/empty", "repo": "me/empty",
+             "state": "ok", "path": "/work/in/repos/empty", "size": 0},
+            {"kind": "clone", "url": "https://github.com/me/slow", "repo": "me/slow",
+             "state": "stopped"},
+            {"kind": "run", "language": "bash", "code": "sleep 99", "state": "stopped"},
+        ]);
+        let branch = [
+            message("user", "Read them", json!({})),
+            message("assistant", "Done.", json!({"steps": steps})),
+        ];
+        let told = |in_paths: &InPaths| -> Vec<Value> {
+            api_messages(&branch, 0, false, in_paths, &Sizes::new())
+                .into_iter()
+                .filter(|m| m["role"] == "tool")
+                .map(|m| m["content"].clone())
+                .collect()
+        };
+        // a fork or an import: the conversation has no repositories
+        let none = InPaths {
+            repos: Some(HashSet::new()),
+            ..InPaths::new()
+        };
+        assert_eq!(
+            told(&none),
+            [
+                "Cloned me/tools then, but /work/in/repos/tools isn't there now: clone it again \
+                 to use it.",
+                "Cloned me/empty then, but /work/in/repos/empty isn't there now: clone it again \
+                 to use it.",
+                "The user stopped it.",
+                "The user stopped it.",
+            ]
+        );
+        let both = InPaths {
+            repos: Some(["tools".to_owned(), "empty".to_owned()].into()),
+            ..InPaths::new()
+        };
+        assert_eq!(
+            told(&both)[..2],
+            [
+                "Cloned me/tools at commit abc1234, 4 kB: in /work/in/repos/tools.",
+                "Cloned me/empty, but it is empty: in /work/in/repos/empty."
+            ]
+        );
+    }
+
+    #[test]
     fn what_is_sent_begins_at_the_latest_summary() {
         let branch = [
             message("user", "a", json!({})),
@@ -1409,15 +1500,18 @@ mod tests {
                 json!({"files": [file("notes.md", "n2")]}),
             ),
         ];
-        let in_paths: InPaths = [
-            ("n1", "notes.md"),
-            ("p1", "photo.png"),
-            ("c1", "chart.png"),
-            ("n2", "notes (2).md"),
-        ]
-        .into_iter()
-        .map(|(hash, name)| (hash.to_owned(), name.to_owned()))
-        .collect();
+        let in_paths = InPaths {
+            files: [
+                ("n1", "notes.md"),
+                ("p1", "photo.png"),
+                ("c1", "chart.png"),
+                ("n2", "notes (2).md"),
+            ]
+            .into_iter()
+            .map(|(hash, name)| (hash.to_owned(), name.to_owned()))
+            .collect(),
+            repos: None,
+        };
         let sent = api_messages(&branch, 0, false, &in_paths, &Sizes::new());
         assert_eq!(
             sent[0]["content"],

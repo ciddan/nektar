@@ -4,15 +4,18 @@
 //! The sandbox has no network, and keeps it that way: code the model runs, which a page or a
 //! file may have talked it into, can't send the chat's files anywhere. So this server clones,
 //! and the sandbox is given the result read-only in `/work/in/repos`. What it clones is held to
-//! little: an https URL on GitHub, GitLab or this machine's own network; public, as git is given
-//! no credentials and may not ask for any; the last commit only, without submodules or LFS; and
-//! within a size and a time limit.
+//! little: an https URL on GitHub, GitLab or a git host the user named in Settings; public, as
+//! git is given no credentials and may not ask for any; the last commit only, without
+//! submodules or LFS; and within a size and a time limit, and not stalled.
+//!
+//! The user's own hosts are named one by one, not taken as "anything on this network": a git
+//! server there that lets anyone clone (a NAS's, a Gitea) is not for a page the model read to
+//! send it to, and what the model read there could leave through its web tools.
 //!
 //! A conversation's repositories are kept in a folder of its own (`repos/<conversation>` in the
 //! data folder), so its later replies find them without cloning again. They go with it.
 
 use std::io;
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -20,7 +23,7 @@ use std::time::{Duration, Instant};
 use tokio::process::Command;
 use url::{Host, Url};
 
-use crate::sandbox::read_at_most;
+use crate::sandbox::{link_tree, read_at_most};
 
 /// The most a repository may take on disk, its history and its files, in MB, unless
 /// NEKTAR_CLONE_MB says otherwise.
@@ -34,17 +37,23 @@ const MAX_ERROR: usize = 4000;
 /// The most of a repository's top level the model is told of.
 const TOP_ENTRIES: usize = 40;
 /// What git is set to for a clone: https alone, and no redirect elsewhere; no credential
-/// helper; symbolic links checked out as plain files; no submodules.
-const GIT_SETTINGS: [&str; 6] = [
+/// helper; symbolic links checked out as plain files; no submodules; and given up when it gets
+/// less than 1 kB a second for half a minute, so a stalled clone ends even if this server is
+/// gone.
+const GIT_SETTINGS: [&str; 8] = [
     "protocol.allow=never",
     "protocol.https.allow=always",
     "http.followRedirects=false",
     "credential.helper=",
     "core.symlinks=false",
     "submodule.recurse=false",
+    "http.lowSpeedLimit=1000",
+    "http.lowSpeedTime=30",
 ];
-/// The hosts besides this machine's own network.
-const HOSTS: [&str; 2] = ["github.com", "gitlab.com"];
+/// The hosts anyone's repositories are cloned from, besides those the user names.
+pub const HOSTS: [&str; 2] = ["github.com", "gitlab.com"];
+/// The folders of clones being made, in a conversation's folder: `.cloning-<name>`.
+const CLONING: &str = ".cloning-";
 
 /// Where the conversations' repositories are, and how they are cloned.
 pub struct Repos {
@@ -52,8 +61,8 @@ pub struct Repos {
     root: PathBuf,
     /// the most a repository may take, in bytes
     most: u64,
-    /// a CA certificate the clones from this machine's network trust, in place of the
-    /// system's: a server there may have one of its own, and the tests' does
+    /// a CA certificate the clones from the user's own hosts trust, in place of the system's:
+    /// a server there may have one of its own, and the tests' does
     ca: Option<PathBuf>,
 }
 
@@ -67,8 +76,8 @@ pub struct Source {
     pub label: String,
     /// its folder's name in `/work/in/repos`, as the repository names itself
     pub name: String,
-    /// it is on this machine's own network, not GitHub or GitLab
-    pub own_network: bool,
+    /// it is on one of the user's own hosts, not GitHub or GitLab
+    pub own_host: bool,
 }
 
 /// A repository cloned.
@@ -76,27 +85,48 @@ pub struct Source {
 pub struct Cloned {
     /// its folder's name in `/work/in/repos`
     pub name: String,
-    /// the commit it is at
-    pub commit: String,
+    /// the commit it is at; none when it is empty
+    pub commit: Option<String>,
     /// what it takes on disk, its history included, in bytes
     pub size: u64,
     /// its top level, folders ending in `/`, and a last line saying how many more there are
     pub top: Vec<String>,
 }
 
-/// What the model is told of a host it may not clone from.
-fn not_allowed(host: &str) -> String {
+/// What the model is told of a host it may not clone from: those it may.
+fn not_allowed(host: &str, own: &[String]) -> String {
+    let mut allowed: Vec<&str> = HOSTS.to_vec();
+    allowed.extend(own.iter().map(String::as_str));
+    let last = allowed.pop().unwrap_or_default();
     format!(
-        "{host} isn't a host repositories can be cloned from. Only github.com, gitlab.com and \
-         the user's own network are: localhost, private addresses (10.x, 172.16-31.x, 192.168.x, \
-         Tailscale's 100.64-127.x), and .local names."
+        "{host} isn't a host repositories can be cloned from: only {} and {last}. The user can \
+         add their own git hosts in Settings, under Advanced tool calling.",
+        allowed.join(", ")
     )
 }
 
-/// The repository a URL the model gave names, or why it can't be cloned. GitHub's and GitLab's
-/// pages within a repository (`/tree/main/src`) name the repository; a URL with no scheme is
-/// taken as https.
-pub fn source(given: &str) -> Result<Source, String> {
+/// Whether `host` (on `port`, when the URL names one) is one of the user's own hosts: each
+/// `host` or `host:port`, a name or an address. One named without a port is the host on any.
+fn own(host: &Host<&str>, port: Option<u16>, hosts: &[String]) -> bool {
+    hosts.iter().any(|entry| {
+        let entry = entry.trim();
+        let entry = entry.strip_prefix("https://").unwrap_or(entry);
+        let entry = entry.trim_end_matches('/');
+        // read as a URL reads it: names in lower case, addresses as written the one way
+        let Ok(listed) = Url::parse(&format!("https://{entry}")) else {
+            return false;
+        };
+        listed
+            .host()
+            .is_some_and(|h| h.to_string() == host.to_string())
+            && listed.port().is_none_or(|p| Some(p) == port)
+    })
+}
+
+/// The repository a URL the model gave names, or why it can't be cloned: on GitHub, GitLab or
+/// one of the user's `own` hosts. GitHub's and GitLab's pages within a repository
+/// (`/tree/main/src`) name the repository; a URL with no scheme is taken as https.
+pub fn source(given: &str, own_hosts: &[String]) -> Result<Source, String> {
     let given = given.trim();
     if given.is_empty() {
         return Err("Give the repository's URL, as https://github.com/owner/repo.".to_owned());
@@ -158,10 +188,10 @@ pub fn source(given: &str) -> Result<Source, String> {
                 url: format!("https://{domain}/{path}.git"),
                 label: path.to_owned(),
                 name: folder_name(path),
-                own_network: false,
+                own_host: false,
             })
         }
-        _ if local(&host) => {
+        _ if own(&host, url.port(), own_hosts) => {
             if segments.is_empty() {
                 return Err(not_a_repository());
             }
@@ -175,46 +205,10 @@ pub fn source(given: &str) -> Result<Source, String> {
                 url: url.to_string(),
                 label: format!("{host}/{path}"),
                 name: folder_name(path),
-                own_network: true,
+                own_host: true,
             })
         }
-        _ => Err(not_allowed(&host.to_string())),
-    }
-}
-
-/// A host on this machine or its own network: localhost, a private, link-local or Tailscale
-/// address, or a `.local` name.
-fn local(host: &Host<&str>) -> bool {
-    match host {
-        Host::Domain(name) => {
-            *name == "localhost" || name.ends_with(".localhost") || name.ends_with(".local")
-        }
-        Host::Ipv4(ip) => local_ip(IpAddr::V4(*ip)),
-        Host::Ipv6(ip) => local_ip(IpAddr::V6(*ip)),
-    }
-}
-
-fn local_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let [a, b, ..] = ip.octets();
-            ip.is_loopback()
-                || ip.is_private()
-                || ip.is_link_local()
-                // Tailscale's, which is shared address space
-                || (a == 100 && (64..128).contains(&b))
-        }
-        IpAddr::V6(ip) => {
-            let first = ip.segments()[0];
-            match ip.to_ipv4_mapped() {
-                Some(v4) => local_ip(IpAddr::V4(v4)),
-                None => {
-                    ip.is_loopback()
-                        || (first & 0xfe00) == 0xfc00 // unique local
-                        || (first & 0xffc0) == 0xfe80 // link-local
-                }
-            }
-        }
+        _ => Err(not_allowed(&host.to_string(), own_hosts)),
     }
 }
 
@@ -298,6 +292,37 @@ impl Repos {
         repos
     }
 
+    /// Gives conversation `to` the repositories of `from`, as a fork of it: each file a hard
+    /// link to its original, so a copy costs little. What `to` had goes.
+    pub fn copy(&self, from: &str, to: &str) -> io::Result<()> {
+        let Some(target) = self.folder(to) else {
+            return Ok(());
+        };
+        let repos = self.of(from);
+        if repos.is_empty() {
+            return Ok(());
+        }
+        match std::fs::remove_dir_all(&target) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        for (name, kept) in repos {
+            link_tree(&kept, &target.join(name))?;
+        }
+        Ok(())
+    }
+
+    /// Removes the clones left half made, as a server that stopped while it cloned leaves
+    /// them: each conversation's.
+    pub fn clean_up(&self) {
+        let Ok(conversations) = std::fs::read_dir(&self.root) else {
+            return;
+        };
+        for conversation in conversations.flatten() {
+            sweep(&conversation.path());
+        }
+    }
+
     /// Removes a conversation's repositories, as the conversation goes.
     pub fn forget(&self, conversation: &str) {
         let Some(folder) = self.folder(conversation) else {
@@ -324,23 +349,23 @@ impl Repos {
             .ok_or("The conversation can't keep repositories.")?;
         let home = self.root.join(".home");
         let name = {
-            let (folder, home, source) = (folder.clone(), home.clone(), source.url.clone());
+            let (folder, home) = (folder.clone(), home.clone());
+            let (source, wanted) = (source.url.clone(), source.name.clone());
             tokio::task::spawn_blocking(move || {
                 std::fs::create_dir_all(&folder)?;
                 std::fs::create_dir_all(&home)?;
-                Ok::<_, io::Error>(name_for(&folder, &source))
+                // a clone left half made: by one stopped, or a server that stopped
+                sweep(&folder);
+                Ok::<_, io::Error>(name_for(&folder, &source, &wanted))
             })
             .await
             .map_err(|e| e.to_string())?
             .map_err(|e| format!("Couldn't make a folder for the repository: {e}"))?
         };
-        let staging = Staging(folder.join(format!(".cloning-{name}")));
-        if staging.0.exists() {
-            std::fs::remove_dir_all(&staging.0).map_err(|e| e.to_string())?;
-        }
+        let staging = Staging(folder.join(format!("{CLONING}{name}")));
 
         let mut command = self.git(&home);
-        if let (Some(ca), true) = (&self.ca, source.own_network) {
+        if let (Some(ca), true) = (&self.ca, source.own_host) {
             command
                 .arg("-c")
                 .arg(format!("http.sslCAInfo={}", ca.display()));
@@ -401,7 +426,10 @@ impl Repos {
             .output()
             .await
             .map_err(|e| format!("Couldn't read the commit: {e}"))?;
-        let commit = String::from_utf8_lossy(&commit.stdout).trim().to_owned();
+        // none in an empty repository, which has no commit yet
+        let commit = Some(String::from_utf8_lossy(&commit.stdout).trim().to_owned()).filter(|c| {
+            commit.status.success() && !c.is_empty() && c.bytes().all(|b| b.is_ascii_hexdigit())
+        });
         let target = folder.join(&name);
         let from = staging.0.clone();
         let top = tokio::task::spawn_blocking(move || {
@@ -459,8 +487,7 @@ impl Repos {
 
 /// The folder in `folder` a clone of `url` goes to: the one cloned from it before, else one of
 /// the repository's name that no other has.
-fn name_for(folder: &Path, url: &str) -> String {
-    let wanted = source(url).map_or_else(|_| "repo".to_owned(), |s| s.name);
+fn name_for(folder: &Path, url: &str, wanted: &str) -> String {
     let same = |a: &str, b: &str| {
         let key = |u: &str| {
             let u = u.trim().trim_end_matches('/').to_lowercase();
@@ -471,7 +498,7 @@ fn name_for(folder: &Path, url: &str) -> String {
     (1..)
         .map(|n| {
             if n == 1 {
-                wanted.clone()
+                wanted.to_owned()
             } else {
                 format!("{wanted}-{n}")
             }
@@ -481,6 +508,23 @@ fn name_for(folder: &Path, url: &str) -> String {
             None => !folder.join(name).exists(),
         })
         .expect("a free name")
+}
+
+/// Removes the clones left half made in a conversation's folder.
+fn sweep(folder: &Path) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(CLONING)
+            && let Err(error) = std::fs::remove_dir_all(entry.path())
+        {
+            eprintln!(
+                "nektar: could not remove {}: {error}",
+                entry.path().display()
+            );
+        }
+    }
 }
 
 /// The URL a repository was cloned from, as its `.git/config` has it.
@@ -596,25 +640,39 @@ mod tests {
 
     #[test]
     fn github_and_gitlab_urls_name_the_repository() {
-        let github = source("https://github.com/rust-lang/cargo/tree/master/src").unwrap();
+        let github = source("https://github.com/rust-lang/cargo/tree/master/src", &[]).unwrap();
         assert_eq!(
             github,
             Source {
                 url: "https://github.com/rust-lang/cargo.git".into(),
                 label: "rust-lang/cargo".into(),
                 name: "cargo".into(),
-                own_network: false,
+                own_host: false,
             }
         );
-        assert_eq!(source("github.com/rust-lang/cargo.git").unwrap(), github);
-        let gitlab = source("https://gitlab.com/group/sub/project/-/blob/main/README.md").unwrap();
+        assert_eq!(
+            source("github.com/rust-lang/cargo.git", &[]).unwrap(),
+            github
+        );
+        let gitlab = source(
+            "https://gitlab.com/group/sub/project/-/blob/main/README.md",
+            &[],
+        )
+        .unwrap();
         assert_eq!(gitlab.url, "https://gitlab.com/group/sub/project.git");
         assert_eq!(gitlab.label, "group/sub/project");
-        assert!(source("https://github.com/rust-lang").is_err());
+        assert!(source("https://github.com/rust-lang", &[]).is_err());
     }
 
     #[test]
-    fn only_https_on_the_two_hosts_and_this_network_is_cloned() {
+    fn only_https_on_the_two_hosts_and_those_the_user_names_is_cloned() {
+        let own: Vec<String> = [
+            "git.home.arpa",
+            "nas.tail1234.ts.net:3000",
+            "192.168.1.10:3000",
+        ]
+        .map(str::to_owned)
+        .to_vec();
         for refused in [
             "http://github.com/a/b",
             "ssh://git@github.com/a/b",
@@ -625,32 +683,48 @@ mod tests {
             "https://example.com/a/b",
             "https://github.com.example.com/a/b",
             "https://8.8.8.8/a/b",
-            "https://[2001:db8::1]/a/b",
             "https://github.com/a/b?x=1",
-        ] {
-            assert!(source(refused).is_err(), "{refused} was allowed");
-        }
-        let refused = source("https://example.com/a/b").unwrap_err();
-        assert!(refused.starts_with("example.com isn't a host"), "{refused}");
-        for allowed in [
+            "http://git.home.arpa/a",
+            "https://user@git.home.arpa/a",
+            // this machine and its network, unless named
             "https://localhost/a.git",
-            "https://localhost:3000/me/a",
-            "https://git.localhost/a",
-            "https://nas.local/a",
-            "https://127.0.0.1:8443/a",
+            "https://127.0.0.1/a",
             "https://10.1.2.3/a",
-            "https://172.20.0.1/a",
-            "https://192.168.1.10/a",
-            "https://100.101.102.103/a",
-            "https://[::1]/a",
+            "https://192.168.1.11:3000/a",
+            "https://nas.local/a",
             "https://[fd00::1]/a",
+            // a host named with its port, on another
+            "https://192.168.1.10/a",
+            "https://nas.tail1234.ts.net/a",
         ] {
-            assert!(source(allowed).is_ok(), "{allowed} was refused");
+            assert!(source(refused, &own).is_err(), "{refused} was allowed");
         }
-        let local = source("https://192.168.1.10:3000/me/tools.git").unwrap();
-        assert_eq!(local.label, "192.168.1.10:3000/me/tools");
-        assert_eq!(local.name, "tools");
-        assert!(source("https://localhost/").is_err());
+        let refused = source("https://10.1.2.3/a/b", &own).unwrap_err();
+        assert_eq!(
+            refused,
+            "10.1.2.3 isn't a host repositories can be cloned from: only github.com, gitlab.com, \
+             git.home.arpa, nas.tail1234.ts.net:3000 and 192.168.1.10:3000. The user can add \
+             their own git hosts in Settings, under Advanced tool calling."
+        );
+        let none = source("https://example.com/a/b", &[]).unwrap_err();
+        assert!(none.contains("only github.com and gitlab.com."), "{none}");
+        for allowed in [
+            "https://git.home.arpa/a",
+            "https://GIT.home.arpa:8443/me/a",
+            "https://nas.tail1234.ts.net:3000/a",
+            "https://192.168.1.10:3000/a",
+        ] {
+            assert!(source(allowed, &own).is_ok(), "{allowed} was refused");
+        }
+        let listed = source("https://192.168.1.10:3000/me/tools.git", &own).unwrap();
+        assert_eq!(listed.label, "192.168.1.10:3000/me/tools");
+        assert_eq!(listed.name, "tools");
+        assert!(listed.own_host);
+        assert!(source("https://git.home.arpa/", &own).is_err());
+        // an address with brackets or without, an entry written as a URL
+        let six = ["[fd00::1]".to_owned(), "https://git.lan/".to_owned()];
+        assert!(source("https://[fd00::1]/a", &six).is_ok());
+        assert!(source("https://git.lan/a", &six).is_ok());
     }
 
     #[test]
@@ -685,13 +759,31 @@ mod tests {
             "[remote \"origin\"]\n\turl = https://github.com/me/tools.git\n",
         )
         .unwrap();
-        assert_eq!(
-            name_for(dir.path(), "https://github.com/me/tools.git"),
-            "tools"
-        );
-        assert_eq!(
-            name_for(dir.path(), "https://gitlab.com/you/tools.git"),
-            "tools-2"
-        );
+        let name = |url| name_for(dir.path(), url, "tools");
+        assert_eq!(name("https://github.com/me/tools.git"), "tools");
+        assert_eq!(name("https://gitlab.com/you/tools.git"), "tools-2");
+    }
+
+    #[test]
+    fn clones_left_half_made_are_swept_and_a_fork_gets_links_to_the_repositories() {
+        let dir = tempfile::tempdir().unwrap();
+        let repos = Repos::new(dir.path().to_owned(), 1, None);
+        let chat = dir.path().join("chat");
+        std::fs::create_dir_all(chat.join("tools/src")).unwrap();
+        std::fs::write(chat.join("tools/src/main.py"), "print(1)").unwrap();
+        std::fs::create_dir_all(chat.join(".cloning-other/.git")).unwrap();
+        repos.clean_up();
+        assert!(!chat.join(".cloning-other").exists());
+        assert_eq!(repos.of("chat"), [("tools".to_owned(), chat.join("tools"))]);
+
+        repos.copy("chat", "fork").unwrap();
+        let copied = dir.path().join("fork/tools/src/main.py");
+        assert_eq!(std::fs::read_to_string(&copied).unwrap(), "print(1)");
+        use std::os::unix::fs::MetadataExt;
+        let ino = |p: &Path| std::fs::metadata(p).unwrap().ino();
+        assert_eq!(ino(&copied), ino(&chat.join("tools/src/main.py")));
+        // one without any gives none
+        repos.copy("nothing", "fork-2").unwrap();
+        assert!(!dir.path().join("fork-2").exists());
     }
 }

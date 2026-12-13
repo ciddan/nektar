@@ -235,3 +235,64 @@ test('a repository cloned shows where it is, at what commit and how large', asyn
   await expect(step.locator('small')).toHaveText('at abc1234, 4.2 MB')
   await expect(step).toHaveAttribute('title', '/work/in/repos/tools, at abc1234def5678')
 })
+
+test('a clone or a run the user stopped, and an empty repository, say so', async ({
+  page,
+  app,
+}) => {
+  await seedConversations(app, [
+    {
+      id: 'stopped',
+      title: 'Stopped',
+      created: 1,
+      messages: [
+        { role: 'user', content: 'Clone them.' },
+        {
+          role: 'assistant',
+          content: '',
+          finish: 'aborted',
+          steps: [
+            {
+              kind: 'clone',
+              url: 'https://github.com/me/void',
+              repo: 'me/void',
+              state: 'ok',
+              path: '/work/in/repos/void',
+              size: 900,
+            },
+            { kind: 'clone', url: 'https://github.com/me/big', repo: 'me/big', state: 'stopped' },
+            { kind: 'run', language: 'bash', code: 'sleep 99', state: 'stopped' },
+          ],
+        },
+      ],
+    },
+  ])
+  await page.goto(app)
+  await openConversation(page, 'Stopped')
+  const reply = lastReply(page)
+  const empty = reply.locator('.wstep', { hasText: 'me/void' })
+  await expect(empty.locator('small')).toHaveText('empty, no commits')
+  await expect(empty).toHaveAttribute('title', '/work/in/repos/void')
+  const clone = reply.locator('.wstep', { hasText: 'me/big' })
+  await expect(clone.locator('span').first()).toHaveText('Stopped cloning me/big')
+  await expect(clone.locator('small')).toHaveText('stopped by you')
+  await expect(clone.locator('.dots')).toHaveCount(0)
+  const run = reply.locator('details.run')
+  await expect(run.locator('summary small')).toHaveText('stopped')
+  await expect(run.locator('.dots')).toHaveCount(0)
+})
+
+test("the user's own git hosts are kept, one a line", async ({ page, app }) => {
+  await page.goto(app + '/#settings')
+  const hosts = page.locator('#advanced-tools').getByLabel('Your own git hosts')
+  await hosts.fill(
+    'https://git.example.lan/\n192.168.1.10:3000, nas.tail1234.ts.net\n\ngit.example.lan',
+  )
+  await hosts.blur()
+  await expect(hosts).toHaveValue('git.example.lan\n192.168.1.10:3000\nnas.tail1234.ts.net')
+  await expect
+    .poll(async () => (await (await storeRequest(app, '/settings')).json()).gitHosts)
+    .toEqual(['git.example.lan', '192.168.1.10:3000', 'nas.tail1234.ts.net'])
+  await page.reload()
+  await expect(hosts).toHaveValue('git.example.lan\n192.168.1.10:3000\nnas.tail1234.ts.net')
+})

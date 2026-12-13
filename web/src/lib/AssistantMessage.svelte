@@ -84,16 +84,24 @@
           />
         {:else if step.kind === 'clone'}
           <!-- a git repository the server cloned for the code: where it is, once it is -->
-          <div class="wstep is-{step.state}" title={step.path && `${step.path}, at ${step.commit}`}>
+          <div class="wstep is-{step.state}" title={step.path && (step.commit ? `${step.path}, at ${step.commit}` : step.path)}>
             <Icon name="download" size="sm" />
             <span>
-              {step.state === 'run' ? 'Clones' : step.state === 'err' ? "Couldn't clone" : 'Cloned'}
+              {step.state === 'run'
+                ? 'Clones'
+                : step.state === 'err'
+                  ? "Couldn't clone"
+                  : step.state === 'stopped'
+                    ? 'Stopped cloning'
+                    : 'Cloned'}
               <b>{step.repo}</b>{step.ref ? ` (${step.ref})` : ''}
             </span>
             <small>
               {#if step.state === 'run'}<span class="dots"><i></i><i></i><i></i></span>
               {:else if step.state === 'err'}{step.err}
-              {:else}at {step.commit?.slice(0, 7)}, {byteSize(step.size ?? 0)}{/if}
+              {:else if step.state === 'stopped'}stopped by you
+              {:else if !step.commit}empty, no commits
+              {:else}at {step.commit.slice(0, 7)}, {byteSize(step.size ?? 0)}{/if}
             </small>
           </div>
         {:else if step.kind === 'read'}

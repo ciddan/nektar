@@ -238,7 +238,7 @@ impl TurnFolder {
 /// `to`, made with the folders and files of `from`, each file a hard link to its original, or
 /// a copy where it can't be one. Symbolic links are left out: one could point anywhere on this
 /// machine.
-fn link_tree(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn link_tree(from: &Path, to: &Path) -> io::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;

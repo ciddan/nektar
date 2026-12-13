@@ -60,6 +60,7 @@ const BUSY_PHASES: Phase[] = [
   'calling',
   'searching',
   'running',
+  'cloning',
   'summarizing',
 ]
 
@@ -146,6 +147,7 @@ export class Mascot {
       phase === 'reading' ||
       phase === 'searching' ||
       phase === 'running' ||
+      phase === 'cloning' ||
       phase === 'summarizing'
     )
       this.work(['read'])

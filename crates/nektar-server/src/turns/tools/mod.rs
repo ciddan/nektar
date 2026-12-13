@@ -133,18 +133,21 @@ impl Tools {
     }
 
     /// Where the code finds each of the conversation's files, named with the message it came
-    /// with.
+    /// with, and which of its repositories it finds.
     pub(super) fn in_paths(&self) -> InPaths {
         let Some(coding) = &self.coding else {
             return InPaths::new();
         };
         let originals = &coding.sandboxed.originals;
         let names = sandbox::in_names(originals.iter().map(|o| o.name.as_str()));
-        originals
-            .iter()
-            .map(|o| o.hash.clone())
-            .zip(names)
-            .collect()
+        InPaths {
+            files: originals
+                .iter()
+                .map(|o| o.hash.clone())
+                .zip(names)
+                .collect(),
+            repos: Some(coding.sandboxed.repos.iter().cloned().collect()),
+        }
     }
 
     /// What the tools add to the system message, each its part.
@@ -249,7 +252,7 @@ impl Tools {
         }
         if let Some(coding) = &self.coding {
             tools.push(run_tool(&coding.sandboxed.inventory));
-            tools.push(clone_tool(self.most_mb));
+            tools.push(clone_tool(self.most_mb, &coding.sandboxed.git_hosts));
         }
         tools
     }
@@ -314,17 +317,19 @@ impl Tools {
             }
             (RUN_TOOL, Some(coding), _) => {
                 reply.phase(Phase::Running);
-                tokio::select! {
-                    result = code::run_code(app, call, reply, coding, loaded) => Ok(result),
-                    _ = stopped(stop) => Err(Stopped::ByUser),
-                }
+                let ran = tokio::select! {
+                    result = code::run_code(app, call, reply, coding, loaded) => Some(result),
+                    _ = stopped(stop) => None,
+                };
+                ran.ok_or_else(|| stop_step(reply, "run"))
             }
             (CLONE_TOOL, Some(coding), _) => {
                 reply.phase(Phase::Cloning);
-                tokio::select! {
-                    result = repo::clone_repo(app, call, reply, coding) => Ok(result),
-                    _ = stopped(stop) => Err(Stopped::ByUser),
-                }
+                let cloned = tokio::select! {
+                    result = repo::clone_repo(app, call, reply, coding) => Some(result),
+                    _ = stopped(stop) => None,
+                };
+                cloned.ok_or_else(|| stop_step(reply, "clone"))
             }
             (name, _, _) if !self.web || !searching_tool(name) => {
                 Ok(format!("There is no tool named {name}."))
@@ -354,6 +359,21 @@ impl Tools {
         let made = std::mem::take(&mut self.made);
         (reads_pictures && !made.is_empty()).then(|| image::pictures_message(&made))
     }
+}
+
+/// Marks the step of `kind` that was going on when the user stopped the turn as stopped, so it
+/// is saved as such rather than as still going. Answers why the call ended.
+fn stop_step(reply: &mut Reply, kind: &str) -> Stopped {
+    let mut steps = reply.field("steps");
+    if let Some(step) = steps
+        .iter_mut()
+        .rev()
+        .find(|s| s["kind"] == kind && s["state"] == "run")
+    {
+        step["state"] = json!("stopped");
+        reply.set("steps", json!(steps));
+    }
+    Stopped::ByUser
 }
 
 /// Whether a tool is one of web search's: any but the skills', the sandbox's and the pictures'.

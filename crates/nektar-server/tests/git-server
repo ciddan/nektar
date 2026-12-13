@@ -7,12 +7,14 @@
 #
 # The certificate is made the first time, into <certificates>: cert.pem is what the server
 # under test is told to trust (NEKTAR_GIT_CA). The server prints its port once it listens, and
-# answers until it is stopped.
+# answers until it is stopped. While <repositories>/stall is there, each answer waits a minute,
+# as a host that stalls.
 import http.server
 import os
 import ssl
 import subprocess
 import sys
+import time
 
 root, certs = sys.argv[1], sys.argv[2]
 cert, key = os.path.join(certs, "cert.pem"), os.path.join(certs, "key.pem")
@@ -49,6 +51,8 @@ class Backend(http.server.BaseHTTPRequestHandler):
         pass
 
     def backend(self):
+        if os.path.exists(os.path.join(root, "stall")):
+            time.sleep(60)
         path, _, query = self.path.partition("?")
         if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
             body = read_chunked(self.rfile)

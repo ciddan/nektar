@@ -14,7 +14,9 @@ use crate::turns::reply::Reply;
 use crate::turns::request::size_text;
 use crate::turns::steps::{CloneStep, State, Step};
 
-/// How many repositories one answer may clone, and the rounds it adds when it may.
+/// How many repositories one answer may clone, and the rounds it adds when it may: calls
+/// refused before anything is asked of the network (a URL that can't be cloned, a host not
+/// allowed) don't count.
 pub(super) const CLONES: usize = 3;
 
 /// Clones the repository a call names, with a step in the reply for it. Answers what the model
@@ -25,18 +27,23 @@ pub(super) async fn clone_repo(
     reply: &mut Reply,
     coding: &mut Coding,
 ) -> String {
-    if coding.clones >= CLONES {
-        return "Clone limit reached for this answer: go on with the repositories you have."
-            .to_owned();
-    }
-    coding.clones += 1;
     let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
     let url = args["url"].as_str().unwrap_or_default().trim();
     let reference = args["ref"]
         .as_str()
         .map(str::trim)
         .filter(|r| !r.is_empty());
-    let source = repos::source(url);
+    let source = repos::source(url, &coding.sandboxed.git_hosts).and_then(|source| {
+        reference.map_or(Ok(()), repos::check_ref)?;
+        Ok(source)
+    });
+    if source.is_ok() {
+        if coding.clones >= CLONES {
+            return "Clone limit reached for this answer: go on with the repositories you have."
+                .to_owned();
+        }
+        coding.clones += 1;
+    }
     let mut step = CloneStep {
         url: url.to_owned(),
         repo: source.as_ref().map_or(url, |s| &s.label).to_owned(),
@@ -49,9 +56,9 @@ pub(super) async fn clone_repo(
     };
     let at = reply.add_step(Step::Clone(&step));
 
-    let cloned = match (source, reference.map(repos::check_ref)) {
-        (Err(why), _) | (_, Some(Err(why))) => Err(why),
-        (Ok(source), _) => {
+    let cloned = match source {
+        Err(why) => Err(why),
+        Ok(source) => {
             app.repos
                 .clone(&reply.conversation, &source, reference)
                 .await
@@ -65,7 +72,7 @@ pub(super) async fn clone_repo(
             let answer = clone_answer(&step.repo, reference, &path, &cloned);
             step.state = State::Ok;
             step.path = Some(path);
-            step.commit = Some(cloned.commit);
+            step.commit = cloned.commit;
             step.size = Some(cloned.size);
             answer
         }
@@ -85,10 +92,15 @@ pub(super) async fn clone_repo(
 /// level.
 fn clone_answer(repo: &str, reference: Option<&str>, path: &str, cloned: &Cloned) -> String {
     let at = reference.map_or_else(String::new, |r| format!(" ({r})"));
+    let Some(commit) = &cloned.commit else {
+        return format!(
+            "Cloned {repo}{at}, but it is empty: it has no commits, and no files. Code finds it \
+             in {path}."
+        );
+    };
     let mut answer = format!(
-        "Cloned {repo}{at} at commit {}: that commit only, no history, {} in all. Code finds it \
-         read-only in {path}: copy it to /tmp to change or build it.",
-        cloned.commit,
+        "Cloned {repo}{at} at commit {commit}: that commit only, no history, {} in all. Code \
+         finds it read-only in {path}: copy it to /tmp to change or build it.",
         size_text(cloned.size),
     );
     if cloned.top.is_empty() {
@@ -107,7 +119,7 @@ mod tests {
     fn the_model_is_told_where_the_repository_is_and_what_it_has() {
         let cloned = Cloned {
             name: "tools".into(),
-            commit: "abc1234def".into(),
+            commit: Some("abc1234def".into()),
             size: 4_200_000,
             top: vec!["src/".into(), "README.md".into()],
         };
@@ -116,6 +128,16 @@ mod tests {
             "Cloned me/tools (v1) at commit abc1234def: that commit only, no history, 4.2 MB in \
              all. Code finds it read-only in /work/in/repos/tools: copy it to /tmp to change or \
              build it.\n\nIts top level:\nsrc/\nREADME.md"
+        );
+        let empty = Cloned {
+            commit: None,
+            top: Vec::new(),
+            ..cloned
+        };
+        assert_eq!(
+            clone_answer("me/tools", None, "/work/in/repos/tools", &empty),
+            "Cloned me/tools, but it is empty: it has no commits, and no files. Code finds it in \
+             /work/in/repos/tools."
         );
     }
 }

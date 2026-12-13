@@ -5342,6 +5342,28 @@ impl GitHost {
         format!("https://127.0.0.1:{}/{name}.git", self.port)
     }
 
+    /// The same repository's URL by the name `localhost`, which its certificate has too.
+    fn named_url(&self, name: &str) -> String {
+        format!("https://localhost:{}/{name}.git", self.port)
+    }
+
+    /// A repository with no commits yet.
+    fn empty(&self, name: &str) {
+        let bare = self.repos.join(format!("{name}.git"));
+        let made = std::process::Command::new("git")
+            .args(["init", "--quiet", "--bare"])
+            .arg(&bare)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .unwrap();
+        assert!(made.success());
+    }
+
+    /// Has each answer wait a minute, as a host that stalls.
+    fn stall(&self) {
+        fs::write(self.repos.join("stall"), "").unwrap();
+    }
+
     /// Puts a commit with `files` (each a path and its bytes) on repository `name`'s main
     /// branch, made the first time. Answers the commit.
     fn commit(&self, name: &str, files: &[(&str, &[u8])]) -> String {
@@ -5394,8 +5416,9 @@ impl Drop for GitHost {
 }
 
 /// A server with the stand-in podman, its image built, Settings' "Advanced tool calling" on,
-/// and clones trusting the stand-in git host, of at most `clone_mb`.
-async fn cloning(dir: &Path, host: &GitHost, clone_mb: u64) -> Nektar {
+/// and clones trusting the stand-in git host, of at most `clone_mb`, from GitHub, GitLab and
+/// the user's `own` hosts.
+async fn cloning(dir: &Path, host: &GitHost, clone_mb: u64, own: &[&str]) -> Nektar {
     let nektar = nektar_with(Options {
         podman: Some(fake_podman(dir)),
         git_ca: Some(host.ca.clone()),
@@ -5404,7 +5427,7 @@ async fn cloning(dir: &Path, host: &GitHost, clone_mb: u64) -> Nektar {
     })
     .await;
     fs::write(dir.join("podman/image"), "").unwrap();
-    let on = json!({"advancedTools": true});
+    let on = json!({"advancedTools": true, "gitHosts": own});
     let saved = call(&nektar, "PUT", "/store/settings", Some(on), &PAGE).await;
     assert_eq!(saved.status, 204, "{}", saved.text());
     nektar
@@ -5421,7 +5444,9 @@ async fn the_server_clones_a_repository_that_the_conversation_s_later_code_reads
             ("src/main.py", b"print(1)"),
         ],
     );
-    let nektar = cloning(dir.path(), &host, 200).await;
+    // the user's own host, named by its address and port
+    let own = format!("127.0.0.1:{}", host.port);
+    let nektar = cloning(dir.path(), &host, 200, &[&own]).await;
     let url = host.url("tools");
     nektar.flm.call_tool("clone_repo", json!({"url": url}));
     nektar.flm.call_tool(
@@ -5524,10 +5549,59 @@ async fn the_server_clones_a_repository_that_the_conversation_s_later_code_reads
     assert_eq!(reply["steps"][0]["commit"], second, "{reply}");
     assert_eq!(reply["steps"][1]["stdout"], "Tools, second.tools\n");
 
-    // and the repositories go with the conversation
+    // a fork has them too, for the replies it copied
+    let fork =
+        json!({"into": "copy", "title": "Fork", "message": "r3", "leaf": "r3", "mode": "to"});
+    let forked = call(
+        &nektar,
+        "POST",
+        "/store/conversations/chat/fork",
+        Some(fork),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(forked.status, 200, "{}", forked.text());
+    // and keeps them when the conversation it came from goes, with its repositories
     let deleted = call(&nektar, "DELETE", "/store/conversations/chat", None, &PAGE).await;
     assert_eq!(deleted.status, 204, "{}", deleted.text());
     assert!(!nektar.dir.path().join("data/repos/chat").exists());
+    nektar.flm.call_tool(
+        "run",
+        json!({"language": "bash", "code": "cat in/repos/tools/README.md"}),
+    );
+    let in_fork = turn_request(
+        "copy",
+        question("q4", Some("r3"), "Still there?"),
+        "r4",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    let started = call(&nektar, "POST", "/turns", Some(in_fork), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let reply = finished_reply(&nektar, "copy", "r4").await;
+    assert_eq!(reply["steps"][0]["stdout"], "Tools, second.", "{reply}");
+    let told: Vec<String> = sent_tool_answers(&nektar, "Still there?");
+    assert!(
+        told.iter()
+            .any(|t| t.starts_with(&format!("Cloned {repo} at commit {second}"))),
+        "{told:?}"
+    );
+}
+
+/// What the model was told of the earlier tool calls, in the request that asked `question`.
+fn sent_tool_answers(nektar: &Nektar, question: &str) -> Vec<String> {
+    let sent = nektar
+        .flm
+        .requests()
+        .into_iter()
+        .rfind(|r| r["messages"].as_array().unwrap().last().unwrap()["content"] == question)
+        .expect("the question asked");
+    sent["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .map(|m| m["content"].as_str().unwrap().to_owned())
+        .collect()
 }
 
 /// A size as the model is told it (`size_text` in turns/request.rs).
@@ -5554,74 +5628,198 @@ async fn only_public_https_repositories_on_the_allowed_hosts_and_within_the_limi
     }
     host.commit("big", &[("noise.bin", &noise)]);
     host.commit("small", &[("README.md", b"Small.")]);
-    let nektar = cloning(dir.path(), &host, 1).await;
+    // the user's own host by its name, not by its address
+    let nektar = cloning(dir.path(), &host, 1, &["localhost"]).await;
 
-    // a host that isn't allowed, plain http and a branch that isn't a name are refused before
-    // anything is asked of the network; the others are git's to answer
-    let http = host.url("small").replace("https://", "http://");
+    // a host that isn't allowed, this machine's address unless the user names it, plain http
+    // and a branch that isn't a name are refused before anything is asked of the network, and
+    // don't count against the answer's three clones; the others are git's to answer
+    let http = host.named_url("small").replace("https://", "http://");
     let calls = [
         json!({"url": "https://example.com/me/tools"}),
+        json!({"url": host.url("small")}),
         json!({"url": http}),
-        json!({"url": host.url("small"), "ref": "--upload-pack=touch"}),
-        json!({"url": host.url("big")}),
-        json!({"url": host.url("missing")}),
-        json!({"url": host.url("small"), "ref": "nope"}),
+        json!({"url": host.named_url("small"), "ref": "--upload-pack=touch"}),
+        json!({"url": host.named_url("big")}),
+        json!({"url": host.named_url("missing")}),
+        json!({"url": host.named_url("small"), "ref": "nope"}),
+        json!({"url": host.named_url("small")}),
     ];
-    let mut steps = Vec::new();
-    let mut told = Vec::new();
-    // three clones an answer at most
-    for (n, three) in calls.chunks(3).enumerate() {
-        for args in three {
-            nektar.flm.call_tool("clone_repo", args.clone());
-        }
-        let start = turn_request(
-            &format!("c{n}"),
-            question("q1", None, "Clone these."),
-            "r1",
-            json!({"model": "qwen3:0.6b"}),
-        );
-        let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
-        assert_eq!(started.status, 200, "{}", started.text());
-        let reply = finished_reply(&nektar, &format!("c{n}"), "r1").await;
-        steps.extend(reply["steps"].as_array().unwrap().clone());
-        told.extend(tool_answers(&nektar));
+    for args in &calls {
+        nektar.flm.call_tool("clone_repo", args.clone());
     }
-    assert_eq!(steps.len(), 6, "{steps:?}");
+    let start = turn_request(
+        "chat",
+        question("q1", None, "Clone these."),
+        "r1",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+    let steps = reply["steps"].as_array().unwrap();
+    let told = tool_answers(&nektar);
+    assert_eq!(steps.len(), 7, "{steps:?}");
     assert!(steps.iter().all(|s| s["state"] == "err"), "{steps:?}");
     let why: Vec<&str> = steps.iter().map(|s| s["err"].as_str().unwrap()).collect();
-    assert!(
-        why[0].starts_with("example.com isn't a host repositories can be cloned from"),
-        "{}",
-        why[0]
+    assert_eq!(
+        why[0],
+        "example.com isn't a host repositories can be cloned from: only github.com, gitlab.com \
+         and localhost. The user can add their own git hosts in Settings, under Advanced tool \
+         calling."
     );
     assert_eq!(steps[0]["repo"], "https://example.com/me/tools");
+    assert!(why[1].starts_with("127.0.0.1 isn't a host"), "{}", why[1]);
     assert!(
-        why[1].starts_with("Only https URLs can be cloned"),
+        why[2].starts_with("Only https URLs can be cloned"),
         "{}",
-        why[1]
+        why[2]
     );
-    assert_eq!(why[2], "--upload-pack=touch isn't a branch or tag name.");
+    assert_eq!(why[3], "--upload-pack=touch isn't a branch or tag name.");
     assert_eq!(
-        why[3],
+        why[4],
         "The repository is larger than 1 MB, the most that can be cloned."
     );
-    assert!(why[4].contains("not found"), "{}", why[4]);
+    assert!(why[5].contains("not found"), "{}", why[5]);
     assert!(
-        why[5].contains("Remote branch nope not found"),
+        why[6].contains("Remote branch nope not found"),
         "{}",
-        why[5]
+        why[6]
     );
     assert_eq!(told[0], format!("Error: {}", why[0]));
+    // the fourth that reaches the network is one too many
+    assert_eq!(
+        told[7],
+        "Clone limit reached for this answer: go on with the repositories you have."
+    );
     // nothing is left of them
-    let kept: Vec<_> = fs::read_dir(nektar.dir.path().join("data/repos"))
-        .map(|entries| {
-            entries
-                .flatten()
-                .flat_map(|e| fs::read_dir(e.path()).unwrap())
-                .collect()
-        })
-        .unwrap_or_default();
+    let kept: Vec<_> = fs::read_dir(nektar.dir.path().join("data/repos/chat"))
+        .unwrap()
+        .flatten()
+        .collect();
     assert!(kept.is_empty(), "{kept:?}");
+}
+
+#[tokio::test]
+async fn an_empty_repository_is_cloned_with_no_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = GitHost::start(dir.path());
+    host.empty("void");
+    let nektar = cloning(dir.path(), &host, 200, &["localhost"]).await;
+    nektar
+        .flm
+        .call_tool("clone_repo", json!({"url": host.named_url("void")}));
+    let start = turn_request(
+        "chat",
+        question("q1", None, "Clone it."),
+        "r1",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+    let step = &reply["steps"][0];
+    assert_eq!(step["state"], "ok", "{step}");
+    assert_eq!(step["commit"], Value::Null, "{step}");
+    let repo = format!("localhost:{}/void", host.port);
+    assert_eq!(
+        tool_answers(&nektar)[0],
+        format!(
+            "Cloned {repo}, but it is empty: it has no commits, and no files. Code finds it in \
+             /work/in/repos/void."
+        )
+    );
+}
+
+#[tokio::test]
+async fn an_imported_conversation_s_clones_are_to_be_made_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let nektar = sandboxed(dir.path()).await;
+    // as an export has it: the step, and no repository
+    let saved = call(
+        &nektar,
+        "PUT",
+        "/store/conversations/imported",
+        Some(json!({"title": "Imported", "created": 1, "updated": 1, "promptId": null, "leaf": "m1"})),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(saved.status, 204, "{}", saved.text());
+    let step = json!({"kind": "clone", "url": "https://github.com/me/tools", "repo": "me/tools",
+                      "state": "ok", "path": "/work/in/repos/tools", "commit": "abc1234",
+                      "size": 4000});
+    for (id, message) in [
+        (
+            "m0",
+            json!({"role": "user", "content": "Read my tools.", "parent": null, "created": 1}),
+        ),
+        (
+            "m1",
+            json!({"role": "assistant", "content": "Read.", "parent": "m0", "created": 2,
+                      "steps": [step]}),
+        ),
+    ] {
+        let path = format!("/store/conversations/imported/messages/{id}");
+        let saved = call(&nektar, "PUT", &path, Some(message), &PAGE).await;
+        assert_eq!(saved.status, 204, "{}", saved.text());
+    }
+    let next = turn_request(
+        "imported",
+        question("q2", Some("m1"), "And now?"),
+        "r2",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    let started = call(&nektar, "POST", "/turns", Some(next), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    finished_reply(&nektar, "imported", "r2").await;
+    assert_eq!(
+        sent_tool_answers(&nektar, "And now?"),
+        [
+            "Cloned me/tools then, but /work/in/repos/tools isn't there now: clone it again to use \
+          it."
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_clone_the_user_stops_is_saved_stopped_and_leaves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = GitHost::start(dir.path());
+    host.commit("tools", &[("README.md", b"Tools.")]);
+    host.stall();
+    let nektar = cloning(dir.path(), &host, 200, &["localhost"]).await;
+    nektar
+        .flm
+        .call_tool("clone_repo", json!({"url": host.named_url("tools")}));
+    let start = turn_request(
+        "chat",
+        question("q1", None, "Clone it."),
+        "r1",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    let turn = started.json()["turn"].as_str().unwrap().to_owned();
+    let staging = nektar.dir.path().join("data/repos/chat/.cloning-tools");
+    for _ in 0..200 {
+        if staging.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(staging.exists(), "git began");
+
+    let stopped = call(&nektar, "POST", &format!("/turns/{turn}/stop"), None, &PAGE).await;
+    assert_eq!(stopped.status, 204);
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+    assert_eq!(reply["finish"], "aborted");
+    assert_eq!(reply["steps"][0]["state"], "stopped", "{reply}");
+    for _ in 0..100 {
+        if !staging.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!staging.exists());
 }
 
 #[tokio::test]
@@ -5706,7 +5904,8 @@ async fn a_reply_stopped_while_code_runs_stops_its_container() {
     assert_eq!(stopped.status, 204);
     let reply = finished_reply(&nektar, "chat", "r1").await;
     assert_eq!(reply["finish"], "aborted");
-    assert_eq!(reply["steps"][0]["state"], "run");
+    // saved as stopped, not as going on
+    assert_eq!(reply["steps"][0]["state"], "stopped");
     let killed = || {
         fs::read_to_string(&log)
             .unwrap_or_default()

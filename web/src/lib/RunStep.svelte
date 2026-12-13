@@ -11,7 +11,9 @@
   const ending = $derived(
     step.state === 'run'
       ? ''
-      : step.err
+      : step.state === 'stopped'
+        ? 'stopped'
+        : step.err
         ? "couldn't run"
         : step.timedOut
           ? 'out of time'
@@ -44,7 +46,9 @@
     {#if step.stderr}
       <div class="errors"><CodeBlock code={step.stderr} lang="errors" /></div>
     {/if}
-    {#if step.state !== 'run' && !step.err && !step.stdout && !step.stderr}
+    {#if step.state === 'stopped'}
+      <p class="quiet">You stopped it before it ended.</p>
+    {:else if step.state !== 'run' && !step.err && !step.stdout && !step.stderr}
       <p class="quiet">It printed nothing.</p>
     {/if}
     {#each step.notes ?? [] as note, i (i)}
