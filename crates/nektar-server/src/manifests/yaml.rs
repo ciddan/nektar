@@ -1,9 +1,11 @@
 //! The YAML of pnpm's and yarn's files (`pnpm-workspace.yaml`, `pnpm-lock.yaml` and yarn 2+'s
 //! `yarn.lock`), read with serde-saphyr into the types that say what is read of each. A scalar
 //! read as a `String` is kept as written, `1.10` or `true` included. The files come from the
-//! project, which isn't trusted, so the parser's limits are kept: an alias that would expand to
-//! more than the file could hold, or nesting past 64, is an error, and the file is then left out
-//! as one that can't be checked.
+//! project, which isn't trusted, so the parser's own limits are kept (nesting 64 deep, 50,000
+//! aliases and, past 100, no more than ten for each anchor, 64 MiB of text in scalars), and only
+//! its count of events and nodes is raised, to as many as a file that may be read could hold. An
+//! alias that expands past them, or nesting deeper, is an error, and the file is then left out as
+//! one that can't be checked.
 
 use std::fmt;
 use std::marker::PhantomData;
