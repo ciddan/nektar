@@ -7526,6 +7526,80 @@ async fn turn_with_calls(nektar: &Nektar) {
 }
 
 #[tokio::test]
+async fn code_run_after_a_picture_in_the_same_answer_finds_it_in_work_in() {
+    let (comfy, _task) = FakeComfy::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = format!("[llama_server]\ncomfyui = \"{}\"\n", comfy.url);
+    let nektar = nektar_with(Options {
+        config_file: Some(Box::leak(config.into_boxed_str())),
+        podman: Some(fake_podman(dir.path())),
+        ..Options::default()
+    })
+    .await;
+    fs::write(dir.path().join("podman/image"), "").unwrap();
+    let on = json!({"advancedTools": true});
+    let saved = call(&nektar, "PUT", "/store/settings", Some(on), &PAGE).await;
+    assert_eq!(saved.status, 204, "{}", saved.text());
+    let workflow = small_workflow().to_string();
+    let hash = upload_file(&nektar, "application/json", workflow.as_bytes()).await;
+    let skill = json!({"name": "Portraits", "description": "pictures of people",
+        "text": "Write tags.", "updated": 1, "files": [
+            {"name": "portrait.json", "hash": hash, "mime": "application/json",
+             "description": "The portrait workflow."}]});
+    call(
+        &nektar,
+        "PUT",
+        "/store/skills/portraits",
+        Some(skill),
+        &PAGE,
+    )
+    .await;
+
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    // a run before the picture makes the turn's folder, which the picture joins after
+    nektar
+        .flm
+        .call_tool("run", json!({"language": "bash", "code": "ls in"}));
+    let make = json!({"skill": "Portraits", "file": "portrait.json", "wait": true});
+    nektar.flm.call_tool("generate_image", make);
+    let ls = "ls in; wc -c < in/nektar_00001_.png";
+    nektar
+        .flm
+        .call_tool("run", json!({"language": "bash", "code": ls}));
+    turn_with_calls(&nektar).await;
+
+    let answers = tool_answers(&nektar);
+    // the model is told where the code finds the picture
+    assert!(
+        answers[2].starts_with("Made 1 picture")
+            && answers[2].ends_with("\n\n(In /work/in: nektar_00001_.png.)"),
+        "{answers:?}"
+    );
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+    let picture = reply["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "nektar_00001_.png")
+        .expect("the picture, on the reply");
+    let size = picture["size"].as_u64().unwrap();
+    let runs: Vec<&Value> = reply["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["kind"] == "run")
+        .collect();
+    assert_eq!(runs[0]["stdout"], "skills\n", "{runs:?}");
+    assert_eq!(
+        runs[1]["stdout"],
+        format!("nektar_00001_.png\nskills\n{size}\n"),
+        "{runs:?}"
+    );
+}
+
+#[tokio::test]
 async fn the_model_finds_a_lora_of_the_workflow_s_base_model_and_switches_it_on() {
     let (nektar, comfy) =
         nektar_with_workflow_of(lora_workflow(&["FieldHush_SoloLoRA_Kr2v1"])).await;

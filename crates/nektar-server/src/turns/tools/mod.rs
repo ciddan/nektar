@@ -279,9 +279,15 @@ impl Tools {
             (SKILL_TOOL, _, _) if !skills.is_empty() => {
                 Ok(skills::use_skill(call, reply, loaded, skills, what))
             }
-            (IMAGE_TOOL, _, Some(base)) => {
+            (IMAGE_TOOL, coding, Some(base)) => {
                 let made = image::generate_image(app, call, reply, loaded, base, stop, images);
-                let (answer, made) = made.await?;
+                let (mut answer, made) = made.await?;
+                // the code that runs after it finds the pictures beside the conversation's files
+                if let Some(coding) = coding
+                    && let Some(given) = code::give_pictures(app, reply, coding, &made)
+                {
+                    answer = format!("{answer}\n\n{given}");
+                }
                 self.made.extend(made);
                 Ok(answer)
             }

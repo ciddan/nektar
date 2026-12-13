@@ -170,6 +170,34 @@ impl TurnFolder {
         &self.path
     }
 
+    /// How many of the originals `in` has: those the folder was made with, and those given
+    /// since.
+    pub fn given(&self) -> usize {
+        self.files.len()
+    }
+
+    /// Gives `in` of the turn's folder at `path`, which has the first `given` of `originals`,
+    /// the rest: files that came in the turn, such as the pictures it made. Answers the names of
+    /// all of them, as [`Sandbox::turn_folder`] would have named them.
+    pub fn give_more(
+        path: &Path,
+        given: usize,
+        originals: &[(String, PathBuf)],
+    ) -> io::Result<Vec<String>> {
+        let names = in_names(originals.iter().map(|(name, _)| name.as_str()));
+        for (name, (_, stored)) in names.iter().zip(originals).skip(given) {
+            std::fs::copy(stored, path.join("in").join(name))?;
+        }
+        Ok(names)
+    }
+
+    /// The folder has the originals named `names` in `in`: those answered by [`give_more`].
+    ///
+    /// [`give_more`]: TurnFolder::give_more
+    pub fn now_has(&mut self, names: Vec<String>) {
+        self.files = names;
+    }
+
     /// Gives `in/skills` of the turn's folder at `path` the files of the skills loaded, as they
     /// were then, in place of what it had: each a skill's name, and its files' names and where
     /// the store keeps them.

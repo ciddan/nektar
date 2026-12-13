@@ -44,6 +44,49 @@ pub(super) struct Coding {
     pub(super) runs: usize,
 }
 
+impl Coding {
+    /// A picture the turn made, `name` as the reply has it, given to the code that runs after
+    /// it beside the conversation's files. Answers where the code finds it in `/work/in`.
+    pub(super) fn picture_made(&mut self, name: &str, hash: &str, path: PathBuf) -> String {
+        let originals = &mut self.sandboxed.originals;
+        if !originals.iter().any(|o| o.hash == hash) {
+            originals.push(Attached {
+                name: name.to_owned(),
+                hash: hash.to_owned(),
+                path,
+                written: true,
+            });
+        }
+        let at = originals
+            .iter()
+            .position(|o| o.hash == hash)
+            .expect("there");
+        let names = sandbox::in_names(originals.iter().map(|o| o.name.as_str()));
+        names[at].clone()
+    }
+}
+
+/// Gives the code that runs after them the pictures `made` (their hashes) by the reply, as it
+/// names them in its files. Answers where the code finds them, as the model is told of the
+/// user's files, or nothing when none are there.
+pub(super) fn give_pictures(
+    app: &App,
+    reply: &Reply,
+    coding: &mut Coding,
+    made: &[String],
+) -> Option<String> {
+    let files = reply.field("files");
+    let names: Vec<String> = made
+        .iter()
+        .filter_map(|hash| {
+            let file = files.iter().find(|f| f["hash"] == hash.as_str())?;
+            let path = app.store.attachment_path(hash)?;
+            Some(coding.picture_made(file["name"].as_str()?, hash, path))
+        })
+        .collect();
+    (!names.is_empty()).then(|| format!("(In /work/in: {}.)", names.join(", ")))
+}
+
 /// Runs the code a call gives in the sandbox, with a step in the reply for it; the files it writes
 /// are kept in the store and named on the reply (`files`). Answers what the model is given.
 pub(super) async fn run_code(
@@ -121,28 +164,42 @@ pub(super) async fn run_code(
     answer
 }
 
-/// The turn's folder in the sandbox, made the first time with copies of the originals. Each run
-/// gives it the files of the skills loaded by then.
+/// The turn's folder in the sandbox, made the first time with copies of the originals, and given
+/// those that came since (the pictures the turn made). Each run gives it the files of the skills
+/// loaded by then.
 async fn folder<'a>(
     app: &Arc<App>,
     reply: &Reply,
     coding: &'a mut Coding,
     loaded: &[UsedSkill],
 ) -> Result<&'a TurnFolder, String> {
-    if coding.folder.is_none() {
-        let sandbox = app.sandbox.clone();
-        let turn = reply.message.id.clone();
-        let originals: Vec<(String, PathBuf)> = coding
-            .sandboxed
-            .originals
-            .iter()
-            .map(|o| (o.name.clone(), o.path.clone()))
-            .collect();
-        let made = tokio::task::spawn_blocking(move || sandbox.turn_folder(&turn, &originals))
+    let originals: Vec<(String, PathBuf)> = coding
+        .sandboxed
+        .originals
+        .iter()
+        .map(|o| (o.name.clone(), o.path.clone()))
+        .collect();
+    match &mut coding.folder {
+        None => {
+            let sandbox = app.sandbox.clone();
+            let turn = reply.message.id.clone();
+            let made = tokio::task::spawn_blocking(move || sandbox.turn_folder(&turn, &originals))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("Couldn't give the sandbox the files: {e}"))?;
+            coding.folder = Some(made);
+        }
+        Some(folder) if folder.given() < originals.len() => {
+            let (path, given) = (folder.path().to_owned(), folder.given());
+            let names = tokio::task::spawn_blocking(move || {
+                TurnFolder::give_more(&path, given, &originals)
+            })
             .await
             .map_err(|e| e.to_string())?
-            .map_err(|e| format!("Couldn't give the sandbox the files: {e}"))?;
-        coding.folder = Some(made);
+            .map_err(|e| format!("Couldn't give the sandbox the pictures made: {e}"))?;
+            folder.now_has(names);
+        }
+        Some(_) => {}
     }
     let folder = coding.folder.as_ref().expect("made");
     let skills: Vec<(String, Vec<(String, PathBuf)>)> = loaded
