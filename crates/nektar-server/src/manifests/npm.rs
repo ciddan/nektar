@@ -686,7 +686,7 @@ fn pnpm_workspace_yaml(
 
 /// Why a lockfile can't be kept, or nothing when it can: every package in it is on the
 /// registry with its hash, or a member of the workspace.
-fn check_lockfile(
+pub(crate) fn check_lockfile(
     name: &str,
     text: &str,
     origins: &Origins,
@@ -694,8 +694,8 @@ fn check_lockfile(
 ) -> Result<(), String> {
     match name {
         "package-lock.json" => check_package_lock(text, origins, members),
-        "pnpm-lock.yaml" => check_pnpm_lock(text, members),
-        "yarn.lock" => check_yarn_lock(text, members),
+        "pnpm-lock.yaml" => check_pnpm_lock(text, origins, members),
+        "yarn.lock" => check_yarn_lock(text, origins, members),
         "bun.lock" => check_bun_lock(text, origins, members),
         _ => Err("it isn't a lockfile that can be checked".to_owned()),
     }
@@ -843,7 +843,11 @@ fn pnpm_version(version: &str) -> bool {
 
 /// pnpm's: each package resolved by its integrity alone (one from elsewhere has a tarball, a
 /// repository or a folder), each importer a member, and no patches or hooks.
-pub(super) fn check_pnpm_lock(text: &str, members: &[String]) -> Result<(), String> {
+pub(super) fn check_pnpm_lock(
+    text: &str,
+    origins: &Origins,
+    members: &[String],
+) -> Result<(), String> {
     let lock: PnpmLock = yaml::read(text).map_err(|why| format!("it couldn't be read: {why}"))?;
     if lock.lockfile_version.is_none() {
         return Err("it isn't a pnpm lockfile".to_owned());
@@ -904,9 +908,26 @@ pub(super) fn check_pnpm_lock(text: &str, members: &[String]) -> Result<(), Stri
                 "{package} isn't a package on the registry with its hash"
             ));
         }
+        // its hash, and for a JSR package the tarball where npm.jsr.io keeps it, which isn't
+        // where npm's would be
         let resolution = entry.resolution.as_ref().map_or(&[][..], |r| &r.0[..]);
-        let fine =
-            resolution.len() == 1 && resolution[0].0 == "integrity" && sha512(&resolution[0].1);
+        let name = split_at_version(package).0;
+        let fine = match resolution {
+            [(key, hash)] => key == "integrity" && sha512(hash),
+            [(first, a), (second, b)] => {
+                let (hash, tarball) = match (first.as_str(), second.as_str()) {
+                    ("integrity", "tarball") => (a, b),
+                    ("tarball", "integrity") => (b, a),
+                    _ => {
+                        return Err(format!(
+                            "{package} isn't a package on the registry with its hash"
+                        ));
+                    }
+                };
+                sha512(hash) && jsr_tarball(name, tarball, origins)
+            }
+            _ => false,
+        };
         if !fine {
             return Err(format!(
                 "{package} isn't a package on the registry with its hash"
@@ -937,13 +958,37 @@ fn exact_version(version: &str) -> bool {
 }
 
 /// Whether `locator` is yarn's for a version of a package on the registry, `name@npm:1.2.3`,
-/// with no parameters after it (`::__archiveUrl=` would fetch it from elsewhere).
-fn yarn_registry_locator(locator: &str) -> bool {
+/// with no parameters after it (`::__archiveUrl=` would fetch it from elsewhere); but for a
+/// JSR package, the one parameter `__archiveUrl` of its tarball on npm.jsr.io, where it is.
+fn yarn_registry_locator(locator: &str, origins: &Origins) -> bool {
+    let (locator, archive) = match locator.split_once("::") {
+        Some((locator, params)) => match params.strip_prefix("__archiveUrl=") {
+            Some(url) if !url.contains('&') => (locator, Some(url)),
+            _ => return false,
+        },
+        None => (locator, None),
+    };
+    let name = split_at_version(locator).0;
+    plain_registry_locator(locator)
+        && archive.is_none_or(|url| {
+            let url = percent_encoding::percent_decode_str(url).decode_utf8_lossy();
+            jsr_tarball(name, &url, origins)
+        })
+}
+
+/// Whether `locator` is `name@npm:1.2.3`, and nothing after it.
+fn plain_registry_locator(locator: &str) -> bool {
     let (name, source) = split_at_version(locator);
     valid_name(name)
         && source
             .and_then(|s| s.strip_prefix("npm:"))
             .is_some_and(exact_version)
+}
+
+/// Whether `url` is the tarball of JSR package `name` (`@jsr/...`) on JSR's npm registry: no
+/// other package's may be there, nor one of these elsewhere.
+fn jsr_tarball(name: &str, url: &str, origins: &Origins) -> bool {
+    name.starts_with(JSR_SCOPE) && on_registry(Some(url), &origins.jsr_npm)
 }
 
 /// Whether `locator` is one of the patches built into yarn (of typescript, fsevents or
@@ -973,7 +1018,7 @@ fn yarn_builtin_patch(locator: &str) -> bool {
         });
     builtin
         && params_fine
-        && yarn_registry_locator(&patched)
+        && plain_registry_locator(&patched)
         && split_at_version(&patched).0 == name
 }
 
@@ -994,7 +1039,11 @@ fn yarn_1_lockfile(text: &str) -> bool {
 
 /// yarn 2 and later's: each package from the registry (`npm:`) with its checksum, a member
 /// (`workspace:`), or one of yarn's own patches.
-pub(super) fn check_yarn_lock(text: &str, members: &[String]) -> Result<(), String> {
+pub(super) fn check_yarn_lock(
+    text: &str,
+    origins: &Origins,
+    members: &[String],
+) -> Result<(), String> {
     if yarn_1_lockfile(text) {
         return Err("it is yarn 1's, which yarn 4 would write anew".to_owned());
     }
@@ -1012,7 +1061,7 @@ pub(super) fn check_yarn_lock(text: &str, members: &[String]) -> Result<(), Stri
         let fine = if let Some(path) = source.and_then(|s| s.strip_prefix("workspace:")) {
             is_member(members, path)
         } else {
-            (yarn_registry_locator(resolution) && entry.checksum.is_some())
+            (yarn_registry_locator(resolution, origins) && entry.checksum.is_some())
                 || yarn_builtin_patch(resolution)
         };
         if !fine {
@@ -1049,8 +1098,10 @@ pub(super) fn check_bun_lock(
         } else {
             let version = source.starts_with(|c: char| c.is_ascii_digit()) && valid_range(source);
             let from = entry.get(1).and_then(Value::as_str);
-            let from_registry =
-                from.is_some_and(|f| f.is_empty() || f.trim_end_matches('/') == registry);
+            // the registry's, as "" or its address; or a JSR package's tarball on npm.jsr.io
+            let from_registry = from.is_some_and(|f| {
+                f.is_empty() || f.trim_end_matches('/') == registry || jsr_tarball(name, f, origins)
+            });
             let hashed = entry.last().and_then(Value::as_str).is_some_and(sha512);
             version && from_registry && hashed
         };
@@ -1453,6 +1504,78 @@ mod tests {
             let checked = check_bun_lock(&bun(id, from), &origins(), &[]);
             assert_eq!(checked.is_ok(), kept, "{id} {from}: {checked:?}");
         }
+        assert!(
+            check_bun_lock(&bun("@jsr/std__path@1.0.8", jsr), &origins(), &[]).is_ok(),
+            "its tarball, as bun records it"
+        );
+        assert!(check_bun_lock(&bun("left-pad@1.0.8", jsr), &origins(), &[]).is_err());
+    }
+
+    #[test]
+    fn a_jsr_package_s_tarball_is_kept_in_pnpm_s_and_yarn_s_lockfiles_and_no_other() {
+        let jsr = "https://npm.jsr.io/~/11/@jsr/std__path/1.0.8.tgz";
+        let npm = "https://registry.npmjs.org/@jsr/std__path/-/std__path-1.0.8.tgz";
+        // pnpm records the tarball, as it isn't where npm's would be
+        let pnpm = |package: &str, resolution: &str| {
+            format!(
+                "lockfileVersion: '9.0'\nimporters:\n  .: {{}}\npackages:\n  \
+                 '{package}':\n    resolution: {{{resolution}}}\n"
+            )
+        };
+        let hash = "integrity: sha512-aaaaaaaaaaaaaaaaaaaaaaaa==";
+        for (package, resolution, kept) in [
+            (
+                "@jsr/std__path@1.0.8",
+                format!("{hash}, tarball: {jsr}"),
+                true,
+            ),
+            (
+                "@jsr/std__path@1.0.8",
+                format!("tarball: {jsr}, {hash}"),
+                true,
+            ),
+            ("@jsr/std__path@1.0.8", format!("tarball: {jsr}"), false),
+            (
+                "@jsr/std__path@1.0.8",
+                format!("{hash}, tarball: {npm}"),
+                false,
+            ),
+            ("left-pad@1.0.8", format!("{hash}, tarball: {jsr}"), false),
+            (
+                "@jsr/std__path@1.0.8",
+                format!("{hash}, tarball: {jsr}, x: y"),
+                false,
+            ),
+        ] {
+            let checked = check_pnpm_lock(&pnpm(package, &resolution), &origins(), &[]);
+            assert_eq!(checked.is_ok(), kept, "{package} {resolution}: {checked:?}");
+        }
+
+        // yarn its `__archiveUrl`
+        let yarn = |resolution: &str| {
+            format!(
+                "__metadata:\n  version: 8\n\n\"x@npm:^1\":\n  version: 1.0.8\n  \
+                 resolution: \"{resolution}\"\n  checksum: abc\n"
+            )
+        };
+        let archive = |name: &str, url: &str| {
+            let url: String =
+                percent_encoding::utf8_percent_encode(url, percent_encoding::NON_ALPHANUMERIC)
+                    .collect();
+            format!("{name}@npm:1.0.8::__archiveUrl={url}")
+        };
+        for (resolution, kept) in [
+            (archive("@jsr/std__path", jsr), true),
+            (
+                archive("@jsr/std__path", "https://evil.example/x.tgz"),
+                false,
+            ),
+            (archive("left-pad", jsr), false),
+            (archive("@jsr/std__path", jsr) + "&x=1", false),
+        ] {
+            let checked = check_yarn_lock(&yarn(&resolution), &origins(), &[]);
+            assert_eq!(checked.is_ok(), kept, "{resolution}: {checked:?}");
+        }
     }
 
     #[test]
@@ -1468,7 +1591,7 @@ mod tests {
             assert_eq!(rebuilt.lock, Lock::None, "{name}: {text:?}");
             assert!(!rebuilt.files.iter().any(|(n, _)| n == name));
         }
-        assert!(check_pnpm_lock("importers: {}\n", &[]).is_err());
+        assert!(check_pnpm_lock("importers: {}\n", &origins(), &[]).is_err());
     }
 
     #[test]
@@ -1476,20 +1599,27 @@ mod tests {
         let members = ["packages/a".to_owned()];
         let pnpm = "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies: {}\n  packages/a: {}\n\
                     packages:\n  left-pad@1.1.0:\n    resolution: {integrity: sha512-aaaaaaaaaaaaaaaaaaaaaaaa==}\n";
-        assert_eq!(check_pnpm_lock(pnpm, &members), Ok(()));
+        assert_eq!(check_pnpm_lock(pnpm, &origins(), &members), Ok(()));
         let tarball = pnpm.replace(
             "{integrity: sha512-aaaaaaaaaaaaaaaaaaaaaaaa==}",
             "{integrity: sha512-aaaaaaaaaaaaaaaaaaaaaaaa==, tarball: https://evil.example/x.tgz}",
         );
-        assert!(check_pnpm_lock(&tarball, &members).is_err());
+        assert!(check_pnpm_lock(&tarball, &origins(), &members).is_err());
         let git = pnpm.replace(
             "{integrity: sha512-aaaaaaaaaaaaaaaaaaaaaaaa==}",
             "{type: git, repo: https://github.com/me/x, commit: abc}",
         );
-        assert!(check_pnpm_lock(&git, &members).is_err());
-        assert!(check_pnpm_lock(&format!("{pnpm}pnpmfileChecksum: abc\n"), &members).is_err());
+        assert!(check_pnpm_lock(&git, &origins(), &members).is_err());
         assert!(
-            check_pnpm_lock(pnpm, &[]).is_err(),
+            check_pnpm_lock(
+                &format!("{pnpm}pnpmfileChecksum: abc\n"),
+                &origins(),
+                &members
+            )
+            .is_err()
+        );
+        assert!(
+            check_pnpm_lock(pnpm, &origins(), &[]).is_err(),
             "an importer that isn't a member"
         );
         // as pnpm 9 and on write it: versions in the importers, and snapshots
@@ -1503,7 +1633,7 @@ mod tests {
                     \x20 greet@2.0.0:\n    resolution: {integrity: sha512-aaaaaaaaaaaaaaaaaaaaaaaa==}\n\
                     snapshots:\n  left-pad@1.1.0: {}\n\
                     \x20 greet@2.0.0(react@18.2.0):\n    dependencies:\n      left-pad: 1.1.0\n";
-        assert_eq!(check_pnpm_lock(full, &members), Ok(()));
+        assert_eq!(check_pnpm_lock(full, &origins(), &members), Ok(()));
         for (from, to) in [
             ("version: 1.1.0\n", "version: http://evil.example/x.tgz\n"),
             ("version: 1.1.0\n", "version: file:../x\n"),
@@ -1523,7 +1653,10 @@ mod tests {
         ] {
             let changed = full.replacen(from, to, 1);
             assert_ne!(changed, full, "{to}");
-            assert!(check_pnpm_lock(&changed, &members).is_err(), "{to}");
+            assert!(
+                check_pnpm_lock(&changed, &origins(), &members).is_err(),
+                "{to}"
+            );
         }
     }
 
@@ -1535,14 +1668,14 @@ mod tests {
                     \x20 checksum: 10c0/abc\n  languageName: node\n  linkType: hard\n\n\
                     \"typescript@patch:typescript@npm%3A^5#optional!builtin<compat/typescript>\":\n\
                     \x20 version: 5.6.0\n  resolution: \"typescript@patch:typescript@npm%3A5.6.0#optional!builtin<compat/typescript>::version=5.6.0&hash=abc\"\n";
-        assert_eq!(check_yarn_lock(yarn, &[]), Ok(()));
+        assert_eq!(check_yarn_lock(yarn, &origins(), &[]), Ok(()));
         let git = yarn.replace(
             "\"left-pad@npm:1.1.0\"",
             "\"left-pad@https://github.com/me/x.git#commit=abc\"",
         );
-        assert!(check_yarn_lock(&git, &[]).is_err());
+        assert!(check_yarn_lock(&git, &origins(), &[]).is_err());
         let patched = yarn.replace("#optional!builtin<compat/typescript>::", "#./my.patch::");
-        assert!(check_yarn_lock(&patched, &[]).is_err());
+        assert!(check_yarn_lock(&patched, &origins(), &[]).is_err());
         // a registry version fetched from elsewhere, and a builtin patch on what isn't one
         for (from, to) in [
             (
@@ -1560,7 +1693,7 @@ mod tests {
         ] {
             let changed = yarn.replace(from, to);
             assert_ne!(changed, yarn, "{to}");
-            assert!(check_yarn_lock(&changed, &[]).is_err(), "{to}");
+            assert!(check_yarn_lock(&changed, &origins(), &[]).is_err(), "{to}");
         }
         // yarn 1's however its comments put it
         for header in [
@@ -1568,13 +1701,14 @@ mod tests {
             "#  yarn  lockfile  v1\r\n",
         ] {
             assert!(
-                check_yarn_lock(&format!("{header}{yarn}"), &[]).is_err(),
+                check_yarn_lock(&format!("{header}{yarn}"), &origins(), &[]).is_err(),
                 "{header}"
             );
         }
         assert!(
             check_yarn_lock(
                 "# yarn lockfile v1\n\nleft-pad@^1:\n  version \"1.1.0\"\n",
+                &origins(),
                 &[]
             )
             .is_err()

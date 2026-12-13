@@ -12,7 +12,8 @@
 #   /npm/<name>                    a package's versions, as registry.npmjs.org gives them
 #   /npm/<name>/-/<file>.tgz       a version's tarball
 #   /jsr/@<scope>/<name>/...       a JSR package: meta.json, <version>_meta.json, its files
-#   /jsr-npm/@jsr/<name>[/-/...]   a JSR package as npm's, as npm.jsr.io gives it
+#   /jsr-npm/@jsr/<name>           a JSR package as npm's, as npm.jsr.io gives it, its
+#   /jsr-npm/~/11/@jsr/<name>/<version>.tgz   tarballs where npm.jsr.io has them
 #   /pypi/simple/<name>/           a project's files, as pypi.org/simple lists them (PEP 503)
 #   /pypi/files/<file>             a wheel or an sdist
 #
@@ -198,6 +199,13 @@ class Registry(http.server.BaseHTTPRequestHandler):
 
     def npm(self, path, registry):
         """npm's packages under /npm/, and the `@jsr/` scope's alone under /jsr-npm/."""
+        if registry == "jsr-npm" and path.startswith("~/11/@jsr/") and path.endswith(".tgz"):
+            # npm.jsr.io's own place for a tarball, not npm's `<name>/-/<file>`
+            name, version = path[len("~/11/"):-len(".tgz")].rsplit("/", 1)
+            file = f"{name.split('/')[-1]}-{version}.tgz"
+            if (name, file) in TARBALLS:
+                return self.send(TARBALLS[(name, file)])
+            return self.send({"error": "not found"}, status=404)
         if path.startswith("@jsr/") != (registry == "jsr-npm"):
             return self.send({"error": "not found"}, status=404)
         if "/-/" in path:
@@ -216,7 +224,10 @@ class Registry(http.server.BaseHTTPRequestHandler):
                               **{version: published for version in versions}}}
         for version, info in versions.items():
             entry = {k: v for k, v in info.items() if k not in ("file", "integrity", "shasum")}
-            entry["dist"] = {"tarball": f"{self.base_of(path)}/{registry}/{path}/-/{info['file']}",
+            tarball = (f"{self.base()}/jsr-npm/~/11/{path}/{version}.tgz"
+                       if registry == "jsr-npm"
+                       else f"{self.base_of(path)}/npm/{path}/-/{info['file']}")
+            entry["dist"] = {"tarball": tarball,
                              "integrity": info["integrity"], "shasum": info["shasum"]}
             packument["versions"][version] = entry
         self.send(packument)

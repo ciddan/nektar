@@ -1157,6 +1157,21 @@ pub(crate) mod tests {
                 out.join("node_modules/@nektar/hello/mod.js").is_file(),
                 "{installer:?}"
             );
+            // the lockfile it wrote, with JSR's tarballs where they are, is one that is kept
+            let lockfile = match installer {
+                Installer::Npm => "package-lock.json",
+                Installer::Pnpm => "pnpm-lock.yaml",
+                Installer::Yarn => "yarn.lock",
+                _ => "bun.lock",
+            };
+            let lock = fs::read_to_string(out.join(lockfile)).unwrap();
+            println!("{installer:?}:\n{lock}");
+            let origins = crate::manifests::Origins::of(&fetcher.registries);
+            assert_eq!(
+                crate::manifests::npm::check_lockfile(lockfile, &lock, &origins, &[]),
+                Ok(()),
+                "{installer:?}:\n{lock}"
+            );
         }
     }
 
