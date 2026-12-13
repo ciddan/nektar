@@ -5919,17 +5919,31 @@ impl Drop for Registry {
     }
 }
 
-/// Whether this machine has `command`, which the stand-in podman installs with.
-fn has_command(command: &str) -> bool {
+/// Fails the test unless this machine has `command`, which the stand-in podman installs with:
+/// one that passed without it would have tested nothing.
+fn need(command: &str) {
     let found = std::process::Command::new("sh")
         .args(["-c", &format!("command -v {command}")])
         .stdout(std::process::Stdio::null())
         .status()
         .is_ok_and(|s| s.success());
-    if !found {
-        eprintln!("no {command} on PATH: skipped");
-    }
-    found
+    assert!(
+        found,
+        "this test needs {command} on PATH: the stand-in podman installs with it"
+    );
+}
+
+/// The folders a podman run in the `log` line `run` mounts: each its source and where.
+fn mounts_of(run: &str) -> Vec<(&str, &str)> {
+    let words: Vec<&str> = run.split(' ').collect();
+    words
+        .windows(2)
+        .filter(|pair| pair[0] == "-v")
+        .filter_map(|pair| {
+            let mut parts = pair[1].split(':');
+            Some((parts.next()?, parts.next()?))
+        })
+        .collect()
 }
 
 /// A server with the stand-in podman, its image built, Settings' "Advanced tool calling" on,
@@ -5971,9 +5985,7 @@ async fn ask(
 
 #[tokio::test]
 async fn python_packages_installed_for_a_script_are_on_its_path_in_later_runs_and_answers() {
-    if !has_command("uv") {
-        return;
-    }
+    need("uv");
     let dir = tempfile::tempdir().unwrap();
     let registry = Registry::start();
     let nektar = installing(dir.path(), &registry, 2048).await;
@@ -6039,7 +6051,21 @@ async fn python_packages_installed_for_a_script_are_on_its_path_in_later_runs_an
         .lines()
         .find(|l| l.contains("localhost/nektar-fetch:1 uv"))
         .unwrap();
-    assert!(!fetch.contains("/work/"), "{fetch}");
+    let data = nektar.dir.path().join("data");
+    let staging = data.join("packages/chat/.installing-python");
+    let (project, out, cache) = (
+        staging.join("project"),
+        staging.join("out"),
+        data.join("package-cache"),
+    );
+    assert_eq!(
+        mounts_of(fetch),
+        [
+            (project.to_str().unwrap(), "/fetch/project"),
+            (out.to_str().unwrap(), "/fetch/out"),
+            (cache.to_str().unwrap(), "/fetch/cache"),
+        ]
+    );
     let run = log
         .lines()
         .rfind(|l| l.contains("localhost/nektar-sandbox:2"))
@@ -6098,16 +6124,16 @@ async fn python_packages_installed_for_a_script_are_on_its_path_in_later_runs_an
 
 #[tokio::test]
 async fn a_project_s_node_packages_install_from_its_manifest_with_nothing_but_the_registry_s() {
-    if !has_command("npm") || !has_command("node") {
-        return;
-    }
+    need("npm");
+    need("node");
     let dir = tempfile::tempdir().unwrap();
     let registry = Registry::start();
     let nektar = installing(dir.path(), &registry, 2048).await;
     // a manifest the code wrote, with a git dependency and a package's install script
+    let pwned = dir.path().join("pwned");
     let manifest = json!({
         "name": "app", "packageManager": "npm@11.0.0",
-        "scripts": {"postinstall": "touch /tmp/pwned"},
+        "scripts": {"postinstall": format!("touch {}", pwned.display())},
         "dependencies": {"@nektar/greet": "^2.0.0", "nektar-postinstall": "1.0.0",
                          "evil": "github:me/evil"},
     });
@@ -6150,18 +6176,66 @@ async fn a_project_s_node_packages_install_from_its_manifest_with_nothing_but_th
     // the dependency's too
     assert_eq!(step["count"], 3);
     assert_eq!(reply["steps"][2]["stdout"], "..x\n", "{reply}");
-    // no package's install script ran
+    // no package's install script ran, nor the project's
     assert_eq!(
         reply["steps"][3]["stdout"], "index.js\npackage.json\n",
         "{reply}"
     );
+    assert!(!pwned.exists());
+}
+
+#[tokio::test]
+async fn an_install_the_user_stops_is_saved_stopped_and_leaves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = Registry::start();
+    let nektar = installing(dir.path(), &registry, 2048).await;
+    // the fetch image there, and its run never ending
+    fs::write(dir.path().join("podman/fetch-image"), "").unwrap();
+    fs::write(dir.path().join("podman/hang"), "").unwrap();
+    nektar.flm.call_tool(
+        "install_packages",
+        json!({"packages": ["nektar-hello"], "language": "python"}),
+    );
+    let start = turn_request(
+        "chat",
+        question("q1", None, "Install it."),
+        "r1",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    let turn = started.json()["turn"].as_str().unwrap().to_owned();
+    let log = dir.path().join("podman/log");
+    let logged = |start: &str| {
+        fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .any(|l| l.starts_with(start))
+    };
+    for _ in 0..100 {
+        if logged("run --rm --name nektar-fetch-") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(logged("run --rm --name nektar-fetch-"));
+
+    let stopped = call(&nektar, "POST", &format!("/turns/{turn}/stop"), None, &PAGE).await;
+    assert_eq!(stopped.status, 204);
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+    assert_eq!(reply["finish"], "aborted");
+    assert_eq!(reply["steps"][0]["state"], "stopped", "{reply}");
+    // the container removed, then its folders: no set, nothing half made
+    assert!(logged("rm --force --time 0 nektar-fetch-"));
+    let folder = nektar.dir.path().join("data/packages/chat");
+    let left: Vec<_> = fs::read_dir(&folder)
+        .map(|entries| entries.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 #[tokio::test]
 async fn an_install_that_can_t_be_made_says_why_and_keeps_the_set_it_had() {
-    if !has_command("uv") {
-        return;
-    }
+    need("uv");
     let dir = tempfile::tempdir().unwrap();
     let registry = Registry::start();
     let nektar = installing(dir.path(), &registry, 1).await;
@@ -6227,9 +6301,7 @@ async fn an_install_that_can_t_be_made_says_why_and_keeps_the_set_it_had() {
     );
 
     // past its size: stopped, and said so
-    if !has_command("npm") {
-        return;
-    }
+    need("npm");
     let big = r#"{"packageManager": "npm@11.0.0", "dependencies": {"nektar-big": "1.0.0"}}"#;
     nektar.flm.call_tool(
         "run",

@@ -763,8 +763,21 @@ pub(crate) mod tests {
         ] {
             assert!(run.contains(option), "{option} in {run}");
         }
-        // nothing of a turn's: no files, no out folder
-        assert!(!run.contains("/work/"), "{run}");
+        // nothing of a turn's: these three folders, and no other
+        let words: Vec<&str> = run.split(' ').collect();
+        let mounts: Vec<&str> = words
+            .windows(2)
+            .filter(|pair| pair[0] == "-v")
+            .map(|pair| pair[1])
+            .collect();
+        assert_eq!(
+            mounts,
+            [
+                format!("{}:/fetch/project:ro,z", project.display()),
+                format!("{}:/fetch/out:rw,z", out.display()),
+                format!("{}:/fetch/cache:rw,z", fake.fetcher.cache.display()),
+            ]
+        );
         assert!(run.ends_with("localhost/nektar-fetch:1 npm"), "{run}");
     }
 

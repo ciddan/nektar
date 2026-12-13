@@ -49,6 +49,10 @@ jobs:
         with:
           node-version: 26
 
+      # uv: the stand-in podman installs Python packages with it in the Rust and browser tests,
+      # which fail without it
+      - uses: astral-sh/setup-uv@v10
+
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - uses: Swatinem/rust-cache@v2
