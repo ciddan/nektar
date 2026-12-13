@@ -1,6 +1,7 @@
 <script lang="ts">
   import BranchSwitch from './BranchSwitch.svelte'
   import { answeringHere, chat, continueReply, regenerate } from './chat.svelte'
+  import { PICTURE_TYPES } from './chat-files'
   import CopyButton from './CopyButton.svelte'
   import DeleteMessage from './DeleteMessage.svelte'
   import EditedMark from './EditedMark.svelte'
@@ -45,13 +46,12 @@
   let editing = $state(false)
 
   // the files the code it ran wrote: pictures are shown too
-  const PICTURES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/svg+xml']
-  const pictures = $derived((msg.files ?? []).filter((f) => PICTURES.includes(f.mime)))
+  const pictures = $derived((msg.files ?? []).filter((f) => PICTURE_TYPES.includes(f.mime)))
   /** the picture shown large, by its place among them */
   let enlarged = $state<number | null>(null)
 </script>
 
-<div class="msg-asst" class:live={streaming}>
+<div class="msg-asst" id="msg-{msg.id}" class:live={streaming}>
   {#if msg.reasoning}
     <Reasoning {msg} {streaming} />
   {/if}
@@ -148,7 +148,7 @@
       {/if}
       <div class="outchips">
         {#each msg.files as f (f.hash)}
-          <button class="outchip" title="Save {f.name} ({byteSize(f.size)})" onclick={() => saveOriginal(f)}
+          <button class="outchip" data-attachment={f.hash} title="Save {f.name} ({byteSize(f.size)})" onclick={() => saveOriginal(f)}
             ><Icon name="download" size="xs" /><span>{f.name}</span><small>{byteSize(f.size)}</small></button
           >
         {/each}

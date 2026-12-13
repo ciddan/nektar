@@ -10,6 +10,8 @@
   import ConversationTitle from './ConversationTitle.svelte'
   import { store } from './convs.svelte'
   import ExportMenu from './ExportMenu.svelte'
+  import { filesRailShown, openChatFileCount, toggleFilesRail } from './files-rail.svelte'
+  import FilesSheet from './FilesSheet.svelte'
   import Icon from './Icon.svelte'
   import ModelMenu from './ModelMenu.svelte'
   import PromptPicker from './PromptPicker.svelte'
@@ -23,6 +25,9 @@
   let menuOpen = $state(false)
   /** the chat's settings sheet, on a phone */
   let sheetOpen = $state(false)
+  /** the chat's files, in a sheet, on a phone */
+  let filesOpen = $state(false)
+  const fileCount = $derived(openChatFileCount())
 
   // a conversation with something in it can be renamed and exported
   const conv = $derived(route.view === 'chat' && store.cur?.messages.length ? store.cur : null)
@@ -51,7 +56,10 @@
 
   // the sheet belongs to its conversation, and to a phone's width
   $effect(() => {
-    if (!conv || !viewport.narrow) sheetOpen = false
+    if (!conv || !viewport.narrow) {
+      sheetOpen = false
+      filesOpen = false
+    }
   })
 
   // while a reply streams the counts tick every quarter second; after it, the last turn's stats
@@ -107,6 +115,16 @@
   {/if}
   <span class="top__spacer"></span>
   {#if viewport.narrow}
+    {#if conv}
+      <button
+        class="files-btn"
+        aria-label="Files in this chat: {fileCount}"
+        aria-haspopup="dialog"
+        aria-expanded={filesOpen}
+        title="Files in this chat"
+        onclick={() => (filesOpen = true)}><Icon name="files" size="sm" />{fileCount}</button
+      >
+    {/if}
     {#if conv && use}
       <button
         class="chat-settings"
@@ -145,10 +163,22 @@
     {/if}
     <span class="pill" data-s={pill.s}><i></i><span>{pill.text}</span></span>
     <span class="top__meta chat-only">{@render stats()}</span>
+    {#if conv}
+      <button
+        class="chip files-btn"
+        aria-label="Files in this chat: {fileCount}"
+        aria-pressed={filesRailShown()}
+        title="Files in this chat"
+        onclick={toggleFilesRail}><Icon name="files" size="sm" /><b>{fileCount}</b></button
+      >
+    {/if}
   {/if}
 </header>
 {#if sheetOpen && conv}
   <ChatSheet {conv} {stats} onclose={() => (sheetOpen = false)} />
+{/if}
+{#if filesOpen && conv}
+  <FilesSheet onclose={() => (filesOpen = false)} />
 {/if}
 
 <style>
@@ -325,7 +355,7 @@
   .top--phone :global(.rename) {
     flex: 1;
   }
-  .top--phone:has(:global(.rename)) :is(.btn-icon, .dot, .top__spacer, .chat-settings) {
+  .top--phone:has(:global(.rename)) :is(.btn-icon, .dot, .top__spacer, .chat-settings, .files-btn) {
     display: none;
   }
   .dot {
@@ -345,6 +375,31 @@
     background: var(--surface);
     color: var(--ink-muted);
     cursor: pointer;
+  }
+  /* the chat's files: a sheet's button on a phone, the rail's chip beside the stats */
+  .top--phone .files-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 40px;
+    flex: none;
+    padding: 0 11px;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: var(--surface);
+    color: var(--ink-soft);
+    font-size: 13px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+  }
+  .files-btn b {
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .files-btn[aria-pressed='true'] {
+    background: var(--surface-2);
+    color: var(--accent-text);
   }
   .chat-settings.full {
     color: var(--warn-text);

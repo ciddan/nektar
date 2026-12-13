@@ -7,6 +7,8 @@
   --dur: 160ms;
   --nav-w: 272px;
   --rail: 62px;
+  /* the files rail beside a chat (FilesRail.svelte) */
+  --files-w: 320px;
   /* code highlighting (highlight.ts): code blocks are dark in both themes, so one set serves
      both; each is 5.5:1 or more against either theme's --code-bg, comments the quietest */
   --hl-keyword: #b3b1ff;

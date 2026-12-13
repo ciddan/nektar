@@ -3,6 +3,8 @@
   import { chat } from './lib/chat.svelte'
   import { newConv, refreshConversations, store } from './lib/convs.svelte'
   import { refresh } from './lib/engine.svelte'
+  import FilesRail from './lib/FilesRail.svelte'
+  import { filesRailShown } from './lib/files-rail.svelte'
   import { loadServe } from './lib/flm-serve.svelte'
   import { resumePull } from './lib/model-library.svelte'
   import Rail from './lib/Rail.svelte'
@@ -89,6 +91,7 @@
   data-nav={navOpen ? 'open' : 'closed'}
   data-chat={store.cur?.messages.length || shownQueue().length ? 'on' : 'off'}
   data-preview={preview.open && route.view === 'chat' ? 'open' : 'closed'}
+  data-files={filesRailShown() ? 'open' : 'closed'}
   data-view={route.view}
   data-mode="text"
 >
@@ -122,7 +125,12 @@
       <section class="view is-active"><Settings /></section>
     {/if}
   </main>
-  <PreviewPanel />
+  <!-- the side panel's column: the chat's files, or a web page from a reply -->
+  {#if filesRailShown()}
+    <FilesRail />
+  {:else}
+    <PreviewPanel />
+  {/if}
 </div>
 
 <style>
@@ -143,6 +151,12 @@
   }
   .app[data-nav='open'][data-preview='open'] {
     grid-template-columns: var(--rail) var(--nav-w) minmax(0, 1fr) minmax(420px, 42%);
+  }
+  .app[data-files='open'] {
+    grid-template-columns: var(--rail) 0 minmax(0, 1fr) var(--files-w);
+  }
+  .app[data-nav='open'][data-files='open'] {
+    grid-template-columns: var(--rail) var(--nav-w) minmax(0, 1fr) var(--files-w);
   }
   @media (max-width: 900px) {
     .app[data-preview='open'] {

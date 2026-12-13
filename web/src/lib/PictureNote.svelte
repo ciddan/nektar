@@ -42,7 +42,7 @@
   }
 </script>
 
-<div class="note is-{note.state}" role="note">
+<div class="note is-{note.state}" id="msg-{note.id}" role="note">
   <p class="note__line">
     <Icon name={note.state === 'ok' ? 'image' : 'x'} size="sm" />
     <span>{said}{when ? ` · asked for at ${when}` : ''}</span>

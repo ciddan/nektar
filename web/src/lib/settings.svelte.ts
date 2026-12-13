@@ -1,4 +1,5 @@
 // Page preferences shared by the desktop app and local browsers.
+import type { Order } from './chat-files'
 import { getSettings, putSettings } from './store-api'
 import { queueWrite } from './store-writes.svelte'
 
@@ -28,6 +29,10 @@ export interface Settings {
   advancedTools: boolean
   /** a turn summarizes the older messages first when the context is too full */
   autoCompact: boolean
+  /** the files rail beside a chat open (FilesRail.svelte) */
+  filesRail: boolean
+  /** the order of the chat's files, in the rail and on a phone's sheet */
+  filesOrder: Order
 }
 
 const DEFAULTS: Settings = {
@@ -44,6 +49,8 @@ const DEFAULTS: Settings = {
   modelsRunner: 'flm',
   advancedTools: false,
   autoCompact: true,
+  filesRail: false,
+  filesOrder: 'newest',
 }
 
 export const settings: Settings = $state({ ...DEFAULTS })
@@ -54,6 +61,8 @@ export async function loadSettings() {
     theme: stored.theme === 'light' ? 'light' : 'dark',
     monitorTab: stored.monitorTab === 'profiling' ? 'profiling' : 'overview',
     modelsRunner: stored.modelsRunner === 'llama' ? 'llama' : 'flm',
+    filesRail: stored.filesRail === true,
+    filesOrder: stored.filesOrder === 'oldest' ? 'oldest' : 'newest',
   })
   document.documentElement.dataset.theme = settings.theme
 }

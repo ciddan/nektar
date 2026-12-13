@@ -40,8 +40,10 @@
 
 <svelte:window
   onkeydowncapture={(event) => {
-    // before the page's own Escape, which would stop a reply
+    // before the page's own Escape, which would stop a reply; a dialog over the sheet (a picture
+    // shown large) closes first
     if (event.key !== 'Escape') return
+    if (event.target instanceof Element && event.target.closest('dialog[open]')) return
     event.preventDefault()
     onclose()
   }}

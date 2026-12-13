@@ -41,7 +41,7 @@
   const otherFiles = $derived(msg.files?.filter((f) => !msg.docs?.some((d) => d.name === f.name)) ?? [])
 </script>
 
-<div class="turn-user">
+<div class="turn-user" id="msg-{msg.id}">
   <div class="msg-user" class:msg-user--editing={editing}>
     {#if msg.docs?.length || msg.files?.length}
       <div class="msgdocs">
@@ -96,6 +96,7 @@
 {#snippet savable(file: StoredFile, detail: string)}
   <button
     class="msgdoc msgdoc--save"
+    data-attachment={file.hash}
     title="Save {file.name} as it was attached ({byteSize(file.size)})"
     onclick={() => saveOriginal(file)}><Icon name="download" size="xs" />{file.name}{detail}</button
   >
