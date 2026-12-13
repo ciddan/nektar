@@ -11,6 +11,7 @@ import type { UsedSkill } from './skills.svelte'
 import { SvelteMap, SvelteSet } from 'svelte/reactivity'
 import type { Source } from './markdown'
 import { forgetDraft } from './drafts.svelte'
+import { RequestError } from './http'
 import { findPrompt } from './prompts.svelte'
 import { settings } from './settings.svelte'
 import {
@@ -296,8 +297,11 @@ export async function openConv(id: string) {
       store.cur = conv
       store.error = ''
     }
-  } catch {
-    if (request === openRequest) store.error = 'Couldn’t open the conversation.'
+  } catch (error) {
+    if (request !== openRequest) return
+    // one deleted, or never saved, as an old address may name: a new chat in its place
+    if (error instanceof RequestError && (error.status === 404 || error.status === 400)) newConv()
+    else store.error = 'Couldn’t open the conversation.'
   } finally {
     if (request === openRequest) store.loading = false
   }

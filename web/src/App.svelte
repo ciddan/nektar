@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import { chat } from './lib/chat.svelte'
   import { newConv, refreshConversations, store } from './lib/convs.svelte'
   import { refresh } from './lib/engine.svelte'
@@ -8,9 +8,10 @@
   import Rail from './lib/Rail.svelte'
   import PreviewPanel from './lib/PreviewPanel.svelte'
   import { closePreview, preview } from './lib/preview.svelte'
-  import { route } from './lib/router.svelte'
+  import { followAddress, route, showChatInAddress, startNewChat } from './lib/router.svelte'
   import { flushWrites, saveErrors } from './lib/store-writes.svelte'
   import Sidebar from './lib/Sidebar.svelte'
+  import { mascotAct } from './lib/mascot/mascot'
   import Sprite from './lib/Sprite.svelte'
   import TopBar from './lib/TopBar.svelte'
   import { viewport } from './lib/viewport.svelte'
@@ -34,12 +35,27 @@
   })
 
   if (!store.cur) newConv()
+  // the address may name a conversation: a page opened again shows the one it showed
+  followAddress()
+  $effect(showChatInAddress)
 
   // a page belongs to its conversation: another one closes the panel
   $effect(() => {
     void store.cur?.id
     closePreview()
   })
+
+  /** Ctrl+Shift+O (⌘⇧O on a Mac) starts a new chat, ready to write in, from anywhere. */
+  async function newChatOnShortcut(event: KeyboardEvent) {
+    const modifier = event.ctrlKey || event.metaKey
+    if (!modifier || !event.shiftKey || event.altKey || event.key.toLowerCase() !== 'o') return
+    event.preventDefault()
+    if (event.repeat) return
+    startNewChat()
+    mascotAct('flap')
+    await tick()
+    document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus()
+  }
 
   onMount(() => {
     refresh()
@@ -56,6 +72,7 @@
 <svelte:window
   onfocus={() => void refreshConversations()}
   onpagehide={flushWrites}
+  onkeydown={newChatOnShortcut}
   onkeydowncapture={(event) => {
     // on a phone, the drawer closes before the page's own Escape would stop a reply
     if (event.key !== 'Escape' || !viewport.narrow || !navOpen) return

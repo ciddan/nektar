@@ -1,12 +1,12 @@
 <script lang="ts">
   import { mascotAct } from './mascot/mascot'
   import { chat } from './chat.svelte'
-  import { addConversation, deleteConv, newConv, openConv, refreshConversations, shownConversations, store, type ConvSummary } from './convs.svelte'
+  import { addConversation, deleteConv, openConv, refreshConversations, shownConversations, store, type ConvSummary } from './convs.svelte'
   import { hasDraft } from './drafts.svelte'
   import { jobsIn } from './jobs.svelte'
   import Icon from './Icon.svelte'
   import { ImportError, importJson } from './import'
-  import { go } from './router.svelte'
+  import { go, startNewChat } from './router.svelte'
   import { settings } from './settings.svelte'
 
   let { onclose }: { onclose: () => void } = $props()
@@ -96,8 +96,7 @@
   }
 
   function startNew() {
-    newConv()
-    go('chat')
+    startNewChat()
     mascotAct('flap')
   }
 </script>
@@ -108,7 +107,7 @@
     <button class="btn-icon" title="Close" onclick={onclose}><Icon name="panel" /></button>
   </div>
   <div class="nav__scroll">
-    <button class="nav-new" onclick={startNew}><Icon name="plus-c" />New chat</button>
+    <button class="nav-new" title="Ctrl+Shift+O" onclick={startNew}><Icon name="plus-c" />New chat</button>
     <label class="navsearch">
       <Icon name="search" size="sm" />
       <input placeholder="Search conversations" bind:value={query} />

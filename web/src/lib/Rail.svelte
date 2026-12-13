@@ -17,7 +17,16 @@
 </script>
 
 <nav class="rail" aria-label="Sections">
-  <a class="rail__logo" href="#chat" title="Nektar"><PoseCanvas pose="stand" scale={2} /></a>
+  <!-- back to the chat, with its conversation: a bare #chat would start a new one -->
+  <a
+    class="rail__logo"
+    href="#chat"
+    title="Nektar"
+    onclick={(event) => {
+      event.preventDefault()
+      go('chat')
+    }}><PoseCanvas pose="stand" scale={2} /></a
+  >
   {#each items as item (item.view)}
     <button
       class="railbtn"
