@@ -10,9 +10,11 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
+use serde::Deserialize;
+use serde::de::IgnoredAny;
 use serde_json::{Map, Value, json};
 
-use super::yaml::{self, Yaml};
+use super::yaml::{self, Entries};
 use super::{Dropped, Lock, Origins, Rebuilt, members, read_file};
 use crate::fetch::Installer;
 
@@ -357,19 +359,44 @@ fn workspace_patterns(manifest: &Value) -> Vec<String> {
         .collect()
 }
 
-/// A YAML value as JSON, its scalars strings: how pnpm-workspace.yaml's catalogs and overrides
-/// are filtered, as package.json's are.
-fn yaml_to_json(value: &Yaml) -> Value {
-    match value {
-        Yaml::Null => Value::Null,
-        Yaml::Str(text) => json!(text),
-        Yaml::Seq(items) => Value::Array(items.iter().map(yaml_to_json).collect()),
-        Yaml::Map(entries) => Value::Object(
-            entries
+/// pnpm-workspace.yaml, as much of it as is read: its members' folders, and its catalogs and
+/// overrides.
+#[derive(Deserialize)]
+struct PnpmWorkspace {
+    // each an Option, as `packages:` with nothing after it is null
+    packages: Option<Vec<String>>,
+    catalog: Option<Entries<String>>,
+    catalogs: Option<Entries<Entries<String>>>,
+    overrides: Option<Entries<String>>,
+}
+
+impl PnpmWorkspace {
+    /// Its catalogs and overrides as JSON, to be filtered as package.json's are.
+    fn to_json(&self) -> Value {
+        let object = |entries: &Entries<String>| {
+            Value::Object(
+                entries
+                    .0
+                    .iter()
+                    .map(|(name, spec)| (name.clone(), json!(spec)))
+                    .collect(),
+            )
+        };
+        let mut json = Map::new();
+        if let Some(catalog) = &self.catalog {
+            json.insert("catalog".into(), object(catalog));
+        }
+        if let Some(catalogs) = &self.catalogs {
+            let catalogs = catalogs
+                .0
                 .iter()
-                .map(|(k, v)| (k.clone(), yaml_to_json(v)))
-                .collect(),
-        ),
+                .map(|(name, catalog)| (name.clone(), object(catalog)));
+            json.insert("catalogs".into(), Value::Object(catalogs.collect()));
+        }
+        if let Some(overrides) = &self.overrides {
+            json.insert("overrides".into(), object(overrides));
+        }
+        Value::Object(json)
     }
 }
 
@@ -390,8 +417,8 @@ fn find_workspace(
 ) -> Result<Found, String> {
     let pnpm_workspace = match read_file(&project.join("pnpm-workspace.yaml"))? {
         None => None,
-        Some(text) => match yaml::parse(&text) {
-            Ok(yaml) => Some(yaml),
+        Some(text) => match yaml::read::<PnpmWorkspace>(&text) {
+            Ok(workspace) => Some(workspace),
             Err(why) => {
                 dropped.push(Dropped::new(
                     "pnpm-workspace.yaml",
@@ -402,15 +429,8 @@ fn find_workspace(
         },
     };
     let mut patterns = workspace_patterns(root);
-    if let Some(yaml) = &pnpm_workspace {
-        patterns.extend(
-            yaml.get("packages")
-                .map(Yaml::items)
-                .unwrap_or_default()
-                .iter()
-                .filter_map(Yaml::as_str)
-                .map(str::to_owned),
-        );
+    if let Some(pnpm) = &pnpm_workspace {
+        patterns.extend(pnpm.packages.iter().flatten().cloned());
     }
     let (member_dirs, more) = members(project, &patterns, "package.json");
     dropped.extend(more);
@@ -433,8 +453,7 @@ fn find_workspace(
     };
     let pnpm_workspace = pnpm_workspace
         .as_ref()
-        .map(yaml_to_json)
-        .unwrap_or(Value::Null);
+        .map_or(Value::Null, PnpmWorkspace::to_json);
     for source in [&pnpm_workspace, root, &root["workspaces"]] {
         if source["catalog"].is_object() {
             let (kept, more) = filter_catalog("catalog", &source["catalog"]);
@@ -731,32 +750,48 @@ fn sha512(integrity: &str) -> bool {
         .any(|h| h.starts_with("sha512-") && h.len() > 20)
 }
 
+/// pnpm-lock.yaml, as much of it as is checked.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PnpmLock {
+    patched_dependencies: Option<IgnoredAny>,
+    pnpmfile_checksum: Option<IgnoredAny>,
+    package_extensions_checksum: Option<IgnoredAny>,
+    importers: Option<Entries<IgnoredAny>>,
+    packages: Option<Entries<PnpmPackage>>,
+}
+
+#[derive(Deserialize)]
+struct PnpmPackage {
+    /// how it was resolved: `integrity` alone for a package from the registry
+    resolution: Option<Entries<String>>,
+}
+
 /// pnpm's: each package resolved by its integrity alone (one from elsewhere has a tarball, a
 /// repository or a folder), each importer a member, and no patches or hooks.
 pub(super) fn check_pnpm_lock(text: &str, members: &[String]) -> Result<(), String> {
-    let lock = yaml::parse(text).map_err(|why| format!("it couldn't be read: {why}"))?;
-    for key in [
-        "patchedDependencies",
-        "pnpmfileChecksum",
-        "packageExtensionsChecksum",
+    let lock: PnpmLock = yaml::read(text).map_err(|why| format!("it couldn't be read: {why}"))?;
+    for (key, recorded) in [
+        ("patchedDependencies", &lock.patched_dependencies),
+        ("pnpmfileChecksum", &lock.pnpmfile_checksum),
+        (
+            "packageExtensionsChecksum",
+            &lock.package_extensions_checksum,
+        ),
     ] {
-        if lock.get(key).is_some() {
+        if recorded.is_some() {
             return Err(format!("it records {key}, which the install isn't given"));
         }
     }
-    for (importer, _) in lock.get("importers").map(Yaml::entries).unwrap_or_default() {
+    for (importer, _) in lock.importers.iter().flat_map(|i| &i.0) {
         if !is_member(members, importer) {
             return Err(format!("{importer} isn't a member of the workspace"));
         }
     }
-    for (package, entry) in lock.get("packages").map(Yaml::entries).unwrap_or_default() {
-        let resolution = entry
-            .get("resolution")
-            .map(Yaml::entries)
-            .unwrap_or_default();
-        let fine = resolution.len() == 1
-            && resolution[0].0 == "integrity"
-            && resolution[0].1.as_str().is_some_and(sha512);
+    for (package, entry) in lock.packages.iter().flat_map(|p| &p.0) {
+        let resolution = entry.resolution.as_ref().map_or(&[][..], |r| &r.0[..]);
+        let fine =
+            resolution.len() == 1 && resolution[0].0 == "integrity" && sha512(&resolution[0].1);
         if !fine {
             return Err(format!(
                 "{package} isn't a package on the registry with its hash"
@@ -766,28 +801,33 @@ pub(super) fn check_pnpm_lock(text: &str, members: &[String]) -> Result<(), Stri
     Ok(())
 }
 
+/// An entry of yarn.lock, as much of it as is checked: none of `__metadata`'s.
+#[derive(Deserialize)]
+struct YarnEntry {
+    /// where it comes from, `name@npm:1.2.3` for the registry
+    resolution: Option<String>,
+    checksum: Option<IgnoredAny>,
+}
+
 /// yarn 2 and later's: each package from the registry (`npm:`) with its checksum, a member
 /// (`workspace:`), or one of yarn's own patches.
 pub(super) fn check_yarn_lock(text: &str, members: &[String]) -> Result<(), String> {
     if text.lines().take(5).any(|l| l.contains("yarn lockfile v1")) {
         return Err("it is yarn 1's, which yarn 4 would write anew".to_owned());
     }
-    let lock = yaml::parse(text).map_err(|why| format!("it couldn't be read: {why}"))?;
+    let lock: Entries<YarnEntry> =
+        yaml::read(text).map_err(|why| format!("it couldn't be read: {why}"))?;
     if lock.get("__metadata").is_none() {
         return Err("it isn't a yarn lockfile".to_owned());
     }
-    for (key, entry) in lock.entries() {
+    for (key, entry) in &lock.0 {
         if key == "__metadata" {
             continue;
         }
-        let resolution = entry
-            .get("resolution")
-            .and_then(Yaml::as_str)
-            .unwrap_or_default();
-        let (_, source) = split_at_version(resolution);
+        let (_, source) = split_at_version(entry.resolution.as_deref().unwrap_or_default());
         let source = source.unwrap_or_default();
         let fine = if source.starts_with("npm:") {
-            entry.get("checksum").is_some()
+            entry.checksum.is_some()
         } else if let Some(path) = source.strip_prefix("workspace:") {
             is_member(members, path)
         } else {
@@ -929,6 +969,25 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn a_pnpm_workspace_file_with_nothing_in_it_has_no_members() {
+        for text in [
+            "",
+            "# nothing yet\n",
+            "packages:\n",
+            "packages: []\nonlyBuiltDependencies: [esbuild]\n",
+        ] {
+            let workspace = yaml::read::<PnpmWorkspace>(text);
+            assert!(
+                workspace.is_ok_and(|w| w.packages.unwrap_or_default().is_empty()),
+                "{text:?}"
+            );
+        }
+        let workspace: PnpmWorkspace =
+            yaml::read("packages: [apps/*]\ncatalog:\n  react: 19.10\n").unwrap();
+        assert_eq!(workspace.to_json(), json!({"catalog": {"react": "19.10"}}));
+    }
     use crate::fetch::Registries;
 
     fn origins() -> Origins {

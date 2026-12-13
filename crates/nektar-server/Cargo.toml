@@ -26,6 +26,7 @@ rusqlite = { version = "0.40", features = ["bundled"] }
 scraper = "0.29.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
+serde-saphyr = { version = "3.0.0", default-features = false, features = ["deserialize"] }
 sha2 = "0.11.3"
 shell-words = "1.1.1"
 tempfile = "3.27.0"
