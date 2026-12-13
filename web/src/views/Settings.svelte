@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { COMPACT_AT } from '../lib/context.svelte'
+  import { inApp } from '../lib/desktop'
   import { engine, modelName, refresh } from '../lib/engine.svelte'
   import ComfyCard from '../lib/ComfyCard.svelte'
   import FlmServeCard from '../lib/FlmServeCard.svelte'
@@ -14,6 +15,7 @@
   import { loadSampling, sampling } from '../lib/sampling.svelte'
   import { settings } from '../lib/settings.svelte'
   import SandboxCard from '../lib/SandboxCard.svelte'
+  import ServerSetting from '../lib/ServerSetting.svelte'
   import WebSearchCard from '../lib/WebSearchCard.svelte'
   import { fmt, nf } from '../lib/util'
 
@@ -64,6 +66,7 @@
             <button aria-pressed={settings.mascot} onclick={() => (settings.mascot = true)}>Shown</button>
           </div>
         </div>
+        {#if inApp}<ServerSetting />{/if}
       </div>
 
       <div class="card form">

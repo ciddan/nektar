@@ -16,8 +16,8 @@ use rust_embed as _;
 #[cfg(not(debug_assertions))]
 use rust_embed::RustEmbed;
 
-use crate::App;
-use crate::guards::{SESSION_COOKIE, gets_session_cookie};
+use crate::guards::{Place, SESSION_COOKIE, gets_session_cookie, place};
+use crate::{App, system};
 
 const CONTENT_TYPES: [(&str, &str); 14] = [
     ("html", "text/html; charset=utf-8"),
@@ -92,6 +92,12 @@ pub async fn serve(app: &App, path: &str, headers: &HeaderMap, peer: SocketAddr)
     {
         body = Bytes::from(html.replacen("data-theme=\"dark\"", "data-theme=\"light\"", 1));
     }
+    if matches!(relative, "index.html" | "manifest.webmanifest")
+        && place(&app.config.allowed_hosts, headers) == Place::Remote
+        && let Ok(text) = std::str::from_utf8(&body)
+    {
+        body = Bytes::from(for_remote(text, system::hostname()));
+    }
 
     let mut response = Response::new(Body::from(body));
     let response_headers = response.headers_mut();
@@ -121,6 +127,31 @@ pub async fn serve(app: &App, path: &str, headers: &HeaderMap, peer: SocketAddr)
         }
     }
     response
+}
+
+/// The page (or its manifest) as another machine gets it, through a reverse proxy here: marked
+/// remote, so the hummingbird is blue (web/src/lib/mascot/palette.ts); titled with this
+/// machine's name, which the desktop app's window takes; with the blue bird's icons.
+fn for_remote(text: &str, hostname: Option<&str>) -> String {
+    let mut marks = String::from("<html data-place=\"remote\"");
+    let mut text = text.replace("\"/icon-", "\"/icon-remote-");
+    if let Some(name) = hostname {
+        let name = escape_html(name);
+        marks += &format!(" data-hostname=\"{name}\"");
+        text = text.replacen(
+            "<title>Nektar</title>",
+            &format!("<title>Nektar \u{2014} {name}</title>"),
+            1,
+        );
+    }
+    text.replacen("<html", &marks, 1)
+}
+
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 #[cfg(debug_assertions)]
@@ -171,4 +202,32 @@ fn not_built() -> Response {
         (header::CACHE_CONTROL, "no-store"),
     ];
     (StatusCode::SERVICE_UNAVAILABLE, headers, body).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_page_served_elsewhere_is_marked_named_and_given_the_blue_icons() {
+        let page = "<!doctype html>\n<html lang=\"en\" data-theme=\"dark\"><head>\
+                    <link rel=\"icon\" href=\"/icon-192.png\" /><title>Nektar</title></head></html>";
+        assert_eq!(
+            for_remote(page, Some("tower")),
+            "<!doctype html>\n<html data-place=\"remote\" data-hostname=\"tower\" lang=\"en\" \
+             data-theme=\"dark\"><head><link rel=\"icon\" href=\"/icon-remote-192.png\" />\
+             <title>Nektar \u{2014} tower</title></head></html>"
+        );
+        let unnamed = for_remote(page, None);
+        assert!(unnamed.contains("<html data-place=\"remote\" lang"));
+        assert!(unnamed.contains("<title>Nektar</title>"));
+        assert!(for_remote(page, Some("a\"<b")).contains("data-hostname=\"a&quot;&lt;b\""));
+
+        let manifest =
+            r#"{"icons": [{"src": "/icon-512.png"}, {"src": "/icon-maskable-192.png"}]}"#;
+        assert_eq!(
+            for_remote(manifest, Some("tower")),
+            r#"{"icons": [{"src": "/icon-remote-512.png"}, {"src": "/icon-remote-maskable-192.png"}]}"#
+        );
+    }
 }

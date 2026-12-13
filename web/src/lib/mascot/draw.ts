@@ -1,5 +1,5 @@
 // Draws the hummingbird's poses (poses.ts) on canvases.
-import { COLORS } from './palette'
+import { pageColors } from './palette'
 import { POSES, type Pose } from './poses'
 
 const isEye = (pixel: string | undefined) => pixel === 'W' || pixel === 'E'
@@ -24,13 +24,14 @@ export function drawPose(
   { blink = false, noGround = false } = {},
 ): HTMLCanvasElement {
   const rows = blink ? blinking(POSES[pose]) : POSES[pose]
+  const colors = pageColors()
   const canvas = document.createElement('canvas')
   canvas.width = canvas.height = 20 * scale
   const ctx = canvas.getContext('2d')!
   rows.forEach((row, y) =>
     [...row].forEach((pixel, x) => {
       if (pixel === '.' || (noGround && pixel === 'G')) return
-      ctx.fillStyle = COLORS[pixel]!
+      ctx.fillStyle = colors[pixel]!
       ctx.fillRect(x * scale, y * scale, scale, scale)
     }),
   )

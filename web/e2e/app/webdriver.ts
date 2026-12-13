@@ -132,6 +132,7 @@ export class Element {
   click = () => this.session.command('POST', `/element/${this.id}/click`, {})
   /** Types into the element. For a file input, `text` is a file's path. */
   type = (text: string) => this.session.command('POST', `/element/${this.id}/value`, { text })
+  clear = () => this.session.command('POST', `/element/${this.id}/clear`, {})
   /** All the text in the element, shown or not. (WebKitWebDriver's own text command leaves out
    * some text that is shown, as in a sidebar entry's title.) */
   textContent = () => this.session.run<string>('return arguments[0].textContent', this.ref)

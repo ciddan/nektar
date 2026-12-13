@@ -4,9 +4,14 @@
 //!
 //! The server reads its settings from the same environment variables as `nektar-server`
 //! (`NEKTAR_PORT`, `NEKTAR_BACKEND`, `NEKTAR_FLM_BIN` and the others, see its `--help`).
+//!
+//! Or the window opens on a `nektar-server` on another machine (remote.rs), when the user names
+//! one: then this computer starts no server and no runners, and the chats, models and skills
+//! are that machine's.
 
 mod exports;
 mod files;
+mod remote;
 
 use std::io;
 
@@ -17,7 +22,9 @@ use tauri::webview::NewWindowResponse;
 use tauri::{
     AppHandle, DragDropEvent, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
-use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use tauri_plugin_dialog::{
+    DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+};
 use tauri_plugin_opener::OpenerExt;
 
 /// The main window's label.
@@ -58,16 +65,19 @@ fn main() {
         .manage(files::Offered::default())
         .invoke_handler(tauri::generate_handler![
             files::take_file,
-            files::pasted_files
+            files::pasted_files,
+            remote::server_setting,
+            remote::switch_server
         ])
         .setup(|app| {
-            match start_server(config) {
-                Ok(server) => {
-                    open_window(app.handle(), &server)?;
-                    app.manage(Server(Mutex::new(Some(server))));
-                    quit_when_asked(app.handle());
+            let app = app.handle().clone();
+            quit_when_asked(&app);
+            match remote::chosen(&app) {
+                Ok(None) => tauri::async_runtime::block_on(open_local(app, config)),
+                Ok(Some(server)) => {
+                    tauri::async_runtime::spawn(open_remote(app, server, config));
                 }
-                Err(message) => cannot_start(app.handle(), message),
+                Err(message) => offer_local(app, message, config),
             }
             Ok(())
         })
@@ -106,11 +116,108 @@ fn quit_when_asked(app: &AppHandle) {
     });
 }
 
+/// Starts this computer's server and opens the window on it, or says why it can't.
+async fn open_local(app: AppHandle, config: Result<Config, String>) {
+    let server = match start_server(config).await {
+        Ok(server) => server,
+        Err(message) => return cannot_start(&app, message),
+    };
+    let own: Url = server.url().parse().expect("the server's address is a URL");
+    let page = page_url(&app).unwrap_or_else(|| own.clone());
+    let window = Window {
+        origins: vec![own, page.clone()],
+        page,
+        title: "Nektar".to_owned(),
+    };
+    // Kept even if the window fails, so the server stops what it started on exit.
+    app.manage(Server(Mutex::new(Some(server))));
+    if let Err(e) = open_window(&app, window) {
+        cannot_start(&app, format!("Nektar couldn't open its window: {e}"));
+    }
+}
+
+/// Opens the window on the server elsewhere once it answers; until then, offers to try again
+/// or to use this computer's own.
+async fn open_remote(app: AppHandle, server: Url, local: Result<Config, String>) {
+    let hostname = match remote::ask(&server).await {
+        Ok(hostname) => hostname,
+        Err(why) => return cannot_reach(app, server, why, local),
+    };
+    let name = hostname.unwrap_or_else(|| server.host_str().unwrap_or_default().to_owned());
+    let window = Window {
+        origins: vec![server.clone()],
+        page: server,
+        title: format!("Nektar \u{2014} {name}"),
+    };
+    if let Err(e) = open_window(&app, window) {
+        cannot_start(&app, format!("Nektar couldn't open its window: {e}"));
+    }
+}
+
+const RETRY: &str = "Try again";
+const USE_LOCAL: &str = "Use this computer";
+const QUIT: &str = "Quit";
+
+/// The server elsewhere doesn't answer: try again, use this computer's server this time, or quit.
+fn cannot_reach(app: AppHandle, server: Url, why: String, local: Result<Config, String>) {
+    eprintln!("nektar: {why}");
+    let host = server.host_str().unwrap_or_default().to_owned();
+    let message = format!(
+        "{why}\n\nNektar can try again, or use this computer's own server and models for now."
+    );
+    let dialog = app.dialog().clone();
+    dialog
+        .message(message)
+        .title(format!("Nektar can't reach {host}"))
+        .kind(MessageDialogKind::Error)
+        .buttons(MessageDialogButtons::YesNoCancelCustom(
+            RETRY.to_owned(),
+            USE_LOCAL.to_owned(),
+            QUIT.to_owned(),
+        ))
+        .show_with_result(move |choice| {
+            if pressed(&choice, &MessageDialogResult::Yes, RETRY) {
+                tauri::async_runtime::spawn(open_remote(app, server, local));
+            } else if pressed(&choice, &MessageDialogResult::No, USE_LOCAL) {
+                tauri::async_runtime::spawn(open_local(app, local));
+            } else {
+                app.exit(0);
+            }
+        });
+}
+
+/// The setting that names a server elsewhere can't be used: use this computer's, or quit.
+fn offer_local(app: AppHandle, why: String, local: Result<Config, String>) {
+    eprintln!("nektar: {why}");
+    let dialog = app.dialog().clone();
+    dialog
+        .message(why)
+        .title("Nektar can't use that server")
+        .kind(MessageDialogKind::Error)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            USE_LOCAL.to_owned(),
+            QUIT.to_owned(),
+        ))
+        .show_with_result(move |choice| {
+            if pressed(&choice, &MessageDialogResult::Ok, USE_LOCAL) {
+                tauri::async_runtime::spawn(open_local(app, local));
+            } else {
+                app.exit(0);
+            }
+        });
+}
+
+/// Whether the dialog's button `label` was pressed, which a platform may report as the standard
+/// button it stands in for.
+fn pressed(choice: &MessageDialogResult, standard: &MessageDialogResult, label: &str) -> bool {
+    choice == standard || matches!(choice, MessageDialogResult::Custom(pressed) if pressed == label)
+}
+
 /// Binds the port and starts answering, or says why it can't.
-fn start_server(config: Result<Config, String>) -> Result<Running, String> {
+async fn start_server(config: Result<Config, String>) -> Result<Running, String> {
     let config = config?;
     let port = config.port;
-    tauri::async_runtime::block_on(nektar_server::start(config)).map_err(|e| match e.kind() {
+    nektar_server::start(config).await.map_err(|e| match e.kind() {
         io::ErrorKind::AddrInUse => format!(
             "Port {port} is taken by another program, so Nektar's server can't answer there.\n\n\
              To use another port, start Nektar with NEKTAR_PORT set to it."
@@ -130,18 +237,34 @@ fn cannot_start(app: &AppHandle, message: String) {
         .show(move |_| quit.exit(1));
 }
 
-fn open_window(app: &AppHandle, server: &Running) -> tauri::Result<()> {
-    let own: Url = server.url().parse().expect("the server's address is a URL");
-    let page = page_url(app).unwrap_or_else(|| own.clone());
-    let origins = [own.origin(), page.origin()];
+/// What the window shows.
+struct Window {
+    /// the page it opens on
+    page: Url,
+    /// the addresses whose origins the page may use the app's IPC from, and stay on
+    origins: Vec<Url>,
+    /// until the page names itself; the page's own title follows
+    title: String,
+}
+
+fn open_window(app: &AppHandle, window: Window) -> tauri::Result<()> {
+    let Window {
+        page,
+        origins,
+        title,
+    } = window;
+    let origins: Vec<_> = origins.iter().map(Url::origin).collect();
 
     // The page, from its address only, may take the files the user drops on the window or
-    // pastes (files.rs). Nothing else in Tauri's IPC is open to it.
+    // pastes (files.rs), and see and change which server the window opens on (remote.rs).
+    // Nothing else in Tauri's IPC is open to it.
     let mut capability = CapabilityBuilder::new("page")
         .window(MAIN)
         .local(false)
         .permission("allow-take-file")
-        .permission("allow-pasted-files");
+        .permission("allow-pasted-files")
+        .permission("allow-server-setting")
+        .permission("allow-switch-server");
     for origin in &origins {
         capability = capability.remote(format!("{}/*", origin.ascii_serialization()));
     }
@@ -150,7 +273,14 @@ fn open_window(app: &AppHandle, server: &Running) -> tauri::Result<()> {
     let opener = app.clone();
     let exports = exports::Exports::new(app.clone());
     let window = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::External(page))
-        .title("Nektar")
+        .title(title)
+        // The page's title says which machine it's from ("Nektar — tower"), when not this one.
+        .on_document_title_changed(|window, title| {
+            if !title.is_empty() {
+                // It can fail only with the window gone.
+                let _ = window.set_title(&title);
+            }
+        })
         .inner_size(1100.0, 800.0)
         .min_inner_size(400.0, 480.0)
         // The page, its downloads (blob:) and the reply preview's frame (about:srcdoc) stay

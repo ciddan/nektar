@@ -1836,6 +1836,43 @@ async fn a_name_the_config_allows_reaches_the_page_and_the_api_as_a_proxy_forwar
     assert_eq!(reply.status, 403);
 }
 
+#[tokio::test]
+async fn the_page_is_remote_under_a_name_the_config_allows_and_local_under_this_machine_s_own() {
+    let nektar = nektar_with(Options {
+        allowed_hosts: vec!["nektar.example.dev".to_owned()],
+        ..Options::default()
+    })
+    .await;
+    build_page(nektar.dir.path());
+    let proxied = [("Host", "nektar.example.dev")];
+    let own_name = format!("localhost:{}", nektar.port());
+    let own = [("Host", own_name.as_str())];
+
+    // what the desktop app asks before it opens a window on a server elsewhere
+    let reply = call(&nektar, "GET", "/server", None, &proxied).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    assert_eq!(reply.json()["place"], "remote");
+    assert!(reply.json()["hostname"].is_string());
+    for headers in [&own[..], &[]] {
+        let reply = call(&nektar, "GET", "/server", None, headers).await;
+        assert_eq!(reply.json()["place"], "local", "{headers:?}");
+    }
+    let reply = call(&nektar, "GET", "/server", None, &[("Host", "evil.example")]).await;
+    assert_eq!(reply.status, 403);
+
+    // the page says so itself, before any script runs, so the bird is blue from the start
+    let page = call(&nektar, "GET", "/", None, &proxied).await;
+    assert!(
+        page.text().contains("<html data-place=\"remote\""),
+        "{}",
+        page.text()
+    );
+    for headers in [&own[..], &[]] {
+        let page = call(&nektar, "GET", "/", None, headers).await;
+        assert!(!page.text().contains("data-place"), "{headers:?}");
+    }
+}
+
 // ------------------------------------------------------------------ the Responses API
 
 #[tokio::test]

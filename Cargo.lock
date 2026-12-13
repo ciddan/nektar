@@ -2660,6 +2660,7 @@ dependencies = [
  "gtk",
  "nektar-server",
  "parking_lot",
+ "reqwest",
  "serde",
  "serde_json",
  "tauri",

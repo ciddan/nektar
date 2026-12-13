@@ -1,10 +1,10 @@
 // The desktop app in WebKitGTK: what the browser tests can't show, since they run in Chromium
 // against nektar-server. Run with `pnpm e2e:app`.
 import { spawn } from 'node:child_process'
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
-import { freePort } from '../backend'
+import { REPO, freePort, startBackend } from '../backend'
 import {
   TEXT_MODEL,
   VISION_MODEL,
@@ -286,19 +286,112 @@ test('the app starts llama-server, and stops it on quitting', async ({ app }) =>
   await expect.poll(() => answers(status.url)).toBe(false)
 })
 
+test.describe('on a server elsewhere', () => {
+  test.use({ appElsewhere: true })
+
+  test('the window opens on the server the setting names, and the app starts none of its own', async ({
+    app,
+    elsewhere,
+  }) => {
+    expect(app.url).toBe(elsewhere!.url)
+    const painted = await app.session.run<number>(`
+      const canvas = document.querySelector('.mascot canvas')
+      const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height)
+      return data.filter((v, i) => i % 4 === 3 && v > 0).length`)
+    expect(painted).toBeGreaterThan(0)
+    // the app's own would start llama-server, as the test before this one shows
+    await new Promise((done) => setTimeout(done, 1000))
+    expect(processesOf(app, 'fake-llama-server')).toEqual([])
+  })
+})
+
+test('Settings open the window on a server elsewhere, once it answers', async ({
+  app,
+  flm,
+}, testInfo) => {
+  const elsewhere = await startBackend(flm.url, testInfo.outputPath('elsewhere'))
+  const settingsFile = join(app.env.XDG_CONFIG_HOME!, 'io.github.ciddan.nektar', 'app.json')
+  const firstApp = appProcess(app)
+  try {
+    await app.session.goto(`${app.url}/#settings`)
+    await expect
+      .poll(() => app.session.text('#remote-server + .field .sub'))
+      .toContain("This window shows this computer's Nektar")
+    await app.session.click('#remote-server button', 'On')
+    const address = await app.session.find('#remote-server-address')
+
+    // nothing answers there: the app says so, and keeps what it had
+    const silent = `http://127.0.0.1:${await freePort()}`
+    await address.type(silent)
+    await app.session.click('#remote-server + .field button', 'Connect')
+    await expect
+      .poll(() => app.session.text('.serve-problem'))
+      .toContain(`${silent}/ doesn't answer`)
+    expect(existsSync(settingsFile)).toBe(false)
+
+    await address.clear()
+    await address.type(elsewhere.url)
+    await app.session.click('#remote-server + .field button', 'Connect')
+    await expect
+      .poll(() => existsSync(settingsFile) && JSON.parse(readFileSync(settingsFile, 'utf8')))
+      .toEqual({ remote: true, server: elsewhere.url })
+    // the app starts again, on that server: its own has stopped
+    await expect
+      .poll(() => processesOf(app, 'nektar').filter((pid) => pid !== firstApp))
+      .toHaveLength(1)
+    await expect.poll(() => answers(app.url)).toBe(false)
+  } finally {
+    for (const pid of processesOf(app, 'nektar')) {
+      try {
+        process.kill(pid)
+      } catch {
+        // gone already
+      }
+    }
+    await elsewhere.stop()
+  }
+})
+
+test('a server elsewhere that does not answer is named with a reason', async ({ app }) => {
+  // a second launch would only bring the first forward
+  await app.session.end()
+  await expect.poll(() => answers(app.url)).toBe(false)
+  const port = await freePort()
+  const unanswered = spawn(APP_BINARY, [], {
+    env: { ...app.env, NEKTAR_SERVER: `http://127.0.0.1:${port}` },
+    stdio: ['ignore', 'ignore', 'pipe'],
+  })
+  let said = ''
+  unanswered.stderr?.on('data', (piece) => (said += piece))
+  try {
+    await expect.poll(() => said).toContain(`http://127.0.0.1:${port}/ doesn't answer`)
+  } finally {
+    unanswered.kill() // it waits for its question to be answered
+  }
+})
+
+/** The processes running `command` (in target/debug) with this test's temporary folder. */
+function processesOf(app: App, command: string): number[] {
+  const tmp = `TMPDIR=${app.tmp}`
+  return readdirSync('/proc')
+    .filter((name) => /^\d+$/.test(name))
+    .filter((pid) => {
+      try {
+        const running = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0')[0]
+        const env = readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0')
+        return running === join(REPO, 'target', 'debug', command) && env.includes(tmp)
+      } catch {
+        return false // gone, or not ours to read
+      }
+    })
+    .map(Number)
+}
+
 /** The app’s process: the one running its binary with this test’s temporary folder. */
 function appProcess(app: App): number {
-  const tmp = `TMPDIR=${app.tmp}`
-  for (const pid of readdirSync('/proc').filter((name) => /^\d+$/.test(name))) {
-    try {
-      const command = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0')[0]
-      const env = readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0')
-      if (command === APP_BINARY && env.includes(tmp)) return Number(pid)
-    } catch {
-      // gone, or not ours to read
-    }
-  }
-  throw new Error(`no app on ${app.url}`)
+  const [pid] = processesOf(app, 'nektar')
+  if (pid === undefined) throw new Error(`no app on ${app.url}`)
+  return pid
 }
 
 /** Something answers at the address. */

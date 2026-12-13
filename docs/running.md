@@ -39,6 +39,10 @@ loopback port on each launch. Starting it a second time brings the existing wind
 Set `NEKTAR_PORT` when launching the desktop app if an API client such as Codex needs a fixed
 address. The headless server defaults to port 8790.
 
+Settings → General → Remote server opens the window on Nektar on another machine instead, and
+the app then starts no server or runners of its own; `NEKTAR_SERVER` names one for a launch. See
+[The desktop app on another machine's server](remote-server.md).
+
 To install the desktop app, build its packages (see [Packages](packages.md)).
 
 ## Where the data lives

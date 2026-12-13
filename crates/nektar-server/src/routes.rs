@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::chat::chat;
 use crate::flm::{context_tokens, filter_models};
-use crate::guards::{check_api_caller, own_auth, require_page, session_auth};
+use crate::guards::{check_api_caller, own_auth, place, require_page, session_auth};
 use crate::json::{self, reply};
 use crate::llama;
 use crate::responses::responses;
@@ -38,6 +38,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/{*rest}", any(proxy))
         .route("/api/ps", get(proxy)) // the model FLM has loaded
         .route("/health", get(health))
+        .route("/server", get(server))
         .route("/profile", get(profile))
         .route("/gpu/free", post(free_gpu))
         .merge(page_only(app.clone()))
@@ -267,6 +268,17 @@ async fn flm_models(app: &App, auth: Option<String>) -> Result<Value, Response> 
         all_models,
         &app.catalog,
     ))
+}
+
+/// `/server`: whether the caller is on this machine or another (by the name it reached the
+/// server under, see [`place`]), and this machine's name. The desktop app asks it of a server
+/// elsewhere before it opens a window on it.
+async fn server(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    let place = place(&app.config.allowed_hosts, &headers);
+    reply(
+        StatusCode::OK,
+        json!({"place": place, "hostname": system::hostname()}),
+    )
 }
 
 /// `/health`.

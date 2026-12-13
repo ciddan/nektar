@@ -41,3 +41,20 @@ export const pastesFileAddresses = (data: DataTransfer) =>
 export async function pastedFiles(): Promise<File[]> {
   return take(await invoke<Offered[]>('pasted_files'))
 }
+
+/** Which server the desktop app's window opens on (src-tauri/src/remote.rs). */
+export interface ServerSetting {
+  /** on the server elsewhere, not this computer's own */
+  remote: boolean
+  /** that server's address, as written; kept while remote mode is off */
+  address: string
+  /** NEKTAR_SERVER, which wins over the setting */
+  env: string | null
+}
+
+export const serverSetting = () => invoke<ServerSetting>('server_setting')
+
+/** Saves the choice, once a server elsewhere answers, and starts the app again with it. Fails
+ * with the reason it can't. */
+export const switchServer = (remote: boolean, address: string) =>
+  invoke<void>('switch_server', { remote, address })

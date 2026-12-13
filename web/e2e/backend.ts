@@ -206,6 +206,7 @@ export async function startBackend(
     hfUrl = '',
     nvidiaMemory = 0,
     searx = false,
+    allowHost = '',
   } = {},
 ): Promise<Backend> {
   const { modelList, modelsDir } = writeCatalog(dir)
@@ -244,6 +245,7 @@ export async function startBackend(
   if (startFlm) args.push('--start-flm')
   if (startLlama) args.push('--start-llama')
   if (llamaUrl) args.push('--llama-url', llamaUrl)
+  if (allowHost) args.push('--allow-host', allowHost)
   const command = join(REPO, 'target', 'debug', 'nektar-server')
   const server = spawn(command, args, { cwd: REPO, env, stdio: ['ignore', 'pipe', 'pipe'] })
   let output = ''

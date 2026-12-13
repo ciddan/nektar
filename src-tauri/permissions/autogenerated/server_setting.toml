@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-server-setting"
+description = "Enables the server_setting command without any pre-configured scope."
+commands.allow = ["server_setting"]
+
+[[permission]]
+identifier = "deny-server-setting"
+description = "Denies the server_setting command without any pre-configured scope."
+commands.deny = ["server_setting"]

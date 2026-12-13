@@ -6,7 +6,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test as base } from '@playwright/test'
-import { REPO, freePort, writeCatalog } from '../backend'
+import { REPO, freePort, startBackend, writeCatalog, type Backend } from '../backend'
 import { FakeFlm } from '../fake-flm'
 import { Session } from './webdriver'
 
@@ -17,7 +17,8 @@ const READY_WITHIN_MS = 15_000
 export interface App {
   /** the WebDriver session driving the app's window */
   session: Session
-  /** the address of the app's own server, which the window shows */
+  /** the address of the server the window shows: the app's own, or the one `appElsewhere`
+   * names */
   url: string
   /** the app's environment, to start a second copy with */
   env: NodeJS.ProcessEnv
@@ -34,6 +35,11 @@ interface Fixtures {
   flm: FakeFlm
   /** no flm serve runs, so the app starts its own (the stand-in), as the user's would */
   appStartsFlm: boolean
+  /** the app opens on a nektar-server of its own (NEKTAR_SERVER), as on one on another
+   * machine, instead of starting its own */
+  appElsewhere: boolean
+  /** that server */
+  elsewhere: Backend | null
   app: App
 }
 
@@ -47,8 +53,16 @@ export const test = base.extend<Fixtures>({
   },
 
   appStartsFlm: [false, { option: true }],
+  appElsewhere: [false, { option: true }],
 
-  app: async ({ flm, appStartsFlm }, use, testInfo) => {
+  elsewhere: async ({ flm, appElsewhere }, use, testInfo) => {
+    if (!appElsewhere) return use(null)
+    const backend = await startBackend(flm.url, testInfo.outputPath('elsewhere'))
+    await use(backend)
+    await backend.stop()
+  },
+
+  app: async ({ flm, appStartsFlm, elsewhere }, use, testInfo) => {
     const dir = testInfo.outputPath('app')
     const { modelList } = writeCatalog(dir)
     const folder = (name: string) => {
@@ -80,6 +94,7 @@ export const test = base.extend<Fixtures>({
       XDG_STATE_HOME: folder('state'),
       TMPDIR: folder('tmp'),
     }
+    if (elsewhere) env.NEKTAR_SERVER = elsewhere.url
     // the app starts llama-server: the stand-in, never one the developer has installed
     const fakeLlama = join(REPO, 'target', 'debug', 'fake-llama-server')
     writeFileSync(

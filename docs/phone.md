@@ -73,3 +73,6 @@ the laptop's.
 ComfyUI's name works while ComfyUI runs on port 9200; otherwise it answers 502. ComfyUI has no
 login either, and Caddy changes nothing about where ComfyUI itself listens: one started with
 `--listen` is still open on the LAN.
+
+The laptop's desktop app can use this server too, in place of its own: see
+[The desktop app on another machine's server](remote-server.md).

@@ -1,16 +1,28 @@
-//! The machine, for `/health`: its memory, the memory and CPU the runner's processes use
+//! The machine: its name, which the page shows when it is served to another one; and for
+//! `/health`, its memory, the memory and CPU the runner's processes use
 //! (`flm`, or `llama-server`: the router and the server it runs for a model), and how busy the
 //! GPU is and the memory it holds.
 //! Read from Linux's `/proc` and `/sys`; elsewhere there is nothing to report.
 
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use parking_lot::Mutex;
 
 /// Bytes in a GB as memory is sold and as Nektar shows it: 1024³, so a 16 GB card reads 16.
 pub const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+/// This machine's name, as the page shows it for a server elsewhere; None off Linux.
+pub fn hostname() -> Option<&'static str> {
+    static NAME: OnceLock<Option<String>> = OnceLock::new();
+    NAME.get_or_init(|| {
+        let name = fs::read_to_string("/proc/sys/kernel/hostname").ok()?;
+        Some(name.trim().to_owned()).filter(|name| !name.is_empty())
+    })
+    .as_deref()
+}
 
 /// Total and available RAM in GB, or None off Linux.
 pub fn meminfo() -> Option<(f64, f64)> {

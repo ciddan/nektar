@@ -28,7 +28,7 @@ pub const LOOPBACK: [&str; 3] = ["127.0.0.1", "localhost", "::1"];
 pub const SESSION_COOKIE: &str = "nektar_session";
 
 /// Paths answered here or by FLM: the API, behind the Host and Origin checks.
-const API_PATHS: [&str; 5] = ["/v1/", "/health", "/profile", "/api/ps", "/gpu/"];
+const API_PATHS: [&str; 6] = ["/v1/", "/health", "/server", "/profile", "/api/ps", "/gpu/"];
 
 /// The name in a Host header (or an origin's authority), lower case: `name`, `name:port`,
 /// `ipv4:port` or `[ipv6]:port`.
@@ -69,6 +69,27 @@ fn is_own_name(allowed: &[String], name: &str) -> bool {
 
 fn is_allowed_name(allowed: &[String], name: &str) -> bool {
     !name.is_empty() && allowed.iter().any(|a| a == name)
+}
+
+/// Where the caller is, as the page shows it: on this machine, or on another one that reaches
+/// this server through a reverse proxy here.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Place {
+    Local,
+    Remote,
+}
+
+/// Decided by the name the request is under: a name the config allows (`--allow-host`), which
+/// only a reverse proxy forwarding from elsewhere sends, is remote; this machine's own names,
+/// and any other, are local. (The API refuses other names; the page itself doesn't need them.)
+pub fn place(allowed: &[String], headers: &HeaderMap) -> Place {
+    let name = host_name(header_str(headers, header::HOST).unwrap_or(""));
+    if !is_loopback_name(&name) && is_allowed_name(allowed, &name) {
+        Place::Remote
+    } else {
+        Place::Local
+    }
 }
 
 /// The request's Host is one of the names nektar answers to.
@@ -292,6 +313,25 @@ mod tests {
             &allowed
         ));
         assert!(!with_origin("https://evil.example", &allowed));
+    }
+
+    #[test]
+    fn a_name_the_config_allows_is_remote_and_this_machine_s_own_are_local() {
+        let allowed = ["nektar.example.dev".to_owned(), "localhost".to_owned()];
+        let under = |host: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::HOST, host.parse().unwrap());
+            place(&allowed, &headers)
+        };
+        assert_eq!(under("nektar.example.dev"), Place::Remote);
+        assert_eq!(under("Nektar.Example.Dev:443"), Place::Remote);
+        assert_eq!(under("127.0.0.1:8790"), Place::Local);
+        assert_eq!(under("[::1]:8790"), Place::Local);
+        // allowed or not, this machine's own name is local
+        assert_eq!(under("localhost:8790"), Place::Local);
+        assert_eq!(under("nektar.example.dev.evil.example"), Place::Local);
+        assert_eq!(place(&allowed, &HeaderMap::new()), Place::Local);
+        assert_eq!(place(&[], &HeaderMap::new()), Place::Local);
     }
 
     #[test]
