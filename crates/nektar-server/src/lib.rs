@@ -30,6 +30,9 @@ mod llama_models;
 mod llama_options;
 mod llama_serve;
 mod load_log;
+// install_packages, which reads them, comes in the commit after
+#[allow(dead_code)]
+mod manifests;
 mod models;
 mod num;
 mod nvml;
