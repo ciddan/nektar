@@ -70,7 +70,7 @@ esac
 # run: the options, the image, then the command
 name="" in_dir="" prev_dir="" time=28 entrypoint="" image=""
 node_modules="" deno="" python_packages=""
-project="" out="" cache="" environment=""
+project="" out="" cache="" ca="" environment=""
 newline='
 '
 while [ $# -gt 0 ]; do
@@ -87,6 +87,7 @@ while [ $# -gt 0 ]; do
         *:/fetch/project:*) project="$source" ;;
         *:/fetch/out:*) out="$source" ;;
         *:/fetch/cache:*) cache="$source" ;;
+        *:/fetch/ca.pem:*) ca="$source" ;;
       esac
       shift 2
       ;;
@@ -107,13 +108,14 @@ case "$image" in
     [ -n "$name" ] && echo $$ > "$dir/$name.pid"
     [ -e "$dir/hang" ] && exec sleep 600
     tmp="$(mktemp -d)"
-    # this machine's package managers, and only the environment the run was given
+    # this machine's package managers, and only the environment the run was given. Its relay
+    # is given the proxy's socket as the container would be, as file descriptor 3
     set -- "$@"
     old_ifs="$IFS"
     IFS="$newline"
     # shellcheck disable=SC2086
     env -i PATH="$PATH" TMPDIR="$tmp" NEKTAR_PROJECT="$project" NEKTAR_OUT="$out" \
-      NEKTAR_CACHE="$cache" $environment sh "$fetch_script" "$@"
+      NEKTAR_CACHE="$cache" NEKTAR_CA="$ca" $environment sh "$fetch_script" "$@"
     status=$?
     IFS="$old_ifs"
     rm -rf "$tmp"

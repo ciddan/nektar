@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::fetch::{Fetcher, Installer, Registries};
+use crate::fetch::{Fetcher, Installer, Registries, blocked_note};
 use crate::manifests::{Language, Origins, Rebuilt};
 use crate::sandbox::folder_size;
 
@@ -70,6 +70,8 @@ pub struct Installed {
     pub size: u64,
     /// the version installed of each package asked for, by its name, as the manifest asked
     pub versions: Vec<(String, String)>,
+    /// the hosts and ports it reached for that aren't the registries', which were blocked
+    pub blocked: Vec<String>,
 }
 
 /// An install that failed: why, and the end of what the installer printed, where it says.
@@ -240,13 +242,15 @@ impl Packages {
             );
             return Err(Failed {
                 why: format!(
-                    "{} couldn't install the packages ({exit}).{}",
+                    "{} couldn't install the packages ({exit}).{}{}",
                     rebuilt.installer.as_str(),
+                    blocked_note(&fetched.blocked),
                     hint(rebuilt.installer, &fetched.output)
                 ),
-                output: Some(fetched.output),
+                output: Some(blocked_lines(&fetched.blocked) + &fetched.output),
             });
         }
+        let blocked = fetched.blocked;
 
         let (installer, asked) = (rebuilt.installer, rebuilt.asked.clone());
         let target = folder.join(name);
@@ -267,12 +271,18 @@ impl Packages {
                 count,
                 size,
                 versions,
+                blocked,
             })
         })
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| Failed::from(format!("Couldn't keep the packages: {e}")))
     }
+}
+
+/// The hosts an install reached for that the proxy refused, a line each, as its step shows them.
+pub fn blocked_lines(blocked: &[String]) -> String {
+    blocked.iter().map(|b| format!("blocked: {b}\n")).collect()
 }
 
 /// A word on why an install failed, where the installer's output shows it: what the model
@@ -756,7 +766,7 @@ mod tests {
             1024,
             registry.registries(),
         )
-        .on_network("host");
+        .trusting(Some(registry.ca()));
         Packages::new(dir.join("packages"), 2048, fetcher, registry.registries())
     }
 
@@ -851,6 +861,8 @@ mod tests {
                 "--default-index",
                 &registry.registries().pypi,
             ])
+            // the stand-in's certificate, as the install has it
+            .env("SSL_CERT_FILE", registry.ca())
             .current_dir(&project)
             .status()
             .unwrap();

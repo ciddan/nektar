@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+# The package managers' proxy in the fetch container (fetch.rs, fetch_proxy.rs), which has no
+# network: it listens on 127.0.0.1, and hands each connection made to it to the server's proxy,
+# outside, which lets through a CONNECT to a registry and nothing else.
+#
+# File descriptor 3 is a socket to the server. For each connection, the relay writes a byte to
+# it and is handed back, with SCM_RIGHTS, a socket of its own to the server's proxy, and copies
+# between the two. It prints the port it listens on, a line, once it listens, and ends when the
+# server closes its socket, or when the install ends and the container with it.
+import array
+import os
+import select
+import socket
+import sys
+import threading
+
+control = socket.socket(fileno=3)
+asking = threading.Lock()
+
+
+def ask():
+    """A new socket to the server's proxy."""
+    with asking:
+        control.sendall(b"n")
+        fds = array.array("i")
+        _, ancillary, _, _ = control.recvmsg(1, socket.CMSG_LEN(fds.itemsize))
+        for level, kind, data in ancillary:
+            if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+                fds.frombytes(data[: fds.itemsize])
+        if not fds:
+            raise ConnectionError("the server handed no socket")
+        return socket.socket(fileno=fds[0])
+
+
+def pump(source, sink):
+    """Copies source to sink until source ends, then says so to sink."""
+    try:
+        while data := source.recv(64 * 1024):
+            sink.sendall(data)
+    except OSError:
+        pass
+    try:
+        sink.shutdown(socket.SHUT_WR)
+    except OSError:
+        pass
+
+
+def relay(client):
+    try:
+        upstream = ask()
+    except OSError as error:
+        print(f"nektar-relay: {error}", file=sys.stderr)
+        client.close()
+        return
+    back = threading.Thread(target=pump, args=(upstream, client), daemon=True)
+    back.start()
+    pump(client, upstream)
+    back.join()
+    client.close()
+    upstream.close()
+
+
+listener = socket.socket()
+listener.bind(("127.0.0.1", 0))
+listener.listen(64)
+print(listener.getsockname()[1], flush=True)
+# nothing more to say there: the port is read, a line
+devnull = os.open(os.devnull, os.O_WRONLY)
+os.dup2(devnull, 1)
+
+while True:
+    ready, _, _ = select.select([listener, control], [], [])
+    if control in ready and not asking.locked():
+        # the server says nothing unasked: this is its end, unless it is an answer just come
+        try:
+            if not control.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT):
+                os._exit(0)
+        except BlockingIOError:
+            pass
+        except OSError:
+            os._exit(0)
+    if listener in ready:
+        client, _ = listener.accept()
+        threading.Thread(target=relay, args=(client,), daemon=True).start()

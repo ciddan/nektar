@@ -20,6 +20,7 @@
 //! managers' caches keep indexes of their own, which a file taken out from under them breaks.
 
 use std::io;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -28,11 +29,12 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
+use crate::fetch_proxy::{self, Allowed, Proxy};
 use crate::repos::size_of;
 use crate::sandbox::{CONTEXT, folder_size};
 
 /// The image, its number raised when its stage of deploy/sandbox changes.
-pub const FETCH_IMAGE: &str = "localhost/nektar-fetch:1";
+pub const FETCH_IMAGE: &str = "localhost/nektar-fetch:2";
 /// How long an install may take.
 pub const TIME_LIMIT: Duration = Duration::from_secs(300);
 /// The most a set of packages may take, in MB, unless NEKTAR_PACKAGES_MB says otherwise.
@@ -130,7 +132,7 @@ impl Registries {
         let npm = format!("{}/", self.npm.trim_end_matches('/'));
         let jsr = format!("{}/", self.jsr.trim_end_matches('/'));
         let bare = npm.trim_end_matches('/').to_owned();
-        let mut env = vec![
+        vec![
             // npm, and pnpm before 11; pnpm 11 and on read their own
             ("npm_config_registry", npm.clone()),
             ("npm_config_ignore_scripts", "true".to_owned()),
@@ -161,15 +163,7 @@ impl Registries {
             ("UV_DEFAULT_INDEX", self.pypi.clone()),
             ("UV_NO_CONFIG", "1".to_owned()),
             ("UV_NO_BUILD", "1".to_owned()),
-        ];
-        // a stand-in over http, which yarn refuses unless told
-        if let Some(host) = npm
-            .strip_prefix("http://")
-            .and_then(|rest| rest.split(['/', ':']).next())
-        {
-            env.push(("YARN_UNSAFE_HTTP_WHITELIST", host.to_owned()));
-        }
-        env
+        ]
     }
 }
 
@@ -189,10 +183,12 @@ pub struct Fetcher {
     /// the most the cache may take, in bytes
     cache_most: u64,
     registries: Registries,
+    /// the hosts the container's proxy lets through: the registries'
+    allowed: Vec<Allowed>,
+    /// a CA certificate the package managers trust, besides the public ones: a mirror's, or the
+    /// tests' stand-in registry's
+    ca: Option<PathBuf>,
     time_limit: Duration,
-    /// the container's network, for the tests: its stand-in registries are on this machine's
-    /// loopback, which a container can't reach by default
-    network: Option<String>,
     /// one build of the image at a time
     building: tokio::sync::Mutex<()>,
 }
@@ -204,6 +200,8 @@ pub struct Fetched {
     pub exit: Option<i32>,
     /// the end of what it printed: standard output, then its errors
     pub output: String,
+    /// the hosts and ports it reached for that the proxy refused
+    pub blocked: Vec<String>,
 }
 
 impl Fetched {
@@ -225,17 +223,18 @@ impl Fetcher {
             label,
             cache,
             cache_most: cache_mb << 20,
+            allowed: fetch_proxy::allowed(&registries),
             registries,
+            ca: None,
             time_limit: TIME_LIMIT,
-            network: None,
             building: tokio::sync::Mutex::new(()),
         }
     }
 
-    /// Runs the containers on `network`, for the tests.
-    #[cfg(test)]
-    pub fn on_network(mut self, network: &str) -> Self {
-        self.network = Some(network.to_owned());
+    /// Has the package managers trust the CA certificate `ca` too: a mirror's, or the tests'
+    /// stand-in registry's.
+    pub fn trusting(mut self, ca: Option<PathBuf>) -> Self {
+        self.ca = ca;
         self
     }
 
@@ -337,9 +336,25 @@ impl Fetcher {
             .await
             .unwrap_or_default()
         };
-        let mut child = command
-            .spawn()
-            .map_err(|e| format!("Couldn't start podman: {e}"))?;
+        // its one way out, given to it as its file descriptor 3
+        let (proxy, theirs) = Proxy::start(self.allowed.clone())
+            .map_err(|e| format!("Couldn't start the installer's proxy: {e}"))?;
+        let fd = theirs.as_raw_fd();
+        // SAFETY: dup2 and fcntl are async-signal-safe, and touch only the child's descriptors
+        unsafe {
+            command.pre_exec(move || {
+                if fd == 3 {
+                    let flags = libc::fcntl(3, libc::F_GETFD);
+                    libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC);
+                } else if libc::dup2(fd, 3) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let spawned = command.spawn();
+        drop(theirs);
+        let mut child = spawned.map_err(|e| format!("Couldn't start podman: {e}"))?;
         // stopped, if it hasn't ended, before what it writes to is removed; and the cache
         // pruned, however it ends
         let mut running = Running {
@@ -375,10 +390,13 @@ impl Fetcher {
             if let Some(why) = stop {
                 running.stop().await;
                 let _ = child.wait().await;
-                return Err(why);
+                return Err(why + &blocked_note(&proxy.blocked()));
             }
         };
         running.podman = None;
+        // its relay ends with it, and what it printed with them
+        let blocked = proxy.blocked();
+        drop(proxy);
         let size = size_of(out).await;
         let (stdout, stderr) = (
             stdout.await.unwrap_or_default(),
@@ -396,6 +414,7 @@ impl Fetcher {
         Ok(Fetched {
             exit: status.code(),
             output,
+            blocked,
         })
     }
 }
@@ -416,7 +435,8 @@ impl Fetcher {
         command
             .args(["run", "--rm", "--name", name])
             .arg(format!("--label={}", self.label))
-            .args(self.network.iter().map(|n| format!("--network={n}")))
+            // no network: its proxy, in this server, is its one way out (fetch_proxy.rs)
+            .args(["--network=none", "--preserve-fds=1"])
             .arg("--read-only")
             .args(["--tmpfs", "/tmp:rw,size=1g,mode=1777"])
             .args(["--cap-drop=all", "--security-opt", "no-new-privileges"])
@@ -429,6 +449,9 @@ impl Fetcher {
             .args(["-v", &mount(project, "/fetch/project", "ro")])
             .args(["-v", &mount(out, "/fetch/out", "rw")])
             .args(["-v", &mount(&self.cache, "/fetch/cache", "rw")]);
+        if let Some(ca) = &self.ca {
+            command.args(["-v", &mount(ca, "/fetch/ca.pem", "ro")]);
+        }
         for (key, value) in self.registries.environment() {
             command.args(["-e", &format!("{key}={value}")]);
         }
@@ -469,6 +492,17 @@ impl Fetcher {
         .await
         .unwrap_or(Ok(others))
     }
+}
+
+/// What is said of the hosts an install reached for that the proxy refused, if any.
+pub fn blocked_note(blocked: &[String]) -> String {
+    if blocked.is_empty() {
+        return String::new();
+    }
+    format!(
+        " It reached for hosts that aren't the registries', which were blocked: {}.",
+        blocked.join(", ")
+    )
 }
 
 /// What the model is told of an install that passed its size.
@@ -597,16 +631,26 @@ pub(crate) mod tests {
 
     use super::*;
 
-    /// The stand-in registry (tests/registry), on 127.0.0.1: stopped when dropped.
+    /// The stand-in registry (tests/registry), on 127.0.0.1, over https: stopped when dropped.
     pub(crate) struct Registry {
         child: std::process::Child,
         pub(crate) port: u16,
+        /// its certificates: its CA's is `ca.pem`
+        certificates: tempfile::TempDir,
     }
 
     impl Registry {
         pub(crate) fn start() -> Self {
+            Self::with_elsewhere("127.0.0.1:9")
+        }
+
+        /// One whose nektar-elsewhere packages have their files on `elsewhere`, a host and port.
+        pub(crate) fn with_elsewhere(elsewhere: &str) -> Self {
             let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/registry");
+            let certificates = tempfile::tempdir().unwrap();
             let mut child = std::process::Command::new(script)
+                .arg(certificates.path())
+                .env("NEKTAR_ELSEWHERE", elsewhere)
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
@@ -615,11 +659,20 @@ pub(crate) mod tests {
                 .read_line(&mut line)
                 .unwrap();
             let port = line.trim().parse().expect("the registry's port");
-            Registry { child, port }
+            Registry {
+                child,
+                port,
+                certificates,
+            }
+        }
+
+        /// Its CA's certificate, which the package managers are to trust.
+        pub(crate) fn ca(&self) -> PathBuf {
+            self.certificates.path().join("ca.pem")
         }
 
         pub(crate) fn registries(&self) -> Registries {
-            let base = format!("http://127.0.0.1:{}", self.port);
+            let base = format!("https://127.0.0.1:{}", self.port);
             Registries {
                 npm: format!("{base}/npm/"),
                 jsr: format!("{base}/jsr/"),
@@ -649,6 +702,10 @@ pub(crate) mod tests {
         }
 
         fn with_time_limit(limit: Duration) -> Self {
+            Self::with(Registry::start(), limit)
+        }
+
+        fn with(registry: Registry, limit: Duration) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-podman");
             let state = dir.path().join("podman");
@@ -665,7 +722,6 @@ pub(crate) mod tests {
             .unwrap();
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&podman, fs::Permissions::from_mode(0o755)).unwrap();
-            let registry = Registry::start();
             let fetcher = Fetcher::new(
                 Some(podman),
                 "nektar-sandbox=test".into(),
@@ -673,6 +729,7 @@ pub(crate) mod tests {
                 CACHE_MB,
                 registry.registries(),
             )
+            .trusting(Some(registry.ca()))
             .with_time_limit(limit);
             Fake {
                 dir,
@@ -744,6 +801,8 @@ pub(crate) mod tests {
         let run = log.lines().find(|l| l.starts_with("run ")).unwrap();
         for option in [
             "--rm",
+            "--network=none",
+            "--preserve-fds=1",
             "--read-only",
             "--cap-drop=all",
             "--security-opt no-new-privileges",
@@ -763,7 +822,7 @@ pub(crate) mod tests {
         ] {
             assert!(run.contains(option), "{option} in {run}");
         }
-        // nothing of a turn's: these three folders, and no other
+        // nothing of a turn's: these three folders and the registry's certificate, and no other
         let words: Vec<&str> = run.split(' ').collect();
         let mounts: Vec<&str> = words
             .windows(2)
@@ -776,9 +835,10 @@ pub(crate) mod tests {
                 format!("{}:/fetch/project:ro,z", project.display()),
                 format!("{}:/fetch/out:rw,z", out.display()),
                 format!("{}:/fetch/cache:rw,z", fake.fetcher.cache.display()),
+                format!("{}:/fetch/ca.pem:ro,z", fake._registry.ca().display()),
             ]
         );
-        assert!(run.ends_with("localhost/nektar-fetch:1 npm"), "{run}");
+        assert!(run.ends_with("localhost/nektar-fetch:2 npm"), "{run}");
     }
 
     #[tokio::test]
@@ -805,6 +865,56 @@ pub(crate) mod tests {
             .unwrap();
         assert!(!fetched.installed());
         assert!(fetched.output.contains("--no-build"), "{}", fetched.output);
+    }
+
+    /// A registry that sends the package managers elsewhere for a package's files: the proxy
+    /// refuses the host, says so, and nothing reaches it, the package managers going no other
+    /// way. npm 12 refuses a tarball off its registry itself, before asking the proxy; the
+    /// others are tested so in the real image (`real_fetch_...`).
+    #[tokio::test]
+    async fn files_on_a_host_not_a_registry_s_are_refused_at_the_proxy_and_never_reached() {
+        for command in ["npm", "uv"] {
+            assert!(
+                has(command),
+                "this test needs {command} on PATH: the stand-in podman installs with it"
+            );
+        }
+        let far = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        far.set_nonblocking(true).unwrap();
+        let elsewhere = format!("127.0.0.1:{}", far.local_addr().unwrap().port());
+        let fake = Fake::with(Registry::with_elsewhere(&elsewhere), TIME_LIMIT);
+        fake.fetcher.ready().await.unwrap();
+        let node = r#"{"name": "app", "private": true,
+            "dependencies": {"nektar-elsewhere": "1.0.0"}}"#;
+        for (installer, file, text, at_the_proxy) in [
+            (Installer::Npm, "package.json", node, false),
+            (
+                Installer::Uv,
+                "requirements.txt",
+                "nektar-elsewhere==1.0\n",
+                true,
+            ),
+        ] {
+            let (project, out) = fake.project(installer.as_str(), &[(file, text)]);
+            let fetched = fake
+                .fetcher
+                .fetch(installer, &project, &out, 50 << 20, false)
+                .await
+                .unwrap();
+            assert!(!fetched.installed(), "{installer:?}: {fetched:?}");
+            if at_the_proxy {
+                assert_eq!(
+                    fetched.blocked,
+                    std::slice::from_ref(&elsewhere),
+                    "{installer:?}: {fetched:?}"
+                );
+            }
+        }
+        assert_eq!(
+            far.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock,
+            "a package manager reached the host"
+        );
     }
 
     #[tokio::test]
@@ -879,22 +989,28 @@ pub(crate) mod tests {
         assert!(error.contains("the fake build fails"), "{error}");
     }
 
+    /// The real fetch image under the machine's own Podman, installing from `registry`.
+    fn real_fetcher(dir: &Path, registry: &Registry) -> Fetcher {
+        Fetcher::new(
+            Some("podman".into()),
+            "nektar-sandbox=real-fetch-test".into(),
+            dir.join("cache"),
+            CACHE_MB,
+            registry.registries(),
+        )
+        .trusting(Some(registry.ca()))
+    }
+
     /// The real fetch image under the machine's own Podman, built first if it isn't, against
-    /// the stand-in registry, which the container reaches on this machine's network: only when
-    /// asked for, `cargo test -p nektar-server -- --ignored real_fetch`.
+    /// the stand-in registry, which the container, with no network, reaches through its proxy
+    /// alone: so each package manager goes by the proxy, or nowhere. Only when asked for,
+    /// `cargo test -p nektar-server -- --ignored real_fetch`.
     #[tokio::test]
     #[ignore = "needs Podman, and builds the fetch image"]
     async fn real_fetch_installs_with_each_package_manager_and_runs_no_scripts() {
         let dir = tempfile::tempdir().unwrap();
         let registry = Registry::start();
-        let fetcher = Fetcher::new(
-            Some("podman".into()),
-            "nektar-sandbox=real-fetch-test".into(),
-            dir.path().join("cache"),
-            CACHE_MB,
-            registry.registries(),
-        )
-        .on_network("host");
+        let fetcher = real_fetcher(dir.path(), &registry);
         fetcher.ready().await.unwrap();
         let deno = r#"{"imports": {"@nektar/hello": "jsr:@nektar/hello@^1.0.0",
             "greet": "npm:@nektar/greet@^2.0.0"}, "nodeModulesDir": "none"}"#;
@@ -945,6 +1061,59 @@ pub(crate) mod tests {
             let ran = out.join("node_modules/nektar-postinstall/ran");
             assert!(!ran.exists(), "{installer:?} ran a postinstall script");
         }
+    }
+
+    /// The real fetch image, as above, with a package whose files the registry says are on
+    /// another host: each package manager is refused at the proxy, and none reaches the host.
+    #[tokio::test]
+    #[ignore = "needs Podman, and builds the fetch image"]
+    async fn real_fetch_refuses_every_package_manager_a_host_not_a_registry_s() {
+        let dir = tempfile::tempdir().unwrap();
+        let far = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        far.set_nonblocking(true).unwrap();
+        let elsewhere = format!("127.0.0.1:{}", far.local_addr().unwrap().port());
+        let registry = Registry::with_elsewhere(&elsewhere);
+        let fetcher = real_fetcher(dir.path(), &registry);
+        fetcher.ready().await.unwrap();
+        let node = r#"{"name": "app", "private": true,
+            "dependencies": {"nektar-elsewhere": "1.0.0"}}"#;
+        let deno = r#"{"imports": {"elsewhere": "npm:nektar-elsewhere@1.0.0"},
+            "nodeModulesDir": "none"}"#;
+        for (installer, file, text) in [
+            (Installer::Npm, "package.json", node),
+            (Installer::Pnpm, "package.json", node),
+            (Installer::Yarn, "package.json", node),
+            (Installer::Bun, "package.json", node),
+            (Installer::Deno, "deno.json", deno),
+            (Installer::Uv, "requirements.txt", "nektar-elsewhere==1.0\n"),
+        ] {
+            let project = dir.path().join(format!("elsewhere-{}", installer.as_str()));
+            fs::create_dir_all(&project).unwrap();
+            fs::write(project.join(file), text).unwrap();
+            let out = dir
+                .path()
+                .join(format!("elsewhere-{}-out", installer.as_str()));
+            fs::create_dir_all(&out).unwrap();
+            let fetched = fetcher
+                .fetch(installer, &project, &out, 100 << 20, false)
+                .await
+                .unwrap();
+            println!(
+                "{installer:?}: blocked {:?}\n{}",
+                fetched.blocked, fetched.output
+            );
+            assert!(!fetched.installed(), "{installer:?}: {}", fetched.output);
+            assert_eq!(
+                fetched.blocked,
+                std::slice::from_ref(&elsewhere),
+                "{installer:?}"
+            );
+        }
+        assert_eq!(
+            far.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock,
+            "a package manager reached the host"
+        );
     }
 
     #[test]
@@ -1011,7 +1180,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_stand_in_over_http_is_let_through_yarn_and_nothing_else_changes() {
+    fn every_package_manager_is_given_the_registries() {
         let public = Registries::default().environment();
         assert!(public.contains(&("npm_config_registry", "https://registry.npmjs.org/".into())));
         assert!(public.contains(&(
@@ -1019,17 +1188,11 @@ pub(crate) mod tests {
             "https://registry.npmjs.org".into()
         )));
         assert!(public.contains(&("JSR_URL", "https://jsr.io/".into())));
-        assert!(
-            !public
-                .iter()
-                .any(|(k, _)| *k == "YARN_UNSAFE_HTTP_WHITELIST")
-        );
         let stand_in = Registries {
-            npm: "http://127.0.0.1:4873/npm".into(),
+            npm: "https://127.0.0.1:4873/npm".into(),
             ..Registries::default()
         }
         .environment();
-        assert!(stand_in.contains(&("YARN_UNSAFE_HTTP_WHITELIST", "127.0.0.1".into())));
-        assert!(stand_in.contains(&("BUN_CONFIG_REGISTRY", "http://127.0.0.1:4873/npm/".into())));
+        assert!(stand_in.contains(&("BUN_CONFIG_REGISTRY", "https://127.0.0.1:4873/npm/".into())));
     }
 }

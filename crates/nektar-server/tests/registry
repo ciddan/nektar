@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # A stand-in package registry for the tests (Rust and the page's): npm's, JSR's and PyPI's, over
-# http on 127.0.0.1, with a few packages it makes itself when it starts. Nothing here reaches
-# past this machine.
+# https on 127.0.0.1, as the registries are, with a few packages it makes itself when it starts.
+# Nothing here reaches past this machine.
 #
-#   registry [<address>]
+#   registry <certificates>
 #
-# It listens on <address> (127.0.0.1, or 0.0.0.0 for a container to reach it), prints its port
-# once it listens, and answers until it is stopped:
+# Its certificate is made in <certificates> if it isn't there, for 127.0.0.1, signed by a CA of
+# its own: <certificates>/ca.pem, which the package managers are given to trust. It listens on 127.0.0.1, prints its port once it
+# listens, and answers until it is stopped:
 #
 #   /npm/<name>                    a package's versions, as registry.npmjs.org gives them
 #   /npm/<name>/-/<file>.tgz       a version's tarball
@@ -22,15 +23,23 @@
 #         nektar-big 1.0.0, 3 MB that doesn't compress
 #   jsr   @nektar/hello 1.0.0
 #   pypi  nektar-hello 1.0 (a wheel); nektar-sdist-only 1.0 (an sdist alone, to build)
+#
+# and nektar-elsewhere 1.0.0 (npm) and 1.0 (pypi), whose files are on another host: the
+# NEKTAR_ELSEWHERE environment variable's host and port (127.0.0.1:9), which isn't a registry.
 import base64
 import hashlib
 import http.server
 import io
 import json
+import os
 import socketserver
+import ssl
+import subprocess
 import sys
 import tarfile
 import zipfile
+
+ELSEWHERE = os.environ.get("NEKTAR_ELSEWHERE") or "127.0.0.1:9"
 
 
 def npm_tarball(manifest, files):
@@ -119,6 +128,10 @@ PYPI = {
     "nektar-sdist-only": [sdist("nektar-sdist-only", "1.0")],
 }
 
+PYPI["nektar-elsewhere"] = [wheel("nektar-elsewhere", "1.0", "nektar_elsewhere", "x = 1\n")]
+NPM.append(({"name": "nektar-elsewhere", "version": "1.0.0", "main": "index.js"},
+            {"index.js": "module.exports = 1\n"}))
+
 TARBALLS = {}  # npm: (name, file) -> bytes
 PACKUMENTS = {}  # npm: name -> (versions, latest)
 for manifest, files in NPM:
@@ -144,7 +157,11 @@ class Registry(http.server.BaseHTTPRequestHandler):
         pass
 
     def base(self):
-        return f"http://{self.headers.get('Host')}"
+        return f"https://{self.headers.get('Host')}"
+
+    def base_of(self, name):
+        """Where a package's files are: here, or elsewhere."""
+        return f"https://{ELSEWHERE}" if name == "nektar-elsewhere" else self.base()
 
     def send(self, body, kind="application/octet-stream", status=200):
         if isinstance(body, (dict, list)):
@@ -188,7 +205,7 @@ class Registry(http.server.BaseHTTPRequestHandler):
                               **{version: published for version in versions}}}
         for version, info in versions.items():
             entry = {k: v for k, v in info.items() if k not in ("file", "integrity", "shasum")}
-            entry["dist"] = {"tarball": f"{self.base()}/npm/{path}/-/{info['file']}",
+            entry["dist"] = {"tarball": f"{self.base_of(path)}/npm/{path}/-/{info['file']}",
                              "integrity": info["integrity"], "shasum": info["shasum"]}
             packument["versions"][version] = entry
         self.send(packument)
@@ -220,7 +237,8 @@ class Registry(http.server.BaseHTTPRequestHandler):
             if files is None:
                 return self.send("Not found", "text/plain", 404)
             links = "".join(
-                f'<a href="{self.base()}/pypi/files/{file}#sha256={hashlib.sha256(body).hexdigest()}">'
+                f'<a href="{self.base_of(project)}/pypi/files/{file}'
+                f'#sha256={hashlib.sha256(body).hexdigest()}">'
                 f"{file}</a>\n" for file, body in files)
             return self.send(f"<!DOCTYPE html><html><body>\n{links}</body></html>\n",
                              "text/html")
@@ -237,7 +255,31 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
 
 
-address = sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1"
-server = Server((address, 0), Registry)
+certificates = sys.argv[1]
+ca, cert, key = (os.path.join(certificates, name) for name in ("ca.pem", "cert.pem", "key.pem"))
+if not os.path.exists(cert):
+    # a CA of its own, and the registry's certificate signed by it: rustls (uv's) takes no
+    # certificate that is a CA as the server's own
+    os.makedirs(certificates, exist_ok=True)
+    ca_key, request, extensions = (os.path.join(certificates, name)
+                                   for name in ("ca-key.pem", "cert.csr", "cert.ext"))
+    with open(extensions, "w") as file:
+        file.write("basicConstraints=critical,CA:FALSE\n"
+                   "subjectAltName=IP:127.0.0.1,DNS:localhost\n"
+                   "extendedKeyUsage=serverAuth\n")
+    ec = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"]
+    for command in (
+        ["openssl", "req", "-x509", *ec, "-keyout", ca_key, "-out", ca, "-days", "2",
+         "-subj", "/CN=nektar stand-in registry CA"],
+        ["openssl", "req", "-new", *ec, "-keyout", key, "-out", request, "-subj", "/CN=127.0.0.1"],
+        ["openssl", "x509", "-req", "-in", request, "-CA", ca, "-CAkey", ca_key,
+         "-CAcreateserial", "-out", cert, "-days", "2", "-extfile", extensions],
+    ):
+        subprocess.run(command, check=True, capture_output=True)
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(cert, key)
+server = Server(("127.0.0.1", 0), Registry)
+# the handshake in each request's own thread, so one that stalls holds up no other
+server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
 print(server.server_address[1], flush=True)
 server.serve_forever()

@@ -84,8 +84,9 @@ script. The reply shows a step for it: "Installed 42 npm packages for tools, 18 
 the versions asked for, what was left out and why, and, when the install failed, the end of what
 the installer printed.
 
-Nektar installs them in a container of its own, the *fetch container*, which has the network and
-nothing of the chat: none of its files, no `/work`, and none of the server's environment. Neither
+Nektar installs them in a container of its own, the *fetch container*, which reaches the
+registries and nothing else, and has nothing of the chat: none of its files, no `/work`, and none
+of the server's environment. Neither
 a repository nor what the model wrote is trusted, so the manifest isn't handed over as it is: the
 server reads it, keeps only what installs from the public registries, and writes a new one from
 that alone.
@@ -96,18 +97,28 @@ that alone.
 - Left out, and listed in the step: git repositories, URLs and tarballs, paths outside the
   project, `deno.land/x` and other URL imports, other indexes and registries (`-i`,
   `--extra-index-url`, `[tool.uv.sources]`, `.npmrc`), scripts, `bin`, `overrides` to anything but
-  a registry version, `packageManager` as a URL, bun's `trustedDependencies`, and yarn 1.
+  a registry version, `packageManager` (see below), bun's `trustedDependencies`, and yarn 1.
 - A lockfile is kept when every package in it comes from the registry with a hash (and nothing
   it names was left out); it is then installed as it is, with that package manager (npm, pnpm,
-  yarn through corepack, bun, Deno or uv). Otherwise the step says why it was left out, and the
-  manifest resolves anew. A project with no lockfile installs with pnpm.
+  yarn, bun, Deno or uv). Otherwise the step says why it was left out, and the manifest resolves
+  anew. A project with no lockfile installs with pnpm.
+- pnpm and yarn are always the fetch image's own, pinned versions: corepack downloads none, and a
+  project's `packageManager` is never kept (one that isn't a plain version is listed in the step).
 - No package's own code runs while it installs: npm's install scripts are off for every package
   manager, Deno runs none, and uv takes wheels only (`--no-build`). A package that needs one
   fails, and the step says which. Python's are wheels for the sandbox's own Python, as the fetch
   image is built on the sandbox's.
 
-What leaves the machine is the names and versions asked for, to the registries. The fetch
-container has general network for now, but only the package managers run in it.
+What leaves the machine is the names and versions asked for, to the registries, and nothing else
+can. The fetch container has no network (`--network=none`). Its one way out is a proxy in the
+Nektar server, handed to it as a socket (a small relay in the container is the package managers'
+`HTTPS_PROXY` and `HTTP_PROXY`). The proxy lets through `CONNECT` to the registries' hosts on port
+443, exactly: registry.npmjs.org, jsr.io, pypi.org and files.pythonhosted.org, or the registries
+set in their place. It takes no plain http and no other method, and it resolves each name itself:
+a public registry's name has to resolve to a public address, so nothing on this machine or the
+user's network is reached through it. A request it refuses is logged, and the step shows it
+(`blocked: example.com:443`), as when a registry's metadata points a package's files at another
+host. A package manager that ignored the proxy would reach nothing: there is no other route.
 
 A conversation has a set of packages a language, in `packages/<conversation>` in Nektar's data
 folder, and its later runs find them read-only:
@@ -134,9 +145,13 @@ something is installed: the sandbox's image with corepack (with pnpm and yarn re
 and uv, each pinned, about 680 MB on disk. To build it by hand:
 
 ```bash
-podman build --target fetch -t localhost/nektar-fetch:1 deploy/sandbox
+podman build --target fetch -t localhost/nektar-fetch:2 deploy/sandbox
 ```
 
 `NEKTAR_NPM_REGISTRY`, `NEKTAR_JSR_URL` and `NEKTAR_PYPI_INDEX` point the installs at other
-registries (a mirror of the user's own), in place of registry.npmjs.org, jsr.io and PyPI. A
-lockfile is then kept only if its packages come from those.
+registries (a mirror of the user's own), in place of registry.npmjs.org, jsr.io and PyPI, over
+https. The proxy then lets through those hosts and ports in place of the public ones, and as they
+are the user's own, their names may resolve to an address on the user's network.
+`NEKTAR_REGISTRY_CA` is a CA certificate the package managers trust besides the public ones, for
+a mirror with a certificate of its own (and the tests' stand-in registry). A lockfile is then
+kept only if its packages come from those registries.

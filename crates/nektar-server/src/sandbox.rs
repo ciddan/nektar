@@ -37,7 +37,7 @@ pub const IMAGE: &str = "localhost/nektar-sandbox:2";
 const LABEL: &str = "nektar-sandbox";
 /// the build context, as nektar was built with it: the sandbox's image's, and the fetch image's
 /// (fetch.rs)
-pub(crate) const CONTEXT: [(&str, &str); 4] = [
+pub(crate) const CONTEXT: [(&str, &str); 5] = [
     (
         "Containerfile",
         include_str!("../../../deploy/sandbox/Containerfile"),
@@ -53,6 +53,10 @@ pub(crate) const CONTEXT: [(&str, &str); 4] = [
     (
         "nektar-fetch",
         include_str!("../../../deploy/sandbox/nektar-fetch"),
+    ),
+    (
+        "nektar-relay",
+        include_str!("../../../deploy/sandbox/nektar-relay"),
     ),
 ];
 /// what the image has, written into it when it was built (inventory.py)
@@ -1261,7 +1265,7 @@ mod tests {
         );
         assert_eq!(
             fs::read_to_string(fake.state("context")).unwrap(),
-            "Containerfile\ninventory.py\nnektar-fetch\nnektar-run\n"
+            "Containerfile\ninventory.py\nnektar-fetch\nnektar-relay\nnektar-run\n"
         );
         assert_eq!(
             fake.log()

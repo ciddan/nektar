@@ -92,9 +92,10 @@ export const test = base.extend<Fixtures>({
   },
 
   appWithRegistry: async ({ flm }, use, testInfo) => {
-    const registry = await startRegistry()
+    const registry = await startRegistry(testInfo.outputPath('registry'))
     const backend = await startBackend(flm.url, testInfo.outputPath('backend'), {
       registry: registry.url,
+      registryCa: registry.ca,
     })
     await use(backend.url)
     await backend.stop()

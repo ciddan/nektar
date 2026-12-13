@@ -14,14 +14,39 @@
 # not at all.
 #
 # /fetch/cache is the download cache, shared by every chat's fetches: it holds public packages
-# only. NEKTAR_PROJECT, NEKTAR_OUT and NEKTAR_CACHE move the three, for the tests, which run this
-# script outside a container.
+# only. /fetch/ca.pem, where there is one, is a CA certificate the package managers trust too: a
+# mirror's, or the tests' stand-in registry's. NEKTAR_PROJECT, NEKTAR_OUT, NEKTAR_CACHE and
+# NEKTAR_CA move the four, for the tests, which run this script outside a container.
+#
+# The container has no network. Its one way out is nektar-relay, on 127.0.0.1, which hands each
+# connection to the server's proxy: that lets through a CONNECT to a registry, and nothing else
+# (fetch_proxy.rs). Every package manager is pointed at it.
 set -eu
 project="${NEKTAR_PROJECT:-/fetch/project}"
 out="${NEKTAR_OUT:-/fetch/out}"
 cache="${NEKTAR_CACHE:-/fetch/cache}"
+ca="${NEKTAR_CA:-/fetch/ca.pem}"
 installer="${1:-}"
 export HOME="${TMPDIR:-/tmp}" NO_COLOR=1 CI=true
+
+# the relay, given the server's socket (file descriptor 3), which nothing else here keeps
+port_line="$HOME/nektar-relay-port"
+rm -f "$port_line"
+mkfifo "$port_line"
+python3 "$(dirname "$0")/nektar-relay" > "$port_line" &
+read -r port < "$port_line" || port=""
+rm -f "$port_line"
+exec 3>&-
+[ -n "$port" ] || { echo "nektar-fetch: the relay to the registries didn't start" >&2; exit 1; }
+proxy="http://127.0.0.1:$port"
+# npm, pnpm, bun, Deno and uv read these; yarn its own. Nothing is let past them
+export HTTPS_PROXY="$proxy" HTTP_PROXY="$proxy" https_proxy="$proxy" http_proxy="$proxy" \
+  YARN_HTTPS_PROXY="$proxy" YARN_HTTP_PROXY="$proxy" NO_PROXY="" no_proxy=""
+unset ALL_PROXY all_proxy
+if [ -f "$ca" ]; then
+  # for Node (npm, pnpm, yarn) and bun, Deno, and uv
+  export NODE_EXTRA_CA_CERTS="$ca" DENO_CERT="$ca" SSL_CERT_FILE="$ca"
+fi
 
 # the folder of the installer's own cache, its time touched: the cache's oldest go first
 own_cache() {

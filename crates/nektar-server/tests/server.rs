@@ -91,6 +91,8 @@ struct Options {
     /// the registries packages are installed from; by default nowhere, so no test asks the
     /// real ones
     registries: Option<nektar_server::Registries>,
+    /// a CA certificate the package managers trust: the stand-in registry's
+    registry_ca: Option<PathBuf>,
     /// the most a set of packages may take, in MB; by default the usual
     packages_mb: Option<u64>,
 }
@@ -152,10 +154,11 @@ async fn nektar_with(options: Options) -> Nektar {
         registries: options
             .registries
             .unwrap_or_else(|| nektar_server::Registries {
-                npm: "http://127.0.0.1:9/npm/".to_owned(),
-                jsr: "http://127.0.0.1:9/jsr/".to_owned(),
-                pypi: "http://127.0.0.1:9/pypi/simple".to_owned(),
+                npm: "https://127.0.0.1:9/npm/".to_owned(),
+                jsr: "https://127.0.0.1:9/jsr/".to_owned(),
+                pypi: "https://127.0.0.1:9/pypi/simple".to_owned(),
             }),
+        registry_ca: options.registry_ca,
     };
     if let Some(text) = options.config_file {
         fs::write(dir.path().join("config.toml"), text).unwrap();
@@ -5884,13 +5887,24 @@ async fn a_clone_the_user_stops_is_saved_stopped_and_leaves_nothing() {
 struct Registry {
     child: std::process::Child,
     port: u16,
+    /// its certificates: its CA's is `ca.pem`, which the package managers are given to trust
+    certificates: tempfile::TempDir,
 }
 
 impl Registry {
     fn start() -> Self {
+        Self::with_elsewhere("127.0.0.1:9")
+    }
+
+    /// One whose nektar-elsewhere packages have their files on `elsewhere`, a host and port that
+    /// isn't a registry's.
+    fn with_elsewhere(elsewhere: &str) -> Self {
         use std::io::BufRead;
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/registry");
+        let certificates = tempfile::tempdir().unwrap();
         let mut child = std::process::Command::new(script)
+            .arg(certificates.path())
+            .env("NEKTAR_ELSEWHERE", elsewhere)
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
@@ -5899,11 +5913,19 @@ impl Registry {
             .read_line(&mut line)
             .unwrap();
         let port = line.trim().parse().expect("the registry's port");
-        Registry { child, port }
+        Registry {
+            child,
+            port,
+            certificates,
+        }
+    }
+
+    fn ca(&self) -> PathBuf {
+        self.certificates.path().join("ca.pem")
     }
 
     fn registries(&self) -> nektar_server::Registries {
-        let base = format!("http://127.0.0.1:{}", self.port);
+        let base = format!("https://127.0.0.1:{}", self.port);
         nektar_server::Registries {
             npm: format!("{base}/npm/"),
             jsr: format!("{base}/jsr/"),
@@ -5952,6 +5974,7 @@ async fn installing(dir: &Path, registry: &Registry, packages_mb: u64) -> Nektar
     let nektar = nektar_with(Options {
         podman: Some(fake_podman(dir)),
         registries: Some(registry.registries()),
+        registry_ca: Some(registry.ca()),
         packages_mb: Some(packages_mb),
         ..Options::default()
     })
@@ -6049,7 +6072,7 @@ async fn python_packages_installed_for_a_script_are_on_its_path_in_later_runs_an
     let log = fs::read_to_string(dir.path().join("podman/log")).unwrap();
     let fetch = log
         .lines()
-        .find(|l| l.contains("localhost/nektar-fetch:1 uv"))
+        .find(|l| l.contains("localhost/nektar-fetch:2 uv"))
         .unwrap();
     let data = nektar.dir.path().join("data");
     let staging = data.join("packages/chat/.installing-python");
@@ -6064,8 +6087,11 @@ async fn python_packages_installed_for_a_script_are_on_its_path_in_later_runs_an
             (project.to_str().unwrap(), "/fetch/project"),
             (out.to_str().unwrap(), "/fetch/out"),
             (cache.to_str().unwrap(), "/fetch/cache"),
+            (registry.ca().to_str().unwrap(), "/fetch/ca.pem"),
         ]
     );
+    // no network: the proxy, handed over as its file descriptor 3, is its way out
+    assert!(fetch.contains("--network=none --preserve-fds=1"), "{fetch}");
     let run = log
         .lines()
         .rfind(|l| l.contains("localhost/nektar-sandbox:2"))
@@ -6325,6 +6351,49 @@ async fn an_install_that_can_t_be_made_says_why_and_keeps_the_set_it_had() {
             .path()
             .join("data/packages/chat/node_modules")
             .exists()
+    );
+}
+
+/// A package whose files the registry says are on another host: the install's proxy refuses
+/// it, nothing reaches it, and the step and the model are told which host was blocked.
+#[tokio::test]
+async fn a_package_whose_files_are_elsewhere_is_blocked_and_the_step_says_where() {
+    need("uv");
+    let far = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    far.set_nonblocking(true).unwrap();
+    let elsewhere = format!("127.0.0.1:{}", far.local_addr().unwrap().port());
+    let dir = tempfile::tempdir().unwrap();
+    let registry = Registry::with_elsewhere(&elsewhere);
+    let nektar = installing(dir.path(), &registry, 2048).await;
+    nektar.flm.call_tool(
+        "install_packages",
+        json!({"packages": ["nektar-elsewhere==1.0"], "language": "python"}),
+    );
+    let reply = ask(&nektar, "chat", None, "Install it.", "r1").await;
+    let told = &tool_answers(&nektar)[0];
+    assert!(
+        told.starts_with("Error: uv couldn't install the packages (exit code"),
+        "{told}"
+    );
+    assert!(
+        told.contains(&format!(
+            "It reached for hosts that aren't the registries', which were blocked: {elsewhere}."
+        )),
+        "{told}"
+    );
+    let step = &reply["steps"][0];
+    assert_eq!(step["state"], "err", "{step}");
+    assert!(
+        step["output"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("blocked: {elsewhere}\n")),
+        "{step}"
+    );
+    assert_eq!(
+        far.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "the install reached the host"
     );
 }
 

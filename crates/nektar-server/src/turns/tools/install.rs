@@ -10,8 +10,9 @@ use serde_json::Value;
 use super::Call;
 use super::code::{self, Coding};
 use crate::App;
+use crate::fetch::blocked_note;
 use crate::manifests::{self, Dropped, Language, Lock, Rebuilt};
-use crate::packages::{Installed, language_name, set_of};
+use crate::packages::{Installed, blocked_lines, language_name, set_of};
 use crate::sandbox::TurnFolder;
 use crate::turns::reply::Reply;
 use crate::turns::request::{UsedSkill, size_text};
@@ -169,7 +170,11 @@ async fn install(
         Ok(installed) => {
             // the runs after it are given it
             coding.packages_given = false;
-            let answer = install_answer(rebuilt, &installed, path, step.project.as_deref());
+            let mut answer = install_answer(rebuilt, &installed, path, step.project.as_deref());
+            answer.push_str(&blocked_note(&installed.blocked));
+            if !installed.blocked.is_empty() {
+                step.output = Some(blocked_lines(&installed.blocked));
+            }
             step.state = State::Ok;
             step.installed = Some(installed.versions);
             step.count = Some(installed.count);
@@ -423,6 +428,7 @@ mod tests {
             count: 7,
             size: 42_000_000,
             versions: vec![("pandas".into(), "2.2.3".into())],
+            blocked: vec![],
         };
         assert_eq!(
             install_answer(&rebuilt, &installed, "/work/python-packages", None),

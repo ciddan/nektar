@@ -87,8 +87,9 @@ RUN set -eu; cd /tmp; \
       corepack install --global "pnpm@$PNPM" "yarn@$YARN"; \
     chmod -R a+rX /opt/corepack; \
     node --version; pnpm --version; yarn --version; bun --version; deno --version; uv --version
-COPY nektar-fetch /usr/local/bin/nektar-fetch
-RUN chmod 0755 /usr/local/bin/nektar-fetch && mkdir -p /fetch/project /fetch/out /fetch/cache
+COPY nektar-fetch nektar-relay /usr/local/bin/
+RUN chmod 0755 /usr/local/bin/nektar-fetch /usr/local/bin/nektar-relay \
+ && mkdir -p /fetch/project /fetch/out /fetch/cache
 ENV HOME=/tmp
 WORKDIR /fetch
 ENTRYPOINT ["/usr/local/bin/nektar-fetch"]

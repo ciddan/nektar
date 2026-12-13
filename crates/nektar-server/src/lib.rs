@@ -15,6 +15,7 @@ mod comfy;
 mod commands;
 mod config_only;
 mod fetch;
+mod fetch_proxy;
 mod flm;
 mod flm_serve;
 mod gguf;
@@ -149,6 +150,9 @@ pub struct Config {
     pub package_cache_mb: u64,
     /// the registries packages are installed from: the public ones, or the tests' stand-ins
     pub registries: fetch::Registries,
+    /// a CA certificate the package managers trust besides the public ones: a mirror's, or the
+    /// tests' stand-in registry's
+    pub registry_ca: Option<PathBuf>,
 }
 
 /// FLM's address when nothing names another.
@@ -188,7 +192,8 @@ impl Config {
     /// - `NEKTAR_PACKAGES_MB`, the most a set of packages installed for the sandbox may take
     ///   (2048), and `NEKTAR_PACKAGE_CACHE_MB`, their download cache (20480)
     /// - `NEKTAR_NPM_REGISTRY`, `NEKTAR_JSR_URL` and `NEKTAR_PYPI_INDEX`, the registries those
-    ///   packages come from, for the tests (npm's, JSR's and PyPI's)
+    ///   packages come from, for the tests (npm's, JSR's and PyPI's), and `NEKTAR_REGISTRY_CA`,
+    ///   a CA certificate their package managers trust (none)
     ///
     /// An unset or empty variable takes the default; a port that isn't a number is an error.
     pub fn from_env() -> Result<Self, String> {
@@ -290,6 +295,7 @@ impl Config {
             packages_mb,
             package_cache_mb,
             registries,
+            registry_ca: var("NEKTAR_REGISTRY_CA").map(PathBuf::from),
         })
     }
 }
@@ -652,7 +658,8 @@ fn packages(config: &Config) -> packages::Packages {
         config.data_dir.join("package-cache"),
         config.package_cache_mb,
         config.registries.clone(),
-    );
+    )
+    .trusting(config.registry_ca.clone());
     packages::Packages::new(
         config.data_dir.join("packages"),
         config.packages_mb,

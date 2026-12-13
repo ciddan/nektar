@@ -112,10 +112,11 @@ export async function startFakeLlama(loadTime = 0.3): Promise<Backend> {
 /** The stand-in OpenAI-compatible API, on a free port; its key is `FAKE_OPENAI_KEY`. */
 /** The stand-in package registry (crates/nektar-server/tests/registry): npm's, JSR's and
  * PyPI's few packages, for the installs the stand-in podman makes with this machine's package
- * managers. */
-export async function startRegistry(): Promise<Backend> {
+ * managers. Over https, as the registries are: `ca` is the certificate they are given to trust,
+ * made in `certificates`. */
+export async function startRegistry(certificates: string): Promise<Backend & { ca: string }> {
   const command = join(REPO, 'crates', 'nektar-server', 'tests', 'registry')
-  const registry = spawn(command, [], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const registry = spawn(command, [certificates], { stdio: ['ignore', 'pipe', 'pipe'] })
   let output = ''
   const url = await new Promise<string>((found, reject) => {
     const timer = setTimeout(
@@ -128,13 +129,14 @@ export async function startRegistry(): Promise<Backend> {
       const port = /^(\d+)\n/.exec(output)?.[1]
       if (port) {
         clearTimeout(timer)
-        found(`http://127.0.0.1:${port}`)
+        found(`https://127.0.0.1:${port}`)
       }
     })
     registry.stderr?.on('data', (piece) => (output += piece))
   })
   return {
     url,
+    ca: join(certificates, 'ca.pem'),
     stop: () =>
       new Promise((done) => {
         if (registry.exitCode !== null) return done()
@@ -242,6 +244,7 @@ export async function startBackend(
     searx = false,
     allowHost = '',
     registry = '',
+    registryCa = '',
   } = {},
 ): Promise<Backend> {
   const { modelList, modelsDir } = writeCatalog(dir)
@@ -263,10 +266,11 @@ export async function startBackend(
   // nor the machine's own Podman
   env.NEKTAR_PODMAN = fakePodman(dir)
   // nor the real package registries: the stand-in's, or port 9, where nothing answers
-  const registries = registry || 'http://127.0.0.1:9'
+  const registries = registry || 'https://127.0.0.1:9'
   env.NEKTAR_NPM_REGISTRY = registries + '/npm/'
   env.NEKTAR_JSR_URL = registries + '/jsr/'
   env.NEKTAR_PYPI_INDEX = registries + '/pypi/simple'
+  if (registryCa) env.NEKTAR_REGISTRY_CA = registryCa
 
   if (searx) env.NEKTAR_SEARX = flmUrl + '/searx'
   env.FLM_CONFIG_PATH = modelList
