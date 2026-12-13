@@ -30,6 +30,8 @@ use crate::fetch::Registries;
 
 /// The longest a request's head may be.
 const MAX_HEAD: usize = 8 * 1024;
+/// The longest a TLS record may be: its content, 16 KB, and room for its protection.
+const MAX_RECORD: usize = 16 * 1024 + 2048;
 /// The most hosts named of those refused: the rest are counted. The names are the container's
 /// to choose, so they are kept few, short, and to the shape of a host.
 const MAX_SHOWN: usize = 20;
@@ -277,35 +279,183 @@ async fn serve(mut client: UnixStream, allowed: &[Allowed], blocked: &Mutex<Bloc
     let Ok(Ok((head, rest))) = tokio::time::timeout(HEAD_WAIT, read_head(&mut client)).await else {
         return;
     };
-    match open(&head, allowed).await {
-        Ok(mut registry) => {
-            let opened = client
-                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-                .await
-                .is_ok()
-                && registry.write_all(&rest).await.is_ok();
-            if opened {
-                carry(client, registry).await;
-            }
-        }
-        Err(Refused { target, why }) => {
-            let count = {
-                let mut blocked = blocked.lock();
-                blocked.add(&target);
-                blocked.count
-            };
-            // the first few, cut short: the container could ask for thousands
-            if count <= MAX_SHOWN as u64 {
-                let target: String = target.chars().take(MAX_NAME + 6).collect();
-                eprintln!("nektar: the fetch proxy refused {target:?}: {why}");
-            }
+    let (mut registry, host, port) = match open(&head, allowed).await {
+        Ok(opened) => opened,
+        Err(refused) => {
+            record(blocked, &refused);
+            let why = refused.why;
             let answer = format!(
                 "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\
                  Connection: close\r\n\r\n{why}",
                 why.len()
             );
             let _ = client.write_all(answer.as_bytes()).await;
+            return;
         }
+    };
+    if client
+        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        .await
+        .is_err()
+    {
+        return;
+    }
+    // TLS to the host asked for, by its name: a tunnel's contents aren't read, so code in the
+    // container could otherwise name another site behind the same address (a CDN's)
+    let hello = tokio::time::timeout(HEAD_WAIT, read_hello(&mut client, rest)).await;
+    let refused = |target: String, why: &str| Refused {
+        target,
+        why: why.to_owned(),
+    };
+    let asked = format!("{host}:{port}");
+    match hello {
+        Ok(Ok((bytes, name))) if names(name.as_deref(), &host) => {
+            if registry.write_all(&bytes).await.is_ok() {
+                carry(client, registry).await;
+            }
+        }
+        Ok(Ok((_, Some(name)))) => record(
+            blocked,
+            &refused(
+                format!("{name}:{port}"),
+                &format!("its TLS server name isn't {host}, the host it asked for"),
+            ),
+        ),
+        Ok(Ok((_, None))) => record(blocked, &refused(asked, "its TLS names no server")),
+        // a connection let go unused, as a client's pool does: nothing refused
+        Ok(Err(ENDED)) => {}
+        Ok(Err(why)) => record(blocked, &refused(asked, why)),
+        Err(_) => record(blocked, &refused(asked, "it began no TLS in time")),
+    }
+}
+
+/// Counts a request refused; logs the first few, cut short, as the container could ask for
+/// thousands.
+fn record(blocked: &Mutex<Blocked>, Refused { target, why }: &Refused) {
+    let count = {
+        let mut blocked = blocked.lock();
+        blocked.add(target);
+        blocked.count
+    };
+    if count <= MAX_SHOWN as u64 {
+        let target: String = target.chars().take(MAX_NAME + 6).collect();
+        eprintln!("nektar: the fetch proxy refused {target:?}: {why}");
+    }
+}
+
+/// Whether a ClientHello's server `name` is `host`'s: the same name, or for an address none,
+/// as TLS names no address.
+fn names(name: Option<&str>, host: &str) -> bool {
+    match name {
+        None => host.parse::<IpAddr>().is_ok(),
+        Some(name) => name.trim_end_matches('.').eq_ignore_ascii_case(host),
+    }
+}
+
+/// A client that ended before it sent anything of TLS.
+const ENDED: &str = "it ended before its TLS began";
+
+/// The client's first TLS record, its ClientHello, read after `bytes` (what came after the
+/// request's head): every byte read, and the server name it gives, if any.
+async fn read_hello(
+    client: &mut UnixStream,
+    mut bytes: Vec<u8>,
+) -> Result<(Vec<u8>, Option<String>), &'static str> {
+    let mut chunk = [0u8; 4096];
+    loop {
+        if bytes.len() >= 5 {
+            // a handshake record: type 22, its version, its length
+            if bytes[0] != 22 {
+                return Err("it began no TLS");
+            }
+            let length = usize::from(u16::from_be_bytes([bytes[3], bytes[4]]));
+            if length > MAX_RECORD {
+                return Err("its TLS record is too long");
+            }
+            if bytes.len() >= 5 + length {
+                let name = server_name(&bytes[5..5 + length])?;
+                return Ok((bytes, name));
+            }
+        }
+        match client.read(&mut chunk).await {
+            Ok(0) | Err(_) => return Err(ENDED),
+            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+        }
+    }
+}
+
+/// The server name of a ClientHello, the handshake in a TLS record: none when it gives none. One
+/// that doesn't fit in its record, gives two names, or hides the name it means (Encrypted
+/// ClientHello) is an error.
+fn server_name(handshake: &[u8]) -> Result<Option<String>, &'static str> {
+    const BAD: &str = "its TLS ClientHello couldn't be read";
+    let mut hello = Bytes(handshake);
+    if hello.u8().ok_or(BAD)? != 1 {
+        return Err("it began TLS with no ClientHello");
+    }
+    let length = hello.u24().ok_or(BAD)?;
+    let mut hello = Bytes(hello.take(length).ok_or(BAD)?);
+    // its version and random, then its session, ciphers and compression
+    hello.take(34).ok_or(BAD)?;
+    let session = hello.u8().ok_or(BAD)?;
+    hello.take(usize::from(session)).ok_or(BAD)?;
+    let ciphers = hello.u16().ok_or(BAD)?;
+    hello.take(ciphers).ok_or(BAD)?;
+    let compression = hello.u8().ok_or(BAD)?;
+    hello.take(usize::from(compression)).ok_or(BAD)?;
+    if hello.0.is_empty() {
+        return Ok(None);
+    }
+    let length = hello.u16().ok_or(BAD)?;
+    let mut extensions = Bytes(hello.take(length).ok_or(BAD)?);
+    let mut name = None;
+    while !extensions.0.is_empty() {
+        let kind = extensions.u16().ok_or(BAD)?;
+        let length = extensions.u16().ok_or(BAD)?;
+        let mut data = Bytes(extensions.take(length).ok_or(BAD)?);
+        match kind {
+            0 if name.is_none() => {
+                // a list of one host name
+                let length = data.u16().ok_or(BAD)?;
+                let mut list = Bytes(data.take(length).ok_or(BAD)?);
+                let host_name = list.u8().ok_or(BAD)? == 0;
+                let length = list.u16().ok_or(BAD)?;
+                let host = list.take(length).ok_or(BAD)?;
+                if !host_name || !list.0.is_empty() || !data.0.is_empty() {
+                    return Err(BAD);
+                }
+                name = Some(std::str::from_utf8(host).map_err(|_| BAD)?.to_owned());
+            }
+            0 => return Err(BAD),
+            0xfe0d => return Err("its TLS hides the server it names (Encrypted ClientHello)"),
+            _ => {}
+        }
+    }
+    Ok(name)
+}
+
+/// Bytes read from the front.
+struct Bytes<'a>(&'a [u8]);
+
+impl<'a> Bytes<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        let (taken, rest) = self.0.split_at_checked(n)?;
+        self.0 = rest;
+        Some(taken)
+    }
+
+    fn u8(&mut self) -> Option<u8> {
+        Some(self.take(1)?[0])
+    }
+
+    fn u16(&mut self) -> Option<usize> {
+        let b = self.take(2)?;
+        Some(usize::from(u16::from_be_bytes([b[0], b[1]])))
+    }
+
+    fn u24(&mut self) -> Option<usize> {
+        let b = self.take(3)?;
+        Some(usize::from(b[0]) << 16 | usize::from(b[1]) << 8 | usize::from(b[2]))
     }
 }
 
@@ -369,8 +519,8 @@ struct Refused {
     why: String,
 }
 
-/// The registry a request's `head` asks for, connected; or why it isn't.
-async fn open(head: &str, allowed: &[Allowed]) -> Result<TcpStream, Refused> {
+/// The registry a request's `head` asks for, connected, and its host and port; or why it isn't.
+async fn open(head: &str, allowed: &[Allowed]) -> Result<(TcpStream, String, u16), Refused> {
     let (host, port) = target(head)?;
     let shown = format!("{host}:{port}");
     let refused = |why: &str| Refused {
@@ -392,7 +542,7 @@ async fn open(head: &str, allowed: &[Allowed]) -> Result<TcpStream, Refused> {
     }
     for address in addresses {
         if let Ok(Ok(stream)) = tokio::time::timeout(WAIT, TcpStream::connect(address)).await {
-            return Ok(stream);
+            return Ok((stream, host, port));
         }
     }
     Err(refused("it couldn't be reached"))
@@ -711,6 +861,8 @@ mod tests {
             tokio::task::spawn_blocking(move || {
                 let mut tunnel = ask(&theirs);
                 tunnel.write_all(head.as_bytes()).unwrap();
+                // TLS to an address names no server
+                tunnel.write_all(&client_hello(None, false)).unwrap();
                 tunnel
                     .set_read_timeout(Some(Duration::from_secs(5)))
                     .unwrap();
@@ -723,7 +875,10 @@ mod tests {
             .await
             .unwrap();
         assert!(through.starts_with("HTTP/1.1 200"), "{through}");
-        assert!(registry.accept().is_ok());
+        let (mut reached, _) = registry.accept().unwrap();
+        let mut hello = vec![0u8; client_hello(None, false).len()];
+        reached.read_exact(&mut hello).unwrap();
+        assert_eq!(hello, client_hello(None, false));
 
         let refused = talk(format!("CONNECT 127.0.0.1:{far_port} HTTP/1.1\r\n\r\n"))
             .await
@@ -741,5 +896,78 @@ mod tests {
         );
         // and nothing reached the host it wanted
         assert!(far.accept().is_err());
+
+        // a registry's address, and TLS to another site behind it: carried nowhere
+        let other = tokio::task::spawn_blocking({
+            let theirs = theirs.clone();
+            move || {
+                let mut tunnel = ask(&theirs);
+                let head = format!("CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n");
+                tunnel.write_all(head.as_bytes()).unwrap();
+                tunnel
+                    .write_all(&client_hello(Some("evil.example"), false))
+                    .unwrap();
+                let mut all = Vec::new();
+                tunnel.read_to_end(&mut all).unwrap();
+                String::from_utf8_lossy(&all).into_owned()
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(other, "HTTP/1.1 200 Connection Established\r\n\r\n");
+        let (mut reached, _) = registry.accept().unwrap();
+        let mut sent = Vec::new();
+        reached.read_to_end(&mut sent).unwrap();
+        assert!(sent.is_empty(), "the registry was sent {sent:?}");
+        assert_eq!(proxy.blocked().hosts[2..], [format!("evil.example:{port}")]);
+    }
+
+    /// A TLS ClientHello record, naming `name`, and with an Encrypted ClientHello if `ech`.
+    fn client_hello(name: Option<&str>, ech: bool) -> Vec<u8> {
+        let size = |n: usize| u16::try_from(n).unwrap().to_be_bytes();
+        let mut extensions = Vec::new();
+        if let Some(name) = name {
+            let mut entry = vec![0];
+            entry.extend(size(name.len()));
+            entry.extend(name.as_bytes());
+            let mut list = size(entry.len()).to_vec();
+            list.extend(entry);
+            extensions.extend([0, 0]);
+            extensions.extend(size(list.len()));
+            extensions.extend(list);
+        }
+        if ech {
+            extensions.extend([0xfe, 0x0d, 0, 2, 0, 0]);
+        }
+        // supported versions: TLS 1.3
+        extensions.extend([0, 0x2b, 0, 3, 2, 3, 4]);
+        let mut hello = vec![3, 3];
+        hello.extend([7; 32]);
+        hello.extend([0, 0, 2, 0x13, 0x01, 1, 0]);
+        hello.extend(size(extensions.len()));
+        hello.extend(extensions);
+        let mut handshake = vec![1];
+        handshake.extend(&u32::try_from(hello.len()).unwrap().to_be_bytes()[1..]);
+        handshake.extend(hello);
+        let mut record = vec![22, 3, 1];
+        record.extend(size(handshake.len()));
+        record.extend(handshake);
+        record
+    }
+
+    #[test]
+    fn a_client_hello_s_server_name_is_read_and_a_hidden_or_broken_one_refused() {
+        let named = client_hello(Some("registry.npmjs.org"), false);
+        assert_eq!(
+            server_name(&named[5..]),
+            Ok(Some("registry.npmjs.org".to_owned()))
+        );
+        assert_eq!(server_name(&client_hello(None, false)[5..]), Ok(None));
+        assert!(server_name(&client_hello(Some("jsr.io"), true)[5..]).is_err());
+        assert!(server_name(&named[5..named.len() - 3]).is_err());
+        assert!(names(Some("Registry.NPMjs.org."), "registry.npmjs.org"));
+        assert!(!names(Some("evil.example"), "registry.npmjs.org"));
+        assert!(!names(None, "registry.npmjs.org"));
+        assert!(names(None, "127.0.0.1"));
     }
 }

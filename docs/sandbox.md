@@ -110,16 +110,22 @@ that alone.
   fails, and the step says which. Python's are wheels for the sandbox's own Python, as the fetch
   image is built on the sandbox's.
 
-What leaves the machine is the names and versions asked for, to the registries, and nothing else
-can. The fetch container has no network (`--network=none`). Its one way out is a proxy in the Nektar
-server, handed to it as a socket (a small relay in the container is the package managers'
-`HTTPS_PROXY` and `HTTP_PROXY`). The proxy lets through `CONNECT` to the registries' hosts on port
-443, exactly: registry.npmjs.org, jsr.io, npm.jsr.io, pypi.org and files.pythonhosted.org, or the
-registries set in their place. It takes no plain http and no other method, and it resolves each name
-itself: a public registry's name has to resolve to a public address, so nothing on this machine or
-the user's network is reached through it. A request it refuses is logged, and the step shows it
-(`blocked: example.com:443`), as when a registry's metadata points a package's files at another
-host. A package manager that ignored the proxy would reach nothing: there is no other route.
+What leaves the machine is the names and versions asked for, to the registries. The fetch container
+has no network (`--network=none`). Its one way out is a proxy in the Nektar server, handed to it as
+a socket (a small relay in the container is the package managers' `HTTPS_PROXY` and `HTTP_PROXY`).
+The proxy lets through `CONNECT` to the registries' hosts on port 443, exactly: registry.npmjs.org,
+jsr.io, npm.jsr.io, pypi.org and files.pythonhosted.org, or the registries set in their place. It
+takes no plain http and no other method, and it resolves each name itself: a public registry's name
+has to resolve to a public address, so nothing on this machine or the user's network is reached
+through it. A tunnel has to begin with TLS that names the host it asked for (its ClientHello's
+server name; none for an address, and no Encrypted ClientHello). What is inside the TLS isn't read:
+the proxy holds connections to the registries' hosts, not what is asked of the servers there, so
+code that ran in the container could still reach whatever else the registries' own servers answer
+for. The package managers' code is all that runs there, with every package's scripts off. A request
+the proxy refuses is logged, the step shows its host for the user (`blocked: example.com:443`, the
+first 20), and the model is told how many were blocked, as when a registry's metadata points a
+package's files at another host. A package manager that ignored the proxy would reach nothing: there
+is no other route.
 
 A conversation has a set of packages a language, in `packages/<conversation>` in Nektar's data
 folder, and its later runs find them read-only:

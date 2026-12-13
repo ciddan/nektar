@@ -693,7 +693,13 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn registries(&self) -> Registries {
-            let base = format!("https://127.0.0.1:{}", self.port);
+            self.registries_at("127.0.0.1")
+        }
+
+        /// Its registries by `host`, a name of this machine's: TLS names a server by its name,
+        /// and no address.
+        pub(crate) fn registries_at(&self, host: &str) -> Registries {
+            let base = format!("https://{host}:{}", self.port);
             Registries {
                 npm: format!("{base}/npm/"),
                 jsr: format!("{base}/jsr/"),
@@ -1047,14 +1053,15 @@ pub(crate) mod tests {
         assert!(error.contains("the fake build fails"), "{error}");
     }
 
-    /// The real fetch image under the machine's own Podman, installing from `registry`.
+    /// The real fetch image under the machine's own Podman, installing from `registry` by the
+    /// name `localhost`, so each package manager's TLS names it to the proxy.
     fn real_fetcher(dir: &Path, registry: &Registry) -> Fetcher {
         Fetcher::new(
             Some("podman".into()),
             "nektar-sandbox=real-fetch-test".into(),
             dir.join("cache"),
             CACHE_MB,
-            registry.registries(),
+            registry.registries_at("localhost"),
         )
         .trusting(Some(registry.ca()))
     }
