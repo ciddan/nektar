@@ -227,13 +227,6 @@ mod tests {
             .join("../../skills/skill-author/files/package_skill.py");
         let folder = dir.path().join("film");
         std::fs::create_dir(&folder).unwrap();
-        std::fs::write(
-            folder.join("manifest.json"),
-            r#"{"name": "Film look", "description": "Give a picture a film look.",
-                "files": [{"name": "film.json", "description": "The workflow."},
-                          {"name": "a:b?.txt", "description": "Notes."}]}"#,
-        )
-        .unwrap();
         std::fs::write(folder.join("instructions.md"), "Run the workflow.\n").unwrap();
         std::fs::write(
             folder.join("film.json"),
@@ -242,14 +235,37 @@ mod tests {
         .unwrap();
         std::fs::write(folder.join("a:b?.txt"), "grain 0.02").unwrap();
         let out = dir.path().join("out");
-        let run = std::process::Command::new("python3")
-            .arg("-I")
-            .arg(&script)
-            .arg(&folder)
-            .arg("-o")
-            .arg(&out)
-            .output()
-            .expect("python3 runs");
+        let package = || {
+            std::process::Command::new("python3")
+                .arg("-I")
+                .arg(&script)
+                .arg(&folder)
+                .arg("-o")
+                .arg(&out)
+                .output()
+                .expect("python3 runs")
+        };
+
+        // the instructions listed as a file too: refused, saying why, and nothing written
+        std::fs::write(
+            folder.join("manifest.json"),
+            r#"{"name": "Film look", "description": "Give a picture a film look.",
+                "files": [{"name": "instructions.md", "description": "How to run it."}]}"#,
+        )
+        .unwrap();
+        let refused = package();
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stdout).contains("is the skill itself"));
+        assert!(!out.exists());
+
+        std::fs::write(
+            folder.join("manifest.json"),
+            r#"{"name": "Film look", "description": "Give a picture a film look.",
+                "files": [{"name": "film.json", "description": "The workflow."},
+                          {"name": "a:b?.txt", "description": "Notes."}]}"#,
+        )
+        .unwrap();
+        let run = package();
         assert!(
             run.status.success(),
             "{}",

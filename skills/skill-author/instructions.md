@@ -19,7 +19,8 @@ format.
 3. Write the skill in one folder under /tmp, in a single run of code (each run starts afresh,
    and files left in /work/out are given to the user):
    - `manifest.json`: `{"name": ..., "description": ..., "files": [{"name": ..., "description": ...}]}`
-   - `instructions.md`: the instructions.
+   - `instructions.md`: the instructions. The skill carries them, and the model gets them when
+     it loads it: don't list them as a file too, or copy them into one.
    - each file the manifest lists, under its own name.
    Then, in the same run, package it:
    `python3 <this skill's folder>/package_skill.py /tmp/<folder> -o /work/out`

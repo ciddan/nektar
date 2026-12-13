@@ -12,6 +12,13 @@ Look up a node with comfy_nodes (`node`: its `class_type`): each input's type, r
 default and choices. Use comfy_nodes `search` to check that a custom node the workflow needs is
 installed. A custom node's repository, cloned with clone_repo, says what its settings do.
 
+When the skill loads, Nektar tells the model each slot's type and range, and the choices of a
+slot that takes one of a list (a LUT, a sampler), read from ComfyUI then; a list too long to give
+whole is given as its count, and the model looks it up with comfy_nodes. So don't copy a list of
+choices into a file: it's there already, and a copy goes stale when the user adds one. Where a
+file names a choice, as a recipe does, write it exactly as ComfyUI has it, extension and all
+(`Presetpro  - Portra 400.cube`, not "Portra 400"): Nektar refuses any other.
+
 ## Slots
 
 The model sets only the inputs the node titles (`_meta.title`) name; the rest run as exported.

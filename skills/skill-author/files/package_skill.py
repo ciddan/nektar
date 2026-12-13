@@ -189,6 +189,12 @@ def read_folder(folder):
         if file_name in seen:
             problems.append(f"\"{file_name}\" is listed twice.")
             continue
+        if file_name.lower() in ("instructions.md", "manifest.json"):
+            problems.append(
+                f"\"{file_name}\" is the skill itself, not one of its files: the skill carries its "
+                "instructions, and the model gets them when it loads it. Take it out of files."
+            )
+            continue
         seen.add(file_name)
         if not isinstance(file_description, str) or not file_description.strip():
             problems.append(
