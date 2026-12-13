@@ -383,6 +383,8 @@ struct Stored {
     /// Settings' git hosts of the user's own, which the sandbox's repositories may be cloned
     /// from besides GitHub and GitLab
     git_hosts: Vec<String>,
+    /// Settings' limits on the code one answer runs
+    code_limits: tools::CodeLimits,
 }
 
 /// Starts a turn: what it begins with is saved, and the reply (or the summary) is written by a
@@ -492,6 +494,7 @@ async fn reply_setup(
         stored.advanced,
         stored.originals,
         stored.git_hosts,
+        stored.code_limits,
     )
     .await;
     run::Setup {
@@ -577,6 +580,7 @@ fn stored_from(
         .filter(|h| !h.is_empty())
         .map(str::to_owned)
         .collect();
+    let code_limits = tools::CodeLimits::from_settings(&settings);
     Ok(Stored {
         branch,
         reply,
@@ -587,6 +591,7 @@ fn stored_from(
         auto_compact,
         originals,
         git_hosts,
+        code_limits,
     })
 }
 
@@ -599,6 +604,7 @@ async fn sandbox_for(
     advanced: bool,
     originals: Vec<tools::Attached>,
     git_hosts: Vec<String>,
+    limits: tools::CodeLimits,
 ) -> Option<tools::Sandboxed> {
     let anew = matches!(turn.kind, Kind::Send | Kind::Again | Kind::Event);
     if !anew || !advanced || !app.sandbox.ready_or_build().await {
@@ -629,6 +635,7 @@ async fn sandbox_for(
         repos,
         git_hosts,
         packages,
+        limits,
     })
 }
 

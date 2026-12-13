@@ -30,12 +30,26 @@ export interface Settings {
   /** the user's own git hosts, `host` or `host:port`, that the sandbox's repositories may be
    * cloned from besides GitHub and GitLab */
   gitHosts: string[]
+  /** how many times the model may run code in one answer */
+  codeRuns: number
+  /** how much of what a run prints the model reads, in characters */
+  codeOutput: number
   /** a turn summarizes the older messages first when the context is too full */
   autoCompact: boolean
   /** the files rail beside a chat open (FilesRail.svelte) */
   filesRail: boolean
   /** the order of the chat's files, in the rail and on a phone's sheet */
   filesOrder: Order
+}
+
+/** the bounds of the code limits, as the server keeps them (CodeLimits in turns/tools/code.rs) */
+export const CODE_RUNS = { default: 100, least: 1, most: 1000 }
+export const CODE_OUTPUT = { default: 40_000, least: 1000, most: 65_536 }
+
+/** A whole number within `bounds`; their default for anything else. */
+export function within(value: unknown, bounds: { default: number; least: number; most: number }) {
+  if (typeof value !== 'number' || !Number.isInteger(value)) return bounds.default
+  return Math.min(Math.max(value, bounds.least), bounds.most)
 }
 
 const DEFAULTS: Settings = {
@@ -52,6 +66,8 @@ const DEFAULTS: Settings = {
   modelsRunner: 'flm',
   advancedTools: false,
   gitHosts: [],
+  codeRuns: CODE_RUNS.default,
+  codeOutput: CODE_OUTPUT.default,
   autoCompact: true,
   filesRail: false,
   filesOrder: 'newest',
@@ -70,6 +86,8 @@ export async function loadSettings() {
     gitHosts: Array.isArray(stored.gitHosts)
       ? stored.gitHosts.filter((h): h is string => typeof h === 'string')
       : [],
+    codeRuns: within(stored.codeRuns, CODE_RUNS),
+    codeOutput: within(stored.codeOutput, CODE_OUTPUT),
   })
   document.documentElement.dataset.theme = settings.theme
 }

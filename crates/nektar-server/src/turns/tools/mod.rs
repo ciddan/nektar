@@ -17,8 +17,8 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
-pub use self::code::{Attached, Sandboxed};
-use self::code::{Coding, RUN_ROUNDS};
+use self::code::Coding;
+pub use self::code::{Attached, CodeLimits, Sandboxed};
 use self::image::{IMAGE_CALLS, ImageRuns};
 use self::install::INSTALLS;
 use self::repo::CLONES;
@@ -260,7 +260,10 @@ impl Tools {
             tools.push(loras_tool());
         }
         if let Some(coding) = &self.coding {
-            tools.push(run_tool(&coding.sandboxed.inventory));
+            tools.push(run_tool(
+                &coding.sandboxed.inventory,
+                coding.sandboxed.limits,
+            ));
             tools.push(clone_tool(self.most_mb, &coding.sandboxed.git_hosts));
             tools.push(install_tool(self.most_packages));
         }
@@ -269,8 +272,8 @@ impl Tools {
 
     /// How many rounds of the answer may call tools.
     pub(super) fn max_rounds(&self) -> usize {
-        let runs = if self.coding.is_some() {
-            RUN_ROUNDS + CLONES + INSTALLS
+        let runs = if let Some(coding) = &self.coding {
+            coding.sandboxed.limits.runs + CLONES + INSTALLS
         } else {
             0
         };

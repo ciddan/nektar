@@ -13,12 +13,50 @@ use crate::turns::reply::Reply;
 use crate::turns::request::{UsedSkill, cut, size_text};
 use crate::turns::steps::{RunStep, State, Step};
 
-/// How many times one answer may run code, and the rounds it adds when it may.
-pub(super) const RUN_ROUNDS: usize = 6;
-/// The most of a run's output, and of its errors, the model is given, in characters.
-const MODEL_OUTPUT: usize = 8000;
-/// The most of them kept on the reply's step, in characters.
-const STEP_OUTPUT: usize = 16_000;
+/// How many times one answer may run code, and how much of what a run prints the model is
+/// given: Settings' "Runs in one answer" and "Output the model reads", under Advanced tool
+/// calling. Each run's output is kept as the model was given it, on the reply's step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodeLimits {
+    /// the runs in one answer, and the rounds they add
+    pub runs: usize,
+    /// the most of a run's output, and of its errors, in characters
+    pub output: usize,
+}
+
+impl CodeLimits {
+    pub const RUNS: usize = 100;
+    pub const MOST_RUNS: usize = 1000;
+    pub const OUTPUT: usize = 40_000;
+    pub const LEAST_OUTPUT: usize = 1000;
+    /// the sandbox keeps 64 KB of each output (nektar-run)
+    pub const MOST_OUTPUT: usize = 65_536;
+
+    /// The limits Settings has, each kept within its bounds; the defaults where it has none.
+    pub fn from_settings(settings: &serde_json::Map<String, Value>) -> Self {
+        let number = |key: &str| {
+            settings
+                .get(key)
+                .and_then(Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+        };
+        CodeLimits {
+            runs: number("codeRuns").map_or(Self::RUNS, |n| n.clamp(1, Self::MOST_RUNS)),
+            output: number("codeOutput").map_or(Self::OUTPUT, |n| {
+                n.clamp(Self::LEAST_OUTPUT, Self::MOST_OUTPUT)
+            }),
+        }
+    }
+}
+
+impl Default for CodeLimits {
+    fn default() -> Self {
+        CodeLimits {
+            runs: Self::RUNS,
+            output: Self::OUTPUT,
+        }
+    }
+}
 
 /// The original of a file attached in the conversation.
 pub struct Attached {
@@ -43,6 +81,7 @@ pub struct Sandboxed {
     /// the languages the conversation had packages of when the turn began: `node`, `deno`,
     /// `python`
     pub packages: Vec<String>,
+    pub limits: CodeLimits,
 }
 
 /// The sandbox in a turn: its folder, made at the first run and removed with the turn.
@@ -112,7 +151,8 @@ pub(super) async fn run_code(
     coding: &mut Coding,
     loaded: &[UsedSkill],
 ) -> String {
-    if coding.runs >= RUN_ROUNDS {
+    let limits = coding.sandboxed.limits;
+    if coding.runs >= limits.runs {
         return "Run limit reached for this answer: answer now with what you have.".to_owned();
     }
     coding.runs += 1;
@@ -163,11 +203,11 @@ pub(super) async fn run_code(
             } else {
                 State::Err
             };
-            let answer = run_answer(&run, &given);
+            let answer = run_answer(&run, &given, limits.output);
             step.exit = Some(run.exit);
             step.timed_out = Some(run.timed_out);
-            step.stdout = Some(cut(&run.stdout, STEP_OUTPUT));
-            step.stderr = Some(cut(&run.stderr, STEP_OUTPUT));
+            step.stdout = Some(cut(&run.stdout, limits.output));
+            step.stderr = Some(cut(&run.stderr, limits.output));
             step.files = Some(given);
             step.notes = Some(run.notes);
             answer
@@ -305,8 +345,9 @@ async fn keep_written(
     names
 }
 
-/// What the model is told of a run: how it ended, what it printed, and the files in `out`.
-fn run_answer(run: &sandbox::Run, given: &[String]) -> String {
+/// What the model is told of a run: how it ended, what it printed (at most `output`
+/// characters of each), and the files in `out`.
+fn run_answer(run: &sandbox::Run, given: &[String], output: usize) -> String {
     let mut parts = vec![match run.exit {
         _ if run.timed_out => format!(
             "Stopped: it ran out of time ({} seconds).",
@@ -316,10 +357,10 @@ fn run_answer(run: &sandbox::Run, given: &[String]) -> String {
         None => "It ended without an exit code.".to_owned(),
     }];
     if !run.stdout.is_empty() {
-        parts.push(format!("Output:\n{}", cut(&run.stdout, MODEL_OUTPUT)));
+        parts.push(format!("Output:\n{}", cut(&run.stdout, output)));
     }
     if !run.stderr.is_empty() {
-        parts.push(format!("Errors:\n{}", cut(&run.stderr, MODEL_OUTPUT)));
+        parts.push(format!("Errors:\n{}", cut(&run.stderr, output)));
     }
     if run.stdout.is_empty() && run.stderr.is_empty() {
         parts.push("It printed nothing.".to_owned());
@@ -348,7 +389,7 @@ fn run_answer(run: &sandbox::Run, given: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::run_answer;
+    use super::{CodeLimits, run_answer};
     use crate::sandbox::{OutFile, Run};
     use crate::turns::request::{cut, run_tool};
 
@@ -373,7 +414,7 @@ mod tests {
             notes: vec!["Stopped after 30 seconds; its output and files are lost.".into()],
         };
         assert_eq!(
-            run_answer(&stopped, &[]),
+            run_answer(&stopped, &[], CodeLimits::OUTPUT),
             "Stopped: it ran out of time (30 seconds).\n\nIt printed nothing.\n\n\
              Files in /work/out: old.csv (2 kB).\n\n\
              Stopped after 30 seconds; its output and files are lost."
@@ -387,16 +428,60 @@ mod tests {
             notes: Vec::new(),
         };
         assert_eq!(
-            run_answer(&failed, &[]),
+            run_answer(&failed, &[], CodeLimits::OUTPUT),
             "Exit code 1.\n\nErrors:\nNameError: x\n"
         );
+    }
+
+    #[test]
+    fn settings_set_the_runs_and_the_output_within_bounds_and_the_tool_says_them() {
+        let limits =
+            |settings: serde_json::Value| CodeLimits::from_settings(settings.as_object().unwrap());
+        assert_eq!(limits(serde_json::json!({})), CodeLimits::default());
+        assert_eq!(
+            limits(serde_json::json!({"codeRuns": 12, "codeOutput": 20_000})),
+            CodeLimits {
+                runs: 12,
+                output: 20_000
+            }
+        );
+        assert_eq!(
+            limits(serde_json::json!({"codeRuns": 0, "codeOutput": 5})),
+            CodeLimits {
+                runs: 1,
+                output: CodeLimits::LEAST_OUTPUT
+            }
+        );
+        assert_eq!(
+            limits(serde_json::json!({"codeRuns": 1_000_000, "codeOutput": 1_000_000})),
+            CodeLimits {
+                runs: CodeLimits::MOST_RUNS,
+                output: CodeLimits::MOST_OUTPUT
+            }
+        );
+        // not a whole number: the default
+        assert_eq!(
+            limits(serde_json::json!({"codeRuns": "lots", "codeOutput": -3})),
+            CodeLimits::default()
+        );
+
+        let tool = run_tool(
+            "Python 3.13.",
+            CodeLimits {
+                runs: 12,
+                output: 20_000,
+            },
+        );
+        let description = tool["function"]["description"].as_str().unwrap();
+        assert!(description.contains("cut at 20000 characters each"));
+        assert!(description.contains("up to 12 times in one answer"));
     }
 
     #[test]
     fn the_run_tool_is_the_same_whatever_files_the_conversation_has() {
         // the files are named with their messages: the tools go at the top of the prompt, and a
         // change there has the model read the whole conversation again
-        let tool = run_tool("Python 3.13.");
+        let tool = run_tool("Python 3.13.", CodeLimits::default());
         let description = tool["function"]["description"].as_str().unwrap();
         assert!(description.contains("as \"(In /work/in: photo.png.)\""));
         assert!(description.ends_with("The sandbox has:\nPython 3.13."));

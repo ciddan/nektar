@@ -12,7 +12,7 @@
     turnAdvancedTools,
   } from './sandbox.svelte'
   import { hostsFrom, whyNoMatch } from './git-hosts'
-  import { settings } from './settings.svelte'
+  import { CODE_OUTPUT, CODE_RUNS, settings, within } from './settings.svelte'
   import Switch from './Switch.svelte'
 
   onMount(() => {
@@ -92,6 +92,43 @@
       <pre class="output">{status.inventory}</pre>
     </details>
   {/if}
+
+  <div class="grid2">
+    <div class="field">
+      <label for="code-runs">Runs in one answer <small>up to {CODE_RUNS.most}</small></label>
+      <input
+        id="code-runs"
+        class="input"
+        type="number"
+        min={CODE_RUNS.least}
+        max={CODE_RUNS.most}
+        value={settings.codeRuns}
+        onchange={(e) => {
+          settings.codeRuns = within(e.currentTarget.valueAsNumber, CODE_RUNS)
+          e.currentTarget.value = String(settings.codeRuns)
+        }}
+      />
+    </div>
+    <div class="field">
+      <label for="code-output">Output the model reads <small>characters a run, up to {CODE_OUTPUT.most}</small></label>
+      <input
+        id="code-output"
+        class="input"
+        type="number"
+        min={CODE_OUTPUT.least}
+        max={CODE_OUTPUT.most}
+        value={settings.codeOutput}
+        onchange={(e) => {
+          settings.codeOutput = within(e.currentTarget.valueAsNumber, CODE_OUTPUT)
+          e.currentTarget.value = String(settings.codeOutput)
+        }}
+      />
+    </div>
+  </div>
+  <small class="sub">
+    How often the model may run code before it has to answer, and how much of what each run prints it reads:
+    more lets it explore a repository further, and fills its context faster.
+  </small>
 
   <div class="field">
     <label for="git-hosts">Your own git hosts <small>one a line, as host or host:port</small></label>

@@ -643,14 +643,16 @@ pub fn skills_system(skills: &[Skill]) -> String {
 /// The tool that runs code in the sandbox.
 pub const RUN_TOOL: &str = "run";
 
-pub fn run_tool(inventory: &str) -> Value {
+pub fn run_tool(inventory: &str, limits: super::tools::CodeLimits) -> Value {
     let limit = crate::sandbox::TIME_LIMIT.as_secs();
     let max_files = crate::sandbox::MAX_FILES;
+    let super::tools::CodeLimits { runs, output } = limits;
     let description = format!(
         "Run Python 3, JavaScript or TypeScript, or a bash script in a sandbox: a container of \
          its own, with no network, so nothing can be downloaded or installed from it. Each run \
          starts afresh in /work and may take at most {limit} seconds and 1 GB of memory. You get the \
-         exit code and what it prints, cut at 64 KB each; print what you need to see.\n\n\
+         exit code and what it prints, cut at {output} characters each; print what you need \
+         to see. You may run code up to {runs} times in one answer.\n\n\
          node, bun and deno run the code as an ES module, with top-level await, from /work/run. \
          All three take TypeScript: Node only of erasable syntax (no enums or namespaces), bun \
          and Deno whole. Deno runs with every permission, and only what is cached: import \
