@@ -651,10 +651,16 @@ pub fn run_tool(inventory: &str, limits: super::tools::CodeLimits) -> Value {
     let super::tools::CodeLimits { runs, output } = limits;
     let description = format!(
         "Run Python 3, JavaScript or TypeScript, or a bash script in a sandbox: a container of \
-         its own, with no network, so nothing can be downloaded or installed from it. Each run \
-         starts afresh in /work and may take at most {limit} seconds and 1 GB of memory. You get the \
-         exit code and what it prints, cut at {output} characters each; print what you need \
-         to see. You may run code up to {runs} times in one answer.\n\n\
+         its own, with no network, so nothing can be downloaded or installed from it. It may \
+         take at most {limit} seconds and 1 GB of memory. You get the exit code and what it \
+         prints, cut at {output} characters each; print what you need to see. You may run code \
+         up to {runs} times in one answer.\n\n\
+         Every run is a new container, in /work: nothing it writes is there for the next run, \
+         but what it writes to /work/out. Only /tmp (256 MB, emptied when the run ends) and \
+         /work/out can be written; the rest, /work included, is read-only. So make and use \
+         working files in one run: write them under /tmp, and do the work that needs them in \
+         the same code. Don't cd to, or read, a folder an earlier run made in /tmp: it's \
+         gone.\n\n\
          node, bun and deno run the code as an ES module, with top-level await, from /work/run. \
          All three take TypeScript: Node only of erasable syntax (no enums or namespaces), bun \
          and Deno whole. Deno runs with every permission, and only what is cached: import \
