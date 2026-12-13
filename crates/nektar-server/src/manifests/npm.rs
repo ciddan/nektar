@@ -18,6 +18,9 @@ use super::yaml::{self, Entries};
 use super::{Dropped, Lock, Origins, Rebuilt, blank, members, read_file};
 use crate::fetch::Installer;
 
+/// JSR's packages as npm's, from its npm-compatible registry (npm.jsr.io)
+const JSR_SCOPE: &str = "@jsr/";
+
 /// The fields of a manifest that list dependencies, each kept entry by entry.
 const DEPENDENCIES: [&str; 4] = [
     "dependencies",
@@ -721,7 +724,7 @@ fn is_member(members: &[String], path: &str) -> bool {
 }
 
 /// npm's: each package's tarball on the registry with its sha512, or a link to a member.
-pub(super) fn check_package_lock(
+pub(crate) fn check_package_lock(
     text: &str,
     origins: &Origins,
     members: &[String],
@@ -744,8 +747,12 @@ pub(super) fn check_package_lock(
                 .as_str()
                 .is_some_and(|r| is_member(members, r))
         } else {
-            // one `inBundle` too: npm doesn't go by that flag alone
-            on_registry(entry["resolved"].as_str(), &origins.npm)
+            // one `inBundle` too: npm doesn't go by that flag alone. The package's own name, an
+            // alias's included, says which registry it is from
+            let name = entry["name"]
+                .as_str()
+                .unwrap_or_else(|| path.rsplit("node_modules/").next().unwrap_or_default());
+            on_registry(entry["resolved"].as_str(), registry_of(name, origins))
                 && entry["integrity"].as_str().is_some_and(sha512)
         };
         if !fine {
@@ -755,6 +762,16 @@ pub(super) fn check_package_lock(
         }
     }
     Ok(())
+}
+
+/// The registry package `name` comes from: JSR's npm-compatible one for the `@jsr/` scope,
+/// npm's for every other.
+fn registry_of<'a>(name: &str, origins: &'a Origins) -> &'a str {
+    if name.starts_with(JSR_SCOPE) {
+        &origins.jsr_npm
+    } else {
+        &origins.npm
+    }
 }
 
 fn on_registry(url: Option<&str>, registry: &str) -> bool {
@@ -1021,11 +1038,11 @@ pub(super) fn check_bun_lock(
             return Err(format!("{workspace} isn't a member of the workspace"));
         }
     }
-    let registry = origins.npm.trim_end_matches('/');
     for (key, entry) in lock["packages"].as_object().into_iter().flatten() {
         let entry = entry.as_array().map(Vec::as_slice).unwrap_or_default();
         let id = entry.first().and_then(Value::as_str).unwrap_or_default();
-        let (_, source) = split_at_version(id);
+        let (name, source) = split_at_version(id);
+        let registry = registry_of(name, origins).trim_end_matches('/');
         let source = source.unwrap_or_default();
         let fine = if let Some(path) = source.strip_prefix("workspace:") {
             is_member(members, path)
@@ -1383,6 +1400,59 @@ mod tests {
         let dir = project(&[("package.json", manifest), ("package-lock.json", LOCK)]);
         let rebuilt = read(dir.path(), &origins()).unwrap();
         assert!(matches!(rebuilt.lock, Lock::Dropped { why, .. } if why.contains("dropped")));
+    }
+
+    #[test]
+    fn a_jsr_package_is_on_jsr_s_npm_registry_and_no_other_package_is() {
+        let lock = |path: &str, name: &str, resolved: &str| {
+            let name = if name.is_empty() {
+                String::new()
+            } else {
+                format!("\"name\": \"{name}\", ")
+            };
+            format!(
+                r#"{{"lockfileVersion": 3, "packages": {{"": {{}},
+                "node_modules/{path}": {{{name}"version": "1.0.8", "resolved": "{resolved}",
+                    "integrity": "sha512-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=="}}}}}}"#
+            )
+        };
+        let jsr = "https://npm.jsr.io/~/11/@jsr/std__path/1.0.8.tgz";
+        let npm = "https://registry.npmjs.org/@jsr/std__path/-/std__path-1.0.8.tgz";
+        for (path, name, resolved, kept) in [
+            ("@jsr/std__path", "", jsr, true),
+            // as `npx jsr add` writes it: an alias of the @jsr/ package
+            ("@std/path", "@jsr/std__path", jsr, true),
+            ("@jsr/std__path", "", npm, false),
+            (
+                "left-pad",
+                "",
+                "https://npm.jsr.io/left-pad/-/left-pad-1.0.8.tgz",
+                false,
+            ),
+            ("@std/path", "", jsr, false),
+        ] {
+            let checked = check_package_lock(&lock(path, name, resolved), &origins(), &[]);
+            assert_eq!(
+                checked.is_ok(),
+                kept,
+                "{path} {name} {resolved}: {checked:?}"
+            );
+        }
+
+        let bun = |id: &str, from: &str| {
+            format!(
+                r#"{{"packages": {{"x": ["{id}", "{from}", {{}}, "sha512-aaaaaaaaaaaaaaaaaaaaaaaa=="]}}}}"#
+            )
+        };
+        for (id, from, kept) in [
+            ("@jsr/std__path@1.0.8", "https://npm.jsr.io/", true),
+            ("@jsr/std__path@1.0.8", "", true),
+            ("@jsr/std__path@1.0.8", "https://registry.npmjs.org/", false),
+            ("left-pad@1.0.8", "https://npm.jsr.io/", false),
+        ] {
+            let checked = check_bun_lock(&bun(id, from), &origins(), &[]);
+            assert_eq!(checked.is_ok(), kept, "{id} {from}: {checked:?}");
+        }
     }
 
     #[test]

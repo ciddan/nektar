@@ -65,6 +65,7 @@ pub fn allowed(registries: &Registries) -> Vec<Allowed> {
     };
     add(&registries.npm, registries.npm != public.npm);
     add(&registries.jsr, registries.jsr != public.jsr);
+    add(&registries.jsr_npm, registries.jsr_npm != public.jsr_npm);
     add(&registries.pypi, registries.pypi != public.pypi);
     if registries.pypi == public.pypi {
         add("https://files.pythonhosted.org/", false);
@@ -377,6 +378,7 @@ mod tests {
             [
                 ("registry.npmjs.org", 443, false),
                 ("jsr.io", 443, false),
+                ("npm.jsr.io", 443, false),
                 ("pypi.org", 443, false),
                 ("files.pythonhosted.org", 443, false),
             ]

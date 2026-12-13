@@ -12,6 +12,7 @@
 #   /npm/<name>                    a package's versions, as registry.npmjs.org gives them
 #   /npm/<name>/-/<file>.tgz       a version's tarball
 #   /jsr/@<scope>/<name>/...       a JSR package: meta.json, <version>_meta.json, its files
+#   /jsr-npm/@jsr/<name>[/-/...]   a JSR package as npm's, as npm.jsr.io gives it
 #   /pypi/simple/<name>/           a project's files, as pypi.org/simple lists them (PEP 503)
 #   /pypi/files/<file>             a wheel or an sdist
 #
@@ -21,7 +22,7 @@
 #   npm   nektar-left-pad 1.0.0, 1.1.0; @nektar/greet 2.0.0 (on nektar-left-pad ^1.0.0);
 #         nektar-postinstall 1.0.0, whose postinstall script writes `ran` in its folder;
 #         nektar-big 1.0.0, 3 MB that doesn't compress
-#   jsr   @nektar/hello 1.0.0
+#   jsr   @nektar/hello 1.0.0, and as npm's, @jsr/nektar__hello 1.0.0
 #   pypi  nektar-hello 1.0 (a wheel); nektar-sdist-only 1.0 (an sdist alone, to build)
 #
 # and nektar-elsewhere 1.0.0 (npm) and 1.0 (pypi), whose files are on another host: the
@@ -132,9 +133,14 @@ PYPI["nektar-elsewhere"] = [wheel("nektar-elsewhere", "1.0", "nektar_elsewhere",
 NPM.append(({"name": "nektar-elsewhere", "version": "1.0.0", "main": "index.js"},
             {"index.js": "module.exports = 1\n"}))
 
+JSR_NPM = [
+    ({"name": "@jsr/nektar__hello", "version": "1.0.0", "main": "mod.js"},
+     {"mod.js": "exports.hello = (name) => `Hello, ${name}!`\n"}),
+]
+
 TARBALLS = {}  # npm: (name, file) -> bytes
 PACKUMENTS = {}  # npm: name -> (versions, latest)
-for manifest, files in NPM:
+for manifest, files in NPM + JSR_NPM:
     name, version = manifest["name"], manifest["version"]
     body = npm_tarball(manifest, files)
     file = f"{name.split('/')[-1]}-{version}.tgz"
@@ -181,14 +187,19 @@ class Registry(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0].replace("%2f", "/").replace("%2F", "/")
         if path.startswith("/npm/"):
-            return self.npm(path[len("/npm/"):])
+            return self.npm(path[len("/npm/"):], "npm")
+        if path.startswith("/jsr-npm/"):
+            return self.npm(path[len("/jsr-npm/"):], "jsr-npm")
         if path.startswith("/jsr/"):
             return self.jsr(path[len("/jsr/"):])
         if path.startswith("/pypi/"):
             return self.pypi(path[len("/pypi/"):])
         self.send({"error": "not found"}, status=404)
 
-    def npm(self, path):
+    def npm(self, path, registry):
+        """npm's packages under /npm/, and the `@jsr/` scope's alone under /jsr-npm/."""
+        if path.startswith("@jsr/") != (registry == "jsr-npm"):
+            return self.send({"error": "not found"}, status=404)
         if "/-/" in path:
             name, file = path.split("/-/", 1)
             if (name, file) in TARBALLS:
@@ -205,7 +216,7 @@ class Registry(http.server.BaseHTTPRequestHandler):
                               **{version: published for version in versions}}}
         for version, info in versions.items():
             entry = {k: v for k, v in info.items() if k not in ("file", "integrity", "shasum")}
-            entry["dist"] = {"tarball": f"{self.base_of(path)}/npm/{path}/-/{info['file']}",
+            entry["dist"] = {"tarball": f"{self.base_of(path)}/{registry}/{path}/-/{info['file']}",
                              "integrity": info["integrity"], "shasum": info["shasum"]}
             packument["versions"][version] = entry
         self.send(packument)

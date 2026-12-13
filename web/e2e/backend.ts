@@ -269,6 +269,7 @@ export async function startBackend(
   const registries = registry || 'https://127.0.0.1:9'
   env.NEKTAR_NPM_REGISTRY = registries + '/npm/'
   env.NEKTAR_JSR_URL = registries + '/jsr/'
+  env.NEKTAR_JSR_NPM_REGISTRY = registries + '/jsr-npm/'
   env.NEKTAR_PYPI_INDEX = registries + '/pypi/simple'
   if (registryCa) env.NEKTAR_REGISTRY_CA = registryCa
 

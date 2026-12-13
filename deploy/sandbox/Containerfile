@@ -13,7 +13,7 @@
 # Its second image, `fetch`, installs packages for the sandbox's code (install_packages,
 # fetch.rs): built from the same base, with the same runtimes, and the package managers. It runs
 # with network but nothing of the chat's, and only the official package managers and uv in it.
-# By hand: podman build --target fetch -t localhost/nektar-fetch:1 deploy/sandbox
+# By hand: podman build --target fetch -t localhost/nektar-fetch:3 deploy/sandbox
 # Its tag goes up when its part changes (FETCH_IMAGE in fetch.rs).
 
 # python:3.13.18-slim-trixie, every architecture

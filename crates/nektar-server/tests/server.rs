@@ -156,6 +156,7 @@ async fn nektar_with(options: Options) -> Nektar {
             .unwrap_or_else(|| nektar_server::Registries {
                 npm: "https://127.0.0.1:9/npm/".to_owned(),
                 jsr: "https://127.0.0.1:9/jsr/".to_owned(),
+                jsr_npm: "https://127.0.0.1:9/jsr-npm/".to_owned(),
                 pypi: "https://127.0.0.1:9/pypi/simple".to_owned(),
             }),
         registry_ca: options.registry_ca,
@@ -5929,6 +5930,7 @@ impl Registry {
         nektar_server::Registries {
             npm: format!("{base}/npm/"),
             jsr: format!("{base}/jsr/"),
+            jsr_npm: format!("{base}/jsr-npm/"),
             pypi: format!("{base}/pypi/simple"),
         }
     }
@@ -6072,7 +6074,7 @@ async fn python_packages_installed_for_a_script_are_on_its_path_in_later_runs_an
     let log = fs::read_to_string(dir.path().join("podman/log")).unwrap();
     let fetch = log
         .lines()
-        .find(|l| l.contains("localhost/nektar-fetch:2 uv"))
+        .find(|l| l.contains("localhost/nektar-fetch:3 uv"))
         .unwrap();
     let data = nektar.dir.path().join("data");
     let staging = data.join("packages/chat/.installing-python");

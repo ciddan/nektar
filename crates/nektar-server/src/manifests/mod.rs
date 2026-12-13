@@ -17,7 +17,7 @@
 //! The functions that filter a manifest's text are pure, and tested on hostile input.
 
 mod deno;
-mod npm;
+pub(crate) mod npm;
 mod python;
 mod yaml;
 
@@ -37,6 +37,8 @@ const MAX_DEPTH: usize = 6;
 pub struct Origins {
     /// npm's registry, ending in `/`: its tarballs are under it
     pub npm: String,
+    /// JSR's npm-compatible registry, ending in `/`: the `@jsr/` scope's tarballs are under it
+    pub jsr_npm: String,
     /// PyPI's simple index
     pub pypi: String,
     /// where PyPI's files are, ending in `/`
@@ -57,6 +59,7 @@ impl Origins {
         };
         Origins {
             npm: slash(&registries.npm),
+            jsr_npm: slash(&registries.jsr_npm),
             pypi: registries.pypi.trim_end_matches('/').to_owned(),
             pypi_files,
         }
@@ -415,9 +418,11 @@ mod tests {
         let stand_in = Origins::of(&Registries {
             npm: "http://127.0.0.1:4000/npm".into(),
             jsr: "http://127.0.0.1:4000/jsr/".into(),
+            jsr_npm: "http://127.0.0.1:4000/jsr-npm".into(),
             pypi: "http://127.0.0.1:4000/pypi/simple".into(),
         });
         assert_eq!(stand_in.pypi_files, "http://127.0.0.1:4000/");
         assert_eq!(stand_in.npm, "http://127.0.0.1:4000/npm/");
+        assert_eq!(stand_in.jsr_npm, "http://127.0.0.1:4000/jsr-npm/");
     }
 }

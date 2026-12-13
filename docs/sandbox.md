@@ -91,9 +91,10 @@ a repository nor what the model wrote is trusted, so the manifest isn't handed o
 server reads it, keeps only what installs from the public registries, and writes a new one from
 that alone.
 
-- Kept: dependencies with a version range or tag, on npm, JSR or PyPI by name, and the links
-  between a workspace's members (npm, pnpm, yarn and bun workspaces, Deno's and uv's), members
-  inside the project's folder only.
+- Kept: dependencies with a version range or tag, on npm, JSR or PyPI by name (JSR's packages in a
+  Node project too, as npm's `@jsr/` scope, from JSR's npm registry, npm.jsr.io, which the install
+  sets for the scope), and the links between a workspace's members (npm, pnpm, yarn and bun
+  workspaces, Deno's and uv's), members inside the project's folder only.
 - Left out, and listed in the step: git repositories, URLs and tarballs, paths outside the
   project, `deno.land/x` and other URL imports, other indexes and registries (`-i`,
   `--extra-index-url`, `[tool.uv.sources]`, `.npmrc`), scripts, `bin`, `overrides` to anything but
@@ -110,13 +111,13 @@ that alone.
   image is built on the sandbox's.
 
 What leaves the machine is the names and versions asked for, to the registries, and nothing else
-can. The fetch container has no network (`--network=none`). Its one way out is a proxy in the
-Nektar server, handed to it as a socket (a small relay in the container is the package managers'
+can. The fetch container has no network (`--network=none`). Its one way out is a proxy in the Nektar
+server, handed to it as a socket (a small relay in the container is the package managers'
 `HTTPS_PROXY` and `HTTP_PROXY`). The proxy lets through `CONNECT` to the registries' hosts on port
-443, exactly: registry.npmjs.org, jsr.io, pypi.org and files.pythonhosted.org, or the registries
-set in their place. It takes no plain http and no other method, and it resolves each name itself:
-a public registry's name has to resolve to a public address, so nothing on this machine or the
-user's network is reached through it. A request it refuses is logged, and the step shows it
+443, exactly: registry.npmjs.org, jsr.io, npm.jsr.io, pypi.org and files.pythonhosted.org, or the
+registries set in their place. It takes no plain http and no other method, and it resolves each name
+itself: a public registry's name has to resolve to a public address, so nothing on this machine or
+the user's network is reached through it. A request it refuses is logged, and the step shows it
 (`blocked: example.com:443`), as when a registry's metadata points a package's files at another
 host. A package manager that ignored the proxy would reach nothing: there is no other route.
 
@@ -145,13 +146,13 @@ something is installed: the sandbox's image with corepack (with pnpm and yarn re
 and uv, each pinned, about 680 MB on disk. To build it by hand:
 
 ```bash
-podman build --target fetch -t localhost/nektar-fetch:2 deploy/sandbox
+podman build --target fetch -t localhost/nektar-fetch:3 deploy/sandbox
 ```
 
-`NEKTAR_NPM_REGISTRY`, `NEKTAR_JSR_URL` and `NEKTAR_PYPI_INDEX` point the installs at other
-registries (a mirror of the user's own), in place of registry.npmjs.org, jsr.io and PyPI, over
-https. The proxy then lets through those hosts and ports in place of the public ones, and as they
-are the user's own, their names may resolve to an address on the user's network.
-`NEKTAR_REGISTRY_CA` is a CA certificate the package managers trust besides the public ones, for
-a mirror with a certificate of its own (and the tests' stand-in registry). A lockfile is then
-kept only if its packages come from those registries.
+`NEKTAR_NPM_REGISTRY`, `NEKTAR_JSR_URL`, `NEKTAR_JSR_NPM_REGISTRY` and `NEKTAR_PYPI_INDEX` point the
+installs at other registries (a mirror of the user's own), in place of registry.npmjs.org, jsr.io,
+npm.jsr.io and PyPI, over https. The proxy then lets through those hosts and ports in place of the
+public ones, and as they are the user's own, their names may resolve to an address on the user's
+network. `NEKTAR_REGISTRY_CA` is a CA certificate the package managers trust besides the public
+ones, for a mirror with a certificate of its own (and the tests' stand-in registry). A lockfile is
+then kept only if its packages come from those registries.

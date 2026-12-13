@@ -55,10 +55,17 @@ own_cache() {
   echo "$cache/$1"
 }
 
-# the JavaScript package managers install where the project is: a copy of it in the out folder
+# the JavaScript package managers install where the project is: a copy of it in the out folder,
+# with the `@jsr/` scope on JSR's npm registry (NEKTAR_JSR_NPM), which they read from no
+# variable: npm's, pnpm's, bun's and Deno's .npmrc, and yarn's .yarnrc.yml. The project has
+# neither: the server drops them
 in_copy() {
   cp -R "$project/." "$out/"
   cd "$out"
+  if [ -n "${NEKTAR_JSR_NPM:-}" ]; then
+    printf '@jsr:registry=%s\n' "$NEKTAR_JSR_NPM" > .npmrc
+    printf 'npmScopes:\n  jsr:\n    npmRegistryServer: "%s"\n' "${NEKTAR_JSR_NPM%/}" > .yarnrc.yml
+  fi
 }
 
 case "$installer" in

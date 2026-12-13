@@ -85,17 +85,17 @@ clones. It makes a certificate for itself the first time, and prints its port; p
 crates/nektar-server/tests/git-server DIR CERTIFICATES
 ```
 
-And a stand-in package registry, `crates/nektar-server/tests/registry` (Python), with a few
-packages it makes when it starts: npm's at `/npm/`, JSR's at `/jsr/` and PyPI's at
-`/pypi/simple`, over https on 127.0.0.1, and prints its port. Its certificate is made in the
-folder it is given, signed by a CA of its own there, `ca.pem`. Point `NEKTAR_NPM_REGISTRY`,
-`NEKTAR_JSR_URL` and `NEKTAR_PYPI_INDEX` at it, and `NEKTAR_REGISTRY_CA` at its `ca.pem`. Its
-`nektar-elsewhere` packages have their files on another host (`NEKTAR_ELSEWHERE`, a host and
-port), which the install's proxy refuses. The Rust and browser tests install from it with the
-stand-in podman, which runs the fetch script, and its relay to the server's proxy, with this
-machine's `npm` and `uv`: the server's tests fail without the one they use, and the fetch
-module's own skip and say so. The browser tests give every other backend registries at port 9,
-where nothing answers.
+And a stand-in package registry, `crates/nektar-server/tests/registry` (Python), with a few packages
+it makes when it starts: npm's at `/npm/`, JSR's at `/jsr/` (and as npm's `@jsr/` scope at
+`/jsr-npm/`) and PyPI's at `/pypi/simple`, over https on 127.0.0.1, and prints its port. Its
+certificate is made in the folder it is given, signed by a CA of its own there, `ca.pem`. Point
+`NEKTAR_NPM_REGISTRY`, `NEKTAR_JSR_URL`, `NEKTAR_JSR_NPM_REGISTRY` and `NEKTAR_PYPI_INDEX` at it,
+and `NEKTAR_REGISTRY_CA` at its `ca.pem`. Its `nektar-elsewhere` packages have their files on
+another host (`NEKTAR_ELSEWHERE`, a host and port), which the install's proxy refuses. The Rust and
+browser tests install from it with the stand-in podman, which runs the fetch script, and its relay
+to the server's proxy, with this machine's `npm` and `uv`: the server's tests fail without the one
+they use, and the fetch module's own skip and say so. The browser tests give every other backend
+registries at port 9, where nothing answers.
 
 ```bash
 crates/nektar-server/tests/registry .dev-data/registry-certificates

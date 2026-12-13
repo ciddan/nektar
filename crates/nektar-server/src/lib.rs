@@ -191,8 +191,9 @@ impl Config {
     ///   `NEKTAR_GIT_CA`, a CA certificate the clones from the user's own git hosts trust (none)
     /// - `NEKTAR_PACKAGES_MB`, the most a set of packages installed for the sandbox may take
     ///   (2048), and `NEKTAR_PACKAGE_CACHE_MB`, their download cache (20480)
-    /// - `NEKTAR_NPM_REGISTRY`, `NEKTAR_JSR_URL` and `NEKTAR_PYPI_INDEX`, the registries those
-    ///   packages come from, for the tests (npm's, JSR's and PyPI's), and `NEKTAR_REGISTRY_CA`,
+    /// - `NEKTAR_NPM_REGISTRY`, `NEKTAR_JSR_URL`, `NEKTAR_JSR_NPM_REGISTRY` and
+    ///   `NEKTAR_PYPI_INDEX`, the registries those packages come from, for the tests (npm's,
+    ///   JSR's, JSR's for npm and PyPI's), and `NEKTAR_REGISTRY_CA`,
     ///   a CA certificate their package managers trust (none)
     ///
     /// An unset or empty variable takes the default; a port that isn't a number is an error.
@@ -224,6 +225,7 @@ impl Config {
         let registries = fetch::Registries {
             npm: var("NEKTAR_NPM_REGISTRY").unwrap_or(public.npm),
             jsr: var("NEKTAR_JSR_URL").unwrap_or(public.jsr),
+            jsr_npm: var("NEKTAR_JSR_NPM_REGISTRY").unwrap_or(public.jsr_npm),
             pypi: var("NEKTAR_PYPI_INDEX").unwrap_or(public.pypi),
         };
         let flm_paths = FlmPaths::from_env();

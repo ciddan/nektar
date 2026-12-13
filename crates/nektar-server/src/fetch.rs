@@ -34,7 +34,7 @@ use crate::repos::size_of;
 use crate::sandbox::{CONTEXT, folder_size};
 
 /// The image, its number raised when its stage of deploy/sandbox changes.
-pub const FETCH_IMAGE: &str = "localhost/nektar-fetch:2";
+pub const FETCH_IMAGE: &str = "localhost/nektar-fetch:3";
 /// How long an install may take.
 pub const TIME_LIMIT: Duration = Duration::from_secs(300);
 /// The most a set of packages may take, in MB, unless NEKTAR_PACKAGES_MB says otherwise.
@@ -111,6 +111,9 @@ pub struct Registries {
     pub npm: String,
     /// JSR's, ending in `/`
     pub jsr: String,
+    /// JSR's npm-compatible registry, of the `@jsr/` scope, ending in `/`: for npm, pnpm, yarn
+    /// and bun
+    pub jsr_npm: String,
     /// PyPI's simple index
     pub pypi: String,
 }
@@ -120,6 +123,7 @@ impl Default for Registries {
         Registries {
             npm: "https://registry.npmjs.org/".to_owned(),
             jsr: "https://jsr.io/".to_owned(),
+            jsr_npm: "https://npm.jsr.io/".to_owned(),
             pypi: "https://pypi.org/simple".to_owned(),
         }
     }
@@ -131,6 +135,7 @@ impl Registries {
     fn environment(&self) -> Vec<(&'static str, String)> {
         let npm = format!("{}/", self.npm.trim_end_matches('/'));
         let jsr = format!("{}/", self.jsr.trim_end_matches('/'));
+        let jsr_npm = format!("{}/", self.jsr_npm.trim_end_matches('/'));
         let bare = npm.trim_end_matches('/').to_owned();
         vec![
             // npm, and pnpm before 11; pnpm 11 and on read their own
@@ -160,6 +165,9 @@ impl Registries {
             ("JSR_URL", jsr),
             ("DENO_NO_UPDATE_CHECK", "1".to_owned()),
             ("DENO_NO_PROMPT", "1".to_owned()),
+            // the `@jsr/` scope's registry, which nektar-fetch writes into the Node package
+            // managers' configuration
+            ("NEKTAR_JSR_NPM", jsr_npm),
             ("UV_DEFAULT_INDEX", self.pypi.clone()),
             ("UV_NO_CONFIG", "1".to_owned()),
             ("UV_NO_BUILD", "1".to_owned()),
@@ -676,6 +684,7 @@ pub(crate) mod tests {
             Registries {
                 npm: format!("{base}/npm/"),
                 jsr: format!("{base}/jsr/"),
+                jsr_npm: format!("{base}/jsr-npm/"),
                 pypi: format!("{base}/pypi/simple"),
             }
         }
@@ -769,6 +778,10 @@ pub(crate) mod tests {
         found
     }
 
+    /// A JSR package as npm's, aliased as `npx jsr add` writes it.
+    const JSR_NPM: &str = r#"{"name": "app", "private": true,
+        "dependencies": {"@nektar/hello": "npm:@jsr/nektar__hello@^1.0.0"}}"#;
+
     const GREET: &str = r#"{"name": "app", "private": true,
         "dependencies": {"@nektar/greet": "^2.0.0", "nektar-postinstall": "1.0.0"}}"#;
 
@@ -838,7 +851,7 @@ pub(crate) mod tests {
                 format!("{}:/fetch/ca.pem:ro,z", fake._registry.ca().display()),
             ]
         );
-        assert!(run.ends_with("localhost/nektar-fetch:2 npm"), "{run}");
+        assert!(run.ends_with("localhost/nektar-fetch:3 npm"), "{run}");
     }
 
     #[tokio::test]
@@ -865,6 +878,38 @@ pub(crate) mod tests {
             .unwrap();
         assert!(!fetched.installed());
         assert!(fetched.output.contains("--no-build"), "{}", fetched.output);
+    }
+
+    /// A JSR package as npm's (`@jsr/`), from JSR's npm registry, which the fetch sets for the
+    /// scope. By its own name: npm 12, on this machine, refuses one aliased (as `npx jsr add`
+    /// writes it), as it looks for the alias's scope's registry; the image's npm takes both.
+    #[tokio::test]
+    async fn a_jsr_package_comes_from_jsr_s_npm_registry() {
+        assert!(
+            has("npm"),
+            "this test needs npm on PATH: the stand-in podman installs with it"
+        );
+        let fake = Fake::new();
+        fake.fetcher.ready().await.unwrap();
+        let named = r#"{"name": "app", "private": true,
+            "dependencies": {"@jsr/nektar__hello": "^1.0.0"}}"#;
+        let (project, out) = fake.project("jsr", &[("package.json", named)]);
+        let fetched = fake
+            .fetcher
+            .fetch(Installer::Npm, &project, &out, 50 << 20, false)
+            .await
+            .unwrap();
+        assert!(fetched.installed(), "{fetched:?}");
+        assert!(out.join("node_modules/@jsr/nektar__hello/mod.js").is_file());
+        // and its lockfile, with JSR's registry for it, is kept by the checks
+        let lock = fs::read_to_string(out.join("package-lock.json")).unwrap();
+        let origins = crate::manifests::Origins::of(&fake.fetcher.registries);
+        assert_eq!(
+            crate::manifests::npm::check_package_lock(&lock, &origins, &[]),
+            Ok(()),
+            "{lock}"
+        );
+        assert!(fetched.blocked.is_empty(), "{fetched:?}");
     }
 
     /// A registry that sends the package managers elsewhere for a package's files: the proxy
@@ -1060,6 +1105,38 @@ pub(crate) mod tests {
             assert!(out.join(made).exists(), "{installer:?}: {made}");
             let ran = out.join("node_modules/nektar-postinstall/ran");
             assert!(!ran.exists(), "{installer:?} ran a postinstall script");
+        }
+    }
+
+    /// The real fetch image, as above: a JSR package as npm's, with each Node package manager,
+    /// from JSR's npm registry.
+    #[tokio::test]
+    #[ignore = "needs Podman, and builds the fetch image"]
+    async fn real_fetch_installs_a_jsr_package_with_each_node_package_manager() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::start();
+        let fetcher = real_fetcher(dir.path(), &registry);
+        fetcher.ready().await.unwrap();
+        for installer in [
+            Installer::Npm,
+            Installer::Pnpm,
+            Installer::Yarn,
+            Installer::Bun,
+        ] {
+            let project = dir.path().join(format!("jsr-{}", installer.as_str()));
+            fs::create_dir_all(&project).unwrap();
+            fs::write(project.join("package.json"), JSR_NPM).unwrap();
+            let out = dir.path().join(format!("jsr-{}-out", installer.as_str()));
+            fs::create_dir_all(&out).unwrap();
+            let fetched = fetcher
+                .fetch(installer, &project, &out, 100 << 20, false)
+                .await
+                .unwrap();
+            assert!(fetched.installed(), "{installer:?}: {}", fetched.output);
+            assert!(
+                out.join("node_modules/@nektar/hello/mod.js").is_file(),
+                "{installer:?}"
+            );
         }
     }
 
