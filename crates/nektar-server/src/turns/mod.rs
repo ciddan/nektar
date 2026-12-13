@@ -592,7 +592,7 @@ fn stored_from(
 
 /// The sandbox, for a reply written anew with Advanced tool calling on, once it's built: with
 /// the files attached, the conversation's repositories and packages, and the hosts the
-/// repositories may be cloned from.
+/// repositories may be cloned from. An image that isn't there is built, for a later reply.
 async fn sandbox_for(
     app: &Arc<App>,
     turn: &Turn,
@@ -601,7 +601,7 @@ async fn sandbox_for(
     git_hosts: Vec<String>,
 ) -> Option<tools::Sandboxed> {
     let anew = matches!(turn.kind, Kind::Send | Kind::Again | Kind::Event);
-    if !anew || !advanced || !app.sandbox.ready().await {
+    if !anew || !advanced || !app.sandbox.ready_or_build().await {
         return None;
     }
     let inventory = app.sandbox.inventory().await?;

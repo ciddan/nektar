@@ -1,6 +1,6 @@
-// Settings' "Advanced tool calling" builds the sandbox the first time it is turned on, and shows
-// the build as it goes. The server's podman is the stand-in (crates/nektar-server/tests/
-// fake-podman), whose state the tests set.
+// Settings' "Advanced tool calling" builds the sandbox when it is on and the image isn't
+// there, and shows the build as it goes. The server's podman is the stand-in
+// (crates/nektar-server/tests/fake-podman), whose state the tests set.
 import { execFileSync } from 'node:child_process'
 import { writeFileSync, rmSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -53,6 +53,18 @@ test('a build that fails says why, and can be tried again', async ({ page, app }
   await card.getByRole('button', { name: 'Build again' }).click()
   await expect(card.locator('.status')).toHaveText('The sandbox is ready')
   await expect(card.getByRole('button', { name: 'Build again' })).toHaveCount(0)
+})
+
+test('with advanced tool calling on and no image, as after a new Nektar, Settings builds it', async ({
+  page,
+  app,
+}) => {
+  writeFileSync(state('build-seconds'), '1')
+  await storeRequest(app, '/settings', 'PUT', { model: TEXT_MODEL, advancedTools: true })
+  await page.goto(app + '/#settings')
+  const card = page.locator('#advanced-tools')
+  await expect(card.locator('.status')).toHaveText('Building the sandbox…')
+  await expect(card.locator('.status')).toHaveText('The sandbox is ready', { timeout: 10_000 })
 })
 
 /** The sandbox built, and Advanced tool calling on. */

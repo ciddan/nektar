@@ -3,13 +3,20 @@
   // whether Podman and the image are there, the image's build as it goes, and what it has. And
   // the user's own git hosts, which the server may clone repositories from for the code.
   import { onMount } from 'svelte'
-  import { buildSandbox, loadSandbox, sandbox, stopFollowing, turnAdvancedTools } from './sandbox.svelte'
+  import {
+    buildIfWanted,
+    buildSandbox,
+    loadSandbox,
+    sandbox,
+    stopFollowing,
+    turnAdvancedTools,
+  } from './sandbox.svelte'
   import { hostsFrom, whyNoMatch } from './git-hosts'
   import { settings } from './settings.svelte'
   import Switch from './Switch.svelte'
 
   onMount(() => {
-    void loadSandbox()
+    void loadSandbox().then(buildIfWanted)
     return stopFollowing
   })
 

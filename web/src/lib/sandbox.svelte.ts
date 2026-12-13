@@ -1,6 +1,6 @@
 // The sandbox where the model runs code, as Settings shows it (sandbox.rs on the server): Podman,
-// the image, and the image's build, which "Advanced tool calling" starts the first time it is
-// turned on.
+// the image, and the image's build, which "Advanced tool calling" starts when it is on and the
+// image isn't there.
 import * as api from './api'
 import { settings } from './settings.svelte'
 
@@ -41,10 +41,19 @@ export async function buildSandbox() {
 /** Turns "Advanced tool calling" on or off; on, the image is built if it isn't there. */
 export async function turnAdvancedTools(on: boolean) {
   settings.advancedTools = on
-  if (!on) return
+  if (on) await buildIfWanted()
+}
+
+/**
+ * Builds the image when "Advanced tool calling" is on and the image isn't there: as it is
+ * turned on, and as Settings opens, since a new Nektar can want an image of a new tag. A build
+ * that failed is built again only when asked.
+ */
+export async function buildIfWanted() {
+  if (!settings.advancedTools) return
   if (!sandbox.status) await loadSandbox()
   const status = sandbox.status
-  if (status?.podman && !status.image && !status.building) await buildSandbox()
+  if (status?.podman && !status.image && !status.building && !status.failed) await buildSandbox()
 }
 
 /** Stops following a build, as Settings closes. */

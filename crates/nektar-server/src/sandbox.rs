@@ -369,6 +369,24 @@ impl Sandbox {
         self.podman.is_some() && self.image_exists().await
     }
 
+    /// Whether code can run, as for `ready`; when it can't only because the image isn't built,
+    /// a build is started. A new Nektar can want an image of a new tag, which nothing else would
+    /// build for those who turned Advanced tool calling on before. A build that failed isn't
+    /// tried again here: Settings says why, and builds it again when asked.
+    pub async fn ready_or_build(self: &std::sync::Arc<Self>) -> bool {
+        if self.ready().await {
+            return true;
+        }
+        if self.podman.is_none() {
+            return false;
+        }
+        let failed = self.build.lock().failed.is_some();
+        if !failed && self.build().is_ok() {
+            eprintln!("nektar: building the sandbox's image {IMAGE}, which isn't there");
+        }
+        false
+    }
+
     pub async fn status(&self) -> Status {
         let image = self.image_exists().await;
         let inventory = if image { self.inventory().await } else { None };
@@ -1236,6 +1254,44 @@ mod tests {
         assert!(none.build().unwrap_err().contains("Podman isn't installed"));
         let status = none.status().await;
         assert!(!status.podman && !status.image);
+    }
+
+    #[tokio::test]
+    async fn an_image_that_isn_t_there_is_built_when_a_turn_wants_it_but_a_failed_one_isn_t_retried()
+     {
+        let fake = Fake::new();
+        fs::write(fake.state("build-seconds"), "0").unwrap();
+        let built = |fake: &Fake| {
+            fake.log()
+                .lines()
+                .filter(|l| l.starts_with("build"))
+                .count()
+        };
+        let settled = async |fake: &Fake| loop {
+            let status = fake.sandbox.status().await;
+            if !status.building {
+                break status;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+
+        // not there: not ready for this turn, but built for the next
+        assert!(!fake.sandbox.ready_or_build().await);
+        assert!(settled(&fake).await.image);
+        assert!(fake.sandbox.ready_or_build().await);
+        assert_eq!(built(&fake), 1);
+
+        // a build that failed is left to Settings
+        fs::remove_file(fake.state("image")).unwrap();
+        fs::write(fake.state("fail-build"), "").unwrap();
+        fake.sandbox.build().unwrap();
+        assert!(settled(&fake).await.failed.is_some());
+        assert!(!fake.sandbox.ready_or_build().await);
+        assert!(!fake.sandbox.status().await.building);
+        assert_eq!(built(&fake), 2);
+
+        let none = Arc::new(Sandbox::new(None, fake.dir.path().join("none")));
+        assert!(!none.ready_or_build().await);
     }
 
     #[tokio::test]
