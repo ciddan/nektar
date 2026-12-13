@@ -104,7 +104,7 @@ test('with advanced tool calling off, no original is kept', async ({ page, app }
 })
 
 test('the setting is switched in Settings and kept', async ({ page, app }) => {
-  await page.goto(app + '/#settings')
+  await page.goto(app + '/#settings/advanced-tools')
   const toggle = page.getByRole('switch', { name: 'Turn on advanced tool calling' })
   await toggle.click()
   await expect(page.getByRole('switch', { name: 'Turn off advanced tool calling' })).toBeChecked()

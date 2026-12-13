@@ -1,24 +1,48 @@
 // The views, named by the address's hash. The chat's address also names the open conversation,
-// once it has messages: `#chat/<id>`. A bare `#chat` is a new chat.
+// once it has messages: `#chat/<id>`. A bare `#chat` is a new chat. Settings' names the section
+// open in its drawer, if one is: `#settings/<id>`.
 import { newConv, openConv, store } from './convs.svelte'
 
 const VIEWS = ['chat', 'files', 'prompts', 'skills', 'models', 'monitor', 'settings'] as const
 export type View = (typeof VIEWS)[number]
 
-/** The view the address names, and for the chat the conversation, if it names one. */
-function fromHash(): { view: View; conversation: string | null } {
+/** The view the address names, and for the chat the conversation, for Settings the section, if
+ * it names one. */
+function fromHash(): { view: View; conversation: string | null; section: string | null } {
   const [name = '', ...rest] = location.hash.slice(1).split('/')
   const view = VIEWS.find((v) => v === name) ?? 'chat'
-  const id = view === 'chat' ? decodeURIComponent(rest.join('/')) : ''
-  return { view, conversation: id || null }
+  const id = decodeURIComponent(rest.join('/'))
+  return {
+    view,
+    conversation: view === 'chat' && id ? id : null,
+    section: view === 'settings' && id ? id : null,
+  }
 }
 
-export const route = $state({ view: fromHash().view })
+const first = fromHash()
+export const route = $state({ view: first.view, section: first.section })
 
 /** Shows a view. The chat's address is written for its conversation (`showChatInAddress`). */
 export function go(view: View) {
   route.view = view
+  route.section = null
   if (view !== 'chat' && location.hash !== '#' + view) history.replaceState(null, '', '#' + view)
+}
+
+/** Opens one of Settings' sections in its drawer, as a step Back closes. */
+export function openSection(id: string) {
+  history.pushState({ section: id }, '', '#settings/' + encodeURIComponent(id))
+  route.section = id
+}
+
+/** Closes Settings' drawer: a step back when opening it was one, so Forward opens it again. */
+export function closeSection() {
+  if (history.state?.section === route.section) {
+    history.back()
+    return
+  }
+  history.replaceState(null, '', '#settings')
+  route.section = null
 }
 
 /** Starts a new chat, and shows it. */
@@ -29,8 +53,9 @@ export function startNewChat() {
 
 /** Shows what the address names: its view, and in the chat its conversation, or a new chat. */
 export function followAddress() {
-  const { view, conversation } = fromHash()
+  const { view, conversation, section } = fromHash()
   route.view = view
+  route.section = section
   if (view !== 'chat') return
   if (conversation) {
     if (store.cur?.id !== conversation) void openConv(conversation)

@@ -2,34 +2,15 @@
   // Settings' "Advanced tool calling": the switch, and the sandbox the model runs code in:
   // whether Podman and the image are there, the image's build as it goes, and what it has. And
   // the user's own git hosts, which the server may clone repositories from for the code.
-  import { onMount } from 'svelte'
-  import {
-    buildIfWanted,
-    buildSandbox,
-    loadSandbox,
-    sandbox,
-    stopFollowing,
-    turnAdvancedTools,
-  } from './sandbox.svelte'
+  // Settings loads the sandbox's state, and builds it if it's wanted, as it opens.
+  import { buildSandbox, loadSandbox, sandbox, sandboxState, turnAdvancedTools } from './sandbox.svelte'
   import { hostsFrom, whyNoMatch } from './git-hosts'
   import { CODE_OUTPUT, CODE_RUNS, settings, within } from './settings.svelte'
   import Switch from './Switch.svelte'
 
-  onMount(() => {
-    void loadSandbox().then(buildIfWanted)
-    return stopFollowing
-  })
-
   const status = $derived(sandbox.status)
 
-  const shown = $derived.by(() => {
-    if (!status) return { ok: false, text: sandbox.error || 'Asking the server…' }
-    if (!status.podman) return { ok: false, text: 'Podman isn’t installed' }
-    if (status.building) return { ok: false, text: 'Building the sandbox…' }
-    if (status.failed) return { ok: false, text: 'The build failed' }
-    if (!status.image) return { ok: false, text: 'Not built yet' }
-    return { ok: true, text: 'The sandbox is ready' }
-  })
+  const shown = $derived(sandboxState())
 
   // the hosts listed that can never match a URL to clone, each with why
   const unmatched = $derived(

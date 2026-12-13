@@ -4,7 +4,7 @@ import { TEXT_MODEL, chooseModel, lastReply, send, storeRequest } from './helper
 
 test('settings reach FLM and survive a reload', async ({ page, app, flm }) => {
   await chooseModel(app, TEXT_MODEL)
-  await page.goto(`${app}/#settings`)
+  await page.goto(`${app}/#settings/model`)
   const reasoning = page.locator('.field', { hasText: 'Reasoning' })
   await reasoning.getByRole('button', { name: 'Off' }).click()
   await expect(reasoning.getByRole('button', { name: 'Off' })).toHaveAttribute(
@@ -31,7 +31,7 @@ test('settings reach FLM and survive a reload', async ({ page, app, flm }) => {
 test('the hummingbird can be hidden', async ({ page, app }) => {
   await page.goto(app)
   await expect(page.locator('.mascot')).toBeVisible()
-  await page.goto(`${app}/#settings`)
+  await page.goto(`${app}/#settings/general`)
   const field = page.locator('.field', { hasText: 'Hummingbird' })
   await field.getByRole('button', { name: 'Hidden' }).click()
   await page.locator('.rail').getByRole('button', { name: 'Chat' }).click()
@@ -41,14 +41,14 @@ test('the hummingbird can be hidden', async ({ page, app }) => {
 test('the flm serve section is only where Nektar starts flm serve', async ({ page, app }) => {
   await page.goto(`${app}/#settings`)
   await expect(page.locator('.status', { hasText: 'flm serve answers' })).toBeVisible()
-  await expect(page.locator('#flm-serve')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'flm serve', exact: true })).toHaveCount(0)
 })
 
 test('Nektar starts flm serve, saves its settings, and restarts it with them', async ({
   page,
   appStartingFlm,
 }, testInfo) => {
-  await page.goto(`${appStartingFlm}/#settings`)
+  await page.goto(`${appStartingFlm}/#settings/flm-serve`)
   const card = page.locator('#flm-serve')
   await expect(card.locator('.status')).toHaveText('Running, started by Nektar')
   await expect(page.locator('.status', { hasText: 'flm serve answers' })).toBeVisible()
@@ -81,7 +81,7 @@ test('Nektar starts flm serve, saves its settings, and restarts it with them', a
 
 test("a model's own sampling settings go with its replies", async ({ page, app, flm }) => {
   await chooseModel(app, TEXT_MODEL)
-  await page.goto(`${app}/#settings`)
+  await page.goto(`${app}/#settings/model`)
   const form = page.locator('form.sampling')
   await expect(form).toContainText('Sampling for')
   await expect(form.getByLabel('Temperature')).toHaveAttribute('placeholder', '0.7, as above')
@@ -106,6 +106,7 @@ test("a model's own sampling settings go with its replies", async ({ page, app, 
 
   // emptied, the temperature is Settings' one again
   await page.locator('.rail').getByRole('button', { name: 'Settings' }).click()
+  await page.getByRole('button', { name: 'Model', exact: true }).click()
   await form.getByLabel('Temperature').fill('')
   await form.getByRole('button', { name: 'Save' }).click()
   await expect(form).toContainText('Saved.')
@@ -113,4 +114,38 @@ test("a model's own sampling settings go with its replies", async ({ page, app, 
   await send(page, 'again')
   await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
   expect(replyRequest()).toMatchObject({ temperature: 0.7, top_k: 64, top_p: 0.95 })
+})
+
+test('a tile says how its section stands, and opens it in a drawer that Escape and Back close', async ({
+  page,
+  app,
+}) => {
+  await chooseModel(app, TEXT_MODEL)
+  await page.goto(`${app}/#settings`)
+  const tile = page.getByRole('button', { name: 'Model', exact: true })
+  await expect(tile).toHaveAccessibleDescription(/auto-compaction/)
+  await expect(page.getByRole('button', { name: 'flm serve', exact: true })).toHaveCount(0)
+
+  await tile.click()
+  const drawer = page.getByRole('dialog', { name: 'Model' })
+  await expect(drawer.locator('.field', { hasText: 'Reasoning' })).toBeVisible()
+  await expect(page).toHaveURL(/#settings\/model$/)
+  await page.keyboard.press('Escape')
+  await expect(drawer).toHaveCount(0)
+  await expect(page).toHaveURL(/#settings$/)
+  await expect(tile).toBeFocused()
+
+  // opening it was a step: Forward opens it again, and Back closes it
+  await page.goForward()
+  await expect(drawer).toBeVisible()
+  await page.goBack()
+  await expect(drawer).toHaveCount(0)
+
+  // its own address opens it, and its close button closes it
+  await page.goto(`${app}/#settings/web-search`)
+  const webSearch = page.getByRole('dialog', { name: 'Web search' })
+  await expect(webSearch.locator('#web-search')).toBeVisible()
+  await webSearch.getByRole('button', { name: 'Close Web search' }).click()
+  await expect(webSearch).toHaveCount(0)
+  await expect(page).toHaveURL(/#settings$/)
 })

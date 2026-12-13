@@ -75,7 +75,7 @@ test('the llama.cpp card shows the router, saves its settings and starts it agai
   page,
   appStartingLlama,
 }, testInfo) => {
-  await page.goto(appStartingLlama + '/#settings')
+  await page.goto(appStartingLlama + '/#settings/llama-serve')
   const card = page.locator('#llama-serve')
   await expect(card.locator('.status')).toHaveText('Running, started by Nektar')
   await expect(card).toContainText(/Runs \/\S+\/target\/debug\/fake-llama-server/)
@@ -103,7 +103,7 @@ test('without its command, the card says so and Models points there', async ({
   page,
   appStartingLlama,
 }, testInfo) => {
-  await page.goto(appStartingLlama + '/#settings')
+  await page.goto(appStartingLlama + '/#settings/llama-serve')
   const card = page.locator('#llama-serve')
   // the command is the config file's to name: Settings shows it, and where to change it
   const command = card.getByLabel('Command')
@@ -137,7 +137,7 @@ test('without its command, the card says so and Models points there', async ({
 test('the llama.cpp card is only where Nektar runs llama-server', async ({ page, app }) => {
   await page.goto(app + '/#settings')
   await expect(page.locator('.status', { hasText: 'flm serve answers' })).toBeVisible()
-  await expect(page.locator('#llama-serve')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'llama.cpp', exact: true })).toHaveCount(0)
 })
 
 test('a model’s run options go into its preset, which llama-server reads at once', async ({

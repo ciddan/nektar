@@ -1,0 +1,180 @@
+// Settings' sections as its overview shows them: a tile each, with how it stands and what it's
+// set to, that opens its card in a drawer. A section is there when its card has something to
+// show, as each card itself decides.
+import { inApp } from './desktop'
+import { modelName } from './engine.svelte'
+import { flmServe } from './flm-serve.svelte'
+import { hasLlamaCard, llamaServe, llamaText } from './llama-serve.svelte'
+import { isRemote } from './mascot/palette'
+import { remoteApi, remoteText } from './remote-api.svelte'
+import { serveStateText } from './runners'
+import { sandbox, sandboxState } from './sandbox.svelte'
+import type { ServeState } from './server-types'
+import { settings } from './settings.svelte'
+import { nf, pretty } from './util'
+import { webProviders, webSearchText } from './web-providers.svelte'
+
+/** how a section stands: working, off or not set up, or needing a look */
+export type Health = 'ok' | 'off' | 'problem'
+
+export interface Section {
+  /** its card's id, and its address: `#settings/<id>` */
+  id: string
+  group: string
+  title: string
+  /** none for a section that has no state of its own, only choices */
+  health?: Health
+  /** how it stands, in a line */
+  text: string
+  /** what it's set to, in a quieter line */
+  detail: string
+}
+
+const onOff = (on: boolean) => (on ? 'on' : 'off')
+
+const serveHealth = (state?: ServeState): Health => {
+  if (state === 'running' || state === 'external') return 'ok'
+  return state === 'failed' ? 'problem' : 'off'
+}
+
+function general(): Section {
+  const shows = isRemote() ? 'Nektar on another machine' : "this computer's Nektar"
+  return {
+    id: 'general',
+    group: 'Chat',
+    title: 'General',
+    text: `${settings.theme === 'dark' ? 'Dark' : 'Light'} · hummingbird ${settings.mascot ? 'shown' : 'hidden'}`,
+    detail: inApp ? `Shows ${shows}` : '',
+  }
+}
+
+function chatModel(): Section {
+  return {
+    id: 'model',
+    group: 'Chat',
+    title: 'Model',
+    health: settings.model ? undefined : 'problem',
+    text: settings.model ? modelName(settings.model) : 'No model chosen',
+    detail: `Reasoning ${onOff(settings.reason)} · auto-compaction ${onOff(settings.autoCompact)}`,
+  }
+}
+
+function webSearch(): Section | null {
+  const status = webProviders.status
+  if (!status) return null
+  const failed = status.last?.unresponsive.length ?? 0
+  let detail = ''
+  if (status.duckduckgo.paused) detail = 'DuckDuckGo is left alone after its bot check'
+  else if (failed) detail = `${failed} didn't answer the last search`
+  return {
+    id: 'web-search',
+    group: 'Tools',
+    title: 'Web search',
+    health: status.using ? 'ok' : 'problem',
+    text: webSearchText(status),
+    detail,
+  }
+}
+
+function advancedTools(): Section {
+  const shown = sandboxState()
+  let health: Health = 'off'
+  if (settings.advancedTools && shown.ok) health = 'ok'
+  else if (settings.advancedTools && !sandbox.status?.building) health = 'problem'
+  return {
+    id: 'advanced-tools',
+    group: 'Tools',
+    title: 'Advanced tool calling',
+    health,
+    text: settings.advancedTools ? shown.text : 'Off',
+    detail: `${nf(settings.codeRuns)} runs an answer · ${nf(settings.codeOutput)} characters a run`,
+  }
+}
+
+function remoteApiSection(): Section | null {
+  const remote = remoteApi.status
+  if (!remote) return null
+  let health: Health = 'ok'
+  if (!remote.name) health = 'off'
+  else if (remote.error) health = 'problem'
+  let detail = 'An OpenAI-compatible API elsewhere'
+  if (remote.name) detail = remote.has_key || remote.key_from_env ? 'Key saved' : 'No key'
+  return {
+    id: 'remote-api',
+    group: 'Runners',
+    title: 'Remote API',
+    health,
+    text: remoteText(),
+    detail,
+  }
+}
+
+function flm(): Section | null {
+  const serve = flmServe.status
+  if (!serve?.available) return null
+  const { start, model } = serve.settings
+  const detail = [
+    start ? 'Starts with Nektar' : "Doesn't start with Nektar",
+    model && `loads ${pretty(model)}`,
+  ]
+  return {
+    id: 'flm-serve',
+    group: 'Runners',
+    title: 'flm serve',
+    health: serveHealth(serve.state),
+    text: serveStateText(serve.state),
+    detail: detail.filter(Boolean).join(' · '),
+  }
+}
+
+function llama(): Section | null {
+  const router = llamaServe.status
+  if (!router || !hasLlamaCard()) return null
+  let detail = `Uses the one at ${router.url ?? 'its address'}`
+  if (router.available)
+    detail = router.settings.start ? 'Starts with Nektar' : "Doesn't start with Nektar"
+  return {
+    id: 'llama-serve',
+    group: 'Runners',
+    title: 'llama.cpp',
+    health: llamaServe.busy ? 'off' : serveHealth(router.state),
+    text: llamaText(),
+    detail,
+  }
+}
+
+function comfyui(): Section | null {
+  const router = llamaServe.status
+  if (!router) return null
+  const address = router.settings.comfyui
+  if (!address)
+    return {
+      id: 'comfyui',
+      group: 'Pictures',
+      title: 'ComfyUI',
+      health: 'off',
+      text: 'Not set up',
+      detail: "Nektar's skills make pictures with it",
+    }
+  return {
+    id: 'comfyui',
+    group: 'Pictures',
+    title: 'ComfyUI',
+    text: address,
+    detail: router.settings.hand_over ? 'Hands the GPU over' : 'Shares the GPU side by side',
+  }
+}
+
+/** The sections there are now, in the overview's order. */
+export function settingsSections(): Section[] {
+  return [
+    general(),
+    chatModel(),
+    webSearch(),
+    advancedTools(),
+    remoteApiSection(),
+    flm(),
+    llama(),
+    comfyui(),
+  ].filter((section) => section !== null)
+}

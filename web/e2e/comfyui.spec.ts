@@ -33,7 +33,7 @@ async function fakeComfy() {
 }
 
 async function handOverTo(page: Page, app: string, comfyUrl: string) {
-  await page.goto(app + '/#settings')
+  await page.goto(app + '/#settings/comfyui')
   const card = page.locator('#comfyui')
   await card.getByLabel('Address').fill(comfyUrl)
   await card.getByLabel('Address').blur()
@@ -49,10 +49,12 @@ test('the ComfyUI card shares the GPU side by side, or hands it over to ComfyUI'
   page,
   appWithLlama,
 }, testInfo) => {
-  await page.goto(appWithLlama + '/#settings')
-  const card = page.locator('#comfyui')
   // its own card, not llama.cpp's
+  await page.goto(appWithLlama + '/#settings/llama-serve')
+  await expect(page.locator('#llama-serve')).toBeVisible()
   await expect(page.locator('#llama-serve')).not.toContainText('Sharing the GPU')
+  await page.goto(appWithLlama + '/#settings/comfyui')
+  const card = page.locator('#comfyui')
   await expect(card.getByRole('button', { name: 'Side by side' })).toHaveAttribute(
     'aria-pressed',
     'true',
@@ -96,8 +98,9 @@ test("without llama.cpp, the ComfyUI card still takes ComfyUI's address", async 
   app,
 }, testInfo) => {
   await page.goto(app + '/#settings')
+  await expect(page.getByRole('button', { name: 'llama.cpp', exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: 'ComfyUI', exact: true }).click()
   await expect(page.locator('#comfyui')).toBeVisible()
-  await expect(page.locator('#llama-serve')).toHaveCount(0)
   const card = page.locator('#comfyui')
   await card.getByLabel('Address').fill('http://127.0.0.1:8188')
   await card.getByLabel('Address').blur()

@@ -27,6 +27,17 @@ export async function loadSandbox() {
   if (sandbox.status?.building) following = setTimeout(loadSandbox, FOLLOW_EVERY)
 }
 
+/** Where the sandbox stands, in words; `ok` once it can run code. */
+export function sandboxState(): { ok: boolean; text: string } {
+  const status = sandbox.status
+  if (!status) return { ok: false, text: sandbox.error || 'Asking the server…' }
+  if (!status.podman) return { ok: false, text: 'Podman isn’t installed' }
+  if (status.building) return { ok: false, text: 'Building the sandbox…' }
+  if (status.failed) return { ok: false, text: 'The build failed' }
+  if (!status.image) return { ok: false, text: 'Not built yet' }
+  return { ok: true, text: 'The sandbox is ready' }
+}
+
 /** Builds the image, and follows the build. */
 export async function buildSandbox() {
   try {

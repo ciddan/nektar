@@ -22,6 +22,16 @@ export async function loadWebProviders() {
   }
 }
 
+/** Where the chat's searches go, in words. */
+export function webSearchText(status: api.WebProviders): string {
+  if (status.using === 'searxng') {
+    const on = status.searxng?.engines.filter((e) => e.on).length ?? 0
+    return `Searches go to SearXNG, which asks ${on} ${on === 1 ? 'engine' : 'engines'}`
+  }
+  if (status.using === 'duckduckgo') return 'Searches go to DuckDuckGo'
+  return 'Web search is off: nothing that answers is turned on'
+}
+
 /** Turns a provider on or off: `duckduckgo`, or one of SearXNG's engines as `searxng/<name>`.
  * An engine turned as SearXNG has it itself is left to SearXNG. */
 export async function turnProvider(id: string, on: boolean) {

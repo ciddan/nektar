@@ -1,18 +1,19 @@
 <script lang="ts">
   // Settings' "llama.cpp": the llama-server Nektar runs, or one it uses as it is: whether it
   // runs, and what Nektar starts it with. The command is the config file's to set.
-  import { hasLlamaCard, llamaServe, restartLlamaServe, saveLlamaServe } from './llama-serve.svelte'
-  import { serveStateText } from './runners'
+  import {
+    hasLlamaCard,
+    llamaServe,
+    llamaText,
+    restartLlamaServe,
+    saveLlamaServe,
+  } from './llama-serve.svelte'
   import { textOrNull } from './util'
 
   const router = $derived(llamaServe.status)
   /** Nektar started the one that runs, so it can start it again */
   const owned = $derived(router?.state === 'running' || router?.state === 'starting')
-  const state = $derived.by(() => {
-    if (llamaServe.busy) return 'Applying…'
-    if (router?.state === 'external' && !router.available) return 'Started outside Nektar'
-    return serveStateText(router?.state)
-  })
+  const state = $derived(llamaText())
   const note = $derived.by(() => {
     if (!router) return ''
     if (!router.available) return `Nektar uses the llama-server at ${router.url} as it is.`

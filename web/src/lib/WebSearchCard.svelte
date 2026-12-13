@@ -1,12 +1,10 @@
 <script lang="ts">
   // Settings' Web search card: where the chat's searches go, what answered the last one, and a
   // switch for SearXNG's engines and DuckDuckGo each.
-  import { onMount } from 'svelte'
+  // Settings loads where searches go as it opens.
   import Icon from './Icon.svelte'
   import Switch from './Switch.svelte'
-  import { loadWebProviders, turnProvider, webProviders } from './web-providers.svelte'
-
-  onMount(() => void loadWebProviders())
+  import { turnProvider, webProviders, webSearchText } from './web-providers.svelte'
 
   const status = $derived(webProviders.status)
   const searx = $derived(status?.searxng ?? null)
@@ -19,15 +17,7 @@
   let showOff = $state(false)
   const last = $derived(status?.last ?? null)
 
-  const using = $derived.by(() => {
-    if (!status) return ''
-    if (status.using === 'searxng') {
-      const on = searx?.engines.filter((e) => e.on).length ?? 0
-      return `Searches go to SearXNG, which asks ${on} ${on === 1 ? 'engine' : 'engines'}`
-    }
-    if (status.using === 'duckduckgo') return 'Searches go to DuckDuckGo'
-    return 'Web search is off: nothing that answers is turned on'
-  })
+  const using = $derived(status ? webSearchText(status) : '')
 
   const searxState = $derived.by(() => {
     if (!searx) return 'Not set up'

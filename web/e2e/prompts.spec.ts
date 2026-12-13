@@ -114,7 +114,7 @@ test('prompts are selected per conversation and their current text is sent and e
 
 test('search, duplicate and delete prompts', async ({ page, app, flm }) => {
   await chooseModel(app, TEXT_MODEL)
-  await page.goto(`${app}/#settings`)
+  await page.goto(`${app}/#settings/model`)
   await page.getByRole('link', { name: 'Manage prompts…' }).click()
   await addPrompt(page, 'Plain', 'Keep it brief.')
   await page.getByRole('button', { name: 'Duplicate Plain', exact: true }).click()

@@ -25,7 +25,7 @@ test('turning advanced tool calling on builds the sandbox, and says what it has'
   app,
 }) => {
   writeFileSync(state('build-seconds'), '2')
-  await page.goto(app + '/#settings')
+  await page.goto(app + '/#settings/advanced-tools')
   const card = page.locator('#advanced-tools')
   await expect(card.locator('.status')).toHaveText('Not built yet')
   await expect(card).toContainText('downloads about 300 MB and takes about 1 GB on disk')
@@ -42,7 +42,7 @@ test('turning advanced tool calling on builds the sandbox, and says what it has'
 
 test('a build that fails says why, and can be tried again', async ({ page, app }) => {
   writeFileSync(state('fail-build'), '')
-  await page.goto(app + '/#settings')
+  await page.goto(app + '/#settings/advanced-tools')
   const card = page.locator('#advanced-tools')
   await card.getByRole('switch', { name: 'Turn on advanced tool calling' }).click()
 
@@ -61,7 +61,7 @@ test('with advanced tool calling on and no image, as after a new Nektar, Setting
 }) => {
   writeFileSync(state('build-seconds'), '1')
   await storeRequest(app, '/settings', 'PUT', { model: TEXT_MODEL, advancedTools: true })
-  await page.goto(app + '/#settings')
+  await page.goto(app + '/#settings/advanced-tools')
   const card = page.locator('#advanced-tools')
   await expect(card.locator('.status')).toHaveText('Building the sandbox…')
   await expect(card.locator('.status')).toHaveText('The sandbox is ready', { timeout: 10_000 })
@@ -296,7 +296,7 @@ test('a clone or a run the user stopped, and an empty repository, say so', async
 })
 
 test("the user's own git hosts are kept, one a line", async ({ page, app }) => {
-  await page.goto(app + '/#settings')
+  await page.goto(app + '/#settings/advanced-tools')
   const hosts = page.locator('#advanced-tools').getByLabel('Your own git hosts')
   await hosts.fill(
     'https://git.example.lan/\n192.168.1.10:3000, nas.tail1234.ts.net\n\ngit.example.lan',
@@ -324,7 +324,7 @@ test('how often code runs in an answer, and how much of its output the model rea
   page,
   app,
 }) => {
-  await page.goto(app + '/#settings')
+  await page.goto(app + '/#settings/advanced-tools')
   const card = page.locator('#advanced-tools')
   const runs = card.getByLabel('Runs in one answer')
   const output = card.getByLabel('Output the model reads')

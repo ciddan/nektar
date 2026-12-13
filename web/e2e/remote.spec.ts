@@ -11,7 +11,7 @@ test('a remote API set up in Settings answers in the chat', async ({
   flm,
   remoteApi,
 }, testInfo) => {
-  await page.goto(app + '#settings')
+  await page.goto(app + '#settings/remote-api')
   const card = page.locator('#remote-api')
   await expect(card.locator('.status')).toHaveText('Not set up')
 
@@ -63,7 +63,7 @@ test('a model that refuses the temperature answers without it', async ({
   app,
   remoteApi,
 }) => {
-  await page.goto(app + '#settings')
+  await page.goto(app + '#settings/remote-api')
   const card = page.locator('#remote-api')
   await card.getByLabel('Address').fill(remoteApi)
   await card.getByLabel('Address').press('Tab')

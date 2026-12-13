@@ -20,6 +20,16 @@ export async function loadRemote() {
   }
 }
 
+/** Whether the API is set up and answers, in words. */
+export function remoteText(): string {
+  const remote = remoteApi.status
+  if (remoteApi.busy) return 'Checking…'
+  if (!remote?.name) return 'Not set up'
+  if (remote.error) return `${remote.name} doesn't answer`
+  const count = remote.models?.length ?? 0
+  return `${remote.name} answers · ${count} ${count === 1 ? 'model' : 'models'}`
+}
+
 /** Saves a change to the settings. `key`: a new key; null takes the saved one away; left out,
  * the saved one stays. */
 export async function saveRemote(change: Partial<api.RemoteSettings>, key?: string | null) {

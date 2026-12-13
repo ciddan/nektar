@@ -1,17 +1,11 @@
 <script lang="ts">
   // Settings' "Remote API": an OpenAI-compatible API elsewhere, whose models are offered beside
   // the local ones. Its key goes to the server and is never shown again.
-  import { remoteApi, saveRemote } from './remote-api.svelte'
+  import { remoteApi, remoteText, saveRemote } from './remote-api.svelte'
   import { textOrNull } from './util'
 
   const remote = $derived(remoteApi.status)
-  const state = $derived.by(() => {
-    if (remoteApi.busy) return 'Checking…'
-    if (!remote?.name) return 'Not set up'
-    if (remote.error) return `${remote.name} doesn't answer`
-    const count = remote.models?.length ?? 0
-    return `${remote.name} answers · ${count} ${count === 1 ? 'model' : 'models'}`
-  })
+  const state = $derived(remoteText())
   /** nothing can be changed while a save is under way, or without a config file to save in */
   const locked = $derived(remoteApi.busy || !remote?.can_save)
 

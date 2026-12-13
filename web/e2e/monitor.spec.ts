@@ -54,6 +54,7 @@ test('the context card says what filled the context, and auto-compaction can be 
 
   // off in Settings: no compaction mark, and all the room is free space
   await page.locator('.rail').getByRole('button', { name: 'Settings' }).click()
+  await page.getByRole('button', { name: 'Model', exact: true }).click()
   const auto = page.getByRole('group', { name: 'Auto-compaction' })
   await auto.getByRole('button', { name: 'Off' }).click()
   await expect

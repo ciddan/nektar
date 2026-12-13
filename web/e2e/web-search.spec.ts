@@ -51,7 +51,7 @@ test('Settings shows what each search engine answered, and turns one off', async
   await expect(lastReply(page).locator('.wstep')).not.toHaveClass(/is-err/)
   expect(flm.searxSearches[0]).not.toContain('engines=')
 
-  await page.goto(app + '/#settings')
+  await page.goto(app + '/#settings/web-search')
   const card = page.locator('#web-search')
   await expect(card.locator('.status')).toHaveText('Searches go to SearXNG, which asks 3 engines')
   const engine = (name: string) => card.locator('li', { hasText: name }).first()
@@ -86,7 +86,7 @@ test('Settings shows what each search engine answered, and turns one off', async
 })
 
 test('with DuckDuckGo turned off and no SearXNG, web search is off', async ({ page, app }) => {
-  await page.goto(app + '/#settings')
+  await page.goto(app + '/#settings/web-search')
   const card = page.locator('#web-search')
   await expect(card).toContainText('Not set up')
   await expect(card.locator('.status')).toHaveText('Searches go to DuckDuckGo')

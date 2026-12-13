@@ -1,23 +1,28 @@
 <script lang="ts">
+  // Settings: an overview of its sections, a tile each with how it stands, and the machine's
+  // figures. A tile opens its section's card in a drawer, at `#settings/<id>`.
   import { onMount } from 'svelte'
-  import { COMPACT_AT } from '../lib/context.svelte'
-  import { inApp } from '../lib/desktop'
-  import { engine, modelName, refresh } from '../lib/engine.svelte'
   import ComfyCard from '../lib/ComfyCard.svelte'
+  import { engine, refresh } from '../lib/engine.svelte'
   import FlmServeCard from '../lib/FlmServeCard.svelte'
   import { loadServe } from '../lib/flm-serve.svelte'
+  import GeneralCard from '../lib/GeneralCard.svelte'
+  import Icon from '../lib/Icon.svelte'
   import LlamaServeCard from '../lib/LlamaServeCard.svelte'
-  import ModelSampling from '../lib/ModelSampling.svelte'
   import { loadLlamaServe } from '../lib/llama-serve.svelte'
+  import ModelCard from '../lib/ModelCard.svelte'
   import RemoteApiCard from '../lib/RemoteApiCard.svelte'
   import { loadRemote } from '../lib/remote-api.svelte'
+  import { closeSection, openSection, route } from '../lib/router.svelte'
   import { runnerInfo } from '../lib/runners'
-  import { loadSampling, sampling } from '../lib/sampling.svelte'
-  import { settings } from '../lib/settings.svelte'
+  import { loadSampling } from '../lib/sampling.svelte'
   import SandboxCard from '../lib/SandboxCard.svelte'
-  import ServerSetting from '../lib/ServerSetting.svelte'
-  import WebSearchCard from '../lib/WebSearchCard.svelte'
+  import { buildIfWanted, loadSandbox, stopFollowing } from '../lib/sandbox.svelte'
+  import { settingsSections } from '../lib/settings-sections'
+  import SettingsDrawer from '../lib/SettingsDrawer.svelte'
   import { fmt, nf } from '../lib/util'
+  import { loadWebProviders } from '../lib/web-providers.svelte'
+  import WebSearchCard from '../lib/WebSearchCard.svelte'
 
   let probing = $state(false)
   async function probe() {
@@ -38,133 +43,69 @@
     return servers
   })
 
-  // what the runners' cards show: each is there once the server has answered for it
+  const sections = $derived(settingsSections())
+  /** the section the address opens, once it's there */
+  const open = $derived(sections.find((s) => s.id === route.section))
+
+  // what the tiles show; a sandbox Advanced tool calling wants is built as Settings opens, since
+  // a new Nektar can want an image of a new tag
   onMount(() => {
     void loadServe()
     void loadLlamaServe()
     void loadRemote()
     void loadSampling()
+    void loadWebProviders()
+    void loadSandbox().then(buildIfWanted)
+    return stopFollowing
   })
 </script>
 
-<div class="page__body">
-  <div class="wrap">
-    <div style="display:flex;flex-direction:column;gap:16px">
-      <div class="card form">
-        <h2 class="h2">General</h2>
-        <div class="field">
-          <span>Appearance</span>
-          <div class="seg">
-            <button aria-pressed={settings.theme === 'dark'} onclick={() => (settings.theme = 'dark')}>Dark</button>
-            <button aria-pressed={settings.theme === 'light'} onclick={() => (settings.theme = 'light')}>Light</button>
-          </div>
-        </div>
-        <div class="field">
-          <span>Hummingbird <small>on top of the message box</small></span>
-          <div class="seg">
-            <button aria-pressed={!settings.mascot} onclick={() => (settings.mascot = false)}>Hidden</button>
-            <button aria-pressed={settings.mascot} onclick={() => (settings.mascot = true)}>Shown</button>
-          </div>
-        </div>
-        {#if inApp}<ServerSetting />{/if}
-      </div>
-
-      <div class="card form">
-        <h2 class="h2">Model</h2>
-        <div class="field">
-          <span>Model</span>
-          <select class="select" bind:value={settings.model}>
-            {#if !settings.model}<option value={null}>Choose a model</option>{/if}
-            {#each engine.models as m (m.id)}
-              <option value={m.id}>{modelName(m.id)}</option>
-            {/each}
-          </select>
-        </div>
-        <div class="grid2">
-          <div class="field">
-            <span>Temperature <small>{fmt(settings.temp)}, for models without their own</small></span>
-            <input type="range" class="range" min="0" max="2" step="0.1" bind:value={settings.temp} />
-          </div>
-          <div class="field">
-            <span>Maximum output tokens <small>empty: no limit, it writes until it is done</small></span>
-            <input
-              class="input"
-              type="number"
-              min="16"
-              step="16"
-              placeholder="no limit"
-              value={settings.maxTok ?? ''}
-              oninput={(e) => {
-                const n = parseInt(e.currentTarget.value, 10)
-                settings.maxTok = n > 0 ? n : null
-              }}
-            />
-          </div>
-        </div>
-        {#if settings.model && sampling.loaded}
-          {#key settings.model}
-            <ModelSampling model={settings.model} />
-          {/key}
+<div class="settings">
+  <div class="page__body">
+    <div class="wrap">
+      <div class="row connection">
+        {#if !engine.online}
+          <span class="status" data-ok="false"><i></i>Not connected</span>
+        {:else}
+          {#each answering as r (r.name)}
+            <span class="status" data-ok={String(r.answers)} data-problem={String(!r.answers)}
+              ><i></i>{r.name} {r.answers ? 'answers' : "doesn't answer"}</span
+            >
+          {/each}
         {/if}
-        <div class="field">
-          <span>Reasoning</span>
-          <div class="seg">
-            <button aria-pressed={!settings.reason} onclick={() => (settings.reason = false)}>Off</button>
-            <button aria-pressed={settings.reason} onclick={() => (settings.reason = true)}>On</button>
-          </div>
-        </div>
-        <div class="field">
-          <span
-            >Auto-compaction <small
-              >when a conversation fills {COMPACT_AT * 100}% of the context, the older messages are summarized
-              before the next reply. Off, a click on the context meter in the top bar still compacts.</small
-            ></span
+        <button class="sbtn" onclick={probe} disabled={probing}>Check again</button>
+      </div>
+      {#if !engine.online && engine.error}
+        <p class="sub" style="margin:0">{engine.error}</p>
+      {/if}
+
+      <div class="tiles">
+        {#each sections as section (section.id)}
+          <!-- named by its title alone, and described by how it stands -->
+          <button
+            class="tile"
+            data-health={section.health}
+            aria-haspopup="dialog"
+            aria-label={section.title}
+            aria-describedby="tile-{section.id}-text tile-{section.id}-detail"
+            onclick={() => openSection(section.id)}
           >
-          <div class="seg" role="group" aria-label="Auto-compaction">
-            <button aria-pressed={!settings.autoCompact} onclick={() => (settings.autoCompact = false)}>Off</button>
-            <button aria-pressed={settings.autoCompact} onclick={() => (settings.autoCompact = true)}>On</button>
-          </div>
-        </div>
-        <div class="field">
-          <span>System prompts</span>
-          <a class="settings-link" href="#prompts">Manage prompts…</a>
-        </div>
+            <span class="tile__group">{section.group}</span>
+            <span class="tile__title">{section.title}<Icon name="chev" size="sm" /></span>
+            <span class="tile__text" id="tile-{section.id}-text">
+              {#if section.health}<i></i>{/if}
+              {section.text}
+            </span>
+            {#if section.detail}
+              <span class="tile__detail" id="tile-{section.id}-detail">{section.detail}</span>
+            {/if}
+          </button>
+        {/each}
       </div>
-
-      <div class="card form">
-        <h2 class="h2">Connection</h2>
-        <div class="row">
-          <button class="sbtn" onclick={probe} disabled={probing}>Check again</button>
-          {#if !engine.online}
-            <span class="status" data-ok="false"><i></i>Not connected</span>
-          {:else}
-            {#each answering as r (r.name)}
-              <span class="status" data-ok={String(r.answers)}
-                ><i></i>{r.name} {r.answers ? 'answers' : "doesn't answer"}</span
-              >
-            {/each}
-          {/if}
-        </div>
-        {#if !engine.online && engine.error}
-          <p class="sub" style="margin:0">{engine.error}</p>
-        {/if}
-      </div>
-
-      <WebSearchCard />
-
-      <SandboxCard />
-
-      <RemoteApiCard />
-
-      <FlmServeCard />
-
-      <LlamaServeCard />
-
-      <ComfyCard />
 
       {#if h}
-        <div class="card form">
-          <h2 class="h2">System</h2>
+        <section class="card form" aria-labelledby="system-title">
+          <h2 class="h2" id="system-title">System</h2>
           <div class="kv">
             <div><span>Context</span><b>{nf(h.context_tokens)}</b></div>
             <div><span>Replies done</span><b>{nf(h.scheduler.completed)}</b></div>
@@ -179,20 +120,141 @@
               <div><span>RAM total</span><b>{fmt(h.system.ram_total_gb)} GB</b></div>
             {/if}
           </div>
-        </div>
+        </section>
       {/if}
     </div>
   </div>
+
+  {#if open}
+    <SettingsDrawer section={open} onclose={closeSection}>
+      {#if open.id === 'general'}
+        <GeneralCard />
+      {:else if open.id === 'model'}
+        <ModelCard />
+      {:else if open.id === 'web-search'}
+        <WebSearchCard />
+      {:else if open.id === 'advanced-tools'}
+        <SandboxCard />
+      {:else if open.id === 'remote-api'}
+        <RemoteApiCard />
+      {:else if open.id === 'flm-serve'}
+        <FlmServeCard />
+      {:else if open.id === 'llama-serve'}
+        <LlamaServeCard />
+      {:else if open.id === 'comfyui'}
+        <ComfyCard />
+      {/if}
+    </SettingsDrawer>
+  {/if}
 </div>
 
 <style>
-  .range {
-    width: 100%;
-    accent-color: var(--accent);
+  /* the drawer covers this, and not the rail or the top bar */
+  .settings {
+    position: relative;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .connection {
+    justify-content: flex-end;
+    gap: 10px 18px;
+  }
+  .status[data-problem='true'] {
+    color: var(--warn-text);
+  }
+  .status[data-problem='true'] i {
+    background: var(--warn-text);
+    box-shadow: 0 0 0 4px var(--warn-tint);
+  }
+  .tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    gap: 14px;
+  }
+  .tile {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    min-height: 132px;
+    padding: 16px 18px;
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition:
+      border-color var(--dur) var(--ease),
+      background var(--dur) var(--ease);
+  }
+  .tile:hover {
+    border-color: var(--ink-muted);
+  }
+  .tile[data-health='problem'] {
+    border-color: color-mix(in srgb, var(--warn-text) 55%, transparent);
+  }
+  .tile__group {
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--ink-muted);
+  }
+  .tile__title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 16.5px;
+    font-weight: 700;
+  }
+  .tile__title :global(.ic) {
+    flex: none;
+    color: var(--ink-muted);
+    transform: rotate(-90deg);
+  }
+  .tile__text {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+    font-size: 13px;
+    line-height: 1.4;
+    color: var(--ink-soft);
+    overflow-wrap: anywhere;
+  }
+  .tile__text i {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--ink-muted);
+    translate: 0 -1px;
+  }
+  .tile[data-health='ok'] .tile__text i {
+    background: var(--accent);
+    box-shadow: 0 0 0 4px var(--accent-tint);
+  }
+  .tile[data-health='problem'] .tile__text {
+    color: var(--warn-text);
+  }
+  .tile[data-health='problem'] .tile__text i {
+    background: var(--warn-text);
+    box-shadow: 0 0 0 4px var(--warn-tint);
+  }
+  .tile__detail {
+    margin-top: auto;
+    font-size: 12.5px;
+    line-height: 1.4;
+    color: var(--ink-muted);
   }
   .kv {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
     gap: 12px;
   }
   .kv div {
@@ -209,9 +271,5 @@
   .kv span {
     font-size: 12px;
     color: var(--ink-muted);
-  }
-  .settings-link {
-    color: var(--accent-text);
-    text-underline-offset: 3px;
   }
 </style>
