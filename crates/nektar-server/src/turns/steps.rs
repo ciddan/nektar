@@ -17,6 +17,7 @@ pub enum Step<'a> {
     Install(&'a InstallStep),
     Read(&'a ReadStep),
     Image(&'a ImageStep),
+    Compact(&'a CompactStep),
     /// a search or a page opened: it says which itself
     #[serde(untagged)]
     Web(&'a WebStep),
@@ -169,6 +170,30 @@ pub struct InstallStep {
     /// where the code finds them
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+}
+
+/// How a turn made room in the context between its rounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum Compaction {
+    /// older tool results of the turn are no longer sent: the steps keep them
+    Cleared,
+    /// the messages before the question were summarized
+    Summarized,
+}
+
+/// Room made in the context between a turn's rounds, so that the next round fits.
+#[derive(Serialize, TS)]
+#[ts(optional_fields)]
+pub struct CompactStep {
+    pub how: Compaction,
+    /// how many tool results were cleared
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub results: Option<usize>,
+    pub state: State,
+    /// why the summary couldn't be written
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub err: Option<String>,
 }
 
 /// A text file of a loaded skill that the model read.

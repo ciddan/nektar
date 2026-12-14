@@ -27,6 +27,7 @@ pub mod jobs;
 pub mod queue;
 mod reply;
 pub mod request;
+mod room;
 mod run;
 pub(crate) mod steps;
 mod summary;

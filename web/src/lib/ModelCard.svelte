@@ -85,7 +85,9 @@
     <span
       >Auto-compaction <small
         >when a conversation fills {COMPACT_AT * 100}% of the context, the older messages are summarized
-        before the next reply. Off, a click on the context meter in the top bar still compacts.</small
+        before the next reply, and a long tool-calling reply makes room between its rounds. Off, a
+        reply stops when the context is full; a click on the context meter in the top bar still
+        compacts.</small
       ></span
     >
     <div class="seg" role="group" aria-label="Auto-compaction">

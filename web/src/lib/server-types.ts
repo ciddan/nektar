@@ -247,9 +247,27 @@ background?: boolean,
 waited?: boolean, };
 
 /**
+ * How a turn made room in the context between its rounds.
+ */
+export type Compaction = "cleared" | "summarized";
+
+/**
+ * Room made in the context between a turn's rounds, so that the next round fits.
+ */
+export type CompactStep = { how: Compaction, 
+/**
+ * how many tool results were cleared
+ */
+results?: number, state: StepState, 
+/**
+ * why the summary couldn't be written
+ */
+err?: string, };
+
+/**
  * A step of a reply, as it is kept: one of the kinds below, which `kind` names.
  */
-export type Step = { "kind": "run" } & RunStep | { "kind": "clone" } & CloneStep | { "kind": "install" } & InstallStep | { "kind": "read" } & ReadStep | { "kind": "image" } & ImageStep | WebStep;
+export type Step = { "kind": "run" } & RunStep | { "kind": "clone" } & CloneStep | { "kind": "install" } & InstallStep | { "kind": "read" } & ReadStep | { "kind": "image" } & ImageStep | { "kind": "compact" } & CompactStep | WebStep;
 
 /**
  * What runs a model. Written as its name in the API (see [`Runner::id`]).

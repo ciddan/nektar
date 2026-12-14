@@ -10,6 +10,9 @@
 //! A message containing "slow" streams 200 pieces [`FakeFlm::set_delay`] apart, so a test can
 //! stop it midway; [`FakeFlm::disconnects`] counts streams the client left early. One containing
 //! "in circles" thinks the same line over and over, at the same pace, as a model in a loop.
+//!
+//! The usage chunk counts 42 prompt tokens, unless [`FakeFlm::count_prompts`] has it count them
+//! as a tokenizer would ([`prompt_count`]).
 
 mod hf;
 mod llama;
@@ -64,6 +67,38 @@ pub fn catalog() -> Value {
     }})
 }
 
+/// A stand-in tokenizer's count of a request's prompt: a token to four characters of its
+/// messages' text, their tool calls and the tools, and four more for each message.
+pub fn prompt_count(request: &Value) -> u64 {
+    let messages = request["messages"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let mut chars = 0;
+    for m in messages {
+        chars += match &m["content"] {
+            Value::String(text) => text.chars().count(),
+            Value::Array(parts) => parts
+                .iter()
+                .filter_map(|p| p["text"].as_str())
+                .map(|t| t.chars().count())
+                .sum(),
+            _ => 0,
+        };
+        chars += m["reasoning_content"]
+            .as_str()
+            .map_or(0, |r| r.chars().count());
+        for call in m["tool_calls"].as_array().into_iter().flatten() {
+            chars += call["function"]["arguments"]
+                .as_str()
+                .map_or(0, |a| a.chars().count());
+        }
+    }
+    chars += request
+        .get("tools")
+        .map_or(0, |tools| tools.to_string().chars().count());
+    (chars / 4 + messages.len() * 4) as u64
+}
+
 /// The usage chunk real `flm serve` 1.0.14 sends, with made-up numbers.
 pub fn usage() -> Value {
     json!({
@@ -92,6 +127,8 @@ struct Recorded {
     delay: Duration,
     /// the tool calls to make, in order (see `FakeFlm::call_tool`)
     calls: std::collections::VecDeque<(String, Value)>,
+    /// the usage counts each prompt (see `FakeFlm::count_prompts`)
+    counting: bool,
 }
 
 impl Default for Recorded {
@@ -103,6 +140,7 @@ impl Default for Recorded {
             npu_active: 0,
             delay: Duration::from_millis(50),
             calls: std::collections::VecDeque::new(),
+            counting: false,
         }
     }
 }
@@ -187,6 +225,12 @@ impl FakeFlm {
         state.calls.push_back((name.to_owned(), args));
     }
 
+    /// Has the usage of later replies count their prompt's tokens ([`prompt_count`]), as a real
+    /// runner does, in place of the made-up 42.
+    pub fn count_prompts(&self) {
+        self.shared.state.lock().unwrap().counting = true;
+    }
+
     /// Waits for a streamed reply to end, finished or left; false after `timeout`.
     pub async fn stream_ended(&self, timeout: Duration) -> bool {
         tokio::time::timeout(timeout, self.shared.stream_ended.notified())
@@ -224,7 +268,7 @@ async fn chat(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
             .into_response();
     };
     let model = request.get("model").cloned().unwrap_or(Value::Null);
-    let (delay, call) = {
+    let (delay, call, counting) = {
         let mut state = shared.state.lock().unwrap();
         state.requests.push(request.clone());
         state.loaded = model.as_str().map(str::to_owned);
@@ -242,8 +286,13 @@ async fn chat(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
             Some((name, _)) if answers && offered(name) => state.calls.pop_front(),
             _ => None,
         };
-        (state.delay, call)
+        (state.delay, call, state.counting)
     };
+    let mut usage = usage();
+    if counting {
+        usage["prompt_tokens"] = json!(prompt_count(&request));
+        usage["prompt_tokens_details"]["cached_tokens"] = json!(0);
+    }
 
     if !request
         .get("stream")
@@ -255,7 +304,7 @@ async fn chat(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
         return axum::Json(json!({
             "id": "c1", "object": "chat.completion", "model": model,
             "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
-            "usage": usage(),
+            "usage": usage,
         }))
         .into_response();
     }
@@ -267,9 +316,9 @@ async fn chat(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
     let slow = said.contains("slow");
     let circles = said.contains("in circles");
     let events = match call {
-        Some((name, args)) => call_events(&request, &model, &name, &args),
+        Some((name, args)) => call_events(&request, &model, (&name, &args), usage),
         None if circles => circle_events(&model),
-        None => reply_events(&request, &model, slow),
+        None => reply_events(&request, &model, slow, usage),
     };
     let pace = if slow || circles {
         delay
@@ -306,7 +355,12 @@ async fn chat(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
 }
 
 /// The SSE events of a reply that only calls a tool, as FLM streams one.
-fn call_events(request: &Value, model: &Value, name: &str, args: &Value) -> Vec<String> {
+fn call_events(
+    request: &Value,
+    model: &Value,
+    (name, args): (&str, &Value),
+    usage: Value,
+) -> Vec<String> {
     let chunk = |delta: Value, finish: Value| {
         json!({"id": "c1", "object": "chat.completion.chunk", "model": model,
                "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
@@ -322,7 +376,7 @@ fn call_events(request: &Value, model: &Value, name: &str, args: &Value) -> Vec<
     ];
     if request.pointer("/stream_options/include_usage") == Some(&Value::Bool(true)) {
         data.push(
-            json!({"id": "c1", "object": "chat.completion.chunk", "choices": [], "usage": usage()}),
+            json!({"id": "c1", "object": "chat.completion.chunk", "choices": [], "usage": usage}),
         );
     }
     let mut events: Vec<String> = data.iter().map(|d| format!("data: {d}\n\n")).collect();
@@ -352,7 +406,7 @@ fn circle_events(model: &Value) -> Vec<String> {
 }
 
 /// The SSE events of a streamed reply.
-fn reply_events(request: &Value, model: &Value, slow: bool) -> Vec<String> {
+fn reply_events(request: &Value, model: &Value, slow: bool, usage: Value) -> Vec<String> {
     let chunk = |delta: Value, finish: Value| {
         json!({"id": "c1", "object": "chat.completion.chunk", "model": model,
                "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
@@ -379,7 +433,7 @@ fn reply_events(request: &Value, model: &Value, slow: bool) -> Vec<String> {
         request.pointer("/stream_options/include_usage") == Some(&Value::Bool(true));
     if include_usage {
         data.push(
-            json!({"id": "c1", "object": "chat.completion.chunk", "choices": [], "usage": usage()}),
+            json!({"id": "c1", "object": "chat.completion.chunk", "choices": [], "usage": usage}),
         );
     }
     let mut events: Vec<String> = data.iter().map(|d| format!("data: {d}\n\n")).collect();

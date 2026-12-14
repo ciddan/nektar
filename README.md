@@ -40,8 +40,11 @@ API client, or a phone on your tailnet.
   writing the same lines six times in a row, is stopped and says so.
 - **Long conversations**: a meter shows how much of the model's context the conversation fills.
   Before a turn that would fill more than 70% of it, the model summarizes the older messages
-  and is sent the summary in their place; the messages stay on screen. A click on the meter
-  does the same at any time, and Settings turns the automatic one off.
+  and is sent the summary in their place; the messages stay on screen. Between the rounds of a
+  long tool-calling answer, the context is checked again: older tool results are cleared from
+  what the model is sent (the reply's steps keep them), then the earlier messages are summarized.
+  A click on the meter summarizes at any time. Settings turns the automatic compaction off, and
+  then an answer that would overflow the context stops cleanly and says so.
 - **Pictures and documents**: images for models that read them, and PDF, Word, OpenDocument,
   PowerPoint, HTML and text files read into the message.
 - **Web search**: the model searches and reads pages before it answers, through SearXNG or

@@ -1,7 +1,8 @@
 //! A turn's work: a reply, written. The older messages are summarized first when the context is
 //! too full (summary.rs), then the request is made of the shown branch and streamed from the
 //! model, with the tools between rounds (tools/), as the page did it (`generate` in
-//! chat.svelte.ts). The reply is saved as it grows, at most once a second and at each round's
+//! chat.svelte.ts). Before each round the turn makes room in the context when the round wouldn't
+//! fit (room.rs), or ends there. The reply is saved as it grows, at most once a second and at each round's
 //! end, and at its end with its stats; each change is an event for the pages following
 //! (reply.rs). A conversation's first reply then has the model name it (title.rs).
 
@@ -15,8 +16,11 @@ use super::answer::{Answer, Said, Stopped};
 use super::context::{COMPACT_AT, cut_for, tokens_used};
 use super::reply::Reply;
 use super::request::{
-    Sizes, api_messages, branch_pictures, sent_from, system_split, system_text, with_system_prompt,
+    InPaths, Sizes, api_messages, branch_pictures, sent_from, system_split, system_text,
+    with_system_prompt,
 };
+use super::room::{Measure, Rounds, fits, guess_request, guess_sent_messages, low_mark};
+use super::steps::{CompactStep, Compaction, State, Step};
 use super::summary::{self, Summarize};
 use super::title::{self, Naming};
 use super::tools::{Call, Picturing, Sandboxed, Tools};
@@ -83,6 +87,14 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         sandboxed,
     };
     let mut request = first_request(&app, &mut reply, asked).await;
+    let mut room = Room {
+        size: summarize.size,
+        max_tokens: settings.max_tokens,
+        measure: first_measure(&request, &branch, &summarize),
+        rounds: Rounds::default(),
+        branch: &mut branch,
+        summarize: &summarize,
+    };
 
     reply.phase(Phase::Reading);
     let mut written = Written {
@@ -95,7 +107,14 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         last: Round::default(),
         out_total: None,
     };
-    let rounds = write_rounds(&app, &mut request, &mut reply, &mut written, &mut stop);
+    let rounds = write_rounds(
+        &app,
+        &mut request,
+        &mut reply,
+        &mut written,
+        &mut room,
+        &mut stop,
+    );
     let outcome = rounds.await;
     finish(&mut reply, outcome, &written, request.from).await;
     turn.finish(End::reply(&reply.message));
@@ -142,9 +161,60 @@ struct Request {
     split: Value,
     /// where the messages sent begin in the branch: at its latest summary
     from: usize,
+    /// where the turn's own messages begin in the request's, after the branch's
+    start: usize,
     tools: Tools,
+    /// what the tools add to the system message
+    tool_system: String,
     /// the model reads pictures, so it is shown the ones its tools make
     pictures: bool,
+    /// the reply goes on: the branch ends with it
+    cont: bool,
+}
+
+/// What a request sends of the branch.
+struct History<'a> {
+    branch: &'a [Message],
+    /// where its latest summary is
+    from: usize,
+    /// the branch ends with the reply going on
+    cont: bool,
+    pictures: bool,
+    /// the conversation's system prompt
+    prompt: &'a str,
+    /// what the tools add to the system message
+    tool_system: &'a str,
+}
+
+/// The messages a request sends of the branch, from its latest summary on, after the system
+/// message. A past turn with no answer text (stopped while reasoning) is not sent back: the model
+/// never saw a turn that is all reasoning, and answers it by thinking out loud.
+async fn sent_history(app: &Arc<App>, history: History<'_>, in_paths: &InPaths) -> Vec<Value> {
+    let History {
+        branch,
+        from,
+        cont,
+        pictures,
+        prompt,
+        tool_system,
+    } = history;
+    let end = branch.len();
+    // (the reply going on is sent as it is)
+    let going_on = |k: usize| cont && from + k == end - 1;
+    let shown: Vec<Message> = branch[from..]
+        .iter()
+        .enumerate()
+        .filter(|(k, m)| {
+            going_on(*k) || !(m.role == Role::Assistant && m.content.trim().is_empty())
+        })
+        .map(|(_, m)| m.clone())
+        .collect();
+    let sizes = picture_sizes(app, &shown).await;
+    let mut messages = api_messages(&shown, from, pictures, in_paths, &sizes);
+    if !tool_system.is_empty() {
+        messages.insert(0, json!({"role": "system", "content": tool_system}));
+    }
+    with_system_prompt(messages, &system_text(prompt, branch, from))
 }
 
 /// The sizes of the pictures in `messages`, for the model to know how large each is.
@@ -193,34 +263,25 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
     let chosen_now = chosen.as_ref();
     let mut tools = Tools::new(app, web, skills, chosen_now, sandboxed, picturing, branch).await;
 
-    // From the latest summary on. A past turn with no answer text (stopped while reasoning) is not
-    // sent back: the model never saw a turn that is all reasoning, and answers it by thinking out
-    // loud.
     let end = branch.len();
     let from = sent_from(branch);
-    // (the reply going on is sent as it is)
-    let going_on = |k: usize| cont && from + k == end - 1;
-    let history: Vec<Message> = branch[from..]
-        .iter()
-        .enumerate()
-        .filter(|(k, m)| {
-            going_on(*k) || !(m.role == Role::Assistant && m.content.trim().is_empty())
-        })
-        .map(|(_, m)| m.clone())
-        .collect();
-    let sizes = picture_sizes(app, &history).await;
-    let mut messages = api_messages(&history, from, pictures, &tools.in_paths(), &sizes);
     let tool_system = tools.system().join("\n\n");
-    if !tool_system.is_empty() {
-        messages.insert(0, json!({"role": "system", "content": tool_system}));
-    }
+    let history = History {
+        branch,
+        from,
+        cont,
+        pictures,
+        prompt,
+        tool_system: &tool_system,
+    };
+    let mut messages = sent_history(app, history, &tools.in_paths()).await;
     if tools.has_steps() {
         reply.set("steps", json!([]));
     }
     if web {
         reply.set("sources", json!([]));
     }
-    let mut messages = with_system_prompt(messages, &system_text(prompt, branch, from));
+    let start = messages.len();
     if cont {
         messages.push(json!({"role": "user", "content": CONTINUE}));
     }
@@ -249,9 +310,143 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
         body,
         split: system_split(branch, from, &tool_system),
         from,
+        start,
         tools,
+        tool_system,
         pictures,
+        cont,
     }
+}
+
+/// What a turn makes room in the context with, between its rounds.
+struct Room<'a> {
+    /// the model's context, in tokens; where its runner doesn't say, nothing is checked
+    size: Option<u64>,
+    /// the output limit set in Settings
+    max_tokens: Option<u64>,
+    measure: Measure,
+    /// the turn's rounds of tool calls, whose older results may be cleared
+    rounds: Rounds,
+    /// the shown branch: a summary written between rounds is kept on it
+    branch: &'a mut Vec<Message>,
+    summarize: &'a Summarize,
+}
+
+/// How a turn's first request is measured: as the page's meter counts the branch (with the
+/// model's own count of the last reply, where it has one), and what the turn adds to it guessed.
+fn first_measure(request: &Request, branch: &[Message], summarize: &Summarize) -> Measure {
+    let mut measure = Measure::new();
+    let sent = request.body["messages"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let total = guess_request(&request.body);
+    let history = guess_sent_messages(&sent[..request.start.min(sent.len())]);
+    let counted = tokens_used(branch, branch.len(), &summarize.prompt, summarize.pictures);
+    measure.counted(counted + total.saturating_sub(history), total);
+    measure
+}
+
+/// Makes room for the next round when its prompt wouldn't leave the reply its reserve, with
+/// Settings' Auto-compaction on: older tool results of the turn are cleared, then the messages
+/// before the question are summarized. Each shows as a step of the reply. Answers whether the
+/// round fits.
+async fn make_room(
+    app: &Arc<App>,
+    request: &mut Request,
+    reply: &mut Reply,
+    room: &mut Room<'_>,
+    stop: &mut watch::Receiver<bool>,
+) -> Result<bool, Stopped> {
+    let Some(size) = room.size else {
+        return Ok(true);
+    };
+    let (max, measure) = (room.max_tokens, room.measure);
+    if fits(measure.of(&request.body), size, max) {
+        return Ok(true);
+    }
+    if !room.summarize.auto {
+        return Ok(false);
+    }
+
+    // down to the low mark, so that the runner's prompt cache isn't broken again next round
+    let low = low_mark(size, max);
+    let enough = |body: &Value| measure.of(body) <= low;
+    let cleared = room.rounds.clear(&mut request.body, request.start, enough);
+    if cleared > 0 {
+        let step = CompactStep {
+            how: Compaction::Cleared,
+            results: Some(cleared),
+            state: State::Ok,
+            err: None,
+        };
+        reply.add_step(Step::Compact(&step));
+    }
+    if fits(measure.of(&request.body), size, max) {
+        return Ok(true);
+    }
+
+    let branch = &mut *room.branch;
+    let Some(cut) = cut_for(branch, branch.len(), size, false, room.summarize.pictures) else {
+        return Ok(false);
+    };
+    let mut step = CompactStep {
+        how: Compaction::Summarized,
+        results: None,
+        state: State::Run,
+        err: None,
+    };
+    let at = reply.add_step(Step::Compact(&step));
+    let turn = reply.turn.clone();
+    let summary = summary::write_summary(app, &turn, stop, branch, cut, room.summarize, size).await;
+    reply.phase(Phase::Reading);
+    match summary {
+        Ok(summary) => {
+            let conversation = reply.conversation.clone();
+            summary::keep_summary(app, &turn, &conversation, &mut branch[cut], &summary).await;
+            let prompt = &room.summarize.prompt;
+            summarized_from(app, request, branch, cut, prompt).await;
+            step.state = State::Ok;
+        }
+        Err(Stopped::ByUser) => {
+            step.state = State::Stopped;
+            reply.set_step(at, Step::Compact(&step));
+            return Err(Stopped::ByUser);
+        }
+        Err(Stopped::Failed(why)) => {
+            step.state = State::Err;
+            step.err = Some(why);
+        }
+    }
+    reply.set_step(at, Step::Compact(&step));
+    Ok(fits(room.measure.of(&request.body), size, max))
+}
+
+/// Rebuilds the request on the summary kept at `from` of `branch`: the messages before the
+/// turn's own are those from the summary on.
+async fn summarized_from(
+    app: &Arc<App>,
+    request: &mut Request,
+    branch: &[Message],
+    from: usize,
+    prompt: &str,
+) {
+    let history = History {
+        branch,
+        from,
+        cont: request.cont,
+        pictures: request.pictures,
+        prompt,
+        tool_system: &request.tool_system,
+    };
+    let mut messages = sent_history(app, history, &request.tools.in_paths()).await;
+    let start = messages.len();
+    if let Some(sent) = request.body["messages"].as_array() {
+        messages.extend_from_slice(&sent[request.start.min(sent.len())..]);
+    }
+    request.body["messages"] = json!(messages);
+    request.split = system_split(branch, from, &request.tool_system);
+    request.start = start;
+    request.from = from;
 }
 
 /// What the rounds have written so far, for the reply's stats.
@@ -263,32 +458,43 @@ struct Written {
     out_total: Option<u64>,
 }
 
+/// How a turn's rounds ended, when nothing stopped them.
+enum Ended {
+    /// the model answered, or had its rounds
+    Done,
+    /// the next round wouldn't fit in the context, and no room could be made for it
+    Full,
+}
+
 /// Streams the reply round by round: after a round that calls tools, the calls are answered and
-/// the model is asked again, until it calls none or has had its rounds.
+/// the model is asked again, until it calls none or has had its rounds. Before each round, room
+/// is made for it in the context; when none can be, the rounds end there.
 async fn write_rounds(
     app: &Arc<App>,
     request: &mut Request,
     reply: &mut Reply,
     written: &mut Written,
+    room: &mut Room<'_>,
     stop: &mut watch::Receiver<bool>,
-) -> Result<(), Stopped> {
-    let Request {
-        body,
-        split,
-        tools,
-        pictures,
-        ..
-    } = request;
+) -> Result<Ended, Stopped> {
     if *stop.borrow() {
         return Err(Stopped::ByUser);
     }
     for round in 0.. {
+        if !make_room(app, request, reply, room, stop).await? {
+            return Ok(Ended::Full);
+        }
         if round > 0 && !reply.reasoning().is_empty() && !reply.reasoning().ends_with("\n\n") {
             reply.add_reasoning("\n\n");
         }
+        let guessed = guess_request(&request.body);
+        let (body, split) = (&request.body, &request.split);
         written.last = stream_round(app, body, split, reply, &mut written.clock, stop).await?;
         if let Some(usage) = &written.last.usage {
             *written.out_total.get_or_insert(0) += usage["completion_tokens"].as_u64().unwrap_or(0);
+            if let Some(prompt) = usage["prompt_tokens"].as_u64() {
+                room.measure.counted(prompt, guessed);
+            }
         }
         reply.save().await;
         let last = &written.last;
@@ -298,6 +504,7 @@ async fn write_rounds(
             .filter(|c| !c.name.is_empty())
             .cloned()
             .collect();
+        let tools = &mut request.tools;
         if !(tools.any() && !live.is_empty()) || round >= tools.max_rounds() {
             break;
         }
@@ -319,29 +526,40 @@ async fn write_rounds(
         if !last.reasoning.trim().is_empty() {
             said["reasoning_content"] = json!(last.reasoning);
         }
+        let body = &mut request.body;
         push_message(body, said);
+        room.rounds.begin();
         for (i, call) in live.iter().enumerate() {
             let result = tools.call(app, call, reply, stop).await?;
             let id = call_id(call, round, i);
             let answer =
                 json!({"role": "tool", "tool_call_id": id, "name": call.name, "content": result});
-            push_message(body, answer);
+            let at = push_message(body, answer) - request.start;
+            room.rounds.result(at, &call.name, &call.args);
         }
-        if let Some(shown) = tools.round_done(&live, *pictures) {
-            push_message(body, shown);
+        if let Some(shown) = tools.round_done(&live, request.pictures) {
+            let at = push_message(body, shown) - request.start;
+            room.rounds.pictures(at);
         }
         if !reply.content().is_empty() && !reply.content().ends_with('\n') {
             reply.add_content("\n\n");
         }
         reply.phase(Phase::Reading);
     }
-    Ok(())
+    Ok(Ended::Done)
 }
 
 /// Ends the reply: how it finished, its stats, and a last save.
-async fn finish(reply: &mut Reply, outcome: Result<(), Stopped>, written: &Written, from: usize) {
+async fn finish(
+    reply: &mut Reply,
+    outcome: Result<Ended, Stopped>,
+    written: &Written,
+    from: usize,
+) {
     let finish = match outcome {
-        Ok(()) => written.last.finish.clone(),
+        Ok(Ended::Done) => written.last.finish.clone(),
+        // the page says what to do: summarize, or start a new chat
+        Ok(Ended::Full) => Some("full".into()),
         Err(Stopped::ByUser) => Some("aborted".into()),
         Err(Stopped::Failed(why)) => {
             let error = json!(format!("Error: {why}"));
@@ -406,9 +624,14 @@ fn call_id(call: &Call, round: usize, i: usize) -> String {
     }
 }
 
-fn push_message(body: &mut Value, message: Value) {
-    if let Some(messages) = body["messages"].as_array_mut() {
-        messages.push(message);
+/// Adds a message to the request; answers where it is.
+fn push_message(body: &mut Value, message: Value) -> usize {
+    match body["messages"].as_array_mut() {
+        Some(messages) => {
+            messages.push(message);
+            messages.len() - 1
+        }
+        None => 0,
     }
 }
 

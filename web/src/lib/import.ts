@@ -44,6 +44,7 @@ const isStep = (s: Record<string, unknown>) =>
   (s.kind === 'clone' && typeof s.url === 'string' && typeof s.repo === 'string') ||
   (s.kind === 'install' && (typeof s.manifest === 'string' || Array.isArray(s.packages))) ||
   ((s.kind === 'search' || s.kind === 'open') && Array.isArray(s.results)) ||
+  (s.kind === 'compact' && (s.how === 'cleared' || s.how === 'summarized')) ||
   ((s.kind === 'read' || s.kind === 'image') &&
     typeof s.file === 'string' &&
     typeof s.skill === 'string')
