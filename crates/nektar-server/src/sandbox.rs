@@ -61,8 +61,32 @@ pub(crate) const CONTEXT: [(&str, &str); 5] = [
 ];
 /// what the image has, written into it when it was built (inventory.py)
 const INVENTORY: &str = "/etc/nektar-sandbox/inventory.txt";
-/// how long a run may take before its container is stopped
-pub const TIME_LIMIT: Duration = Duration::from_secs(30);
+/// How long a run may take before its container is stopped, and how much memory it may use:
+/// Settings' "Time a run may take" and "Memory a run may use", under Running code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub time: Duration,
+    /// in GB
+    pub memory: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            time: Duration::from_secs(300),
+            memory: 2,
+        }
+    }
+}
+
+/// A run's time, as the model and the user are told it: "5 minutes", "90 seconds".
+pub fn spoken(time: Duration) -> String {
+    match time.as_secs() {
+        60 => "1 minute".to_owned(),
+        s if s % 60 == 0 => format!("{} minutes", s / 60),
+        s => format!("{s} seconds"),
+    }
+}
 /// the code itself stops this much before, so its output and files still come back
 const CODE_MARGIN: Duration = Duration::from_secs(2);
 /// the in-memory out folder's size, in MB
@@ -112,7 +136,6 @@ pub struct Sandbox {
     root: PathBuf,
     /// what its containers are labelled with: `nektar-sandbox=<its folder's hash>`
     label: String,
-    time_limit: Duration,
     build: Mutex<Build>,
     /// what the image has, once read from it
     inventory: Mutex<Option<String>>,
@@ -179,6 +202,8 @@ pub struct TurnFolder {
     files: Vec<String>,
     /// the conversation's packages, which each run is given read-only
     packages: Mounts,
+    /// what each run may take
+    limits: Limits,
 }
 
 impl TurnFolder {
@@ -190,6 +215,11 @@ impl TurnFolder {
 
     pub fn out(&self) -> PathBuf {
         self.path.join("out")
+    }
+
+    /// Lets each run take `limits`, rather than the defaults.
+    pub fn set_limits(&mut self, limits: Limits) {
+        self.limits = limits;
     }
 
     /// The folder itself.
@@ -327,17 +357,10 @@ impl Sandbox {
             podman,
             label: label_for(&root),
             root,
-            time_limit: TIME_LIMIT,
             build: Mutex::default(),
             inventory: Mutex::default(),
             runs: Semaphore::new(RUNS_AT_ONCE),
         }
-    }
-
-    #[cfg(test)]
-    fn with_time_limit(mut self, limit: Duration) -> Self {
-        self.time_limit = limit;
-        self
     }
 
     fn podman(&self) -> Result<Command, String> {
@@ -568,6 +591,7 @@ impl Sandbox {
             path,
             files: names,
             packages: Mounts::default(),
+            limits: Limits::default(),
         };
         for (name, (_, stored)) in folder.files.iter().zip(originals) {
             // a copy, which btrfs and XFS make without copying the bytes
@@ -602,10 +626,8 @@ impl Sandbox {
             std::process::id(),
             COUNT.fetch_add(1, Ordering::Relaxed)
         );
-        let code_time = self
-            .time_limit
-            .saturating_sub(CODE_MARGIN)
-            .max(Duration::from_secs(1));
+        let Limits { time, memory } = folder.limits;
+        let code_time = time.saturating_sub(CODE_MARGIN).max(Duration::from_secs(1));
         let mount = |from: PathBuf, to: &str| format!("{}:{to}:ro,z", from.display());
         command
             .args(["run", "--rm", "--interactive", "--name", &name])
@@ -617,7 +639,7 @@ impl Sandbox {
             .args(["--cap-drop=all", "--security-opt", "no-new-privileges"])
             .args([
                 "--userns=keep-id",
-                "--memory=1g",
+                &format!("--memory={memory}g"),
                 "--cpus=2",
                 "--pids-limit=256",
             ])
@@ -648,7 +670,7 @@ impl Sandbox {
         let stdout = child.stdout.take().expect("piped");
         let stderr = child.stderr.take().expect("piped");
         let code = code.to_owned();
-        let finished = tokio::time::timeout(self.time_limit, async {
+        let finished = tokio::time::timeout(time, async {
             let write = async move {
                 // the code may not read it all: what it leaves isn't an error
                 let _ = stdin.write_all(code.as_bytes()).await;
@@ -673,8 +695,8 @@ impl Sandbox {
                 stderr: String::new(),
                 files: listing(&out, &before),
                 notes: vec![format!(
-                    "Stopped after {} seconds; its output and files are lost.",
-                    self.time_limit.as_secs()
+                    "Stopped after {}; its output and files are lost.",
+                    spoken(time)
                 )],
             });
         };
@@ -1004,10 +1026,6 @@ mod tests {
 
     impl Fake {
         fn new() -> Self {
-            Self::with_time_limit(TIME_LIMIT)
-        }
-
-        fn with_time_limit(limit: Duration) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-podman");
             let state = dir.path().join("podman");
@@ -1023,8 +1041,7 @@ mod tests {
             )
             .unwrap();
             make_runnable(&podman);
-            let sandbox =
-                Sandbox::new(Some(podman), dir.path().join("sandbox")).with_time_limit(limit);
+            let sandbox = Sandbox::new(Some(podman), dir.path().join("sandbox"));
             Fake {
                 dir,
                 sandbox: Arc::new(sandbox),
@@ -1133,13 +1150,13 @@ mod tests {
             "--cap-drop=all",
             "--security-opt no-new-privileges",
             "--userns=keep-id",
-            "--memory=1g",
+            "--memory=2g",
             "--cpus=2",
             "--pids-limit=256",
             &format!("--label={}", fake.sandbox.label),
             "--tmpfs /work/out:rw,size=50m,mode=1777",
             "--tmpfs /work/run:rw,size=16m,mode=1777",
-            "-e NEKTAR_TIME=28",
+            "-e NEKTAR_TIME=298",
         ] {
             assert!(run.contains(option), "{option} in {run}");
         }
@@ -1147,6 +1164,27 @@ mod tests {
         assert!(run.contains(&format!("-v {}:/work/in:ro,z", in_dir.display())));
         assert!(run.contains(&format!("-v {}:/work/prev:ro,z", folder.out().display())));
         assert!(run.ends_with("localhost/nektar-sandbox:2 bash"), "{run}");
+    }
+
+    #[tokio::test]
+    async fn a_run_takes_the_time_and_memory_the_settings_give_it() {
+        let fake = Fake::new().built();
+        let mut folder = fake.folder(&[]);
+        folder.set_limits(Limits {
+            time: Duration::from_secs(90),
+            memory: 6,
+        });
+        fake.sandbox
+            .run(&folder, Language::Bash, "true")
+            .await
+            .unwrap();
+        let log = fake.log();
+        let run = log.lines().find(|line| line.starts_with("run ")).unwrap();
+        assert!(run.contains("--memory=6g"), "{run}");
+        assert!(run.contains("-e NEKTAR_TIME=88"), "{run}");
+        assert_eq!(spoken(Duration::from_secs(90)), "90 seconds");
+        assert_eq!(spoken(Duration::from_secs(60)), "1 minute");
+        assert_eq!(spoken(Duration::from_secs(300)), "5 minutes");
     }
 
     #[tokio::test]
@@ -1182,8 +1220,12 @@ mod tests {
 
     #[tokio::test]
     async fn slow_code_is_stopped_with_its_output_and_a_stuck_run_by_the_server() {
-        let fake = Fake::with_time_limit(Duration::from_secs(3)).built();
-        let folder = fake.folder(&[]);
+        let fake = Fake::new().built();
+        let mut folder = fake.folder(&[]);
+        folder.set_limits(Limits {
+            time: Duration::from_secs(3),
+            memory: 2,
+        });
         let run = fake
             .sandbox
             .run(
@@ -1464,8 +1506,8 @@ mod tests {
             "{run:?}"
         );
 
-        // at most 1 GB of memory
-        let run = python("b = bytearray(2 * 1024**3); print('allocated')")
+        // at most 2 GB of memory
+        let run = python("b = bytearray(3 * 1024**3); print('allocated')")
             .await
             .unwrap();
         assert_ne!(run.exit, Some(0), "{run:?}");

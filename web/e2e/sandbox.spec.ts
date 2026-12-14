@@ -318,7 +318,7 @@ test("the user's own git hosts are kept, one a line", async ({ page, app }) => {
   ])
 })
 
-test('how often code runs in an answer, and how much of its output the model reads, are kept within bounds', async ({
+test('how often code runs in an answer, how much of its output the model reads, and how long and how much memory a run may take, are kept within bounds', async ({
   page,
   app,
 }) => {
@@ -326,27 +326,45 @@ test('how often code runs in an answer, and how much of its output the model rea
   const card = page.locator('#advanced-tools')
   const runs = card.getByLabel('Runs in one answer')
   const output = card.getByLabel('Output the model reads')
-  await expect(runs).toHaveValue('100')
+  const time = card.getByLabel('Time a run may take')
+  const memory = card.getByLabel('Memory a run may use')
+  await expect(runs).toHaveValue('20')
   await expect(output).toHaveValue('40000')
+  await expect(time).toHaveValue('300')
+  await expect(memory).toHaveValue('2')
 
   await runs.fill('25')
   await runs.blur()
   await output.fill('500000')
   await output.blur()
   await expect(output).toHaveValue('65536')
+  await time.fill('90')
+  await time.blur()
+  await memory.fill('100')
+  await memory.blur()
+  await expect(memory).toHaveValue('32')
   const stored = async () => {
-    const { codeRuns, codeOutput } = await (await storeRequest(app, '/settings')).json()
-    return { codeRuns, codeOutput }
+    const { codeRuns, codeOutput, codeTime, codeMemory } = await (
+      await storeRequest(app, '/settings')
+    ).json()
+    return { codeRuns, codeOutput, codeTime, codeMemory }
   }
-  await expect.poll(stored).toEqual({ codeRuns: 25, codeOutput: 65536 })
+  await expect
+    .poll(stored)
+    .toEqual({ codeRuns: 25, codeOutput: 65536, codeTime: 90, codeMemory: 32 })
   await page.reload()
   await expect(runs).toHaveValue('25')
   await expect(output).toHaveValue('65536')
+  await expect(time).toHaveValue('90')
+  await expect(memory).toHaveValue('32')
 
   await runs.fill('0')
   await runs.blur()
   await expect(runs).toHaveValue('1')
-  await expect.poll(stored).toEqual({ codeRuns: 1, codeOutput: 65536 })
+  await time.fill('1')
+  await time.blur()
+  await expect(time).toHaveValue('5')
+  await expect.poll(stored).toEqual({ codeRuns: 1, codeOutput: 65536, codeTime: 5, codeMemory: 32 })
 })
 
 /** a run step that ended well, as saved */

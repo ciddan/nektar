@@ -5,7 +5,7 @@
   // Settings loads the sandbox's state, and builds it if it's wanted, as it opens.
   import { buildSandbox, codeOn, loadSandbox, sandbox, sandboxState, turnAdvancedTools } from './sandbox.svelte'
   import { hostsFrom, whyNoMatch } from './git-hosts'
-  import { CODE_OUTPUT, CODE_RUNS, settings, within } from './settings.svelte'
+  import { CODE_MEMORY, CODE_OUTPUT, CODE_RUNS, CODE_TIME, settings, within } from './settings.svelte'
   import Switch from './Switch.svelte'
 
   const status = $derived(sandbox.status)
@@ -105,10 +105,41 @@
         }}
       />
     </div>
+    <div class="field">
+      <label for="code-time">Time a run may take <small>seconds, up to {CODE_TIME.most}</small></label>
+      <input
+        id="code-time"
+        class="input"
+        type="number"
+        min={CODE_TIME.least}
+        max={CODE_TIME.most}
+        value={settings.codeTime}
+        onchange={(e) => {
+          settings.codeTime = within(e.currentTarget.valueAsNumber, CODE_TIME)
+          e.currentTarget.value = String(settings.codeTime)
+        }}
+      />
+    </div>
+    <div class="field">
+      <label for="code-memory">Memory a run may use <small>GB, up to {CODE_MEMORY.most}</small></label>
+      <input
+        id="code-memory"
+        class="input"
+        type="number"
+        min={CODE_MEMORY.least}
+        max={CODE_MEMORY.most}
+        value={settings.codeMemory}
+        onchange={(e) => {
+          settings.codeMemory = within(e.currentTarget.valueAsNumber, CODE_MEMORY)
+          e.currentTarget.value = String(settings.codeMemory)
+        }}
+      />
+    </div>
   </div>
   <small class="sub">
     How often the model may run code before it has to answer, and how much of what each run prints it reads:
-    more lets it explore a repository further, and fills its context faster.
+    more lets it explore a repository further, and fills its context faster. A run that takes longer is stopped,
+    and one that needs more memory fails.
   </small>
 
   <div class="field">

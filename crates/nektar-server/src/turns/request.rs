@@ -681,13 +681,18 @@ pub fn skills_system(skills: &[Skill]) -> String {
 pub const RUN_TOOL: &str = "run";
 
 pub fn run_tool(inventory: &str, limits: super::tools::CodeLimits) -> Value {
-    let limit = crate::sandbox::TIME_LIMIT.as_secs();
     let max_files = crate::sandbox::MAX_FILES;
-    let super::tools::CodeLimits { runs, output } = limits;
+    let super::tools::CodeLimits {
+        runs,
+        output,
+        memory,
+        ..
+    } = limits;
+    let limit = crate::sandbox::spoken(limits.sandbox().time);
     let description = format!(
         "Run Python 3, JavaScript or TypeScript, or a bash script in a sandbox: a container of \
          its own, with no network, so nothing can be downloaded or installed from it. It may \
-         take at most {limit} seconds and 1 GB of memory. You get the exit code and what it \
+         take at most {limit} and {memory} GB of memory. You get the exit code and what it \
          prints, cut at {output} characters each; print what you need to see. You may run code \
          up to {runs} times in one answer.\n\n\
          Every run is a new container, in /work: nothing it writes is there for the next run, \

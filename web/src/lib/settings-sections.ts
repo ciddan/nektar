@@ -11,7 +11,7 @@ import { remoteApi, remoteText } from './remote-api.svelte'
 import { serveStateText } from './runners'
 import { sandbox, sandboxState } from './sandbox.svelte'
 import type { ServeState } from './server-types'
-import { settings } from './settings.svelte'
+import { settings, spokenTime } from './settings.svelte'
 import { nf, pretty } from './util'
 import { webProviders, webSearchText } from './web-providers.svelte'
 
@@ -92,7 +92,7 @@ function advancedTools(): Section {
     title: 'Running code',
     health,
     text,
-    detail: `${nf(settings.codeRuns)} runs an answer · ${nf(settings.codeOutput)} characters a run`,
+    detail: `${nf(settings.codeRuns)} runs an answer · ${spokenTime(settings.codeTime)} and ${nf(settings.codeMemory)} GB a run`,
   }
 }
 

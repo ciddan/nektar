@@ -38,6 +38,10 @@ export interface Settings {
   codeRuns: number
   /** how much of what a run prints the model reads, in characters */
   codeOutput: number
+  /** how long a run may take, in seconds */
+  codeTime: number
+  /** how much memory a run may use, in GB */
+  codeMemory: number
   /** the skills that come with Nektar the user turned off, by id: they can't be deleted */
   skillsOff: string[]
   /** a turn summarizes the older messages first when the context is too full */
@@ -55,8 +59,16 @@ export interface Settings {
 }
 
 /** the bounds of the code limits, as the server keeps them (CodeLimits in turns/tools/code.rs) */
-export const CODE_RUNS = { default: 100, least: 1, most: 1000 }
+export const CODE_RUNS = { default: 20, least: 1, most: 1000 }
 export const CODE_OUTPUT = { default: 40_000, least: 1000, most: 65_536 }
+export const CODE_TIME = { default: 300, least: 5, most: 3600 }
+export const CODE_MEMORY = { default: 2, least: 1, most: 32 }
+
+/** A run's time as it's said: "5 minutes", "90 seconds" (sandbox::spoken on the server). */
+export function spokenTime(seconds: number) {
+  if (seconds === 60) return '1 minute'
+  return seconds % 60 === 0 ? `${seconds / 60} minutes` : `${seconds} seconds`
+}
 
 /** A whole number within `bounds`; their default for anything else. */
 export function within(value: unknown, bounds: { default: number; least: number; most: number }) {
@@ -80,6 +92,8 @@ const DEFAULTS: Settings = {
   gitHosts: [],
   codeRuns: CODE_RUNS.default,
   codeOutput: CODE_OUTPUT.default,
+  codeTime: CODE_TIME.default,
+  codeMemory: CODE_MEMORY.default,
   skillsOff: [],
   autoCompact: true,
   filesRail: false,
@@ -115,6 +129,8 @@ export async function loadSettings() {
       : [],
     codeRuns: within(stored.codeRuns, CODE_RUNS),
     codeOutput: within(stored.codeOutput, CODE_OUTPUT),
+    codeTime: within(stored.codeTime, CODE_TIME),
+    codeMemory: within(stored.codeMemory, CODE_MEMORY),
   })
   document.documentElement.dataset.theme = settings.theme
 }

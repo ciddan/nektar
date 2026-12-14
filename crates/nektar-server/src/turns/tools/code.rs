@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -13,37 +14,56 @@ use crate::turns::reply::Reply;
 use crate::turns::request::{Picture, UsedSkill, cut, loadable_picture, size_text};
 use crate::turns::steps::{RunStep, State, Step};
 
-/// How many times one answer may run code, and how much of what a run prints the model is
-/// given: Settings' "Runs in one answer" and "Output the model reads", under Running code. Each run's output is kept as the model was given it, on the reply's step.
+/// How many times one answer may run code, how much of what a run prints the model is given,
+/// and how long a run may take and how much memory it may use: Settings' "Runs in one answer",
+/// "Output the model reads", "Time a run may take" and "Memory a run may use", under Running
+/// code. Each run's output is kept as the model was given it, on the reply's step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CodeLimits {
     /// the runs in one answer, and the rounds they add
     pub runs: usize,
     /// the most of a run's output, and of its errors, in characters
     pub output: usize,
+    /// the most a run may take, in seconds
+    pub time: u64,
+    /// the most memory a run may use, in GB
+    pub memory: u64,
 }
 
 impl CodeLimits {
-    pub const RUNS: usize = 100;
+    pub const RUNS: usize = 20;
     pub const MOST_RUNS: usize = 1000;
     pub const OUTPUT: usize = 40_000;
     pub const LEAST_OUTPUT: usize = 1000;
     /// the sandbox keeps 64 KB of each output (nektar-run)
     pub const MOST_OUTPUT: usize = 65_536;
+    pub const TIME: u64 = 300;
+    /// the code stops 2 seconds before the container does, to give back its output and files
+    pub const LEAST_TIME: u64 = 5;
+    pub const MOST_TIME: u64 = 3600;
+    pub const MEMORY: u64 = 2;
+    pub const MOST_MEMORY: u64 = 32;
 
     /// The limits Settings has, each kept within its bounds; the defaults where it has none.
     pub fn from_settings(settings: &serde_json::Map<String, Value>) -> Self {
-        let number = |key: &str| {
-            settings
-                .get(key)
-                .and_then(Value::as_u64)
-                .and_then(|n| usize::try_from(n).ok())
-        };
+        let whole = |key: &str| settings.get(key).and_then(Value::as_u64);
+        let number = |key: &str| whole(key).and_then(|n| usize::try_from(n).ok());
         CodeLimits {
             runs: number("codeRuns").map_or(Self::RUNS, |n| n.clamp(1, Self::MOST_RUNS)),
             output: number("codeOutput").map_or(Self::OUTPUT, |n| {
                 n.clamp(Self::LEAST_OUTPUT, Self::MOST_OUTPUT)
             }),
+            time: whole("codeTime")
+                .map_or(Self::TIME, |n| n.clamp(Self::LEAST_TIME, Self::MOST_TIME)),
+            memory: whole("codeMemory").map_or(Self::MEMORY, |n| n.clamp(1, Self::MOST_MEMORY)),
+        }
+    }
+
+    /// What each run in the sandbox may take.
+    pub fn sandbox(self) -> sandbox::Limits {
+        sandbox::Limits {
+            time: Duration::from_secs(self.time),
+            memory: self.memory,
         }
     }
 }
@@ -53,6 +73,8 @@ impl Default for CodeLimits {
         CodeLimits {
             runs: Self::RUNS,
             output: Self::OUTPUT,
+            time: Self::TIME,
+            memory: Self::MEMORY,
         }
     }
 }
@@ -210,7 +232,7 @@ pub(super) async fn run_code(
             } else {
                 State::Err
             };
-            let answer = run_answer(&run, &given, &slotted, limits.output);
+            let answer = run_answer(&run, &given, &slotted, limits);
             step.exit = Some(run.exit);
             step.timed_out = Some(run.timed_out);
             step.stdout = Some(cut(&run.stdout, limits.output));
@@ -250,10 +272,12 @@ pub(super) async fn folder<'a>(
         None => {
             let sandbox = app.sandbox.clone();
             let turn = reply.message.id.clone();
-            let made = tokio::task::spawn_blocking(move || sandbox.turn_folder(&turn, &originals))
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(|e| format!("Couldn't give the sandbox the files: {e}"))?;
+            let mut made =
+                tokio::task::spawn_blocking(move || sandbox.turn_folder(&turn, &originals))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| format!("Couldn't give the sandbox the files: {e}"))?;
+            made.set_limits(coding.sandboxed.limits.sandbox());
             coding.folder = Some(made);
         }
         Some(folder) if folder.given() < originals.len() => {
@@ -383,13 +407,19 @@ async fn keep_written(
     names
 }
 
-/// What the model is told of a run: how it ended, what it printed (at most `output`
+/// What the model is told of a run: how it ended, what it printed (at most `limits.output`
 /// characters of each), the files in `out`, and which of those it wrote a workflow can take.
-fn run_answer(run: &sandbox::Run, given: &[String], slotted: &[String], output: usize) -> String {
+fn run_answer(
+    run: &sandbox::Run,
+    given: &[String],
+    slotted: &[String],
+    limits: CodeLimits,
+) -> String {
+    let output = limits.output;
     let mut parts = vec![match run.exit {
         _ if run.timed_out => format!(
-            "Stopped: it ran out of time ({} seconds).",
-            sandbox::TIME_LIMIT.as_secs()
+            "Stopped: it ran out of time ({}).",
+            sandbox::spoken(limits.sandbox().time)
         ),
         Some(code) => format!("Exit code {code}."),
         None => "It ended without an exit code.".to_owned(),
@@ -477,7 +507,7 @@ mod tests {
         };
         let given = ["cropped.png".to_owned()];
         assert_eq!(
-            run_answer(&ran, &given, &given, CodeLimits::OUTPUT),
+            run_answer(&ran, &given, &given, CodeLimits::default()),
             "Exit code 0.\n\nIt printed nothing.\n\n\
              Files in /work/out: cropped.png (2 kB, written now).\n\n\
              The user can download: cropped.png.\n\n\
@@ -503,13 +533,13 @@ mod tests {
                 size: 2400,
                 changed: false,
             }],
-            notes: vec!["Stopped after 30 seconds; its output and files are lost.".into()],
+            notes: vec!["Stopped after 5 minutes; its output and files are lost.".into()],
         };
         assert_eq!(
-            run_answer(&stopped, &[], &[], CodeLimits::OUTPUT),
-            "Stopped: it ran out of time (30 seconds).\n\nIt printed nothing.\n\n\
+            run_answer(&stopped, &[], &[], CodeLimits::default()),
+            "Stopped: it ran out of time (5 minutes).\n\nIt printed nothing.\n\n\
              Files in /work/out: old.csv (2 kB).\n\n\
-             Stopped after 30 seconds; its output and files are lost."
+             Stopped after 5 minutes; its output and files are lost."
         );
         let failed = Run {
             exit: Some(1),
@@ -520,40 +550,55 @@ mod tests {
             notes: Vec::new(),
         };
         assert_eq!(
-            run_answer(&failed, &[], &[], CodeLimits::OUTPUT),
+            run_answer(&failed, &[], &[], CodeLimits::default()),
             "Exit code 1.\n\nErrors:\nNameError: x\n"
         );
     }
 
     #[test]
-    fn settings_set_the_runs_and_the_output_within_bounds_and_the_tool_says_them() {
+    fn settings_set_the_limits_within_bounds_and_the_tool_says_them() {
         let limits =
             |settings: serde_json::Value| CodeLimits::from_settings(settings.as_object().unwrap());
         assert_eq!(limits(serde_json::json!({})), CodeLimits::default());
         assert_eq!(
-            limits(serde_json::json!({"codeRuns": 12, "codeOutput": 20_000})),
+            limits(serde_json::json!(
+                {"codeRuns": 12, "codeOutput": 20_000, "codeTime": 90, "codeMemory": 4}
+            )),
             CodeLimits {
                 runs: 12,
-                output: 20_000
+                output: 20_000,
+                time: 90,
+                memory: 4,
             }
         );
         assert_eq!(
-            limits(serde_json::json!({"codeRuns": 0, "codeOutput": 5})),
+            limits(serde_json::json!(
+                {"codeRuns": 0, "codeOutput": 5, "codeTime": 0, "codeMemory": 0}
+            )),
             CodeLimits {
                 runs: 1,
-                output: CodeLimits::LEAST_OUTPUT
+                output: CodeLimits::LEAST_OUTPUT,
+                time: CodeLimits::LEAST_TIME,
+                memory: 1,
             }
         );
         assert_eq!(
-            limits(serde_json::json!({"codeRuns": 1_000_000, "codeOutput": 1_000_000})),
+            limits(serde_json::json!({
+                "codeRuns": 1_000_000, "codeOutput": 1_000_000,
+                "codeTime": 1_000_000, "codeMemory": 1_000_000
+            })),
             CodeLimits {
                 runs: CodeLimits::MOST_RUNS,
-                output: CodeLimits::MOST_OUTPUT
+                output: CodeLimits::MOST_OUTPUT,
+                time: CodeLimits::MOST_TIME,
+                memory: CodeLimits::MOST_MEMORY,
             }
         );
         // not a whole number: the default
         assert_eq!(
-            limits(serde_json::json!({"codeRuns": "lots", "codeOutput": -3})),
+            limits(serde_json::json!(
+                {"codeRuns": "lots", "codeOutput": -3, "codeTime": 1.5, "codeMemory": "2g"}
+            )),
             CodeLimits::default()
         );
 
@@ -562,11 +607,14 @@ mod tests {
             CodeLimits {
                 runs: 12,
                 output: 20_000,
+                time: 90,
+                memory: 4,
             },
         );
         let description = tool["function"]["description"].as_str().unwrap();
         assert!(description.contains("cut at 20000 characters each"));
         assert!(description.contains("up to 12 times in one answer"));
+        assert!(description.contains("at most 90 seconds and 4 GB of memory"));
     }
 
     #[test]
