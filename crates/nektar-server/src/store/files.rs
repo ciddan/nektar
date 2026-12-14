@@ -75,11 +75,12 @@ struct Deleted {
     picture: bool,
 }
 
-const PICTURE_TYPES: [&str; 5] = [
+const PICTURE_TYPES: [&str; 6] = [
     "image/png",
     "image/jpeg",
     "image/webp",
     "image/gif",
+    "image/avif",
     "image/svg+xml",
 ];
 
@@ -595,6 +596,37 @@ mod tests {
         assert_eq!(picture.also, [photo]);
         assert_eq!(picture.size, b"feeder, as taken".len() as u64);
         assert_eq!(picture.chats[0].message, "q");
+    }
+
+    #[test]
+    fn an_attached_avif_is_a_picture_with_its_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let scaled = store.upload("image/jpeg", b"heron, scaled").unwrap();
+        let original = store.upload("image/avif", b"heron, as taken").unwrap();
+        store.save_conversation(chat("heron"), true).unwrap();
+        let question = with(
+            message("q", None, "a heron", &[&scaled]),
+            1,
+            json!({"files": [file("heron.avif", &original, "image/avif")]}),
+        );
+        store.save_message("heron", question).unwrap();
+        let files = store.files().unwrap();
+        let summary: Vec<_> = files
+            .iter()
+            .map(|f| {
+                (
+                    f.hash.as_str(),
+                    f.name.as_deref(),
+                    f.picture,
+                    f.also.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [(scaled.as_str(), Some("heron.avif"), true, vec![original])]
+        );
     }
 
     #[test]

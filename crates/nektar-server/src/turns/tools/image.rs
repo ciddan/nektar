@@ -533,6 +533,7 @@ async fn fill_workflow(
             "image/png" => "png",
             "image/webp" => "webp",
             "image/gif" => "gif",
+            "image/avif" => "avif",
             _ => "jpg",
         };
         let name = format!(

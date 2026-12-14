@@ -938,6 +938,7 @@ pub fn mime_for(name: &str) -> &'static str {
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
         "gif" => "image/gif",
+        "avif" => "image/avif",
         "svg" => "image/svg+xml",
         "pdf" => "application/pdf",
         "txt" | "log" => "text/plain",

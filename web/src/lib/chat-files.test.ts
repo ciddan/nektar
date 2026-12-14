@@ -36,6 +36,17 @@ describe('chatFiles', () => {
     ])
   })
 
+  test('an AVIF picture shows once, by its scaled copy, as any other picture does', () => {
+    const question = msg({
+      role: 'user',
+      images: ['scaled'],
+      files: [file('heron.avif', 'image/avif', 'original')],
+    })
+    expect(chatFiles([question])[0]!.files).toEqual([
+      { hash: 'scaled', picture: true, origin: 'you' },
+    ])
+  })
+
   test("a reply: its code's files, and the pictures ComfyUI made in it", () => {
     const reply = msg({
       files: [

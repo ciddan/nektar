@@ -25,7 +25,14 @@ export interface FileGroup {
 export type Order = 'newest' | 'oldest'
 
 /** The types the page shows as pictures. */
-export const PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/svg+xml']
+export const PICTURE_TYPES = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+  'image/svg+xml',
+]
 
 const isPicture = (file: StoredFile) => PICTURE_TYPES.includes(file.mime)
 
