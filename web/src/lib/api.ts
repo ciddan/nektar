@@ -9,6 +9,7 @@ import type {
   LlamaServeSettings,
   LlamaServeStatus,
   ModelPull,
+  ReasoningCaps,
   RemoteSettings,
   RemoteStatus,
   Runner,
@@ -47,6 +48,8 @@ export interface Model {
   name?: string
   /** the remote API's: what the settings call the API */
   runner_name?: string
+  /** what it can do about reasoning, as Nektar worked it out (reasoning.rs) */
+  reasoning?: ReasoningCaps
 }
 
 // ---- llama.cpp's models, as Nektar registered them (/llama/)

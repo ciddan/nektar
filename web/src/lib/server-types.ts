@@ -275,6 +275,44 @@ export type Step = { "kind": "run" } & RunStep | { "kind": "clone" } & CloneStep
 export type Runner = "flm" | "llama.cpp" | "remote";
 
 /**
+ * How much a chat's model reasons: a level, `none` for not at all, or `default`, the model's
+ * own choice. The names are llama.cpp's, OpenAI's and Gemini's.
+ */
+export type Reasoning = "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
+/**
+ * What a model can do about reasoning.
+ */
+export type ReasoningKind = "none" | "always" | "levels" | "unknown";
+
+/**
+ * Where a model's levels come from.
+ */
+export type ReasoningVia = "native" | "budget";
+
+/**
+ * What a model can do about reasoning, for the chat's picker and the turn's clamp.
+ */
+export type ReasoningCaps = { kind: ReasoningKind, 
+/**
+ * the levels to offer, lowest first, without `none` and `default`; none for a model that
+ * only thinks or doesn't
+ */
+levels: Array<Reasoning>, 
+/**
+ * thinking can be turned off
+ */
+off: boolean, 
+/**
+ * what `default` turns out to be, where known: a level, or `none`
+ */
+default?: Reasoning, via: ReasoningVia, 
+/**
+ * its runner can cap the thinking (llama.cpp)
+ */
+budgets: boolean, };
+
+/**
  * What `/health` answers: the runner of the last model asked for, which runners answer, and
  * what the machine has to spare.
  */

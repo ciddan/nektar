@@ -79,6 +79,7 @@ export async function exportJson(conv: Conv, model: string | null) {
     title: conv.title,
     model,
     systemPrompt: prompt ? { name: promptName(prompt), text: prompt.text } : null,
+    ...(conv.reasoning ? { reasoning: conv.reasoning } : {}),
     exported: new Date().toISOString(),
     messages,
   }

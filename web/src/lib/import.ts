@@ -1,11 +1,12 @@
 // A conversation exported as JSON (export.ts), read back in as a new conversation: its pictures
 // go to the store again, and its system prompt is the one kept here with the same text, or a new
-// one made from it. A reply's steps, sources and skills come back as they were; the files named
+// one made from it, and its reasoning level comes along when it has one. A reply's steps, sources and skills come back as they were; the files named
 // on a message don't, as the export doesn't hold them.
 import type { Conv, Doc, Msg, Step } from './convs.svelte'
 import type { Source } from './markdown'
 import type { UsedSkill } from './skills.svelte'
 import { addPrompt, prompts } from './prompts.svelte'
+import { reasoningFrom } from './reasoning'
 import { uploadPicture } from './store-api'
 
 /** A document as an export from before documents kept their text names it: the model is told so. */
@@ -123,6 +124,7 @@ export async function importJson(file: File): Promise<Conv> {
     created: now,
     updated: now,
     promptId: promptFrom(body.systemPrompt),
+    reasoning: reasoningFrom(body.reasoning) ?? null,
     messages,
     branches: [],
   }

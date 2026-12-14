@@ -52,6 +52,7 @@ export async function savedConversations(base: string) {
   return (await (await storeRequest(base, '/conversations')).json()) as {
     id: string
     title: string
+    reasoning?: string | null
   }[]
 }
 

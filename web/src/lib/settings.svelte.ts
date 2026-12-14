@@ -1,5 +1,7 @@
 // Page preferences shared by the desktop app and local browsers.
 import type { Order } from './chat-files'
+import { reasoningFrom } from './reasoning'
+import type { Reasoning } from './server-types'
 import { getSettings, putSettings } from './store-api'
 import { queueWrite } from './store-writes.svelte'
 
@@ -8,8 +10,8 @@ export interface Settings {
   temp: number
   /** output limit; null: none, the model writes until it is done */
   maxTok: number | null
-  /** reasoning on (FLM's `think`) */
-  reason: boolean
+  /** how much new chats' models reason: the last level chosen (each chat keeps its own) */
+  reasoning: Reasoning
   /** the chosen model: FastFlowLM's tag or llama.cpp's id */
   model: string | null
   /** whether the Reasoning block starts open while the model is thinking */
@@ -58,7 +60,7 @@ export function within(value: unknown, bounds: { default: number; least: number;
 const DEFAULTS: Settings = {
   temp: 0.7,
   maxTok: null,
-  reason: true,
+  reasoning: 'default',
   model: null,
   thinkOpenLive: true,
   web: false,
@@ -80,8 +82,11 @@ const DEFAULTS: Settings = {
 export const settings: Settings = $state({ ...DEFAULTS })
 
 export async function loadSettings() {
-  const stored = await getSettings()
+  // `reason`: the on/off setting from before there were levels
+  const { reason, ...stored }: Partial<Settings> & { reason?: unknown } = await getSettings()
   Object.assign(settings, stored, {
+    // from before there were levels: reasoning on was the model's default
+    reasoning: reasoningFrom(stored.reasoning) ?? (reason === false ? 'none' : 'default'),
     theme: stored.theme === 'light' ? 'light' : 'dark',
     monitorTab: stored.monitorTab === 'profiling' ? 'profiling' : 'overview',
     modelsRunner: stored.modelsRunner === 'llama' ? 'llama' : 'flm',

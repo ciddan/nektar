@@ -17,6 +17,7 @@
   } from './llama-models.svelte'
   import { mascotAct } from './mascot/mascot'
   import { go } from './router.svelte'
+  import { levelsSaid } from './reasoning'
   import { settings } from './settings.svelte'
   import { byteSize, nf, pretty } from './util'
 
@@ -109,6 +110,9 @@
   }
 
   onMount(() => void loadLlama())
+
+  /** what a listed model's row says of its reasoning levels, as Nektar worked them out */
+  const levelsOf = (id: string) => levelsSaid(engine.models.find((m) => m.id === id)?.reasoning)
 </script>
 
 <section class="llama" aria-label="llama.cpp models">
@@ -230,7 +234,8 @@
             </div>
             <div class="mrow__tags">
               {#if has(m, 'projector')}<span class="badge badge--plain">Reads images</span>{/if}
-              {#if m.facts.thinks}<span class="badge badge--plain">Reasons</span>{/if}
+              {#if levelsOf(m.id)}<span class="badge badge--plain">{levelsOf(m.id)}</span>
+              {:else if m.facts.thinks}<span class="badge badge--plain">Reasons</span>{/if}
               {#if m.facts.experts}<span class="badge badge--plain">MoE</span>{/if}
               {#if has(m, 'draft')}
                 <span class="badge badge--plain" title={m.options.speculative ? 'Speculative decoding is on' : 'Turn speculative decoding on in its run options'}>

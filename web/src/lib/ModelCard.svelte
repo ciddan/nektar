@@ -8,6 +8,8 @@
   import LlamaRunOptions from './LlamaRunOptions.svelte'
   import { llama, loadLlama } from './llama-models.svelte'
   import ModelSampling from './ModelSampling.svelte'
+  import { levelChoices } from './reasoning'
+  import ReasoningPicker from './ReasoningPicker.svelte'
   import { sampling } from './sampling.svelte'
   import { settings } from './settings.svelte'
   import { fmt } from './util'
@@ -74,13 +76,22 @@
       <LlamaRunOptions model={registered} panel />
     {/key}
   {/if}
-  <div class="field">
-    <span>Reasoning</span>
-    <div class="seg">
-      <button aria-pressed={!settings.reason} onclick={() => (settings.reason = false)}>Off</button>
-      <button aria-pressed={settings.reason} onclick={() => (settings.reason = true)}>On</button>
+  {#if levelChoices(chosen()?.reasoning).length || chosen()?.reasoning?.kind === 'always'}
+    <div class="field">
+      <span
+        >Reasoning <small
+          >for new chats: each chat keeps its own, chosen in the message box's + menu. The levels
+          are the chosen model's own.</small
+        ></span
+      >
+      <ReasoningPicker
+        caps={chosen()?.reasoning}
+        level={settings.reasoning}
+        label="Reasoning for new chats"
+        onchoose={(level) => (settings.reasoning = level)}
+      />
     </div>
-  </div>
+  {/if}
   <div class="field">
     <span
       >Auto-compaction <small

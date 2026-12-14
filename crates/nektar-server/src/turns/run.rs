@@ -19,7 +19,9 @@ use super::request::{
     InPaths, Sizes, api_messages, branch_pictures, sent_from, system_split, system_text,
     with_system_prompt,
 };
-use super::room::{Measure, Rounds, fits, guess_request, guess_sent_messages, low_mark};
+use super::room::{
+    Measure, Rounds, answer_reserve, fits, guess_request, guess_sent_messages, low_mark,
+};
 use super::steps::{CompactStep, Compaction, State, Step};
 use super::summary::{self, Summarize};
 use super::title::{self, Naming};
@@ -27,6 +29,8 @@ use super::tools::{Call, Picturing, Sandboxed, Tools};
 use super::{End, Kind, Phase, Turn, TurnEvent, TurnSettings};
 use crate::App;
 use crate::chat::{Load, Own};
+use crate::reasoning::{self, Effort};
+use crate::runner::Runner;
 use crate::store::{Message, Role, Skill};
 
 /// Sent after a reply that was cut off, to have it go on.
@@ -43,6 +47,7 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         skills,
         chosen,
         settings,
+        reasoning,
         summarize,
         sandboxed,
     } = setup;
@@ -82,6 +87,7 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         skills,
         chosen,
         settings: &settings,
+        reasoning,
         prompt: &summarize.prompt,
         pictures: summarize.pictures,
         sandboxed,
@@ -94,19 +100,11 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         rounds: Rounds::default(),
         branch: &mut branch,
         summarize: &summarize,
+        last: None,
     };
 
     reply.phase(Phase::Reading);
-    let mut written = Written {
-        clock: Clock {
-            start: Instant::now(),
-            first: None,
-            pieces: 0,
-            load_s: None,
-        },
-        last: Round::default(),
-        out_total: None,
-    };
+    let mut written = Written::starting_now();
     let rounds = write_rounds(
         &app,
         &mut request,
@@ -116,7 +114,8 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         &mut stop,
     );
     let outcome = rounds.await;
-    finish(&mut reply, outcome, &written, request.from).await;
+    let reasoning = reasoning_used(&app, &settings.model, reasoning, room.last, &reply).await;
+    finish(&mut reply, outcome, &written, request.from, reasoning).await;
     turn.finish(End::reply(&reply.message));
 
     // a first reply names the conversation, unless the user already has
@@ -147,6 +146,7 @@ struct Asked<'a> {
     skills: Vec<Skill>,
     chosen: Option<Skill>,
     settings: &'a TurnSettings,
+    reasoning: Effort,
     /// the conversation's system prompt
     prompt: &'a str,
     /// the model reads pictures
@@ -242,6 +242,7 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
         skills,
         chosen,
         settings,
+        reasoning,
         prompt,
         pictures,
         sandboxed,
@@ -290,7 +291,7 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
     let mut body = json!({
         "model": settings.model,
         "messages": messages,
-        "enable_thinking": settings.reasoning,
+        "reasoning": reasoning.name(),
         "stream": true,
         "stream_options": {"include_usage": true},
     });
@@ -330,6 +331,8 @@ struct Room<'a> {
     /// the shown branch: a summary written between rounds is kept on it
     branch: &'a mut Vec<Message>,
     summarize: &'a Summarize,
+    /// the last round's room, which its thinking was held to
+    last: Option<reasoning::Room>,
 }
 
 /// How a turn's first request is measured: as the page's meter counts the branch (with the
@@ -458,6 +461,22 @@ struct Written {
     out_total: Option<u64>,
 }
 
+impl Written {
+    /// Nothing written yet, the clock started.
+    fn starting_now() -> Self {
+        Written {
+            clock: Clock {
+                start: Instant::now(),
+                first: None,
+                pieces: 0,
+                load_s: None,
+            },
+            last: Round::default(),
+            out_total: None,
+        }
+    }
+}
+
 /// How a turn's rounds ended, when nothing stopped them.
 enum Ended {
     /// the model answered, or had its rounds
@@ -483,6 +502,17 @@ async fn write_rounds(
     for round in 0.. {
         if !make_room(app, request, reply, room, stop).await? {
             return Ok(Ended::Full);
+        }
+        // what the round may write: the chat request holds the thinking to it (reasoning.rs)
+        if let Some(size) = room.size {
+            let left = size.saturating_sub(room.measure.of(&request.body));
+            let reserve = answer_reserve(left, room.max_tokens);
+            let round_room = reasoning::Room {
+                room: left,
+                reserve,
+            };
+            request.body["reasoning_room"] = json!(round_room);
+            room.last = Some(round_room);
         }
         if round > 0 && !reply.reasoning().is_empty() && !reply.reasoning().ends_with("\n\n") {
             reply.add_reasoning("\n\n");
@@ -549,12 +579,34 @@ async fn write_rounds(
     Ok(Ended::Done)
 }
 
+/// What the reply's stats say of its reasoning, the level `asked` for clamped as the chat
+/// request clamped it: the model's caps are known once it has answered.
+async fn reasoning_used(
+    app: &App,
+    model: &str,
+    asked: Effort,
+    last: Option<reasoning::Room>,
+    reply: &Reply,
+) -> Option<Value> {
+    let runner = app.runners.runner_for(Some(model)).await;
+    let caps = reasoning::caps_of(app, runner, model, true).await;
+    let used = reasoning::used(asked, &caps, runner);
+    let thinking = match last {
+        Some(room) if runner == Runner::Llama => reasoning::thinking(used, &caps, room),
+        _ => reasoning::Thinking::Free,
+    };
+    // llama.cpp writes the closing line where the budget ends the thinking
+    let cut = reply.reasoning().contains(reasoning::CLOSING_LINE);
+    reasoning::stats(asked, used, &caps, thinking, cut)
+}
+
 /// Ends the reply: how it finished, its stats, and a last save.
 async fn finish(
     reply: &mut Reply,
     outcome: Result<Ended, Stopped>,
     written: &Written,
     from: usize,
+    reasoning: Option<Value>,
 ) {
     let finish = match outcome {
         Ok(Ended::Done) => written.last.finish.clone(),
@@ -569,7 +621,10 @@ async fn finish(
     };
     let finish = finish.unwrap_or_else(|| "incomplete".into());
     reply.message.body.insert("finish".into(), json!(finish));
-    let stats = stats(&written.last, &written.clock, written.out_total, from);
+    let mut stats = stats(&written.last, &written.clock, written.out_total, from);
+    if let Some(reasoning) = reasoning {
+        stats["reasoning"] = reasoning;
+    }
     reply.message.body.insert("stats".into(), stats);
     reply.save().await;
 }
@@ -590,6 +645,9 @@ pub struct Setup {
     /// the skill the user chose for this question
     pub chosen: Option<Skill>,
     pub settings: TurnSettings,
+    /// the level the conversation asks its model to reason at; the chat request clamps it to
+    /// what the model can do
+    pub reasoning: Effort,
     pub summarize: Summarize,
     /// the sandbox the model may run code in
     pub sandboxed: Option<Sandboxed>,

@@ -25,7 +25,7 @@ import {
   removeConversation,
   removeMessage,
 } from './store-api'
-import type { Role, Step } from './server-types'
+import type { Reasoning, Role, Step } from './server-types'
 import { afterWrites, queueWrite } from './store-writes.svelte'
 
 export interface Stats {
@@ -45,6 +45,10 @@ export interface Stats {
   tps?: number | null
   /** where the request began: the message holding the summary it was sent with, or 0 */
   from?: number
+  /** how much the model reasoned: the level used, the one the chat asked for when the model
+   * hasn't it, and on llama.cpp the budget when it cut the thinking short, or that the last
+   * round had no room left to think */
+  reasoning?: { level: Reasoning; asked?: Reasoning; budget?: number; skipped?: boolean }
 }
 
 export type {
@@ -132,6 +136,8 @@ export interface ConvSummary {
   created: number
   updated: number
   promptId: string | null
+  /** how much its model reasons; none kept: the default for new chats in Settings */
+  reasoning?: Reasoning | null
   /** in the server's list: whether it has a draft (drafts.svelte.ts) */
   draft?: boolean
   /** in the server's list: something happened in it while no page showed it */
@@ -214,12 +220,20 @@ let listRequest = 0
 let openRequest = 0
 
 /** The conversation without its messages, as the server's list has it. */
-export const summaryOf = ({ id, title, created, updated, promptId }: Conv): ConvSummary => ({
+export const summaryOf = ({
   id,
   title,
   created,
   updated,
   promptId,
+  reasoning,
+}: Conv): ConvSummary => ({
+  id,
+  title,
+  created,
+  updated,
+  promptId,
+  reasoning: reasoning ?? null,
 })
 
 /** With its shown branch: sent only when that changes, as the server moves it while it writes a
@@ -284,6 +298,7 @@ export function newConv(): Conv {
     messages: [],
     branches: [],
     promptId: findPrompt(settings.promptId)?.id ?? null,
+    reasoning: settings.reasoning,
   }
   return store.cur
 }
@@ -352,6 +367,19 @@ function save(conv: Conv, write: () => Promise<void>) {
 const saveSummary = (conv: Conv, leaf = false) => {
   const summary = leaf ? withLeaf(conv) : summaryOf(conv)
   save(conv, () => putConversation(summary))
+}
+
+/** How much the open chat's model reasons: its own level, else the one new chats start with. */
+export const chatLevel = (): Reasoning => store.cur?.reasoning ?? settings.reasoning
+
+/** Sets the open chat's reasoning level, and the one new chats start with. */
+export function chooseReasoning(level: Reasoning) {
+  settings.reasoning = level
+  const conv = store.cur
+  if (!conv) return
+  conv.reasoning = level
+  // a new conversation is saved with its first turn
+  if (conv.messages.length && !store.loading) saveSummary(conv)
 }
 
 export function choosePrompt(id: string | null) {
@@ -545,6 +573,7 @@ export function forkConversation(conv: Conv, m: Msg, mode: 'to' | 'from', summar
     created: now,
     updated: now,
     promptId: conv.promptId,
+    reasoning: conv.reasoning ?? null,
     messages: kept,
     branches: [],
   }

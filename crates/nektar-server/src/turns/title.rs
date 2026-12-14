@@ -70,7 +70,8 @@ pub(super) async fn name_conversation(
         "model": model,
         "messages": with_system_prompt(messages, &system),
         "temperature": 0.3,
-        "enable_thinking": false,
+        // the least the model reasons: off, or its lowest level when it can't stop
+        "reasoning": "none",
         "stream": true,
         "max_completion_tokens": 24,
     });

@@ -332,7 +332,6 @@ function turnEnded(a: Msg) {
 export const turnSettings = () => ({
   model: settings.model!,
   temperature: settings.temp,
-  reasoning: settings.reason,
   web: settings.web && engine.webOk,
   maxTokens: settings.maxTok || null,
 })

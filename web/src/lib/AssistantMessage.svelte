@@ -15,6 +15,7 @@
   import MessageEditor from './MessageEditor.svelte'
   import { openPreview } from './preview.svelte'
   import Reasoning from './Reasoning.svelte'
+  import { reasoningSaid } from './reasoning'
   import ImageStep from './ImageStep.svelte'
   import InstallStep from './InstallStep.svelte'
   import RunStep from './RunStep.svelte'
@@ -323,6 +324,7 @@
         {/if}
         {#if s.load}<span>model loaded in <b>{fmt(s.load)} s</b></span>{/if}
         {#if s.ttft != null}<span>first token after <b>{fmt(s.ttft)} s</b></span>{/if}
+        {#if s.reasoning}<span>{reasoningSaid(s.reasoning)}</span>{/if}
       </div>
     {/if}
   {/if}

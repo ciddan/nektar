@@ -175,6 +175,14 @@ describe('an exported conversation read back', () => {
     }
     expect(kept.items).toHaveLength(3)
   })
+
+  test('keeps the chat’s reasoning level, when it’s one', async () => {
+    const messages = [{ role: 'user', content: 'Hi' }]
+    expect((await importJson(exported({ messages, reasoning: 'xhigh' }))).reasoning).toBe('xhigh')
+    for (const reasoning of [undefined, 'ultra', true]) {
+      expect((await importJson(exported({ messages, reasoning }))).reasoning).toBeNull()
+    }
+  })
 })
 
 /** Why a file with `body` was refused. */

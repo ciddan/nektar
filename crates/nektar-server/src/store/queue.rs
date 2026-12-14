@@ -160,14 +160,15 @@ impl Store {
             }
         }
         tx.execute(
-            "INSERT INTO conversations (id, title, created, updated, prompt_id)
-             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO NOTHING",
+            "INSERT INTO conversations (id, title, created, updated, prompt_id, reasoning)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(id) DO NOTHING",
             params![
                 conversation.id,
                 conversation.title,
                 conversation.created,
                 conversation.updated,
-                conversation.prompt_id
+                conversation.prompt_id,
+                conversation.reasoning.map(crate::reasoning::Effort::name)
             ],
         )?;
         let id = &conversation.id;

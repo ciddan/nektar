@@ -27,6 +27,12 @@ API client, or a phone on your tailnet.
   GPU or CPU, speculative decoding.
 - **Sampling per model**: any model, on any of the three, can have its own temperature, top-k,
   top-p, min-p and repetition penalty, set in Settings and sent with each of its requests.
+- **Reasoning levels per chat**: the message box's + menu offers the levels the chosen model
+  really has (gpt-oss's Low to High on FastFlowLM, a llama.cpp template's own, OpenAI's
+  `reasoning_effort` on a remote API), Off where its thinking turns off, and its default. Each
+  chat keeps its own; a new one starts at the last chosen. On llama.cpp a model that only
+  thinks on or off gets Low, Medium and High as thinking budgets, and a thinking round always
+  leaves room in the context for its answer. A reply's stats say the level it was written at.
 - **Chat**: streaming replies with the model's reasoning in its own block, Markdown, LaTeX
   math, and a library of system prompts. HTML code blocks and linked pages open in a side
   panel. Earlier replies go back to the model as they were said, without their reasoning,

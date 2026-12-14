@@ -28,7 +28,7 @@ use crate::turns::steps::{
     WebKind, WebStep,
 };
 use crate::turns::{End, Kind, Phase, TurnEvent};
-use crate::{flm_serve, hf, llama_serve, pulls, remote, sandbox};
+use crate::{flm_serve, hf, llama_serve, pulls, reasoning, remote, sandbox};
 
 const HEADER: &str = "\
 // Written by the server's tests from its own types (crates/nektar-server/src/page_types.rs).
@@ -66,6 +66,10 @@ fn declarations() -> String {
         declaration::<CompactStep>(config),
         declaration::<Step>(config),
         declaration::<Runner>(config),
+        declaration::<reasoning::Effort>(config),
+        declaration::<reasoning::Kind>(config),
+        declaration::<reasoning::Via>(config),
+        declaration::<reasoning::Caps>(config),
         declaration::<Health>(config),
         declaration::<Answering>(config),
         declaration::<Scheduler>(config),

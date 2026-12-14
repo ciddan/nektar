@@ -28,9 +28,12 @@ the summarizing of long conversations to `context`, 32,768 when it isn't set; li
 (OpenRouter's `context_length`, vLLM's `max_model_len`, llama-server's `meta.n_ctx`) are used
 as they are, and so is the list of what a model reads that OpenRouter and llama-server give. The list is asked for at most every 30 seconds.
 
-A request there goes with OpenAI's field names: no `enable_thinking`, which isn't one of them
-(whether its model thinks is the model's), and none of its models' earlier reasoning, which
-some refuse. A model that refuses a field it can do without, such as `temperature` for
+A request there goes with OpenAI's field names: no `enable_thinking`, which isn't one of them,
+and none of its models' earlier reasoning, which some refuse. A chat's reasoning level goes as
+`reasoning_effort` (Off as `none`, Default as nothing at all): the list doesn't say which levels
+a model has, so each is offered Off, Low, Medium and High. A level a model refuses with
+"Unsupported value" is asked again without a level, and from then on that level is no longer
+offered for it; a model that refuses the field itself, or every level, is offered none. A model that refuses a field it can do without, such as `temperature` for
 OpenAI's reasoning models, or `top_k` for OpenAI's others, is asked again without it, and from
 then on its requests go without it. So a model's sampling settings (Settings → Model) go to the
 APIs that take them, OpenRouter, vLLM or LM Studio, and drop away where they don't. A llama-server sends its timings with each reply, and the Monitor shows them as
