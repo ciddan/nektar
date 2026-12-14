@@ -3,6 +3,7 @@
   // choice: a click is kept on the message, and the choice made while the model was thinking
   // becomes the default for the next replies.
   import { saveReasoningOpen, type Msg } from './convs.svelte'
+  import { FollowEnd } from './follow-end.svelte'
   import Icon from './Icon.svelte'
   import { renderMarkdown } from './markdown'
   import { settings } from './settings.svelte'
@@ -20,16 +21,11 @@
     else saveReasoningOpen(msg, isOpen)
   }
 
-  // while it grows, the block follows the newest lines if the reader is at its end
-  let body: HTMLDivElement | undefined = $state()
-  let followEnd = true
-  $effect.pre(() => {
-    void msg.reasoning
-    if (body) followEnd = body.scrollHeight - body.scrollTop - body.clientHeight < 28
-  })
+  // while it grows, the block follows its newest lines, until the reader scrolls it
+  const tail = new FollowEnd()
   $effect(() => {
     void msg.reasoning
-    if (body && followEnd && streaming) body.scrollTop = body.scrollHeight
+    if (streaming) tail.grew()
   })
 </script>
 
@@ -40,7 +36,7 @@
     <small class="tcount">{nf(msg.reasoning?.length ?? 0)} characters</small>
     <Icon name="chev" size="sm" />
   </summary>
-  <div class="thinking__body" bind:this={body}>{@html renderMarkdown(msg.reasoning ?? '')}</div>
+  <div class="thinking__body" {@attach tail.attach}>{@html renderMarkdown(msg.reasoning ?? '')}</div>
 </details>
 
 <style>
@@ -95,7 +91,6 @@
     line-height: 1.6;
     max-height: 42vh;
     overflow-y: auto;
-    overscroll-behavior: contain;
     scrollbar-width: thin;
     overflow-wrap: anywhere;
   }

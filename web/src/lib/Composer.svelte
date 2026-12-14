@@ -31,12 +31,9 @@
   import { findSkill, usableSkills } from './skills.svelte'
 
   let {
-    onsend,
     onneedmodel,
     above,
   }: {
-    /** a message is on its way */
-    onsend: () => void
     /** a message was held back for want of a model to send it to */
     onneedmodel: () => void
     /** what floats above the box, as the button back to the thread's end */
@@ -128,7 +125,6 @@
           : 'Read the documents and tell me what they are about.'
     draft.text = ''
     saveDraftNow()
-    onsend()
     await submit(text, extra)
   }
 
@@ -151,7 +147,6 @@
     draft.text = ''
     draft.skill = null
     saveDraftNow()
-    onsend()
     const failed = await enqueue(text, extra, skill)
     if (failed) {
       say(failed)

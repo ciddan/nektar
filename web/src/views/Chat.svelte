@@ -14,11 +14,12 @@
   import ModelMenu from '../lib/ModelMenu.svelte'
   import PromptPicker from '../lib/PromptPicker.svelte'
   import QueuedMessages from '../lib/QueuedMessages.svelte'
-  import { loadQueue, queue, shownQueue, watchQueue } from '../lib/queue.svelte'
+  import { loadQueue, queue, watchQueue } from '../lib/queue.svelte'
   import { settings } from '../lib/settings.svelte'
   import SummaryDivider from '../lib/SummaryDivider.svelte'
   import UserMessage from '../lib/UserMessage.svelte'
-  import { untrack } from 'svelte'
+  import { FollowEnd } from '../lib/follow-end.svelte'
+  import { tick, untrack } from 'svelte'
 
   let pickerOpen = $state(false)
   let stage: HTMLDivElement | undefined = $state()
@@ -51,40 +52,60 @@
     if (id && messages.some((m) => m.id === id)) editing = id
   })
 
-  // The thread follows the reply only while the reader stays at the bottom: scrolling up lets
-  // go, coming back to the bottom takes it again.
-  let stickToEnd = true
-  let lastTop = 0
-  let farFromEnd = $state(0)
-  function onscroll() {
-    if (!stage) return
-    const d = stage.scrollHeight - stage.scrollTop - stage.clientHeight
-    if (d <= 2) stickToEnd = true
-    else if (stage.scrollTop < lastTop - 0.5) stickToEnd = false
-    lastTop = stage.scrollTop
-    farFromEnd = d
-  }
-  function toEnd() {
-    if (!stage) return
-    stage.scrollTop = stage.scrollHeight
-    stickToEnd = true
-    lastTop = stage.scrollTop
-    farFromEnd = 0
-  }
+  // The thread follows its end as it grows only while the reader leaves it there: scrolling away
+  // lets go at once, and coming back to the end, or the button to it, takes it again.
+  const thread = new FollowEnd({ keys: true })
+
+  // A question asked goes to the top of the thread, and its reply is written under it while the
+  // thread stays still: the reader reads the reply from its start, at their own pace. The reply
+  // takes at least the room left under the question, so that the question can stay at the top.
+  /** the reply that keeps room under its question, and how much */
+  let room = $state<{ reply: string; px: number } | null>(null)
+  /** the conversation shown, and its newest question when it was opened or last pinned */
+  let seen: { conv: string | undefined; asked: string | undefined } = { conv: undefined, asked: undefined }
   $effect(() => {
-    // anything that grows the last message, or what is queued after it
-    const m = messages.at(-1)
-    void [messages.length, m?.content, m?.reasoning, m?.steps?.length, m?.stats, shownQueue().length]
-    if (stickToEnd) requestAnimationFrame(toEnd)
+    const conv = store.cur?.id
+    const asked = messages.findLast((m) => m.role === 'user' && !m.event)
+    const reply = messages.at(-1)
+    untrack(() => {
+      if (conv !== seen.conv) {
+        // a conversation opened: it starts at its end, and pins nothing it had
+        seen = { conv, asked: asked?.id }
+        enlarged = null
+        editing = null
+        room = null
+        void tick().then(() => thread.toEnd())
+        return
+      }
+      if (!asked || asked.id === seen.asked) return
+      if (reply?.role !== 'assistant' || reply.parent !== asked.id) return
+      seen.asked = asked.id
+      // no following in the meantime: the question goes to the top
+      thread.letGo()
+      void pin(asked.id, reply.id)
+    })
   })
-  // a newly opened conversation starts at its end
-  $effect(() => {
-    void store.cur?.id
-    enlarged = null
-    editing = null
-    stickToEnd = true
-    requestAnimationFrame(toEnd)
-  })
+
+  /** the space kept above a question at the top, as the thread's own top */
+  const PIN_GAP = 18
+
+  async function pin(asked: string, reply: string) {
+    room = null
+    await tick()
+    const question = document.getElementById('msg-' + asked)
+    const answer = document.getElementById('msg-' + reply)?.parentElement
+    if (!stage || !question || !answer?.parentElement) return
+    const inThread = (el: HTMLElement) =>
+      el.getBoundingClientRect().top - stage!.getBoundingClientRect().top + stage!.scrollTop
+    // a question taller than half the page leaves its end in sight, above the reply
+    const top = Math.max(0, inThread(question) - PIN_GAP, inThread(answer) - stage.clientHeight / 2)
+    // the reply reaches the page's bottom by itself, whatever comes and goes after it
+    const below = parseFloat(getComputedStyle(answer.parentElement).paddingBottom)
+    const px = top + stage.clientHeight - inThread(answer) - below
+    if (px > answer.offsetHeight) room = { reply, px }
+    await tick()
+    thread.scrollTo(top)
+  }
 
   /** Escape stops the reply, unless it closes something: a picture shown large, a menu, the
    * title being edited. Each of those marks its Escape as handled. */
@@ -96,7 +117,7 @@
 
 <svelte:window onkeydown={stopOnEscape} />
 
-<div class="stage" bind:this={stage} {onscroll}>
+<div class="stage" bind:this={stage} {@attach thread.attach}>
   <div class="empty">
     <div class="pickers">
       <div class="picker">
@@ -135,13 +156,15 @@
           onenlarge={(index) => (enlarged = { images: m.images ?? [], index })}
         />
       {:else}
-        <AssistantMessage
-          msg={m}
-          last={i === messages.length - 1}
-          streaming={answeringHere() && chat.replying && i === messages.length - 1}
-          siblings={siblingsOf(m)}
-          onfork={() => forkDialog?.open(m)}
-        />
+        <div class="reply" style:min-height={room?.reply === m.id ? `${room.px}px` : null}>
+          <AssistantMessage
+            msg={m}
+            last={i === messages.length - 1}
+            streaming={answeringHere() && chat.replying && i === messages.length - 1}
+            siblings={siblingsOf(m)}
+            onfork={() => forkDialog?.open(m)}
+          />
+        </div>
       {/if}
     {/each}
     <QueuedMessages />
@@ -155,10 +178,16 @@
   </div>
 </div>
 
-<Composer onsend={() => (stickToEnd = true)} onneedmodel={() => (pickerOpen = true)}>
+<Composer onneedmodel={() => (pickerOpen = true)}>
   {#snippet above()}
-    {#if messages.length && farFromEnd > 160}
-      <button class="jumpdown" title="Go to the end" onclick={toEnd}><Icon name="up" size="sm" /></button>
+    {#if messages.length && thread.fromEnd > 160}
+      {@const writing = answeringHere()}
+      <button
+        class="jumpdown"
+        class:writing
+        title={writing ? 'Follow the reply as it’s written' : 'Go to the end'}
+        onclick={() => thread.toEnd()}><Icon name="up" size="sm" /></button
+      >
     {/if}
   {/snippet}
 </Composer>
@@ -179,6 +208,9 @@
     overflow-x: hidden;
     /* on a phone, scrolling past the end doesn't move the page behind */
     overscroll-behavior: contain;
+    /* the thread moves only as the reader or its following moves it (follow-end.svelte.ts):
+       the browser's scroll anchoring would move it too, and look like the reader */
+    overflow-anchor: none;
     position: relative;
   }
 
@@ -243,6 +275,10 @@
   :global(.app:not([data-chat='on'])) .thread {
     display: none;
   }
+  /* a reply, in the room it keeps under its question */
+  .reply {
+    min-width: 0;
+  }
   /* the button back to the end, above the message box (Composer.svelte's .composer-wrap) */
   .jumpdown {
     position: absolute;
@@ -267,6 +303,28 @@
   /* Icon.svelte's arrow, turned to point down */
   .jumpdown :global(svg) {
     transform: rotate(180deg);
+  }
+  /* a reply still being written below: a dot that breathes on the button */
+  .jumpdown.writing::after {
+    content: '';
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+    animation: writing 1.2s ease-in-out infinite;
+  }
+  @keyframes writing {
+    50% {
+      opacity: 0.3;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .jumpdown.writing::after {
+      animation: none;
+    }
   }
   /* a phone's width: the column comes closer to its edges */
   @media (max-width: 700px) {
