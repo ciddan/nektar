@@ -199,3 +199,40 @@ test('a model’s run options go into its preset, which llama-server reads at on
   )
   expect(log.match(/started with/g)).toHaveLength(1)
 })
+
+test('the chosen llama.cpp model’s run options and sampling are both in Settings → Model', async ({
+  page,
+  appStartingLlama,
+}, testInfo) => {
+  const folder = ggufFolder(testInfo.outputPath('gguf'))
+  await page.goto(appStartingLlama + '/#models')
+  await page.getByRole('button', { name: 'llama.cpp', exact: true }).click()
+  await page.getByRole('button', { name: 'Add a model' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Add a llama.cpp model' })
+  await dialog.getByRole('button', { name: 'On this computer' }).click()
+  await dialog.getByLabel('Folder', { exact: true }).fill(folder)
+  await dialog.getByRole('button', { name: 'Open' }).click()
+  await dialog.getByRole('button', { name: 'Add model' }).click()
+  await expect(dialog).toBeHidden()
+
+  await page.goto(appStartingLlama + '/#settings/model')
+  const card = page.locator('#model')
+  await card.getByRole('combobox').first().selectOption({ label: 'Gemma 4 26B A4B' })
+
+  // its own temperature, said beside the one for every model
+  const sampling = card.getByRole('form', { name: /Sampling/ })
+  await sampling.getByRole('spinbutton', { name: /^Temperature/ }).fill('0.8')
+  await sampling.getByRole('button', { name: 'Save' }).click()
+  await expect(card).toContainText('Gemma 4 26B A4B uses its own, 0.8')
+
+  // its run options, the same as in the Models view
+  await expect(card.getByRole('region', { name: 'Run options for Gemma 4 26B A4B' })).toBeVisible()
+  const form = card.getByRole('form', { name: 'Run options of Gemma 4 26B A4B' })
+  await form.getByRole('spinbutton', { name: /^Context/ }).fill('8192')
+  await form.getByRole('button', { name: 'Save' }).click()
+  await expect(form).toContainText('Saved.')
+  await page.goto(appStartingLlama + '/#models')
+  await expect(page.locator('.llama .model-row', { hasText: 'Gemma 4 26B A4B' })).toContainText(
+    '8,192 context',
+  )
+})

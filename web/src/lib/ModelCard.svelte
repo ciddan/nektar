@@ -1,12 +1,29 @@
 <script lang="ts">
-  // Settings' "Model": the chat's model and how it writes: its temperature, its longest reply,
-  // its own sampling, reasoning, and whether a long conversation is compacted.
+  // Settings' "Model": the chat's model and everything about how it runs and writes: the
+  // temperature for models without their own, its longest reply, its own sampling, and for a
+  // llama.cpp model its run options (the Models view has them too), reasoning, and whether a long
+  // conversation is compacted.
   import { COMPACT_AT } from './context.svelte'
-  import { engine, modelName } from './engine.svelte'
+  import { chosen, engine, modelName } from './engine.svelte'
+  import LlamaRunOptions from './LlamaRunOptions.svelte'
+  import { llama, loadLlama } from './llama-models.svelte'
   import ModelSampling from './ModelSampling.svelte'
   import { sampling } from './sampling.svelte'
   import { settings } from './settings.svelte'
   import { fmt } from './util'
+
+  const isLlama = $derived(chosen()?.runner === 'llama.cpp')
+  // the chosen model as Nektar registered it, with its run options; none for one of
+  // llama-server's own presets
+  const registered = $derived(
+    isLlama ? (llama.data?.models.find((m) => m.id === settings.model) ?? null) : null,
+  )
+  $effect(() => {
+    if (isLlama && !llama.data && !llama.loading) void loadLlama()
+  })
+
+  // the chosen model's own temperature, which it uses in place of the one for every model
+  const ownTemp = $derived(settings.model ? sampling.models[settings.model]?.temperature : null)
 </script>
 
 <div class="card form" id="model">
@@ -22,7 +39,13 @@
   </div>
   <div class="grid2">
     <div class="field">
-      <span>Temperature <small>{fmt(settings.temp)}, for models without their own</small></span>
+      <span
+        >Temperature for every model <small
+          >{fmt(settings.temp)}{#if ownTemp != null && settings.model}; {modelName(settings.model)} uses its own, {fmt(
+              ownTemp,
+            )}{:else}, unless a model has its own{/if}</small
+        ></span
+      >
       <input type="range" class="range" min="0" max="2" step="0.1" bind:value={settings.temp} />
     </div>
     <div class="field">
@@ -44,6 +67,11 @@
   {#if settings.model && sampling.loaded}
     {#key settings.model}
       <ModelSampling model={settings.model} />
+    {/key}
+  {/if}
+  {#if registered}
+    {#key registered.id}
+      <LlamaRunOptions model={registered} panel />
     {/key}
   {/if}
   <div class="field">

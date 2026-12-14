@@ -1,12 +1,15 @@
 <script lang="ts">
-  // A llama.cpp model's run options, under its row in the Models view: its context, its KV
-  // cache, the GPU or the CPU, speculative decoding with its draft, and other llama-server
-  // options. Saving rewrites its preset, which llama-server reads at once.
+  // A llama.cpp model's run options, under its row in the Models view and, for the chosen model,
+  // in Settings → Model: its context, its KV cache, the GPU or the CPU, speculative decoding with
+  // its draft, and other llama-server options. Saving rewrites its preset, which llama-server
+  // reads at once.
   import type { KvCache, LlamaModel, LlamaRunOptions } from './api'
   import { llama, setOptions } from './llama-models.svelte'
   import { nf } from './util'
 
-  let { model }: { model: LlamaModel } = $props()
+  /** `panel`: open, in a box with a heading, as Settings → Model shows it beside the sampling;
+   * otherwise folded under "Run options", as the Models view shows it under each model */
+  let { model, panel = false }: { model: LlamaModel; panel?: boolean } = $props()
 
   /** The options this form sets: the server's listing has more. */
   const fields = ['context', 'kv_cache', 'device', 'speculative', 'extra_args'] as const
@@ -55,8 +58,7 @@
   }
 </script>
 
-<details class="run-options">
-  <summary>Run options</summary>
+{#snippet optionsForm()}
   <form class="options-form" aria-label={'Run options of ' + model.name} onsubmit={save}>
     <div class="field">
       <label for="{model.id}-context">
@@ -138,7 +140,22 @@
       </button>
     </div>
   </form>
-</details>
+{/snippet}
+
+{#if panel}
+  <section class="run-panel" aria-label={'Run options for ' + model.name}>
+    <div class="run-panel__head">
+      <span>Run options for {model.name}</span>
+      <small>llama.cpp reads them when it loads the model; the Models view has them too</small>
+    </div>
+    {@render optionsForm()}
+  </section>
+{:else}
+  <details class="run-options">
+    <summary>Run options</summary>
+    {@render optionsForm()}
+  </details>
+{/if}
 
 <style>
   .run-options {
@@ -156,6 +173,28 @@
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 14px;
     margin-top: 12px;
+  }
+  .options-form label {
+    gap: 8px;
+  }
+  .run-panel {
+    display: grid;
+    gap: 0;
+    padding: 14px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+  }
+  .run-panel__head {
+    display: grid;
+    gap: 2px;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--ink-soft);
+  }
+  .run-panel__head small {
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--ink-muted);
   }
   .speculative,
   .extra,
