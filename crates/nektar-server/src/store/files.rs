@@ -52,6 +52,10 @@ pub struct KeptFile {
     pub size: u64,
     /// shown as a picture
     pub picture: bool,
+    /// a picture's width and height in pixels, as its file says, for the page to place it before
+    /// it loads: none for a file Nektar can't read the size of
+    pub width: Option<u32>,
+    pub height: Option<u32>,
     pub origin: FileOrigin,
     /// ComfyUI made it in the background, after the reply that asked for it
     pub background: bool,
@@ -378,6 +382,10 @@ impl Store {
                     .filter(|also| *also != found.hash && kept.contains_key(also))
                     .into_iter()
                     .collect();
+                let size_of = found
+                    .picture
+                    .then(|| self.picture_size(&found.hash))
+                    .flatten();
                 let size = also
                     .first()
                     .and_then(|also| kept.get(also))
@@ -392,6 +400,8 @@ impl Store {
                     mime: found.mime.unwrap_or_else(|| mime.clone()),
                     size,
                     picture: found.picture,
+                    width: size_of.map(|(width, _)| width),
+                    height: size_of.map(|(_, height)| height),
                     origin: found.origin,
                     background: found.background,
                     created: row.created,
@@ -585,6 +595,29 @@ mod tests {
         assert_eq!(picture.also, [photo]);
         assert_eq!(picture.size, b"feeder, as taken".len() as u64);
         assert_eq!(picture.chats[0].message, "q");
+    }
+
+    #[test]
+    fn a_picture_comes_with_its_width_and_height() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(30, 20)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let wide = store.upload("image/png", png.get_ref()).unwrap();
+        let unreadable = store.upload("image/png", b"not a png").unwrap();
+        store.save_conversation(chat("c"), true).unwrap();
+        store
+            .save_message("c", message("q", None, "two", &[&wide, &unreadable]))
+            .unwrap();
+        let sizes: Vec<(Option<u32>, Option<u32>)> = store
+            .files()
+            .unwrap()
+            .iter()
+            .map(|f| (f.width, f.height))
+            .collect();
+        assert_eq!(sizes, [(None, None), (Some(30), Some(20))]);
     }
 
     #[test]

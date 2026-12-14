@@ -25,6 +25,8 @@ const kept = (fields: Partial<KeptFile>): KeptFile => ({
   mime: 'image/png',
   size: 100,
   picture: true,
+  width: null,
+  height: null,
   origin: 'uploaded',
   background: false,
   created: at(13),

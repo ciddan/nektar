@@ -1,7 +1,15 @@
 import { expect, test } from './fixtures'
-import { VISION_MODEL, chooseModel, png, send } from './helpers'
+import { VISION_MODEL, chooseModel, png, send, storeRequest } from './helpers'
 
 const imagePicker = "input[type=file][accept='image/*']"
+
+/** Waits until the server lists `count` files: the question that has them is saved, and the
+ * Files page, which reads them from the server, has them too. */
+async function filesSaved(app: string, count: number) {
+  await expect
+    .poll(async () => ((await (await storeRequest(app, '/files')).json()) as unknown[]).length)
+    .toBe(count)
+}
 
 test('the Files page lists the chats’ files and deletes them from the chat', async ({
   page,
@@ -17,6 +25,7 @@ test('the Files page lists the chats’ files and deletes them from the chat', a
   await send(page, 'compare them')
   await expect(page.locator('.msg-user .msgimg')).toHaveCount(2)
   const chat = page.url()
+  await filesSaved(app, 2)
 
   await page.getByRole('button', { name: 'Files', exact: true }).click()
   const rows = page.locator('.file-row')
@@ -64,6 +73,7 @@ test('on a phone, a long press on a file selects it', async ({ page, app }) => {
   await expect(page.locator('.cchip img.thumb')).toHaveCount(2)
   await send(page, 'compare them')
   await expect(page.locator('.msg-user .msgimg')).toHaveCount(2)
+  await filesSaved(app, 2)
   await page.goto(app + '#files')
   const rows = page.locator('.file-row')
   await expect(rows).toHaveCount(2)
@@ -96,4 +106,59 @@ test('on a phone, a long press on a file selects it', async ({ page, app }) => {
   // then a tap adds another
   await rows.nth(1).locator('.file-row__name').click()
   await expect(page.getByRole('region', { name: 'Selected files' })).toContainText('2 selected')
+})
+
+test('the Files page shows the files as a gallery, as the user left it', async ({ page, app }) => {
+  await chooseModel(app, VISION_MODEL)
+  await page.goto(app)
+  await page.locator(imagePicker).setInputFiles([
+    { name: 'wide.png', mimeType: 'image/png', buffer: png(80, 40) },
+    { name: 'tall.png', mimeType: 'image/png', buffer: png(40, 80, [30, 90, 220]) },
+  ])
+  await expect(page.locator('.cchip img.thumb')).toHaveCount(2)
+  await send(page, 'compare them')
+  await expect(page.locator('.msg-user .msgimg')).toHaveCount(2)
+  await filesSaved(app, 2)
+
+  await page.getByRole('button', { name: 'Files', exact: true }).click()
+  await page.getByRole('button', { name: 'Gallery' }).click()
+  const tiles = page.locator('.tile')
+  await expect(tiles).toHaveCount(2)
+  // each picture in its own shape, before it loads
+  const shapes = await tiles.evaluateAll((all) =>
+    all.map((tile) => Math.round((tile.clientHeight / tile.clientWidth) * 10) / 10),
+  )
+  expect(shapes.toSorted()).toEqual([0.5, 2])
+
+  await page.getByRole('button', { name: 'Large tiles' }).click()
+  await page.reload()
+  await expect(page.getByRole('button', { name: 'Gallery' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  await expect(page.getByRole('button', { name: 'Large tiles' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+
+  // a picture opens large; a Ctrl-click selects
+  await tiles.first().locator('.tile__open').click()
+  const lightbox = page.locator('dialog.lightbox')
+  await expect(lightbox.locator('.lightbox__about')).toContainText('1 / 2')
+  await page.keyboard.press('Escape')
+  await tiles
+    .first()
+    .locator('.tile__open')
+    .click({ modifiers: ['Control'] })
+  const bar = page.getByRole('region', { name: 'Selected files' })
+  await expect(bar).toContainText('1 selected')
+
+  // one is deleted from its tile
+  await tiles.nth(1).hover()
+  await tiles
+    .nth(1)
+    .getByRole('button', { name: /^Delete / })
+    .click()
+  await page.locator('dialog.files-delete').getByRole('button', { name: 'Delete file' }).click()
+  await expect(tiles).toHaveCount(1)
 })

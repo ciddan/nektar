@@ -686,7 +686,12 @@ size: number,
 /**
  * shown as a picture
  */
-picture: boolean, origin: FileOrigin, 
+picture: boolean, 
+/**
+ * a picture's width and height in pixels, as its file says, for the page to place it before
+ * it loads: none for a file Nektar can't read the size of
+ */
+width: number | null, height: number | null, origin: FileOrigin, 
 /**
  * ComfyUI made it in the background, after the reply that asked for it
  */

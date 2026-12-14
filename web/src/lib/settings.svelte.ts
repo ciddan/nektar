@@ -1,5 +1,6 @@
 // Page preferences shared by the desktop app and local browsers.
 import type { Order } from './chat-files'
+import { TILE_SIZES, type TileSize } from './masonry'
 import { reasoningFrom } from './reasoning'
 import type { Reasoning } from './server-types'
 import { getSettings, putSettings } from './store-api'
@@ -45,6 +46,10 @@ export interface Settings {
   filesRail: boolean
   /** the order of the chat's files, in the rail and on a phone's sheet */
   filesOrder: Order
+  /** the Files page as a list or a gallery of tiles (views/Files.svelte) */
+  filesView: 'list' | 'gallery'
+  /** how wide the gallery's tiles are */
+  filesTile: TileSize
   /** the projects shown open in the conversation list, by id (projects.svelte.ts) */
   openProjects: string[]
 }
@@ -79,6 +84,8 @@ const DEFAULTS: Settings = {
   autoCompact: true,
   filesRail: false,
   filesOrder: 'newest',
+  filesView: 'list',
+  filesTile: 'medium',
   openProjects: [],
 }
 
@@ -95,6 +102,8 @@ export async function loadSettings() {
     modelsRunner: stored.modelsRunner === 'llama' ? 'llama' : 'flm',
     filesRail: stored.filesRail === true,
     filesOrder: stored.filesOrder === 'oldest' ? 'oldest' : 'newest',
+    filesView: stored.filesView === 'gallery' ? 'gallery' : 'list',
+    filesTile: TILE_SIZES.find((size) => size === stored.filesTile) ?? 'medium',
     gitHosts: Array.isArray(stored.gitHosts)
       ? stored.gitHosts.filter((h): h is string => typeof h === 'string')
       : [],

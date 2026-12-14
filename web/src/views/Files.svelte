@@ -1,6 +1,6 @@
 <script lang="ts">
   // Every file in the chats: what the user attached, and what Nektar made, newest first, under
-  // the day it came. A picture opens large; another file is saved; its chat opens at it. Files
+  // the day it came, as a list or a gallery (FilesGallery.svelte). A picture opens large; another file is saved; its chat opens at it. Files
   // are deleted from every chat they're in, one at a time or selected together: with Select, a
   // Ctrl- or Shift-click, or on a touch screen a long press.
   import { SvelteSet } from 'svelte/reactivity'
@@ -16,11 +16,14 @@
     type FileFilter,
   } from '../lib/files-list'
   import { deleteFiles, files, loadFiles, saveFile, showInChat } from '../lib/files.svelte'
+  import FilesGallery from '../lib/FilesGallery.svelte'
   import Icon from '../lib/Icon.svelte'
   import Lightbox, { type PictureDetail } from '../lib/Lightbox.svelte'
   import { longPress } from '../lib/long-press'
   import PoseCanvas from '../lib/mascot/PoseCanvas.svelte'
+  import { TILE_SIZES } from '../lib/masonry'
   import type { KeptFile } from '../lib/server-types'
+  import { settings } from '../lib/settings.svelte'
   import { storedPreview } from '../lib/stored-image'
   import { byteSize } from '../lib/util'
 
@@ -142,6 +145,29 @@
           </button>
         {/each}
       </div>
+      <div class="seg files-view" role="group" aria-label="View">
+        <button aria-pressed={settings.filesView === 'list'} title="List" aria-label="List" onclick={() => (settings.filesView = 'list')}
+          ><Icon name="list" size="sm" /></button
+        >
+        <button
+          aria-pressed={settings.filesView === 'gallery'}
+          title="Gallery"
+          aria-label="Gallery"
+          onclick={() => (settings.filesView = 'gallery')}><Icon name="gridm" size="sm" /></button
+        >
+      </div>
+      {#if settings.filesView === 'gallery'}
+        <div class="seg files-view" role="group" aria-label="Tile size">
+          {#each TILE_SIZES as size (size)}
+            <button
+              aria-pressed={settings.filesTile === size}
+              title="{size[0]!.toUpperCase()}{size.slice(1)} tiles"
+              aria-label="{size[0]!.toUpperCase()}{size.slice(1)} tiles"
+              onclick={() => (settings.filesTile = size)}>{size[0]!.toUpperCase()}</button
+            >
+          {/each}
+        </div>
+      {/if}
       <span class="spacer"></span>
       {#if shown.length}
         <span class="files-total">{plural(shown.length, 'file')} · {byteSize(totalSize(shown))}</span>
@@ -182,6 +208,17 @@
           <p class="sub">Files a reply’s code writes, and pictures ComfyUI makes, show up here, from every chat.</p>
           <button class="sbtn" onclick={() => (filter = 'uploaded')}>Show uploaded files</button>
         {/if}
+      </section>
+    {:else if settings.filesView === 'gallery'}
+      <section class="card files-gallery" aria-label="Files">
+        <FilesGallery
+          {days}
+          {selecting}
+          {selected}
+          onopen={open}
+          ontoggle={toggle}
+          ondelete={(file) => askDelete([file])}
+        />
       </section>
     {:else}
       <section class="card files-list" aria-label="Files" class:selecting>
@@ -329,6 +366,14 @@
     color: var(--ink-muted);
     font-size: 13px;
     font-variant-numeric: tabular-nums;
+  }
+  /* the view's buttons: an icon or a letter each */
+  .files-view button {
+    min-width: 34px;
+    padding: 0 9px;
+  }
+  .files-gallery {
+    padding: 12px;
   }
   .files-select[aria-pressed='true'] {
     border-color: var(--accent);
