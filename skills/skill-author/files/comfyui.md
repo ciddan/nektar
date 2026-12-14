@@ -34,7 +34,9 @@ Choose a few: a prompt, a picture, a seed, a strength.
   `@name=input`. `@*` may be on several nodes: `Metric Depth to Relative @* @invert_depth=invert`
   and `Optical Realism @*` open both. (`@name=*` isn't a mark: the part after `=` is one input.)
 - Name a slot so the model knows what it does: `@invert_depth=invert`, not a bare `invert`.
-- `@image` on a Load Image node: a picture from the chat, given by its label (`picture 3f9a2c`).
+- `@image` on a Load Image node: a picture from the chat, given by its label (`picture 3f9a2c`),
+  or a PNG, JPEG or WebP the model's code wrote to `/work/out`, by its file name. So a skill can
+  have code crop or resize a picture first, and hand the result to the workflow.
   Left out, the node is bypassed.
 - `@loras` on LoraManager's Lora Stacker or Lora Loader: LoRAs to switch on, by name with a
   strength. A line `Base model: Krea 2` in the file's description says which LoRAs fit, when the

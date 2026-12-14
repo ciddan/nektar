@@ -184,17 +184,21 @@ installed and what each input takes, as when it writes a skill for a workflow yo
 ### Pictures from the chat
 
 `@image` on a Load Image node makes a slot that takes a picture from the conversation: one the
-user attached, or one a workflow made. Each picture has a label from its hash, as `picture
+user attached, one a workflow made, or one the model's code wrote to `/work/out` (a PNG, JPEG or
+WebP; see [the sandbox](sandbox.md)), so code can crop or resize a picture before a workflow
+gets it. Each picture has a label from its hash, as `picture
 3f9a2c`, which the model sees beside the user's pictures and with the pictures it made, also in
 later turns, with its size in pixels where Nektar can read it (JPEG, PNG, WebP and AVIF):
-`picture 3f9a2c (1280×960)`. The model gives a slot the label (or a made picture's file name);
+`picture 3f9a2c (1280×960)`. The model gives a slot the label, or the file name of a picture a workflow made or code wrote
+(code that writes a name again means its latest picture);
 Nektar uploads that picture to ComfyUI's input folder, into `nektar/`, and the node loads it from
 there. A workflow can have several such slots, a picture for each. Nektar refuses a label the
 chat doesn't have.
 
 The page shrinks a picture the user attaches to at most 1280 pixels on its longer side before
 sending it, and that copy is the one a workflow gets: upscaling or editing a larger photograph
-starts from 1280 pixels.
+starts from 1280 pixels. Where code can run, it finds the user's original in `/work/in`, and a
+picture it writes from that goes to a workflow at its own size.
 
 A picture slot the model leaves out is bypassed, as in ComfyUI's editor: its node is taken out,
 and an input that took its picture is dropped where ComfyUI lists the input as optional (in

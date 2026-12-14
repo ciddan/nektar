@@ -10,7 +10,7 @@ use super::Call;
 use crate::App;
 use crate::sandbox::{self, Language, TurnFolder};
 use crate::turns::reply::Reply;
-use crate::turns::request::{UsedSkill, cut, size_text};
+use crate::turns::request::{Picture, UsedSkill, cut, loadable_picture, size_text};
 use crate::turns::steps::{RunStep, State, Step};
 
 /// How many times one answer may run code, and how much of what a run prints the model is
@@ -149,6 +149,9 @@ pub(super) async fn run_code(
     reply: &mut Reply,
     coding: &mut Coding,
     loaded: &[UsedSkill],
+    // the pictures a workflow may be handed, where the conversation runs workflows: the
+    // pictures the code writes join them
+    pictures: Option<&mut Vec<Picture>>,
 ) -> String {
     let limits = coding.sandboxed.limits;
     if coding.runs >= limits.runs {
@@ -196,13 +199,18 @@ pub(super) async fn run_code(
     let answer = match ran {
         Ok(run) => {
             let out = coding.folder.as_ref().map(TurnFolder::out);
-            let given = keep_written(app, reply, out, &run.files).await;
+            let written = keep_written(app, reply, out, &run.files).await;
+            let slotted = match pictures {
+                Some(pictures) => slot_pictures(pictures, &written),
+                None => Vec::new(),
+            };
+            let given: Vec<String> = written.into_iter().map(|w| w.name).collect();
             step.state = if run.exit == Some(0) && !run.timed_out {
                 State::Ok
             } else {
                 State::Err
             };
-            let answer = run_answer(&run, &given, limits.output);
+            let answer = run_answer(&run, &given, &slotted, limits.output);
             step.exit = Some(run.exit);
             step.timed_out = Some(run.timed_out);
             step.stdout = Some(cut(&run.stdout, limits.output));
@@ -298,14 +306,41 @@ pub(super) async fn folder<'a>(
     Ok(folder)
 }
 
+/// A file a run wrote, as the store keeps it.
+struct Written {
+    name: String,
+    hash: String,
+    mime: &'static str,
+}
+
+/// Adds the pictures among `written` that a workflow can take to those it may be handed, by
+/// their file names. Answers their names.
+fn slot_pictures(pictures: &mut Vec<Picture>, written: &[Written]) -> Vec<String> {
+    let mut names = Vec::new();
+    for w in written.iter().filter(|w| loadable_picture(w.mime)) {
+        // the same picture written again under the same name is there already
+        if !pictures
+            .iter()
+            .any(|p| p.hash == w.hash && p.name.as_deref() == Some(&w.name))
+        {
+            pictures.push(Picture {
+                hash: w.hash.clone(),
+                name: Some(w.name.clone()),
+            });
+        }
+        names.push(w.name.clone());
+    }
+    names
+}
+
 /// Keeps the files a run wrote or changed in the store, and names them on the reply in place of
-/// earlier ones of the same name. Answers their names.
+/// earlier ones of the same name. Answers them.
 async fn keep_written(
     app: &Arc<App>,
     reply: &mut Reply,
     out: Option<PathBuf>,
     files: &[sandbox::OutFile],
-) -> Vec<String> {
+) -> Vec<Written> {
     let Some(out) = out else {
         return Vec::new();
     };
@@ -336,7 +371,11 @@ async fn keep_written(
             Some(k) => kept[k] = entry,
             None => kept.push(entry),
         }
-        names.push(file.name.clone());
+        names.push(Written {
+            name: file.name.clone(),
+            hash,
+            mime,
+        });
     }
     if !names.is_empty() {
         reply.set("files", json!(kept));
@@ -345,8 +384,8 @@ async fn keep_written(
 }
 
 /// What the model is told of a run: how it ended, what it printed (at most `output`
-/// characters of each), and the files in `out`.
-fn run_answer(run: &sandbox::Run, given: &[String], output: usize) -> String {
+/// characters of each), the files in `out`, and which of those it wrote a workflow can take.
+fn run_answer(run: &sandbox::Run, given: &[String], slotted: &[String], output: usize) -> String {
     let mut parts = vec![match run.exit {
         _ if run.timed_out => format!(
             "Stopped: it ran out of time ({} seconds).",
@@ -382,15 +421,69 @@ fn run_answer(run: &sandbox::Run, given: &[String], output: usize) -> String {
     if !given.is_empty() {
         parts.push(format!("The user can download: {}.", given.join(", ")));
     }
+    if !slotted.is_empty() {
+        parts.push(format!(
+            "generate_image takes {} by file name, in a slot that takes a picture.",
+            slotted.join(", ")
+        ));
+    }
     parts.extend(run.notes.iter().cloned());
     parts.join("\n\n")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CodeLimits, run_answer};
+    use super::{CodeLimits, Written, run_answer, slot_pictures};
     use crate::sandbox::{OutFile, Run};
-    use crate::turns::request::{cut, run_tool};
+    use crate::turns::request::{Picture, cut, run_tool};
+
+    #[test]
+    fn pictures_code_writes_can_go_to_a_workflow_by_name_and_the_model_is_told() {
+        let written = |name: &str, hash: &str, mime| Written {
+            name: name.into(),
+            hash: hash.into(),
+            mime,
+        };
+        let mut pictures = vec![Picture {
+            hash: "aaaa".into(),
+            name: None,
+        }];
+        let run = [
+            written("cropped.png", "bbbb", "image/png"),
+            written("table.csv", "cccc", "text/csv"),
+            written("chart.svg", "dddd", "image/svg+xml"),
+        ];
+        assert_eq!(slot_pictures(&mut pictures, &run), ["cropped.png"]);
+        // written again the same: one picture; changed: the new one too, found first by name
+        slot_pictures(&mut pictures, &run);
+        slot_pictures(
+            &mut pictures,
+            &[written("cropped.png", "eeee", "image/png")],
+        );
+        let hashes: Vec<&str> = pictures.iter().map(|p| p.hash.as_str()).collect();
+        assert_eq!(hashes, ["aaaa", "bbbb", "eeee"]);
+
+        let ran = Run {
+            exit: Some(0),
+            timed_out: false,
+            stdout: String::new(),
+            stderr: String::new(),
+            files: vec![OutFile {
+                name: "cropped.png".into(),
+                size: 2400,
+                changed: true,
+            }],
+            notes: Vec::new(),
+        };
+        let given = ["cropped.png".to_owned()];
+        assert_eq!(
+            run_answer(&ran, &given, &given, CodeLimits::OUTPUT),
+            "Exit code 0.\n\nIt printed nothing.\n\n\
+             Files in /work/out: cropped.png (2 kB, written now).\n\n\
+             The user can download: cropped.png.\n\n\
+             generate_image takes cropped.png by file name, in a slot that takes a picture."
+        );
+    }
 
     #[test]
     fn long_output_is_cut_saying_how_much() {
@@ -413,7 +506,7 @@ mod tests {
             notes: vec!["Stopped after 30 seconds; its output and files are lost.".into()],
         };
         assert_eq!(
-            run_answer(&stopped, &[], CodeLimits::OUTPUT),
+            run_answer(&stopped, &[], &[], CodeLimits::OUTPUT),
             "Stopped: it ran out of time (30 seconds).\n\nIt printed nothing.\n\n\
              Files in /work/out: old.csv (2 kB).\n\n\
              Stopped after 30 seconds; its output and files are lost."
@@ -427,7 +520,7 @@ mod tests {
             notes: Vec::new(),
         };
         assert_eq!(
-            run_answer(&failed, &[], CodeLimits::OUTPUT),
+            run_answer(&failed, &[], &[], CodeLimits::OUTPUT),
             "Exit code 1.\n\nErrors:\nNameError: x\n"
         );
     }

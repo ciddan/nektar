@@ -350,10 +350,11 @@ impl Tools {
             (SKILL_FILE_TOOL, _, _) if self.files => {
                 Ok(skills::read_skill_file(app, call, reply, loaded).await)
             }
-            (RUN_TOOL, Some(coding), _) => {
+            (RUN_TOOL, Some(coding), base) => {
                 reply.phase(Phase::Running);
+                let pictures = base.map(|_| &mut images.in_chat);
                 let ran = tokio::select! {
-                    result = code::run_code(app, call, reply, coding, loaded) => Some(result),
+                    result = code::run_code(app, call, reply, coding, loaded, pictures) => Some(result),
                     _ = stopped(stop) => None,
                 };
                 ran.ok_or_else(|| stop_step(reply, &["run"]))

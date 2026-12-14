@@ -8593,6 +8593,64 @@ async fn the_model_hands_a_workflow_the_user_s_picture_which_comfyui_is_sent() {
 }
 
 #[tokio::test]
+async fn a_picture_code_wrote_goes_to_a_workflow_s_picture_slot_by_its_file_name() {
+    let (comfy, _task) = FakeComfy::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = format!("[llama_server]\ncomfyui = \"{}\"\n", comfy.url);
+    let nektar = nektar_with(Options {
+        config_file: Some(Box::leak(config.into_boxed_str())),
+        podman: Some(fake_podman(dir.path())),
+        ..Options::default()
+    })
+    .await;
+    fs::write(dir.path().join("podman/image"), "").unwrap();
+    let mut graph = small_workflow();
+    graph["10"] = json!({"class_type": "LoadImage", "_meta": {"title": "@image"},
+                         "inputs": {"image": "example.png"}});
+    let workflow = graph.to_string();
+    let hash = upload_file(&nektar, "application/json", workflow.as_bytes()).await;
+    let skill = json!({"name": "Portraits", "description": "pictures of people",
+        "text": "Write tags.", "updated": 1, "files": [
+            {"name": "portrait.json", "hash": hash, "mime": "application/json",
+             "description": "The portrait workflow."}]});
+    call(
+        &nektar,
+        "PUT",
+        "/store/skills/portraits",
+        Some(skill),
+        &PAGE,
+    )
+    .await;
+
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    // the user's picture, cropped by code (here, any bytes), then handed to the workflow
+    nektar.flm.call_tool(
+        "run",
+        json!({"language": "bash", "code": "printf 'cropped bytes' > out/cropped.png"}),
+    );
+    nektar.flm.call_tool(
+        "generate_image",
+        json!({"wait": true, "skill": "Portraits", "file": "portrait.json",
+               "slots": {"image": "cropped.png"}}),
+    );
+    turn_with_calls(&nektar).await;
+
+    let answers = tool_answers(&nektar);
+    assert!(
+        answers[1].ends_with(
+            "generate_image takes cropped.png by file name, in a slot that takes a picture."
+        ),
+        "{answers:?}"
+    );
+    assert!(answers[2].starts_with("Made 1 picture"), "{answers:?}");
+    let uploads = &comfy.state.lock().unwrap().uploads;
+    assert_eq!(uploads.len(), 1);
+    assert_eq!(uploads[0].2, b"cropped bytes");
+}
+
+#[tokio::test]
 async fn a_picture_slot_refuses_a_picture_the_chat_doesnt_have() {
     let mut graph = small_workflow();
     graph["10"] = json!({"class_type": "LoadImage", "_meta": {"title": "@image"},

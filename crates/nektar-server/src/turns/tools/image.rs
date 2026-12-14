@@ -575,7 +575,7 @@ async fn slot_kinds(
 }
 
 /// The picture in the conversation a slot's value names: by its label ("picture 3f9a2c", or
-/// its start), or a made picture's file name.
+/// its start), or the file name of a picture a workflow made or code wrote.
 fn find_picture<'a>(pictures: &'a [Picture], given: &Value) -> Result<&'a Picture, String> {
     let labels = || {
         pictures
@@ -604,14 +604,17 @@ fn find_picture<'a>(pictures: &'a [Picture], given: &Value) -> Result<&'a Pictur
     } else {
         Vec::new()
     };
+    // by name, the last picture of that name: code may write a file of the same name again
     let found = if by_label.is_empty() {
         pictures
             .iter()
-            .filter(|p| {
+            .rev()
+            .find(|p| {
                 p.name
                     .as_deref()
                     .is_some_and(|name| name.eq_ignore_ascii_case(text))
             })
+            .into_iter()
             .collect()
     } else {
         by_label
@@ -718,6 +721,23 @@ mod tests {
         assert_eq!(
             find_picture(&alike, &json!("abcd")).unwrap_err(),
             "abcd could be more than one picture: give its whole label, 6 characters."
+        );
+        // code may write a file of the same name again, in a later answer: the name is the last
+        let rewritten = [
+            Picture {
+                hash: "aaaa000011".into(),
+                name: Some("cropped.png".into()),
+            },
+            Picture {
+                hash: "bbbb000022".into(),
+                name: Some("Cropped.PNG".into()),
+            },
+        ];
+        assert_eq!(
+            find_picture(&rewritten, &json!("cropped.png"))
+                .unwrap()
+                .hash,
+            "bbbb000022"
         );
         assert_eq!(
             find_picture(&[], &json!("picture 3f9a2c")).unwrap_err(),

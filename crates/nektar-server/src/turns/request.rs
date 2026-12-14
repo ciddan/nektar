@@ -242,7 +242,14 @@ pub fn branch_pictures(branch: &[Message]) -> Vec<Picture> {
     found
 }
 
-/// The pictures a reply's workflow runs made, with their names.
+/// Whether a workflow's picture slot can take a picture of this type: ComfyUI's Load Image
+/// reads these. The pictures code writes are handed to a workflow only when it can.
+pub fn loadable_picture(mime: &str) -> bool {
+    matches!(mime, "image/png" | "image/jpeg" | "image/webp")
+}
+
+/// The pictures a reply made, with their names, in the order it made them: those its workflow
+/// runs made, and those its code wrote that a workflow can take.
 fn made_pictures(m: &Message) -> Vec<(String, Option<String>)> {
     let files = list(m, "files");
     let name_of = |hash: &str| {
@@ -252,11 +259,39 @@ fn made_pictures(m: &Message) -> Vec<(String, Option<String>)> {
             .and_then(|f| f["name"].as_str())
             .map(str::to_owned)
     };
+    // a name the reply's code wrote twice is its last picture
+    let written = |name: &str| {
+        files
+            .iter()
+            .find(|f| f["name"] == name && f["mime"].as_str().is_some_and(loadable_picture))
+            .and_then(|f| f["hash"].as_str())
+            .map(|hash| (hash.to_owned(), Some(name.to_owned())))
+    };
+    let strings = |s: &Value, key: &str| -> Vec<String> {
+        s[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    };
     list(m, "steps")
         .iter()
-        .filter(|s| s["kind"] == "image")
-        .flat_map(|s| s["pictures"].as_array().cloned().unwrap_or_default())
-        .filter_map(|hash| hash.as_str().map(|hash| (hash.to_owned(), name_of(hash))))
+        .flat_map(|s| match s["kind"].as_str() {
+            Some("image") => strings(s, "pictures")
+                .into_iter()
+                .map(|hash| {
+                    let name = name_of(&hash);
+                    (hash, name)
+                })
+                .collect(),
+            Some("run") => strings(s, "files")
+                .iter()
+                .filter_map(|name| written(name))
+                .collect(),
+            _ => Vec::new(),
+        })
         .collect()
 }
 
@@ -1116,7 +1151,8 @@ pub fn image_tool(background: bool) -> Value {
                             you mean to set: the others keep the workflow's own. A seed of -1 \
                             picks a random one. A slot that takes a picture takes one from this \
                             chat by its label, as \"picture 3f9a2c\": the user's, or one you \
-                            made.";
+                            made; or a PNG, JPEG or WebP your code wrote to /work/out, by its \
+                            file name.";
     let mut properties = json!({
         "skill": {"type": "string", "description": "the skill's name"},
         "file": {"type": "string", "description": "the workflow file's name"},
@@ -1621,6 +1657,40 @@ mod tests {
         // and a reply records them as it was given them
         let used = UsedSkill::from_record(&skill[0]).unwrap();
         assert_eq!(used_skill(&used, false), skill[0]);
+    }
+
+    #[test]
+    fn pictures_code_wrote_are_a_branch_s_too_when_a_workflow_can_take_them() {
+        let wrote = json!({
+            "steps": [
+                {"kind": "run", "state": "ok", "code": "crop", "files": ["cropped.png", "notes.txt"]},
+                {"kind": "run", "state": "ok", "code": "again", "files": ["cropped.png", "logo.svg"]},
+                {"kind": "image", "state": "ok", "skill": "Optics", "file": "o.json",
+                 "slots": {"image": "cropped.png"}, "pictures": ["dddddddd33"]},
+            ],
+            // the second run's cropped.png in place of the first's
+            "files": [{"name": "cropped.png", "hash": "bbbbbbbb11", "mime": "image/png"},
+                      {"name": "notes.txt", "hash": "cccccccc22", "mime": "text/plain"},
+                      {"name": "logo.svg", "hash": "eeeeeeee44", "mime": "image/svg+xml"},
+                      {"name": "nektar_00001_.png", "hash": "dddddddd33", "mime": "image/png"}],
+        });
+        let branch = [
+            message("user", "crop it", json!({"images": ["aaaaaaaa00"]})),
+            message("assistant", "Here.", wrote),
+        ];
+        let named = |hash: &str, name: Option<&str>| Picture {
+            hash: hash.into(),
+            name: name.map(str::to_owned),
+        };
+        assert_eq!(
+            branch_pictures(&branch),
+            [
+                named("aaaaaaaa00", None),
+                named("bbbbbbbb11", Some("cropped.png")),
+                named("dddddddd33", Some("nektar_00001_.png")),
+            ],
+            "text and SVG aren't pictures a workflow can load"
+        );
     }
 
     #[test]
