@@ -682,4 +682,14 @@ test('a file downloaded shows where it came from, saves, and is listed as downlo
   await expect(row.locator('.file-row__origin')).toHaveText('Downloaded')
   await expect(row.locator('.file-row__origin')).toHaveAttribute('title', `Downloaded from ${from}`)
   await expect(row.getByRole('link', { name: 'cdn.example.com' })).toHaveAttribute('href', from)
+
+  // deleted there, the step still says what came from where, but has nothing to save
+  await row.hover()
+  await row.getByRole('button', { name: /^Delete / }).click()
+  await page.locator('dialog.files-delete').getByRole('button', { name: 'Delete file' }).click()
+  await expect(row).toHaveCount(0)
+  await openConversation(page, 'Towns')
+  await expect(step.locator('span').first()).toHaveText('Downloaded towns.csv from cdn.example.com')
+  await expect(step.getByRole('button', { name: 'towns.csv' })).toHaveCount(0)
+  await expect(step.locator('b')).toHaveAttribute('title', 'Deleted since')
 })

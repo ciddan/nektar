@@ -38,6 +38,7 @@ impl Store {
             builder.mode(0o700);
         }
         builder.create(&attachments)?;
+        clear_temporary_files(&attachments)?;
         let previews = dir.join("previews");
         builder.create(&previews)?;
         let builtin_files = dir.join("builtin-skills");
@@ -124,6 +125,21 @@ impl Store {
             result => Ok(result.map(drop)?),
         }
     }
+}
+
+/// Removes the temporary files a server stopped (killed, or the power gone) while writing left
+/// in the attachments folder `dir`: an upload's or a download's, before it was kept by its
+/// hash. Their names are tempfile's, `.tmp` and six letters; a file kept is named by its hash.
+/// Done as the store opens, when nothing is writing.
+fn clear_temporary_files(dir: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let temporary = entry.file_name().to_string_lossy().starts_with(".tmp");
+        if temporary && entry.file_type()?.is_file() {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -294,5 +310,20 @@ mod tests {
         store.save_project("p", "Garden").unwrap();
         store.move_conversation("c", Some("p")).unwrap();
         assert_eq!(store.projects().unwrap()[0].count, 1);
+    }
+
+    #[test]
+    fn opening_the_store_clears_the_temporary_files_a_stopped_server_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let hash = store.upload("text/plain", b"kept").unwrap();
+        // a download cut off by a kill: tempfile's name, in the folder files are kept in
+        let stray = tempfile::NamedTempFile::new_in(store.incoming()).unwrap();
+        let (_, stray) = stray.keep().unwrap();
+        assert!(stray.is_file());
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        assert!(!stray.exists());
+        assert_eq!(store.attachment(&hash).unwrap().1, b"kept");
     }
 }

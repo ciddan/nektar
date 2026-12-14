@@ -983,20 +983,45 @@ pub fn mime_for(name: &str) -> &'static str {
     }
 }
 
-/// A file name as the code finds it: no folders, no control characters, not hidden.
+/// The longest a file's name in `/work/in` is, in bytes: file systems take 255, and
+/// [`unique_name`] may add ` (2)` and so on.
+const MOST_NAME_BYTES: usize = 200;
+
+/// The longest extension a name that's cut keeps, in bytes: a longer one is cut with the rest.
+const MOST_EXTENSION_BYTES: usize = 16;
+
+/// A file name as the code finds it: no folders, no control characters, not hidden, and no
+/// longer than [`MOST_NAME_BYTES`], cut before its extension.
 pub fn safe_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let clean: String = base.chars().filter(|c| !c.is_control()).collect();
     let clean = clean.trim().trim_start_matches('.');
     if clean.is_empty() {
-        "file".to_owned()
-    } else {
-        clean.chars().take(120).collect()
+        return "file".to_owned();
+    }
+    if clean.len() <= MOST_NAME_BYTES {
+        return clean.to_owned();
+    }
+    match clean.rsplit_once('.') {
+        Some((stem, extension)) if extension.len() < MOST_EXTENSION_BYTES => {
+            let stem = cut_bytes(stem, MOST_NAME_BYTES - extension.len() - 1).trim_end();
+            format!("{stem}.{extension}")
+        }
+        _ => cut_bytes(clean, MOST_NAME_BYTES).trim_end().to_owned(),
     }
 }
 
+/// The longest start of `text` that's at most `most` bytes, on a character's boundary.
+fn cut_bytes(text: &str, most: usize) -> &str {
+    let mut end = most.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 /// `name`, or `name (2)` and so on before its extension, whichever `taken` doesn't have.
-fn unique_name(name: &str, taken: &[String]) -> String {
+pub fn unique_name(name: &str, taken: &[String]) -> String {
     if !taken.iter().any(|t| t == name) {
         return name.to_owned();
     }
@@ -1554,6 +1579,15 @@ mod tests {
         assert_eq!(safe_name("../../etc/passwd"), "passwd");
         assert_eq!(safe_name("C:\\photos\\.cat.png"), "cat.png");
         assert_eq!(safe_name("..."), "file");
+        // a long name is cut in bytes, on a character's boundary, before its extension
+        let long = format!("{}.csv", "中".repeat(100));
+        let cut = safe_name(&long);
+        assert!(cut.len() <= MOST_NAME_BYTES, "{} bytes", cut.len());
+        assert!(cut.starts_with("中中") && cut.ends_with("中.csv"), "{cut}");
+        assert_eq!(safe_name(&"a".repeat(300)), "a".repeat(MOST_NAME_BYTES));
+        // an extension too long to keep is cut with the rest
+        let odd = format!("xx.{}", "中".repeat(100));
+        assert_eq!(safe_name(&odd).len(), MOST_NAME_BYTES - 2);
         assert_eq!(
             unique_name("a.png", &["a.png".into(), "a (2).png".into()]),
             "a (3).png"

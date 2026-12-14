@@ -194,11 +194,15 @@ sandbox stays offline: what leaves the machine is the URL, which `open` already 
   in it is refused.
 - At most 50 MB a file and a minute a download, and 10 downloads an answer, by default: Settings →
   Running code sets all three. A file is given up on as soon as it passes the size, whether or not
-  the server said how large it is; nothing half downloaded is kept. A link that can't be fetched
+  the server said how large it is; nothing half downloaded is kept, even when the server is
+  killed mid-download: the store clears what was left when it next opens. A link that can't be fetched
   (not http or https) is refused before anything is asked of the network, and doesn't count.
 - Its name is the one the model gave, else the one the server's `Content-Disposition` gives, else
-  the URL's last part, made safe as the names in `/work/in` are. One without an extension gets
-  one from its type.
+  the URL's last part, made safe as the names in `/work/in` are (no folders, not hidden, and at
+  most 200 bytes, cut before the extension). One without an extension gets one from its type.
+  A name another file of the reply has already is never replaced: the download takes
+  `towns (2).csv` and so on. The same goes for a file the code writes under a downloaded file's
+  name; a file the code wrote before under its name is replaced, as it always was.
 - Its type is what its first bytes say, when they say one (a PNG, a JPEG, a PDF, a zip...);
   otherwise the server's `Content-Type`, then its name's extension, unless the first bytes
   contradict them. So a server's error page sent as `image/png` isn't kept as a picture.

@@ -13,7 +13,7 @@ use url::Url;
 use super::Call;
 use super::code::{Coding, Written, slot_pictures};
 use crate::App;
-use crate::sandbox::{mime_for, safe_name};
+use crate::sandbox::{mime_for, safe_name, unique_name};
 use crate::store::plain_mime;
 use crate::turns::reply::Reply;
 use crate::turns::request::{Picture, size_text};
@@ -143,7 +143,7 @@ pub(super) async fn download_file(
                 !slot_pictures(pictures, &[written]).is_empty()
             });
             let path = format!("/work/in/{name}");
-            let answer = download_answer(&file, &path, slotted.then_some(name.as_str()));
+            let answer = download_answer(&file, &path, slotted);
             step.state = State::Ok;
             step.final_url = Some(file.url);
             step.name = Some(file.name);
@@ -177,8 +177,8 @@ struct Kept {
     path: std::path::PathBuf,
 }
 
-/// Keeps a file downloaded in the store, and names it on the reply in place of an earlier file
-/// of the same name, with the URL it came from.
+/// Keeps a file downloaded in the store, and names it on the reply with the URL it came from,
+/// under a name no other file of the reply has.
 async fn keep(
     app: &Arc<App>,
     reply: &mut Reply,
@@ -196,7 +196,7 @@ async fn keep(
     } = downloaded;
     let named = name_from(given, &disposition, &url);
     let mime = file_type(&content_type, &named, &head);
-    let name = with_extension(&named, mime);
+    let name = safe_name(&with_extension(&named, mime));
     let stored = {
         let hash = hash.clone();
         app.store
@@ -212,12 +212,23 @@ async fn keep(
         .attachment_path(&hash)
         .ok_or("the file couldn't be kept")?;
     let mut files = reply.field("files");
-    let entry = json!({"name": name, "hash": hash, "mime": mime, "size": size, "url": url});
-    match files.iter().position(|f| f["name"] == name.as_str()) {
-        Some(k) => files[k] = entry,
-        None => files.push(entry),
-    }
-    reply.set("files", json!(files));
+    // the same file downloaded again under its name is there already; any other file of the
+    // reply keeps its name, and this one takes one of its own
+    let again = files
+        .iter()
+        .any(|f| f["name"] == name.as_str() && f["hash"] == hash.as_str() && f["url"].is_string());
+    let name = if again {
+        name
+    } else {
+        let taken: Vec<String> = files
+            .iter()
+            .filter_map(|f| f["name"].as_str().map(str::to_owned))
+            .collect();
+        let name = unique_name(&name, &taken);
+        files.push(json!({"name": name, "hash": hash, "mime": mime, "size": size, "url": url}));
+        reply.set("files", json!(files));
+        name
+    };
     Ok(Kept {
         name,
         hash,
@@ -229,8 +240,9 @@ async fn keep(
 }
 
 /// What the model is told of a file downloaded: where the code finds it, its type and size, and
-/// the name a workflow takes it by when it's a picture one can (`slotted`).
-fn download_answer(file: &Kept, path: &str, slotted: Option<&str>) -> String {
+/// when it's a picture a workflow can take (`slotted`), the name it takes it by: its name among
+/// the reply's files, which may not be its name in `/work/in`.
+fn download_answer(file: &Kept, path: &str, slotted: bool) -> String {
     let mut answer = format!(
         "Downloaded {} ({}, {}) from {}. Code finds it read-only in {path}, in this answer and \
          later ones. The user can download it too.",
@@ -239,19 +251,18 @@ fn download_answer(file: &Kept, path: &str, slotted: Option<&str>) -> String {
         size_text(file.size),
         file.url,
     );
-    if let Some(name) = slotted {
+    if slotted {
         answer.push_str(&format!(
-            "\n\ngenerate_image takes {name} by file name, in a slot that takes a picture."
+            "\n\ngenerate_image takes {} by file name, in a slot that takes a picture.",
+            file.name
         ));
     }
     answer
 }
 
-/// The longest a file's name is, its extension aside.
-const MOST_STEM: usize = 100;
-
 /// A file's name: the one the model `given`, else the one the server's Content-Disposition
-/// gives, else the last part of the URL's path; each made safe for `/work/in`.
+/// gives, else the last part of the URL's path; each made safe for `/work/in`, and cut, in
+/// bytes, before its extension ([`safe_name`]).
 fn name_from(given: Option<&str>, disposition: &str, url: &str) -> String {
     let from_path = || {
         let url = Url::parse(url).ok()?;
@@ -263,17 +274,7 @@ fn name_from(given: Option<&str>, disposition: &str, url: &str) -> String {
         .or_else(|| disposition_name(disposition))
         .or_else(from_path)
         .unwrap_or_default();
-    // a long name is cut before its extension
-    let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
-    let (stem, extension) = match base.rsplit_once('.') {
-        Some((stem, extension)) if !stem.is_empty() => (stem, Some(extension)),
-        _ => (base, None),
-    };
-    let stem: String = stem.chars().take(MOST_STEM).collect();
-    safe_name(&match extension {
-        Some(extension) => format!("{stem}.{extension}"),
-        None => stem,
-    })
+    safe_name(&name)
 }
 
 /// The file name a Content-Disposition gives: its `filename*` (RFC 8187), else its
@@ -483,8 +484,24 @@ mod tests {
         // made safe: no folders, not hidden
         assert_eq!(name_from(Some("../../etc/.passwd"), "", url), "passwd");
         assert_eq!(name_from(None, "", "https://example.com/"), "file");
-        let long = format!("{}.csv", "a".repeat(300));
-        assert_eq!(name_from(Some(&long), "", url).len(), MOST_STEM + 4);
+        // a long name is cut in bytes before its extension, however it came: given, from the
+        // server, or from the path
+        let long = format!("{}.csv", "中".repeat(100));
+        let encoded = long
+            .bytes()
+            .map(|b| format!("%{b:02X}"))
+            .collect::<String>();
+        for name in [
+            name_from(Some(&long), "", url),
+            name_from(
+                None,
+                &format!("attachment; filename*=UTF-8''{encoded}"),
+                url,
+            ),
+            name_from(None, "", &format!("https://example.com/{encoded}")),
+        ] {
+            assert!(name.len() <= 200 && name.ends_with("中.csv"), "{name}");
+        }
     }
 
     #[test]
@@ -583,12 +600,15 @@ mod tests {
             url: "https://example.com/map.png".into(),
             path: "/store/h".into(),
         };
+        // a workflow takes it by its name among the reply's files, though `/work/in` has a
+        // map.png the user attached already
         assert_eq!(
-            download_answer(&file, "/work/in/map.png", Some("map.png")),
+            download_answer(&file, "/work/in/map (2).png", true),
             "Downloaded map.png (image/png, 245 kB) from https://example.com/map.png. Code finds \
-             it read-only in /work/in/map.png, in this answer and later ones. The user can \
+             it read-only in /work/in/map (2).png, in this answer and later ones. The user can \
              download it too.\n\ngenerate_image takes map.png by file name, in a slot that takes \
              a picture."
         );
+        assert!(!download_answer(&file, "/work/in/map.png", false).contains("generate_image"));
     }
 }

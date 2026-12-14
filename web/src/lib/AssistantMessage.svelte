@@ -53,10 +53,16 @@
   /** the picture shown large, by its place among them */
   let enlarged = $state<number | null>(null)
 
-  /** A file a download step kept, to save: none until it is. */
+  /** The file a download step kept, to save, as the reply's files have it: none until it is
+      kept, or once it's deleted. */
   function downloaded(step: DownloadStep): StoredFile | null {
-    const { name, hash, mime, size } = step
-    return step.state === 'ok' && name && hash && mime ? { name, hash, mime, size: size ?? 0 } : null
+    if (step.state !== 'ok' || !step.hash) return null
+    const files = msg.files ?? []
+    return (
+      files.find((f) => f.hash === step.hash && f.name === step.name) ??
+      files.find((f) => f.hash === step.hash) ??
+      null
+    )
   }
 
   /** A link's last part, to name what it leads to: example.com/maps/kalmar.png -> kalmar.png */
@@ -142,7 +148,7 @@
               {#if kept}
                 <button class="filelink" title="Save {kept.name}" onclick={() => saveOriginal(kept)}>{kept.name}</button>
               {:else}
-                <b>{step.name ?? lastPart(step.url)}</b>
+                <b title={step.state === 'ok' ? 'Deleted since' : undefined}>{step.name ?? lastPart(step.url)}</b>
               {/if}
               {#if host(from)}
                 from <a

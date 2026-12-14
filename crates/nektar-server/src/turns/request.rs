@@ -290,11 +290,15 @@ fn made_pictures(m: &Message) -> Vec<(String, Option<String>)> {
                 .iter()
                 .filter_map(|name| written(name))
                 .collect(),
-            // a picture downloaded, as the reply's files name it
+            // a picture downloaded, as the reply's files name it: none once the reply no longer
+            // keeps it (its file deleted)
             Some("download") => {
                 let mime = s["mime"].as_str().unwrap_or_default();
                 match (s["hash"].as_str(), loadable_picture(mime)) {
-                    (Some(hash), true) => vec![(hash.to_owned(), name_of(hash))],
+                    (Some(hash), true) => name_of(hash)
+                        .map(|name| (hash.to_owned(), Some(name)))
+                        .into_iter()
+                        .collect(),
                     _ => Vec::new(),
                 }
             }
@@ -876,13 +880,16 @@ pub fn download_tool(limits: super::tools::DownloadLimits, web: bool) -> Value {
 fn earlier_downloads(m: &Message, in_paths: &InPaths) -> Vec<(Value, String)> {
     // with no sandbox to ask, the downloads are told as they were
     let sandbox_known = in_paths.repos.is_some();
+    let files = list(m, "files");
     list(m, "steps")
         .iter()
         .filter(|s| s["kind"] == "download" && s["state"] != "run")
         .map(|s| {
             let text = |key: &str| s[key].as_str().unwrap_or_default();
             let args = json!({"url": text("url")});
-            let gone = sandbox_known && !in_paths.files.contains_key(text("hash"));
+            // a file deleted is gone whether or not the sandbox is asked
+            let kept = files.iter().any(|f| f["hash"] == text("hash"));
+            let gone = !kept || sandbox_known && !in_paths.files.contains_key(text("hash"));
             let note = if !text("err").is_empty() {
                 format!("Error: {}", text("err"))
             } else if s["state"] == "stopped" {
@@ -1902,6 +1909,24 @@ mod tests {
             ]
         );
         assert!(runs_text(&branch[1]).contains("towns.csv"));
+
+        // the map's file deleted (the Files page, or an import without it): the step still
+        // names its hash, but it's no picture to hand a workflow, and it's gone, sandbox asked
+        // or not
+        let without = [
+            branch[0].clone(),
+            message(
+                "assistant",
+                "Done.",
+                json!({"steps": steps, "files": [files[1].clone()]}),
+            ),
+        ];
+        assert_eq!(branch_pictures(&without), []);
+        let told = api_messages(&without, 0, false, &InPaths::new(), &Sizes::new());
+        assert_eq!(
+            told.iter().find(|m| m["role"] == "tool").unwrap()["content"],
+            "Downloaded map.png then, but it isn't in /work/in now: download it again to use it."
+        );
     }
 
     #[test]

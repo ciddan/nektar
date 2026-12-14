@@ -229,7 +229,11 @@ pub(super) async fn run_code(
     let answer = match ran {
         Ok(run) => {
             let out = coding.folder.as_ref().map(TurnFolder::out);
-            let written = keep_written(app, reply, out, &run.files).await;
+            let (outs, written): (Vec<String>, Vec<Written>) =
+                keep_written(app, reply, out, &run.files)
+                    .await
+                    .into_iter()
+                    .unzip();
             let slotted = match pictures {
                 Some(pictures) => slot_pictures(pictures, &written),
                 None => Vec::new(),
@@ -240,7 +244,7 @@ pub(super) async fn run_code(
             } else {
                 State::Err
             };
-            let answer = run_answer(&run, &given, &slotted, limits);
+            let answer = run_answer(&run, &outs, &given, &slotted, limits);
             step.exit = Some(run.exit);
             step.timed_out = Some(run.timed_out);
             step.stdout = Some(cut(&run.stdout, limits.output));
@@ -366,13 +370,14 @@ pub(super) fn slot_pictures(pictures: &mut Vec<Picture>, written: &[Written]) ->
 }
 
 /// Keeps the files a run wrote or changed in the store, and names them on the reply in place of
-/// earlier ones of the same name. Answers them.
+/// earlier ones the code wrote under the same name; a file downloaded keeps its name, and the
+/// one written takes another ([`reply_name`]). Answers them, each with its name in `/work/out`.
 async fn keep_written(
     app: &Arc<App>,
     reply: &mut Reply,
     out: Option<PathBuf>,
     files: &[sandbox::OutFile],
-) -> Vec<Written> {
+) -> Vec<(String, Written)> {
     let Some(out) = out else {
         return Vec::new();
     };
@@ -398,16 +403,13 @@ async fn keep_written(
                 continue;
             }
         };
-        let entry = json!({"name": file.name, "hash": hash, "mime": mime, "size": file.size});
-        match kept.iter().position(|k| k["name"] == file.name.as_str()) {
+        let name = reply_name(&kept, &file.name);
+        let entry = json!({"name": name, "hash": hash, "mime": mime, "size": file.size});
+        match kept.iter().position(|k| k["name"] == name.as_str()) {
             Some(k) => kept[k] = entry,
             None => kept.push(entry),
         }
-        names.push(Written {
-            name: file.name.clone(),
-            hash,
-            mime,
-        });
+        names.push((file.name.clone(), Written { name, hash, mime }));
     }
     if !names.is_empty() {
         reply.set("files", json!(kept));
@@ -415,10 +417,33 @@ async fn keep_written(
     names
 }
 
+/// The name among the reply's files (`kept`) of a file the code wrote as `name`: its own, in
+/// place of a file the code wrote before under it, or the first after it (`name (2)` and so on)
+/// that no file downloaded has, so a file downloaded is never replaced.
+fn reply_name(kept: &[Value], name: &str) -> String {
+    let downloaded = |candidate: &str| {
+        kept.iter()
+            .any(|k| k["name"] == candidate && k["url"].is_string())
+    };
+    if !downloaded(name) {
+        return name.to_owned();
+    }
+    let mut taken = vec![name.to_owned()];
+    loop {
+        let candidate = sandbox::unique_name(name, &taken);
+        if !downloaded(&candidate) {
+            return candidate;
+        }
+        taken.push(candidate);
+    }
+}
+
 /// What the model is told of a run: how it ended, what it printed (at most `limits.output`
 /// characters of each), the files in `out`, and which of those it wrote a workflow can take.
 fn run_answer(
     run: &sandbox::Run,
+    // the files it wrote, by their names in `/work/out`, and as the reply's files name them
+    outs: &[String],
     given: &[String],
     slotted: &[String],
     limits: CodeLimits,
@@ -446,7 +471,7 @@ fn run_answer(
             .files
             .iter()
             .map(|f| {
-                let new = if given.contains(&f.name) {
+                let new = if outs.contains(&f.name) {
                     ", written now"
                 } else {
                     ""
@@ -471,9 +496,10 @@ fn run_answer(
 
 #[cfg(test)]
 mod tests {
-    use super::{CodeLimits, Written, run_answer, slot_pictures};
+    use super::{CodeLimits, Written, reply_name, run_answer, slot_pictures};
     use crate::sandbox::{OutFile, Run};
     use crate::turns::request::{Picture, cut, run_tool};
+    use serde_json::json;
 
     #[test]
     fn pictures_code_writes_can_go_to_a_workflow_by_name_and_the_model_is_told() {
@@ -515,7 +541,7 @@ mod tests {
         };
         let given = ["cropped.png".to_owned()];
         assert_eq!(
-            run_answer(&ran, &given, &given, CodeLimits::default()),
+            run_answer(&ran, &given, &given, &given, CodeLimits::default()),
             "Exit code 0.\n\nIt printed nothing.\n\n\
              Files in /work/out: cropped.png (2 kB, written now).\n\n\
              The user can download: cropped.png.\n\n\
@@ -544,7 +570,7 @@ mod tests {
             notes: vec!["Stopped after 5 minutes; its output and files are lost.".into()],
         };
         assert_eq!(
-            run_answer(&stopped, &[], &[], CodeLimits::default()),
+            run_answer(&stopped, &[], &[], &[], CodeLimits::default()),
             "Stopped: it ran out of time (5 minutes).\n\nIt printed nothing.\n\n\
              Files in /work/out: old.csv (2 kB).\n\n\
              Stopped after 5 minutes; its output and files are lost."
@@ -558,7 +584,7 @@ mod tests {
             notes: Vec::new(),
         };
         assert_eq!(
-            run_answer(&failed, &[], &[], CodeLimits::default()),
+            run_answer(&failed, &[], &[], &[], CodeLimits::default()),
             "Exit code 1.\n\nErrors:\nNameError: x\n"
         );
     }
@@ -637,5 +663,19 @@ mod tests {
         let description = tool["function"]["description"].as_str().unwrap();
         assert!(description.contains("as \"(In /work/in: photo.png.)\""));
         assert!(description.ends_with("The sandbox has:\nPython 3.13."));
+    }
+
+    #[test]
+    fn code_writing_a_name_a_download_has_takes_another() {
+        let kept = vec![
+            json!({"name": "towns.csv", "hash": "a", "url": "https://example.com/towns.csv"}),
+            json!({"name": "towns (2).csv", "hash": "b", "url": "https://example.com/2024/towns.csv"}),
+            json!({"name": "plot.png", "hash": "c"}),
+            json!({"name": "towns (3).csv", "hash": "d"}),
+        ];
+        // a file the code wrote before is replaced; a download never is
+        assert_eq!(reply_name(&kept, "plot.png"), "plot.png");
+        assert_eq!(reply_name(&kept, "new.txt"), "new.txt");
+        assert_eq!(reply_name(&kept, "towns.csv"), "towns (3).csv");
     }
 }

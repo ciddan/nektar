@@ -5722,6 +5722,36 @@ async fn fake_files() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
                 )
             }),
         )
+        // two files of one name, a year apart
+        .route(
+            "/2023/towns.csv",
+            get(|| async { ([(header::CONTENT_TYPE, "text/csv")], "Kalmar,40000\n") }),
+        )
+        .route(
+            "/2024/towns.csv",
+            get(|| async { ([(header::CONTENT_TYPE, "text/csv")], "Kalmar,41000\n") }),
+        )
+        // a name longer, in bytes, than a file system takes
+        .route(
+            "/long",
+            get(|| async {
+                let name: String = "中".repeat(100);
+                let encoded: String = format!("{name}.csv")
+                    .bytes()
+                    .map(|b| format!("%{b:02X}"))
+                    .collect();
+                (
+                    [
+                        (header::CONTENT_TYPE, "text/csv".to_owned()),
+                        (
+                            header::CONTENT_DISPOSITION,
+                            format!("attachment; filename*=UTF-8''{encoded}"),
+                        ),
+                    ],
+                    "long,name\n",
+                )
+            }),
+        )
         .route("/export", get(|| async { Redirect::to("/tiles/export") }))
         .route(
             "/tiles/export",
@@ -5930,6 +5960,108 @@ async fn the_server_downloads_a_file_that_the_answer_s_code_and_later_ones_read(
             ("export.png", format!("{site}/tiles/export").as_str()),
             ("towns.csv", csv.as_str())
         ]
+    );
+}
+
+#[tokio::test]
+async fn files_of_one_name_and_long_names_are_each_kept_and_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (address, _files) = fake_files().await;
+    let nektar = nektar_with(Options {
+        podman: Some(fake_podman(dir.path())),
+        web_resolve: vec![("files.test".to_owned(), address)],
+        ..Options::default()
+    })
+    .await;
+    fs::write(dir.path().join("podman/image"), "").unwrap();
+    let settings = json!({"advancedTools": true});
+    let saved = call(&nektar, "PUT", "/store/settings", Some(settings), &PAGE).await;
+    assert_eq!(saved.status, 204, "{}", saved.text());
+    let site = format!("http://files.test:{}", address.port());
+    for path in ["/2023/towns.csv", "/2024/towns.csv", "/long"] {
+        nektar
+            .flm
+            .call_tool("download_file", json!({"url": format!("{site}{path}")}));
+    }
+    // the code reads all three, then writes a file of the name the first two have
+    nektar.flm.call_tool(
+        "run",
+        json!({"language": "bash",
+               "code": "cat in/towns.csv 'in/towns (2).csv' in/*.csv | sort -u; \
+                        echo mine > out/towns.csv"}),
+    );
+    let start = turn_request(
+        "chat",
+        question("q1", None, "Compare the years."),
+        "r1",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+    let steps = reply["steps"].as_array().unwrap();
+    // the second towns.csv takes a name of its own, and the long name is cut, in bytes, before
+    // its extension
+    assert_eq!(steps[0]["name"], "towns.csv", "{}", steps[0]);
+    assert_eq!(steps[1]["name"], "towns (2).csv", "{}", steps[1]);
+    assert_eq!(steps[1]["path"], "/work/in/towns (2).csv");
+    let long = steps[2]["name"].as_str().unwrap();
+    assert!(long.len() <= 200 && long.ends_with("中.csv"), "{long}");
+    assert_eq!(steps[3]["state"], "ok", "{}", steps[3]);
+    assert_eq!(
+        steps[3]["stdout"], "Kalmar,40000\nKalmar,41000\nlong,name\n",
+        "{}",
+        steps[3]
+    );
+    // nothing replaced: the code's towns.csv takes a name no download has
+    assert_eq!(steps[3]["files"], json!(["towns (3).csv"]));
+    let files = reply["files"].as_array().unwrap();
+    let names: Vec<&str> = files.iter().map(|f| f["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        ["towns.csv", "towns (2).csv", long, "towns (3).csv"],
+        "{files:?}"
+    );
+    for (file, body) in
+        files
+            .iter()
+            .zip(["Kalmar,40000\n", "Kalmar,41000\n", "long,name\n", "mine\n"])
+    {
+        let path = format!("/store/attachments/{}", file["hash"].as_str().unwrap());
+        let got = call(&nektar, "GET", &path, None, &PAGE).await;
+        assert_eq!(got.status, 200, "{file}");
+        assert_eq!(got.body, body.as_bytes(), "{file}");
+    }
+
+    // a later answer's code reads each, and the model is told where each is
+    nektar.flm.call_tool(
+        "run",
+        json!({"language": "bash", "code": "cat in/towns.csv 'in/towns (2).csv' in/中*"}),
+    );
+    let next = turn_request(
+        "chat",
+        question("q2", Some("r1"), "Again?"),
+        "r2",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    let started = call(&nektar, "POST", "/turns", Some(next), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let reply = finished_reply(&nektar, "chat", "r2").await;
+    assert_eq!(reply["steps"][0]["state"], "ok", "{reply}");
+    assert_eq!(
+        reply["steps"][0]["stdout"], "Kalmar,40000\nKalmar,41000\nlong,name\n",
+        "{reply}"
+    );
+    let told = sent_tool_answers(&nektar, "Again?");
+    assert!(
+        told.iter()
+            .any(|t| t.starts_with("Downloaded towns (2).csv")
+                && t.ends_with("/work/in/towns (2).csv.")),
+        "{told:?}"
+    );
+    assert!(
+        !told.iter().any(|t| t.contains("isn't in /work/in")),
+        "{told:?}"
     );
 }
 
