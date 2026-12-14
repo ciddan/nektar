@@ -995,7 +995,10 @@ const MOST_EXTENSION_BYTES: usize = 16;
 pub fn safe_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let clean: String = base.chars().filter(|c| !c.is_control()).collect();
-    let clean = clean.trim().trim_start_matches('.');
+    // not hidden: no dot first, nor one behind spaces
+    let clean = clean
+        .trim_start_matches(|c: char| c == '.' || c.is_whitespace())
+        .trim_end();
     if clean.is_empty() {
         return "file".to_owned();
     }
@@ -1005,6 +1008,7 @@ pub fn safe_name(name: &str) -> String {
     match clean.rsplit_once('.') {
         Some((stem, extension)) if extension.len() < MOST_EXTENSION_BYTES => {
             let stem = cut_bytes(stem, MOST_NAME_BYTES - extension.len() - 1).trim_end();
+            let stem = if stem.is_empty() { "file" } else { stem };
             format!("{stem}.{extension}")
         }
         _ => cut_bytes(clean, MOST_NAME_BYTES).trim_end().to_owned(),
@@ -1579,6 +1583,12 @@ mod tests {
         assert_eq!(safe_name("../../etc/passwd"), "passwd");
         assert_eq!(safe_name("C:\\photos\\.cat.png"), "cat.png");
         assert_eq!(safe_name("..."), "file");
+        // nor hidden behind spaces, however long
+        assert_eq!(safe_name(". .csv"), "csv");
+        let spaced = format!(". {}.csv", " ".repeat(300));
+        assert_eq!(safe_name(&spaced), "csv");
+        let spaced = format!("a{}.csv", " ".repeat(300));
+        assert_eq!(safe_name(&spaced), "a.csv");
         // a long name is cut in bytes, on a character's boundary, before its extension
         let long = format!("{}.csv", "中".repeat(100));
         let cut = safe_name(&long);

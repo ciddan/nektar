@@ -299,7 +299,7 @@ pub(super) async fn folder<'a>(
             })
             .await
             .map_err(|e| e.to_string())?
-            .map_err(|e| format!("Couldn't give the sandbox the pictures made: {e}"))?;
+            .map_err(|e| format!("Couldn't give the sandbox the files that came: {e}"))?;
             folder.now_has(names);
         }
         Some(_) => {}
@@ -371,7 +371,8 @@ pub(super) fn slot_pictures(pictures: &mut Vec<Picture>, written: &[Written]) ->
 
 /// Keeps the files a run wrote or changed in the store, and names them on the reply in place of
 /// earlier ones the code wrote under the same name; a file downloaded keeps its name, and the
-/// one written takes another ([`reply_name`]). Answers them, each with its name in `/work/out`.
+/// one written takes another, as do two files of the run that would meet ([`reply_name`]).
+/// Answers them, each with its name in `/work/out`.
 async fn keep_written(
     app: &Arc<App>,
     reply: &mut Reply,
@@ -382,6 +383,8 @@ async fn keep_written(
         return Vec::new();
     };
     let mut kept = reply.field("files");
+    let outs: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+    let mut given: Vec<String> = Vec::new();
     let mut names = Vec::new();
     for file in files.iter().filter(|f| f.changed) {
         let path = out.join(&file.name);
@@ -403,8 +406,13 @@ async fn keep_written(
                 continue;
             }
         };
-        let name = reply_name(&kept, &file.name);
-        let entry = json!({"name": name, "hash": hash, "mime": mime, "size": file.size});
+        let name = reply_name(&kept, &file.name, &outs, &given);
+        let mut entry = json!({"name": name, "hash": hash, "mime": mime, "size": file.size});
+        if name != file.name {
+            // its name in `/work/out`, so the file written again there replaces it
+            entry["out"] = json!(file.name);
+        }
+        given.push(name.clone());
         match kept.iter().position(|k| k["name"] == name.as_str()) {
             Some(k) => kept[k] = entry,
             None => kept.push(entry),
@@ -417,25 +425,36 @@ async fn keep_written(
     names
 }
 
-/// The name among the reply's files (`kept`) of a file the code wrote as `name`: its own, in
-/// place of a file the code wrote before under it, or the first after it (`name (2)` and so on)
-/// that no file downloaded has, so a file downloaded is never replaced.
-fn reply_name(kept: &[Value], name: &str) -> String {
-    let downloaded = |candidate: &str| {
-        kept.iter()
-            .any(|k| k["name"] == candidate && k["url"].is_string())
-    };
-    if !downloaded(name) {
+/// The name among the reply's files (`kept`) of a file the code wrote as `name` in `/work/out`,
+/// where the run wrote `outs` and the files before it were given the names `given`:
+/// - the one it was given when it was written before, in place of that file;
+/// - else its own, in place of a file the code wrote before under it;
+/// - else, when a file downloaded or one renamed has its name, the first after it (`name (2)`
+///   and so on) that no file of the reply has, nor another the run wrote, nor one given in it;
+///   so a file downloaded is never replaced, nor are two files of one run given one name.
+fn reply_name(kept: &[Value], name: &str, outs: &[&str], given: &[String]) -> String {
+    let renamed = kept
+        .iter()
+        .find(|k| k["out"] == name)
+        .and_then(|k| k["name"].as_str());
+    if let Some(earlier) = renamed {
+        return earlier.to_owned();
+    }
+    let its_own = kept
+        .iter()
+        .filter(|k| k["name"] == name)
+        .all(|k| !k["url"].is_string() && k.get("out").is_none());
+    if its_own {
         return name.to_owned();
     }
-    let mut taken = vec![name.to_owned()];
-    loop {
-        let candidate = sandbox::unique_name(name, &taken);
-        if !downloaded(&candidate) {
-            return candidate;
-        }
-        taken.push(candidate);
-    }
+    let taken: Vec<String> = kept
+        .iter()
+        .filter_map(|k| k["name"].as_str())
+        .chain(outs.iter().copied())
+        .map(str::to_owned)
+        .chain(given.iter().cloned())
+        .collect();
+    sandbox::unique_name(name, &taken)
 }
 
 /// What the model is told of a run: how it ended, what it printed (at most `limits.output`
@@ -471,10 +490,14 @@ fn run_answer(
             .files
             .iter()
             .map(|f| {
-                let new = if outs.contains(&f.name) {
-                    ", written now"
-                } else {
-                    ""
+                let given = outs.iter().position(|o| *o == f.name).map(|k| &given[k]);
+                let new = match given {
+                    Some(name) if *name != f.name => format!(
+                        ", written now; the user gets it as {name}, as another file of the \
+                         reply has its name"
+                    ),
+                    Some(_) => ", written now".to_owned(),
+                    None => String::new(),
                 };
                 format!("{} ({}{new})", f.name, size_text(f.size))
             })
@@ -673,9 +696,24 @@ mod tests {
             json!({"name": "plot.png", "hash": "c"}),
             json!({"name": "towns (3).csv", "hash": "d"}),
         ];
+        let none: &[String] = &[];
         // a file the code wrote before is replaced; a download never is
-        assert_eq!(reply_name(&kept, "plot.png"), "plot.png");
-        assert_eq!(reply_name(&kept, "new.txt"), "new.txt");
-        assert_eq!(reply_name(&kept, "towns.csv"), "towns (3).csv");
+        assert_eq!(reply_name(&kept, "plot.png", &[], none), "plot.png");
+        assert_eq!(reply_name(&kept, "new.txt", &[], none), "new.txt");
+        assert_eq!(reply_name(&kept, "towns.csv", &[], none), "towns (4).csv");
+        // nor is a name another file of the run has, or one given before it in the run
+        let outs = ["towns.csv", "towns (4).csv"];
+        assert_eq!(reply_name(&kept, "towns.csv", &outs, none), "towns (5).csv");
+        let given = ["towns (4).csv".to_owned()];
+        assert_eq!(reply_name(&kept, "towns.csv", &[], &given), "towns (5).csv");
+        // a file renamed so, written again, is in its place
+        let mut kept = kept;
+        kept.push(json!({"name": "towns (5).csv", "hash": "e", "out": "towns.csv"}));
+        assert_eq!(reply_name(&kept, "towns.csv", &outs, none), "towns (5).csv");
+        // and its name is no longer free for a file of its own
+        assert_eq!(
+            reply_name(&kept, "towns (5).csv", &["towns (5).csv"], none),
+            "towns (5) (2).csv"
+        );
     }
 }

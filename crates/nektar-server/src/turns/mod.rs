@@ -323,9 +323,13 @@ struct Start {
 }
 
 /// The files the branch's messages name (`files`), each once, that the store has: the originals
-/// the questions attached, and those code wrote in earlier answers, the latest of each name.
+/// the questions attached, those code wrote in earlier answers, the latest of each name, and
+/// those downloaded. A file downloaded neither replaces nor is replaced by another of its name:
+/// each is its own, and `/work/in` names them apart ([`crate::sandbox::in_names`]).
 fn originals_in(store: &Store, branch: &[Message]) -> Vec<tools::Attached> {
     let mut originals: Vec<tools::Attached> = Vec::new();
+    // the hashes among them of the files downloaded
+    let mut downloaded: Vec<String> = Vec::new();
     let files = branch.iter().flat_map(|m| {
         let written = m.role == Role::Assistant;
         m.body
@@ -341,6 +345,7 @@ fn originals_in(store: &Store, branch: &[Message]) -> Vec<tools::Attached> {
         if originals.iter().any(|o| o.hash == hash) {
             continue;
         }
+        let from_web = file.get("url").is_some_and(Value::is_string);
         let Some(path) = store.attachment_path(hash).filter(|path| path.is_file()) else {
             continue;
         };
@@ -350,12 +355,15 @@ fn originals_in(store: &Store, branch: &[Message]) -> Vec<tools::Attached> {
             path,
             written,
         };
-        match originals
-            .iter_mut()
-            .find(|o| written && o.written && o.name == name)
-        {
-            Some(earlier) => *earlier = file,
+        let replaces = |o: &tools::Attached| {
+            written && !from_web && o.written && o.name == name && !downloaded.contains(&o.hash)
+        };
+        match originals.iter().position(replaces) {
+            Some(k) => originals[k] = file,
             None => originals.push(file),
+        }
+        if from_web {
+            downloaded.push(hash.to_owned());
         }
     }
     originals

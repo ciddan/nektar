@@ -6066,6 +6066,146 @@ async fn files_of_one_name_and_long_names_are_each_kept_and_read() {
 }
 
 #[tokio::test]
+async fn files_of_one_name_from_different_answers_are_each_kept_in_work_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let (address, _files) = fake_files().await;
+    let nektar = nektar_with(Options {
+        podman: Some(fake_podman(dir.path())),
+        web_resolve: vec![("files.test".to_owned(), address)],
+        ..Options::default()
+    })
+    .await;
+    fs::write(dir.path().join("podman/image"), "").unwrap();
+    let settings = json!({"advancedTools": true});
+    let saved = call(&nektar, "PUT", "/store/settings", Some(settings), &PAGE).await;
+    assert_eq!(saved.status, 204, "{}", saved.text());
+    let site = format!("http://files.test:{}", address.port());
+
+    // a towns.csv in each of three answers: two downloaded, one the code wrote
+    nektar.flm.call_tool(
+        "download_file",
+        json!({"url": format!("{site}/2023/towns.csv")}),
+    );
+    ask(&nektar, "chat", None, "2023?", "r1").await;
+    nektar.flm.call_tool(
+        "download_file",
+        json!({"url": format!("{site}/2024/towns.csv")}),
+    );
+    let second = ask(&nektar, "chat", Some("r1"), "2024?", "r2").await;
+    assert_eq!(
+        second["steps"][0]["path"], "/work/in/towns (2).csv",
+        "{second}"
+    );
+    nektar.flm.call_tool(
+        "run",
+        json!({"language": "bash", "code": "echo mine > out/towns.csv"}),
+    );
+    let third = ask(&nektar, "chat", Some("r2"), "Yours?", "r3").await;
+    assert_eq!(third["steps"][0]["state"], "ok", "{third}");
+
+    // the fourth answer's code finds all three, none in place of another
+    nektar.flm.call_tool(
+        "run",
+        json!({"language": "bash",
+               "code": "cat in/towns.csv 'in/towns (2).csv' 'in/towns (3).csv'"}),
+    );
+    let fourth = ask(&nektar, "chat", Some("r3"), "All of them?", "r4").await;
+    assert_eq!(
+        fourth["steps"][0]["stdout"], "Kalmar,40000\nKalmar,41000\nmine\n",
+        "{fourth}"
+    );
+    let told = sent_tool_answers(&nektar, "All of them?");
+    assert!(
+        !told.iter().any(|t| t.contains("isn't in /work/in")),
+        "{told:?}"
+    );
+    assert!(
+        told.iter()
+            .any(|t| t.contains("/2023/towns.csv: in /work/in/towns.csv.")),
+        "{told:?}"
+    );
+    assert!(
+        told.iter()
+            .any(|t| t.contains("/2024/towns.csv: in /work/in/towns (2).csv.")),
+        "{told:?}"
+    );
+}
+
+#[tokio::test]
+async fn files_one_run_writes_take_names_no_other_file_of_the_reply_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let (address, _files) = fake_files().await;
+    let nektar = nektar_with(Options {
+        podman: Some(fake_podman(dir.path())),
+        web_resolve: vec![("files.test".to_owned(), address)],
+        ..Options::default()
+    })
+    .await;
+    fs::write(dir.path().join("podman/image"), "").unwrap();
+    let settings = json!({"advancedTools": true});
+    let saved = call(&nektar, "PUT", "/store/settings", Some(settings), &PAGE).await;
+    assert_eq!(saved.status, 204, "{}", saved.text());
+    let site = format!("http://files.test:{}", address.port());
+    nektar.flm.call_tool(
+        "download_file",
+        json!({"url": format!("{site}/2023/towns.csv")}),
+    );
+    // the downloaded file's name, and the name it would take in its place
+    nektar.flm.call_tool(
+        "run",
+        json!({"language": "bash",
+               "code": "echo a > out/towns.csv; echo b > 'out/towns (2).csv'"}),
+    );
+    // written again: each in place of its own
+    nektar.flm.call_tool(
+        "run",
+        json!({"language": "bash",
+               "code": "echo c > out/towns.csv; echo d > 'out/towns (2).csv'"}),
+    );
+    let reply = ask(&nektar, "chat", None, "Write them.", "r1").await;
+    let files = reply["files"].as_array().unwrap();
+    let mut kept: Vec<(String, String)> = Vec::new();
+    for file in files {
+        let path = format!("/store/attachments/{}", file["hash"].as_str().unwrap());
+        let got = call(&nektar, "GET", &path, None, &PAGE).await;
+        kept.push((
+            file["name"].as_str().unwrap().to_owned(),
+            String::from_utf8(got.body).unwrap(),
+        ));
+    }
+    kept.sort();
+    assert_eq!(
+        kept,
+        [
+            ("towns (2).csv".to_owned(), "d\n".to_owned()),
+            ("towns (3).csv".to_owned(), "c\n".to_owned()),
+            ("towns.csv".to_owned(), "Kalmar,40000\n".to_owned()),
+        ],
+        "{files:?}"
+    );
+    for run in [&reply["steps"][1], &reply["steps"][2]] {
+        let mut names: Vec<&str> = run["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n.as_str().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["towns (2).csv", "towns (3).csv"], "{run}");
+    }
+    // the model is told which was renamed, and why
+    let told = tool_answers(&nektar);
+    assert!(
+        told[1].contains(
+            "towns.csv (2 bytes, written now; the user gets it as towns (3).csv, as another \
+             file of the reply has its name)"
+        ),
+        "{}",
+        told[1]
+    );
+}
+
+#[tokio::test]
 async fn an_answer_downloads_no_more_than_settings_allow() {
     let dir = tempfile::tempdir().unwrap();
     let (address, _files) = fake_files().await;

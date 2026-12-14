@@ -3,6 +3,7 @@
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
 use rusqlite::{Connection, TransactionBehavior};
 
@@ -38,7 +39,7 @@ impl Store {
             builder.mode(0o700);
         }
         builder.create(&attachments)?;
-        clear_temporary_files(&attachments)?;
+        clear_temporary_files(&attachments);
         let previews = dir.join("previews");
         builder.create(&previews)?;
         let builtin_files = dir.join("builtin-skills");
@@ -127,23 +128,42 @@ impl Store {
     }
 }
 
+/// How long a temporary file goes unwritten before it's taken for one a stopped server left: well
+/// past the longest a download may take (`download.rs`).
+const STRAY_AFTER: Duration = Duration::from_secs(60 * 60);
+
 /// Removes the temporary files a server stopped (killed, or the power gone) while writing left
 /// in the attachments folder `dir`: an upload's or a download's, before it was kept by its
 /// hash. Their names are tempfile's, `.tmp` and six letters; a file kept is named by its hash.
-/// Done as the store opens, when nothing is writing.
-fn clear_temporary_files(dir: &Path) -> io::Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let temporary = entry.file_name().to_string_lossy().starts_with(".tmp");
-        if temporary && entry.file_type()?.is_file() {
-            fs::remove_file(entry.path())?;
+/// Only those not written to for [`STRAY_AFTER`] go, as another server may share the folder and
+/// be writing one; and what can't be read or removed (gone already, say) is left, as it's no
+/// reason not to open the store.
+fn clear_temporary_files(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with(".tmp") {
+            continue;
+        }
+        let stray = entry.metadata().is_ok_and(|meta| {
+            meta.is_file()
+                && meta
+                    .modified()
+                    .ok()
+                    .and_then(|at| at.elapsed().ok())
+                    .is_some_and(|age| age > STRAY_AFTER)
+        });
+        if stray {
+            let _ = fs::remove_file(entry.path());
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::SystemTime;
+
     use super::super::skills::Skill;
     use super::*;
 
@@ -317,13 +337,48 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let hash = store.upload("text/plain", b"kept").unwrap();
-        // a download cut off by a kill: tempfile's name, in the folder files are kept in
-        let stray = tempfile::NamedTempFile::new_in(store.incoming()).unwrap();
-        let (_, stray) = stray.keep().unwrap();
-        assert!(stray.is_file());
+        // tempfile's names, in the folder files are kept in: one a download cut off by a kill
+        // hours ago, one another server sharing the folder is writing now
+        let temporary = || {
+            let file = tempfile::NamedTempFile::new_in(store.incoming()).unwrap();
+            file.keep().unwrap().1
+        };
+        let (stray, writing) = (temporary(), temporary());
+        let hours_ago = SystemTime::now() - Duration::from_secs(3 * 60 * 60);
+        fs::File::options()
+            .write(true)
+            .open(&stray)
+            .unwrap()
+            .set_modified(hours_ago)
+            .unwrap();
         drop(store);
         let store = Store::open(dir.path()).unwrap();
         assert!(!stray.exists());
+        assert!(writing.is_file(), "a file being written is left alone");
         assert_eq!(store.attachment(&hash).unwrap().1, b"kept");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_temporary_file_that_can_t_be_removed_doesn_t_stop_the_store_opening() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let attachments = dir.path().join("attachments");
+        fs::create_dir_all(&attachments).unwrap();
+        let stray = attachments.join(".tmpAbC123");
+        fs::write(&stray, b"half").unwrap();
+        let hours_ago = SystemTime::now() - Duration::from_secs(3 * 60 * 60);
+        fs::File::options()
+            .write(true)
+            .open(&stray)
+            .unwrap()
+            .set_modified(hours_ago)
+            .unwrap();
+        // its folder read-only: removing it fails, as it would had it gone already
+        fs::set_permissions(&attachments, fs::Permissions::from_mode(0o500)).unwrap();
+        let opened = Store::open(dir.path());
+        fs::set_permissions(&attachments, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(opened.is_ok(), "{:?}", opened.err());
+        assert!(stray.exists());
     }
 }
