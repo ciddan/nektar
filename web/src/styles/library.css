@@ -49,6 +49,13 @@
 .library-row .menu__item {
   min-width: 0;
 }
+/* the whole row lights up, its buttons with it, not only the part that picks it */
+.library-row:hover {
+  background: var(--surface-2);
+}
+.library-row .menu__item:hover {
+  background: none;
+}
 .library-row .btn-icon {
   flex: none;
   width: 30px;
