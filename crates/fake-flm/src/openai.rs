@@ -180,8 +180,16 @@ async fn chat(State(state): State<Shared>, headers: HeaderMap, body: Bytes) -> R
             "unsupported_value",
         );
     }
+    if model == "reasoner-fake" && request["reasoning_effort"] == "none" {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "Unsupported value: 'reasoning_effort' does not support 'none' with this model. Supported values are: 'low', 'medium', and 'high'.",
+            Some("reasoning_effort"),
+            "unsupported_value",
+        );
+    }
     if model == "gpt-fake"
-        && let Some(field) = ["top_k", "min_p", "repetition_penalty"]
+        && let Some(field) = ["top_k", "min_p", "repetition_penalty", "reasoning_effort"]
             .into_iter()
             .find(|field| request.get(field).is_some())
     {

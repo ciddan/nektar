@@ -1,6 +1,6 @@
 <script lang="ts">
   import BranchSwitch from './BranchSwitch.svelte'
-  import { answeringHere, chat, continueReply, regenerate } from './chat.svelte'
+  import { answeringHere, chat, compactNow, continueReply, regenerate } from './chat.svelte'
   import { PICTURE_TYPES } from './chat-files'
   import CopyButton from './CopyButton.svelte'
   import DeleteMessage from './DeleteMessage.svelte'
@@ -15,6 +15,7 @@
   import MessageEditor from './MessageEditor.svelte'
   import { openPreview } from './preview.svelte'
   import Reasoning from './Reasoning.svelte'
+  import { reasoningSaid } from './reasoning'
   import ImageStep from './ImageStep.svelte'
   import InstallStep from './InstallStep.svelte'
   import RunStep from './RunStep.svelte'
@@ -107,6 +108,31 @@
           </div>
         {:else if step.kind === 'install'}
           <InstallStep {step} />
+        {:else if step.kind === 'compact'}
+          <!-- room made in the context between rounds: cleared results stay in the steps above -->
+          <div class="wstep is-{step.state}">
+            <Icon name="layers" size="sm" />
+            <span>
+              {#if step.how === 'cleared'}
+                Cleared <b>{step.results} older tool {step.results === 1 ? 'result' : 'results'}</b>
+              {:else}
+                {step.state === 'run'
+                  ? 'Summarizes'
+                  : step.state === 'err'
+                    ? "Couldn't summarize"
+                    : step.state === 'stopped'
+                      ? 'Stopped summarizing'
+                      : 'Summarized'}
+                <b>the earlier messages</b>
+              {/if}
+            </span>
+            <small>
+              {#if step.state === 'run'}<span class="dots"><i></i><i></i><i></i></span>
+              {:else if step.state === 'err'}{step.err}
+              {:else if step.state === 'stopped'}stopped by you
+              {:else}to make room in the context{/if}
+            </small>
+          </div>
         {:else if step.kind === 'read'}
           <div class="wstep is-{step.state}">
             <Icon name="file" size="sm" />
@@ -219,6 +245,25 @@
         >
       {/if}
     </div>
+  {:else if msg.finish === 'full'}
+    <!-- the next round wouldn't have fit in the model's context, and no room could be made -->
+    <div class="cut-off">
+      <span class="trunc" title="The next round wouldn't have fit in the model's context, so the reply stopped there."
+        >Context full</span
+      >
+      {#if last && !streaming}
+        <button class="sbtn" disabled={chat.busy} onclick={() => compactNow()}>Summarize now</button>
+        <button
+          class="sbtn"
+          disabled={chat.busy}
+          title="Go on from where the reply stopped, without tools."
+          onclick={continueReply}><Icon name="cont" size="sm" />Continue</button
+        >
+      {/if}
+    </div>
+    <p class="muted" style="font-size:13.5px;margin:0">
+      The context is full. Summarize the earlier messages (Summarize now) and continue, or start a new chat.
+    </p>
   {:else if msg.finish === 'aborted'}
     <p class="muted" style="font-size:13.5px;margin:0">Stopped.</p>
   {:else if msg.finish === 'incomplete'}
@@ -279,6 +324,7 @@
         {/if}
         {#if s.load}<span>model loaded in <b>{fmt(s.load)} s</b></span>{/if}
         {#if s.ttft != null}<span>first token after <b>{fmt(s.ttft)} s</b></span>{/if}
+        {#if s.reasoning}<span>{reasoningSaid(s.reasoning)}</span>{/if}
       </div>
     {/if}
   {/if}

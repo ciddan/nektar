@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use fake_flm::{FakeFlm, FakeHf, FakeLlama, FakeOpenAi, HF_COMMIT, OPENAI_KEY};
+use fake_flm::{FakeFlm, FakeHf, FakeLlama, FakeOpenAi, HF_COMMIT, OPENAI_KEY, prompt_count};
 use nektar_server::{Config, FlmPaths, Running};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -3140,6 +3140,53 @@ async fn one_model_stays_in_memory_across_the_runners() {
     // and the next of FLM's doesn't ask llama.cpp again
     ask("qwen3:0.6b").await;
     assert_eq!(llama.unloads().len(), 2);
+}
+
+#[tokio::test]
+async fn each_listed_model_says_what_it_can_do_about_reasoning() {
+    let (nektar, llama) = nektar_with_llama(Options::default()).await;
+    let caps_of = async |id: &str| {
+        let list = call(&nektar, "GET", "/v1/models", None, &[]).await.json();
+        let model = list["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .cloned();
+        model.unwrap_or_else(|| panic!("{id} isn't listed: {list}"))["reasoning"].clone()
+    };
+    // FLM's: from the catalog, on and off for Qwen 3; none said: it doesn't reason
+    let qwen = caps_of("qwen3:0.6b").await;
+    assert_eq!(
+        (
+            qwen["kind"].clone(),
+            qwen["levels"].clone(),
+            qwen["off"].clone()
+        ),
+        (json!("levels"), json!([]), json!(true))
+    );
+    assert_eq!(caps_of("qwen3.6-hauhau:35b-a3b").await["kind"], "none");
+
+    // llama.cpp's, before it has loaded: its header says nothing of thinking here
+    llama.set_template_caps(
+        "qwen3-4b",
+        json!({"reasoning_effort_levels": ["low", "high", "xhigh"],
+               "reasoning_effort_rejected": ["minimal", "medium", "max"]}),
+        Some("high"),
+    );
+    assert_eq!(caps_of("qwen3-4b").await["kind"], "none");
+    assert!(llama.props_asked().is_empty(), "{:?}", llama.props_asked());
+    // loaded: its template's levels, and the one it uses when sent none
+    llama.set_loaded("qwen3-4b");
+    let caps = caps_of("qwen3-4b").await;
+    assert_eq!(caps["levels"], json!(["low", "high", "xhigh"]));
+    assert_eq!(
+        (caps["default"].clone(), caps["via"].clone()),
+        (json!("high"), json!("native"))
+    );
+    // asked once per server
+    caps_of("qwen3-4b").await;
+    assert_eq!(llama.props_asked(), ["qwen3-4b"]);
 }
 
 #[tokio::test]
@@ -7525,6 +7572,271 @@ async fn a_queued_edit_is_sent_beside_the_question_it_edits_and_the_rest_follow_
     assert_eq!(r1["parent"], "q1");
 }
 
+/// A turn in `conversation` whose conversation asks for reasoning at `level` (none: as Settings
+/// say), on `model`; its reply once written.
+async fn turn_at(nektar: &Nektar, conversation: &str, level: Option<&str>, model: &str) -> Value {
+    let mut start = turn_request(
+        conversation,
+        question("q1", None, "Hi"),
+        "r1",
+        json!({"model": model}),
+    );
+    start["conversation"]["reasoning"] = json!(level);
+    let started = call(nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    finished_reply(nektar, conversation, "r1").await
+}
+
+#[tokio::test]
+async fn a_chat_s_level_goes_to_flm_in_its_names_and_its_default_is_sent_as_what_it_is() {
+    let nektar = nektar().await;
+    // the turn's own request, not the title's after it
+    let sent_at = |before: usize| nektar.flm.requests()[before].clone();
+    // Qwen 3 on FLM thinks on and off: no level of its own
+    let before = nektar.flm.requests().len();
+    let reply = turn_at(&nektar, "off", Some("none"), "qwen3:0.6b").await;
+    let sent = sent_at(before);
+    assert_eq!(
+        (sent["think"].clone(), sent.get("reasoning_effort")),
+        (json!(false), None)
+    );
+    assert!(sent.get("reasoning").is_none());
+    assert_eq!(reply["stats"]["reasoning"], json!({"level": "none"}));
+    // none kept: Settings' default, here the old on/off setting's off
+    let settings = json!({"reason": false});
+    call(&nektar, "PUT", "/store/settings", Some(settings), &PAGE).await;
+    let before = nektar.flm.requests().len();
+    turn_at(&nektar, "old", None, "qwen3:0.6b").await;
+    assert_eq!(sent_at(before)["think"], false);
+    // the model's default: FLM keeps the last level sent, so it's sent as the one it is
+    call(
+        &nektar,
+        "PUT",
+        "/store/settings",
+        Some(json!({"reasoning": "default"})),
+        &PAGE,
+    )
+    .await;
+    let before = nektar.flm.requests().len();
+    let reply = turn_at(&nektar, "default", None, "qwen3:0.6b").await;
+    assert_eq!(sent_at(before)["think"], true);
+    assert_eq!(reply["stats"]["reasoning"], json!({"level": "high"}));
+}
+
+#[tokio::test]
+async fn llama_cpp_gets_the_template_s_level_and_a_level_it_hasn_t_is_clamped_in_the_stats() {
+    let (nektar, llama) = nektar_with_llama(Options::default()).await;
+    llama.set_template_caps(
+        "qwen3-4b",
+        json!({"reasoning_effort_levels": ["low", "high", "xhigh"],
+               "reasoning_effort_rejected": ["minimal", "medium", "max"]}),
+        Some("high"),
+    );
+    // not loaded yet: its levels are asked once it is, before the request goes
+    let reply = turn_at(&nektar, "chat", Some("medium"), "qwen3-4b").await;
+    assert_eq!(reply["finish"], "stop", "{reply}");
+    // the turn's own request, not the title's after it
+    let sent = llama.requests()[0].clone();
+    assert_eq!(sent["reasoning_effort"], "low");
+    assert_eq!(sent["chat_template_kwargs"]["enable_thinking"], true);
+    assert_eq!(
+        reply["stats"]["reasoning"],
+        json!({"level": "low", "asked": "medium"})
+    );
+    assert_eq!(llama.props_asked(), ["qwen3-4b"]);
+    // and the chat keeps what it asked for: the model is global
+    let detail = call(&nektar, "GET", "/store/conversations/chat", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(detail["reasoning"], "medium");
+}
+
+/// The stand-in llama-server's model with an 8k context, given levels of its own.
+async fn llama_with_levels() -> (Nektar, FakeLlama) {
+    let (nektar, llama) = nektar_with_llama(Options::default()).await;
+    llama.set_template_caps(
+        "gemma-4-26b-a4b",
+        json!({"reasoning_effort_levels": ["low", "medium", "high"]}),
+        Some("high"),
+    );
+    (nektar, llama)
+}
+
+#[tokio::test]
+async fn a_thinking_round_on_llama_cpp_leaves_its_answer_room_before_the_context_ends() {
+    let (nektar, llama) = llama_with_levels().await;
+    let reply = turn_at(&nektar, "chat", Some("high"), "gemma-4-26b-a4b").await;
+    assert_eq!(reply["finish"], "stop", "{reply}");
+    let sent = llama.requests()[0].clone();
+    assert!(sent.get("reasoning_room").is_none());
+    assert_eq!(sent["reasoning_budget_message"], "Time to answer.");
+    let budget = sent["reasoning_budget_tokens"].as_u64().unwrap();
+    let most = sent["max_tokens"].as_u64().unwrap();
+    // the budget, the closing line and the answer's reserve, within the context
+    let reserve = most - budget - 16;
+    assert!((2048..=8192).contains(&reserve), "{sent}");
+    assert!(most < 8192 && budget > 1024, "{sent}");
+
+    // a set output limit is the answer's reserve
+    let mut start = turn_request(
+        "limit",
+        question("q1", None, "Hi"),
+        "r1",
+        json!({"model": "gemma-4-26b-a4b", "maxTokens": 1500}),
+    );
+    start["conversation"]["reasoning"] = json!("high");
+    let before = llama.requests().len();
+    call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    finished_reply(&nektar, "limit", "r1").await;
+    let sent = llama.requests()[before].clone();
+    let budget = sent["reasoning_budget_tokens"].as_u64().unwrap();
+    assert_eq!(
+        sent["max_tokens"].as_u64().unwrap(),
+        budget + 16 + 1500,
+        "{sent}"
+    );
+}
+
+#[tokio::test]
+async fn a_round_left_too_little_room_to_think_answers_without_thinking() {
+    let (nektar, llama) = llama_with_levels().await;
+    // about 2,800 tokens of room are left: the answer's 2,048, and not enough to think in
+    let mut start = stored_conversation(&nektar, 8000, None).await;
+    start["settings"]["model"] = json!("gemma-4-26b-a4b");
+    start["conversation"]["reasoning"] = json!("high");
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let reply = finished_reply(&nektar, "long", "a2").await;
+    assert_eq!(reply["finish"], "stop", "{reply}");
+    let sent = llama.requests()[0].clone();
+    assert_eq!(
+        sent["chat_template_kwargs"]["enable_thinking"], false,
+        "{sent}"
+    );
+    assert!(
+        sent.get("reasoning_effort").is_none() && sent.get("reasoning_budget_tokens").is_none()
+    );
+    assert_eq!(
+        reply["stats"]["reasoning"],
+        json!({"level": "high", "skipped": true})
+    );
+}
+
+#[tokio::test]
+async fn a_remote_api_gets_the_level_as_reasoning_effort() {
+    let (nektar, api) = nektar_with_remote().await;
+    let mut body = remote_chat("reasoner-fake");
+    body["reasoning"] = json!("xhigh");
+    let reply = call(&nektar, "POST", "/v1/chat/completions", Some(body), &[]).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    let sent = api.requests().last().cloned().unwrap();
+    assert_eq!(sent["reasoning_effort"], "xhigh");
+    assert!(sent.get("reasoning").is_none());
+    // the model's own: nothing
+    let mut body = remote_chat("reasoner-fake");
+    body["reasoning"] = json!("default");
+    call(&nektar, "POST", "/v1/chat/completions", Some(body), &[]).await;
+    assert!(
+        api.requests()
+            .last()
+            .unwrap()
+            .get("reasoning_effort")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_level_a_remote_model_refuses_is_dropped_for_it_and_the_chat_is_told() {
+    let (nektar, api) = nektar_with_remote().await;
+    let caps_of = async |id: &str| {
+        let list = call(&nektar, "GET", "/v1/models", None, &[]).await.json();
+        let model = list["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .cloned();
+        model.unwrap()["reasoning"].clone()
+    };
+    assert_eq!(caps_of("reasoner-fake").await["off"], true);
+    // it takes low but not none: asked again without the level
+    let reply = turn_at(&nektar, "chat", Some("none"), "reasoner-fake").await;
+    assert_eq!(reply["finish"], "stop", "{reply}");
+    let sent: Vec<Option<Value>> = api
+        .requests()
+        .iter()
+        .map(|r| r.get("reasoning_effort").cloned())
+        .collect();
+    assert_eq!(sent[..2], [Some(json!("none")), None]);
+    assert_eq!(
+        reply["stats"]["reasoning"],
+        json!({"level": "default", "asked": "none"})
+    );
+    let caps = caps_of("reasoner-fake").await;
+    assert_eq!(
+        (caps["off"].clone(), caps["levels"].clone()),
+        (json!(false), json!(["low", "medium", "high"]))
+    );
+    // and the next goes without it at once
+    let before = api.requests().len();
+    let mut body = remote_chat("reasoner-fake");
+    body["reasoning"] = json!("none");
+    call(&nektar, "POST", "/v1/chat/completions", Some(body), &[]).await;
+    assert_eq!(api.requests().len(), before + 1);
+    assert!(
+        api.requests()
+            .last()
+            .unwrap()
+            .get("reasoning_effort")
+            .is_none()
+    );
+
+    // a model that doesn't take the field at all doesn't reason, as far as Nektar can tell
+    let mut body = remote_chat("gpt-fake");
+    body["reasoning"] = json!("high");
+    let reply = call(&nektar, "POST", "/v1/chat/completions", Some(body), &[]).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    assert_eq!(caps_of("gpt-fake").await["kind"], "none");
+}
+
+#[tokio::test]
+async fn a_queued_message_takes_the_level_its_chat_has_when_it_is_sent() {
+    let nektar = nektar().await;
+    nektar.flm.set_delay(Duration::from_millis(5));
+    let turn = start_turn(&nektar, "chat", "q1", "r1").await;
+    // queued as the page did before there were levels: its settings say reasoning is on
+    let asked = json!({
+        "conversation": {"id": "chat", "title": "Queue", "created": 1, "updated": 1, "promptId": null},
+        "message": {"id": "n1", "after": "q1", "content": "Queued", "skill": null,
+                    "settings": {"model": "qwen3:0.6b", "reasoning": true}},
+    });
+    assert_eq!(
+        call(&nektar, "POST", "/queue", Some(asked), &PAGE)
+            .await
+            .status,
+        200
+    );
+    // the level chosen while it waits
+    let meta = json!({"title": "Queue", "created": 1, "updated": 2, "promptId": null, "reasoning": "none"});
+    let saved = call(
+        &nektar,
+        "PUT",
+        "/store/conversations/chat",
+        Some(meta),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(saved.status, 204, "{}", saved.text());
+    let events = followed(&nektar, &turn).await;
+    let next = next_of(&events).expect("the queued message runs next");
+    let reply = next["reply"]["id"].as_str().unwrap().to_owned();
+    let reply = finished_reply(&nektar, "chat", &reply).await;
+    assert_eq!(reply["finish"], "stop", "{reply}");
+    assert_eq!(reply["stats"]["reasoning"], json!({"level": "none"}));
+    assert_eq!(nektar.flm.last().unwrap()["think"], false);
+    all_quiet(&nektar).await;
+}
+
 #[tokio::test]
 async fn a_message_queued_while_nothing_runs_is_sent_at_once_and_a_queue_is_checked() {
     let nektar = nektar().await;
@@ -7920,20 +8232,31 @@ async fn a_first_reply_names_the_conversation_and_summaries_are_written_on_reque
     assert_eq!(first.await.status, 400);
 }
 
-/// A conversation of two messages each filling about 0.4 of qwen3:0.6b's context, stored, and
-/// the request for a turn that asks one more question in it.
-async fn long_conversation(nektar: &Nektar) -> Value {
+/// qwen3:0.6b's context, in tokens, as the model list has it.
+async fn qwen_context(nektar: &Nektar) -> u64 {
     let models = call(nektar, "GET", "/v1/models", None, &[]).await.json();
-    let size = models["data"]
+    models["data"]
         .as_array()
         .unwrap()
         .iter()
         .find(|m| m["id"] == "qwen3:0.6b")
         .and_then(|m| m["context_length"].as_u64())
-        .unwrap();
-    let size = usize::try_from(size).unwrap();
+        .unwrap()
+}
+
+/// A conversation of two messages each filling about 0.4 of qwen3:0.6b's context, stored, and
+/// the request for a turn that asks one more question in it.
+async fn long_conversation(nektar: &Nektar) -> Value {
+    let size = usize::try_from(qwen_context(nektar).await).unwrap();
     // each about 0.4 of the context at three characters to a token
-    let long = |c: &str| c.repeat(size * 6 / 5);
+    stored_conversation(nektar, size * 6 / 5, None).await
+}
+
+/// A conversation "long" of a question and its answer, `chars` characters each, stored, the
+/// answer with the model's `stats` when given; and the request for a turn that asks one more
+/// question in it.
+async fn stored_conversation(nektar: &Nektar, chars: usize, stats: Option<Value>) -> Value {
+    let long = |c: &str| c.repeat(chars);
     let meta = json!({"title": "Long", "created": 1, "updated": 1, "promptId": null, "leaf": "a1"});
     call(
         nektar,
@@ -7943,9 +8266,13 @@ async fn long_conversation(nektar: &Nektar) -> Value {
         &PAGE,
     )
     .await;
+    let mut answer = json!({"id": "a1", "parent": "q1", "created": 2, "role": "assistant", "content": long("b")});
+    if let Some(stats) = stats {
+        answer["stats"] = stats;
+    }
     for m in [
         json!({"id": "q1", "parent": null, "created": 1, "role": "user", "content": long("a")}),
-        json!({"id": "a1", "parent": "q1", "created": 2, "role": "assistant", "content": long("b")}),
+        answer,
     ] {
         let path = format!(
             "/store/conversations/long/messages/{}",
@@ -8009,6 +8336,205 @@ async fn the_page_is_told_how_full_a_conversation_leaves_the_context() {
     let two = told(asked).await;
     assert!(two["used"].as_u64().unwrap() >= used, "{two}");
     assert_eq!(two["can_compact"], true);
+}
+
+// ------------------------------------------------------------------ room between rounds
+
+/// The room a round keeps for the answer, in qwen3:0.6b's context, with no output limit set.
+const ANSWER_ROOM: u64 = 2048;
+
+/// Has the model load the skill "Notes" and read its file of 12,000 characters `times` times in
+/// one answer, as the runner counts its prompts: 3,000 tokens a read.
+async fn reading_notes(nektar: &Nektar, times: usize) {
+    nektar.flm.count_prompts();
+    let hash = upload_file(nektar, "text/plain", "n".repeat(12_000).as_bytes()).await;
+    let skill = json!({"name": "Notes", "description": "notes", "text": "Read the notes.",
+        "updated": 1, "files": [{"name": "notes.txt", "hash": hash, "mime": "text/plain",
+        "description": "The notes."}]});
+    let put = call(nektar, "PUT", "/store/skills/notes", Some(skill), &PAGE).await;
+    assert_eq!(put.status, 204, "{}", put.text());
+    nektar.flm.call_tool("use_skill", json!({"name": "Notes"}));
+    for _ in 0..times {
+        nektar.flm.call_tool(
+            "read_skill_file",
+            json!({"skill": "Notes", "file": "notes.txt"}),
+        );
+    }
+}
+
+/// The reply a turn's events end with.
+fn ended_reply(events: &[Value]) -> Value {
+    events.iter().find(|e| e["type"] == "end").unwrap()["reply"].clone()
+}
+
+/// The reply's steps of `kind`.
+fn steps_of(reply: &Value, kind: &str) -> Vec<Value> {
+    reply["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["kind"] == kind)
+        .cloned()
+        .collect()
+}
+
+/// That no request of the turn's answer was sent that wouldn't leave the answer its room.
+fn every_round_fit(nektar: &Nektar, size: u64) {
+    for request in nektar.flm.requests() {
+        if request.get("tools").is_some() {
+            let prompt = prompt_count(&request);
+            assert!(prompt + ANSWER_ROOM <= size, "{prompt} of {size} sent");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_long_tool_turn_clears_its_older_results_and_keeps_the_latest_two_rounds() {
+    let nektar = nektar().await;
+    let size = qwen_context(&nektar).await;
+    // about 0.48 of the context as the runner counts, three characters to a token as Nektar
+    // guesses: under the 0.7 a turn compacts the conversation at first
+    let chars = usize::try_from(size).unwrap() * 2 * 48 / 100;
+    let start = stored_conversation(&nektar, chars, None).await;
+    reading_notes(&nektar, 5).await;
+    let events = whole_turn(&nektar, start).await;
+    let reply = ended_reply(&events);
+    assert_eq!(reply["finish"], "stop", "{reply}");
+    every_round_fit(&nektar, size);
+
+    // the fifth read left no room: the oldest results were cleared, in one go, down to a quarter
+    // of the context free
+    let compacted = steps_of(&reply, "compact");
+    assert_eq!(compacted.len(), 1, "{compacted:?}");
+    assert_eq!(compacted[0]["how"], "cleared");
+    assert_eq!(compacted[0]["state"], "ok");
+    let cleared = compacted[0]["results"].as_u64().unwrap();
+    assert!(cleared >= 2, "{cleared}");
+    let answers = tool_answers(&nektar);
+    assert_eq!(answers.len(), 6);
+    let note = "was cleared to make room in the context. Call the tool again if you need it.)";
+    let cleared = usize::try_from(cleared).unwrap();
+    for (i, answer) in answers.iter().enumerate() {
+        assert_eq!(answer.ends_with(note), i < cleared, "{i}: {answer}");
+    }
+    assert!(
+        answers[1].starts_with(
+            "(This result of read_skill_file {\"skill\":\"Notes\",\"file\":\"notes.txt\"} was cleared"
+        ),
+        "{}",
+        answers[1]
+    );
+    // the latest two rounds whole, and the calls all there
+    assert!(answers[5].ends_with(&"n".repeat(12_000)));
+    assert!(answers[4].ends_with(&"n".repeat(12_000)));
+    let sent = last_with_tools(&nektar);
+    let calls = sent["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m.get("tool_calls").is_some())
+        .count();
+    assert_eq!(calls, 6);
+    // the steps keep every read; nothing was summarized
+    let reads = steps_of(&reply, "read");
+    assert_eq!(reads.len(), 5);
+    assert!(
+        reads
+            .iter()
+            .all(|r| r["state"] == "ok" && r["chars"] == 12_000)
+    );
+    assert!(events.iter().all(|e| e["type"] != "summary"));
+    let saved = finished_reply(&nektar, "long", "a2").await;
+    assert_eq!(saved["steps"], reply["steps"]);
+}
+
+/// A stored answer's stats counting far fewer tokens than it has, so that the turn doesn't
+/// compact the conversation first, and the runner's count shows it full once a round has.
+fn undercounted() -> Value {
+    json!({"prompt": 100, "out": 50, "from": 0})
+}
+
+#[tokio::test]
+async fn when_clearing_isn_t_enough_the_earlier_messages_are_summarized_between_rounds() {
+    let nektar = nektar().await;
+    let size = qwen_context(&nektar).await;
+    // 0.78 of the context, as the runner counts
+    let chars = usize::try_from(size).unwrap() * 2 * 78 / 100;
+    let start = stored_conversation(&nektar, chars, Some(undercounted())).await;
+    reading_notes(&nektar, 2).await;
+    let events = whole_turn(&nektar, start).await;
+    let reply = ended_reply(&events);
+    assert_eq!(reply["finish"], "stop", "{reply}");
+    every_round_fit(&nektar, size);
+
+    // only the skill's loading was old enough to clear, which wasn't enough
+    let compacted = steps_of(&reply, "compact");
+    let how: Vec<&Value> = compacted.iter().map(|c| &c["how"]).collect();
+    assert_eq!(how, ["cleared", "summarized"], "{compacted:?}");
+    assert_eq!(compacted[0]["results"], 1);
+    assert_eq!(compacted[1]["state"], "ok");
+    let summary = json!({"type": "summary", "message": "q2", "summary": "Hello there!"});
+    assert!(events.contains(&summary), "{events:?}");
+    assert!(events.contains(&json!({"type": "phase", "phase": "summarizing"})));
+
+    // the summary was asked for between the second read and the answer
+    let requests = nektar.flm.requests();
+    let asked = requests
+        .iter()
+        .position(|r| r.to_string().contains("Summarize the conversation"))
+        .expect("a summary asked for");
+    assert_eq!(asked, 3);
+    // then the answer: the summary in place of the first exchange, and the turn's own rounds
+    // as they were
+    let last = &requests[4];
+    let text = last.to_string();
+    assert!(!text.contains(&"a".repeat(100)));
+    assert!(text.contains("Hello there!"));
+    let answers = tool_answers(&nektar);
+    assert_eq!(answers.len(), 3);
+    assert!(answers[2].ends_with(&"n".repeat(12_000)));
+    assert_eq!(reply["stats"]["from"], 2);
+    let saved = saved_message(&nektar, "long", "q2").await;
+    assert_eq!(saved["summary"], "Hello there!");
+}
+
+#[tokio::test]
+async fn with_auto_compaction_off_a_turn_that_fills_the_context_stops_before_the_round() {
+    let nektar = nektar().await;
+    let off = json!({"autoCompact": false});
+    call(&nektar, "PUT", "/store/settings", Some(off), &PAGE).await;
+    let size = qwen_context(&nektar).await;
+    let chars = usize::try_from(size).unwrap() * 2 * 78 / 100;
+    let start = stored_conversation(&nektar, chars, Some(undercounted())).await;
+    reading_notes(&nektar, 4).await;
+    let events = whole_turn(&nektar, start).await;
+    let reply = ended_reply(&events);
+
+    // the second read left no room for the answer: the turn ended there, with what it had done
+    assert_eq!(reply["finish"], "full", "{reply}");
+    assert!(reply.get("error").is_none(), "{reply}");
+    every_round_fit(&nektar, size);
+    assert_eq!(steps_of(&reply, "read").len(), 2);
+    assert!(steps_of(&reply, "compact").is_empty());
+    assert_eq!(nektar.flm.requests().len(), 3);
+    assert!(events.iter().all(|e| e["type"] != "summary"));
+    let saved = finished_reply(&nektar, "long", "a2").await;
+    assert_eq!(saved["finish"], "full");
+}
+
+#[tokio::test]
+async fn with_auto_compaction_off_a_conversation_too_full_to_answer_isn_t_sent() {
+    let nektar = nektar().await;
+    let off = json!({"autoCompact": false});
+    call(&nektar, "PUT", "/store/settings", Some(off), &PAGE).await;
+    let size = usize::try_from(qwen_context(&nektar).await).unwrap();
+    // 0.96 of the context, as Nektar guesses
+    let start = stored_conversation(&nektar, size * 144 / 100, None).await;
+    let events = whole_turn(&nektar, start).await;
+    let reply = ended_reply(&events);
+    assert_eq!(reply["finish"], "full", "{reply}");
+    assert_eq!(reply["content"], "");
+    assert!(nektar.flm.requests().is_empty());
 }
 
 #[tokio::test]

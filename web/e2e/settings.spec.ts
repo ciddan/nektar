@@ -13,8 +13,8 @@ test('settings reach FLM and survive a reload', async ({ page, app, flm }) => {
   )
 
   await expect
-    .poll(async () => (await (await storeRequest(app, '/settings')).json()).reason)
-    .toBe(false)
+    .poll(async () => (await (await storeRequest(app, '/settings')).json()).reasoning)
+    .toBe('none')
   await page.reload()
   await expect(reasoning.getByRole('button', { name: 'Off' })).toHaveAttribute(
     'aria-pressed',

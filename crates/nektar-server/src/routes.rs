@@ -25,7 +25,7 @@ use crate::serve_settings::ServeSettings;
 use crate::store::SearchChoices;
 use crate::upstream::relay;
 use crate::web::{DUCKDUCKGO, SEARXNG_ENGINE, WebError};
-use crate::{App, models, page, system};
+use crate::{App, models, page, reasoning, system};
 
 /// The largest request passed on to a runner.
 const MAX_BODY: usize = 64 << 20;
@@ -227,11 +227,13 @@ async fn model_list(app: &App, auth: Option<String>) -> Result<Value, Response> 
             if let Some(models) = list.get_mut("data").and_then(Value::as_array_mut) {
                 mark_flm(models);
                 models.extend(others.into_iter().flatten());
+                reasoning::add_caps(app, models).await;
             }
             Ok(list)
         }
         Err(_) if !others.is_empty() => {
-            let models: Vec<Value> = others.into_iter().flatten().collect();
+            let mut models: Vec<Value> = others.into_iter().flatten().collect();
+            reasoning::add_caps(app, &mut models).await;
             Ok(json!({"object": "list", "data": models}))
         }
         Err(refusal) => Err(refusal),

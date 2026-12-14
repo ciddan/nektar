@@ -119,7 +119,8 @@ pub(super) async fn write_summary(
         "model": summarize.model,
         "messages": with_system_prompt(messages, &system),
         "temperature": 0.2,
-        "enable_thinking": false,
+        // the least the model reasons: off, or its lowest level when it can't stop
+        "reasoning": "none",
         "stream": true,
         "max_completion_tokens": count(longest),
     });

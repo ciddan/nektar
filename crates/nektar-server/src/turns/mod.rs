@@ -27,6 +27,7 @@ pub mod jobs;
 pub mod queue;
 mod reply;
 pub mod request;
+mod room;
 mod run;
 pub(crate) mod steps;
 mod summary;
@@ -53,6 +54,7 @@ use tokio::sync::watch;
 
 use crate::App;
 use crate::json::reply;
+use crate::reasoning::{Effort, chat_level};
 use crate::store::{Conversation, Error, Message, Role, Skill, Store, now_ms};
 use crate::store_routes::{check_page, failure};
 pub use events::{End, Phase, TurnEvent};
@@ -297,8 +299,6 @@ pub struct TurnSettings {
     #[serde(default)]
     pub temperature: Option<f64>,
     #[serde(default)]
-    pub reasoning: bool,
-    #[serde(default)]
     pub web: bool,
     #[serde(default)]
     pub max_tokens: Option<u64>,
@@ -385,6 +385,9 @@ struct Stored {
     git_hosts: Vec<String>,
     /// Settings' limits on the code one answer runs
     code_limits: tools::CodeLimits,
+    /// the level the conversation asks its model to reason at, before it's clamped to what the
+    /// model can do
+    reasoning: Effort,
 }
 
 /// Starts a turn: what it begins with is saved, and the reply (or the summary) is written by a
@@ -506,6 +509,7 @@ async fn reply_setup(
         skills: stored.skills,
         chosen: stored.chosen,
         settings,
+        reasoning: stored.reasoning,
         summarize,
         sandboxed,
     }
@@ -545,9 +549,25 @@ fn stored_for(
     conversation: Conversation,
     chosen: Option<String>,
 ) -> Result<Stored, Error> {
-    let prompt_id = conversation.prompt_id.clone();
+    let chat = Chat::of(&conversation);
     let (branch, reply) = begun.save(store, conversation)?;
-    stored_from(store, branch, reply, prompt_id.as_deref(), chosen)
+    stored_from(store, branch, reply, &chat, chosen)
+}
+
+/// What a turn takes of its conversation as the store or the page has it: its prompt and its
+/// reasoning level.
+pub(super) struct Chat {
+    prompt_id: Option<String>,
+    reasoning: Option<Effort>,
+}
+
+impl Chat {
+    pub(super) fn of(conversation: &Conversation) -> Self {
+        Chat {
+            prompt_id: conversation.prompt_id.clone(),
+            reasoning: conversation.reasoning,
+        }
+    }
 }
 
 /// What a turn begun in the store is written with, of its branch and its reply.
@@ -555,11 +575,12 @@ fn stored_from(
     store: &Store,
     branch: Vec<Message>,
     reply: Option<Message>,
-    prompt_id: Option<&str>,
+    chat: &Chat,
     chosen: Option<String>,
 ) -> Result<Stored, Error> {
-    let prompt = prompt_text(store, prompt_id)?;
+    let prompt = prompt_text(store, chat.prompt_id.as_deref())?;
     let settings = store.settings()?;
+    let reasoning = chat_level(chat.reasoning, &settings);
     // Settings' skills turned off: those that come with Nektar, which can't be deleted
     let off: Vec<&str> = settings
         .get("skillsOff")
@@ -603,6 +624,7 @@ fn stored_from(
         originals,
         git_hosts,
         code_limits,
+        reasoning,
     })
 }
 

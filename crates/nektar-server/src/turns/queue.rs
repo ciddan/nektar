@@ -27,7 +27,9 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
 
-use super::{Kind, Turn, TurnSettings, empty_reply, reply_setup, run, stored_from, watch_turn};
+use super::{
+    Chat, Kind, Turn, TurnSettings, empty_reply, reply_setup, run, stored_from, watch_turn,
+};
 use crate::App;
 use crate::json::reply;
 use crate::store::{Conversation, Message, Queued};
@@ -90,12 +92,13 @@ async fn send(app: &Arc<App>, turn: &Arc<Turn>, item: Queued) -> Result<Next, St
         .run(move |store| {
             let started =
                 store.start_queued(&id, |q| empty_reply(reply_id, &q.id, q.created + 1))?;
-            let prompt_id = started.conversation.prompt_id.clone();
+            // the conversation as it is now: a level chosen since the message was queued counts
+            let chat = Chat::of(&started.conversation);
             let stored = stored_from(
                 store,
                 started.branch,
                 Some(started.answer.clone()),
-                prompt_id.as_deref(),
+                &chat,
                 skill,
             )?;
             Ok((

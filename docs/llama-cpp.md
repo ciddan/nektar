@@ -82,6 +82,16 @@ folder, `models` in the data folder (the card's setting, else `NEKTAR_LLAMA_MODE
 another), holding a `model.json`, and a downloaded model's files. Removing a downloaded model
 deletes its folder; removing one from elsewhere forgets it and leaves its files.
 
+How much a model reasons is a chat's own level. Once the router has loaded a model, Nektar
+asks it for the levels its chat template takes (`/props`' `chat_template_caps`), renders the
+template to find its default and whether `enable_thinking` turns its thinking off, and keeps
+what it found in `reasoning-caps.json` in the data folder until the model's file changes. A
+model whose template has no levels, but thinks on or off, gets Low, Medium and High as thinking
+budgets (`reasoning_budget_tokens`): a fifth, a half and four fifths of the room the context
+has left, at most 4,096, 16,384 and 32,768 tokens. Whatever the level, a thinking round leaves
+room for its answer, and the model is told "Time to answer." when its budget runs out; with
+under 1,024 tokens to think in, it answers without thinking.
+
 From those, Nektar writes the router's presets to `~/.local/state/nektar/llama-models.ini`, with
 each model's files and run options, and starts the router with them:
 

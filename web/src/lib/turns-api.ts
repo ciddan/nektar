@@ -7,11 +7,11 @@ import type { TurnEvent, TurnKind } from './server-types'
 
 export type { TurnEvent } from './server-types'
 
-/** What the reply is written with, as the page has it when it sends. */
+/** What the reply is written with, as the page has it when it sends. How much the model
+ * reasons isn't here: it's the chat's own (ConvSummary.reasoning), read when the turn starts. */
 export interface TurnSettings {
   model: string
   temperature: number
-  reasoning: boolean
   web: boolean
   maxTokens: number | null
 }

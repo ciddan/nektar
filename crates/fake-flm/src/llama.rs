@@ -181,6 +181,11 @@ struct Recorded {
     slot_actions: Vec<Value>,
     /// whether a load is written to stderr, as llama.cpp's router logs it
     log_loads: bool,
+    /// each model's `chat_template_caps` in `/props`, and the level its template uses when sent
+    /// none (`/apply-template` renders that one alike)
+    template_caps: HashMap<String, (Value, Option<String>)>,
+    /// the models `/props` was asked of
+    props_asked: Vec<String>,
 }
 
 /// The stand-in, answering in the background until dropped.
@@ -219,6 +224,8 @@ impl FakeLlama {
             cached: HashMap::new(),
             slot_actions: Vec::new(),
             log_loads: false,
+            template_caps: HashMap::new(),
+            props_asked: Vec::new(),
         }));
         let app = Router::new()
             .route("/health", get(|| async { axum::Json(json!({"status": "ok"})) }))
@@ -228,6 +235,8 @@ impl FakeLlama {
             .route("/models/unload", post(unload))
             .route("/v1/chat/completions", post(chat))
             .route("/tokenize", post(tokenize))
+            .route("/props", get(props))
+            .route("/apply-template", post(apply_template))
             .route("/slots", get(slots))
             .route("/slots/{id}", post(slot_action))
             .route("/v1/chat/completions/input_tokens", post(input_tokens))
@@ -315,6 +324,21 @@ impl FakeLlama {
             .unwrap()
             .status
             .insert(model.to_owned(), Status::Loaded);
+    }
+
+    /// What `model`'s template says of reasoning in `/props` (`chat_template_caps`), and the
+    /// level it uses when sent none.
+    pub fn set_template_caps(&self, model: &str, caps: Value, default: Option<&str>) {
+        self.state
+            .lock()
+            .unwrap()
+            .template_caps
+            .insert(model.to_owned(), (caps, default.map(str::to_owned)));
+    }
+
+    /// The models `/props` was asked of, in order.
+    pub fn props_asked(&self) -> Vec<String> {
+        self.state.lock().unwrap().props_asked.clone()
     }
 
     /// Frees a loaded model's memory, as `--sleep-idle-seconds` does; a chat wakes it.
@@ -617,6 +641,75 @@ async fn input_tokens(State(state): State<Shared>, body: Bytes) -> Response {
 
 /// `/tokenize` as the router passes it to a loaded model: its stand-in tokenizer makes a token of
 /// each word, so a count from it differs from nektar's guess.
+/// `GET /props?model=`: a loaded model's chat template caps, as the router forwards it.
+async fn props(State(state): State<Shared>, uri: Uri) -> Response {
+    let model = uri
+        .query()
+        .into_iter()
+        .flat_map(|query| query.split('&'))
+        .find_map(|pair| pair.strip_prefix("model="))
+        .map(percent_decode)
+        .unwrap_or_default();
+    let mut state = state.lock().unwrap();
+    state.props_asked.push(model.clone());
+    if state.status.get(&model) != Some(&Status::Loaded) {
+        return refuse("model is not loaded");
+    }
+    let caps = state.template_caps.get(&model).map_or_else(
+        || json!({"supports_reasoning_effort": false}),
+        |(caps, _)| caps.clone(),
+    );
+    axum::Json(json!({"model_path": format!("{model}.gguf"), "chat_template_caps": caps}))
+        .into_response()
+}
+
+/// `POST /apply-template`: the prompt a loaded model's template makes, here only of the level
+/// it reasons at and whether it thinks.
+async fn apply_template(State(state): State<Shared>, body: Bytes) -> Response {
+    let Ok(request) = serde_json::from_slice::<Value>(&body) else {
+        return refuse("bad json");
+    };
+    let model = request["model"].as_str().unwrap_or_default();
+    let state = state.lock().unwrap();
+    if state.status.get(model) != Some(&Status::Loaded) {
+        return refuse("model is not loaded");
+    }
+    let default = state.template_caps.get(model).and_then(|(_, d)| d.clone());
+    let level = request["reasoning_effort"]
+        .as_str()
+        .map(str::to_owned)
+        .or(default);
+    // thinking turns off only in a template that reads enable_thinking: one with levels here
+    let thinking = state.template_caps.contains_key(model)
+        && request["chat_template_kwargs"]["enable_thinking"] != false;
+    let level = level.unwrap_or_default();
+    let prompt = format!("<think level={level} on={thinking}>");
+    axum::Json(json!({"prompt": prompt})).into_response()
+}
+
+/// `%xx` in a query's value, decoded.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok());
+        match (bytes[i], hex.and_then(|h| u8::from_str_radix(h, 16).ok())) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                i += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 async fn tokenize(State(state): State<Shared>, body: Bytes) -> Response {
     let Ok(request) = serde_json::from_slice::<Value>(&body) else {
         return refuse("bad json");

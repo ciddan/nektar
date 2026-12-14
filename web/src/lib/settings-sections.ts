@@ -2,10 +2,11 @@
 // set to, that opens its card in a drawer. A section is there when its card has something to
 // show, as each card itself decides.
 import { inApp } from './desktop'
-import { modelName } from './engine.svelte'
+import { chosen, modelName } from './engine.svelte'
 import { flmServe } from './flm-serve.svelte'
 import { hasLlamaCard, llamaServe, llamaText } from './llama-serve.svelte'
 import { isRemote } from './mascot/palette'
+import { levelName } from './reasoning'
 import { remoteApi, remoteText } from './remote-api.svelte'
 import { serveStateText } from './runners'
 import { sandbox, sandboxState } from './sandbox.svelte'
@@ -55,7 +56,7 @@ function chatModel(): Section {
     title: 'Model',
     health: settings.model ? undefined : 'problem',
     text: settings.model ? modelName(settings.model) : 'No model chosen',
-    detail: `Reasoning ${onOff(settings.reason)} · auto-compaction ${onOff(settings.autoCompact)}`,
+    detail: `Reasoning ${levelName(settings.reasoning, chosen()?.reasoning)} · auto-compaction ${onOff(settings.autoCompact)}`,
   }
 }
 

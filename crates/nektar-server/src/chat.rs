@@ -46,6 +46,7 @@ use crate::gpu::GpuShare;
 use crate::guards::{has_page_header, is_from_page, not_from_page, own_auth, session_auth};
 use crate::prompt_parts::{self, Prompt, Uncounted};
 use crate::pulls::ModelError;
+use crate::reasoning::{self, Effort};
 use crate::removal::Admission;
 use crate::runner::Runner;
 use crate::upstream::relay;
@@ -241,6 +242,12 @@ struct Call {
     prompt: Prompt,
     /// a llama.cpp request with pictures, as it goes, without them
     without_pictures: Option<Value>,
+    /// the level Nektar's own `reasoning` field asks for, put in the runner's names once its
+    /// model is ready (see [`crate::reasoning`])
+    reasoning: Option<Effort>,
+    /// Nektar's own `reasoning_room`: the room a turn's round has, which llama.cpp's thinking
+    /// is held to
+    room: Option<reasoning::Room>,
 }
 
 /// The runner's answer, read for usage as it streams.
@@ -275,6 +282,17 @@ impl Call {
         let prompt = Prompt::of(&request, own.split.as_ref());
         let model = request.get("model").cloned().unwrap_or(Value::Null);
         let runner = app.runner_for(model.as_str()).await;
+        // Nektar's level, by its name; another API's `reasoning` object goes on as it is
+        let reasoning = match request.get("reasoning") {
+            Some(Value::String(name)) => Effort::named(name),
+            _ => None,
+        };
+        if reasoning.is_some() {
+            request.remove("reasoning");
+        }
+        let room = request
+            .remove("reasoning_room")
+            .and_then(|room| serde_json::from_value(room).ok());
         if let Some(model) = model.as_str() {
             app.sampling.of(model).fill(&mut request, runner);
         }
@@ -302,6 +320,8 @@ impl Call {
             aside: own.aside,
             prompt,
             without_pictures,
+            reasoning,
+            room,
         })
     }
 
@@ -343,6 +363,13 @@ impl Call {
         turn.prompt = Some((self.prompt, self.auth.clone(), self.without_pictures));
         let upstream = self.app.upstream_for(self.runner);
         let mut body = self.body;
+        if let (Some(asked), Some(model)) = (self.reasoning, self.model.as_str()) {
+            let asked = Asked {
+                level: asked,
+                room: self.room,
+            };
+            body = with_reasoning(&self.app, self.runner, model, asked, &body).await;
+        }
         let mut refused = 0;
         loop {
             let sent = upstream
@@ -390,6 +417,43 @@ impl Call {
             });
         }
     }
+}
+
+/// What a request asks of its model's reasoning, in Nektar's own fields.
+#[derive(Clone, Copy)]
+struct Asked {
+    level: Effort,
+    room: Option<reasoning::Room>,
+}
+
+/// The request `body` with the level `asked` for in the names its runner reads, clamped to what
+/// its model can do: asked once the model is ready, as llama.cpp says a model's levels only once
+/// it has loaded it.
+async fn with_reasoning(
+    app: &App,
+    runner: Runner,
+    model: &str,
+    asked: Asked,
+    body: &Bytes,
+) -> Bytes {
+    let Ok(mut request) = serde_json::from_slice::<Map<String, Value>>(body) else {
+        return body.clone();
+    };
+    let caps = reasoning::caps_of(app, runner, model, true).await;
+    let used = reasoning::used(asked.level, &caps, runner);
+    reasoning::apply(used, &caps, runner, &mut request);
+    if runner == Runner::Llama
+        && let Some(room) = asked.room
+    {
+        let thinking = reasoning::thinking(used, &caps, room);
+        reasoning::apply_room(thinking, room, &mut request);
+    }
+    if runner == Runner::Remote
+        && let Some(remote) = app.runners.remote()
+    {
+        remote.without_refused(model, &mut request);
+    }
+    Bytes::from(serde_json::to_vec(&request).expect("a JSON object serializes"))
 }
 
 /// The request again without the field the remote API's error `answer` says its model refused;

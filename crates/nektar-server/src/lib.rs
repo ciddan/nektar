@@ -42,6 +42,7 @@ mod preview;
 mod prompt_parts;
 mod pull_progress;
 mod pulls;
+pub(crate) mod reasoning;
 mod remote;
 mod removal;
 mod repos;
@@ -412,6 +413,8 @@ pub struct App {
     llama_serve: llama_serve::LlamaServe,
     /// llama.cpp's models, as nektar registered them
     llama_models: llama_models::LlamaModels,
+    /// the reasoning levels found of llama.cpp's models
+    llama_caps: reasoning::LlamaCaps,
     /// the port this server answers on
     port: u16,
     flm_usage: system::FlmUsage,
@@ -626,6 +629,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
             llama_serve.models_dir(),
             config.llama_presets.clone(),
         ),
+        llama_caps: reasoning::LlamaCaps::new(&config.data_dir),
         llama_serve,
         flm_usage: system::FlmUsage::default(),
         session_token: new_session_token(),

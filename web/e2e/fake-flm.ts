@@ -62,7 +62,14 @@ export const CATALOG = {
         size: 35e9,
       },
     },
-    qwen3: { '0.6b': { name: 'Qwen3-0.6B-NPU2', default_context_length: 8192 } },
+    qwen3: {
+      '0.6b': {
+        name: 'Qwen3-0.6B-NPU2',
+        default_context_length: 8192,
+        // it thinks, and can be told not to: Off and On
+        details: { family: 'qwen3', think: true, think_toggleable: true },
+      },
+    },
     'broken-model': { '4b': { name: 'Broken-Model', size: 4e9, fake_pull_failure: true } },
     'future-model': {
       '4b': {

@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 use super::attachments::valid_hash;
 use super::skills::skill_files_of;
 use super::{Error, Result, Store, now_ms};
+use crate::reasoning::Effort;
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,6 +18,9 @@ pub struct Conversation {
     pub created: i64,
     pub updated: i64,
     pub prompt_id: Option<String>,
+    /// how much its model reasons; none: as Settings' default (`reasoning`) says
+    #[serde(default)]
+    pub reasoning: Option<Effort>,
     /// the last message of the branch shown
     #[serde(default)]
     pub leaf: Option<String>,
@@ -77,6 +81,10 @@ fn conversation(row: &Row<'_>) -> rusqlite::Result<Conversation> {
         draft: row.get(6)?,
         unread: row.get(7)?,
         queued: row.get(8)?,
+        reasoning: row
+            .get::<_, Option<String>>(9)?
+            .as_deref()
+            .and_then(Effort::named),
     })
 }
 
@@ -170,7 +178,7 @@ impl Store {
         let mut stmt = db.prepare(
             "SELECT id, title, created, updated, prompt_id, leaf_id,
                  EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = c.id), unread,
-                 (SELECT COUNT(*) FROM queued AS q WHERE q.conversation_id = c.id)
+                 (SELECT COUNT(*) FROM queued AS q WHERE q.conversation_id = c.id), reasoning
              FROM conversations AS c
              WHERE ?1 IS NULL OR c.title LIKE ?1 ESCAPE '!'
                 OR EXISTS (SELECT 1 FROM messages AS m WHERE m.conversation_id = c.id
@@ -196,7 +204,8 @@ impl Store {
                 "SELECT id, title, created, updated, prompt_id, leaf_id,
                  EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = conversations.id),
                  unread,
-                 (SELECT COUNT(*) FROM queued AS q WHERE q.conversation_id = conversations.id)
+                 (SELECT COUNT(*) FROM queued AS q WHERE q.conversation_id = conversations.id),
+                 reasoning
                  FROM conversations WHERE id = ?1",
                 [id],
                 conversation,
@@ -241,11 +250,12 @@ impl Store {
     /// rename leaves the branch as it is.
     pub fn save_conversation(&self, entry: Conversation, set_leaf: bool) -> Result<()> {
         self.connect()?.execute(
-            "INSERT INTO conversations (id, title, created, updated, prompt_id, leaf_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO conversations (id, title, created, updated, prompt_id, leaf_id, reasoning)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?8)
              ON CONFLICT(id) DO UPDATE SET title = excluded.title,
                  updated = MAX(conversations.updated, excluded.updated), prompt_id = excluded.prompt_id,
-                 leaf_id = CASE WHEN ?7 THEN excluded.leaf_id ELSE conversations.leaf_id END",
+                 leaf_id = CASE WHEN ?7 THEN excluded.leaf_id ELSE conversations.leaf_id END,
+                 reasoning = COALESCE(excluded.reasoning, conversations.reasoning)",
             params![
                 entry.id,
                 entry.title,
@@ -253,7 +263,8 @@ impl Store {
                 entry.updated,
                 entry.prompt_id,
                 entry.leaf,
-                set_leaf
+                set_leaf,
+                entry.reasoning.map(Effort::name)
             ],
         )?;
         Ok(())
@@ -276,15 +287,17 @@ impl Store {
                 }
             }
             db.execute(
-                "INSERT INTO conversations (id, title, created, updated, prompt_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(id) DO UPDATE SET prompt_id = excluded.prompt_id",
+                "INSERT INTO conversations (id, title, created, updated, prompt_id, reasoning)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(id) DO UPDATE SET prompt_id = excluded.prompt_id,
+                     reasoning = COALESCE(excluded.reasoning, conversations.reasoning)",
                 params![
                     entry.id,
                     entry.title,
                     entry.created,
                     entry.updated,
-                    entry.prompt_id
+                    entry.prompt_id,
+                    entry.reasoning.map(Effort::name)
                 ],
             )?;
         }
@@ -300,11 +313,13 @@ impl Store {
         Ok(branch(&mut messages, Some(&question_id)))
     }
 
-    /// Keeps the conversation's prompt as the page has it when a turn starts in it.
+    /// Keeps the conversation's prompt and reasoning level as the page has them when a turn
+    /// starts in it. A page that sends no level leaves the one kept.
     fn set_prompt(&self, entry: &Conversation) -> Result<()> {
         let count = self.connect()?.execute(
-            "UPDATE conversations SET prompt_id = ?1 WHERE id = ?2",
-            params![entry.prompt_id, entry.id],
+            "UPDATE conversations SET prompt_id = ?1, reasoning = COALESCE(?3, reasoning)
+             WHERE id = ?2",
+            params![entry.prompt_id, entry.id, entry.reasoning.map(Effort::name)],
         )?;
         if count == 0 {
             return Err(Error::Missing("Conversation not found."));
@@ -789,7 +804,8 @@ impl Store {
                 "SELECT id, title, created, updated, prompt_id, leaf_id,
                  EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = conversations.id),
                  unread,
-                 (SELECT COUNT(*) FROM queued AS q WHERE q.conversation_id = conversations.id)
+                 (SELECT COUNT(*) FROM queued AS q WHERE q.conversation_id = conversations.id),
+                 reasoning
                  FROM conversations WHERE id = ?1",
                 [id],
                 conversation,
@@ -826,21 +842,23 @@ impl Store {
             created: now,
             updated: now,
             prompt_id: source.prompt_id,
+            reasoning: source.reasoning,
             leaf: kept.last().map(|m| m.id.clone()),
             draft: false,
             unread: false,
             queued: 0,
         };
         tx.execute(
-            "INSERT INTO conversations (id, title, created, updated, prompt_id, leaf_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO conversations (id, title, created, updated, prompt_id, leaf_id, reasoning)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 copy.id,
                 copy.title,
                 copy.created,
                 copy.updated,
                 copy.prompt_id,
-                copy.leaf
+                copy.leaf,
+                copy.reasoning.map(Effort::name)
             ],
         )?;
         for message in &kept {
@@ -938,11 +956,66 @@ pub(super) mod tests {
             created: 1,
             updated: 1,
             prompt_id: None,
+            reasoning: None,
             leaf: None,
             draft: false,
             unread: false,
             queued: 0,
         }
+    }
+
+    #[test]
+    fn a_conversation_keeps_its_reasoning_level() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        // from before there were levels: none kept, so Settings' default
+        store.save_conversation(chat("old"), true).unwrap();
+        assert_eq!(store.conversation("old").unwrap().0.reasoning, None);
+
+        let mut entry = chat("chat");
+        entry.reasoning = Some(Effort::Xhigh);
+        store.save_conversation(entry, true).unwrap();
+        let level = |id: &str| store.conversation(id).unwrap().0.reasoning;
+        assert_eq!(level("chat"), Some(Effort::Xhigh));
+        let listed = store.conversations(None).unwrap();
+        assert_eq!(
+            listed.iter().find(|c| c.id == "chat").unwrap().reasoning,
+            Some(Effort::Xhigh)
+        );
+        // a page that doesn't say, as a rename, leaves it
+        store.save_conversation(chat("chat"), false).unwrap();
+        assert_eq!(level("chat"), Some(Effort::Xhigh));
+        // a turn started with another level keeps that one
+        let mut turned = chat("chat");
+        turned.reasoning = Some(Effort::None);
+        store
+            .start_turn(
+                turned,
+                message("q1", None, "hi", &[]),
+                message("a1", Some("q1"), "", &[]),
+            )
+            .unwrap();
+        assert_eq!(level("chat"), Some(Effort::None));
+        let mut again = chat("chat");
+        again.reasoning = Some(Effort::Low);
+        store
+            .start_again(&again, message("a1b", Some("q1"), "", &[]))
+            .unwrap();
+        assert_eq!(level("chat"), Some(Effort::Low));
+        // the page's name for it
+        let json = serde_json::to_value(store.conversation("chat").unwrap().0).unwrap();
+        assert_eq!(json["reasoning"], "low");
+        // a fork takes it along
+        let fork = Fork {
+            into: "copy".into(),
+            title: "Copy".into(),
+            message: "q1".into(),
+            leaf: None,
+            mode: ForkMode::To,
+            summary: None,
+        };
+        store.fork("chat", fork).unwrap();
+        assert_eq!(level("copy"), Some(Effort::Low));
     }
 
     pub(crate) fn message(

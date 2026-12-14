@@ -8,6 +8,7 @@
   import { mascotAct } from '../lib/mascot/mascot'
   import { download, isActive, library as modelState, loadLibrary, pullPercent, remove, stopPull } from '../lib/model-library.svelte'
   import { go } from '../lib/router.svelte'
+  import { levelsSaid } from '../lib/reasoning'
   import { settings } from '../lib/settings.svelte'
   import { byteSize, fmt, nf, pretty } from '../lib/util'
 
@@ -92,6 +93,9 @@
     void loadLibrary()
     void loadLlama()
   })
+
+  /** what a listed model's row says of its reasoning levels, as Nektar worked them out */
+  const levelsOf = (id: string) => levelsSaid(engine.models.find((m) => m.id === id)?.reasoning)
 </script>
 
 {#snippet failureMessage(job: ModelPull, inRow: boolean)}
@@ -198,7 +202,8 @@
                     <div class="mrow__tags">
                       {#if m.kind !== 'chat'}<span class="badge badge--plain">{KINDS[m.kind]}</span>{/if}
                       {#if m.vision}<span class="badge badge--plain">Reads images</span>{/if}
-                      {#if m.reasoning}<span class="badge badge--plain">Reasons</span>{/if}
+                      {#if levelsOf(m.tag)}<span class="badge badge--plain">{levelsOf(m.tag)}</span>
+                      {:else if m.reasoning}<span class="badge badge--plain">Reasons</span>{/if}
                       {#each m.labels.filter((label) => !CAPABILITY_LABELS.has(label)) as label, i (i)}
                         <span class="badge badge--plain">{label.replaceAll('-', ' ')}</span>
                       {/each}

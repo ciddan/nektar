@@ -30,6 +30,7 @@ use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 
 use crate::json::reply;
+use crate::reasoning::{Caps, Effort};
 use crate::serve_settings::{self, RemoteSettings};
 use crate::upstream::Upstream;
 use crate::{App, Config};
@@ -41,7 +42,7 @@ const FRESH: Duration = Duration::from_secs(30);
 /// The context of a model neither its list nor the settings give one for.
 const DEFAULT_CONTEXT: u64 = 32768;
 /// Request fields an API may refuse, which a request can do without.
-const DROPPABLE: [&str; 10] = [
+const DROPPABLE: [&str; 11] = [
     "temperature",
     "top_p",
     "top_k",
@@ -52,6 +53,7 @@ const DROPPABLE: [&str; 10] = [
     "stream_options",
     "presence_penalty",
     "frequency_penalty",
+    "reasoning_effort",
 ];
 /// Words in the names of models that don't chat: embeddings, speech, pictures, moderation.
 const NOT_CHAT: [&str; 10] = [
@@ -79,6 +81,8 @@ pub struct Remote {
     listed: Mutex<Option<(Instant, Listed)>>,
     /// per model, the request fields it refused
     refused: Mutex<HashMap<String, HashSet<String>>>,
+    /// per model, the reasoning levels it refused, while it takes others
+    refused_levels: Mutex<HashMap<String, HashSet<Effort>>>,
 }
 
 impl Remote {
@@ -117,6 +121,7 @@ impl Remote {
             name,
             listed: Mutex::default(),
             refused: Mutex::default(),
+            refused_levels: Mutex::default(),
         }))
     }
 
@@ -146,13 +151,41 @@ impl Remote {
         models.iter().find(|m| m["id"] == id).cloned()
     }
 
-    /// Takes away the fields `model` refused before.
+    /// Takes away the fields `model` refused before, and a reasoning level it refused.
     pub fn without_refused(&self, model: &str, request: &mut Map<String, Value>) {
         if let Some(fields) = self.refused.lock().get(model) {
             for field in fields {
                 request.remove(field);
             }
         }
+        let level = request
+            .get("reasoning_effort")
+            .and_then(Value::as_str)
+            .and_then(Effort::named);
+        if let Some(level) = level
+            && self
+                .refused_levels
+                .lock()
+                .get(model)
+                .is_some_and(|refused| refused.contains(&level))
+        {
+            request.remove("reasoning_effort");
+        }
+    }
+
+    /// What `model` can do about reasoning, as far as is known: the common levels, but those
+    /// it refused; none once it refused the field, or every level.
+    pub fn caps(&self, model: &str) -> Caps {
+        let refused_field = self
+            .refused
+            .lock()
+            .get(model)
+            .is_some_and(|fields| fields.contains("reasoning_effort"));
+        if refused_field {
+            return Caps::none();
+        }
+        let refused = self.refused_levels.lock();
+        Caps::remote_without(refused.get(model).into_iter().flatten().copied())
     }
 
     /// The field an error answer says `model` refused, when the request can do without it, now
@@ -166,6 +199,19 @@ impl Remote {
         let field = refused_field(answer)?;
         if !request.contains_key(&field) {
             return None;
+        }
+        // a level it doesn't take isn't the field refused: others may be taken (some models
+        // refuse none, and take low)
+        if field == "reasoning_effort"
+            && refuses_value(answer)
+            && let Some(level) = request[&field].as_str().and_then(Effort::named)
+        {
+            self.refused_levels
+                .lock()
+                .entry(model.to_owned())
+                .or_default()
+                .insert(level);
+            return Some(field);
         }
         self.refused
             .lock()
@@ -349,6 +395,19 @@ fn page_entry(id: &str, raw: Option<&Value>, settings: &RemoteSettings, name: &s
     entry
 }
 
+/// Whether an error answer refuses a field's value rather than the field itself: OpenAI's
+/// "Unsupported value: 'reasoning_effort' does not support 'none' with this model".
+fn refuses_value(answer: &Value) -> bool {
+    let error = &answer["error"];
+    let message = error["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    error["code"] == "unsupported_value"
+        || message.contains("unsupported value")
+        || message.contains("supported values")
+}
+
 /// The request field an OpenAI-style error answer names as refused, when a request can do
 /// without it: `{"error": {"param": "temperature", "code": "unsupported_value", ...}}`, or a
 /// message that quotes it.
@@ -380,6 +439,7 @@ fn refused_field(answer: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reasoning::Kind;
 
     fn settings() -> RemoteSettings {
         RemoteSettings {
@@ -473,5 +533,46 @@ mod tests {
             serde_json::from_value(json!({"model": "gpt-4.1", "temperature": 0.7})).unwrap();
         remote.without_refused("gpt-4.1", &mut another);
         assert_eq!(another["temperature"], 0.7);
+    }
+
+    #[test]
+    fn a_refused_reasoning_level_is_dropped_for_that_model_alone() {
+        let remote = Remote::new(settings(), None).unwrap().unwrap();
+        let asked = |level: &str| -> Map<String, Value> {
+            serde_json::from_value(json!({"model": "o3", "reasoning_effort": level})).unwrap()
+        };
+        let value = json!({"error": {"message": "Unsupported value: 'reasoning_effort' does not support 'none' with this model. Supported values are: 'low', 'medium', and 'high'.",
+                                     "param": "reasoning_effort", "code": "unsupported_value"}});
+        assert_eq!(
+            remote.refusal("o3", &asked("none"), &value).as_deref(),
+            Some("reasoning_effort")
+        );
+        // none goes without a level; low still goes
+        let mut none = asked("none");
+        remote.without_refused("o3", &mut none);
+        assert!(none.get("reasoning_effort").is_none());
+        let mut low = asked("low");
+        remote.without_refused("o3", &mut low);
+        assert_eq!(low["reasoning_effort"], "low");
+        let caps = remote.caps("o3");
+        assert_eq!(
+            (caps.kind, caps.off, caps.levels.len()),
+            (Kind::Unknown, false, 3)
+        );
+        assert_eq!(remote.caps("gpt-4.1"), Caps::remote());
+        // every level refused: it doesn't reason, as far as Nektar can tell
+        for level in ["low", "medium", "high"] {
+            remote.refusal("o3", &asked(level), &value);
+        }
+        assert_eq!(remote.caps("o3").kind, Kind::None);
+
+        // the field itself refused
+        let field = json!({"error": {"message": "Unsupported parameter: 'reasoning_effort' is not supported with this model.",
+                                     "param": "reasoning_effort", "code": "unsupported_parameter"}});
+        assert_eq!(
+            remote.refusal("gpt-4.1", &asked("high"), &field).as_deref(),
+            Some("reasoning_effort")
+        );
+        assert_eq!(remote.caps("gpt-4.1").kind, Kind::None);
     }
 }

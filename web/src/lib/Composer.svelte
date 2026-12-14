@@ -16,13 +16,15 @@
   } from './attachments.svelte'
   import { answeringHere, chat, stop, submit } from './chat.svelte'
   import { clickElsewhere } from './click-elsewhere'
-  import { store } from './convs.svelte'
+  import { chatLevel, chooseReasoning, store } from './convs.svelte'
   import { inApp, onDroppedFiles, pastedFiles, pastesFileAddresses } from './desktop'
   import { composer, draftKey, openDraft, saveDraftNow } from './drafts.svelte'
-  import { NO_RUNNER, engine, readsImages, refresh } from './engine.svelte'
+  import { NO_RUNNER, chosen, engine, readsImages, refresh } from './engine.svelte'
   import Icon from './Icon.svelte'
   import Mascot from './mascot/Mascot.svelte'
   import PictureJobs from './PictureJobs.svelte'
+  import { levelChoices } from './reasoning'
+  import ReasoningPicker from './ReasoningPicker.svelte'
   import { enqueue } from './queue.svelte'
   import { codeOn } from './sandbox.svelte'
   import { settings } from './settings.svelte'
@@ -251,9 +253,12 @@
               <Icon name="search" size="sm" />Web search<small>{settings.web ? 'On' : 'Off'}</small>
             </button>
           {/if}
-          <button onclick={() => (settings.reason = !settings.reason)}>
-            <Icon name="bulb" size="sm" />Reasoning<small>{settings.reason ? 'On' : 'Off'}</small>
-          </button>
+          {#if levelChoices(chosen()?.reasoning).length || chosen()?.reasoning?.kind === 'always'}
+            <div class="pop__label"><Icon name="bulb" size="sm" />Reasoning</div>
+            <div class="pop__levels">
+              <ReasoningPicker caps={chosen()?.reasoning} level={chatLevel()} onchoose={chooseReasoning} />
+            </div>
+          {/if}
           {#if usableSkills().length}
             <div class="pop__label">Skill for this message</div>
             <div class="pop__skills">
@@ -432,6 +437,13 @@
     margin-top: 4px;
     font-size: 12px;
     color: var(--ink-muted);
+  }
+  .pop__label :global(svg) {
+    vertical-align: -2px;
+    margin-right: 6px;
+  }
+  .pop__levels {
+    padding: 2px 8px 6px;
   }
   .pop__skills {
     max-height: 220px;

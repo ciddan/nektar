@@ -21,7 +21,7 @@ const KEEP: f64 = 0.25;
 /// About this many characters to a token, where the model hasn't counted.
 const CHARS_PER_TOKEN: usize = 3;
 /// About what a picture takes, where the model hasn't counted.
-const IMAGE_TOKENS: u64 = 768;
+pub(super) const IMAGE_TOKENS: u64 = 768;
 
 /// How full a conversation leaves a model's context, for the page's meter.
 #[derive(Debug, PartialEq, Serialize, TS)]
@@ -119,8 +119,15 @@ pub fn tokens_used(messages: &[Message], end: usize, system: &str, pictures: boo
             .unwrap_or_else(|| guess_message(m, pictures));
         return prompt + out + guess_messages(&shown[k + 1..], pictures);
     }
-    let summary = shown.get(from).map_or("", |m| field_text(m, "summary"));
-    guess_tokens(&format!("{system}{summary}")) + guess_messages(&shown[from..], pictures)
+    guessed(shown, system, pictures)
+}
+
+/// A guess at the tokens sending `messages` takes, with the system prompt `system`, from their
+/// text alone: the model's own counts aren't used.
+pub fn guessed(messages: &[Message], system: &str, pictures: bool) -> u64 {
+    let from = sent_from(messages);
+    let summary = messages.get(from).map_or("", |m| field_text(m, "summary"));
+    guess_tokens(&format!("{system}{summary}")) + guess_messages(&messages[from..], pictures)
 }
 
 /// The last question before `end`: a turn's own, which is always kept.
