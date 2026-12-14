@@ -1,5 +1,5 @@
 // A draft per chat, kept by the server until it is sent (plans/drafts.md).
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
@@ -135,8 +135,7 @@ test('deleting a chat asks first: Cancel and Escape keep it', async ({ page, app
   const alpha = await listed(page, 'Alpha')
   const asking = page.getByRole('group', { name: 'Delete Alpha?' })
 
-  await alpha.hover()
-  await alpha.getByTitle('Delete').click()
+  await askToDelete(page, alpha)
   await expect(asking).toContainText('Delete this chat?')
   // Cancel has the focus: Enter on a misclick keeps the chat
   await expect(asking.getByRole('button', { name: 'Cancel' })).toBeFocused()
@@ -144,15 +143,13 @@ test('deleting a chat asks first: Cancel and Escape keep it', async ({ page, app
   await expect(asking).toHaveCount(0)
   await expect(alpha).toBeVisible()
 
-  await alpha.hover()
-  await alpha.getByTitle('Delete').click()
+  await askToDelete(page, alpha)
   await page.keyboard.press('Escape')
   await expect(asking).toHaveCount(0)
   await expect(alpha).toBeVisible()
   expect((await savedConversations(app)).map((c) => c.title).toSorted()).toEqual(['Alpha', 'Beta'])
 
-  await alpha.hover()
-  await alpha.getByTitle('Delete').click()
+  await askToDelete(page, alpha)
   await asking.getByRole('button', { name: 'Delete' }).click()
   await expect(alpha).toHaveCount(0)
   await expect
@@ -169,8 +166,7 @@ test('deleting a chat deletes its draft', async ({ page, app }) => {
   await expect.poll(async () => (await savedDraft(app, 'beta'))?.text).toBe('Never sent')
 
   const beta = await listed(page, 'Beta')
-  await beta.hover()
-  await beta.getByTitle('Delete').click()
+  await askToDelete(page, beta)
   await page
     .getByRole('group', { name: 'Delete Beta?' })
     .getByRole('button', { name: 'Delete' })
@@ -180,3 +176,10 @@ test('deleting a chat deletes its draft', async ({ page, app }) => {
   // the new chat it left for doesn't take its text
   await expect(box(page)).toHaveValue('')
 })
+
+/** asks to delete a listed chat, from its ⋯ menu */
+async function askToDelete(page: Page, row: Locator) {
+  await row.hover()
+  await row.getByRole('button', { name: /^More actions for/ }).click()
+  await page.getByRole('menuitem', { name: 'Delete' }).click()
+}

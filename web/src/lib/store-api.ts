@@ -1,5 +1,6 @@
 import { RequestError, request } from './http'
 import type { ConvSummary, Msg, Original, StoredConv } from './convs.svelte'
+import type { Project } from './projects.svelte'
 import type { Prompt } from './prompts.svelte'
 import type { Skill } from './skills.svelte'
 import type { Settings } from './settings.svelte'
@@ -7,6 +8,7 @@ import type { KeptFile } from './server-types'
 
 const conversationPath = (id: string) => '/store/conversations/' + encodeURIComponent(id)
 const promptPath = (id: string) => '/store/prompts/' + encodeURIComponent(id)
+const projectPath = (id: string) => '/store/projects/' + encodeURIComponent(id)
 const draftPath = (id: string) => '/store/drafts/' + encodeURIComponent(id)
 const skillPath = (id: string) => '/store/skills/' + encodeURIComponent(id)
 const messagePath = (id: string, message: string) =>
@@ -50,6 +52,23 @@ export const putReasoningOpen = (id: string, message: string, thinkOpen: boolean
 
 export async function removeConversation(id: string) {
   await write(conversationPath(id), 'DELETE')
+  await forgetKept()
+}
+
+/** Puts a conversation in a project, or with null takes it out of the one it is in. */
+export const putConversationProject = (id: string, project: string | null) =>
+  write(conversationPath(id) + '/project', 'PUT', { project })
+
+export const getProjects = async (): Promise<Project[]> => (await request('/store/projects')).json()
+
+/** Makes a project, at the top of the list, or renames one. */
+export const putProject = (id: string, name: string) => write(projectPath(id), 'PUT', { name })
+
+export const putProjectOrder = (ids: string[]) => write('/store/projects/order', 'PUT', { ids })
+
+/** Deletes a project and every conversation in it. */
+export async function removeProject(id: string) {
+  await write(projectPath(id), 'DELETE')
   await forgetKept()
 }
 

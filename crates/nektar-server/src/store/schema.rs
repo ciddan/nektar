@@ -12,7 +12,7 @@ use super::{Result, Store};
 /// first makes version 1 of an empty database. SQLite's `user_version` holds the version a store
 /// is at, and opening it runs the ones it hasn't had, in one transaction. A migration, once
 /// released, is never changed: a new one follows it.
-const MIGRATIONS: [&str; 9] = [
+const MIGRATIONS: [&str; 10] = [
     include_str!("../../migrations/001_initial.sql"),
     include_str!("../../migrations/002_skills.sql"),
     include_str!("../../migrations/003_tree.sql"),
@@ -22,6 +22,7 @@ const MIGRATIONS: [&str; 9] = [
     include_str!("../../migrations/007_queue.sql"),
     include_str!("../../migrations/008_queued_edits.sql"),
     include_str!("../../migrations/009_reasoning.sql"),
+    include_str!("../../migrations/010_projects.sql"),
 ];
 
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -268,5 +269,30 @@ mod tests {
             !fresh.path().join("nektar.db.v2").exists(),
             "a new store has nothing to copy"
         );
+    }
+
+    #[test]
+    fn a_version_9_store_keeps_its_chats_out_of_any_project() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let db = Connection::open(dir.path().join("nektar.db")).unwrap();
+            for migration in &MIGRATIONS[..9] {
+                db.execute_batch(migration).unwrap();
+            }
+            db.execute(
+                "INSERT INTO conversations (id, title, created, updated) VALUES ('c', 'Chat', 1, 1)",
+                [],
+            )
+            .unwrap();
+            db.pragma_update(None, "user_version", 9).unwrap();
+        }
+        let store = Store::open(dir.path()).unwrap();
+        let listed = store.conversations(None).unwrap();
+        assert_eq!(listed[0].title, "Chat");
+        assert_eq!(listed[0].project_id, None);
+        assert!(store.projects().unwrap().is_empty());
+        store.save_project("p", "Garden").unwrap();
+        store.move_conversation("c", Some("p")).unwrap();
+        assert_eq!(store.projects().unwrap()[0].count, 1);
     }
 }

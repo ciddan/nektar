@@ -45,6 +45,7 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
                 .delete(delete_conversation),
         )
         .route("/conversations/{id}/fork", post(fork))
+        .route("/conversations/{id}/project", put(move_conversation))
         .route("/conversations/{id}/read", post(mark_read))
         .route(
             "/conversations/{id}/messages/{message}",
@@ -62,6 +63,9 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
             "/drafts/{id}",
             get(draft).put(save_draft).delete(delete_draft),
         )
+        .route("/projects", get(projects))
+        .route("/projects/order", put(order_projects))
+        .route("/projects/{id}", put(save_project).delete(delete_project))
         .route("/prompts", get(prompts))
         .route("/prompts/{id}", put(save_prompt).delete(delete_prompt))
         .route("/skills", get(skills).post(import_skill))
@@ -299,6 +303,89 @@ async fn delete_conversation(State(app): State<Arc<App>>, Path(id): Path<String>
         .await;
     }
     saved(deleted)
+}
+
+/// Where the page puts a conversation: a project, or with null none.
+#[derive(Deserialize)]
+struct Placed {
+    project: Option<String>,
+}
+
+async fn move_conversation(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    write(&app, request, move |store, placed: Placed| {
+        store.move_conversation(&id, placed.project.as_deref())
+    })
+    .await
+}
+
+async fn projects(State(app): State<Arc<App>>) -> Response {
+    result(app.store.run(Store::projects).await)
+}
+
+#[derive(Deserialize)]
+struct Named {
+    name: String,
+}
+
+async fn save_project(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    write(&app, request, move |store, named: Named| {
+        store.save_project(&id, &named.name)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct Order {
+    ids: Vec<String>,
+}
+
+async fn order_projects(State(app): State<Arc<App>>, request: Request) -> Response {
+    write(&app, request, move |store, order: Order| {
+        store.order_projects(&order.ids)
+    })
+    .await
+}
+
+/// Deletes a project and its conversations, unless a reply is being written in one of them.
+async fn delete_project(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    let chats = {
+        let id = id.clone();
+        app.store
+            .run(move |store| store.project_conversations(&id))
+            .await
+    };
+    match chats {
+        Ok(chats) => {
+            if let Some(conflict) = chats.iter().find_map(|chat| answering(&app, chat)) {
+                return conflict;
+            }
+        }
+        Err(error) => return failure(error),
+    }
+    let deleted = app.store.run(move |store| store.delete_project(&id)).await;
+    match deleted {
+        Ok(chats) => {
+            // and the git repositories cloned for their code, and the packages installed for them
+            let gone = app.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                for chat in &chats {
+                    gone.repos.forget(chat);
+                    gone.packages.forget(chat);
+                }
+            })
+            .await;
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(error) => failure(error),
+    }
 }
 
 async fn save_message(

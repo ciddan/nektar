@@ -41,6 +41,9 @@ API client, or a phone on your tailnet.
 - **Conversations as trees**: edit a question or a reply, ask again and switch between the
   versions, delete one message, or fork a conversation at any message. Export as Markdown or
   JSON, and import the JSON again.
+- **Projects**: folders for chats in the conversation list, in the order you drag them into. A
+  chat goes into one by dragging it there or from its ⋯ menu, and comes out the same way.
+  Deleting a project deletes its chats, after a box you tick.
 - **Replies that outlast the page**: the server writes each reply, so it carries on when the
   window closes or the phone sleeps. A reply whose model goes round in circles, thinking or
   writing the same lines six times in a row, is stopped and says so.

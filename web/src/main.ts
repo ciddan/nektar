@@ -15,6 +15,7 @@ import { mount } from 'svelte'
 import App from './App.svelte'
 
 import { refreshConversations } from './lib/convs.svelte'
+import { loadProjects } from './lib/projects.svelte'
 import { loadPrompts } from './lib/prompts.svelte'
 import { loadSandbox } from './lib/sandbox.svelte'
 import { loadSettings, watchSettings } from './lib/settings.svelte'
@@ -25,6 +26,8 @@ const target = document.getElementById('app')!
 async function start() {
   try {
     await Promise.all([loadSettings(), loadPrompts(), loadSkills(), refreshConversations()])
+    // after the settings, as it drops projects no longer there from the open ones
+    void loadProjects()
     // whether Podman is there, for what the composer takes: not waited for
     void loadSandbox()
   } catch {

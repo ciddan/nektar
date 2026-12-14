@@ -10,6 +10,7 @@ mod builtin_skills;
 mod conversations;
 mod drafts;
 mod files;
+mod projects;
 mod queue;
 mod schema;
 mod skill_export;

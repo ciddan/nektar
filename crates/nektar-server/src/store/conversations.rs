@@ -21,6 +21,11 @@ pub struct Conversation {
     /// how much its model reasons; none: as Settings' default (`reasoning`) says
     #[serde(default)]
     pub reasoning: Option<Effort>,
+    /// the project it is in, if any: kept when it is first saved (a project that isn't there,
+    /// deleted meanwhile, is none), and changed only by [`Store::move_conversation`], so a rename
+    /// from a page that doesn't send it leaves it
+    #[serde(default)]
+    pub project_id: Option<String>,
     /// the last message of the branch shown
     #[serde(default)]
     pub leaf: Option<String>,
@@ -85,6 +90,7 @@ fn conversation(row: &Row<'_>) -> rusqlite::Result<Conversation> {
             .get::<_, Option<String>>(9)?
             .as_deref()
             .and_then(Effort::named),
+        project_id: row.get(10)?,
     })
 }
 
@@ -178,7 +184,8 @@ impl Store {
         let mut stmt = db.prepare(
             "SELECT id, title, created, updated, prompt_id, leaf_id,
                  EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = c.id), unread,
-                 (SELECT COUNT(*) FROM queued AS q WHERE q.conversation_id = c.id), reasoning
+                 (SELECT COUNT(*) FROM queued AS q WHERE q.conversation_id = c.id), reasoning,
+                 project_id
              FROM conversations AS c
              WHERE ?1 IS NULL OR c.title LIKE ?1 ESCAPE '!'
                 OR EXISTS (SELECT 1 FROM messages AS m WHERE m.conversation_id = c.id
@@ -205,7 +212,7 @@ impl Store {
                  EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = conversations.id),
                  unread,
                  (SELECT COUNT(*) FROM queued AS q WHERE q.conversation_id = conversations.id),
-                 reasoning
+                 reasoning, project_id
                  FROM conversations WHERE id = ?1",
                 [id],
                 conversation,
@@ -250,8 +257,9 @@ impl Store {
     /// rename leaves the branch as it is.
     pub fn save_conversation(&self, entry: Conversation, set_leaf: bool) -> Result<()> {
         self.connect()?.execute(
-            "INSERT INTO conversations (id, title, created, updated, prompt_id, leaf_id, reasoning)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?8)
+            "INSERT INTO conversations
+                 (id, title, created, updated, prompt_id, leaf_id, reasoning, project_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?8, (SELECT id FROM projects WHERE id = ?9))
              ON CONFLICT(id) DO UPDATE SET title = excluded.title,
                  updated = MAX(conversations.updated, excluded.updated), prompt_id = excluded.prompt_id,
                  leaf_id = CASE WHEN ?7 THEN excluded.leaf_id ELSE conversations.leaf_id END,
@@ -264,7 +272,8 @@ impl Store {
                 entry.prompt_id,
                 entry.leaf,
                 set_leaf,
-                entry.reasoning.map(Effort::name)
+                entry.reasoning.map(Effort::name),
+                entry.project_id
             ],
         )?;
         Ok(())
@@ -287,8 +296,9 @@ impl Store {
                 }
             }
             db.execute(
-                "INSERT INTO conversations (id, title, created, updated, prompt_id, reasoning)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO conversations
+                     (id, title, created, updated, prompt_id, reasoning, project_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT id FROM projects WHERE id = ?7))
                  ON CONFLICT(id) DO UPDATE SET prompt_id = excluded.prompt_id,
                      reasoning = COALESCE(excluded.reasoning, conversations.reasoning)",
                 params![
@@ -297,7 +307,8 @@ impl Store {
                     entry.created,
                     entry.updated,
                     entry.prompt_id,
-                    entry.reasoning.map(Effort::name)
+                    entry.reasoning.map(Effort::name),
+                    entry.project_id
                 ],
             )?;
         }
@@ -805,7 +816,7 @@ impl Store {
                  EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = conversations.id),
                  unread,
                  (SELECT COUNT(*) FROM queued AS q WHERE q.conversation_id = conversations.id),
-                 reasoning
+                 reasoning, project_id
                  FROM conversations WHERE id = ?1",
                 [id],
                 conversation,
@@ -843,14 +854,17 @@ impl Store {
             updated: now,
             prompt_id: source.prompt_id,
             reasoning: source.reasoning,
+            // beside its original
+            project_id: source.project_id,
             leaf: kept.last().map(|m| m.id.clone()),
             draft: false,
             unread: false,
             queued: 0,
         };
         tx.execute(
-            "INSERT INTO conversations (id, title, created, updated, prompt_id, leaf_id, reasoning)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO conversations
+                 (id, title, created, updated, prompt_id, leaf_id, reasoning, project_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 copy.id,
                 copy.title,
@@ -858,7 +872,8 @@ impl Store {
                 copy.updated,
                 copy.prompt_id,
                 copy.leaf,
-                copy.reasoning.map(Effort::name)
+                copy.reasoning.map(Effort::name),
+                copy.project_id
             ],
         )?;
         for message in &kept {
@@ -889,14 +904,21 @@ impl Store {
     pub fn delete_conversation(&self, id: &str) -> Result<()> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let old_images = Self::message_attachments(&tx, id, None)?;
-        tx.execute("DELETE FROM conversations WHERE id = ?1", [id])?;
-        // its draft's pictures are left for the sweep, as an unsent upload is
-        tx.execute("DELETE FROM drafts WHERE conversation_id = ?1", [id])?;
+        let old_images = Self::delete_in(&tx, id)?;
         Self::queue_unused_files(&tx, &old_images)?;
         tx.commit()?;
         self.remove_files(&mut db);
         Ok(())
+    }
+
+    /// Deletes a conversation within `tx`, its messages and draft with it. Answers the pictures
+    /// its messages named, for the caller to queue once nothing else it deletes names them.
+    pub(super) fn delete_in(tx: &Connection, id: &str) -> Result<Vec<String>> {
+        let old_images = Self::message_attachments(tx, id, None)?;
+        tx.execute("DELETE FROM conversations WHERE id = ?1", [id])?;
+        // its draft's pictures are left for the sweep, as an unsent upload is
+        tx.execute("DELETE FROM drafts WHERE conversation_id = ?1", [id])?;
+        Ok(old_images)
     }
 
     /// Marks a conversation changed, or answers that there is none.
@@ -957,6 +979,7 @@ pub(super) mod tests {
             updated: 1,
             prompt_id: None,
             reasoning: None,
+            project_id: None,
             leaf: None,
             draft: false,
             unread: false,

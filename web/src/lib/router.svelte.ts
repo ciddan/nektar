@@ -45,9 +45,9 @@ export function closeSection() {
   route.section = null
 }
 
-/** Starts a new chat, and shows it. */
-export function startNewChat() {
-  newConv()
+/** Starts a new chat, and shows it: loose, or in a project from that project's own +. */
+export function startNewChat(projectId: string | null = null) {
+  newConv(projectId)
   go('chat')
 }
 

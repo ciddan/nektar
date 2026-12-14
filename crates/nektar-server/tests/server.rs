@@ -10615,3 +10615,112 @@ async fn the_model_looks_up_comfyui_s_nodes_by_a_search_and_one_by_one() {
     // the node list is asked once, and kept
     assert_eq!(comfy.state.lock().unwrap().info_asks, 1);
 }
+
+#[tokio::test]
+async fn projects_hold_chats_and_deleting_one_waits_for_a_reply_then_takes_its_chats() {
+    let nektar = nektar().await;
+    let put = |path: &'static str, body: Value| call(&nektar, "PUT", path, Some(body), &PAGE);
+    assert_eq!(
+        put("/store/projects/garden", json!({"name": "Garden"}))
+            .await
+            .status,
+        204
+    );
+    assert_eq!(
+        put("/store/projects/thesis", json!({"name": "Thesis"}))
+            .await
+            .status,
+        204
+    );
+    assert_eq!(
+        put("/store/projects/empty", json!({"name": " "}))
+            .await
+            .status,
+        400
+    );
+    // the newest first, until the user puts them in order
+    let listed = call(&nektar, "GET", "/store/projects", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(listed[0]["name"], "Thesis");
+    assert_eq!(
+        put(
+            "/store/projects/order",
+            json!({"ids": ["garden", "thesis"]})
+        )
+        .await
+        .status,
+        204
+    );
+    let listed = call(&nektar, "GET", "/store/projects", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(listed[0]["name"], "Garden");
+    assert_eq!(listed[1]["count"], 0);
+
+    // a chat started in a project is in it; another is moved in, then out
+    nektar.flm.set_delay(Duration::from_millis(40));
+    let mut start = turn_request(
+        "slow",
+        question("q1", None, "Tell me something slow"),
+        "r1",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    start["conversation"]["projectId"] = json!("thesis");
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let loose = json!({"title": "Loose", "created": 1, "updated": 1, "promptId": null});
+    assert_eq!(put("/store/conversations/loose", loose).await.status, 204);
+    let into = |project: Value| {
+        put(
+            "/store/conversations/loose/project",
+            json!({"project": project}),
+        )
+    };
+    assert_eq!(into(json!("thesis")).await.status, 204);
+    assert_eq!(into(json!("nowhere")).await.status, 404);
+    let chats = call(&nektar, "GET", "/store/conversations", None, &PAGE)
+        .await
+        .json();
+    let project_of = |id: &str| {
+        chats
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == id)
+            .unwrap()["projectId"]
+            .clone()
+    };
+    assert_eq!(project_of("slow"), "thesis");
+    assert_eq!(project_of("loose"), "thesis");
+    assert_eq!(into(Value::Null).await.status, 204);
+    assert_eq!(into(json!("thesis")).await.status, 204);
+
+    // while Nektar answers in one of its chats, the project stays
+    let refused = call(&nektar, "DELETE", "/store/projects/thesis", None, &PAGE).await;
+    assert_eq!(refused.status, 409, "{}", refused.text());
+    finished_reply(&nektar, "slow", "r1").await;
+    let deleted = call(&nektar, "DELETE", "/store/projects/thesis", None, &PAGE).await;
+    assert_eq!(deleted.status, 204, "{}", deleted.text());
+    for chat in ["slow", "loose"] {
+        let gone = call(
+            &nektar,
+            "GET",
+            &format!("/store/conversations/{chat}"),
+            None,
+            &PAGE,
+        )
+        .await;
+        assert_eq!(gone.status, 404, "{chat}");
+    }
+    let listed = call(&nektar, "GET", "/store/projects", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(
+        call(&nektar, "DELETE", "/store/projects/thesis", None, &PAGE)
+            .await
+            .status,
+        404
+    );
+}

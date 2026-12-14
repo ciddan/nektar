@@ -1,11 +1,20 @@
 <script lang="ts">
   import { mascotAct } from './mascot/mascot'
-  import { chat } from './chat.svelte'
-  import { addConversation, deleteConv, openConv, refreshConversations, shownConversations, store, type ConvSummary } from './convs.svelte'
-  import { hasDraft } from './drafts.svelte'
-  import { jobsIn } from './jobs.svelte'
+  import ChatRow from './ChatRow.svelte'
+  import { group } from './chat-list'
+  import {
+    addConversation,
+    refreshConversations,
+    shownConversations,
+    store,
+    type ConvSummary,
+  } from './convs.svelte'
+  import DeleteProject from './DeleteProject.svelte'
   import Icon from './Icon.svelte'
   import { ImportError, importJson } from './import'
+  import { drag } from './list-drag.svelte'
+  import ProjectRow from './ProjectRow.svelte'
+  import { makeProject, moveInto, projects } from './projects.svelte'
   import { go, startNewChat } from './router.svelte'
   import { settings } from './settings.svelte'
 
@@ -13,65 +22,57 @@
 
   let query = $state('')
 
-  const dayStart = () => {
-    const n = new Date()
-    return new Date(n.getFullYear(), n.getMonth(), n.getDate()).getTime()
-  }
-
-  const group = (t: number) => {
-    const today = dayStart()
-    return t >= today ? 'Today' : t >= today - 864e5 ? 'Yesterday' : 'Earlier'
-  }
-
-  const when = (c: ConvSummary) =>
-    group(c.updated) === 'Earlier'
-      ? new Date(c.updated).toLocaleDateString()
-      : new Date(c.updated).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
-
   const list = $derived(shownConversations())
+  /** while searching, every match in one list; else the chats in no project, under the projects */
+  const searching = $derived(!!store.query.trim())
+  const loose = $derived(searching ? list : list.filter((c) => !c.projectId))
   $effect(() => {
     const q = query.trim()
     const timer = setTimeout(() => void refreshConversations(q), 160)
     return () => clearTimeout(timer)
   })
 
-  function open(c: ConvSummary) {
-    if (asking === c.id) return
-    void openConv(c.id)
-    go('chat')
+  /** a project being named, at the top of the list; with `chat`, it goes in once it's made */
+  let naming = $state<{ chat: ConvSummary | null } | null>(null)
+
+  function focusOnShow(node: HTMLElement) {
+    node.focus()
   }
 
-  /** the chat whose row asks whether to delete it: a misclick on × deletes nothing */
-  let asking = $state<string | null>(null)
-
-  function ask(e: Event, c: ConvSummary) {
-    e.stopPropagation()
-    asking = c.id
+  function finishNaming(input: HTMLInputElement, keep: boolean) {
+    if (!naming) return
+    const chat = naming.chat
+    naming = null
+    if (!keep) return
+    const made = makeProject(input.value)
+    if (made && chat) {
+      const from = chat.projectId ?? null
+      moveInto(chat, made.id)
+      showMoved(chat, from)
+    }
   }
 
-  function remove(e: Event, c: ConvSummary) {
-    e.stopPropagation()
-    asking = null
-    deleteConv(c.id)
+  /** "Moved to …", with Undo, for a few seconds after a chat is moved */
+  let moved = $state<{ chat: ConvSummary; from: string | null; to: string } | null>(null)
+  let movedTimer: ReturnType<typeof setTimeout> | undefined
+
+  function showMoved(chat: ConvSummary, from: string | null) {
+    clearTimeout(movedTimer)
+    const to = chat.projectId
+      ? (projects.list.find((p) => p.id === chat.projectId)?.name ?? 'the project')
+      : 'Chats'
+    moved = { chat, from, to }
+    movedTimer = setTimeout(() => (moved = null), 6000)
   }
 
-  function cancel(e: Event) {
-    e.stopPropagation()
-    asking = null
+  function undoMove() {
+    if (!moved) return
+    clearTimeout(movedTimer)
+    moveInto(moved.chat, moved.from)
+    moved = null
   }
 
-  function cancelOnEscape(e: KeyboardEvent) {
-    if (e.key === 'Escape') cancel(e)
-  }
-
-  function focusOnShow(button: HTMLButtonElement) {
-    button.focus()
-  }
-
-  /** a reply is being written in it, so it can't be deleted yet */
-  const answering = (c: ConvSummary) => chat.busy && store.answering?.id === c.id
-  /** something happened in it while it wasn't shown: Nektar looked at a picture it made */
-  const unread = (c: ConvSummary) => !!c.unread && c.id !== store.cur?.id && !answering(c)
+  let deleteDialog = $state<DeleteProject>()
 
   let picker: HTMLInputElement
   let importing = $state(false)
@@ -112,53 +113,92 @@
       <Icon name="search" size="sm" />
       <input placeholder="Search conversations" bind:value={query} />
     </label>
-    <div>
-      {#each list as c, i (c.id)}
-        {#if i === 0 || group(c.updated) !== group(list[i - 1]!.updated)}
-          <div class="navlabel">{group(c.updated)}</div>
+    {#if !searching}
+      <div class="navlabel">
+        Projects
+        <button
+          class="btn-icon navlabel__btn"
+          title="New project"
+          aria-label="New project"
+          onclick={() => (naming = { chat: null })}><Icon name="plus" size="sm" /></button
+        >
+      </div>
+      {#if naming}
+        <div class="navname">
+          <span class="navname__folder"><Icon name="folder" size="sm" /></span>
+          <input
+            class="navname__input"
+            aria-label="Project name"
+            placeholder="Project name"
+            maxlength="200"
+            use:focusOnShow
+            onkeydown={(event) => {
+              if (event.key === 'Enter') finishNaming(event.currentTarget, true)
+              if (event.key === 'Escape') {
+                event.stopPropagation()
+                finishNaming(event.currentTarget, false)
+              }
+            }}
+            onblur={(event) => finishNaming(event.currentTarget, true)}
+          />
+        </div>
+        <p class="navname__hint">Enter makes it · Esc cancels</p>
+      {/if}
+      <div class="navprojects">
+        {#each projects.list as project, index (project.id)}
+          <ProjectRow
+            {project}
+            {index}
+            onmoved={showMoved}
+            onnewproject={(chat) => (naming = { chat })}
+            onaskdelete={(p) => deleteDialog?.open(p)}
+          />
+        {/each}
+        <div
+          class="navprojects__end"
+          class:on={drag.active &&
+            drag.kind === 'project' &&
+            drag.over === `index:${projects.list.length}`}
+        ></div>
+      </div>
+    {/if}
+    <div
+      class="navloose"
+      class:is-target={drag.active && drag.kind === 'chat' && drag.over === 'loose' && !!drag.from}
+      data-drop={searching ? undefined : 'loose'}
+    >
+      {#if !searching}
+        <div class="navlabel navlabel--chats">
+          Chats
+          {#if drag.active && drag.kind === 'chat' && drag.over === 'loose' && drag.from}
+            <span class="navloose__here">Take out of project</span>
+          {/if}
+        </div>
+      {/if}
+      {#each loose as c, i (c.id)}
+        {#if i === 0 || group(c.updated) !== group(loose[i - 1]!.updated)}
+          <div class="navlabel navlabel--day">{group(c.updated)}</div>
         {/if}
-        {#if asking === c.id && !answering(c)}
-          <div class="navsession navsession--ask" role="group" aria-label="Delete {c.title}?">
-            <span title={c.title}>Delete this chat?</span>
-            <button class="sbtn navask__delete" onclick={(e) => remove(e, c)} onkeydown={cancelOnEscape}
-              >Delete</button
-            >
-            <button class="sbtn" use:focusOnShow onclick={cancel} onkeydown={cancelOnEscape}>Cancel</button>
-          </div>
-        {:else}
-          <div
-            class="navsession"
-            class:is-current={c.id === store.cur?.id}
-            class:is-unread={unread(c)}
-            role="button"
-            tabindex="0"
-            onclick={() => open(c)}
-            onkeydown={(e) => e.key === 'Enter' && open(c)}
-          >
-            <span>{c.title}</span>
-            {#if hasDraft(c)}<em class="navdraft" title="A message written here, not sent yet">Draft</em>{/if}
-            {#if c.queued}<em class="navdraft" title="Messages waiting to be sent here">Queued {c.queued}</em>{/if}
-            {#if jobsIn(c.id).some((j) => !j.landed)}
-              <span class="nav-making" title="A picture is being made in this chat"
-                ><Icon name="image" size="xs" /></span
-              >
-            {/if}
-            {#if unread(c)}
-              <i class="nav-unread" title="Something new in this chat"></i>
-            {/if}
-            <small>{when(c)}</small>
-            {#if answering(c)}
-              <i class="nav-answering" title="Nektar is answering in this chat"></i>
-            {:else if c.id !== store.cur?.id || store.cur.messages.length || store.convs.some((entry) => entry.id === c.id)}
-              <button class="convdel" title="Delete" onclick={(e) => ask(e, c)}>×</button>
-            {/if}
-          </div>
-        {/if}
+        <ChatRow {c} onmoved={showMoved} onnewproject={(chat) => (naming = { chat })} />
       {:else}
-        <div class="navlabel">No conversations</div>
+        <div class="navlabel navlabel--day">
+          {searching ? 'No conversations' : list.length ? 'Every chat is in a project' : 'No conversations'}
+        </div>
       {/each}
     </div>
+    {#if moved}
+      <div class="navmoved" role="status">
+        <span>Moved to <b>{moved.to}</b></span>
+        <button class="navmoved__undo" onclick={undoMove}>Undo</button>
+      </div>
+    {/if}
   </div>
+  {#if drag.active}
+    <div class="navghost" style:left="{drag.x + 14}px" style:top="{drag.y + 6}px" aria-hidden="true">
+      <Icon name={drag.kind === 'project' ? 'folder' : 'chatb'} size="xs" />{drag.title}
+    </div>
+  {/if}
+  <DeleteProject bind:this={deleteDialog} />
   <div class="nav__foot">
     {#if importError}<p class="notice import-error" role="alert">{importError}</p>{/if}
     <input
@@ -251,120 +291,140 @@
     color: var(--ink-muted);
     white-space: nowrap;
   }
-  .navsession {
-    position: relative;
+  /* the + beside "Projects", and the name of a project being made */
+  .navlabel__btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+  }
+  .navname {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 40px;
+    padding: 0 2px 0 22px;
+  }
+  .navname__folder {
+    display: inline-flex;
+    color: var(--accent-text);
+  }
+  .navname__input {
+    flex: 1;
+    min-width: 0;
+    height: 34px;
+    padding: 0 8px;
+    border: 1.5px solid var(--accent);
+    border-radius: 9px;
+    outline: 0;
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-size: 13.5px;
+  }
+  .navname__hint {
+    margin: 0;
+    padding: 0 10px 6px 45px;
+    color: var(--ink-muted);
+    font-size: 11.5px;
+  }
+  .navprojects {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  /* where a project dragged below the last one lands */
+  .navprojects__end {
+    height: 2px;
+    margin: 0 6px;
+    border-radius: 1px;
+  }
+  .navprojects__end.on {
+    background: var(--accent);
+  }
+  .navlabel--chats {
+    margin-top: 6px;
+  }
+  .navlabel--day {
+    padding-top: 6px;
+    font-weight: 500;
+  }
+  /* the chats in no project: a chat dragged out of one lands here */
+  .navloose {
+    border-radius: 12px;
+    padding-bottom: 4px;
+  }
+  .navloose.is-target {
+    background: var(--accent-tint);
+    box-shadow: inset 0 0 0 1.5px var(--accent);
+  }
+  .navloose.is-target .navlabel--chats {
+    color: var(--accent-text);
+  }
+  .navloose__here {
+    padding-right: 8px;
+    font-size: 11.5px;
+    font-weight: 700;
+  }
+  /* "Moved to …", with Undo */
+  .navmoved {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    margin-top: auto;
     display: flex;
     align-items: center;
     gap: 10px;
-    height: 36px;
-    padding: 0 10px;
-    border-radius: 10px;
-    font-size: 13.5px;
+    padding: 8px 8px 8px 12px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface-2);
+    box-shadow: var(--sh-pop);
     color: var(--ink-soft);
-    cursor: pointer;
-    white-space: nowrap;
+    font-size: 13px;
   }
-  .navsession:hover {
-    background: var(--surface-2);
-  }
-  .navsession.is-current {
-    background: var(--surface-2);
-    color: var(--ink);
-    font-weight: 600;
-  }
-  .navsession span:first-child {
+  .navmoved span {
     flex: 1;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .navsession small {
-    color: var(--ink-muted);
-    font-size: 11.5px;
-  }
-  .navsession.is-unread > span:first-child {
+  .navmoved b {
     color: var(--ink);
-    font-weight: 600;
   }
-  /* a picture being made in the background, and something new: beside the time */
-  .nav-making {
-    display: inline-flex;
-    color: var(--accent-text);
-  }
-  .nav-unread {
-    flex: none;
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--accent);
-  }
-  /* a chat with a message written and not sent, as messaging apps mark one */
-  .navdraft {
-    color: var(--accent-text);
-    font-size: 11.5px;
-    font-style: normal;
-    font-weight: 600;
-  }
-  .navsession:hover small {
-    visibility: hidden;
-  }
-  .convdel {
-    display: none;
-    position: absolute;
-    right: 6px;
-    top: 50%;
-    transform: translateY(-50%);
-    width: 22px;
-    height: 22px;
+  .navmoved__undo {
     border: 0;
-    border-radius: 6px;
-    background: var(--surface-3);
-    color: var(--ink-muted);
+    border-radius: 8px;
+    padding: 4px 8px;
+    background: transparent;
+    color: var(--accent-text);
+    font-weight: 700;
     cursor: pointer;
-    font-size: 15px;
-    line-height: 1;
   }
-  .navsession:hover .convdel {
-    display: block;
+  .navmoved__undo:hover {
+    background: var(--surface-3);
   }
-  /* a chat asking whether to delete it, in its own row */
-  .navsession--ask {
-    gap: 6px;
-    padding-right: 6px;
-    background: var(--surface-2);
-    cursor: default;
-  }
-  .navsession--ask span {
-    font-size: 12.5px;
-  }
-  .navsession--ask .sbtn {
-    height: 26px;
-    padding: 0 9px;
-    font-size: 12px;
-  }
-  .navask__delete {
-    color: var(--del);
-  }
-  .nav-answering {
-    position: absolute;
-    right: 10px;
-    top: 50%;
-    width: 7px;
-    height: 7px;
-    margin-top: -3.5px;
-    border-radius: 50%;
-    background: var(--accent);
-    animation: answering 1.2s ease-in-out infinite;
-  }
-  @keyframes answering {
-    50% {
-      opacity: 0.3;
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .nav-answering {
-      animation: none;
-    }
+  /* what's being dragged, under the pointer */
+  .navghost {
+    position: fixed;
+    z-index: 60;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 240px;
+    height: 34px;
+    padding: 0 12px;
+    border-radius: 10px;
+    background: var(--surface-3);
+    box-shadow: var(--sh-pop);
+    color: var(--ink);
+    font-size: 13.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
+    transform: rotate(-1.5deg);
   }
   .nav__foot {
     flex: none;

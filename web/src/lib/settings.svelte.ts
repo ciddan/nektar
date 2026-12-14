@@ -45,6 +45,8 @@ export interface Settings {
   filesRail: boolean
   /** the order of the chat's files, in the rail and on a phone's sheet */
   filesOrder: Order
+  /** the projects shown open in the conversation list, by id (projects.svelte.ts) */
+  openProjects: string[]
 }
 
 /** the bounds of the code limits, as the server keeps them (CodeLimits in turns/tools/code.rs) */
@@ -77,6 +79,7 @@ const DEFAULTS: Settings = {
   autoCompact: true,
   filesRail: false,
   filesOrder: 'newest',
+  openProjects: [],
 }
 
 export const settings: Settings = $state({ ...DEFAULTS })
@@ -97,6 +100,9 @@ export async function loadSettings() {
       : [],
     skillsOff: Array.isArray(stored.skillsOff)
       ? stored.skillsOff.filter((id): id is string => typeof id === 'string')
+      : [],
+    openProjects: Array.isArray(stored.openProjects)
+      ? stored.openProjects.filter((id): id is string => typeof id === 'string')
       : [],
     codeRuns: within(stored.codeRuns, CODE_RUNS),
     codeOutput: within(stored.codeOutput, CODE_OUTPUT),

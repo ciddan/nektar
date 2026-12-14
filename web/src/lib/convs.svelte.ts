@@ -20,6 +20,7 @@ import {
   markRead,
   postFork,
   putConversation,
+  putConversationProject,
   putMessage,
   putReasoningOpen,
   removeConversation,
@@ -138,6 +139,8 @@ export interface ConvSummary {
   promptId: string | null
   /** how much its model reasons; none kept: the default for new chats in Settings */
   reasoning?: Reasoning | null
+  /** the project it is in (projects.svelte.ts), if any */
+  projectId?: string | null
   /** in the server's list: whether it has a draft (drafts.svelte.ts) */
   draft?: boolean
   /** in the server's list: something happened in it while no page showed it */
@@ -227,6 +230,7 @@ export const summaryOf = ({
   updated,
   promptId,
   reasoning,
+  projectId,
 }: Conv): ConvSummary => ({
   id,
   title,
@@ -234,6 +238,7 @@ export const summaryOf = ({
   updated,
   promptId,
   reasoning: reasoning ?? null,
+  projectId: projectId ?? null,
 })
 
 /** With its shown branch: sent only when that changes, as the server moves it while it writes a
@@ -286,7 +291,8 @@ export async function refreshConversations(query = store.query) {
   }
 }
 
-export function newConv(): Conv {
+/** A new chat, shown: in project `projectId`, or in none. */
+export function newConv(projectId: string | null = null): Conv {
   openRequest++ // one being opened isn't wanted any more
   store.loading = false
   const now = Date.now()
@@ -299,6 +305,7 @@ export function newConv(): Conv {
     branches: [],
     promptId: findPrompt(settings.promptId)?.id ?? null,
     reasoning: settings.reasoning,
+    projectId,
   }
   return store.cur
 }
@@ -399,6 +406,23 @@ export function renameConversation(title: string, conv = store.cur) {
   saveSummary(conv)
 }
 
+/** Renames a conversation from the list, open or not. */
+export function renameListed(id: string, title: string) {
+  const name = title.trim()
+  if (!name) return
+  if (store.cur?.id === id && store.cur.messages.length) return renameConversation(name)
+  const copies = copiesOf(id)
+  const listed = store.convs.find((c) => c.id === id)
+  if (!listed || copies.every((c) => c.title === name)) return
+  for (const copy of copies) copy.title = name
+  const { created, updated, promptId, reasoning, projectId } = listed
+  const summary = { id, title: name, created, updated, promptId, reasoning, projectId }
+  queueWrite(queueKey(id), {
+    label: 'the conversation’s name',
+    run: () => putConversation(summary),
+  })
+}
+
 /** Takes the server's copies of conversations it changed, not this page: files deleted from them
  * (files.svelte.ts). Their writes from here are done first (`whenSaved`). */
 export async function reloadConversations(ids: string[]) {
@@ -431,6 +455,54 @@ export function deleteConv(id: string) {
     },
     { replace: true },
   )
+}
+
+/** The writes to projects go one after another; a chat moved into one waits for it to be made. */
+export const PROJECTS_QUEUE = 'projects'
+
+/** Every copy of the conversation this page has: listed, open, being answered, being saved. */
+const copiesOf = (id: string): ConvSummary[] =>
+  [store.cur, store.answering, pending.get(id), ...store.convs].filter(
+    (c): c is ConvSummary => c?.id === id,
+  )
+
+/** Puts a conversation in a project, or with null takes it out of its project. A new chat with
+ * nothing in it yet is only changed here: its first turn saves it where it is. */
+export function moveConversation(id: string, projectId: string | null) {
+  const copies = copiesOf(id)
+  if (!copies.length || copies.every((c) => (c.projectId ?? null) === projectId)) return
+  for (const copy of copies) copy.projectId = projectId
+  const saved = store.convs.some((c) => c.id === id) || pending.has(id)
+  if (!saved && store.cur?.id === id && !store.cur.messages.length) return
+  queueWrite(queueKey(id), {
+    label: 'the chat’s project',
+    async run() {
+      await afterWrites(PROJECTS_QUEUE)
+      await putConversationProject(id, projectId)
+    },
+  })
+}
+
+/** Deletes conversations here at once, as `deleteConv` does, and then on the server with
+ * `remove`, once their writes still on the way are done: deleting a project deletes its chats. */
+export function deleteConversations(ids: string[], remove: () => Promise<void>) {
+  for (const id of ids) {
+    deleting.add(id)
+    pending.delete(id)
+    writing.delete(id)
+    forgetDraft(id)
+  }
+  store.convs = store.convs.filter((c) => !ids.includes(c.id))
+  if (store.cur && ids.includes(store.cur.id)) newConv()
+  queueWrite(PROJECTS_QUEUE, {
+    label: 'the project deletion',
+    async run() {
+      await Promise.all(ids.map((id) => afterWrites(queueKey(id))))
+      await remove()
+      await refreshConversations()
+      for (const id of ids) deleting.delete(id)
+    },
+  })
 }
 
 /** Titles a new conversation after what started it. */
@@ -574,6 +646,8 @@ export function forkConversation(conv: Conv, m: Msg, mode: 'to' | 'from', summar
     updated: now,
     promptId: conv.promptId,
     reasoning: conv.reasoning ?? null,
+    // beside its original, as the server puts it
+    projectId: conv.projectId ?? null,
     messages: kept,
     branches: [],
   }

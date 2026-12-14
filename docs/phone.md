@@ -13,7 +13,8 @@ this machine; under any other name it is refused, as before.
 On a phone, the page installs as an app: in Chrome on Android, the menu's **Add to Home
 screen**, then **Install**. It opens in a window of its own, with the hummingbird as its icon.
 At a phone's width, the conversation list covers the page while it's open, and Enter makes a
-new line: the arrow button sends. The chats are the server's: those on the desktop machine, not
+new line: the arrow button sends. A chat or project shows its ⋯ there all the time, and a long
+press opens the same menu. The chats are the server's: those on the desktop machine, not
 the laptop's.
 
 `deploy/` has what the desktop machine needs, for `nektar.ciddan.dev` and ComfyUI at

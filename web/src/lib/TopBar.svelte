@@ -13,6 +13,7 @@
   import { filesRailShown, openChatFileCount, toggleFilesRail } from './files-rail.svelte'
   import FilesSheet from './FilesSheet.svelte'
   import Icon from './Icon.svelte'
+  import { projectOf } from './projects.svelte'
   import ModelMenu from './ModelMenu.svelte'
   import PromptPicker from './PromptPicker.svelte'
   import { route } from './router.svelte'
@@ -31,6 +32,8 @@
 
   // a conversation with something in it can be renamed and exported
   const conv = $derived(route.view === 'chat' && store.cur?.messages.length ? store.cur : null)
+  /** the project the open chat is in, named before its title */
+  const project = $derived(projectOf(conv))
 
   const TITLES = { chat: '', files: 'Files', prompts: 'Prompts', skills: 'Skills', models: 'Models', monitor: 'Monitor', settings: 'Settings' }
   const title = $derived(route.view === 'chat' ? (store.cur?.title ?? 'New chat') : TITLES[route.view])
@@ -109,6 +112,12 @@
     {/if}
   {:else}
     <span class="top__brand">Nektar</span><span class="top__sep"></span>
+  {/if}
+  {#if conv && project && !viewport.narrow}
+    <span class="top__project" title="In the project {project.name}"
+      ><Icon name="folder" size="sm" /><span>{project.name}</span><span aria-hidden="true">/</span
+      ></span
+    >
   {/if}
   {#if conv}
     <ConversationTitle {title} />
@@ -215,6 +224,23 @@
     overflow: hidden;
     text-overflow: ellipsis;
     min-width: 0;
+  }
+  /* the open chat's project, before its title */
+  .top__project {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 30%;
+    color: var(--ink-muted);
+    font-size: 14px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .top__project span:first-of-type {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .top__spacer {
     flex: 1;

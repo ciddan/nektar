@@ -60,7 +60,11 @@ test('another chat can be read while a reply is written, and the reply goes on i
   // the chat being answered is marked, and can't be deleted until the reply is saved
   const answered = page.locator('.navsession', { hasText: 'a slow one' })
   await expect(answered.getByTitle('Nektar is answering in this chat')).toBeVisible()
-  await expect(answered.getByTitle('Delete')).toHaveCount(0)
+  await answered.hover()
+  await answered.getByRole('button', { name: /^More actions for/ }).click()
+  await expect(page.getByRole('menuitem', { name: 'Rename' })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: 'Delete' })).toHaveCount(0)
+  await page.keyboard.press('Escape')
   await page.locator('.navsession', { hasText: 'An older chat' }).click()
   await expect(page.locator('.msg-user')).toHaveText('Earlier message')
   await expect(page.locator('.msg-asst')).toHaveCount(0)
