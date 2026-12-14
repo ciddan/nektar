@@ -25,12 +25,13 @@
   /** the picture shown large, by its place among them */
   let enlarged = $state<number | null>(null)
 
-  const ICONS = { you: 'upload', code: 'term', comfyui: 'spark2', background: 'timer' }
   function groupIcon(group: FileGroup) {
     const label = groupLabel(group)
-    if (label === 'You') return ICONS.you
-    if (label === 'Code') return ICONS.code
-    return label === 'Made in the background' ? ICONS.background : ICONS.comfyui
+    if (label === 'You') return 'upload'
+    if (label === 'Made in the background') return 'timer'
+    const origins = group.files.map((file) => file.origin)
+    if (origins.some((origin) => origin === 'comfyui' || origin === 'background')) return 'spark2'
+    return origins.includes('code') ? 'term' : 'download'
   }
 
   /** when a message was saved: the time of day, and the day too when it isn't today */
@@ -113,7 +114,10 @@
                 ><img use:storedPreview={file.hash} alt={name} /></button
               >
             {:else if file.file}
-              <button class="tile__open tile__open--file" title="Save {name}" onclick={() => saveOriginal(file.file!)}
+              <button
+                class="tile__open tile__open--file"
+                title={file.file.url ? `Save ${name}, downloaded from ${file.file.url}` : `Save ${name}`}
+                onclick={() => saveOriginal(file.file!)}
                 ><b>{fileTag(file.file)}</b><small>{name}</small></button
               >
             {/if}

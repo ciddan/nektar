@@ -22,11 +22,17 @@
 //! machine's own services or its network. The check happens in the resolver the connection
 //! uses, so a name can't answer a public address to the check and this machine to the
 //! connection (DNS rebinding).
+//!
+//! A file is downloaded for the sandbox's code the same way, past the same check
+//! ([`WebSearch::download`]): the server fetches it, and the sandbox, which has no network, only
+//! reads it.
 
 mod guard;
 mod page_text;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -35,6 +41,8 @@ use parking_lot::Mutex;
 use reqwest::{StatusCode, redirect};
 use scraper::{Html, Selector};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::io::AsyncWriteExt;
 use url::Url;
 
 use self::guard::{PublicResolver, check_literal_address, check_public_url};
@@ -130,17 +138,26 @@ pub struct WebSearch {
     cache: Mutex<HashMap<(String, usize), (Instant, Value)>>,
     /// for the search engines
     client: reqwest::Client,
-    /// for the pages the model opens: public addresses only
+    /// for the pages the model opens and the files it downloads: public addresses only
     pages: reqwest::Client,
+    /// the names `pages` reaches at an address of the tests' own, past the check
+    resolved: HashSet<String>,
 }
 
 impl WebSearch {
-    pub fn new(searx: String, duckduckgo: Vec<String>) -> Self {
+    /// Search with SearXNG at `searx`, else DuckDuckGo's `duckduckgo` pages. `resolve` names
+    /// the pages and files to fetch may be at past the public-address check, each at an address
+    /// of its own: only the tests' stand-ins, never anything a user sets.
+    pub fn new(searx: String, duckduckgo: Vec<String>, resolve: &[(String, SocketAddr)]) -> Self {
         let client = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .build()
             .expect("an HTTP client");
-        let pages = reqwest::Client::builder()
+        let mut pages = reqwest::Client::builder();
+        for (name, address) in resolve {
+            pages = pages.resolve(name, *address);
+        }
+        let pages = pages
             .user_agent(USER_AGENT)
             .dns_resolver(Arc::new(PublicResolver))
             .redirect(redirect::Policy::custom(|attempt| {
@@ -166,6 +183,15 @@ impl WebSearch {
             cache: Mutex::default(),
             client,
             pages,
+            resolved: resolve.iter().map(|(name, _)| name.clone()).collect(),
+        }
+    }
+
+    /// Whether `url` may be fetched: a public address, or a name of the tests' own.
+    async fn check(&self, url: &Url) -> Result<(), WebError> {
+        match url.host_str() {
+            Some(name) if self.resolved.contains(name) => Ok(()),
+            _ => check_public_url(url).await,
         }
     }
 
@@ -559,7 +585,7 @@ impl WebSearch {
     pub async fn page(&self, address: &str, max: i64) -> Result<Value, WebError> {
         let url = Url::parse(address)
             .map_err(|_| WebError::BadRequest("http and https links only".into()))?;
-        check_public_url(&url).await?;
+        self.check(&url).await?;
         let max = max.clamp(200, 20_000) as usize;
 
         let response = self
@@ -608,6 +634,148 @@ impl WebSearch {
             "chars": chars,
         }))
     }
+
+    /// Downloads the file at `address` into a temporary file in `folder`, for the sandbox's
+    /// code: public addresses only, as [`page`](Self::page) opens, with no cookies or
+    /// credentials. Gives up past `max_bytes`, or after `time`.
+    pub async fn download(
+        &self,
+        address: &str,
+        folder: &Path,
+        max_bytes: u64,
+        time: Duration,
+    ) -> Result<Downloaded, WebError> {
+        let url = Url::parse(address.trim())
+            .ok()
+            .filter(|url| is_web_address(url.as_str()))
+            .ok_or_else(|| WebError::BadRequest("http and https links only".into()))?;
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(WebError::BadRequest(
+                "a link with a user name or password in it".into(),
+            ));
+        }
+        self.check(&url).await?;
+        let failed = |error: reqwest::Error| {
+            if error.is_timeout() {
+                timed_out(time)
+            } else {
+                WebError::Failed(why_not(&error))
+            }
+        };
+        let fetch = async {
+            let response = self
+                .pages
+                .get(url)
+                .header("Accept", "*/*")
+                .timeout(time)
+                .send()
+                .await
+                .map_err(failed)?;
+            let status = response.status();
+            if !status.is_success() {
+                return Err(WebError::Failed(format!("the server answered {status}")));
+            }
+            if response.content_length().is_some_and(|n| n > max_bytes) {
+                return Err(too_large(max_bytes));
+            }
+            let header = |name: &str| {
+                response
+                    .headers()
+                    .get(name)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            let content_type = header("content-type");
+            let disposition = header("content-disposition");
+            let final_url = response.url().to_string();
+
+            let file = tempfile::NamedTempFile::new_in(folder).map_err(WebError::failed)?;
+            let mut out = tokio::fs::File::from_std(file.reopen().map_err(WebError::failed)?);
+            let mut hash = Sha256::new();
+            let mut size = 0u64;
+            let mut head = Vec::new();
+            let mut stream = response.bytes_stream();
+            while let Some(piece) = stream.next().await {
+                let piece = piece.map_err(failed)?;
+                size += piece.len() as u64;
+                if size > max_bytes {
+                    return Err(too_large(max_bytes));
+                }
+                if head.len() < HEAD_BYTES {
+                    let wanted = (HEAD_BYTES - head.len()).min(piece.len());
+                    head.extend_from_slice(&piece[..wanted]);
+                }
+                hash.update(&piece);
+                out.write_all(&piece).await.map_err(WebError::failed)?;
+            }
+            out.flush().await.map_err(WebError::failed)?;
+            out.sync_all().await.map_err(WebError::failed)?;
+            if size == 0 {
+                return Err(WebError::Failed("the file is empty".into()));
+            }
+            Ok(Downloaded {
+                url: final_url,
+                content_type,
+                disposition,
+                size,
+                hash: hex::encode(hash.finalize()),
+                head,
+                file,
+            })
+        };
+        // the request's own timeout covers the body too; this, the time to write it
+        tokio::time::timeout(time + Duration::from_secs(5), fetch)
+            .await
+            .unwrap_or_else(|_| Err(timed_out(time)))
+    }
+}
+
+/// How much of a file's start [`Downloaded`] keeps, to tell its type by.
+pub const HEAD_BYTES: usize = 64;
+
+/// A file downloaded for the sandbox, in a temporary file until it's kept.
+#[derive(Debug)]
+pub struct Downloaded {
+    /// where it came from in the end, after redirects
+    pub url: String,
+    /// its Content-Type, as the server sent it
+    pub content_type: String,
+    /// its Content-Disposition, which may name it
+    pub disposition: String,
+    pub size: u64,
+    /// its SHA-256, as the store keeps it by
+    pub hash: String,
+    /// its first bytes, to tell its type by
+    pub head: Vec<u8>,
+    /// the bytes, gone when this is dropped
+    pub file: tempfile::NamedTempFile,
+}
+
+fn too_large(max_bytes: u64) -> WebError {
+    WebError::Failed(format!(
+        "the file is larger than {}",
+        crate::fetch::limit_text(max_bytes)
+    ))
+}
+
+fn timed_out(time: Duration) -> WebError {
+    WebError::Failed(format!(
+        "it took longer than {}",
+        crate::sandbox::spoken(time)
+    ))
+}
+
+/// Why a request failed, with its causes: reqwest's own error says little beyond "error sending
+/// request".
+fn why_not(error: &reqwest::Error) -> String {
+    let mut why = error.to_string();
+    let mut source = std::error::Error::source(error);
+    while let Some(inner) = source {
+        why = format!("{why}: {inner}");
+        source = inner.source();
+    }
+    why
 }
 
 /// DuckDuckGo's bot check, for the chat and the model: search is off for a while.

@@ -31,6 +31,8 @@ pub enum Phase {
     Cloning,
     /// packages are installed for it
     Installing,
+    /// a file is downloaded for it
+    Downloading,
     /// a workflow makes a picture
     Generating,
     Summarizing,

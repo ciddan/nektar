@@ -5,7 +5,7 @@
   // and chat, and buttons to go to it and to delete it.
   import type { SvelteSet } from 'svelte/reactivity'
   import { fileTag } from './chat-files'
-  import { displayName, originLabel } from './files-list'
+  import { displayName, ORIGIN_ICONS, originLabel } from './files-list'
   import { showInChat } from './files.svelte'
   import Icon from './Icon.svelte'
   import { longPress } from './long-press'
@@ -32,7 +32,6 @@
   } = $props()
 
   const GAP = 8
-  const ICONS = { uploaded: 'upload', code: 'term', comfyui: 'spark2' }
 
   let width = $state(0)
   const columns = $derived(columnCount(width, TILE_WIDTH[settings.filesTile], GAP))
@@ -90,7 +89,7 @@
                 />
               {/if}
               <div class="tile__about">
-                <span class="tile__name"><Icon name={ICONS[file.origin]} size="xs" />{name}</span>
+                <span class="tile__name"><Icon name={ORIGIN_ICONS[file.origin]} size="xs" />{name}</span>
                 {#if chat}<span class="tile__chat">{chat.title}{file.chats.length > 1 ? ` +${file.chats.length - 1}` : ''}</span>{/if}
               </div>
               <div class="tile__actions">

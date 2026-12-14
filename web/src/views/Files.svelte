@@ -10,6 +10,7 @@
     chatsOf,
     displayName,
     filterCounts,
+    ORIGIN_ICONS,
     originLabel,
     shownFiles,
     totalSize,
@@ -25,7 +26,7 @@
   import type { KeptFile } from '../lib/server-types'
   import { settings } from '../lib/settings.svelte'
   import { storedPreview } from '../lib/stored-image'
-  import { byteSize } from '../lib/util'
+  import { byteSize, host, webUrl } from '../lib/util'
 
   void loadFiles()
 
@@ -39,8 +40,8 @@
     { value: 'all', label: 'All' },
     { value: 'uploaded', label: 'Uploaded' },
     { value: 'generated', label: 'Generated' },
+    { value: 'downloaded', label: 'Downloaded' },
   ]
-  const ICONS = { uploaded: 'upload', code: 'term', comfyui: 'spark2' }
 
   // ---- selecting several
 
@@ -138,7 +139,7 @@
         <Icon name="search" size="sm" />
         <input type="search" aria-label="Search files and chats" placeholder="Search files and chats" bind:value={query} />
       </label>
-      <div class="seg" role="group" aria-label="Show">
+      <div class="seg files-filters" role="group" aria-label="Show">
         {#each FILTERS as f (f.value)}
           <button aria-pressed={filter === f.value} onclick={() => (filter = f.value)}>
             {f.label}<span class="files-count">{counts[f.value]}</span>
@@ -203,6 +204,10 @@
             Nektar made {counts.generated === 1 ? 'is' : 'are'} under Generated.
           </p>
           <button class="sbtn" onclick={() => (filter = 'generated')}>Show generated files</button>
+        {:else if filter === 'downloaded'}
+          <h1 class="h2">Nothing downloaded yet</h1>
+          <p class="sub">Files a reply downloads from the web for its code show up here, from every chat.</p>
+          <button class="sbtn" onclick={() => (filter = 'all')}>Show all files</button>
         {:else}
           <h1 class="h2">Nothing generated yet</h1>
           <p class="sub">Files a reply’s code writes, and pictures ComfyUI makes, show up here, from every chat.</p>
@@ -265,10 +270,17 @@
                     {/if}
                     {#if file.chats.length > 1}<span>· +{plural(file.chats.length - 1, 'more chat')}</span>{/if}
                     {#if file.background}<span>· in the background</span>{/if}
+                    {#if file.url}
+                      <span
+                        >· from <a class="file-row__from" href={webUrl(file.url)} target="_blank" rel="noopener noreferrer" title={file.url}
+                          >{host(file.url) || file.url}</a
+                        ></span
+                      >
+                    {/if}
                   </span>
                 </span>
-                <span class="file-row__origin is-{file.origin}" title={originLabel(file)}
-                  ><Icon name={ICONS[file.origin]} size="xs" /><span class="file-row__origin-text">{originLabel(file)}</span></span
+                <span class="file-row__origin is-{file.origin}" title={file.url ? `Downloaded from ${file.url}` : originLabel(file)}
+                  ><Icon name={ORIGIN_ICONS[file.origin]} size="xs" /><span class="file-row__origin-text">{originLabel(file)}</span></span
                 >
                 <span class="file-row__size">{byteSize(file.size)}</span>
                 <span class="file-row__time">{time(file.created)}</span>
@@ -351,8 +363,10 @@
     gap: 10px;
     flex-wrap: wrap;
   }
+  /* narrower before the tools wrap: the four filters and Select fit beside it */
   .files-search {
-    flex: 0 1 300px;
+    flex: 1 1 180px;
+    max-width: 300px;
     min-width: 180px;
     margin: 0;
   }
@@ -485,8 +499,13 @@
     color: var(--accent-text);
   }
   .file-row__name:hover,
-  .file-row__chat:hover {
+  .file-row__chat:hover,
+  .file-row__from:hover {
     text-decoration: underline;
+  }
+  .file-row__from {
+    color: inherit;
+    text-decoration: none;
   }
   .file-row__origin {
     display: inline-flex;
@@ -606,8 +625,13 @@
       justify-content: center;
     }
   }
-  /* a phone: the kind as its icon, the chat's name alone */
+  /* a phone: the four filters two by two, the kind as its icon, the chat's name alone */
   @container (max-width: 460px) {
+    .files-filters {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      width: 100%;
+    }
     .file-row__origin {
       padding: 6px;
     }

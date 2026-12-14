@@ -45,6 +45,14 @@ const itinerary = kept({
   created: at(12),
   chats: [weekend],
 })
+const map = kept({
+  hash: 'map',
+  name: 'kalmar.png',
+  origin: 'downloaded',
+  url: 'https://example.com/kalmar.png',
+  created: at(12),
+  chats: [weekend],
+})
 const all = [dusk, sketch, itinerary]
 
 describe('shownFiles', () => {
@@ -52,6 +60,14 @@ describe('shownFiles', () => {
     expect(shownFiles(all, 'all', '')).toEqual(all)
     expect(shownFiles(all, 'uploaded', '')).toEqual([sketch])
     expect(shownFiles(all, 'generated', '')).toEqual([dusk, itinerary])
+  })
+
+  test('a file downloaded for code is neither uploaded nor generated', () => {
+    const files = [...all, map]
+    expect(shownFiles(files, 'downloaded', '')).toEqual([map])
+    expect(shownFiles(files, 'generated', '')).toEqual([dusk, itinerary])
+    expect(shownFiles(files, 'uploaded', '')).toEqual([sketch])
+    expect(originLabel(map)).toBe('Downloaded')
   })
 
   test("finds a file by its name or its chat's title", () => {
@@ -63,8 +79,14 @@ describe('shownFiles', () => {
 })
 
 test('filterCounts counts what the search finds', () => {
-  expect(filterCounts(all, '')).toEqual({ all: 3, uploaded: 1, generated: 2 })
-  expect(filterCounts(all, 'feeder')).toEqual({ all: 2, uploaded: 1, generated: 1 })
+  expect(filterCounts(all, '')).toEqual({ all: 3, uploaded: 1, generated: 2, downloaded: 0 })
+  expect(filterCounts(all, 'feeder')).toEqual({ all: 2, uploaded: 1, generated: 1, downloaded: 0 })
+  expect(filterCounts([...all, map], 'skåne')).toEqual({
+    all: 2,
+    uploaded: 0,
+    generated: 1,
+    downloaded: 1,
+  })
 })
 
 describe('days', () => {

@@ -5,7 +5,17 @@
   // Settings loads the sandbox's state, and builds it if it's wanted, as it opens.
   import { buildSandbox, codeOn, loadSandbox, sandbox, sandboxState, turnAdvancedTools } from './sandbox.svelte'
   import { hostsFrom, whyNoMatch } from './git-hosts'
-  import { CODE_MEMORY, CODE_OUTPUT, CODE_RUNS, CODE_TIME, settings, within } from './settings.svelte'
+  import {
+    CODE_MEMORY,
+    CODE_OUTPUT,
+    CODE_RUNS,
+    CODE_TIME,
+    DOWNLOAD_MB,
+    DOWNLOAD_TIME,
+    DOWNLOADS,
+    settings,
+    within,
+  } from './settings.svelte'
   import Switch from './Switch.svelte'
 
   const status = $derived(sandbox.status)
@@ -140,6 +150,59 @@
     How often the model may run code before it has to answer, and how much of what each run prints it reads:
     more lets it explore a repository further, and fills its context faster. A run that takes longer is stopped,
     and one that needs more memory fails.
+  </small>
+
+  <div class="grid2">
+    <div class="field">
+      <label for="download-mb">File a download may be <small>MB, up to {DOWNLOAD_MB.most}</small></label>
+      <input
+        id="download-mb"
+        class="input"
+        type="number"
+        min={DOWNLOAD_MB.least}
+        max={DOWNLOAD_MB.most}
+        value={settings.downloadMb}
+        onchange={(e) => {
+          settings.downloadMb = within(e.currentTarget.valueAsNumber, DOWNLOAD_MB)
+          e.currentTarget.value = String(settings.downloadMb)
+        }}
+      />
+    </div>
+    <div class="field">
+      <label for="download-time">Time a download may take <small>seconds, up to {DOWNLOAD_TIME.most}</small></label>
+      <input
+        id="download-time"
+        class="input"
+        type="number"
+        min={DOWNLOAD_TIME.least}
+        max={DOWNLOAD_TIME.most}
+        value={settings.downloadTime}
+        onchange={(e) => {
+          settings.downloadTime = within(e.currentTarget.valueAsNumber, DOWNLOAD_TIME)
+          e.currentTarget.value = String(settings.downloadTime)
+        }}
+      />
+    </div>
+    <div class="field">
+      <label for="downloads">Downloads in one answer <small>up to {DOWNLOADS.most}</small></label>
+      <input
+        id="downloads"
+        class="input"
+        type="number"
+        min={DOWNLOADS.least}
+        max={DOWNLOADS.most}
+        value={settings.downloads}
+        onchange={(e) => {
+          settings.downloads = within(e.currentTarget.valueAsNumber, DOWNLOADS)
+          e.currentTarget.value = String(settings.downloads)
+        }}
+      />
+    </div>
+  </div>
+  <small class="sub">
+    The model can have Nektar download a file from a public web address for its code: a map, a dataset, a PDF. Nektar
+    fetches it, as it opens pages, and the code reads it in the sandbox, which stays offline. It's kept with the
+    chat, and shows on the Files page. A larger file, or one that takes longer, isn't kept.
   </small>
 
   <div class="field">

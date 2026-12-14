@@ -16,7 +16,7 @@ export type TurnKind = "send" | "again" | "continue" | "compact" | "summary" | "
 /**
  * What a turn is doing, as the page shows it.
  */
-export type TurnPhase = "waiting" | "loading" | "reading" | "thinking" | "writing" | "calling" | "searching" | "running" | "cloning" | "installing" | "generating" | "summarizing";
+export type TurnPhase = "waiting" | "loading" | "reading" | "thinking" | "writing" | "calling" | "searching" | "running" | "cloning" | "installing" | "downloading" | "generating" | "summarizing";
 
 /**
  * How a turn's work ended: with one of these.
@@ -195,6 +195,40 @@ size?: number,
 path?: string, };
 
 /**
+ * A file the server downloaded for the model's code. Where it came from in the end, its name,
+ * type and size, and where the code finds it, once it's kept.
+ */
+export type DownloadStep = { 
+/**
+ * the URL as the model gave it
+ */
+url: string, 
+/**
+ * where it came from after redirects
+ */
+finalUrl?: string, 
+/**
+ * as the model asked for it; once kept, as the reply's `files` has it
+ */
+name?: string, mime?: string, 
+/**
+ * in bytes
+ */
+size?: number, 
+/**
+ * the file's hash, which the reply's `files` has
+ */
+hash?: string, 
+/**
+ * where the code finds it
+ */
+path?: string, state: StepState, 
+/**
+ * why it wasn't downloaded
+ */
+err?: string, };
+
+/**
  * A text file of a loaded skill that the model read.
  */
 export type ReadStep = { skill: string, file: string, state: StepState, err?: string, 
@@ -267,7 +301,7 @@ err?: string, };
 /**
  * A step of a reply, as it is kept: one of the kinds below, which `kind` names.
  */
-export type Step = { "kind": "run" } & RunStep | { "kind": "clone" } & CloneStep | { "kind": "install" } & InstallStep | { "kind": "read" } & ReadStep | { "kind": "image" } & ImageStep | { "kind": "compact" } & CompactStep | WebStep;
+export type Step = { "kind": "run" } & RunStep | { "kind": "clone" } & CloneStep | { "kind": "install" } & InstallStep | { "kind": "download" } & DownloadStep | { "kind": "read" } & ReadStep | { "kind": "image" } & ImageStep | { "kind": "compact" } & CompactStep | WebStep;
 
 /**
  * What runs a model. Written as its name in the API (see [`Runner::id`]).
@@ -656,7 +690,7 @@ can_compact: boolean, };
 /**
  * Where a file came from.
  */
-export type FileOrigin = "uploaded" | "code" | "comfyui";
+export type FileOrigin = "uploaded" | "code" | "comfyui" | "downloaded";
 
 /**
  * A chat a file is in, and the first message there that has it.
@@ -692,6 +726,10 @@ picture: boolean,
  * it loads: none for a file Nektar can't read the size of
  */
 width: number | null, height: number | null, origin: FileOrigin, 
+/**
+ * where it was downloaded from, for a file downloaded
+ */
+url?: string, 
 /**
  * ComfyUI made it in the background, after the reply that asked for it
  */

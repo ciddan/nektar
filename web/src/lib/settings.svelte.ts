@@ -42,6 +42,12 @@ export interface Settings {
   codeTime: number
   /** how much memory a run may use, in GB */
   codeMemory: number
+  /** how large a file the model downloads for its code may be, in MB */
+  downloadMb: number
+  /** how long a download may take, in seconds */
+  downloadTime: number
+  /** how many files one answer may download */
+  downloads: number
   /** the skills that come with Nektar the user turned off, by id: they can't be deleted */
   skillsOff: string[]
   /** a turn summarizes the older messages first when the context is too full */
@@ -63,6 +69,11 @@ export const CODE_RUNS = { default: 20, least: 1, most: 1000 }
 export const CODE_OUTPUT = { default: 40_000, least: 1000, most: 65_536 }
 export const CODE_TIME = { default: 300, least: 5, most: 3600 }
 export const CODE_MEMORY = { default: 2, least: 1, most: 32 }
+/** the bounds of the download limits, as the server keeps them (DownloadLimits in
+ * turns/tools/download.rs) */
+export const DOWNLOAD_MB = { default: 50, least: 1, most: 1024 }
+export const DOWNLOAD_TIME = { default: 60, least: 5, most: 600 }
+export const DOWNLOADS = { default: 10, least: 1, most: 100 }
 
 /** A run's time as it's said: "5 minutes", "90 seconds" (sandbox::spoken on the server). */
 export function spokenTime(seconds: number) {
@@ -94,6 +105,9 @@ const DEFAULTS: Settings = {
   codeOutput: CODE_OUTPUT.default,
   codeTime: CODE_TIME.default,
   codeMemory: CODE_MEMORY.default,
+  downloadMb: DOWNLOAD_MB.default,
+  downloadTime: DOWNLOAD_TIME.default,
+  downloads: DOWNLOADS.default,
   skillsOff: [],
   autoCompact: true,
   filesRail: false,
@@ -131,6 +145,9 @@ export async function loadSettings() {
     codeOutput: within(stored.codeOutput, CODE_OUTPUT),
     codeTime: within(stored.codeTime, CODE_TIME),
     codeMemory: within(stored.codeMemory, CODE_MEMORY),
+    downloadMb: within(stored.downloadMb, DOWNLOAD_MB),
+    downloadTime: within(stored.downloadTime, DOWNLOAD_TIME),
+    downloads: within(stored.downloads, DOWNLOADS),
   })
   document.documentElement.dataset.theme = settings.theme
 }

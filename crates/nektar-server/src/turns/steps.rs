@@ -15,6 +15,7 @@ pub enum Step<'a> {
     Run(&'a RunStep),
     Clone(&'a CloneStep),
     Install(&'a InstallStep),
+    Download(&'a DownloadStep),
     Read(&'a ReadStep),
     Image(&'a ImageStep),
     Compact(&'a CompactStep),
@@ -170,6 +171,37 @@ pub struct InstallStep {
     /// where the code finds them
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+}
+
+/// A file the server downloaded for the model's code. Where it came from in the end, its name,
+/// type and size, and where the code finds it, once it's kept.
+#[derive(Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(optional_fields)]
+pub struct DownloadStep {
+    /// the URL as the model gave it
+    pub url: String,
+    /// where it came from after redirects
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub final_url: Option<String>,
+    /// as the model asked for it; once kept, as the reply's `files` has it
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+    /// in bytes
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    /// the file's hash, which the reply's `files` has
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+    /// where the code finds it
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub state: State,
+    /// why it wasn't downloaded
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub err: Option<String>,
 }
 
 /// How a turn made room in the context between its rounds.
@@ -372,6 +404,39 @@ mod tests {
             json!({"kind": "clone", "url": "https://github.com/me/tools", "repo": "me/tools",
                    "ref": "v1", "state": "ok", "path": "/work/in/repos/tools",
                    "commit": "abc1234", "size": 4200})
+        );
+    }
+
+    #[test]
+    fn a_download_step_says_where_the_file_came_from_once_kept() {
+        let mut step = DownloadStep {
+            url: "https://example.com/map".into(),
+            final_url: None,
+            name: None,
+            mime: None,
+            size: None,
+            hash: None,
+            path: None,
+            state: State::Run,
+            err: None,
+        };
+        assert_eq!(
+            kept(Step::Download(&step)),
+            json!({"kind": "download", "url": "https://example.com/map", "state": "run"})
+        );
+        step.state = State::Ok;
+        step.final_url = Some("https://cdn.example.com/map.png".into());
+        step.name = Some("map.png".into());
+        step.mime = Some("image/png".into());
+        step.size = Some(2400);
+        step.hash = Some("abc".into());
+        step.path = Some("/work/in/map.png".into());
+        assert_eq!(
+            kept(Step::Download(&step)),
+            json!({"kind": "download", "url": "https://example.com/map",
+                   "finalUrl": "https://cdn.example.com/map.png", "name": "map.png",
+                   "mime": "image/png", "size": 2400, "hash": "abc",
+                   "path": "/work/in/map.png", "state": "ok"})
         );
     }
 

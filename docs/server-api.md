@@ -53,7 +53,8 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   unknown skill is a 404.
 - `GET /store/files` lists every file the chats' messages name, on every branch and fork,
   newest first: what the user attached (a picture once, with its original in `also` when one
-  was kept), what a reply's code wrote, and what ComfyUI made, each with its chats.
+  was kept), what a reply's code wrote, what ComfyUI made, and what a reply downloaded for its
+  code (`origin` `downloaded`, with the `url` it came from), each with its chats.
   `POST /store/files/delete {"hashes": [...]}` deletes files from every message that names
   them: their hashes leave `images`, `files` and an image step's `pictures`, and the message
   keeps a note of each in `deleted` (`{name, mime, picture}`), which the page shows where the

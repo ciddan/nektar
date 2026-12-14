@@ -98,6 +98,9 @@ struct Options {
     registry_ca: Option<PathBuf>,
     /// the most a set of packages may take, in MB; by default the usual
     packages_mb: Option<u64>,
+    /// names the pages and files the model fetches are at, past the public-address check: the
+    /// stand-in web servers
+    web_resolve: Vec<(String, std::net::SocketAddr)>,
 }
 
 async fn nektar_with(options: Options) -> Nektar {
@@ -164,6 +167,7 @@ async fn nektar_with(options: Options) -> Nektar {
             }),
         registry_ca: options.registry_ca,
         builtin_skills: options.builtin_skills,
+        web_resolve: options.web_resolve,
     };
     if let Some(text) = options.config_file {
         fs::write(dir.path().join("config.toml"), text).unwrap();
@@ -5696,6 +5700,290 @@ async fn the_server_clones_a_repository_that_the_conversation_s_later_code_reads
         told.iter()
             .any(|t| t.starts_with(&format!("Cloned {repo} at commit {second}"))),
         "{told:?}"
+    );
+}
+
+/// A PNG's first bytes, which is all the stand-in web server's map has.
+const MAP_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR a map";
+
+/// A stand-in web server for files, its address: a CSV file, a picture at a link without an
+/// extension that redirects, a file of 2 MB, and a link that redirects to this machine.
+async fn fake_files() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    use axum::http::header;
+    use axum::response::Redirect;
+    use axum::routing::get;
+    let app = axum::Router::new()
+        .route(
+            "/data/towns.csv",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/csv; charset=utf-8")],
+                    "name,people\nKalmar,41000\n",
+                )
+            }),
+        )
+        .route("/export", get(|| async { Redirect::to("/tiles/export") }))
+        .route(
+            "/tiles/export",
+            get(|| async { ([(header::CONTENT_TYPE, "image/png")], MAP_PNG) }),
+        )
+        .route(
+            "/big",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "application/octet-stream")],
+                    vec![7u8; 2 << 20],
+                )
+            }),
+        )
+        .route(
+            "/away",
+            get(|| async { Redirect::to("http://127.0.0.1:9/secret") }),
+        )
+        // no length said: a stream that never ends
+        .route(
+            "/endless",
+            get(|| async {
+                let piece = bytes::Bytes::from(vec![7u8; 64 << 10]);
+                let pieces =
+                    futures_util::StreamExt::map(futures_util::stream::repeat(piece), |piece| {
+                        Ok::<_, std::io::Error>(piece)
+                    });
+                axum::body::Body::from_stream(pieces)
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (address, task)
+}
+
+#[tokio::test]
+async fn the_server_downloads_a_file_that_the_answer_s_code_and_later_ones_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (address, _files) = fake_files().await;
+    let nektar = nektar_with(Options {
+        podman: Some(fake_podman(dir.path())),
+        web_resolve: vec![("files.test".to_owned(), address)],
+        ..Options::default()
+    })
+    .await;
+    fs::write(dir.path().join("podman/image"), "").unwrap();
+    let settings = json!({"advancedTools": true, "downloadMb": 1});
+    let saved = call(&nektar, "PUT", "/store/settings", Some(settings), &PAGE).await;
+    assert_eq!(saved.status, 204, "{}", saved.text());
+    let site = format!("http://files.test:{}", address.port());
+
+    let csv = format!("{site}/data/towns.csv");
+    nektar.flm.call_tool("download_file", json!({"url": csv}));
+    nektar
+        .flm
+        .call_tool("download_file", json!({"url": format!("{site}/export")}));
+    nektar.flm.call_tool(
+        "run",
+        json!({"language": "bash", "code": "cat in/towns.csv; ls in"}),
+    );
+    nektar
+        .flm
+        .call_tool("download_file", json!({"url": format!("{site}/big")}));
+    nektar
+        .flm
+        .call_tool("download_file", json!({"url": format!("{site}/away")}));
+    nektar.flm.call_tool(
+        "download_file",
+        json!({"url": "http://localhost:8790/health"}),
+    );
+    nektar
+        .flm
+        .call_tool("download_file", json!({"url": format!("{site}/endless")}));
+    let start = turn_request(
+        "chat",
+        question("q1", None, "How many live in Kalmar?"),
+        "r1",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+    assert_eq!(reply["finish"], "stop", "{reply}");
+
+    // the steps, for the page: what came, from where, and where the code finds it
+    let steps = reply["steps"].as_array().unwrap();
+    let towns = &steps[0];
+    assert_eq!(
+        (
+            &towns["kind"],
+            &towns["state"],
+            &towns["name"],
+            &towns["mime"]
+        ),
+        (
+            &json!("download"),
+            &json!("ok"),
+            &json!("towns.csv"),
+            &json!("text/csv")
+        ),
+        "{towns}"
+    );
+    assert_eq!(towns["url"], csv);
+    assert_eq!(towns["finalUrl"], csv);
+    assert_eq!(towns["size"], 25);
+    assert_eq!(towns["path"], "/work/in/towns.csv");
+    // named by its path, with an extension from its type, after the redirect
+    let map = &steps[1];
+    assert_eq!(map["state"], "ok", "{map}");
+    assert_eq!(map["name"], "export.png");
+    assert_eq!(map["mime"], "image/png");
+    assert_eq!(map["finalUrl"], format!("{site}/tiles/export"));
+    // the code after them reads them, in the same answer
+    assert_eq!(
+        steps[2]["stdout"], "name,people\nKalmar,41000\nexport.png\ntowns.csv\n",
+        "{}",
+        steps[2]
+    );
+    // too large, a redirect to this machine, and this machine
+    assert_eq!(steps[3]["state"], "err");
+    assert_eq!(steps[3]["err"], "the file is larger than 1 MB");
+    assert_eq!(steps[4]["state"], "err");
+    assert!(
+        steps[4]["err"]
+            .as_str()
+            .unwrap()
+            .contains("not a public address: 127.0.0.1"),
+        "{}",
+        steps[4]
+    );
+    assert_eq!(steps[5]["err"], "not a public address: localhost");
+    // a file whose size isn't said is given up on as it passes the limit
+    assert_eq!(steps[6]["err"], "the file is larger than 1 MB");
+
+    // the model told where they are
+    let told = tool_answers(&nektar);
+    assert_eq!(
+        told[0],
+        format!(
+            "Downloaded towns.csv (text/csv, 25 bytes) from {csv}. Code finds it read-only in \
+             /work/in/towns.csv, in this answer and later ones. The user can download it too."
+        )
+    );
+    assert!(told[3].starts_with("Error: the file is larger"), "{told:?}");
+    // files of the reply, with where they came from; nothing left half written
+    let files = reply["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2, "{files:?}");
+    assert_eq!(files[0]["name"], "towns.csv");
+    assert_eq!(files[0]["url"], csv);
+    let attachments: Vec<String> = fs::read_dir(nektar.dir.path().join("data/attachments"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        attachments.iter().all(|name| name.len() == 64),
+        "{attachments:?}"
+    );
+
+    // a later answer's code finds them without downloading again, and the model what came
+    nektar.flm.call_tool(
+        "run",
+        json!({"language": "bash", "code": "cat in/towns.csv"}),
+    );
+    let next = turn_request(
+        "chat",
+        question("q2", Some("r1"), "And again?"),
+        "r2",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    let started = call(&nektar, "POST", "/turns", Some(next), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let reply = finished_reply(&nektar, "chat", "r2").await;
+    assert_eq!(
+        reply["steps"][0]["stdout"], "name,people\nKalmar,41000\n",
+        "{reply}"
+    );
+    let told = sent_tool_answers(&nektar, "And again?");
+    assert!(
+        told.contains(&format!(
+            "Downloaded towns.csv (text/csv, 25 bytes) from {csv}: in /work/in/towns.csv."
+        )),
+        "{told:?}"
+    );
+    assert!(
+        told.contains(&"Error: the file is larger than 1 MB".to_owned()),
+        "{told:?}"
+    );
+
+    // the Files page lists them as downloaded, with where they came from
+    let listed = call(&nektar, "GET", "/store/files", None, &PAGE)
+        .await
+        .json();
+    let downloaded: Vec<(&str, &str)> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["origin"] == "downloaded")
+        .map(|f| (f["name"].as_str().unwrap(), f["url"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        downloaded,
+        [
+            ("export.png", format!("{site}/tiles/export").as_str()),
+            ("towns.csv", csv.as_str())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_answer_downloads_no_more_than_settings_allow() {
+    let dir = tempfile::tempdir().unwrap();
+    let (address, _files) = fake_files().await;
+    let nektar = nektar_with(Options {
+        podman: Some(fake_podman(dir.path())),
+        web_resolve: vec![("files.test".to_owned(), address)],
+        ..Options::default()
+    })
+    .await;
+    fs::write(dir.path().join("podman/image"), "").unwrap();
+    let settings = json!({"advancedTools": true, "downloads": 1});
+    let saved = call(&nektar, "PUT", "/store/settings", Some(settings), &PAGE).await;
+    assert_eq!(saved.status, 204, "{}", saved.text());
+    let csv = format!("http://files.test:{}/data/towns.csv", address.port());
+    // a link that can't be fetched doesn't count
+    nektar
+        .flm
+        .call_tool("download_file", json!({"url": "ftp://example.com/a"}));
+    nektar.flm.call_tool("download_file", json!({"url": csv}));
+    nektar.flm.call_tool("download_file", json!({"url": csv}));
+    let start = turn_request(
+        "chat",
+        question("q1", None, "Fetch it."),
+        "r1",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+    let steps = reply["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2, "{steps:?}");
+    assert_eq!(steps[0]["err"], "http and https links only");
+    assert_eq!(steps[1]["state"], "ok");
+    let told = tool_answers(&nektar);
+    assert_eq!(
+        told[2],
+        "Download limit reached for this answer: go on with the files you have."
+    );
+    // the tool says its limits
+    let sent = last_with_tools(&nektar);
+    let tool = sent["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["function"]["name"] == "download_file")
+        .expect("offered with run");
+    let description = tool["function"]["description"].as_str().unwrap();
+    assert!(
+        description.contains("At most 50 MB a file and 1 minute a download, 1 download in one"),
+        "{description}"
     );
 }
 

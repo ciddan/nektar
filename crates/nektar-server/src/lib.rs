@@ -156,6 +156,10 @@ pub struct Config {
     pub registry_ca: Option<PathBuf>,
     /// list the skills that come with Nektar (store/builtin_skills.rs)
     pub builtin_skills: bool,
+    /// names the pages the model opens and the files it downloads may be at, past the check
+    /// that keeps them to public addresses, each at an address of its own: the tests' stand-in
+    /// web servers. Nothing else sets it.
+    pub web_resolve: Vec<(String, std::net::SocketAddr)>,
 }
 
 /// FLM's address when nothing names another.
@@ -304,6 +308,7 @@ impl Config {
             registries,
             registry_ca: var("NEKTAR_REGISTRY_CA").map(PathBuf::from),
             builtin_skills: var("NEKTAR_BUILTIN_SKILLS").is_none_or(|on| on.trim() != "0"),
+            web_resolve: Vec::new(),
         })
     }
 }
@@ -604,7 +609,11 @@ pub async fn start(config: Config) -> io::Result<Running> {
     })
     .await
     .map_err(io::Error::other)??;
-    let web = web::WebSearch::new(config.searx.clone(), config.duckduckgo.clone());
+    let web = web::WebSearch::new(
+        config.searx.clone(),
+        config.duckduckgo.clone(),
+        &config.web_resolve,
+    );
     web.set_choices(search_choices);
     let app = Arc::new(App {
         upstream,

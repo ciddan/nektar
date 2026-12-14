@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::Call;
+use super::download::DownloadLimits;
 use crate::App;
 use crate::sandbox::{self, Language, TurnFolder};
 use crate::turns::reply::Reply;
@@ -17,7 +18,8 @@ use crate::turns::steps::{RunStep, State, Step};
 /// How many times one answer may run code, how much of what a run prints the model is given,
 /// and how long a run may take and how much memory it may use: Settings' "Runs in one answer",
 /// "Output the model reads", "Time a run may take" and "Memory a run may use", under Running
-/// code. Each run's output is kept as the model was given it, on the reply's step.
+/// code. Each run's output is kept as the model was given it, on the reply's step. The files
+/// the model downloads for its code have limits of their own there too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CodeLimits {
     /// the runs in one answer, and the rounds they add
@@ -28,6 +30,7 @@ pub struct CodeLimits {
     pub time: u64,
     /// the most memory a run may use, in GB
     pub memory: u64,
+    pub downloads: DownloadLimits,
 }
 
 impl CodeLimits {
@@ -56,6 +59,7 @@ impl CodeLimits {
             time: whole("codeTime")
                 .map_or(Self::TIME, |n| n.clamp(Self::LEAST_TIME, Self::MOST_TIME)),
             memory: whole("codeMemory").map_or(Self::MEMORY, |n| n.clamp(1, Self::MOST_MEMORY)),
+            downloads: DownloadLimits::from_settings(settings),
         }
     }
 
@@ -75,6 +79,7 @@ impl Default for CodeLimits {
             output: Self::OUTPUT,
             time: Self::TIME,
             memory: Self::MEMORY,
+            downloads: DownloadLimits::default(),
         }
     }
 }
@@ -118,12 +123,15 @@ pub(super) struct Coding {
     pub(super) installs: usize,
     /// the folder has the conversation's packages as they are now: none installed since
     pub(super) packages_given: bool,
+    /// the files downloaded in the answer
+    pub(super) downloads: usize,
 }
 
 impl Coding {
-    /// A picture the turn made, `name` as the reply has it, given to the code that runs after
-    /// it beside the conversation's files. Answers where the code finds it in `/work/in`.
-    pub(super) fn picture_made(&mut self, name: &str, hash: &str, path: PathBuf) -> String {
+    /// A file that came in the turn, `name` as the reply has it (a picture made, a file
+    /// downloaded), given to the code that runs after it beside the conversation's files.
+    /// Answers its name in `/work/in`.
+    pub(super) fn add_original(&mut self, name: &str, hash: &str, path: PathBuf) -> String {
         let originals = &mut self.sandboxed.originals;
         if !originals.iter().any(|o| o.hash == hash) {
             originals.push(Attached {
@@ -157,7 +165,7 @@ pub(super) fn give_pictures(
         .filter_map(|hash| {
             let file = files.iter().find(|f| f["hash"] == hash.as_str())?;
             let path = app.store.attachment_path(hash)?;
-            Some(coding.picture_made(file["name"].as_str()?, hash, path))
+            Some(coding.add_original(file["name"].as_str()?, hash, path))
         })
         .collect();
     (!names.is_empty()).then(|| format!("(In /work/in: {}.)", names.join(", ")))
@@ -330,16 +338,16 @@ pub(super) async fn folder<'a>(
     Ok(folder)
 }
 
-/// A file a run wrote, as the store keeps it.
-struct Written {
-    name: String,
-    hash: String,
-    mime: &'static str,
+/// A file a run wrote or the model downloaded, as the store keeps it.
+pub(super) struct Written {
+    pub(super) name: String,
+    pub(super) hash: String,
+    pub(super) mime: &'static str,
 }
 
 /// Adds the pictures among `written` that a workflow can take to those it may be handed, by
 /// their file names. Answers their names.
-fn slot_pictures(pictures: &mut Vec<Picture>, written: &[Written]) -> Vec<String> {
+pub(super) fn slot_pictures(pictures: &mut Vec<Picture>, written: &[Written]) -> Vec<String> {
     let mut names = Vec::new();
     for w in written.iter().filter(|w| loadable_picture(w.mime)) {
         // the same picture written again under the same name is there already
@@ -569,6 +577,7 @@ mod tests {
                 output: 20_000,
                 time: 90,
                 memory: 4,
+                ..CodeLimits::default()
             }
         );
         assert_eq!(
@@ -580,6 +589,7 @@ mod tests {
                 output: CodeLimits::LEAST_OUTPUT,
                 time: CodeLimits::LEAST_TIME,
                 memory: 1,
+                ..CodeLimits::default()
             }
         );
         assert_eq!(
@@ -592,6 +602,7 @@ mod tests {
                 output: CodeLimits::MOST_OUTPUT,
                 time: CodeLimits::MOST_TIME,
                 memory: CodeLimits::MOST_MEMORY,
+                ..CodeLimits::default()
             }
         );
         // not a whole number: the default
@@ -609,6 +620,7 @@ mod tests {
                 output: 20_000,
                 time: 90,
                 memory: 4,
+                ..CodeLimits::default()
             },
         );
         let description = tool["function"]["description"].as_str().unwrap();

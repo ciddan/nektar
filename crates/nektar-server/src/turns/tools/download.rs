@@ -1,0 +1,594 @@
+//! The download tool: a file from a public URL that the server fetches for the model's code.
+//! It's kept as a file of the reply, so the code finds it read-only in `/work/in`, in this
+//! answer and later ones, and the user can save it. The sandbox itself stays offline: the server
+//! fetches, and the code only reads (see web/mod.rs, `WebSearch::download`).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use percent_encoding::percent_decode_str;
+use serde_json::{Value, json};
+use url::Url;
+
+use super::Call;
+use super::code::{Coding, Written, slot_pictures};
+use crate::App;
+use crate::sandbox::{mime_for, safe_name};
+use crate::store::plain_mime;
+use crate::turns::reply::Reply;
+use crate::turns::request::{Picture, size_text};
+use crate::turns::steps::{DownloadStep, State, Step};
+use crate::web::{Downloaded, WebError};
+
+/// How large a file one download may be, how long it may take, and how many files one answer
+/// may download: Settings' "File a download may be", "Time a download may take" and "Downloads
+/// in one answer", under Running code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DownloadLimits {
+    /// in MB
+    pub mb: u64,
+    /// in seconds
+    pub time: u64,
+    /// the downloads in one answer, and the rounds they add
+    pub count: usize,
+}
+
+impl DownloadLimits {
+    pub const MB: u64 = 50;
+    pub const MOST_MB: u64 = 1024;
+    pub const TIME: u64 = 60;
+    pub const LEAST_TIME: u64 = 5;
+    pub const MOST_TIME: u64 = 600;
+    pub const COUNT: usize = 10;
+    pub const MOST_COUNT: usize = 100;
+
+    /// The limits Settings has, each kept within its bounds; the defaults where it has none.
+    pub fn from_settings(settings: &serde_json::Map<String, Value>) -> Self {
+        let whole = |key: &str| settings.get(key).and_then(Value::as_u64);
+        DownloadLimits {
+            mb: whole("downloadMb").map_or(Self::MB, |n| n.clamp(1, Self::MOST_MB)),
+            time: whole("downloadTime")
+                .map_or(Self::TIME, |n| n.clamp(Self::LEAST_TIME, Self::MOST_TIME)),
+            count: whole("downloads")
+                .and_then(|n| usize::try_from(n).ok())
+                .map_or(Self::COUNT, |n| n.clamp(1, Self::MOST_COUNT)),
+        }
+    }
+
+    pub fn bytes(self) -> u64 {
+        self.mb << 20
+    }
+
+    pub fn duration(self) -> Duration {
+        Duration::from_secs(self.time)
+    }
+}
+
+impl Default for DownloadLimits {
+    fn default() -> Self {
+        DownloadLimits {
+            mb: Self::MB,
+            time: Self::TIME,
+            count: Self::COUNT,
+        }
+    }
+}
+
+/// Downloads the file a call names, with a step in the reply for it, and gives it to the code
+/// that runs after it. Answers what the model is given: where the code finds it, its type and
+/// size.
+pub(super) async fn download_file(
+    app: &Arc<App>,
+    call: &Call,
+    reply: &mut Reply,
+    coding: &mut Coding,
+    // the pictures a workflow may be handed, where the conversation runs workflows: a picture
+    // downloaded joins them
+    pictures: Option<&mut Vec<Picture>>,
+) -> String {
+    let limits = coding.sandboxed.limits.downloads;
+    let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
+    let url = args["url"].as_str().unwrap_or_default().trim();
+    let given = args["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|n| !n.is_empty());
+    // a link that can't be fetched is refused before anything is asked of the network, and
+    // doesn't count
+    let fetchable = Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
+    if fetchable {
+        if coding.downloads >= limits.count {
+            return "Download limit reached for this answer: go on with the files you have."
+                .to_owned();
+        }
+        coding.downloads += 1;
+    }
+    let mut step = DownloadStep {
+        url: url.to_owned(),
+        final_url: None,
+        name: given.map(str::to_owned),
+        mime: None,
+        size: None,
+        hash: None,
+        path: None,
+        state: State::Run,
+        err: None,
+    };
+    let at = reply.add_step(Step::Download(&step));
+
+    let fetched = if fetchable {
+        let folder = app.store.incoming().to_owned();
+        app.web
+            .download(url, &folder, limits.bytes(), limits.duration())
+            .await
+            .map_err(|error| match error {
+                WebError::BadRequest(why) | WebError::Failed(why) => why,
+            })
+    } else {
+        Err("http and https links only".to_owned())
+    };
+    let kept = match fetched {
+        Ok(downloaded) => keep(app, reply, given, downloaded).await,
+        Err(why) => Err(why),
+    };
+    let answer = match kept {
+        Ok(file) => {
+            let name = coding.add_original(&file.name, &file.hash, file.path.clone());
+            let slotted = pictures.is_some_and(|pictures| {
+                let written = Written {
+                    name: file.name.clone(),
+                    hash: file.hash.clone(),
+                    mime: file.mime,
+                };
+                !slot_pictures(pictures, &[written]).is_empty()
+            });
+            let path = format!("/work/in/{name}");
+            let answer = download_answer(&file, &path, slotted.then_some(name.as_str()));
+            step.state = State::Ok;
+            step.final_url = Some(file.url);
+            step.name = Some(file.name);
+            step.mime = Some(file.mime.to_owned());
+            step.size = Some(file.size);
+            step.hash = Some(file.hash);
+            step.path = Some(path);
+            answer
+        }
+        Err(why) => {
+            let answer = format!("Error: {why}");
+            step.state = State::Err;
+            step.err = Some(why);
+            answer
+        }
+    };
+    reply.set_step(at, Step::Download(&step));
+    reply.save().await;
+    answer
+}
+
+/// A file downloaded and kept.
+struct Kept {
+    name: String,
+    hash: String,
+    mime: &'static str,
+    size: u64,
+    /// where it came from, after redirects
+    url: String,
+    /// where the store keeps it
+    path: std::path::PathBuf,
+}
+
+/// Keeps a file downloaded in the store, and names it on the reply in place of an earlier file
+/// of the same name, with the URL it came from.
+async fn keep(
+    app: &Arc<App>,
+    reply: &mut Reply,
+    given: Option<&str>,
+    downloaded: Downloaded,
+) -> Result<Kept, String> {
+    let Downloaded {
+        url,
+        content_type,
+        disposition,
+        size,
+        hash,
+        head,
+        file,
+    } = downloaded;
+    let named = name_from(given, &disposition, &url);
+    let mime = file_type(&content_type, &named, &head);
+    let name = with_extension(&named, mime);
+    let stored = {
+        let hash = hash.clone();
+        app.store
+            .run(move |store| store.keep_file(mime, file, &hash, size))
+            .await
+    };
+    if let Err(error) = stored {
+        eprintln!("nektar: keeping {name}, downloaded from {url}: {error}");
+        return Err("the file couldn't be kept".to_owned());
+    }
+    let path = app
+        .store
+        .attachment_path(&hash)
+        .ok_or("the file couldn't be kept")?;
+    let mut files = reply.field("files");
+    let entry = json!({"name": name, "hash": hash, "mime": mime, "size": size, "url": url});
+    match files.iter().position(|f| f["name"] == name.as_str()) {
+        Some(k) => files[k] = entry,
+        None => files.push(entry),
+    }
+    reply.set("files", json!(files));
+    Ok(Kept {
+        name,
+        hash,
+        mime,
+        size,
+        url,
+        path,
+    })
+}
+
+/// What the model is told of a file downloaded: where the code finds it, its type and size, and
+/// the name a workflow takes it by when it's a picture one can (`slotted`).
+fn download_answer(file: &Kept, path: &str, slotted: Option<&str>) -> String {
+    let mut answer = format!(
+        "Downloaded {} ({}, {}) from {}. Code finds it read-only in {path}, in this answer and \
+         later ones. The user can download it too.",
+        file.name,
+        file.mime,
+        size_text(file.size),
+        file.url,
+    );
+    if let Some(name) = slotted {
+        answer.push_str(&format!(
+            "\n\ngenerate_image takes {name} by file name, in a slot that takes a picture."
+        ));
+    }
+    answer
+}
+
+/// The longest a file's name is, its extension aside.
+const MOST_STEM: usize = 100;
+
+/// A file's name: the one the model `given`, else the one the server's Content-Disposition
+/// gives, else the last part of the URL's path; each made safe for `/work/in`.
+fn name_from(given: Option<&str>, disposition: &str, url: &str) -> String {
+    let from_path = || {
+        let url = Url::parse(url).ok()?;
+        let last = url.path_segments()?.rfind(|part| !part.is_empty())?;
+        Some(percent_decode_str(last).decode_utf8_lossy().into_owned())
+    };
+    let name = given
+        .map(str::to_owned)
+        .or_else(|| disposition_name(disposition))
+        .or_else(from_path)
+        .unwrap_or_default();
+    // a long name is cut before its extension
+    let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let (stem, extension) = match base.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => (stem, Some(extension)),
+        _ => (base, None),
+    };
+    let stem: String = stem.chars().take(MOST_STEM).collect();
+    safe_name(&match extension {
+        Some(extension) => format!("{stem}.{extension}"),
+        None => stem,
+    })
+}
+
+/// The file name a Content-Disposition gives: its `filename*` (RFC 8187), else its
+/// `filename`.
+fn disposition_name(disposition: &str) -> Option<String> {
+    let mut plain = None;
+    for part in disposition.split(';').map(str::trim) {
+        let Some((key, value)) = part.split_once('=') else {
+            continue;
+        };
+        let key = key.trim().to_ascii_lowercase();
+        let value = value.trim();
+        if key == "filename*" {
+            // charset'language'percent-encoded
+            let encoded = value.splitn(3, '\'').nth(2)?;
+            let name = percent_decode_str(encoded).decode_utf8_lossy().into_owned();
+            if !name.trim().is_empty() {
+                return Some(name);
+            }
+        } else if key == "filename" {
+            let name = value.trim_matches('"').to_owned();
+            if !name.trim().is_empty() {
+                plain = Some(name);
+            }
+        }
+    }
+    plain
+}
+
+const OCTET_STREAM: &str = "application/octet-stream";
+
+/// The types a file's first bytes say, which a server's word or a name doesn't overrule.
+fn sniffed(head: &[u8]) -> Option<&'static str> {
+    let starts = |magic: &[u8]| head.starts_with(magic);
+    let text = String::from_utf8_lossy(head);
+    let text = text
+        .trim_start_matches('\u{feff}')
+        .trim_start()
+        .to_lowercase();
+    if starts(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if starts(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if starts(b"GIF87a") || starts(b"GIF89a") {
+        Some("image/gif")
+    } else if starts(b"RIFF") && head.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else if matches!(head.get(4..12), Some(b"ftypavif" | b"ftypavis")) {
+        Some("image/avif")
+    } else if starts(b"%PDF-") {
+        Some("application/pdf")
+    } else if starts(b"\x1f\x8b") {
+        Some("application/gzip")
+    } else if starts(b"PK\x03\x04") {
+        Some("application/zip")
+    } else if text.starts_with("<!doctype html") || text.starts_with("<html") {
+        Some("text/html")
+    } else {
+        None
+    }
+}
+
+/// Types that are zip archives inside, which their first bytes can't tell apart.
+const ZIPPED: [&str; 3] = [
+    "application/zip",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+];
+
+/// Whether a file whose first bytes are `head` (and say `sniffed`) can be of the type `claimed`:
+/// one its first bytes would say must be what they say.
+fn fits(claimed: &str, head: &[u8], sniffed: Option<&str>) -> bool {
+    if ZIPPED.contains(&claimed) {
+        return sniffed == Some("application/zip");
+    }
+    if claimed == "image/svg+xml" {
+        let text = String::from_utf8_lossy(head);
+        return text
+            .trim_start_matches('\u{feff}')
+            .trim_start()
+            .starts_with('<');
+    }
+    let checked = [
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp",
+        "image/avif",
+        "application/pdf",
+        "application/gzip",
+    ];
+    !checked.contains(&claimed) || sniffed == Some(claimed)
+}
+
+/// A file's type: the one its first bytes say, when they say one; else the one the server's
+/// Content-Type says, else the one its `name` says, when the bytes don't contradict it; else
+/// just bytes. So a server's error page sent as a picture isn't kept as a picture.
+fn file_type(content_type: &str, name: &str, head: &[u8]) -> &'static str {
+    let sniffed = sniffed(head);
+    if let Some(found) = sniffed.filter(|s| *s != "application/zip") {
+        return found;
+    }
+    let declared = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let declared = known_type(&declared);
+    let named = Some(mime_for(name)).filter(|m| *m != OCTET_STREAM);
+    [declared, named]
+        .into_iter()
+        .flatten()
+        .find(|claimed| fits(claimed, head, sniffed))
+        .or(sniffed)
+        .unwrap_or(OCTET_STREAM)
+}
+
+/// The types a downloaded file is kept as, each with the extension a name without one is
+/// given. Others are kept as bytes, with the extension their name has.
+const TYPES: [(&str, &str); 26] = [
+    ("image/png", "png"),
+    ("image/jpeg", "jpg"),
+    ("image/gif", "gif"),
+    ("image/webp", "webp"),
+    ("image/avif", "avif"),
+    ("image/svg+xml", "svg"),
+    ("application/pdf", "pdf"),
+    ("text/plain", "txt"),
+    ("text/markdown", "md"),
+    ("text/csv", "csv"),
+    ("text/tab-separated-values", "tsv"),
+    ("application/json", "json"),
+    ("application/geo+json", "geojson"),
+    ("text/html", "html"),
+    ("application/xml", "xml"),
+    ("text/xml", "xml"),
+    ("application/yaml", "yaml"),
+    ("application/zip", "zip"),
+    ("application/gzip", "gz"),
+    (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "xlsx",
+    ),
+    (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "docx",
+    ),
+    ("audio/mpeg", "mp3"),
+    ("audio/wav", "wav"),
+    ("video/mp4", "mp4"),
+    ("video/webm", "webm"),
+    ("text/x-python", "py"),
+];
+
+/// A type a downloaded file may be kept as, from a Content-Type's: one of [`TYPES`], or another
+/// plain one, which is kept as bytes.
+fn known_type(mime: &str) -> Option<&'static str> {
+    if !plain_mime(mime) || mime == OCTET_STREAM {
+        return None;
+    }
+    let mime = match mime {
+        "application/x-gzip" => "application/gzip",
+        "image/jpg" => "image/jpeg",
+        "application/vnd.geo+json" => "application/geo+json",
+        "audio/x-wav" | "audio/wave" => "audio/wav",
+        other => other,
+    };
+    TYPES.iter().map(|(t, _)| *t).find(|t| *t == mime)
+}
+
+/// `name`, with an extension for `mime` when it has none.
+fn with_extension(name: &str, mime: &str) -> String {
+    let has_one = name
+        .rsplit_once('.')
+        .is_some_and(|(stem, extension)| !stem.is_empty() && !extension.is_empty());
+    let extension = TYPES.iter().find(|(t, _)| *t == mime).map(|(_, e)| *e);
+    match extension {
+        Some(extension) if !has_one => format!("{name}.{extension}"),
+        _ => name.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+
+    #[test]
+    fn a_file_is_named_as_asked_else_as_the_server_says_else_by_its_path() {
+        let url = "https://example.com/data/kalmar%20coast.geojson?v=2";
+        assert_eq!(name_from(Some("map.png"), "", url), "map.png");
+        assert_eq!(
+            name_from(None, r#"attachment; filename="Kalmar.csv""#, url),
+            "Kalmar.csv"
+        );
+        assert_eq!(
+            name_from(
+                None,
+                "attachment; filename=\"plain.csv\"; filename*=UTF-8''L%C3%A4n.csv",
+                url
+            ),
+            "Län.csv"
+        );
+        assert_eq!(name_from(None, "inline", url), "kalmar coast.geojson");
+        // made safe: no folders, not hidden
+        assert_eq!(name_from(Some("../../etc/.passwd"), "", url), "passwd");
+        assert_eq!(name_from(None, "", "https://example.com/"), "file");
+        let long = format!("{}.csv", "a".repeat(300));
+        assert_eq!(name_from(Some(&long), "", url).len(), MOST_STEM + 4);
+    }
+
+    #[test]
+    fn a_name_without_an_extension_is_given_one_from_its_type() {
+        let url = "https://tile.example.com/export";
+        let name = name_from(None, "", url);
+        assert_eq!(name, "export");
+        assert_eq!(
+            with_extension(&name, file_type("image/png", &name, PNG)),
+            "export.png"
+        );
+        assert_eq!(
+            with_extension(
+                "cities",
+                file_type("text/csv; charset=utf-8", "cities", b"a,b")
+            ),
+            "cities.csv"
+        );
+        // one it has stays, and bytes of no known type get none
+        assert_eq!(with_extension("data.bin", "image/png"), "data.bin");
+        assert_eq!(with_extension("blob", OCTET_STREAM), "blob");
+    }
+
+    #[test]
+    fn a_type_is_what_the_first_bytes_say_whatever_the_server_claims() {
+        // a picture sent as bytes, or as something else
+        assert_eq!(file_type(OCTET_STREAM, "x", PNG), "image/png");
+        assert_eq!(file_type("text/plain", "map.jpg", PNG), "image/png");
+        // a server's error page sent as a picture is not a picture
+        assert_eq!(
+            file_type("image/png", "map.png", b"<!DOCTYPE html><title>404</title>"),
+            "text/html"
+        );
+        assert_eq!(
+            file_type("image/png", "map.png", b"Not found"),
+            OCTET_STREAM
+        );
+        // text of a type the bytes can't tell: as the server says, else as named
+        assert_eq!(
+            file_type("application/geo+json", "x", b"{\"type\":\"F"),
+            "application/geo+json"
+        );
+        assert_eq!(file_type("", "cities.csv", b"name,pop"), "text/csv");
+        assert_eq!(file_type("application/x-weird", "x", b"??"), OCTET_STREAM);
+        // a spreadsheet is a zip inside; one that isn't is bytes
+        let xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+        assert_eq!(file_type(xlsx, "t.xlsx", b"PK\x03\x04rest"), xlsx);
+        assert_eq!(file_type(xlsx, "t.xlsx", b"hello"), OCTET_STREAM);
+        assert_eq!(file_type("", "t", b"PK\x03\x04rest"), "application/zip");
+        // an SVG is text that starts with a tag
+        assert_eq!(
+            file_type("image/svg+xml", "a.svg", b"\xef\xbb\xbf <svg "),
+            "image/svg+xml"
+        );
+        assert_eq!(file_type("image/svg+xml", "a.svg", b"{}"), OCTET_STREAM);
+    }
+
+    #[test]
+    fn settings_set_the_download_limits_within_bounds() {
+        let limits = |settings: Value| DownloadLimits::from_settings(settings.as_object().unwrap());
+        assert_eq!(limits(json!({})), DownloadLimits::default());
+        assert_eq!(
+            limits(json!({"downloadMb": 5, "downloadTime": 30, "downloads": 2})),
+            DownloadLimits {
+                mb: 5,
+                time: 30,
+                count: 2
+            }
+        );
+        assert_eq!(
+            limits(json!({"downloadMb": 0, "downloadTime": 0, "downloads": 0})),
+            DownloadLimits {
+                mb: 1,
+                time: DownloadLimits::LEAST_TIME,
+                count: 1
+            }
+        );
+        assert_eq!(
+            limits(json!({"downloadMb": 1e9, "downloadTime": "x", "downloads": 1_000_000})),
+            DownloadLimits {
+                mb: DownloadLimits::MB,
+                time: DownloadLimits::TIME,
+                count: DownloadLimits::MOST_COUNT
+            }
+        );
+        assert_eq!(DownloadLimits::default().bytes(), 50 << 20);
+    }
+
+    #[test]
+    fn the_model_is_told_where_the_file_is() {
+        let file = Kept {
+            name: "map.png".into(),
+            hash: "h".into(),
+            mime: "image/png",
+            size: 245_000,
+            url: "https://example.com/map.png".into(),
+            path: "/store/h".into(),
+        };
+        assert_eq!(
+            download_answer(&file, "/work/in/map.png", Some("map.png")),
+            "Downloaded map.png (image/png, 245 kB) from https://example.com/map.png. Code finds \
+             it read-only in /work/in/map.png, in this answer and later ones. The user can \
+             download it too.\n\ngenerate_image takes map.png by file name, in a slot that takes \
+             a picture."
+        );
+    }
+}

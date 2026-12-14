@@ -367,6 +367,39 @@ test('how often code runs in an answer, how much of its output the model reads, 
   await expect.poll(stored).toEqual({ codeRuns: 1, codeOutput: 65536, codeTime: 5, codeMemory: 32 })
 })
 
+test('how large a file the model downloads may be, how long it may take, and how many an answer may download, are kept within bounds', async ({
+  page,
+  app,
+}) => {
+  await page.goto(app + '/#settings/advanced-tools')
+  const card = page.locator('#advanced-tools')
+  const size = card.getByLabel('File a download may be')
+  const time = card.getByLabel('Time a download may take')
+  const count = card.getByLabel('Downloads in one answer')
+  await expect(size).toHaveValue('50')
+  await expect(time).toHaveValue('60')
+  await expect(count).toHaveValue('10')
+
+  await size.fill('5000')
+  await size.blur()
+  await expect(size).toHaveValue('1024')
+  await time.fill('2')
+  await time.blur()
+  await expect(time).toHaveValue('5')
+  await count.fill('3')
+  await count.blur()
+  const stored = async () => {
+    const { downloadMb, downloadTime, downloads } = await (
+      await storeRequest(app, '/settings')
+    ).json()
+    return { downloadMb, downloadTime, downloads }
+  }
+  await expect.poll(stored).toEqual({ downloadMb: 1024, downloadTime: 5, downloads: 3 })
+  await page.reload()
+  await expect(size).toHaveValue('1024')
+  await expect(count).toHaveValue('3')
+})
+
 /** a run step that ended well, as saved */
 const ranStep = (language: string, code: string) => ({
   kind: 'run',
@@ -551,4 +584,102 @@ test('packages the registry does not have say why, in red', async ({
   await expect(step.locator('.why')).toContainText("uv couldn't install the packages")
   await expect(step.locator('.errors')).toContainText('nektar-nowhere')
   await expect(lastReply(page)).toContainText('Hello there!')
+})
+
+test('a file the server could not download says why, in red', async ({ page, app, flm }) => {
+  await sandboxOn(app)
+  // this machine: refused, as the pages the model opens are
+  flm.downloadCall = { url: 'http://127.0.0.1:9/maps/kalmar.png' }
+  await page.goto(app)
+  await send(page, 'Fetch the map.')
+
+  const step = lastReply(page).locator('.wstep.download')
+  await expect(step).toHaveClass(/is-err/)
+  await expect(step.locator('span').first()).toHaveText(
+    "Couldn't download kalmar.png from 127.0.0.1",
+  )
+  await expect(step.locator('small')).toHaveText('not a public address: 127.0.0.1')
+  await expect(lastReply(page)).toContainText('Hello there!')
+  // and the model was told why
+  const told = flm.requests.findLast((r) => r.messages.at(-1)?.role === 'tool')
+  expect(told?.messages.at(-1)?.content).toBe('Error: not a public address: 127.0.0.1')
+})
+
+test('a file downloaded shows where it came from, saves, and is listed as downloaded', async ({
+  page,
+  app,
+}) => {
+  const bytes = Buffer.from('name,people\nKalmar,41000\n')
+  const stored = await fetch(app + '/store/files', {
+    method: 'POST',
+    headers: { 'X-Nektar-UI': '1', 'Content-Type': 'text/csv' },
+    body: bytes,
+  })
+  const { hash } = (await stored.json()) as { hash: string }
+  const asked = 'https://example.com/data/towns'
+  const from = 'https://cdn.example.com/towns.csv'
+  await seedConversations(app, [
+    {
+      id: 'towns',
+      title: 'Towns',
+      created: 1,
+      messages: [
+        { role: 'user', content: 'How many live in Kalmar?' },
+        {
+          role: 'assistant',
+          content: 'About 41,000.',
+          steps: [
+            {
+              kind: 'download',
+              url: asked,
+              finalUrl: from,
+              name: 'towns.csv',
+              mime: 'text/csv',
+              size: bytes.length,
+              hash,
+              path: '/work/in/towns.csv',
+              state: 'ok',
+            },
+          ],
+          files: [{ name: 'towns.csv', hash, mime: 'text/csv', size: bytes.length, url: from }],
+        },
+      ],
+    },
+  ])
+  await page.goto(app)
+  await openConversation(page, 'Towns')
+
+  // the step: the file, which saves, and the site it came from, past a redirect
+  const step = lastReply(page).locator('.wstep.download')
+  await expect(step).toHaveClass(/is-ok/)
+  await expect(step.locator('span').first()).toHaveText('Downloaded towns.csv from cdn.example.com')
+  await expect(step.locator('small')).toHaveText('text/csv, 25 B')
+  const site = step.getByRole('link', { name: 'cdn.example.com' })
+  await expect(site).toHaveAttribute('href', from)
+  await expect(site).toHaveAttribute('title', `${from}\n(asked for ${asked})`)
+  const download = page.waitForEvent('download')
+  await step.getByRole('button', { name: 'towns.csv' }).click()
+  expect((await download).suggestedFilename()).toBe('towns.csv')
+  expect(await readFile(await (await download).path())).toEqual(bytes)
+
+  // the rail has it under its message, as downloaded
+  await page.getByRole('button', { name: 'Files in this chat: 1' }).click()
+  const rail = page.getByRole('complementary', { name: 'Files in this chat' })
+  await expect(rail.locator('.chat-files__head')).toHaveText(/^Downloaded · /)
+  await expect(rail.locator('.tile__open')).toHaveAttribute(
+    'title',
+    `Save towns.csv, downloaded from ${from}`,
+  )
+
+  // the Files page lists it as downloaded, with where it came from
+  await page.getByRole('button', { name: 'Files', exact: true }).click()
+  await expect(page.getByRole('group', { name: 'Show' })).toContainText('Downloaded1')
+  await page.getByRole('button', { name: /^Generated/ }).click()
+  await expect(page.getByRole('heading', { name: 'Nothing generated yet' })).toBeVisible()
+  await page.getByRole('button', { name: /^Downloaded/ }).click()
+  const row = page.locator('.file-row')
+  await expect(row).toHaveCount(1)
+  await expect(row.locator('.file-row__origin')).toHaveText('Downloaded')
+  await expect(row.locator('.file-row__origin')).toHaveAttribute('title', `Downloaded from ${from}`)
+  await expect(row.getByRole('link', { name: 'cdn.example.com' })).toHaveAttribute('href', from)
 })

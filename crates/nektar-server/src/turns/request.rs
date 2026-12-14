@@ -249,7 +249,7 @@ pub fn loadable_picture(mime: &str) -> bool {
 }
 
 /// The pictures a reply made, with their names, in the order it made them: those its workflow
-/// runs made, and those its code wrote that a workflow can take.
+/// runs made, and those its code wrote or it downloaded that a workflow can take.
 fn made_pictures(m: &Message) -> Vec<(String, Option<String>)> {
     let files = list(m, "files");
     let name_of = |hash: &str| {
@@ -290,6 +290,14 @@ fn made_pictures(m: &Message) -> Vec<(String, Option<String>)> {
                 .iter()
                 .filter_map(|name| written(name))
                 .collect(),
+            // a picture downloaded, as the reply's files name it
+            Some("download") => {
+                let mime = s["mime"].as_str().unwrap_or_default();
+                match (s["hash"].as_str(), loadable_picture(mime)) {
+                    (Some(hash), true) => vec![(hash.to_owned(), name_of(hash))],
+                    _ => Vec::new(),
+                }
+            }
             _ => Vec::new(),
         })
         .collect()
@@ -502,9 +510,11 @@ pub fn api_messages(
         // last tool answer says where later code finds the files they gave, not the answer,
         // whose words the model would copy
         if m.role == Role::Assistant {
-            // the repositories and packages first, as code that reads them runs after
+            // the repositories, packages and files downloaded first, as code that reads them
+            // runs after
             let mut exchange = clone_exchange(m, &(first + k).to_string(), in_paths);
             exchange.extend(install_exchange(m, &(first + k).to_string(), in_paths));
+            exchange.extend(download_exchange(m, &(first + k).to_string(), in_paths));
             exchange.extend(run_exchange(m, &(first + k).to_string()));
             exchange.extend(image_exchange(m, &(first + k).to_string(), sizes));
             let names = in_names_of(m, in_paths);
@@ -706,9 +716,10 @@ pub fn run_tool(inventory: &str, limits: super::tools::CodeLimits) -> Value {
          and Deno whole. Deno runs with every permission, and only what is cached: import \
          npm: and jsr: packages, not URLs.\n\n\
          /work/in holds the conversation's files, read-only: those the user attached, the \
-         pictures made for it, and the files code wrote in earlier answers. The message each \
-         came with names it there, as \"(In /work/in: photo.png.)\". The git repositories \
-         cloned with {CLONE_TOOL} are in /work/in/repos.\n\n\
+         pictures made for it, the files downloaded with {DOWNLOAD_TOOL}, and the files code \
+         wrote in earlier answers. The message each came with names it there, as \"(In \
+         /work/in: photo.png.)\". The git repositories cloned with {CLONE_TOOL} are in \
+         /work/in/repos.\n\n\
          The packages installed with {INSTALL_TOOL} are read-only in /work/node_modules (node \
          and bun find them from code anywhere in /work), /work/python-packages (on Python's \
          path, before the sandbox's own) and /work/deno (Deno's cache).\n\n\
@@ -733,7 +744,7 @@ pub fn run_tool(inventory: &str, limits: super::tools::CodeLimits) -> Value {
     })
 }
 
-/// What the model is told of the run tool, and the clone tool beside it.
+/// What the model is told of the run tool, and the tools beside it that bring it files.
 pub fn run_system() -> String {
     format!(
         "You can run code in a sandbox with the {RUN_TOOL} tool: Python, JavaScript or \
@@ -741,9 +752,10 @@ pub fn run_system() -> String {
          the files the user attached (a picture's metadata, a spreadsheet, a PDF's tables), to \
          calculate exactly, to convert files, or to check code, rather than guessing. The user sees the code you run and what it prints, and gets the \
          files you write to /work/out. Don't use it for what you can answer directly. To read a \
-         public git repository's code, clone it with {CLONE_TOOL}, and to use packages the \
-         sandbox lacks, install them with {INSTALL_TOOL}: the sandbox itself can't download \
-         anything."
+         public git repository's code, clone it with {CLONE_TOOL}; to use packages the sandbox \
+         lacks, install them with {INSTALL_TOOL}; and to work with a file from the web (a map, \
+         a dataset, a PDF), download it with {DOWNLOAD_TOOL}: the sandbox itself can't \
+         download anything."
     )
 }
 
@@ -813,6 +825,110 @@ pub fn install_tool(most: u64) -> Value {
             },
         },
     })
+}
+
+pub const DOWNLOAD_TOOL: &str = "download_file";
+
+/// The tool that downloads a file for the code, within `limits`. It points to `open` for pages
+/// to read when the answer has `web` search.
+pub fn download_tool(limits: super::tools::DownloadLimits, web: bool) -> Value {
+    let pages = if web {
+        "not web pages to read: use open for those"
+    } else {
+        "not web pages to read"
+    };
+    let description = format!(
+        "Download a file from a public http or https URL for the code you run: the server \
+         fetches it, and your runs in this conversation, now and in later answers, find it \
+         read-only in /work/in. The user can download it too. It's for data your code reads (a \
+         CSV or GeoJSON file, a picture, a PDF, an archive), {pages}. At most {} a file and {} \
+         a download, {} in one answer. Fetch what you need in one file, rather than \
+         many tiles or pages from one site: many sites, such as OpenStreetMap's tile servers, \
+         don't allow that.",
+        crate::fetch::limit_text(limits.bytes()),
+        crate::sandbox::spoken(limits.duration()),
+        match limits.count {
+            1 => "1 download".to_owned(),
+            n => format!("{n} downloads"),
+        },
+    );
+    json!({
+        "type": "function",
+        "function": {
+            "name": DOWNLOAD_TOOL,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "the file's http or https URL"},
+                    "name": {"type": "string", "description": "the file's name in /work/in, with its extension; by default the one the server gives, else the URL's"},
+                },
+                "required": ["url"],
+            },
+        },
+    })
+}
+
+/// The files a reply downloaded (its `download` steps, those that ended), as the call was made
+/// and a note of how it went, as the conversation's later turns send them again. One the
+/// sandbox no longer has (`in_paths`), as when the Files page deleted it, is said to need
+/// downloading again.
+fn earlier_downloads(m: &Message, in_paths: &InPaths) -> Vec<(Value, String)> {
+    // with no sandbox to ask, the downloads are told as they were
+    let sandbox_known = in_paths.repos.is_some();
+    list(m, "steps")
+        .iter()
+        .filter(|s| s["kind"] == "download" && s["state"] != "run")
+        .map(|s| {
+            let text = |key: &str| s[key].as_str().unwrap_or_default();
+            let args = json!({"url": text("url")});
+            let gone = sandbox_known && !in_paths.files.contains_key(text("hash"));
+            let note = if !text("err").is_empty() {
+                format!("Error: {}", text("err"))
+            } else if s["state"] == "stopped" {
+                STOPPED.to_owned()
+            } else if gone {
+                format!(
+                    "Downloaded {} then, but it isn't in /work/in now: download it again to use \
+                     it.",
+                    text("name")
+                )
+            } else {
+                let path = in_paths.files.get(text("hash")).map_or_else(
+                    || text("path").to_owned(),
+                    |name| format!("/work/in/{name}"),
+                );
+                format!(
+                    "Downloaded {} ({}, {}) from {}: in {path}.",
+                    text("name"),
+                    text("mime"),
+                    size_text(s["size"].as_u64().unwrap_or(0)),
+                    text("finalUrl"),
+                )
+            };
+            (args, note)
+        })
+        .collect()
+}
+
+/// The files a reply downloaded, each download a call and its result, as later turns send
+/// them; `key` names the calls.
+pub fn download_exchange(m: &Message, key: &str, in_paths: &InPaths) -> Vec<Value> {
+    earlier_downloads(m, in_paths)
+        .into_iter()
+        .enumerate()
+        .flat_map(|(i, (args, note))| {
+            let id = format!("call_download_{key}_{i}");
+            let call = json!({
+                "id": id, "type": "function",
+                "function": {"name": DOWNLOAD_TOOL, "arguments": args.to_string()},
+            });
+            [
+                json!({"role": "assistant", "content": "", "tool_calls": [call]}),
+                json!({"role": "tool", "tool_call_id": id, "name": DOWNLOAD_TOOL, "content": note}),
+            ]
+        })
+        .collect()
 }
 
 /// The repositories a reply cloned (its `clone` steps, those that ended), as the call was made
@@ -1045,6 +1161,7 @@ pub fn runs_text(m: &Message) -> String {
     earlier_clones(m, &InPaths::new())
         .into_iter()
         .chain(earlier_installs(m, &InPaths::new()))
+        .chain(earlier_downloads(m, &InPaths::new()))
         .chain(earlier_runs(m))
         .chain(earlier_images(m, &Sizes::new()))
         .map(|(args, note)| args.to_string() + &note)
@@ -1696,6 +1813,95 @@ mod tests {
             ],
             "text and SVG aren't pictures a workflow can load"
         );
+    }
+
+    #[test]
+    fn pictures_downloaded_are_a_branch_s_too_and_downloads_go_again_before_runs() {
+        let steps = json!([
+            {"kind": "run", "language": "bash", "code": "ls in", "state": "ok", "exit": 0,
+             "stdout": "map.png\n", "stderr": ""},
+            {"kind": "download", "url": "https://example.com/map", "state": "ok",
+             "finalUrl": "https://cdn.example.com/map.png", "name": "map.png",
+             "mime": "image/png", "size": 2400, "hash": "ffffffff55", "path": "/work/in/map.png"},
+            {"kind": "download", "url": "https://example.com/towns.csv", "state": "ok",
+             "finalUrl": "https://example.com/towns.csv", "name": "towns.csv",
+             "mime": "text/csv", "size": 25, "hash": "gggggggg66", "path": "/work/in/towns.csv"},
+            {"kind": "download", "url": "http://localhost/", "state": "err",
+             "err": "not a public address: localhost"},
+            {"kind": "download", "url": "https://example.com/slow", "state": "stopped"},
+            {"kind": "download", "url": "https://example.com/late", "state": "run"},
+        ]);
+        let files = json!([
+            {"name": "map.png", "hash": "ffffffff55", "mime": "image/png", "size": 2400,
+             "url": "https://cdn.example.com/map.png"},
+            {"name": "towns.csv", "hash": "gggggggg66", "mime": "text/csv", "size": 25,
+             "url": "https://example.com/towns.csv"},
+        ]);
+        let branch = [
+            message("user", "Map it", json!({})),
+            message(
+                "assistant",
+                "Done.",
+                json!({"steps": steps, "files": files}),
+            ),
+        ];
+        assert_eq!(
+            branch_pictures(&branch),
+            [Picture {
+                hash: "ffffffff55".into(),
+                name: Some("map.png".into())
+            }],
+            "a CSV isn't a picture"
+        );
+        let told = |in_paths: &InPaths| -> Vec<Value> {
+            api_messages(&branch, 0, false, in_paths, &Sizes::new())
+                .into_iter()
+                .filter(|m| m["role"] == "tool")
+                .map(|m| m["content"].clone())
+                .collect()
+        };
+        let sent = api_messages(&branch, 0, false, &InPaths::new(), &Sizes::new());
+        assert_eq!(sent[1]["tool_calls"][0]["id"], "call_download_1_0");
+        assert_eq!(
+            sent[1]["tool_calls"][0]["function"]["arguments"],
+            json!({"url": "https://example.com/map"}).to_string()
+        );
+        // the downloads before the run that read them
+        assert_eq!(
+            told(&InPaths::new())[..4],
+            [
+                json!(
+                    "Downloaded map.png (image/png, 2 kB) from https://cdn.example.com/map.png: in \
+                   /work/in/map.png."
+                ),
+                json!(
+                    "Downloaded towns.csv (text/csv, 25 bytes) from https://example.com/towns.csv: \
+                   in /work/in/towns.csv."
+                ),
+                json!("Error: not a public address: localhost"),
+                json!("The user stopped it."),
+            ]
+        );
+        // the sandbox has the map, by another name, and not the towns, deleted since
+        let in_paths = InPaths {
+            files: [("ffffffff55".to_owned(), "map (2).png".to_owned())].into(),
+            repos: Some(HashSet::new()),
+            packages: Some(HashSet::new()),
+        };
+        assert_eq!(
+            told(&in_paths)[..2],
+            [
+                json!(
+                    "Downloaded map.png (image/png, 2 kB) from https://cdn.example.com/map.png: in \
+                   /work/in/map (2).png."
+                ),
+                json!(
+                    "Downloaded towns.csv then, but it isn't in /work/in now: download it again \
+                   to use it."
+                ),
+            ]
+        );
+        assert!(runs_text(&branch[1]).contains("towns.csv"));
     }
 
     #[test]

@@ -54,6 +54,7 @@ export interface Stats {
 
 export type {
   CloneStep,
+  DownloadStep,
   ImageStep,
   InstallStep,
   ReadStep,
@@ -79,6 +80,8 @@ export interface Original {
 /** An original as a message names it. */
 export interface StoredFile extends Original {
   name: string
+  /** where a reply's file was downloaded from, for its code */
+  url?: string
 }
 
 /** A file deleted from a message on the Files page (store/files.rs): where it was, the chat

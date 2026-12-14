@@ -4,7 +4,8 @@
 //! model is sent, with its original in `files` when one was kept), a document's original or a
 //! file a reply's code wrote (`files`), a picture ComfyUI made (in a reply's `files`, which an
 //! image step's `pictures` names) and one made in the background (also in its note's
-//! `images`). Deleting a file takes its hash out of every message, branch and fork that names
+//! `images`), and a file downloaded for a reply's code (in its `files`, with the `url` it
+//! came from). Deleting a file takes its hash out of every message, branch and fork that names
 //! it and leaves a note of what was there (`deleted`), so the page can show where it was; then
 //! the bytes and the preview go, unless a draft, a queued message or a skill still has them.
 
@@ -27,6 +28,8 @@ pub enum FileOrigin {
     Code,
     /// ComfyUI made it
     Comfyui,
+    /// the server downloaded it from the web for a reply's code
+    Downloaded,
 }
 
 /// A chat a file is in, and the first message there that has it.
@@ -57,6 +60,10 @@ pub struct KeptFile {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub origin: FileOrigin,
+    /// where it was downloaded from, for a file downloaded
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub url: Option<String>,
     /// ComfyUI made it in the background, after the reply that asked for it
     pub background: bool,
     /// when the first message with it was saved, in milliseconds
@@ -131,6 +138,7 @@ struct Found {
     mime: Option<String>,
     picture: bool,
     origin: FileOrigin,
+    url: Option<String>,
     background: bool,
 }
 
@@ -152,6 +160,7 @@ fn found_in(role: &str, body: &Map<String, Value>, names: &HashMap<String, Strin
                 mime: None,
                 picture: true,
                 origin: FileOrigin::Comfyui,
+                url: None,
                 background: true,
             })
             .collect();
@@ -181,6 +190,7 @@ fn found_in(role: &str, body: &Map<String, Value>, names: &HashMap<String, Strin
                         .map(str::to_owned),
                     picture: true,
                     origin: FileOrigin::Uploaded,
+                    url: None,
                     background: false,
                 })
             });
@@ -193,6 +203,7 @@ fn found_in(role: &str, body: &Map<String, Value>, names: &HashMap<String, Strin
                 mime: text(file, "mime").map(str::to_owned),
                 picture: text(file, "mime").is_some_and(is_picture),
                 origin: FileOrigin::Uploaded,
+                url: None,
                 background: false,
             })
         });
@@ -212,6 +223,8 @@ fn found_in(role: &str, body: &Map<String, Value>, names: &HashMap<String, Strin
         .filter_map(|file| {
             let hash = text(file, "hash")?;
             let background = made.get(hash).copied();
+            // a file downloaded names where it came from
+            let url = text(file, "url").map(str::to_owned);
             Some(Found {
                 hash: hash.to_owned(),
                 also: None,
@@ -220,9 +233,12 @@ fn found_in(role: &str, body: &Map<String, Value>, names: &HashMap<String, Strin
                 picture: text(file, "mime").is_some_and(is_picture),
                 origin: if background.is_some() {
                     FileOrigin::Comfyui
+                } else if url.is_some() {
+                    FileOrigin::Downloaded
                 } else {
                     FileOrigin::Code
                 },
+                url,
                 background: background.unwrap_or(false),
             })
         })
@@ -404,6 +420,7 @@ impl Store {
                     width: size_of.map(|(width, _)| width),
                     height: size_of.map(|(_, height)| height),
                     origin: found.origin,
+                    url: found.url,
                     background: found.background,
                     created: row.created,
                     chats: vec![here()],
@@ -596,6 +613,45 @@ mod tests {
         assert_eq!(picture.also, [photo]);
         assert_eq!(picture.size, b"feeder, as taken".len() as u64);
         assert_eq!(picture.chats[0].message, "q");
+    }
+
+    #[test]
+    fn a_file_downloaded_is_listed_as_downloaded_with_where_it_came_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let map = store.upload("image/png", b"a map").unwrap();
+        let csv = store.upload("text/csv", b"a,b").unwrap();
+        store.save_conversation(chat("maps"), true).unwrap();
+        store
+            .save_message("maps", message("q", None, "a map", &[]))
+            .unwrap();
+        let mut reply = message("r", Some("q"), "here", &[]);
+        reply.role = crate::store::Role::Assistant;
+        let mut downloaded = file("kalmar.png", &map, "image/png");
+        downloaded["url"] = json!("https://example.com/kalmar.png");
+        let reply = with(
+            reply,
+            2,
+            json!({"files": [downloaded, file("towns.csv", &csv, "text/csv")]}),
+        );
+        store.save_message("maps", reply).unwrap();
+        let files = store.files().unwrap();
+        let listed: Vec<(&str, FileOrigin, Option<&str>)> = files
+            .iter()
+            .map(|f| (f.name.as_deref().unwrap(), f.origin, f.url.as_deref()))
+            .collect();
+        assert_eq!(
+            listed,
+            // newest first: the later in the reply first
+            [
+                ("towns.csv", FileOrigin::Code, None),
+                (
+                    "kalmar.png",
+                    FileOrigin::Downloaded,
+                    Some("https://example.com/kalmar.png")
+                ),
+            ]
+        );
     }
 
     #[test]

@@ -190,6 +190,9 @@ export class FakeFlm {
   /** packages to install: a request that offers install_packages and ends with the user's
    * message gets a call to it */
   installCall: { manifest?: string; packages?: string[]; language?: string } | null = null
+  /** a file to download: a request that offers download_file and ends with the user's message
+   * gets a call to it */
+  downloadCall: { url: string; name?: string } | null = null
   /** a skill's file to read: a request that offers read_skill_file and ends with use_skill's
    * answer gets a call to it */
   readCall: { skill: string; file: string } | null = null
@@ -325,6 +328,10 @@ export class FakeFlm {
     const offersInstall = body.tools?.some((t) => t.function.name === 'install_packages')
     if (this.installCall && offersInstall && fromUser) {
       return this.callTool(res, body, 'install_packages', this.installCall)
+    }
+    const offersDownload = body.tools?.some((t) => t.function.name === 'download_file')
+    if (this.downloadCall && offersDownload && fromUser) {
+      return this.callTool(res, body, 'download_file', this.downloadCall)
     }
     const offersRun = body.tools?.some((t) => t.function.name === 'run')
     if (this.runCall && offersRun && fromUser) {

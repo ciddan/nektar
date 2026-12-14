@@ -2,9 +2,14 @@
 // (store/files.rs), filtered, searched and put under the day they came.
 import type { FileChat, KeptFile } from './server-types'
 
-export type FileFilter = 'all' | 'uploaded' | 'generated'
+export type FileFilter = 'all' | 'uploaded' | 'generated' | 'downloaded'
 
-const isGenerated = (file: KeptFile) => file.origin !== 'uploaded'
+/** Where a file came from, as the filters have it: what the user attached, what Nektar made (the
+ * code's files and ComfyUI's pictures), and what a reply's code downloaded. */
+function sourceOf(file: KeptFile): Exclude<FileFilter, 'all'> {
+  if (file.origin === 'uploaded' || file.origin === 'downloaded') return file.origin
+  return 'generated'
+}
 
 /** Its name in a chat or in a chat's title has `query` in it. */
 function matches(file: KeptFile, query: string) {
@@ -18,16 +23,16 @@ function matches(file: KeptFile, query: string) {
 /** The files the search finds, under the filter. */
 export function shownFiles(files: KeptFile[], filter: FileFilter, query: string): KeptFile[] {
   return files.filter(
-    (file) =>
-      matches(file, query) && (filter === 'all' || (filter === 'generated') === isGenerated(file)),
+    (file) => matches(file, query) && (filter === 'all' || filter === sourceOf(file)),
   )
 }
 
 /** How many files the search finds under each filter. */
 export function filterCounts(files: KeptFile[], query: string): Record<FileFilter, number> {
   const found = files.filter((file) => matches(file, query))
-  const generated = found.filter(isGenerated).length
-  return { all: found.length, uploaded: found.length - generated, generated }
+  const counts = { all: found.length, uploaded: 0, generated: 0, downloaded: 0 }
+  for (const file of found) counts[sourceOf(file)]++
+  return counts
 }
 
 /** What a day is called above its files: Today, Yesterday, else its date. */
@@ -79,6 +84,19 @@ export function chatsOf(files: KeptFile[]): { chat: FileChat; count: number }[] 
 export const displayName = (file: KeptFile) => file.name ?? (file.picture ? 'Picture' : 'File')
 
 export function originLabel(file: KeptFile) {
-  if (file.origin === 'uploaded') return 'Uploaded'
-  return file.origin === 'code' ? 'Code' : 'ComfyUI'
+  const LABELS = {
+    uploaded: 'Uploaded',
+    code: 'Code',
+    comfyui: 'ComfyUI',
+    downloaded: 'Downloaded',
+  }
+  return LABELS[file.origin]
+}
+
+/** The icon of where a file came from. */
+export const ORIGIN_ICONS = {
+  uploaded: 'upload',
+  code: 'term',
+  comfyui: 'spark2',
+  downloaded: 'download',
 }

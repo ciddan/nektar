@@ -1,9 +1,10 @@
 //! The tools a turn's answer may call between rounds: web search (web.rs), the skills'
 //! instructions and files (skills.rs), their ComfyUI workflows (image.rs) and the LoRAs those
-//! may take (loras.rs), code in the sandbox (code.rs), the git repositories it reads (repo.rs)
-//! and the packages it imports (install.rs). [`Tools`] holds which of them an answer has, and what they have done in it so far.
+//! may take (loras.rs), code in the sandbox (code.rs), the git repositories it reads (repo.rs),
+//! the packages it imports (install.rs) and the files it downloads (download.rs). [`Tools`] holds which of them an answer has, and what they have done in it so far.
 
 mod code;
+mod download;
 mod image;
 mod install;
 mod loras;
@@ -20,6 +21,7 @@ use tokio::sync::watch;
 
 use self::code::Coding;
 pub use self::code::{Attached, CodeLimits, Sandboxed};
+pub use self::download::DownloadLimits;
 use self::image::{IMAGE_CALLS, ImageRuns};
 use self::install::INSTALLS;
 use self::repo::CLONES;
@@ -27,11 +29,11 @@ use self::web::WEB_ROUNDS;
 use super::answer::{Stopped, stopped};
 use super::reply::Reply;
 use super::request::{
-    CLONE_TOOL, IMAGE_TOOL, INSTALL_TOOL, InPaths, LORAS_TOOL, NODES_TOOL, RUN_TOOL,
+    CLONE_TOOL, DOWNLOAD_TOOL, IMAGE_TOOL, INSTALL_TOOL, InPaths, LORAS_TOOL, NODES_TOOL, RUN_TOOL,
     SKILL_FILE_TOOL, SKILL_TOOL, UsedSkill, WORKFLOW_FOR_IMAGES, branch_pictures,
-    changed_skill_exchange, clone_tool, image_tool, install_tool, load_skill, loras_tool,
-    nodes_tool, run_system, run_tool, skill_exchange, skill_file_tool, skill_tool, skills_in,
-    skills_system, today, used_skill, web_system, web_tools,
+    changed_skill_exchange, clone_tool, download_tool, image_tool, install_tool, load_skill,
+    loras_tool, nodes_tool, run_system, run_tool, skill_exchange, skill_file_tool, skill_tool,
+    skills_in, skills_system, today, used_skill, web_system, web_tools,
 };
 use super::{Phase, TurnSettings};
 use crate::App;
@@ -126,6 +128,7 @@ impl Tools {
                 repos_given: false,
                 installs: 0,
                 packages_given: false,
+                downloads: 0,
             }),
             comfy,
             images: ImageRuns {
@@ -280,6 +283,7 @@ impl Tools {
             ));
             tools.push(clone_tool(self.most_mb, &coding.sandboxed.git_hosts));
             tools.push(install_tool(self.most_packages));
+            tools.push(download_tool(coding.sandboxed.limits.downloads, self.web));
         }
         tools
     }
@@ -287,7 +291,8 @@ impl Tools {
     /// How many rounds of the answer may call tools.
     pub(super) fn max_rounds(&self) -> usize {
         let runs = if let Some(coding) = &self.coding {
-            coding.sandboxed.limits.runs + CLONES + INSTALLS
+            let limits = coding.sandboxed.limits;
+            limits.runs + CLONES + INSTALLS + limits.downloads.count
         } else {
             0
         };
@@ -375,6 +380,15 @@ impl Tools {
                 };
                 installed.ok_or_else(|| stop_step(reply, &["install"]))
             }
+            (DOWNLOAD_TOOL, Some(coding), base) => {
+                reply.phase(Phase::Downloading);
+                let pictures = base.map(|_| &mut images.in_chat);
+                let downloaded = tokio::select! {
+                    result = download::download_file(app, call, reply, coding, pictures) => Some(result),
+                    _ = stopped(stop) => None,
+                };
+                downloaded.ok_or_else(|| stop_step(reply, &["download"]))
+            }
             (name, _, _) if !self.web || !searching_tool(name) => {
                 Ok(format!("There is no tool named {name}."))
             }
@@ -430,6 +444,7 @@ fn searching_tool(name: &str) -> bool {
         RUN_TOOL,
         CLONE_TOOL,
         INSTALL_TOOL,
+        DOWNLOAD_TOOL,
         IMAGE_TOOL,
         LORAS_TOOL,
         NODES_TOOL,

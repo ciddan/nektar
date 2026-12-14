@@ -1,10 +1,11 @@
 // Every file in a chat, as the files rail shows them: what the user attached, what a reply's code
-// wrote, and the pictures ComfyUI made, in the reply or in the background. Each message with
+// wrote or downloaded, and the pictures ComfyUI made, in the reply or in the background. Each message with
 // files is a group; a file shows once, in the first message that has it.
 import type { Msg, StoredFile } from './convs.svelte'
 
-/** Who made a file: the user, the reply's code, or ComfyUI in the reply or in the background. */
-export type Origin = 'you' | 'code' | 'comfyui' | 'background'
+/** Who made a file: the user, the reply's code, or ComfyUI in the reply or in the background; or
+ * where it came from: the web, downloaded for the reply's code. */
+export type Origin = 'you' | 'code' | 'comfyui' | 'background' | 'web'
 
 export interface ChatFile {
   hash: string
@@ -84,7 +85,7 @@ function filesOf(m: Msg, named: Map<string, StoredFile>, inNotes: Set<string>): 
     .map((file) => ({
       hash: file.hash,
       picture: isPicture(file),
-      origin: made.get(file.hash) ?? 'code',
+      origin: made.get(file.hash) ?? (file.url ? 'web' : 'code'),
       file,
     }))
 }
@@ -101,9 +102,18 @@ export function groupLabel({ message, files }: FileGroup): string {
   if (message.role === 'user' && !message.event) return 'You'
   const origins = new Set(files.map((file) => file.origin))
   if (origins.size === 1 && origins.has('background')) return 'Made in the background'
+  if (origins.size === 1 && origins.has('web')) return 'Downloaded'
   const comfy = origins.has('comfyui') || origins.has('background')
-  if (comfy && origins.has('code')) return 'ComfyUI and code'
-  return comfy ? 'ComfyUI' : 'Code'
+  const parts = [
+    comfy && 'ComfyUI',
+    origins.has('code') && 'code',
+    origins.has('web') && 'downloads',
+  ]
+  const [first = 'Code', ...rest] = parts.filter((part) => part !== false)
+  const label = rest.length
+    ? `${[first, ...rest.slice(0, -1)].join(', ')} and ${rest.at(-1)}`
+    : first
+  return label[0]!.toUpperCase() + label.slice(1)
 }
 
 /** A file's type in a few letters, for its tile: from its name, else its media type. */

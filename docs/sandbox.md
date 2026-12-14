@@ -37,6 +37,19 @@ erasable syntax: no enums or namespaces). bun runs with auto-install off, and De
 permission (the container is the boundary) and `--cached-only`. The reply's step names both:
 "Ran JavaScript with Node", "Ran TypeScript with Deno".
 
+## How files get in
+
+The code reads, in `/work/in`, read-only:
+
+- what the user attached, kept as it was attached;
+- the pictures ComfyUI made in the chat, and the files code wrote in earlier answers;
+- the git repositories the model had Nektar clone, in `/work/in/repos` (see
+  [Git repositories](#git-repositories));
+- the files the model had Nektar download from the web (see [Files from the web](#files-from-the-web));
+
+and the packages the model had Nektar install, in their own folders (see [Packages](#packages)).
+In each case Nektar's server does the fetching, and the sandbox only reads what it brought.
+
 ## Git repositories
 
 The sandbox can't download anything, and that is on purpose: code the model runs may have been
@@ -165,3 +178,39 @@ public ones, and as they are the user's own, their names may resolve to an addre
 network. `NEKTAR_REGISTRY_CA` is a CA certificate the package managers trust besides the public
 ones, for a mirror with a certificate of its own (and the tests' stand-in registry). A lockfile is
 then kept only if its packages come from those registries.
+
+## Files from the web
+
+The model can have Nektar download a file for its code, with the `download_file` tool: a URL, and
+a name if it wants one. It's for data the code reads (a map, a CSV or GeoJSON file, a PDF, an
+archive), not for pages to read, which the web search's `open` tool does. Nektar's server fetches
+it, and the code finds it read-only in `/work/in/<name>`, in the same answer and in later ones. The
+sandbox stays offline: what leaves the machine is the URL, which `open` already sends.
+
+- Public addresses only, as `open` has them: http or https, no loopback, private, link-local or
+  reserved address, redirects checked the same way, and the check made in the resolver the
+  connection uses, so a name can't point it at this machine afterwards (DNS rebinding). Not the
+  git hosts of the user's own. No cookies or credentials, and a URL with a user name or password
+  in it is refused.
+- At most 50 MB a file and a minute a download, and 10 downloads an answer, by default: Settings →
+  Running code sets all three. A file is given up on as soon as it passes the size, whether or not
+  the server said how large it is; nothing half downloaded is kept. A link that can't be fetched
+  (not http or https) is refused before anything is asked of the network, and doesn't count.
+- Its name is the one the model gave, else the one the server's `Content-Disposition` gives, else
+  the URL's last part, made safe as the names in `/work/in` are. One without an extension gets
+  one from its type.
+- Its type is what its first bytes say, when they say one (a PNG, a JPEG, a PDF, a zip...);
+  otherwise the server's `Content-Type`, then its name's extension, unless the first bytes
+  contradict them. So a server's error page sent as `image/png` isn't kept as a picture.
+
+The file is kept as a file of the reply, in the store by its hash: the reply offers it to save,
+and it shows on the Files page under Downloaded, and in the files rail, with the URL it came from.
+A PNG, JPEG or WebP can go to a ComfyUI workflow's picture slot by its name, as a picture code
+wrote can. The reply shows a step for it: "Downloaded kalmar.png from example.com", with its type
+and size, or why it couldn't. Its name saves the file; its site opens the link it came from (on
+hover, the one asked for too, when a redirect led elsewhere). The model is told where the file is,
+its type and size, and later answers are told it again, or, when it has been deleted since, that
+it has to be downloaded again.
+
+The tool asks the model to fetch what it needs in one file, rather than many tiles or pages from
+one site, as OpenStreetMap's tile servers and others like them ask.

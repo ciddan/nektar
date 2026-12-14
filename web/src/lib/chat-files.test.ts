@@ -177,6 +177,30 @@ describe('groupLabel', () => {
       }),
     ],
     ['Made in the background', msg({ role: 'user', event: 'picture', images: ['a'] })],
+    [
+      'Downloaded',
+      msg({ files: [{ ...file('m.png', 'image/png'), url: 'https://example.com/m.png' }] }),
+    ],
+    [
+      'Code and downloads',
+      msg({
+        files: [
+          file('a.csv', 'text/csv'),
+          { ...file('m.png', 'image/png'), url: 'https://e.com/m' },
+        ],
+      }),
+    ],
+    [
+      'ComfyUI, code and downloads',
+      msg({
+        files: [
+          file('a.png', 'image/png'),
+          file('b.csv', 'text/csv'),
+          { ...file('m.png', 'image/png'), url: 'https://e.com/m' },
+        ],
+        steps: [{ ...comfy, pictures: ['a.png'] }],
+      }),
+    ],
   ])('%s', (expected, m) => {
     expect(label(m)).toBe(expected)
   })

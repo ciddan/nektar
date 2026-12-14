@@ -50,6 +50,7 @@
     running: { s: 'tool', text: 'Running code' },
     cloning: { s: 'tool', text: 'Cloning a repository' },
     installing: { s: 'tool', text: 'Installing packages' },
+    downloading: { s: 'tool', text: 'Downloading a file' },
     generating: { s: 'tool', text: 'Making a picture' },
     summarizing: { s: 'tool', text: 'Summarizing' },
     error: { s: 'idle', text: 'Error' },

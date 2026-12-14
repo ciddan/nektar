@@ -5,7 +5,7 @@
   import CopyButton from './CopyButton.svelte'
   import DeleteMessage from './DeleteMessage.svelte'
   import EditedMark from './EditedMark.svelte'
-  import type { Msg } from './convs.svelte'
+  import type { DownloadStep, Msg, StoredFile } from './convs.svelte'
   import { saveOriginal } from './export'
   import DeletedFiles from './DeletedFiles.svelte'
   import Icon from './Icon.svelte'
@@ -52,6 +52,22 @@
   const pictures = $derived((msg.files ?? []).filter((f) => PICTURE_TYPES.includes(f.mime)))
   /** the picture shown large, by its place among them */
   let enlarged = $state<number | null>(null)
+
+  /** A file a download step kept, to save: none until it is. */
+  function downloaded(step: DownloadStep): StoredFile | null {
+    const { name, hash, mime, size } = step
+    return step.state === 'ok' && name && hash && mime ? { name, hash, mime, size: size ?? 0 } : null
+  }
+
+  /** A link's last part, to name what it leads to: example.com/maps/kalmar.png -> kalmar.png */
+  function lastPart(url: string) {
+    try {
+      const parts = new URL(url).pathname.split('/').filter(Boolean)
+      return decodeURIComponent(parts.at(-1) ?? '') || host(url) || url
+    } catch {
+      return url
+    }
+  }
 </script>
 
 <div class="msg-asst" id="msg-{msg.id}" class:live={streaming}>
@@ -108,6 +124,42 @@
           </div>
         {:else if step.kind === 'install'}
           <InstallStep {step} />
+        {:else if step.kind === 'download'}
+          <!-- a file the server downloaded for the code: its name saves it, its site opens the
+               link it came from (and, on hover, the one asked for, when a redirect led elsewhere) -->
+          {@const from = step.finalUrl ?? step.url}
+          {@const kept = downloaded(step)}
+          <div class="wstep download is-{step.state}">
+            <Icon name="download" size="sm" />
+            <span>
+              {step.state === 'run'
+                ? 'Downloads'
+                : step.state === 'err'
+                  ? "Couldn't download"
+                  : step.state === 'stopped'
+                    ? 'Stopped downloading'
+                    : 'Downloaded'}
+              {#if kept}
+                <button class="filelink" title="Save {kept.name}" onclick={() => saveOriginal(kept)}>{kept.name}</button>
+              {:else}
+                <b>{step.name ?? lastPart(step.url)}</b>
+              {/if}
+              {#if host(from)}
+                from <a
+                  href={webUrl(from)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={from === step.url ? from : `${from}\n(asked for ${step.url})`}>{host(from)}</a
+                >
+              {/if}
+            </span>
+            <small>
+              {#if step.state === 'run'}<span class="dots"><i></i><i></i><i></i></span>
+              {:else if step.state === 'err'}{step.err}
+              {:else if step.state === 'stopped'}stopped by you
+              {:else}{step.mime}, {byteSize(step.size ?? 0)}{/if}
+            </small>
+          </div>
         {:else if step.kind === 'compact'}
           <!-- room made in the context between rounds: cleared results stay in the steps above -->
           <div class="wstep is-{step.state}">
@@ -174,6 +226,8 @@
           ? 'Cloning a repository'
           : chat.phase === 'installing'
           ? 'Installing packages'
+          : chat.phase === 'downloading'
+          ? 'Downloading a file'
           : chat.phase === 'generating'
           ? 'Making a picture'
           : chat.phase === 'summarizing'
@@ -392,6 +446,32 @@
     flex: 1 1 100%;
     margin-left: 24px; /* under the query, past the icon and the gap */
     color: var(--del);
+  }
+  /* a downloaded file's name, which saves it, and the site it came from */
+  .wstep.download a,
+  .filelink {
+    color: var(--ink-soft);
+    font-weight: 600;
+  }
+  .wstep.download a {
+    text-decoration: none;
+  }
+  .wstep.download a:hover {
+    text-decoration: underline;
+  }
+  .filelink {
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+    text-decoration: underline;
+    text-decoration-color: var(--line);
+    text-underline-offset: 2px;
+  }
+  .filelink:hover {
+    text-decoration-color: currentColor;
   }
   .wsrc {
     border: 1px solid var(--line-soft);

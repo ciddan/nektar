@@ -164,6 +164,46 @@ impl Store {
         Ok(hash)
     }
 
+    /// The folder a file is written to while it's downloaded, so it's kept by a rename
+    /// ([`keep_file`](Self::keep_file)).
+    pub fn incoming(&self) -> &std::path::Path {
+        &self.attachments
+    }
+
+    /// Keeps a file written to a temporary file in [`incoming`](Self::incoming), whose SHA-256
+    /// is `hash` and size `size`, as [`upload`](Self::upload) keeps bytes.
+    pub fn keep_file(
+        &self,
+        mime: &str,
+        file: tempfile::NamedTempFile,
+        hash: &str,
+        size: u64,
+    ) -> Result<()> {
+        if !valid_hash(hash) {
+            return Err(Error::Invalid("Invalid file hash."));
+        }
+        let path = self.attachments.join(hash);
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if path.is_file() {
+            // kept already: it's wanted, so not abandoned; the copy goes with `file`
+            fs::File::options()
+                .write(true)
+                .open(&path)?
+                .set_modified(SystemTime::now())?;
+        } else {
+            file.persist(path).map_err(|error| error.error)?;
+            #[cfg(unix)]
+            fs::File::open(&self.attachments)?.sync_all()?;
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO attachments (hash, mime, bytes) VALUES (?1, ?2, ?3)",
+            params![hash, mime, size as i64],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Where an attachment's bytes are kept, for one with a valid hash: a built-in skill's file
     /// in a folder of its own.
     pub fn attachment_path(&self, hash: &str) -> Option<PathBuf> {
