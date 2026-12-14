@@ -624,9 +624,18 @@ fn paused(left: Duration) -> WebError {
     ))
 }
 
-/// An http or https address.
+/// An http or https address with a site in it: not `http:///go/v1/…`, which an engine behind
+/// SearXNG may answer with, and which leads nowhere.
+/// (The URL standard would read that as the site `go`, so the text itself is checked first.)
 fn is_web_address(url: &str) -> bool {
-    url.starts_with("http://") || url.starts_with("https://")
+    let Some(rest) = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    !rest.starts_with(['/', '\\'])
+        && Url::parse(url).is_ok_and(|url| url.host_str().is_some_and(|h| !h.is_empty()))
 }
 
 /// A reply's body, up to `max` bytes.
@@ -751,6 +760,16 @@ mod tests {
         assert_eq!(rows[0].snippet, "The first result");
         assert_eq!(duckduckgo_target(&rows[0].url), "https://example.com/a");
         assert_eq!(rows[1].snippet, "From the lite page");
+    }
+
+    #[test]
+    fn a_web_address_has_a_site() {
+        assert!(is_web_address("https://example.com/a"));
+        assert!(is_web_address("http://203.0.113.7:8080/"));
+        assert!(!is_web_address("http:///go/v1/abc"));
+        assert!(!is_web_address("https://"));
+        assert!(!is_web_address("ftp://example.com/a"));
+        assert!(!is_web_address("/go/v1/abc"));
     }
 
     #[test]
