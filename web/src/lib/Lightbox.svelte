@@ -13,7 +13,7 @@
 <script lang="ts">
   // A message's pictures, one at a time, as large as the window allows. Escape, the close
   // button or a click beside the picture closes it; the arrow keys and buttons go through the
-  // message's other pictures. Opened from the files rail, it says what each picture is and can go
+  // message's other pictures, and on a touch screen a swipe. Opened from the files rail, it says what each picture is and can go
   // to its message or save it.
   import Icon from './Icon.svelte'
   import { storedImage } from './stored-image'
@@ -51,6 +51,49 @@
   function onclick(e: MouseEvent) {
     if (e.target === e.currentTarget) onclose()
   }
+
+  // ---- a swipe: a finger across the picture, which follows it, goes to the next one or the
+  // one before. A mouse is left to its clicks.
+
+  /** how far across a finger goes for a swipe, in pixels */
+  const SWIPE = 50
+  /** where the finger came down, while it is down */
+  let start = $state<{ x: number; y: number } | null>(null)
+  /** how far it has gone across: the picture moves with it */
+  let across = $state(0)
+  /** a swipe just went: the click its lifting makes does nothing */
+  let swiped = false
+
+  function onpointerdown(e: PointerEvent) {
+    if (!many || e.pointerType !== 'touch' || !e.isPrimary) return
+    start = { x: e.clientX, y: e.clientY }
+  }
+
+  function onpointermove(e: PointerEvent) {
+    if (start) across = e.clientX - start.x
+  }
+
+  function onpointerup(e: PointerEvent) {
+    if (!start) return
+    const dx = e.clientX - start.x
+    const dy = e.clientY - start.y
+    start = null
+    across = 0
+    if (Math.abs(dx) < SWIPE || Math.abs(dx) < Math.abs(dy)) return
+    swiped = true
+    step(dx < 0 ? 1 : -1)
+  }
+
+  function onpointercancel() {
+    start = null
+    across = 0
+  }
+
+  function onclickcapture(e: MouseEvent) {
+    if (!swiped) return
+    swiped = false
+    e.stopPropagation()
+  }
 </script>
 
 <!-- the keys are handled above; the click closes it from beside the picture -->
@@ -62,8 +105,18 @@
   onclose={onclose}
   {onkeydown}
   {onclick}
+  {onclickcapture}
+  {onpointerdown}
+  {onpointermove}
+  {onpointerup}
+  {onpointercancel}
 >
-  <img use:storedImage={images[index]} alt="Attached, {index + 1} of {images.length}" />
+  <img
+    use:storedImage={images[index]}
+    alt="Attached, {index + 1} of {images.length}"
+    class:following={start !== null}
+    style:translate="{across}px 0"
+  />
   <button class="lightbox__btn lightbox__close" title="Close" onclick={onclose}><Icon name="x" /></button>
   {#if many}
     <button class="lightbox__btn lightbox__prev" title="Previous picture" onclick={() => step(-1)}
@@ -105,6 +158,10 @@
     place-items: center;
     outline: none;
   }
+  /* a finger across it is the page's, for a swipe; up and down and pinching stay the browser's */
+  .lightbox {
+    touch-action: pan-y pinch-zoom;
+  }
   .lightbox::backdrop {
     background: rgba(0, 0, 0, 0.86);
   }
@@ -114,6 +171,10 @@
     object-fit: contain;
     border-radius: 8px;
     box-shadow: var(--sh-pop);
+    transition: translate var(--dur);
+  }
+  img.following {
+    transition: none;
   }
   .lightbox__btn {
     position: fixed;

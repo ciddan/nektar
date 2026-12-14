@@ -227,6 +227,47 @@ test("a message's pictures open large, one at a time", async ({ page, app }) => 
   await expect(lightbox).toHaveCount(0)
 })
 
+test('on a phone, a swipe goes through the pictures shown large', async ({ page, app }) => {
+  await chooseModel(app, VISION_MODEL)
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.goto(app)
+  await page.locator(imagePicker).setInputFiles([
+    { name: 'orange.png', mimeType: 'image/png', buffer: png(64, 48) },
+    { name: 'blue.png', mimeType: 'image/png', buffer: png(64, 48, [30, 90, 220]) },
+    { name: 'green.png', mimeType: 'image/png', buffer: png(64, 48, [40, 200, 90]) },
+  ])
+  await expect(page.locator('.cchip img.thumb')).toHaveCount(3)
+  await send(page, 'compare them')
+  const pictures = page.locator('.msg-user .msgimg')
+  await expect(pictures).toHaveCount(3)
+  const hashes = await pictures
+    .locator('img')
+    .evaluateAll((imgs) => imgs.map((img) => (img as HTMLImageElement).dataset.attachment))
+
+  await pictures.first().click()
+  const lightbox = page.locator('dialog.lightbox')
+  const shown = lightbox.locator('img')
+  await expect(shown).toHaveAttribute('data-attachment', hashes[0]!)
+  const finger = { pointerType: 'touch', isPrimary: true, pointerId: 1, clientY: 400 }
+  const swipe = async (from: number, to: number, y = 400) => {
+    await shown.dispatchEvent('pointerdown', { ...finger, clientX: from })
+    await shown.dispatchEvent('pointermove', { ...finger, clientX: (from + to) / 2, clientY: y })
+    await shown.dispatchEvent('pointerup', { ...finger, clientX: to, clientY: y })
+  }
+
+  await swipe(300, 80) // to the left: the next
+  await expect(shown).toHaveAttribute('data-attachment', hashes[1]!)
+  await swipe(80, 300) // to the right: the one before
+  await expect(shown).toHaveAttribute('data-attachment', hashes[0]!)
+  await swipe(80, 300) // past the first, to the last
+  await expect(shown).toHaveAttribute('data-attachment', hashes[2]!)
+  // a short one, or one more down than across, goes nowhere
+  await swipe(200, 170)
+  await swipe(200, 130, 650)
+  await expect(shown).toHaveAttribute('data-attachment', hashes[2]!)
+  await expect(lightbox).toBeVisible()
+})
+
 test('a text-only model offers no image attach', async ({ page, app }) => {
   await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
