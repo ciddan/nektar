@@ -184,6 +184,46 @@ test.describe('on a touchscreen', () => {
     await page.getByRole('button', { name: 'Send' }).click()
     await expect(lastReply(page).locator('.md')).not.toBeEmpty()
   })
+
+  test('a chat tapped in the list takes its time away with the list', async ({ page, app }) => {
+    await seedConversations(app, [
+      {
+        id: 'older',
+        title: 'An older chat',
+        created: 1,
+        messages: [
+          { role: 'user', content: 'Earlier message' },
+          { role: 'assistant', content: 'Earlier reply' },
+        ],
+      },
+    ])
+    await page.goto(app)
+    await page.getByTitle('Conversations').tap()
+    const list = page.getByRole('complementary', { name: 'Conversations' })
+    // not inside the list's role: a hidden list has none, and the row would be found nowhere
+    const chosen = page.locator('.navsession', { hasText: 'An older chat' })
+    await expect(chosen.locator('small')).toBeVisible()
+    await chosen.tap()
+    await expect(list).toBeHidden()
+    await expect(page.getByText('Earlier reply')).toBeVisible()
+    await expect(chosen.locator('small')).toHaveCSS('visibility', 'hidden')
+
+    // A phone keeps :hover and focus on what was tapped, which Playwright's touch doesn't:
+    // Chromium's DevTools hold them on the row instead. A hovered row shows its time on a
+    // phone, but not once the list is closed.
+    const devtools = await page.context().newCDPSession(page)
+    const { root } = await devtools.send('DOM.getDocument')
+    const { nodeId } = await devtools.send('DOM.querySelector', {
+      nodeId: root.nodeId,
+      selector: '.navsession',
+    })
+    await devtools.send('CSS.enable')
+    await devtools.send('CSS.forcePseudoState', {
+      nodeId,
+      forcedPseudoClasses: ['hover', 'focus-within'],
+    })
+    await expect(chosen.locator('small')).toHaveCSS('visibility', 'hidden')
+  })
 })
 
 const LONG_TITLE = 'Planning the spring trip to Lofoten, and the ferry times from Bodø in April'

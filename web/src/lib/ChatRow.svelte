@@ -420,9 +420,11 @@
       background: transparent;
       flex: none;
     }
+    /* inherit, not visible: a row tapped keeps its hover and focus, and visible would show its
+       time over the chat once the drawer closes */
     .navsession:hover small,
     .navsession:focus-within small {
-      visibility: visible;
+      visibility: inherit;
     }
     .nav-answering {
       position: static;
