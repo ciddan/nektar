@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Map, Value, json};
 
 use super::steps::MapPlace;
-use super::tools::Offered;
+use super::tools::{Offered, earlier_views, view_exchange};
 use crate::store::{Message, Role, Skill};
 use crate::web::markdown_link;
 
@@ -526,6 +526,7 @@ pub fn api_messages(
             exchange.extend(install_exchange(m, &(first + k).to_string(), in_paths));
             exchange.extend(download_exchange(m, &(first + k).to_string(), in_paths));
             exchange.extend(run_exchange(m, &(first + k).to_string()));
+            exchange.extend(view_exchange(list(m, "steps"), &(first + k).to_string()));
             exchange.extend(image_exchange(m, &(first + k).to_string(), sizes));
             let names = in_names_of(m, in_paths);
             if let Some(last) = exchange.iter_mut().rfind(|e| e["role"] == "tool")
@@ -1295,6 +1296,7 @@ pub fn runs_text(m: &Message) -> String {
         .chain(earlier_installs(m, &InPaths::new()))
         .chain(earlier_downloads(m, &InPaths::new()))
         .chain(earlier_runs(m))
+        .chain(earlier_views(list(m, "steps")))
         .chain(earlier_images(m, &Sizes::new()))
         .map(|(args, note)| args.to_string() + &note)
         .collect()

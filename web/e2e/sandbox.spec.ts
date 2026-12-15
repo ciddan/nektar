@@ -9,6 +9,7 @@ import { expect, test } from './fixtures'
 import { podmanState } from './backend'
 import {
   TEXT_MODEL,
+  VISION_MODEL,
   lastReply,
   openConversation,
   png,
@@ -141,6 +142,66 @@ test('code the model runs shows with what it printed, and the files it wrote can
     '2 files',
   ])
   await expect(lastReply(page).locator('.outchip')).toHaveCount(2)
+})
+
+test('a picture the model looks at is a step of the reply, not one of its pictures', async ({
+  page,
+  app,
+  flm,
+}) => {
+  writeFileSync(state('image'), '')
+  await storeRequest(app, '/settings', 'PUT', { model: VISION_MODEL, advancedTools: true })
+  // wider than the model is shown a picture: it sees it scaled
+  const crop = png(1600, 10)
+  flm.runCall = {
+    language: 'bash',
+    code: `echo ${crop.toString('base64')} | base64 -d > out/crop.png`,
+  }
+  flm.viewCall = { path: '/work/out/crop.png' }
+  await page.goto(app)
+  await send(page, 'Crop it.')
+
+  const reply = lastReply(page)
+  await expect(reply).toContainText('Hello there!')
+  const step = reply.locator('.wstep.view')
+  await expect(step.locator('span').first()).toHaveText('Looked at crop.png')
+  await expect(step.locator('small')).toHaveText('1600×10, seen at 1280×8')
+  await expect(step).toHaveAttribute('title', '/work/out/crop.png: shown to the model alone')
+  // the reply's pictures are what the code wrote, once: the look added none
+  await expect(reply.locator('.outpic')).toHaveCount(1)
+  await expect(reply.locator('.outchip span')).toHaveText(['crop.png'])
+
+  // the model saw it after the round's results, in a message of Nektar's
+  const looked = flm.requests.at(-1)?.messages.at(-1)
+  expect(looked?.role).toBe('user')
+  expect(JSON.stringify(looked?.content)).toContain('the pictures your view_image calls asked for')
+
+  // the step's picture, larger, is the one the model looked at
+  await step.getByRole('button', { name: 'Show what the model saw' }).click()
+  const lightbox = page.locator('dialog.lightbox')
+  await expect(lightbox.locator('img')).toHaveJSProperty('naturalWidth', 1600)
+  await lightbox.getByRole('button', { name: 'Close' }).click()
+  await expect(lightbox).toHaveCount(0)
+
+  // through a reload, as saved
+  await page.reload()
+  await openConversation(page, 'Crop it.')
+  await expect(lastReply(page).locator('.wstep.view small')).toHaveText('1600×10, seen at 1280×8')
+})
+
+test("a picture the model couldn't look at says why, in red", async ({ page, app, flm }) => {
+  writeFileSync(state('image'), '')
+  await storeRequest(app, '/settings', 'PUT', { model: VISION_MODEL, advancedTools: true })
+  flm.runCall = { language: 'bash', code: 'echo plain > out/notes.txt' }
+  flm.viewCall = { path: '/work/out/notes.txt' }
+  await page.goto(app)
+  await send(page, 'Look at it.')
+
+  const step = lastReply(page).locator('.wstep.view')
+  await expect(step).toHaveClass(/is-err/)
+  await expect(step.locator('span').first()).toHaveText("Couldn't look at notes.txt")
+  await expect(step.locator('small')).toContainText("It isn't a picture view_image can read")
+  await expect(step.getByRole('button')).toHaveCount(0)
 })
 
 test('code that fails shows red, with its errors', async ({ page, app, flm }) => {

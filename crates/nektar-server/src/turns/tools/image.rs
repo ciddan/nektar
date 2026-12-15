@@ -669,15 +669,14 @@ const PICTURES_SHOWN: &str = "This message is from Nektar, not from the user: th
                               your generate_image call made, for you to see how they came out. \
                               The user sees them in your reply.";
 
-/// The pictures a round made, for a model that reads pictures to look at: in a message of the
-/// user's, as a tool's answer can't carry them in every chat template, which says they are the
-/// model's own, not the user's.
-pub(super) fn pictures_message(hashes: &[String]) -> Value {
+/// The pictures a round made, for a model that reads pictures to look at, as the message after
+/// the round's results has them: saying they are the model's own, not the user's.
+pub(super) fn pictures_parts(hashes: &[String]) -> Vec<Value> {
     let mut content = vec![json!({"type": "text", "text": PICTURES_SHOWN})];
     content.extend(hashes.iter().map(|hash| {
         json!({"type": "image_url", "image_url": {"url": format!("/store/attachments/{hash}")}})
     }));
-    json!({"role": "user", "content": content})
+    content
 }
 
 #[cfg(test)]

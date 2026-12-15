@@ -229,6 +229,42 @@ one site, as OpenStreetMap's tile servers and others like them ask. Downloads, a
 `open` reads, go out as `Nektar/<version>`, with nothing about the user (see
 [Who Nektar says it is](web-search.md#who-nektar-says-it-is)).
 
+## Looking at a picture
+
+A model that reads pictures can look at one in the sandbox itself, with the `view_image` tool: a
+crop or a resize its code made, a chart it drew, one of the conversation's pictures in `/work/in`.
+It's for checking work before going on, such as a crop before it goes to a ComfyUI workflow, not
+for showing the user a picture: what the code writes to `/work/out` reaches the user anyway.
+
+- **What it reads.** A path in `/work/out` (or `/work/prev`, as runs read it) or `/work/in`; a bare
+  name is looked for in `/work/out`, then `/work/in`. A file of its own there, or a link to one in
+  the same folder (the repositories' files are linked), and nothing outside it. The server reads it
+  from the answer's folder, not through the container, so a file only in `/tmp` has to be saved to
+  `/work/out` first, and the refusal says so. Before any code has run, the folder is made then,
+  with the conversation's files in `/work/in`.
+- **Formats and sizes.** PNG, JPEG and WebP, told by their first bytes, not their name; at most
+  20 MB and 16,384 pixels a side. Anything else (an SVG, a GIF, a PDF) is refused, with the next
+  step: save it as PNG with `run`. GIF would need a decoder Nektar doesn't build with.
+- **How the model sees it.** Scaled to at most 1,280 pixels a side, as an attached picture is for
+  the model (JPEG, or PNG where it has transparency); a small one goes as it is. The tool's
+  answer names it with its size, and the size it's shown at; the picture follows the round's
+  results in a message of Nektar's ("This message is from Nektar, not from the user…"), as
+  ComfyUI's pictures do, since a tool's answer can't carry a picture in every chat template.
+- **For how long.** The picture stays in the request for the answer's later rounds, and counts in
+  the context as an attached picture does. When the context fills, it is cleared with the older
+  tool results, oldest first. It isn't kept with the reply: later answers are given the call and
+  its result again ("You looked at it in that answer… view it again to see it"), not the picture.
+- **Limits.** 10 pictures an answer; each answer says how many are left.
+- **A model that can't see pictures** isn't offered the tool. One that calls it anyway is told so,
+  and to check the picture with code instead.
+
+The reply shows a step for each look: "Looked at crop.png", with its size and the size the model
+saw it at, and the picture itself, small, where the store has the same file (one the reply's code
+wrote, or one of the conversation's); a click shows it larger. The picture isn't one of the reply's
+files or pictures, and doesn't show on the Files page. Its step keeps it in the store as long as
+the reply is there, so a crop written again later in the answer still shows as the model saw it;
+deleting the file on the Files page takes it off the step too.
+
 ## The tools as one set
 
 A task that finds something on the web and works on it goes through several tools in turn. They
@@ -239,7 +275,7 @@ are built to hand each other what the next one needs, whatever the task:
   `download_file` or `clone_repo`. `download_file`'s description says to take an address from
   those, the user, or one the model is sure of, and not to guess a file's path.
 - **Paths.** `download_file`, `clone_repo`, `install_packages` and `run` say where what they
-  brought now is, for `run` and `install_packages` (a manifest) to use.
+  brought now is, for `run`, `install_packages` (a manifest) and `view_image` to use.
 - **Later answers** are given an answer's searches (their results' titles and addresses) and
   pages (their titles and links) again, as they are its downloads, clones, installs and runs.
 - **Limits.** Each tool with a limit ends its answer with what's left: "7 of 10 downloads left
@@ -260,6 +296,8 @@ are built to hand each other what the next one needs, whatever the task:
 | `install_packages` | a dependency by git or an address, left out | `clone_repo` (or `download_file`) fetches it, by its address |
 | `install_packages` | the installer says a package doesn't exist | check its name (with `search`, when the answer has it) |
 | `run` | the output shows the code tried the network | the sandbox has no network: `download_file`, `clone_repo` and `install_packages` bring things in |
+| `view_image` | not in `/work/out` or `/work/in`, or not there | save it to `/work/out` with `run` first, or list the folder to check its name |
+| `view_image` | not a PNG, JPEG or WebP, or too large | save it (or a smaller copy) as PNG with `run`, then view that |
 
 `run`'s hint is found by a short list of each language's words for a network that isn't there
 (`Temporary failure in name resolution`, `getaddrinfo`, `ENOTFOUND`, `Could not resolve host`,

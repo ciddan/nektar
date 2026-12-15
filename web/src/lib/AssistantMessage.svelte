@@ -53,6 +53,9 @@
   const pictures = $derived((msg.files ?? []).filter((f) => PICTURE_TYPES.includes(f.mime)))
   /** the picture shown large, by its place among them */
   let enlarged = $state<number | null>(null)
+  /** a picture the model looked at, shown large: its hash */
+  let viewed = $state<string | null>(null)
+  let viewedAt = $state(0)
 
   /** The file a download step kept, to save, as the reply's files have it: none until it is
       kept, or once it's deleted. */
@@ -65,6 +68,12 @@
       null
     )
   }
+
+  /** A path's last part, to name the file: /work/out/crop.png -> crop.png */
+  const fileName = (path: string) => path.split('/').filter(Boolean).at(-1) ?? path
+
+  /** A picture's width and height, as a step says them: 2000×100 */
+  const pixels = ([width, height]: [number, number]) => `${width}×${height}`
 
   /** A link's last part, to name what it leads to: example.com/maps/kalmar.png -> kalmar.png */
   function lastPart(url: string) {
@@ -194,6 +203,36 @@
               {:else}to make room in the context{/if}
             </small>
           </div>
+        {:else if step.kind === 'view'}
+          <!-- a picture in the sandbox the model looked at, for itself: not one of the reply's
+               pictures, so it shows here alone, small, and larger on a click -->
+          <div class="wstep view is-{step.state}" title="{step.path}: shown to the model alone">
+            {#if step.hash}
+              {@const hash = step.hash}
+              <button class="viewed" title="Show what the model saw" onclick={() => (viewed = hash)}
+                ><img use:storedPreview={hash} alt="" /></button
+              >
+            {:else}
+              <Icon name="image" size="sm" />
+            {/if}
+            <span>
+              {step.state === 'run'
+                ? 'Looks at'
+                : step.state === 'err'
+                  ? "Couldn't look at"
+                  : step.state === 'stopped'
+                    ? 'Stopped looking at'
+                    : 'Looked at'}
+              <b>{fileName(step.path) || 'a picture'}</b>
+            </span>
+            <small>
+              {#if step.state === 'run'}<span class="dots"><i></i><i></i><i></i></span>
+              {:else if step.state === 'err'}{step.err}
+              {:else if step.state === 'stopped'}stopped by you
+              {:else if step.size && step.shown}{pixels(step.size)}, seen at {pixels(step.shown)}
+              {:else if step.size}{pixels(step.size)}{/if}
+            </small>
+          </div>
         {:else if step.kind === 'read'}
           <div class="wstep is-{step.state}">
             <Icon name="file" size="sm" />
@@ -286,6 +325,9 @@
   {/if}
   {#if msg.deleted?.length}
     <DeletedFiles deleted={msg.deleted} />
+  {/if}
+  {#if viewed !== null}
+    <Lightbox images={[viewed]} bind:index={viewedAt} onclose={() => (viewed = null)} />
   {/if}
   {#if enlarged !== null}
     <Lightbox
@@ -490,6 +532,28 @@
   }
   .filelink:hover {
     text-decoration-color: currentColor;
+  }
+  /* what the model looked at, in place of the step's icon */
+  .viewed {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    overflow: hidden;
+    background: var(--surface);
+    cursor: zoom-in;
+  }
+  .viewed:hover,
+  .viewed:focus-visible {
+    border-color: var(--accent);
+  }
+  .viewed img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
   }
   .wsrc {
     border: 1px solid var(--line-soft);

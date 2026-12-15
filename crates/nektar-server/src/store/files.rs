@@ -293,8 +293,11 @@ fn forget(role: &str, body: &mut Map<String, Value>, gone: &HashSet<String>) -> 
             picture: is_picture(mime),
         });
     }
+    // a picture the model looked at goes from its step, which still says what was looked at: no
+    // note, as the step's file was the reply's, or another message's, which notes it
+    let unviewed = forget_viewed(body, gone);
     if notes.is_empty() {
-        return false;
+        return unviewed;
     }
 
     let keep = |key: &str, body: &mut Map<String, Value>, by_hash: bool| {
@@ -325,6 +328,26 @@ fn forget(role: &str, body: &mut Map<String, Value>, gone: &HashSet<String>) -> 
         list.extend(notes.into_iter().map(|note| json!(note)));
     }
     true
+}
+
+/// Takes the pictures `gone` names off the `view` steps of a message's body. Answers whether it
+/// took any.
+fn forget_viewed(body: &mut Map<String, Value>, gone: &HashSet<String>) -> bool {
+    let Some(Value::Array(steps)) = body.get_mut("steps") else {
+        return false;
+    };
+    let mut taken = false;
+    for step in steps.iter_mut().filter(|s| s["kind"] == "view") {
+        if step["hash"]
+            .as_str()
+            .is_some_and(|hash| gone.contains(hash))
+            && let Some(step) = step.as_object_mut()
+        {
+            step.remove("hash");
+            taken = true;
+        }
+    }
+    taken
 }
 
 impl Store {
@@ -789,6 +812,51 @@ mod tests {
         let (_, messages) = store.conversation("feeder").unwrap();
         let question = messages.into_iter().find(|m| m.id == "q").unwrap();
         store.save_message("feeder", question).unwrap();
+    }
+
+    #[test]
+    fn a_picture_the_model_looked_at_is_its_reply_s_until_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        // a crop the code wrote, looked at, then wrote again: the reply's file is the second
+        let first = store.upload("image/png", b"crop, first").unwrap();
+        let second = store.upload("image/png", b"crop, second").unwrap();
+        store.save_conversation(chat("crops"), true).unwrap();
+        store
+            .save_message("crops", message("q", None, "crop it", &[]))
+            .unwrap();
+        let mut reply = message("r", Some("q"), "cropped", &[]);
+        reply.role = crate::store::Role::Assistant;
+        let view = |hash: &str| json!({"kind": "view", "path": "/work/out/crop.png", "state": "ok", "hash": hash});
+        let reply = with(
+            reply,
+            2,
+            json!({"files": [file("crop.png", &second, "image/png")],
+                   "steps": [view(&first), view(&second)]}),
+        );
+        store.save_message("crops", reply).unwrap();
+        // the first is no file of the reply's, and isn't listed, but its step keeps it
+        let listed: Vec<String> = store.files().unwrap().into_iter().map(|f| f.hash).collect();
+        assert_eq!(listed, std::slice::from_ref(&second));
+
+        store
+            .delete_files(&[first.clone(), second.clone()], |_| false)
+            .unwrap();
+        let (_, messages) = store.conversation("crops").unwrap();
+        let body = &messages.iter().find(|m| m.id == "r").unwrap().body;
+        assert_eq!(
+            body["steps"],
+            json!([{"kind": "view", "path": "/work/out/crop.png", "state": "ok"},
+                   {"kind": "view", "path": "/work/out/crop.png", "state": "ok"}])
+        );
+        // the note is the file's, once
+        assert_eq!(
+            body["deleted"],
+            json!([{"name": "crop.png", "mime": "image/png", "picture": true}])
+        );
+        for hash in [&first, &second] {
+            assert!(!store.attachments.join(hash).exists());
+        }
     }
 
     #[test]

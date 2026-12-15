@@ -1,8 +1,8 @@
 //! The tools a turn's answer may call between rounds: web search (web.rs), the skills'
 //! instructions and files (skills.rs), their ComfyUI workflows (image.rs) and the LoRAs those
 //! may take (loras.rs), code in the sandbox (code.rs), the git repositories it reads (repo.rs),
-//! the packages it imports (install.rs) and the files it downloads (download.rs), and the maps
-//! that show where places are (map.rs). [`Tools`] holds which of them an answer has, and what they have done in it so far.
+//! the packages it imports (install.rs) and the files it downloads (download.rs), the pictures
+//! the model looks at there (view.rs), and the maps that show where places are (map.rs). [`Tools`] holds which of them an answer has, and what they have done in it so far.
 
 mod code;
 mod download;
@@ -13,6 +13,7 @@ mod map;
 mod nodes;
 mod repo;
 mod skills;
+mod view;
 mod web;
 
 use std::collections::HashMap;
@@ -29,6 +30,8 @@ pub(crate) use self::image::image_runs;
 use self::install::INSTALLS;
 pub(crate) use self::map::{MAPS, MOST_PLACES, place_line};
 use self::repo::CLONES;
+pub use self::view::{VIEW_TOOL, earlier_views, view_exchange};
+use self::view::{VIEWS, Viewed};
 use self::web::WEB_ROUNDS;
 use super::answer::{Stopped, stopped};
 use super::reply::Reply;
@@ -64,6 +67,9 @@ pub(super) struct Picturing {
     pub(super) looking: bool,
     /// the most workflow runs the answer may have: Settings' "Workflow runs in one answer"
     pub(super) most: usize,
+    /// the chat model reads pictures: it is shown those its tools make, and may look at those
+    /// its code makes
+    pub(super) sees: bool,
 }
 
 /// Which of the tools that hand each other addresses and files an answer is offered: a tool's
@@ -73,7 +79,8 @@ pub(super) struct Picturing {
 pub struct Offered {
     /// `search` and `open`
     pub web: bool,
-    /// `run`, `clone_repo`, `install_packages` and `download_file`
+    /// `run`, `clone_repo`, `install_packages` and `download_file`, and `view_image` for a model
+    /// that reads pictures
     pub code: bool,
 }
 
@@ -102,6 +109,12 @@ pub(super) struct Tools {
     maps: usize,
     /// the pictures made in this round
     made: Vec<String>,
+    /// the model reads pictures, so it may look at those in the sandbox
+    sees: bool,
+    /// the pictures it looked at in the answer
+    views: usize,
+    /// those it looked at in this round
+    viewed: Vec<Viewed>,
     /// the most a repository cloned may take, in MB, as the clone tool says
     most_mb: u64,
     /// the most a set of packages may take, in bytes, as the install tool says
@@ -126,6 +139,7 @@ impl Tools {
             settings,
             looking,
             most,
+            sees,
         } = picturing;
         let what = match &comfy {
             Some(base) => {
@@ -165,6 +179,9 @@ impl Tools {
             searches: 0,
             maps: 0,
             made: Vec::new(),
+            sees,
+            views: 0,
+            viewed: Vec::new(),
             most_mb: app.repos.most_mb(),
             most_packages: app.packages.most(),
         }
@@ -317,6 +334,9 @@ impl Tools {
             tools.push(clone_tool(self.most_mb, &coding.sandboxed.git_hosts));
             tools.push(install_tool(self.most_packages));
             tools.push(download_tool(coding.sandboxed.limits.downloads, offered));
+            if self.sees {
+                tools.push(view::view_tool());
+            }
         }
         tools
     }
@@ -325,8 +345,9 @@ impl Tools {
     pub(super) fn max_rounds(&self) -> usize {
         let runs = if let Some(coding) = &self.coding {
             let limits = coding.sandboxed.limits;
+            let views = if self.sees { VIEWS } else { 0 };
             // the downloads that fail have as many rounds of their own
-            limits.runs + CLONES + INSTALLS + 2 * limits.downloads.count
+            limits.runs + CLONES + INSTALLS + 2 * limits.downloads.count + views
         } else {
             0
         };
@@ -430,6 +451,7 @@ impl Tools {
                 };
                 downloaded.ok_or_else(|| stop_step(reply, &["download"]))
             }
+            (VIEW_TOOL, Some(_), _) => Ok(self.view_image(app, call, reply).await),
             (MAP_TOOL, _, _) if self.web => self.show_map(app, call, reply, stop).await,
             (name, _, _) if !self.web || !searching_tool(name) => {
                 Ok(format!("There is no tool named {name}."))
@@ -451,6 +473,18 @@ impl Tools {
                     .to_owned(),
             ),
         }
+    }
+
+    /// Shows the model the picture in the sandbox a call names, after the round. A model that
+    /// can't see pictures isn't offered the tool: should it call it, it is told why.
+    async fn view_image(&mut self, app: &Arc<App>, call: &Call, reply: &mut Reply) -> String {
+        let Some(coding) = self.coding.as_mut().filter(|_| self.sees) else {
+            return view::cant_see(reply, call);
+        };
+        let viewed = view::view_image(app, call, reply, coding, &self.loaded, &mut self.views);
+        let (answer, viewed) = viewed.await;
+        self.viewed.extend(viewed);
+        answer
     }
 
     /// Shows the places a call names on a map, while the answer has a map left.
@@ -475,14 +509,26 @@ impl Tools {
     }
 
     /// Ends a round whose `calls` were answered: a round that searched counts against the
-    /// answer's searches. Answers the message that shows the model the pictures the round
-    /// made, when it `reads_pictures`.
+    /// answer's searches. Answers the message that shows the model the pictures the round made
+    /// and those it looked at, when it `reads_pictures`: in a message of the user's, as a tool's
+    /// answer can't carry them in every chat template, which says they are the model's own.
     pub(super) fn round_done(&mut self, calls: &[Call], reads_pictures: bool) -> Option<Value> {
         if calls.iter().any(|c| searching_tool(&c.name)) {
             self.searches += 1;
         }
         let made = std::mem::take(&mut self.made);
-        (reads_pictures && !made.is_empty()).then(|| image::pictures_message(&made))
+        let viewed = std::mem::take(&mut self.viewed);
+        if !reads_pictures {
+            return None;
+        }
+        let mut content = Vec::new();
+        if !made.is_empty() {
+            content.extend(image::pictures_parts(&made));
+        }
+        if !viewed.is_empty() {
+            content.extend(view::viewed_parts(&viewed));
+        }
+        (!content.is_empty()).then(|| json!({"role": "user", "content": content}))
     }
 }
 
@@ -502,7 +548,7 @@ fn stop_step(reply: &mut Reply, kinds: &[&str]) -> Stopped {
 }
 
 /// Whether a tool is one of web search's that searches or reads pages: any but the skills', the
-/// sandbox's, the pictures' and the map's.
+/// sandbox's (viewing a picture there too), the pictures' and the map's.
 fn searching_tool(name: &str) -> bool {
     ![
         SKILL_TOOL,
@@ -515,6 +561,7 @@ fn searching_tool(name: &str) -> bool {
         LORAS_TOOL,
         NODES_TOOL,
         MAP_TOOL,
+        VIEW_TOOL,
     ]
     .contains(&name)
 }

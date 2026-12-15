@@ -18,6 +18,7 @@ pub enum Step<'a> {
     Download(&'a DownloadStep),
     Read(&'a ReadStep),
     Image(&'a ImageStep),
+    View(&'a ViewStep),
     Map(&'a MapStep),
     Compact(&'a CompactStep),
     /// a search or a page opened: it says which itself
@@ -314,6 +315,30 @@ pub struct ReadStep {
     /// how long the file's text is, in characters
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chars: Option<usize>,
+}
+
+/// A picture in the sandbox the model looked at: one its code wrote, or one of the
+/// conversation's files. The model is shown it in its next request; the reply doesn't show it as
+/// a picture of its own, and later answers aren't shown it again.
+#[derive(Serialize, TS)]
+#[ts(optional_fields)]
+pub struct ViewStep {
+    /// where it is in the sandbox: as the model gave it, and in full once it is found
+    pub path: String,
+    pub state: State,
+    /// why it couldn't be shown
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub err: Option<String>,
+    /// its width and height in pixels
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<[u32; 2]>,
+    /// the width and height the model was shown it at, when that was smaller
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shown: Option<[u32; 2]>,
+    /// its hash, when the store keeps the same file (one the reply's code wrote, or one of the
+    /// conversation's): the page shows it from there
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
 }
 
 /// Pictures the model made with a ComfyUI workflow a loaded skill carries.
