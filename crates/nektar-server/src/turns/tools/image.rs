@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sha2::Digest as _;
 use tokio::sync::watch;
 
 use super::Call;
@@ -20,7 +21,7 @@ use crate::turns::answer::{Stopped, stopped};
 use crate::turns::jobs::{self, IN_FLIGHT, Job, Landed};
 use crate::turns::reply::Reply;
 use crate::turns::request::{
-    LABEL_LENGTH, Picture, QUEUED, UsedFile, UsedSkill, count_pictures, picture_label,
+    LABEL_LENGTH, Picture, QUEUED, RUN_TOOL, UsedFile, UsedSkill, count_pictures, picture_label,
 };
 use crate::turns::steps::{ImageStep, State, Step};
 use crate::turns::{Phase, TurnSettings};
@@ -90,11 +91,14 @@ pub(super) async fn generate_image(
             format!("{IN_FLIGHT} pictures are being made already: wait for them, or set wait.");
         return Ok(failed(reply, at, step, why));
     }
-    let filled =
-        match fill_workflow(app, base, loaded, &skill, &file, &values, &images.in_chat).await {
-            Ok(filled) => filled,
-            Err(why) => return Ok(failed(reply, at, step, why)),
-        };
+    let givable = Givable {
+        conversation: &reply.conversation,
+        pictures: &images.in_chat,
+    };
+    let filled = match fill_workflow(app, base, loaded, (&skill, &file), &values, &givable).await {
+        Ok(filled) => filled,
+        Err(why) => return Ok(failed(reply, at, step, why)),
+    };
     images.runs += 1;
     if let Ok((used, carried)) = loaded_file(loaded, &skill, &file) {
         step.skill = used.name.clone();
@@ -498,15 +502,23 @@ fn failed(reply: &mut Reply, at: usize, mut step: ImageStep, why: String) -> (St
     (answer, Vec::new())
 }
 
-/// A loaded skill's workflow filled in with the values a call gives; or why it can't be.
+/// The pictures a workflow's picture slot may be given.
+struct Givable<'a> {
+    /// the conversation, whose scratch folder's pictures it may be given by their paths
+    conversation: &'a str,
+    /// the chat's pictures, by their labels or file names
+    pictures: &'a [Picture],
+}
+
+/// A loaded skill's workflow filled in with the values a call gives; or why it can't be. A picture
+/// slot takes one of the `givable`.
 async fn fill_workflow(
     app: &Arc<App>,
     base: &str,
     loaded: &[UsedSkill],
-    skill: &str,
-    file: &str,
+    (skill, file): (&str, &str),
     values: &serde_json::Map<String, Value>,
-    pictures: &[Picture],
+    givable: &Givable<'_>,
 ) -> Result<comfy::Filled, String> {
     let (_, carried) = loaded_file(loaded, skill, file)?;
     let bytes = file_bytes(app, carried).await?;
@@ -531,19 +543,32 @@ async fn fill_workflow(
             left.push(slot);
             continue;
         };
-        let picture =
-            find_picture(pictures, given).map_err(|why| format!("The slot {slot}: {why}"))?;
-        let hash = picture.hash.clone();
-        let (mime, bytes) = app
-            .store
-            .run(move |store| store.attachment(&hash))
+        let scratch = scratch_picture(app, givable.conversation, given)
             .await
-            .map_err(|error| {
-                format!(
-                    "The picture {} couldn't be read: {error}",
-                    picture_label(&picture.hash)
-                )
-            })?;
+            .map_err(|why| format!("The slot {slot}: {why}"))?;
+        let (label, hash, mime, bytes) = if let Some(found) = scratch {
+            found
+        } else {
+            let picture = find_picture(givable.pictures, given)
+                .map_err(|why| format!("The slot {slot}: {why}"))?;
+            let hash = picture.hash.clone();
+            let (mime, bytes) = app
+                .store
+                .run(move |store| store.attachment(&hash))
+                .await
+                .map_err(|error| {
+                    format!(
+                        "The picture {} couldn't be read: {error}",
+                        picture_label(&picture.hash)
+                    )
+                })?;
+            (
+                picture_label(&picture.hash),
+                picture.hash.clone(),
+                mime,
+                bytes,
+            )
+        };
         let extension = match mime.as_str() {
             "image/png" => "png",
             "image/webp" => "webp",
@@ -551,13 +576,10 @@ async fn fill_workflow(
             "image/avif" => "avif",
             _ => "jpg",
         };
-        let name = format!(
-            "{}.{extension}",
-            &picture.hash[..16.min(picture.hash.len())]
-        );
+        let name = format!("{}.{extension}", &hash[..16.min(hash.len())]);
         let uploaded = app.comfy.upload(base, &name, &mime, bytes).await?;
         values.insert(slot.to_owned(), json!(uploaded));
-        labels.push((slot.to_owned(), picture_label(&picture.hash)));
+        labels.push((slot.to_owned(), label));
     }
     let mut filled = workflow.fill(&kinds, &values)?;
     workflow.leave_out(&mut filled.graph, &left, &info)?;
@@ -588,6 +610,75 @@ async fn slot_kinds(
         comfy::allow_loras(&mut kinds, &others);
     }
     Ok((info, kinds))
+}
+
+/// The picture in `conversation`'s scratch folder that a slot's value names by its path, as
+/// `/work/scratch/crop.png`: the path, a hash of its bytes, its type and its bytes. None for a
+/// value that isn't such a path; why it can't be given, for one that is.
+async fn scratch_picture(
+    app: &Arc<App>,
+    conversation: &str,
+    given: &Value,
+) -> Result<Option<(String, String, String, Vec<u8>)>, String> {
+    let Some(text) = given.as_str().map(str::trim) else {
+        return Ok(None);
+    };
+    let Some(rest) = text
+        .strip_prefix("/work/scratch/")
+        .or_else(|| text.strip_prefix("scratch/"))
+    else {
+        return Ok(None);
+    };
+    let relative = std::path::Path::new(rest);
+    let plain = !rest.is_empty()
+        && relative
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)));
+    if !plain {
+        return Err(format!(
+            "{text} isn't a file's path in /work/scratch: give one such as /work/scratch/crop.png."
+        ));
+    }
+    let Some(folder) = app.scratch.folder(conversation) else {
+        return Err("this chat has no scratch folder.".to_owned());
+    };
+    let path = folder.join(relative);
+    let shown = format!("/work/scratch/{rest}");
+    let read = tokio::task::spawn_blocking(move || {
+        // a file of the folder's own: the sandbox sends back no links, but the folder is on disk
+        let real = path.canonicalize().ok()?;
+        let within = folder.canonicalize().is_ok_and(|f| real.starts_with(f));
+        (within && real.is_file()).then(|| std::fs::read(real).ok())?
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some(bytes) = read else {
+        return Err(format!(
+            "there is no {shown}: write it there with {RUN_TOOL} first, or check its name with a \
+             run that lists /work/scratch."
+        ));
+    };
+    let mime = match image::guess_format(&bytes) {
+        Ok(image::ImageFormat::Png) => "image/png",
+        Ok(image::ImageFormat::Jpeg) => "image/jpeg",
+        Ok(image::ImageFormat::WebP) => "image/webp",
+        _ => {
+            return Err(format!(
+                "{shown} isn't a PNG, JPEG or WebP: save it as PNG with {RUN_TOOL} first."
+            ));
+        }
+    };
+    let hash = hex(&sha2::Sha256::digest(&bytes));
+    Ok(Some((shown, hash, mime.to_owned(), bytes)))
+}
+
+/// Bytes as lowercase hexadecimal.
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
 }
 
 /// The picture in the conversation a slot's value names: by its label ("picture 3f9a2c", or

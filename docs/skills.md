@@ -188,9 +188,10 @@ installed and what each input takes, as when it writes a skill for a workflow yo
 ### Pictures from the chat
 
 `@image` on a Load Image node makes a slot that takes a picture from the conversation: one the
-user attached, one a workflow made, or one the model's code wrote to `/work/out` (a PNG, JPEG or
-WebP; see [the sandbox](sandbox.md)), so code can crop or resize a picture before a workflow
-gets it. Each picture has a label from its hash, as `picture
+user attached, one a workflow made, or one the model's code wrote (a PNG, JPEG or WebP; see [the
+sandbox](sandbox.md)), so code can crop or resize a picture before a workflow gets it. A picture in
+the code's scratch folder is given by its path, as `/work/scratch/crop.png`: it isn't one of the
+chat's pictures, and the user isn't given it. One in `/work/out` is given by its file name. Each picture has a label from its hash, as `picture
 3f9a2c`, which the model sees beside the user's pictures and with the pictures it made, also in
 later turns, with its size in pixels where Nektar can read it (JPEG, PNG, WebP and AVIF):
 `picture 3f9a2c (1280×960)`. The model gives a slot the label, or the file name of a picture a workflow made or code wrote

@@ -258,6 +258,11 @@ async fn fork(State(app): State<Arc<App>>, Path(id): Path<String>, request: Requ
             // and to install them again
             eprintln!("nektar: could not give the fork its packages: {error}");
         }
+        let (scratch, from, to) = (app.clone(), id.clone(), copy.id.clone());
+        let copied = tokio::task::spawn_blocking(move || scratch.scratch.copy(&from, &to)).await;
+        if let Ok(Err(error)) = copied {
+            eprintln!("nektar: could not give the fork its scratch folder: {error}");
+        }
     }
     result(forked.map(Detail::from))
 }
@@ -299,11 +304,13 @@ async fn delete_conversation(State(app): State<Arc<App>>, Path(id): Path<String>
             .await
     };
     if deleted.is_ok() {
-        // and the git repositories cloned for its code, and the packages installed for it
+        // and the git repositories cloned for its code, the packages installed for it, and its
+        // code's working files
         let gone = app.clone();
         let _ = tokio::task::spawn_blocking(move || {
             gone.repos.forget(&id);
             gone.packages.forget(&id);
+            gone.scratch.forget(&id);
         })
         .await;
     }
@@ -399,12 +406,14 @@ async fn delete_project(State(app): State<Arc<App>>, Path(id): Path<String>) -> 
     let deleted = app.store.run(move |store| store.delete_project(&id)).await;
     match deleted {
         Ok(chats) => {
-            // and the git repositories cloned for their code, and the packages installed for them
+            // and the git repositories cloned for their code, the packages installed for them, and
+            // their code's working files
             let gone = app.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 for chat in &chats {
                     gone.repos.forget(chat);
                     gone.packages.forget(chat);
+                    gone.scratch.forget(chat);
                 }
             })
             .await;

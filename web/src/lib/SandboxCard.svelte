@@ -10,6 +10,7 @@
     CODE_MEMORY,
     CODE_OUTPUT,
     CODE_RUNS,
+    CODE_SCRATCH_MB,
     CODE_TIME,
     CODE_VIEWS,
     DOWNLOAD_MB,
@@ -174,6 +175,23 @@
         onchange={(e) => {
           settings.codeViews = within(e.currentTarget.valueAsNumber, CODE_VIEWS)
           e.currentTarget.value = String(settings.codeViews)
+        }}
+      />
+    </div>
+    <div class="field">
+      <label for="code-scratch"
+        >Scratch folder <small>MB, the model's own files, kept with the chat, up to {CODE_SCRATCH_MB.most}</small></label
+      >
+      <input
+        id="code-scratch"
+        class="input"
+        type="number"
+        min={CODE_SCRATCH_MB.least}
+        max={CODE_SCRATCH_MB.most}
+        value={settings.codeScratchMb}
+        onchange={(e) => {
+          settings.codeScratchMb = within(e.currentTarget.valueAsNumber, CODE_SCRATCH_MB)
+          e.currentTarget.value = String(settings.codeScratchMb)
         }}
       />
     </div>

@@ -5432,7 +5432,7 @@ async fn settings_build_the_sandbox_and_follow_the_build() {
     assert_eq!(status["failed"], Value::Null);
     assert_eq!(
         status["output"].as_array().unwrap().last().unwrap(),
-        "COMMIT localhost/nektar-sandbox:3"
+        "COMMIT localhost/nektar-sandbox:4"
     );
     assert!(
         status["inventory"]
@@ -5675,7 +5675,7 @@ async fn the_model_looks_at_pictures_in_the_sandbox_that_the_reply_doesn_t_show(
         steps[3]["err"]
             .as_str()
             .unwrap()
-            .contains("save the picture to /work/out with run first"),
+            .contains("save the picture to /work/scratch with run first"),
         "{}",
         steps[3]
     );
@@ -5688,7 +5688,10 @@ async fn the_model_looks_at_pictures_in_the_sandbox_that_the_reply_doesn_t_show(
         "/work/out/banner.png (2000×100, shown at 1280×64), shown to you in the next message. It \
          isn't added to your reply. 49 of 50 views left in this answer."
     );
-    assert!(answers[3].starts_with("Error: /tmp/banner.png isn't in /work/out or /work/in"));
+    assert!(
+        answers[3]
+            .starts_with("Error: /tmp/banner.png isn't in /work/scratch, /work/out or /work/in")
+    );
     let sent = last_with_tools(&nektar);
     let messages = sent["messages"].as_array().unwrap();
     let shown: Vec<&Value> = messages
@@ -8057,7 +8060,7 @@ async fn python_packages_installed_for_a_script_are_on_its_path_in_later_runs_an
     assert!(fetch.contains("--network=none --preserve-fds=1"), "{fetch}");
     let run = log
         .lines()
-        .rfind(|l| l.contains("localhost/nektar-sandbox:3"))
+        .rfind(|l| l.contains("localhost/nektar-sandbox:4"))
         .unwrap();
     // the conversation's whole folder, so a set installed while the answer's container runs
     // shows in it
@@ -8248,8 +8251,8 @@ async fn an_install_that_can_t_be_made_says_why_and_keeps_the_set_it_had() {
     assert_eq!(
         told[..5],
         [
-            "Error: /etc/passwd isn't in /work/in or /work/out: give the manifest's path there, \
-             as /work/in/repos/<name>/package.json.",
+            "Error: /etc/passwd isn't in /work/in, /work/scratch or /work/out: give the \
+             manifest's path there, as /work/in/repos/<name>/package.json.",
             "Error: /work/in/../../etc/package.json isn't a path within the turn's files.",
             "Error: There is no /work/in/nothing/package.json.",
             "Error: Say which language the packages are: node, deno or python.",
@@ -11155,6 +11158,106 @@ async fn a_picture_code_wrote_goes_to_a_workflow_s_picture_slot_by_its_file_name
     let uploads = &comfy.state.lock().unwrap().uploads;
     assert_eq!(uploads.len(), 1);
     assert_eq!(uploads[0].2, b"cropped bytes");
+}
+
+#[tokio::test]
+async fn the_scratch_folder_feeds_a_workflow_without_reaching_the_reply_and_goes_with_the_chat() {
+    use base64::Engine as _;
+    let (comfy, _task) = FakeComfy::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = format!("[llama_server]\ncomfyui = \"{}\"\n", comfy.url);
+    let nektar = nektar_with(Options {
+        config_file: Some(Box::leak(config.into_boxed_str())),
+        podman: Some(fake_podman(dir.path())),
+        ..Options::default()
+    })
+    .await;
+    fs::write(dir.path().join("podman/image"), "").unwrap();
+    let mut graph = small_workflow();
+    graph["10"] = json!({"class_type": "LoadImage", "_meta": {"title": "@image"},
+                         "inputs": {"image": "example.png"}});
+    let hash = upload_file(&nektar, "application/json", graph.to_string().as_bytes()).await;
+    let skill = json!({"name": "Portraits", "description": "pictures of people",
+        "text": "Write tags.", "updated": 1, "files": [
+            {"name": "portrait.json", "hash": hash, "mime": "application/json",
+             "description": "The portrait workflow."}]});
+    call(
+        &nektar,
+        "PUT",
+        "/store/skills/portraits",
+        Some(skill),
+        &PAGE,
+    )
+    .await;
+
+    let crop = png_picture();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&crop);
+    let code = format!(
+        "mkdir -p scratch/crops && echo {encoded} | base64 -d > scratch/crops/1.png\n\
+         printf 'not a picture' > scratch/notes.txt\n\
+         printf done > out/report.txt"
+    );
+    let flm = &nektar.flm;
+    flm.call_tool("use_skill", json!({"name": "Portraits"}));
+    flm.call_tool("run", json!({"language": "bash", "code": code}));
+    let slot = |image: &str| {
+        json!({"wait": true, "skill": "Portraits", "file": "portrait.json",
+               "slots": {"image": image}})
+    };
+    flm.call_tool("generate_image", slot("/work/scratch/crops/1.png"));
+    flm.call_tool("generate_image", slot("/work/scratch/notes.txt"));
+    flm.call_tool("generate_image", slot("/work/scratch/none.png"));
+    turn_with_calls(&nektar).await;
+
+    // the reply has the file for the user, and the picture made; not the scratch folder's
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+    let names: Vec<&str> = reply["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"report.txt"), "{names:?}");
+    assert!(
+        !names
+            .iter()
+            .any(|n| n.contains("1.png") || n.contains("notes")),
+        "{names:?}"
+    );
+    let image_steps: Vec<&Value> = reply["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["kind"] == "image")
+        .collect();
+    assert_eq!(
+        image_steps[0]["slots"]["image"],
+        "/work/scratch/crops/1.png"
+    );
+    let uploads = comfy.state.lock().unwrap().uploads.clone();
+    assert_eq!(uploads.len(), 1);
+    assert_eq!(uploads[0].2, crop);
+    let answers = tool_answers(&nektar);
+    assert!(answers[2].starts_with("Made 1 picture"), "{answers:?}");
+    assert!(
+        answers[3].contains("/work/scratch/notes.txt isn't a PNG, JPEG or WebP"),
+        "{answers:?}"
+    );
+    assert!(
+        answers[4].contains("there is no /work/scratch/none.png"),
+        "{answers:?}"
+    );
+
+    // kept for the chat's later answers, and gone with the chat
+    let kept = nektar.dir.path().join("data/scratch/chat");
+    assert_eq!(fs::read(kept.join("crops/1.png")).unwrap(), crop);
+    assert_eq!(
+        fs::read_to_string(kept.join("notes.txt")).unwrap(),
+        "not a picture"
+    );
+    let deleted = call(&nektar, "DELETE", "/store/conversations/chat", None, &PAGE).await;
+    assert_eq!(deleted.status, 204, "{}", deleted.text());
+    assert!(!kept.exists());
 }
 
 #[tokio::test]

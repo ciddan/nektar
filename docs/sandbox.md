@@ -6,10 +6,11 @@ spreadsheet, a PDF's tables), calculate, or check code. An answer's runs share a
 of their own, from the image `deploy/sandbox/` describes: no network, a read-only system, no
 capabilities, at most 2 CPUs and 256 processes, by default 2 GB of memory for all it holds, and 5
 minutes a run (Settings → Running code sets both, and how many runs one answer may have, 20 by
-default). It sees the chat's files read-only, and writes to a 50 MB folder in its own memory, which
-comes back to Nektar after each run (at most 100 files an answer by default; Settings → Running
-code's "Files kept" sets it, up to 1,000); nothing in it reaches the network or this machine's
-disk. What lasts from run to run is in [Within an answer](#within-an-answer). With the switch on, each picture and document is also
+default). It sees the chat's files read-only, and writes to two folders in its own memory, which
+come back to Nektar after each run: `/work/out`, 50 MB, for the user (at most 100 files an answer
+by default; Settings → Running code's "Files kept" sets it, up to 1,000), and `/work/scratch`, for
+the model's own working files, which the user isn't given (see [The scratch
+folder](#the-scratch-folder)). Nothing in it reaches the network or this machine's disk. What lasts from run to run is in [Within an answer](#within-an-answer). With the switch on, each picture and document is also
 kept as it was attached, for the code to read. The model is told each file's name in `/work/in` with
 the message that brought it, not in the run tool's description: the tools come first in the prompt,
 and a new file there would have the server read the whole conversation again, where it otherwise
@@ -25,7 +26,7 @@ minute here. Settings shows the build as it goes, and what the image has. To bui
 instead:
 
 ```bash
-podman build -t localhost/nektar-sandbox:3 deploy/sandbox
+podman build -t localhost/nektar-sandbox:4 deploy/sandbox
 ```
 
 Nektar finds `podman` on PATH, or where `NEKTAR_PODMAN` says, and `git` on PATH.
@@ -89,7 +90,7 @@ is lost, and the result says so: free space, or run with `fresh: true`. With no 
 container.
 
 **A fresh start.** The run tool takes `fresh: true`, which removes the answer's container and runs
-the code in a new one with `/work/out`'s files: after a package upgrade, or when the state is a
+the code in a new one with the files in `/work/out` and `/work/scratch`: after a package upgrade, or when the state is a
 mess. If the container went away by itself, the next run starts another, and says so.
 
 **Packages installed mid-answer show up.** The conversation's whole packages folder is mounted at
@@ -130,6 +131,32 @@ ES module from `/work/run`, an in-memory folder, with top-level `await`; TypeScr
 erasable syntax: no enums or namespaces). bun runs with auto-install off, and Deno with every
 permission (the container is the boundary) and `--cached-only`. The reply's step names both:
 "Ran JavaScript with Node", "Ran TypeScript with Deno".
+
+## The scratch folder
+
+Everything the code writes to `/work/out` is attached to the reply, for the user to download. So the
+model has a second folder, `/work/scratch`, for what it writes for itself: a crop to hand a ComfyUI
+workflow, the steps of a batch, notes, a downloaded file unpacked. The run tool's description
+tells it which is for what, and to copy what the user should get to `/work/out` when in doubt.
+
+- **The user isn't given it.** Its files aren't the reply's, aren't in the chat's files or the
+  Files page, and aren't in `/work/in` in later answers.
+- **It lasts as long as the chat.** It is the conversation's (in `scratch/<conversation>` in
+  Nektar's data folder), not the answer's: each answer's container starts with what it holds, and
+  what the runs change goes back to it, so a later answer finds it as the last one left it, until
+  the model removes the files. It is the conversation's, not a branch's: an answer regenerated, or
+  one on another branch, finds what the newest run left. A fork of the chat gets a copy;
+  deleting the chat, or its project, deletes it.
+- **Its size.** It is in the container's memory, as `/work/out` is, and counts in what the
+  sandbox may use: 200 MB by default; Settings → Running code's "Scratch folder" sets it, from
+  10 MB up to 4,096. A run that fills it gets the usual "No space left on device".
+- **Only what changed comes back.** After each run, `nektar-run` sends the files the run changed
+  (by their ctime, which a rename moves too), with the list of everything in the folder, from which
+  the server learns what was removed or renamed. So a large folder costs little from run to run.
+  Only files are kept: links and empty folders aren't.
+- **Other tools read it.** `view_image` looks at a picture there, a workflow's picture slot takes
+  one by its path (`/work/scratch/crop.png`), without it becoming one of the chat's pictures, and
+  `install_packages` takes a manifest there.
 
 ## How files get in
 
@@ -326,15 +353,16 @@ one site, as OpenStreetMap's tile servers and others like them ask. Downloads, a
 ## Looking at a picture
 
 A model that reads pictures can look at one in the sandbox itself, with the `view_image` tool: a
-crop or a resize its code made, a chart it drew, one of the conversation's pictures in `/work/in`.
+crop or a resize its code made (in `/work/scratch` or `/work/out`), a chart it drew, one of the
+conversation's pictures in `/work/in`.
 It's for checking work before going on, such as a crop before it goes to a ComfyUI workflow, not
 for showing the user a picture: what the code writes to `/work/out` reaches the user anyway.
 
-- **What it reads.** A path in `/work/out` (or `/work/prev`, as runs read it) or `/work/in`; a bare
-  name is looked for in `/work/out`, then `/work/in`. A file of its own there, or a link to one in
+- **What it reads.** A path in `/work/scratch`, `/work/out` (or `/work/prev`, as runs read it) or
+  `/work/in`; a bare name is looked for in `/work/out`, then `/work/scratch`, then `/work/in`. A file of its own there, or a link to one in
   the same folder (the repositories' files are linked), and nothing outside it. The server reads it
   from the answer's folder, not through the container, so a file only in `/tmp` has to be saved to
-  `/work/out` first, and the refusal says so. Before any code has run, the folder is made then,
+  `/work/scratch` first, and the refusal says so. Before any code has run, the folder is made then,
   with the conversation's files in `/work/in`.
 - **Formats and sizes.** PNG, JPEG and WebP, told by their first bytes, not their name; at most
   20 MB and 16,384 pixels a side. Anything else (an SVG, a GIF, a PDF) is refused, with the next
@@ -392,7 +420,7 @@ are built to hand each other what the next one needs, whatever the task:
 | `install_packages` | a dependency by git or an address, left out | `clone_repo` (or `download_file`) fetches it, by its address |
 | `install_packages` | the installer says a package doesn't exist | check its name (with `search`, when the answer has it) |
 | `run` | the output shows the code tried the network | the sandbox has no network: `download_file`, `clone_repo` and `install_packages` bring things in |
-| `view_image` | not in `/work/out` or `/work/in`, or not there | save it to `/work/out` with `run` first, or list the folder to check its name |
+| `view_image` | not in `/work/scratch`, `/work/out` or `/work/in`, or not there | save it to `/work/scratch` with `run` first, or list the folder to check its name |
 | `view_image` | not a PNG, JPEG or WebP, or too large | save it (or a smaller copy) as PNG with `run`, then view that |
 
 `run`'s hint is found by a short list of each language's words for a network that isn't there

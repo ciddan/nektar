@@ -1,7 +1,8 @@
 #!/bin/sh
 # Runs the code on standard input as $1 ("python", "bash", "node", "bun" or "deno"), then writes
 # a tar to standard output: the code's output (stdout, stderr), its exit code (exit), what the
-# server should know of the sandbox's state (state), and the out folder. The code's own output
+# server should know of the sandbox's state (state), the out folder, and of the scratch folder
+# the files this run changed with a list of all it holds (scratch-all). The code's own output
 # goes to files, so the tar is all the server reads. With no room to write the code, it says so
 # on standard error, and ends with exit code 3, without a tar.
 #
@@ -19,6 +20,10 @@
 # The out folder is in memory (/work/out). The first run in a container makes it what the
 # server kept of the turn's files, mounted read-only at /work/prev; after that it is left as
 # the runs leave it, so a file kept open from one run to the next is still the one there. The
+# scratch folder (/work/scratch), the model's own working files, is in memory too, and made the
+# same way from the conversation's, mounted read-only at /work/.scratch. As it may be large, only
+# what a run changed goes back, with the list of what it holds, from which the server learns what
+# was removed or renamed. The
 # server gives up on a run after its own time limit; `timeout` here stops the code before that
 # (NEKTAR_TIME, in seconds), so its output and files still come back, and the container lives
 # on. Python is interrupted instead, so its variables live on too. NEKTAR_WORK and NEKTAR_TMP
@@ -57,7 +62,8 @@ own="$marks/this"
 raw="$tmp/.nektar"
 mkdir -p "$own" "$raw" 2>/dev/null
 echo $$ > "$marks/busy"
-rm -f "$own/stdout" "$own/stderr" "$own/exit" "$own/state" "$own/code" "$raw/stdout" "$raw/stderr"
+rm -f "$own/stdout" "$own/stderr" "$own/exit" "$own/state" "$own/code" "$raw/stdout" "$raw/stderr" \
+  "$own/start" "$own/scratch-all" "$own/scratch-changed"
 no_room() {
   echo "nektar-run: the sandbox's $1 is full" >&2
   rm -f "$marks/busy"
@@ -65,12 +71,16 @@ no_room() {
 }
 # (`true`, not `:`, whose failed redirection would end the script)
 true 2>/dev/null > "$own/state" || no_room /work/run
-# the out folder, as the server has it, in a container that has just started
+# the out and scratch folders, as the server has them, in a container that has just started
 if [ ! -e "$marks/synced" ]; then
   find "$work/out" -mindepth 1 -delete 2>/dev/null
   cp -a "$work/prev/." "$work/out/" 2>/dev/null
+  find "$work/scratch" -mindepth 1 -delete 2>/dev/null
+  cp -a "$work/.scratch/." "$work/scratch/" 2>/dev/null
   touch "$marks/synced"
 fi
+# what the scratch folder's files are changed after (their ctime, which a rename moves too)
+: > "$own/start"
 # no room in /tmp for the output: the code runs (it may be what makes room), its output lost
 if head -c 65536 /dev/zero > "$raw/room" 2>/dev/null; then
   rm -f "$raw/room"
@@ -157,6 +167,11 @@ done
 # what went wrong with the kernel itself, if anything
 [ -s "$own/kernel" ] && cat "$own/kernel" >> "$own/stderr"
 rm -f "$raw/stdout" "$raw/stderr" "$own/kernel"
+# the scratch folder: all it holds, and what this run changed, each name ended by a NUL
+(cd "$work" && find scratch -type f -print0 > "$own/scratch-all" \
+  && find scratch -type f -cnewer "$own/start" -print0 > "$own/scratch-changed") 2>/dev/null
+[ -e "$own/scratch-changed" ] || : > "$own/scratch-changed"
 touch "$marks/used"
 rm -f "$marks/busy"
-tar --format=ustar -cf - -C "$own" stdout stderr exit state -C "$work" out
+tar --format=ustar -cf - -C "$own" stdout stderr exit state scratch-all -C "$work" out \
+  --null -T "$own/scratch-changed"

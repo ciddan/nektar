@@ -7,7 +7,9 @@
 //! read-only in `/work/in`, and what earlier runs of the turn wrote in `/work/prev`; the
 //! conversation's packages too, read-only (packages.rs), mounted whole at `/work/.packages`, to
 //! which `/work/node_modules`, `/work/deno` and `/work/python-packages` link. It writes to
-//! `/work/out`, a folder in its memory.
+//! `/work/out`, a folder in its memory, for the user, and `/work/scratch`, in its memory too,
+//! for its own working files: the conversation's, which later answers find again (scratch.rs),
+//! and which aren't the reply's files.
 //!
 //! The answer's first run starts the container, whose main process only waits; each run is a
 //! `podman exec` of nektar-run in it, which sends the out folder back as a tar on standard
@@ -40,7 +42,7 @@ use tokio::sync::Semaphore;
 use crate::packages::Mounts;
 
 /// The image, its number raised when deploy/sandbox changes.
-pub const IMAGE: &str = "localhost/nektar-sandbox:3";
+pub const IMAGE: &str = "localhost/nektar-sandbox:4";
 /// marks the containers nektar starts, to find those left behind: the label's name, whose value
 /// says which server's they are (`Sandbox::label`)
 const LABEL: &str = "nektar-sandbox";
@@ -84,6 +86,8 @@ pub struct Limits {
     pub memory: u64,
     /// the files kept of the turn's out folder
     pub files: usize,
+    /// the scratch folder's size, in MB: it is in the container's memory
+    pub scratch_mb: usize,
 }
 
 impl Default for Limits {
@@ -92,6 +96,7 @@ impl Default for Limits {
             time: Duration::from_secs(300),
             memory: 2,
             files: 100,
+            scratch_mb: 200,
         }
     }
 }
@@ -128,8 +133,11 @@ const OUT_MB: usize = 50;
 const RUN_MB: usize = 16;
 /// the most names of files left out that a run's note lists
 const LEFT_OUT_NAMED: usize = 20;
-/// the most read of a run's tar: the out folder, and at most 64 KB of each output
-const MAX_TAR: usize = (OUT_MB + 2) << 20;
+/// The most read of a run's tar: the out folder, what changed in the scratch folder (of
+/// `scratch_mb`), and at most 64 KB of each output, with the scratch folder's list of names.
+fn max_tar(scratch_mb: usize) -> usize {
+    (OUT_MB + scratch_mb + 3) << 20
+}
 /// the most kept of podman's own errors
 const MAX_PODMAN_ERROR: usize = 4000;
 /// runs at once, over all turns
@@ -288,6 +296,26 @@ impl TurnFolder {
 
     pub fn out(&self) -> PathBuf {
         self.path.join("out")
+    }
+
+    /// The scratch folder: the turn's own, or a link to the conversation's ([`give_scratch`]).
+    ///
+    /// [`give_scratch`]: TurnFolder::give_scratch
+    pub fn scratch(&self) -> PathBuf {
+        self.path.join("scratch")
+    }
+
+    /// Gives the turn's folder at `path` the conversation's scratch folder, `kept`, made if it
+    /// isn't there: its runs start from what it holds, and what they change goes there.
+    pub fn give_scratch(path: &Path, kept: &Path) -> io::Result<()> {
+        std::fs::create_dir_all(kept)?;
+        let scratch = path.join("scratch");
+        match std::fs::symlink_metadata(&scratch) {
+            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&scratch)?,
+            Ok(_) => std::fs::remove_file(&scratch)?,
+            Err(_) => {}
+        }
+        std::os::unix::fs::symlink(kept, scratch)
     }
 
     /// Lets each run take `limits`, rather than the defaults.
@@ -763,6 +791,7 @@ impl Sandbox {
         }
         std::fs::create_dir_all(path.join("in"))?;
         std::fs::create_dir_all(path.join("out"))?;
+        std::fs::create_dir_all(path.join("scratch"))?;
         let names = in_names(originals.iter().map(|(name, _)| name.as_str()));
         let folder = TurnFolder {
             path,
@@ -826,6 +855,7 @@ impl Sandbox {
             time,
             memory,
             files,
+            scratch_mb,
         } = folder.limits;
         let code_time = time.saturating_sub(CODE_MARGIN).max(Duration::from_secs(1));
         let mut retried = false;
@@ -922,13 +952,30 @@ impl Sandbox {
         let stderr = text("stderr").unwrap_or_default();
         let state = text("state").unwrap_or_default();
         notes.extend(state_notes(&state, memory));
-        if tar.len() >= MAX_TAR {
+        if tar.len() >= max_tar(scratch_mb) {
             notes.push("What came back was too large: some files are lost.".to_owned());
         }
-        let written: Vec<(String, Vec<u8>)> = entries
-            .into_iter()
-            .filter_map(|(path, bytes)| Some((out_path(&path)?, bytes)))
-            .collect();
+        let scratch_all = entries
+            .iter()
+            .find(|(path, _)| path == "scratch-all")
+            .map(|(_, bytes)| bytes.clone());
+        let mut written = Vec::new();
+        let mut scratch_changed = Vec::new();
+        for (path, bytes) in entries {
+            if let Some(name) = in_folder("out", &path) {
+                written.push((name, bytes));
+            } else if let Some(name) = in_folder("scratch", &path) {
+                scratch_changed.push((name, bytes));
+            }
+        }
+        // an image from before the scratch folder sends no list: the folder is left as it is
+        if let Some(all) = scratch_all {
+            let scratch = folder.scratch();
+            tokio::task::spawn_blocking(move || keep_scratch(&scratch, &all, scratch_changed))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("Couldn't keep the scratch folder's files: {e}"))?;
+        }
         let kept = tokio::task::spawn_blocking({
             let out = out.clone();
             move || keep_files(&out, written, files)
@@ -968,24 +1015,42 @@ impl Sandbox {
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("Couldn't make the packages' folder: {e}"))?;
         }
-        let memory = folder.limits.memory;
+        let Limits {
+            memory, scratch_mb, ..
+        } = folder.limits;
         let mount = |from: &Path, to: &str| format!("{}:{to}:ro,z", from.display());
+        // the conversation's, which the turn's folder links to: Podman is given the folder itself
+        let scratch = folder.scratch();
+        let scratch = tokio::task::spawn_blocking(move || {
+            std::fs::create_dir_all(&scratch)?;
+            scratch.canonicalize()
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("Couldn't make the scratch folder: {e}"))?;
         command
             .args(["run", "--detach", "--init", "--rm", "--name", &name])
             .arg(format!("--label={}", self.label))
             .args(["--network=none", "--read-only"])
             .args(["--tmpfs", "/tmp:rw,size=256m,mode=1777"])
             .args(["--tmpfs", &format!("/work/out:rw,size={OUT_MB}m,mode=1777")])
+            .args([
+                "--tmpfs",
+                &format!("/work/scratch:rw,size={scratch_mb}m,mode=1777"),
+            ])
             .args(["--tmpfs", &format!("/work/run:rw,size={RUN_MB}m,mode=1777")])
             .args(["--cap-drop=all", "--security-opt", "no-new-privileges"])
             .args([
                 "--userns=keep-id",
                 &format!("--memory={memory}g"),
+                // the same: no swap besides, which Podman would otherwise allow as much of again
+                &format!("--memory-swap={memory}g"),
                 "--cpus=2",
                 "--pids-limit=256",
             ])
             .args(["-v", &mount(&folder.path.join("in"), "/work/in")])
-            .args(["-v", &mount(&folder.out(), "/work/prev")]);
+            .args(["-v", &mount(&folder.out(), "/work/prev")])
+            .args(["-v", &mount(&scratch, "/work/.scratch")]);
         if let Some(packages) = &folder.packages.folder {
             command.args(["-v", &mount(packages, "/work/.packages")]);
         }
@@ -1090,7 +1155,7 @@ impl Sandbox {
             };
             let ((), tar, errors, status) = tokio::join!(
                 write,
-                read_at_most(stdout, MAX_TAR),
+                read_at_most(stdout, max_tar(folder.limits.scratch_mb)),
                 read_at_most(stderr, MAX_PODMAN_ERROR),
                 child.wait()
             );
@@ -1206,9 +1271,10 @@ fn untar(mut data: &[u8]) -> Vec<(String, Vec<u8>)> {
     files
 }
 
-/// A path in the tar's out folder as a path in the turn's: relative, without `..`.
-fn out_path(path: &str) -> Option<String> {
-    let inner = path.strip_prefix("out/")?;
+/// A path in the tar's folder `folder` (out, scratch) as a path in the turn's: relative, without
+/// `..`.
+fn in_folder(folder: &str, path: &str) -> Option<String> {
+    let inner = path.strip_prefix(folder)?.strip_prefix('/')?;
     let parts: Vec<&str> = Path::new(inner)
         .components()
         .map(|part| match part {
@@ -1255,6 +1321,45 @@ fn keep_files(
         std::fs::write(path, bytes)?;
     }
     Ok(notes)
+}
+
+/// Makes the scratch folder what the run left: the files `changed` written, and those not in
+/// `all` (the paths of what it holds, each ended by a NUL, `scratch/` first) removed, with the
+/// folders left empty. The folder is the conversation's, through the turn's link to it.
+fn keep_scratch(scratch: &Path, all: &[u8], changed: Vec<(String, Vec<u8>)>) -> io::Result<()> {
+    let held: std::collections::HashSet<String> = all
+        .split(|&b| b == 0)
+        .filter_map(|name| in_folder("scratch", &String::from_utf8_lossy(name)))
+        .collect();
+    std::fs::create_dir_all(scratch)?;
+    for (name, path) in files_in(scratch) {
+        if !held.contains(&name) {
+            std::fs::remove_file(path)?;
+        }
+    }
+    remove_empty_folders(scratch);
+    for (name, bytes) in changed {
+        let path = scratch.join(&name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, bytes)?;
+    }
+    Ok(())
+}
+
+/// Removes the empty folders under `dir`, those emptied by it included; not `dir` itself.
+fn remove_empty_folders(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            let path = entry.path();
+            remove_empty_folders(&path);
+            let _ = std::fs::remove_dir(&path);
+        }
+    }
 }
 
 /// Each file of the out folder, by its path in it, with a hash of its bytes.
@@ -1613,6 +1718,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_scratch_folder_is_kept_apart_from_the_files_for_the_user() {
+        let fake = Fake::new().built();
+        let mut folder = fake.folder(&[]);
+        folder.set_limits(Limits {
+            scratch_mb: 64,
+            ..Limits::default()
+        });
+        // the conversation's, with what an earlier answer left
+        let kept = fake.dir.path().join("chat-scratch");
+        fs::create_dir_all(kept.join("old")).unwrap();
+        fs::write(kept.join("old/note.txt"), "from before").unwrap();
+        fs::write(kept.join("gone.txt"), "removed").unwrap();
+        TurnFolder::give_scratch(&folder.path, &kept).unwrap();
+
+        let code = "cat scratch/old/note.txt\n\
+                    mkdir -p scratch/crops && printf one > scratch/crops/1.png\n\
+                    printf two > scratch/2.png && rm scratch/gone.txt\n\
+                    printf report > out/report.txt";
+        let run = fake
+            .sandbox
+            .run(&folder, Language::Bash, code)
+            .await
+            .unwrap();
+        assert_eq!((run.exit, run.stdout.as_str()), (Some(0), "from before"));
+        // only /work/out's are the user's
+        let names: Vec<&str> = run.files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["report.txt"]);
+        let read = |name: &str| fs::read_to_string(kept.join(name)).ok();
+        assert_eq!(read("crops/1.png").as_deref(), Some("one"));
+        assert_eq!(read("2.png").as_deref(), Some("two"));
+        assert_eq!(read("old/note.txt").as_deref(), Some("from before"));
+        assert_eq!(read("gone.txt"), None);
+
+        // a rename keeps the file's bytes, so only the list says where it went
+        let code = "mv scratch/2.png scratch/crops/2.png && rm -r scratch/old";
+        let run = fake
+            .sandbox
+            .run(&folder, Language::Bash, code)
+            .await
+            .unwrap();
+        assert_eq!(run.exit, Some(0));
+        assert_eq!(read("crops/2.png").as_deref(), Some("two"));
+        assert_eq!(read("2.png"), None);
+        assert!(!kept.join("old").exists(), "the emptied folder goes too");
+
+        // a fresh sandbox starts from the conversation's
+        let run = fake
+            .sandbox
+            .run_with(
+                &folder,
+                Language::Bash,
+                "find scratch -type f | sort | tr '\\n' ' '",
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(run.stdout, "scratch/crops/1.png scratch/crops/2.png ");
+        let log = fake.log();
+        assert!(
+            log.contains("--tmpfs /work/scratch:rw,size=64m,mode=1777"),
+            "{log}"
+        );
+
+        // the turn's folder goes, the conversation's stays
+        let path = folder.path.clone();
+        drop(folder);
+        assert!(!path.exists());
+        assert_eq!(read("crops/1.png").as_deref(), Some("one"));
+    }
+
+    #[tokio::test]
     async fn a_run_is_shut_off_from_the_network_and_the_machine() {
         let fake = Fake::new().built();
         let folder = fake.folder(&[]);
@@ -1632,19 +1808,23 @@ mod tests {
             "--security-opt no-new-privileges",
             "--userns=keep-id",
             "--memory=2g",
+            "--memory-swap=2g",
             "--cpus=2",
             "--pids-limit=256",
             &format!("--label={}", fake.sandbox.label),
             "--tmpfs /work/out:rw,size=50m,mode=1777",
             "--tmpfs /work/run:rw,size=16m,mode=1777",
+            "--tmpfs /work/scratch:rw,size=200m,mode=1777",
         ] {
             assert!(run.contains(option), "{option} in {run}");
         }
         let in_dir = folder.path.join("in");
         assert!(run.contains(&format!("-v {}:/work/in:ro,z", in_dir.display())));
         assert!(run.contains(&format!("-v {}:/work/prev:ro,z", folder.out().display())));
+        let scratch = folder.scratch().canonicalize().unwrap();
+        assert!(run.contains(&format!("-v {}:/work/.scratch:ro,z", scratch.display())));
         assert!(
-            run.ends_with("localhost/nektar-sandbox:3 wait 660"),
+            run.ends_with("localhost/nektar-sandbox:4 wait 660"),
             "{run}"
         );
         // the run itself, in it
@@ -2745,6 +2925,78 @@ mod tests {
         assert_ne!(run.stdout.trim(), "0", "{run:?}");
     }
 
+    /// The conversation's scratch folder in the real image, under the machine's own Podman: only
+    /// when asked for, `cargo test -p nektar-server -- --ignored real_sandbox`.
+    #[tokio::test]
+    #[ignore = "needs Podman and the sandbox's image"]
+    async fn real_sandbox_keeps_the_scratch_folder_for_the_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let sandbox = Sandbox::new(Some("podman".into()), dir.path().join("sandbox"));
+        assert!(
+            sandbox.ready().await,
+            "podman build -t {IMAGE} deploy/sandbox"
+        );
+        let kept = dir.path().join("chat-scratch");
+        let answer = |turn: &str| {
+            let mut folder = sandbox.turn_folder(turn, &[]).unwrap();
+            folder.set_limits(Limits {
+                time: Duration::from_secs(20),
+                scratch_mb: 32,
+                ..Limits::default()
+            });
+            TurnFolder::give_scratch(&folder.path, &kept).unwrap();
+            folder
+        };
+
+        let folder = answer("real-scratch-1");
+        let code = "from PIL import Image\n\
+                    import os\n\
+                    os.makedirs('scratch/crops', exist_ok=True)\n\
+                    Image.new('RGB', (40, 30), 'red').save('scratch/crops/1.png')\n\
+                    open('scratch/a.txt', 'w').write('a')\n\
+                    open('scratch/gone.txt', 'w').write('gone')\n\
+                    open('out/report.txt', 'w').write('for the user')";
+        let run = sandbox.run(&folder, Language::Python, code).await.unwrap();
+        assert_eq!(run.exit, Some(0), "{}", run.stderr);
+        let names: Vec<&str> = run.files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["report.txt"]);
+        assert!(kept.join("crops/1.png").is_file());
+
+        // a rename and a removal, which change no file's bytes
+        let code = "mv scratch/a.txt scratch/crops/a.txt && rm scratch/gone.txt";
+        let run = sandbox.run(&folder, Language::Bash, code).await.unwrap();
+        assert_eq!(run.exit, Some(0), "{}", run.stderr);
+        assert_eq!(fs::read_to_string(kept.join("crops/a.txt")).unwrap(), "a");
+        assert!(!kept.join("a.txt").exists());
+        assert!(!kept.join("gone.txt").exists());
+
+        // too much for the folder: the run says so, and what fitted is kept
+        let code = "head -c 40000000 /dev/zero > scratch/big.bin; echo $?";
+        let run = sandbox.run(&folder, Language::Bash, code).await.unwrap();
+        assert_ne!(run.stdout.trim(), "0", "{}", run.stdout);
+        assert!(
+            run.stderr.contains("No space left on device"),
+            "{}",
+            run.stderr
+        );
+        let run = sandbox
+            .run(&folder, Language::Bash, "rm scratch/big.bin")
+            .await
+            .unwrap();
+        assert_eq!(run.exit, Some(0), "{}", run.stderr);
+        drop(folder);
+
+        // the next answer, in a new container, finds the folder as the last run left it
+        let folder = answer("real-scratch-2");
+        let code = "find scratch -type f | sort | tr '\\n' ' '; cat scratch/crops/a.txt";
+        let run = sandbox.run(&folder, Language::Bash, code).await.unwrap();
+        assert_eq!(run.exit, Some(0), "{}", run.stderr);
+        assert_eq!(run.stdout, "scratch/crops/1.png scratch/crops/a.txt a");
+        assert!(run.files.is_empty(), "{:?}", run.files);
+        drop(folder);
+        sandbox.shut_down().await;
+    }
+
     /// The answer's state in the real image, under the machine's own Podman: only when asked
     /// for, `cargo test -p nektar-server -- --ignored real_sandbox`.
     #[tokio::test]
@@ -3026,11 +3278,23 @@ mod tests {
         );
         assert_eq!(unique_name("README", &["README".into()]), "README (2)");
         assert_eq!(
-            out_path("out/charts/a.svg").as_deref(),
+            in_folder("out", "out/charts/a.svg").as_deref(),
             Some("charts/a.svg")
         );
-        for escaping in ["out/../x", "out//etc/passwd", "stdout", "out/", "out/./a"] {
-            assert_eq!(out_path(escaping), None, "{escaping}");
+        assert_eq!(
+            in_folder("scratch", "scratch/crops/1.png").as_deref(),
+            Some("crops/1.png")
+        );
+        for escaping in [
+            "out/../x",
+            "out//etc/passwd",
+            "stdout",
+            "out/",
+            "out/./a",
+            "outside/a",
+        ] {
+            assert_eq!(in_folder("out", escaping), None, "{escaping}");
         }
+        assert_eq!(in_folder("scratch", "scratch-all"), None);
     }
 }

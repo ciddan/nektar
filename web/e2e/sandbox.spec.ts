@@ -391,12 +391,14 @@ test('how often code runs in an answer, how much of its output the model reads, 
   const memory = card.getByLabel('Memory a run may use')
   const files = card.getByLabel('Files kept')
   const views = card.getByLabel('Pictures the model looks at')
+  const scratch = card.getByLabel('Scratch folder')
   await expect(runs).toHaveValue('20')
   await expect(output).toHaveValue('40000')
   await expect(time).toHaveValue('300')
   await expect(memory).toHaveValue('2')
   await expect(files).toHaveValue('100')
   await expect(views).toHaveValue('50')
+  await expect(scratch).toHaveValue('200')
 
   await runs.fill('25')
   await runs.blur()
@@ -413,11 +415,13 @@ test('how often code runs in an answer, how much of its output the model reads, 
   await expect(files).toHaveValue('1000')
   await views.fill('80')
   await views.blur()
+  await scratch.fill('1')
+  await scratch.blur()
+  await expect(scratch).toHaveValue('10')
   const stored = async () => {
-    const { codeRuns, codeOutput, codeTime, codeMemory, codeFiles, codeViews } = await (
-      await storeRequest(app, '/settings')
-    ).json()
-    return { codeRuns, codeOutput, codeTime, codeMemory, codeFiles, codeViews }
+    const { codeRuns, codeOutput, codeTime, codeMemory, codeFiles, codeViews, codeScratchMb } =
+      await (await storeRequest(app, '/settings')).json()
+    return { codeRuns, codeOutput, codeTime, codeMemory, codeFiles, codeViews, codeScratchMb }
   }
   await expect.poll(stored).toEqual({
     codeRuns: 25,
@@ -426,6 +430,7 @@ test('how often code runs in an answer, how much of its output the model reads, 
     codeMemory: 32,
     codeFiles: 1000,
     codeViews: 80,
+    codeScratchMb: 10,
   })
   await page.reload()
   await expect(runs).toHaveValue('25')
@@ -434,6 +439,7 @@ test('how often code runs in an answer, how much of its output the model reads, 
   await expect(memory).toHaveValue('32')
   await expect(files).toHaveValue('1000')
   await expect(views).toHaveValue('80')
+  await expect(scratch).toHaveValue('10')
 
   await runs.fill('0')
   await runs.blur()
@@ -454,6 +460,7 @@ test('how often code runs in an answer, how much of its output the model reads, 
     codeMemory: 32,
     codeFiles: 1,
     codeViews: 500,
+    codeScratchMb: 10,
   })
 })
 
