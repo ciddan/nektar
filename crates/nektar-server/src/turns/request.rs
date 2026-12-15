@@ -1482,13 +1482,19 @@ pub fn loras_tool() -> Value {
                             Answers each one's name to give the slot, its base model, trigger \
                             words, tags and the user's notes. Search by a few words of its name, \
                             subject or style, as \"watercolor\" or \"jenny\": fewer words find \
-                            more, and none lists them all.",
+                            more, and none lists them all. A search answers at most 20; with \
+                            names_only it answers only their names, up to 200, to see what \
+                            there is before searching for a few.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "skill": {"type": "string", "description": "the skill's name"},
                     "file": {"type": "string", "description": "the workflow file's name"},
                     "query": {"type": "string", "description": "a few words to search by"},
+                    "names_only": {
+                        "type": "boolean",
+                        "description": "true: only the LoRAs' names, up to 200",
+                    },
                 },
                 "required": ["skill", "file"],
             },

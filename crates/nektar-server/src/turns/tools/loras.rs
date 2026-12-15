@@ -12,8 +12,10 @@ use crate::App;
 use crate::comfy::{self, LoraInfo, NO_BASE_MODEL, Others, Workflow};
 use crate::turns::request::{UsedSkill, cut};
 
-/// Most LoRAs one search answers with.
+/// Most LoRAs one search answers with, each with what it is.
 const MOST_FOUND: usize = 20;
+/// Most LoRAs one listing of names answers with.
+const MOST_NAMES: usize = 200;
 
 /// Most of a LoRA's notes the model is given, in characters.
 const NOTES_TEXT: usize = 400;
@@ -39,7 +41,8 @@ pub(super) async fn find_loras(
     let skill = args["skill"].as_str().unwrap_or("").trim();
     let file = args["file"].as_str().unwrap_or("").trim();
     let query = args["query"].as_str().unwrap_or("").trim();
-    match search(app, base, loaded, (skill, file), query).await {
+    let names_only = args["names_only"].as_bool().unwrap_or(false);
+    match search(app, base, loaded, (skill, file), query, names_only).await {
         Ok(answer) => answer,
         Err(why) => format!("Error: {why}"),
     }
@@ -64,13 +67,15 @@ pub(super) async fn others(
     comfy::other_loras(installed.as_deref(), library, description, nominated)
 }
 
-/// The search's answer, or why there is none.
+/// The search's answer, or why there is none: each LoRA with what it is, or only their names
+/// (`names_only`).
 async fn search(
     app: &Arc<App>,
     base: &str,
     loaded: &[UsedSkill],
     (skill, file): (&str, &str),
     query: &str,
+    names_only: bool,
 ) -> Result<String, String> {
     let (_, carried) = loaded_file(loaded, skill, file)?;
     let bytes = file_bytes(app, carried).await?;
@@ -94,6 +99,9 @@ async fn search(
          {trigger_words}"
     );
     match others(app, base, &info, &carried.description, &nominated).await {
+        Others::OfBase { base_models, names } if names_only => {
+            Ok(names_of_base(query, &names, &base_models, &nominated, &how))
+        }
         Others::OfBase { base_models, names } => {
             let found = app.comfy.find_loras(base, query, &base_models).await?;
             Ok(of_base(
@@ -105,7 +113,10 @@ async fn search(
                 &how,
             ))
         }
-        Others::Unfiltered { names, why } => Ok(unfiltered(query, names, &why, &nominated, &how)),
+        Others::Unfiltered { names, why } => {
+            let most = if names_only { MOST_NAMES } else { MOST_FOUND };
+            Ok(unfiltered(query, names, &why, &nominated, &how, most))
+        }
         Others::NoBaseModel | Others::NotAsked => {
             let listed = if nominated.is_empty() {
                 "it names none".to_owned()
@@ -153,12 +164,73 @@ fn of_base(
         .map(|lora| lora_line(lora, is_own(own, &lora.name)))
         .collect();
     let what = format!("The LoRAs for {of}");
+    let more = more.then_some(MOST_FOUND);
     format!("{}\n{how}", found_list(query, &what, &lines, more))
 }
 
-/// The LoRA files ComfyUI has (`names`) that match `query`, when LoraManager didn't answer
-/// (`why`), as the model is told them, with `how` to use them.
-fn unfiltered(query: &str, names: Vec<String>, why: &str, own: &[String], how: &str) -> String {
+/// Only the names of the LoRAs the slot takes (`names`, of `base_models`, and the workflow's
+/// `own`) that match `query`, all of them without one, as the model is told them, with `how` to
+/// use them.
+fn names_of_base(
+    query: &str,
+    names: &[String],
+    base_models: &[String],
+    own: &[String],
+    how: &str,
+) -> String {
+    let mut all: Vec<String> = own.to_vec();
+    all.extend(names.iter().filter(|name| !is_own(own, name)).cloned());
+    let mut found = comfy::search_names(query, &all);
+    if query.is_empty() {
+        found.sort_by_key(|name| name.to_lowercase());
+    }
+    let of = base_models.join(" or ");
+    if found.is_empty() {
+        return if query.is_empty() {
+            format!("ComfyUI has no LoRA for {of}.")
+        } else {
+            format!(
+                "No LoRA for {of} has a name like \"{query}\". List with fewer or other words, \
+                 or with none to list them all."
+            )
+        };
+    }
+    let lines = name_lines(&found, own, MOST_NAMES);
+    let what = format!("The names of the LoRAs for {of}");
+    let more = (found.len() > MOST_NAMES).then_some(MOST_NAMES);
+    format!(
+        "{}\nSearch without names_only to learn what one is: its trigger words, tags and \
+         notes.\n{how}",
+        found_list(query, &what, &lines, more)
+    )
+}
+
+/// A line for each of the first `most` names, marking the workflow's `own`.
+fn name_lines(names: &[String], own: &[String], most: usize) -> Vec<String> {
+    names
+        .iter()
+        .take(most)
+        .map(|name| {
+            let mark = if is_own(own, name) {
+                " (the workflow's own)"
+            } else {
+                ""
+            };
+            format!("- {name}{mark}")
+        })
+        .collect()
+}
+
+/// The LoRA files ComfyUI has (`names`) that match `query`, at most `most` of them, when
+/// LoraManager didn't answer (`why`), as the model is told them, with `how` to use them.
+fn unfiltered(
+    query: &str,
+    names: Vec<String>,
+    why: &str,
+    own: &[String],
+    how: &str,
+    most: usize,
+) -> String {
     let mut all: Vec<String> = own.to_vec();
     all.extend(names.into_iter().filter(|name| !is_own(own, name)));
     let found = comfy::search_names(query, &all);
@@ -169,23 +241,17 @@ fn unfiltered(query: &str, names: Vec<String>, why: &str, own: &[String], how: &
              all."
         );
     }
-    let lines: Vec<String> = found
-        .iter()
-        .take(MOST_FOUND)
-        .map(|name| {
-            let mark = if is_own(own, name) {
-                " (the workflow's own)"
-            } else {
-                ""
-            };
-            format!("- {name}{mark}")
-        })
-        .collect();
+    let lines = name_lines(&found, own, most);
     format!(
         "{why}, so Nektar can't say which LoRAs fit the workflow's base model, nor what they \
          are: these are the names of LoRA files ComfyUI has, not filtered. Use one only if its \
          name or the skill says it fits.\n{}\n{how}",
-        found_list(query, "LoRA files", &lines, found.len() > MOST_FOUND)
+        found_list(
+            query,
+            "LoRA files",
+            &lines,
+            (found.len() > most).then_some(most)
+        )
     )
 }
 
@@ -194,17 +260,17 @@ fn is_own(own: &[String], name: &str) -> bool {
     own.iter().any(|n| n.eq_ignore_ascii_case(name))
 }
 
-/// The LoRAs found, `what` they are first; `more` when there are more than these.
-fn found_list(query: &str, what: &str, lines: &[String], more: bool) -> String {
+/// The LoRAs found, `what` they are first; `more`, the most shown, when there are more than
+/// these.
+fn found_list(query: &str, what: &str, lines: &[String], more: Option<usize>) -> String {
     let head = if query.is_empty() {
         what.to_owned()
     } else {
         format!("{what} that match \"{query}\"")
     };
-    let more = if more {
-        format!(", the first {MOST_FOUND}: more words find fewer")
-    } else {
-        String::new()
+    let more = match more {
+        Some(most) => format!(", the first {most}: more words find fewer"),
+        None => String::new(),
     };
     format!("{head}{more}:\n{}", lines.join("\n"))
 }
@@ -241,4 +307,33 @@ fn lora_line(lora: &LoraInfo, own: bool) -> String {
     }
     line.push('.');
     line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MOST_NAMES, names_of_base};
+
+    #[test]
+    fn a_listing_of_names_is_sorted_and_cut_at_its_most() {
+        let names: Vec<String> = (0..250).map(|i| format!("lora_{i:03}")).collect();
+        let own = vec!["lora_249".to_owned()];
+        let answer = names_of_base("", &names, &["Krea 2".to_owned()], &own, "How.");
+        assert!(
+            answer.starts_with(&format!(
+                "The names of the LoRAs for Krea 2, the first {MOST_NAMES}: more words find \
+                 fewer:\n- lora_000\n- lora_001\n"
+            )),
+            "{answer}"
+        );
+        assert_eq!(answer.matches("\n- ").count(), MOST_NAMES);
+        assert!(answer.contains("- lora_199\n"), "{answer}");
+        assert!(!answer.contains("lora_200"), "{answer}");
+        assert!(answer.ends_with("How."), "{answer}");
+
+        let none = names_of_base("watercolor", &names, &["Krea 2".to_owned()], &own, "How.");
+        assert!(
+            none.starts_with("No LoRA for Krea 2 has a name like \"watercolor\"."),
+            "{none}"
+        );
+    }
 }
