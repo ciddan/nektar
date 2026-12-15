@@ -6,6 +6,7 @@
   import { buildSandbox, codeOn, loadSandbox, sandbox, sandboxState, turnAdvancedTools } from './sandbox.svelte'
   import { hostsFrom, whyNoMatch } from './git-hosts'
   import {
+    CODE_FILES,
     CODE_MEMORY,
     CODE_OUTPUT,
     CODE_RUNS,
@@ -145,11 +146,27 @@
         }}
       />
     </div>
+    <div class="field">
+      <label for="code-files">Files kept <small>an answer, up to {CODE_FILES.most}</small></label>
+      <input
+        id="code-files"
+        class="input"
+        type="number"
+        min={CODE_FILES.least}
+        max={CODE_FILES.most}
+        value={settings.codeFiles}
+        onchange={(e) => {
+          settings.codeFiles = within(e.currentTarget.valueAsNumber, CODE_FILES)
+          e.currentTarget.value = String(settings.codeFiles)
+        }}
+      />
+    </div>
   </div>
   <small class="sub">
     How often the model may run code before it has to answer, and how much of what each run prints it reads:
     more lets it explore a repository further, and fills its context faster. A run that takes longer is stopped,
-    and one that needs more memory fails.
+    and one that needs more memory fails. Of the files the code writes for you, at most this many are kept, 50 MB in
+    all.
   </small>
 
   <div class="grid2">

@@ -6,7 +6,8 @@ spreadsheet, a PDF's tables), calculate, or check code. Each run is a Podman con
 from the image `deploy/sandbox/` describes: no network, a read-only system, no capabilities, at most
 2 CPUs and 256 processes, and by default 2 GB of memory and 5 minutes (Settings → Running code sets
 both, and how many runs one answer may have, 20 by default). It sees the chat's files read-only, and writes
-to a 50 MB folder in its own memory, which comes back to Nektar when the code ends; nothing in it
+to a 50 MB folder in its own memory, which comes back to Nektar when the code ends (at most 100 files
+an answer by default; Settings → Running code's "Files kept" sets it, up to 1,000); nothing in it
 reaches the network or this machine's disk. With the switch on, each picture and document is also
 kept as it was attached, for the code to read. The model is told each file's name in `/work/in` with
 the message that brought it, not in the run tool's description: the tools come first in the prompt,

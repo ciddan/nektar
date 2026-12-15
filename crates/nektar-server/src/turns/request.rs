@@ -701,11 +701,11 @@ pub fn skills_system(skills: &[Skill]) -> String {
 pub const RUN_TOOL: &str = "run";
 
 pub fn run_tool(inventory: &str, limits: super::tools::CodeLimits) -> Value {
-    let max_files = crate::sandbox::MAX_FILES;
     let super::tools::CodeLimits {
         runs,
         output,
         memory,
+        files: max_files,
         ..
     } = limits;
     let limit = crate::sandbox::spoken(limits.sandbox().time);
