@@ -206,6 +206,8 @@ pub(super) async fn run_code(
     })
     .unwrap_or(Value::Null);
     let code = args["code"].as_str().unwrap_or_default();
+    // a new sandbox for this run, without the state the answer's earlier runs left
+    let fresh = args["fresh"].as_bool().unwrap_or(false);
     let language = match args["language"].as_str() {
         Some("bash" | "sh" | "shell") => Some(Language::Bash),
         Some("python" | "python3") | None => Some(Language::Python),
@@ -233,7 +235,7 @@ pub(super) async fn run_code(
         None => Err("The language must be python, bash, node, bun or deno.".to_owned()),
         Some(_) if code.trim().is_empty() => Err("There is no code to run.".to_owned()),
         Some(language) => match folder(app, reply, coding, loaded).await {
-            Ok(folder) => app.sandbox.run(folder, language, code).await,
+            Ok(folder) => app.sandbox.run_with(folder, language, code, fresh).await,
             Err(why) => Err(why),
         },
     };
@@ -746,8 +748,13 @@ mod tests {
         let description = tool["function"]["description"].as_str().unwrap();
         assert!(description.contains("cut at 20000 characters each"));
         assert!(description.contains("up to 12 times in one answer"));
-        assert!(description.contains("at most 90 seconds and 4 GB of memory"));
+        assert!(description.contains("A run may take at most 90 seconds"));
+        assert!(description.contains("the sandbox may use 4 GB of memory"));
         assert!(description.contains("At most 250 files, 50 MB in all."));
+        // what lasts through the answer, and how to start over
+        assert!(description.contains("Python keeps its variables and imports"));
+        let fresh = &tool["function"]["parameters"]["properties"]["fresh"];
+        assert_eq!(fresh["type"], "boolean");
     }
 
     #[test]

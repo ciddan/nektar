@@ -474,7 +474,9 @@ fn install_answer(
         ),
         Language::Python => format!(
             "Code finds them read-only in {path}, on Python's path before the sandbox's own \
-             packages. Their commands are in {path}/bin."
+             packages, this answer's next runs included. Their commands are in {path}/bin. A \
+             package Python already imported in this answer keeps its old version until a run \
+             with fresh: true."
         ),
         Language::Deno => format!(
             "Deno finds them read-only in its cache, {path}: import them by the specifiers they \
@@ -640,9 +642,10 @@ mod tests {
         assert_eq!(
             install_answer(&rebuilt, &installed, "/work/python-packages", None),
             "Installed 7 packages with uv, 42.0 MB in all. Code finds them read-only in \
-             /work/python-packages, on Python's path before the sandbox's own packages. Their \
-             commands are in /work/python-packages/bin. Installing Python packages again \
-             replaces these.\n\n\
+             /work/python-packages, on Python's path before the sandbox's own packages, this \
+             answer's next runs included. Their commands are in /work/python-packages/bin. A \
+             package Python already imported in this answer keeps its old version until a run \
+             with fresh: true. Installing Python packages again replaces these.\n\n\
              Asked for:\n- pandas 2.2.3 (pandas>=2)\n- nektar-hello (nektar-hello)\n\n\
              Left out, as packages are installed from the registries alone:\n\
              - git+https://x/y: a git repository\n\n\

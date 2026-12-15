@@ -5312,7 +5312,7 @@ async fn settings_build_the_sandbox_and_follow_the_build() {
     assert_eq!(status["failed"], Value::Null);
     assert_eq!(
         status["output"].as_array().unwrap().last().unwrap(),
-        "COMMIT localhost/nektar-sandbox:2"
+        "COMMIT localhost/nektar-sandbox:3"
     );
     assert!(
         status["inventory"]
@@ -5371,7 +5371,8 @@ async fn the_model_runs_code_on_the_attached_files_and_the_user_gets_what_it_wri
         "{step}"
     );
     assert_eq!(step["exit"], 0);
-    assert_eq!(step["stdout"], "The NPU is fast.\n");
+    // and the last line's value, as a notebook shows it: what write answers
+    assert_eq!(step["stdout"], "The NPU is fast.\n2\n");
     assert_eq!(step["files"], json!(["answer.txt"]));
     // the file written, in the store, named on the reply
     let file = &reply["files"][0];
@@ -5404,7 +5405,7 @@ async fn the_model_runs_code_on_the_attached_files_and_the_user_gets_what_it_wri
     assert_eq!(answered["role"], "tool");
     assert_eq!(
         answered["content"],
-        "Exit code 0.\n\nOutput:\nThe NPU is fast.\n\n\nFiles in /work/out: answer.txt (2 bytes, \
+        "Exit code 0.\n\nOutput:\nThe NPU is fast.\n2\n\n\nFiles in /work/out: answer.txt (2 bytes, \
          written now).\n\nThe user can download: answer.txt.\n\n19 of 20 runs left in this \
          answer."
     );
@@ -5453,7 +5454,7 @@ async fn the_model_runs_code_on_the_attached_files_and_the_user_gets_what_it_wri
     );
     assert_eq!(
         messages[ran + 1]["content"],
-        "Exit code 0.\n\nOutput:\nThe NPU is fast.\n\n\nIt wrote: answer.txt.\n\nLater code \
+        "Exit code 0.\n\nOutput:\nThe NPU is fast.\n2\n\n\nIt wrote: answer.txt.\n\nLater code \
          finds them in /work/in: answer.txt."
     );
     assert_eq!(messages[ran + 2]["content"], "Hello there!");
@@ -7894,10 +7895,13 @@ async fn python_packages_installed_for_a_script_are_on_its_path_in_later_runs_an
     assert!(fetch.contains("--network=none --preserve-fds=1"), "{fetch}");
     let run = log
         .lines()
-        .rfind(|l| l.contains("localhost/nektar-sandbox:2"))
+        .rfind(|l| l.contains("localhost/nektar-sandbox:3"))
         .unwrap();
+    // the conversation's whole folder, so a set installed while the answer's container runs
+    // shows in it
+    let folder = data.join("packages/chat");
     assert!(
-        run.contains(&format!("-v {}:/work/python-packages:ro,z", set.display())),
+        run.contains(&format!("-v {}:/work/.packages:ro,z", folder.display())),
         "{run}"
     );
     assert!(
@@ -8277,7 +8281,7 @@ async fn a_reply_stopped_while_code_runs_stops_its_container() {
         fs::read_to_string(&log)
             .unwrap_or_default()
             .lines()
-            .any(|l| l.starts_with("run --rm --interactive"))
+            .any(|l| l.starts_with("exec --interactive"))
     };
     for _ in 0..100 {
         if ran() {
@@ -8297,7 +8301,7 @@ async fn a_reply_stopped_while_code_runs_stops_its_container() {
         fs::read_to_string(&log)
             .unwrap_or_default()
             .lines()
-            .any(|l| l.starts_with("kill nektar-sandbox-"))
+            .any(|l| l.starts_with("rm --force --time 0 nektar-sandbox-"))
     };
     for _ in 0..100 {
         if killed() {
@@ -8306,6 +8310,49 @@ async fn a_reply_stopped_while_code_runs_stops_its_container() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(killed(), "{}", fs::read_to_string(&log).unwrap());
+}
+
+#[tokio::test]
+async fn a_server_that_stops_removes_its_answers_containers() {
+    let dir = tempfile::tempdir().unwrap();
+    let nektar = sandboxed(dir.path()).await;
+    nektar
+        .flm
+        .call_tool("run", json!({"language": "bash", "code": "sleep 100"}));
+    let start = turn_request(
+        "chat",
+        question("q1", None, "Wait"),
+        "r1",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let log = dir.path().join("podman/log");
+    let ran = || {
+        fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .any(|l| l.starts_with("exec --interactive"))
+    };
+    for _ in 0..100 {
+        if ran() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(ran());
+    let containers = dir.path().join("podman/containers");
+    assert_eq!(fs::read_dir(&containers).unwrap().count(), 1);
+
+    nektar.server.shutdown().await;
+    // gone as the server stopped, not after
+    assert_eq!(fs::read_dir(&containers).unwrap().count(), 0);
+    let log = fs::read_to_string(&log).unwrap();
+    assert!(
+        log.lines()
+            .any(|l| l.starts_with("ps --all --quiet --filter label=")),
+        "{log}"
+    );
 }
 
 #[tokio::test]
