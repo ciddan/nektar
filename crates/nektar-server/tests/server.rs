@@ -11142,6 +11142,47 @@ async fn code_run_after_a_picture_in_the_same_answer_finds_it_in_work_in() {
 }
 
 #[tokio::test]
+async fn the_model_lists_only_the_names_of_the_loras_a_slot_takes() {
+    let (nektar, comfy) =
+        nektar_with_workflow_of(lora_workflow(&["FieldHush_SoloLoRA_Kr2v1"])).await;
+    comfy.state.lock().unwrap().loras = Some(lora_manager_list());
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    let file = json!({"skill": "Portraits", "file": "portrait.json", "names_only": true});
+    nektar.flm.call_tool("find_loras", file.clone());
+    let mut narrowed = file.clone();
+    narrowed["query"] = json!("jenny");
+    nektar.flm.call_tool("find_loras", narrowed);
+    turn_with_calls(&nektar).await;
+
+    let sent = last_with_tools(&nektar);
+    let tools = sent["tools"].to_string();
+    assert!(tools.contains("names_only"), "{tools}");
+    let answers = tool_answers(&nektar);
+    // only Krea 2's that ComfyUI has, by name, the workflow's own marked
+    assert_eq!(
+        answers[1],
+        "The names of the LoRAs for Krea 2:\n- CrunchyBanana_Character_Jenny2\n- \
+         FieldHush_SoloLoRA_Kr2v1 (the workflow's own)\nSearch without names_only to learn what \
+         one is: its trigger words, tags and notes.\nGive the slot loras a LoRA by its name, \
+         with a strength: {\"name\": 0.8}. Write the trigger words of a LoRA you switch on into \
+         the prompt."
+    );
+    assert!(
+        answers[2].starts_with(
+            "The names of the LoRAs for Krea 2 that match \"jenny\":\n- \
+             CrunchyBanana_Character_Jenny2\n"
+        ),
+        "{}",
+        answers[2]
+    );
+    // the names come from the list Nektar keeps: LoraManager isn't searched
+    let asks = comfy.state.lock().unwrap().lora_asks.clone();
+    assert!(!asks.iter().any(|ask| ask.contains("search=")), "{asks:?}");
+}
+
+#[tokio::test]
 async fn the_model_finds_a_lora_of_the_workflow_s_base_model_and_switches_it_on() {
     let (nektar, comfy) =
         nektar_with_workflow_of(lora_workflow(&["FieldHush_SoloLoRA_Kr2v1"])).await;

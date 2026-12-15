@@ -140,7 +140,10 @@ doesn't have goes on the end of it, on.
 The model finds the others with a `find_loras` tool, which it has whenever it has
 `generate_image`. It searches LoraManager's list by name, title and tags, a word a little off
 included, and answers each LoRA's name for the slot, its base model, folder, trigger words, tags,
-usage tips and your notes from LoraManager.
+usage tips and your notes from LoraManager. A search answers at most 20. With `names_only`, it answers
+only the names of the LoRAs the slot takes, up to 200, sorted by name (or by how well they match
+the words given), for the model to see what there is before it searches for a few. The names come
+from the list Nektar keeps (below), not from a search of LoraManager's.
 
 Only LoRAs of the workflow's base model are found and taken, as an SDXL LoRA on Krea 2 fails or
 makes noise. Nektar learns the base model from LoraManager, by the LoRAs the list names. A
