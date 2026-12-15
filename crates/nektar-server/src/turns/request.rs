@@ -706,14 +706,21 @@ pub fn run_tool(inventory: &str, limits: super::tools::CodeLimits) -> Value {
         runs,
         output,
         memory,
+        swap,
         files: max_files,
+        scratch_mb,
         ..
     } = limits;
     let limit = crate::sandbox::spoken(limits.sandbox().time);
+    let swap = if swap == 0 {
+        String::new()
+    } else {
+        format!(" (and {swap} GB of swap, which is slow)")
+    };
     let description = format!(
         "Run Python 3, JavaScript or TypeScript, or a bash script in a sandbox: a container \
          with no network, so nothing can be downloaded or installed from it. A run may take at \
-         most {limit}; the sandbox may use {memory} GB of memory, all it holds together. You \
+         most {limit}; the sandbox may use {memory} GB of memory{swap}, all it holds together. You \
          get the exit code and what it prints, cut at {output} characters each; print what you \
          need to see. You may run code up to {runs} times in one answer.\n\n\
          Within this answer, your runs share one sandbox, as a notebook's cells do:\n\
@@ -727,10 +734,10 @@ pub fn run_tool(inventory: &str, limits: super::tools::CodeLimits) -> Value {
          A run stopped at the time limit interrupts Python (KeyboardInterrupt) and keeps its \
          variables; Python that won't stop, or that runs out of memory, is restarted without \
          them, and the result says so. Pass fresh: true to start a run in a new sandbox, with \
-         only /work/out's files. The next answer starts a new sandbox: nothing but files carries \
-         over to it.\n\n\
-         Only /tmp (256 MB) and /work/out can be written; the rest, /work included, is \
-         read-only.\n\n\
+         only the files in /work/scratch and /work/out. The next answer starts a new sandbox: \
+         nothing but those files carries over to it.\n\n\
+         Only /tmp (256 MB), /work/scratch and /work/out can be written; the rest, /work \
+         included, is read-only.\n\n\
          node, bun and deno run the code as an ES module, with top-level await, from /work/run. \
          All three take TypeScript: Node only of erasable syntax (no enums or namespaces), bun \
          and Deno whole. Deno runs with every permission, and only what is cached: import \
@@ -744,9 +751,17 @@ pub fn run_tool(inventory: &str, limits: super::tools::CodeLimits) -> Value {
          and bun find them from code anywhere in /work), /work/python-packages (on Python's \
          path, before the sandbox's own) and /work/deno (Deno's cache), as soon as they are \
          installed.\n\n\
-         Write files for the user to /work/out: they are given to the user to download, this \
-         answer's later runs find them there, and later answers in /work/in. At most \
-         {max_files} files, 50 MB in all.\n\n\
+         Two folders keep what you write, and they are for different things:\n\
+         - /work/out is for the user: every file there is attached to your reply for them to \
+         download, so write only the results they asked for there. This answer's later runs \
+         find them there, and later answers in /work/in. At most {max_files} files, 50 MB in \
+         all.\n\
+         - /work/scratch is yours: intermediate files, crops and inputs for a workflow, the \
+         steps of a batch, notes. The user isn't given them. They stay in /work/scratch for \
+         this conversation's later answers too, until you remove them. {scratch_mb} MB, in the \
+         sandbox's memory.\n\
+         When in doubt, write to /work/scratch, and copy what the user should get to /work/out \
+         at the end.\n\n\
          The sandbox has:\n{inventory}"
     );
     json!({
@@ -774,7 +789,8 @@ pub fn run_system() -> String {
          TypeScript (with Node, bun or Deno), or a bash script, with no network. Use it to read \
          the files the user attached (a picture's metadata, a spreadsheet, a PDF's tables), to \
          calculate exactly, to convert files, or to check code, rather than guessing. The user sees the code you run and what it prints, and gets the \
-         files you write to /work/out. Don't use it for what you can answer directly. The \
+         files you write to /work/out; keep your own working files in /work/scratch. Don't use \
+         it for what you can answer directly. The \
          sandbox has no network, so code can't fetch anything itself: to read a public git \
          repository's code, clone it with {CLONE_TOOL}; to use packages the sandbox lacks, \
          install them with {INSTALL_TOOL}; and to work with a file from the web, download it \
@@ -825,7 +841,8 @@ pub fn install_tool(most: u64) -> Value {
          registries alone, without running any package's install scripts, and Python's from \
          wheels alone; your runs in this conversation, now and in later answers, find them \
          read-only. Give manifest, the path of a project's package.json, deno.json, \
-         pyproject.toml, uv.lock or requirements.txt in /work/in or /work/out: its lockfile and \
+         pyproject.toml, uv.lock or requirements.txt in /work/in, /work/scratch or /work/out: \
+         its lockfile and \
          workspace come with it, and a dependency that isn't on the registry by a version (git, \
          a URL, a path) is left out. Or, for a script, give packages and their language: node \
          takes name or name@range, deno jsr:@scope/name@range or npm:name@range, python \
@@ -1419,8 +1436,9 @@ pub fn image_tool(background: bool, most: usize) -> Value {
                             you mean to set: the others keep the workflow's own. A seed of -1 \
                             picks a random one. A slot that takes a picture takes one from this \
                             chat by its label, as \"picture 3f9a2c\": the user's, or one you \
-                            made; or a PNG, JPEG or WebP your code wrote to /work/out, by its \
-                            file name.";
+                            made; a PNG, JPEG or WebP your code wrote to /work/scratch, by its \
+                            path, as \"/work/scratch/crop.png\", which the user isn't given; or \
+                            one it wrote to /work/out, by its file name.";
     let mut properties = json!({
         "skill": {"type": "string", "description": "the skill's name"},
         "file": {"type": "string", "description": "the workflow file's name"},

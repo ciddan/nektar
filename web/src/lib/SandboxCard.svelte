@@ -10,6 +10,8 @@
     CODE_MEMORY,
     CODE_OUTPUT,
     CODE_RUNS,
+    CODE_SCRATCH_MB,
+    CODE_SWAP,
     CODE_TIME,
     CODE_VIEWS,
     DOWNLOAD_MB,
@@ -148,6 +150,21 @@
       />
     </div>
     <div class="field">
+      <label for="code-swap">Swap a run may use <small>GB besides its memory, up to {CODE_SWAP.most}</small></label>
+      <input
+        id="code-swap"
+        class="input"
+        type="number"
+        min={CODE_SWAP.least}
+        max={CODE_SWAP.most}
+        value={settings.codeSwap}
+        onchange={(e) => {
+          settings.codeSwap = within(e.currentTarget.valueAsNumber, CODE_SWAP)
+          e.currentTarget.value = String(settings.codeSwap)
+        }}
+      />
+    </div>
+    <div class="field">
       <label for="code-files">Files kept <small>an answer, up to {CODE_FILES.most}</small></label>
       <input
         id="code-files"
@@ -174,6 +191,23 @@
         onchange={(e) => {
           settings.codeViews = within(e.currentTarget.valueAsNumber, CODE_VIEWS)
           e.currentTarget.value = String(settings.codeViews)
+        }}
+      />
+    </div>
+    <div class="field">
+      <label for="code-scratch"
+        >Scratch folder <small>MB, the model's own files, kept with the chat, up to {CODE_SCRATCH_MB.most}</small></label
+      >
+      <input
+        id="code-scratch"
+        class="input"
+        type="number"
+        min={CODE_SCRATCH_MB.least}
+        max={CODE_SCRATCH_MB.most}
+        value={settings.codeScratchMb}
+        onchange={(e) => {
+          settings.codeScratchMb = within(e.currentTarget.valueAsNumber, CODE_SCRATCH_MB)
+          e.currentTarget.value = String(settings.codeScratchMb)
         }}
       />
     </div>

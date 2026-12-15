@@ -247,8 +247,9 @@ async fn read_manifest(
     .map_err(|e| e.to_string())?
 }
 
-/// Where a path the model gave is in the turn's folder: under `/work/in`, or `/work/out` for
-/// the files the turn's runs wrote (`/work/prev` too). Or why it isn't one.
+/// Where a path the model gave is in the turn's folder: under `/work/in`, `/work/out` for the
+/// files the turn's runs wrote for the user (`/work/prev` too), or `/work/scratch` for their own
+/// working files. Or why it isn't one.
 fn in_turn_folder(folder: &TurnFolder, given: &str) -> Result<PathBuf, String> {
     let path = Path::new(given.trim());
     let (base, rest) = if let Ok(rest) = path.strip_prefix("/work/in") {
@@ -258,10 +259,12 @@ fn in_turn_folder(folder: &TurnFolder, given: &str) -> Result<PathBuf, String> {
         .or_else(|_| path.strip_prefix("/work/prev"))
     {
         (folder.out(), rest)
+    } else if let Ok(rest) = path.strip_prefix("/work/scratch") {
+        (folder.scratch(), rest)
     } else {
         return Err(format!(
-            "{given} isn't in /work/in or /work/out: give the manifest's path there, as \
-             /work/in/repos/<name>/package.json."
+            "{given} isn't in /work/in, /work/scratch or /work/out: give the manifest's path \
+             there, as /work/in/repos/<name>/package.json."
         ));
     };
     if !rest.components().all(|c| matches!(c, Component::Normal(_))) {
@@ -287,7 +290,7 @@ fn project_name(given: &str) -> String {
         Some(folder)
             if !matches!(
                 folder.to_str(),
-                Some("/work/in" | "/work/out" | "/work/prev" | "/work" | "/")
+                Some("/work/in" | "/work/out" | "/work/prev" | "/work/scratch" | "/work" | "/")
             ) =>
         {
             name(folder).unwrap_or_else(|| given.to_owned())

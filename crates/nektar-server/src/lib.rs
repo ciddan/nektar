@@ -51,6 +51,7 @@ mod routes;
 mod runner;
 mod sampling;
 mod sandbox;
+mod scratch;
 mod serve_settings;
 mod store;
 mod store_images;
@@ -440,6 +441,8 @@ pub struct App {
     repos: repos::Repos,
     /// the packages installed for that code, each conversation's
     packages: packages::Packages,
+    /// the code's own working files (`/work/scratch`), each conversation's
+    scratch: scratch::Scratch,
     /// when Nominatim was last asked where a place is, to ask it at most once a second
     geocoded: tokio::sync::Mutex<Option<std::time::Instant>>,
 }
@@ -664,6 +667,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
             config.git_ca.clone(),
         ),
         packages: packages(&config),
+        scratch: scratch::Scratch::new(config.data_dir.join("scratch")),
         geocoded: tokio::sync::Mutex::new(None),
         port: addr.port(),
         config,

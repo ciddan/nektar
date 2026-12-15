@@ -5,11 +5,12 @@
 # Each run is a `podman exec` of nektar-run in it; Python's runs share a kernel
 # (nektar-kernel.py), which keeps their variables. It sees the files of the turn read-only in
 # /work/in, and what earlier runs of the turn wrote in /work/out; what it writes to /work/out
-# (an in-memory folder of 50 MB) comes back to the server as a tar on standard output
+# (an in-memory folder of 50 MB) and to /work/scratch (the model's own files, in memory too, made
+# from the conversation's at /work/.scratch) comes back to the server as a tar on standard output
 # (nektar-run). Nothing in it can reach the network or the host's disk.
 #
 # The server builds it when the switch is turned on, from these files as they are built into it;
-# by hand: podman build -t localhost/nektar-sandbox:3 deploy/sandbox
+# by hand: podman build -t localhost/nektar-sandbox:4 deploy/sandbox
 # The tag's number goes up when this changes (IMAGE in sandbox.rs).
 #
 # Its second image, `fetch`, installs packages for the sandbox's code (install_packages,
@@ -131,7 +132,8 @@ COPY nektar-kernel.py inventory.py /opt/nektar/
 # replaced while the container runs shows in it; the folders code finds them in are links there.
 RUN chmod 0755 /usr/local/bin/nektar-run \
  && chmod 0644 /opt/nektar/nektar-kernel.py \
- && mkdir -p /etc/nektar-sandbox /work/in /work/prev /work/out /work/run /work/.packages \
+ && mkdir -p /etc/nektar-sandbox /work/in /work/prev /work/out /work/scratch /work/.scratch \
+    /work/run /work/.packages \
  && ln -s .packages/node_modules /work/node_modules \
  && ln -s .packages/python /work/python-packages \
  && ln -s .packages/deno /work/deno \

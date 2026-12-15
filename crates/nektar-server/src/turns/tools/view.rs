@@ -1,5 +1,5 @@
 //! The view tool: the model looks at a picture in the sandbox, one its code wrote to `/work/out`
-//! or one of the conversation's files in `/work/in`, to check it before it goes on: a crop before
+//! or `/work/scratch`, or one of the conversation's files in `/work/in`, to check it before it goes on: a crop before
 //! it hands it to a workflow, a chart before it answers. The picture goes to the model in the
 //! message after the round's results, scaled as an attached picture is, and stays there for the
 //! answer's later rounds; it isn't one of the reply's pictures, and later answers aren't shown it
@@ -45,8 +45,8 @@ const CANT_SEE: &str = "The chat model can't see pictures, so view_image can't s
 /// answer (Settings).
 pub fn view_tool(most: usize) -> Value {
     let description = format!(
-        "Look at a picture in the sandbox yourself: one your code wrote to /work/out, or one of \
-         the conversation's files in /work/in. You see it in the next message, scaled to at most \
+        "Look at a picture in the sandbox yourself: one your code wrote to /work/scratch or \
+         /work/out, or one of the conversation's files in /work/in. You see it in the next message, scaled to at most \
          {PREVIEW_SIDE} pixels a side; the user doesn't, and it isn't added to your reply. Use it \
          to check what your code made before you go on: a crop or a resize before you hand it to \
          a workflow, a chart before you describe it, an edit before you call it done. Don't use it \
@@ -217,6 +217,10 @@ async fn find(
                 "There is no {path}: write it there with {RUN_TOOL} first, or check its name \
                  with a run that lists /work/out."
             ),
+            Place::Scratch => format!(
+                "There is no {path}: write it there with {RUN_TOOL} first, or check its name \
+                 with a run that lists /work/scratch."
+            ),
             Place::In => {
                 format!("There is no {path}: check its name with a {RUN_TOOL} that lists /work/in.")
             }
@@ -229,8 +233,12 @@ async fn find(
 /// Where in the sandbox the view tool reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
-    /// `/work/out`, what the answer's code wrote (and `/work/prev`, which runs read it as)
+    /// `/work/out`, what the answer's code wrote for the user (and `/work/prev`, which runs read
+    /// it as)
     Out,
+    /// `/work/scratch`, the code's own working files: the turn's folder links to the
+    /// conversation's
+    Scratch,
     /// `/work/in`, the conversation's files
     In,
 }
@@ -239,6 +247,7 @@ impl Place {
     fn sandbox(self) -> &'static str {
         match self {
             Place::Out => "/work/out",
+            Place::Scratch => "/work/scratch",
             Place::In => "/work/in",
         }
     }
@@ -247,13 +256,14 @@ impl Place {
     fn folder(self, root: &Path) -> PathBuf {
         root.join(match self {
             Place::Out => "out",
+            Place::Scratch => "scratch",
             Place::In => "in",
         })
     }
 }
 
 /// Where in the sandbox a path the model gives may be, in the order to look: each a place and the
-/// path within it. A bare file name may be either, `/work/out` first. A path elsewhere, or one
+/// path within it. A bare file name may be in any, `/work/out` first, then `/work/scratch`. A path elsewhere, or one
 /// that climbs out of its place, is refused, saying what to do.
 fn places(given: &str) -> Result<Vec<(Place, PathBuf)>, String> {
     let given = given.trim();
@@ -267,18 +277,19 @@ fn places(given: &str) -> Result<Vec<(Place, PathBuf)>, String> {
     let (first, after) = within.split_once('/').unwrap_or((within, ""));
     let named = match first {
         "out" | "prev" => Some(Place::Out),
+        "scratch" => Some(Place::Scratch),
         "in" => Some(Place::In),
         _ => None,
     };
     let (places, rest): (Vec<Place>, &str) = match named.filter(|_| within.contains('/')) {
         Some(place) => (vec![place], after),
         None if !given.starts_with('/') && !within.contains('/') => {
-            (vec![Place::Out, Place::In], within)
+            (vec![Place::Out, Place::Scratch, Place::In], within)
         }
         None => {
             return Err(format!(
-                "{given} isn't in /work/out or /work/in, where view_image reads: save the picture \
-                 to /work/out with {RUN_TOOL} first, then view it there."
+                "{given} isn't in /work/scratch, /work/out or /work/in, where view_image reads: \
+                 save the picture to /work/scratch with {RUN_TOOL} first, then view it there."
             ));
         }
     };
@@ -323,7 +334,7 @@ fn read(root: &Path, place: Place, relative: &Path) -> Result<Vec<u8>, Read> {
     let within = folder.canonicalize().is_ok_and(|f| real.starts_with(f));
     if !within || !real.is_file() {
         return Err(Read::Unreadable(format!(
-            "{shown} leads outside the sandbox's files: copy the picture to /work/out with \
+            "{shown} leads outside the sandbox's files: copy the picture to /work/scratch with \
              {RUN_TOOL}, then view it there."
         )));
     }
@@ -331,7 +342,7 @@ fn read(root: &Path, place: Place, relative: &Path) -> Result<Vec<u8>, Read> {
     if size > MOST_BYTES {
         return Err(Read::Unreadable(format!(
             "{shown} is {}, more than the {} a picture viewed may be: save a smaller copy to \
-             /work/out with {RUN_TOOL}, then view that.",
+             /work/scratch with {RUN_TOOL}, then view that.",
             size_text(size),
             size_text(MOST_BYTES)
         )));
@@ -481,7 +492,7 @@ mod tests {
     }
 
     #[test]
-    fn a_path_names_out_or_in_and_a_bare_name_either() {
+    fn a_path_names_out_scratch_or_in_and_a_bare_name_any() {
         let places = |given: &str| super::places(given);
         let one = |place, path: &str| vec![(place, PathBuf::from(path))];
         assert_eq!(
@@ -498,16 +509,21 @@ mod tests {
             one(Place::In, "skills/Charts/logo.webp")
         );
         assert_eq!(
+            places("/work/scratch/steps/1.png").unwrap(),
+            one(Place::Scratch, "steps/1.png")
+        );
+        assert_eq!(
             places("crop.png").unwrap(),
             vec![
                 (Place::Out, PathBuf::from("crop.png")),
+                (Place::Scratch, PathBuf::from("crop.png")),
                 (Place::In, PathBuf::from("crop.png"))
             ]
         );
         // elsewhere, or climbing out: refused, saying what to do
         let why = places("/tmp/crop.png").unwrap_err();
         assert!(
-            why.contains("save the picture to /work/out with run"),
+            why.contains("save the picture to /work/scratch with run"),
             "{why}"
         );
         assert!(places("/work/out/../in/x.png").is_err());

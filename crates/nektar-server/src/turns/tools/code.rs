@@ -32,11 +32,15 @@ pub struct CodeLimits {
     pub time: u64,
     /// the most memory a run may use, in GB
     pub memory: u64,
+    /// the swap it may use besides, in GB
+    pub swap: u64,
     /// the most files kept of what the answer's runs write to /work/out
     pub files: usize,
     /// the pictures in the sandbox the model may look at in one answer (view_image), each about
     /// as much of the context as an attached picture
     pub views: usize,
+    /// the scratch folder's size, in MB: in the sandbox's memory, as /work/out is
+    pub scratch_mb: usize,
     pub downloads: DownloadLimits,
 }
 
@@ -53,10 +57,15 @@ impl CodeLimits {
     pub const MOST_TIME: u64 = 3600;
     pub const MEMORY: u64 = 2;
     pub const MOST_MEMORY: u64 = 32;
+    pub const SWAP: u64 = 1;
+    pub const MOST_SWAP: u64 = 32;
     pub const FILES: usize = 100;
     pub const MOST_FILES: usize = 1000;
     pub const VIEWS: usize = 50;
     pub const MOST_VIEWS: usize = 500;
+    pub const SCRATCH_MB: usize = 200;
+    pub const LEAST_SCRATCH_MB: usize = 10;
+    pub const MOST_SCRATCH_MB: usize = 4096;
 
     /// The limits Settings has, each kept within its bounds; the defaults where it has none.
     pub fn from_settings(settings: &serde_json::Map<String, Value>) -> Self {
@@ -70,8 +79,12 @@ impl CodeLimits {
             time: whole("codeTime")
                 .map_or(Self::TIME, |n| n.clamp(Self::LEAST_TIME, Self::MOST_TIME)),
             memory: whole("codeMemory").map_or(Self::MEMORY, |n| n.clamp(1, Self::MOST_MEMORY)),
+            swap: whole("codeSwap").map_or(Self::SWAP, |n| n.min(Self::MOST_SWAP)),
             files: number("codeFiles").map_or(Self::FILES, |n| n.clamp(1, Self::MOST_FILES)),
             views: number("codeViews").map_or(Self::VIEWS, |n| n.clamp(1, Self::MOST_VIEWS)),
+            scratch_mb: number("codeScratchMb").map_or(Self::SCRATCH_MB, |n| {
+                n.clamp(Self::LEAST_SCRATCH_MB, Self::MOST_SCRATCH_MB)
+            }),
             downloads: DownloadLimits::from_settings(settings),
         }
     }
@@ -81,7 +94,9 @@ impl CodeLimits {
         sandbox::Limits {
             time: Duration::from_secs(self.time),
             memory: self.memory,
+            swap: self.swap,
             files: self.files,
+            scratch_mb: self.scratch_mb,
         }
     }
 }
@@ -93,8 +108,10 @@ impl Default for CodeLimits {
             output: Self::OUTPUT,
             time: Self::TIME,
             memory: Self::MEMORY,
+            swap: Self::SWAP,
             files: Self::FILES,
             views: Self::VIEWS,
+            scratch_mb: Self::SCRATCH_MB,
             downloads: DownloadLimits::default(),
         }
     }
@@ -318,6 +335,14 @@ pub(super) async fn folder<'a>(
                     .map_err(|e| e.to_string())?
                     .map_err(|e| format!("Couldn't give the sandbox the files: {e}"))?;
             made.set_limits(coding.sandboxed.limits.sandbox());
+            // the conversation's scratch folder, which the turn's runs start from and change
+            if let Some(kept) = app.scratch.folder(&reply.conversation) {
+                let path = made.path().to_owned();
+                tokio::task::spawn_blocking(move || TurnFolder::give_scratch(&path, &kept))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| format!("Couldn't give the sandbox its scratch folder: {e}"))?;
+            }
             coding.folder = Some(made);
         }
         Some(folder) if folder.given() < originals.len() => {
@@ -694,30 +719,34 @@ mod tests {
         assert_eq!(
             limits(serde_json::json!(
                 {"codeRuns": 12, "codeOutput": 20_000, "codeTime": 90, "codeMemory": 4,
-                 "codeFiles": 250, "codeViews": 80}
+                 "codeFiles": 250, "codeViews": 80, "codeScratchMb": 500, "codeSwap": 3}
             )),
             CodeLimits {
                 runs: 12,
                 output: 20_000,
                 time: 90,
                 memory: 4,
+                swap: 3,
                 files: 250,
                 views: 80,
+                scratch_mb: 500,
                 ..CodeLimits::default()
             }
         );
         assert_eq!(
             limits(serde_json::json!(
                 {"codeRuns": 0, "codeOutput": 5, "codeTime": 0, "codeMemory": 0, "codeFiles": 0,
-                 "codeViews": 0}
+                 "codeViews": 0, "codeScratchMb": 0, "codeSwap": 0}
             )),
             CodeLimits {
                 runs: 1,
                 output: CodeLimits::LEAST_OUTPUT,
                 time: CodeLimits::LEAST_TIME,
                 memory: 1,
+                swap: 0,
                 files: 1,
                 views: 1,
+                scratch_mb: CodeLimits::LEAST_SCRATCH_MB,
                 ..CodeLimits::default()
             }
         );
@@ -725,15 +754,17 @@ mod tests {
             limits(serde_json::json!({
                 "codeRuns": 1_000_000, "codeOutput": 1_000_000,
                 "codeTime": 1_000_000, "codeMemory": 1_000_000, "codeFiles": 1_000_000,
-                "codeViews": 1_000_000
+                "codeViews": 1_000_000, "codeScratchMb": 1_000_000, "codeSwap": 1_000_000
             })),
             CodeLimits {
                 runs: CodeLimits::MOST_RUNS,
                 output: CodeLimits::MOST_OUTPUT,
                 time: CodeLimits::MOST_TIME,
                 memory: CodeLimits::MOST_MEMORY,
+                swap: CodeLimits::MOST_SWAP,
                 files: CodeLimits::MOST_FILES,
                 views: CodeLimits::MOST_VIEWS,
+                scratch_mb: CodeLimits::MOST_SCRATCH_MB,
                 ..CodeLimits::default()
             }
         );
@@ -741,7 +772,7 @@ mod tests {
         assert_eq!(
             limits(serde_json::json!(
                 {"codeRuns": "lots", "codeOutput": -3, "codeTime": 1.5, "codeMemory": "2g",
-                 "codeFiles": "all", "codeViews": -1}
+                 "codeFiles": "all", "codeViews": -1, "codeSwap": "none"}
             )),
             CodeLimits::default()
         );

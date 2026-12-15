@@ -56,7 +56,7 @@ case "${1:-}" in
       exit 1
     fi
     touch "$dir/image"
-    echo "COMMIT localhost/nektar-sandbox:3"
+    echo "COMMIT localhost/nektar-sandbox:4"
     exit 0
     ;;
   ps)
@@ -138,7 +138,7 @@ case "${1:-}" in
 esac
 
 # run: the options, the image, then the command
-name="" in_dir="" prev_dir="" entrypoint="" image="" detach=""
+name="" in_dir="" prev_dir="" scratch_dir="" entrypoint="" image="" detach=""
 packages=""
 project="" out="" cache="" ca="" environment=""
 newline='
@@ -151,6 +151,7 @@ while [ $# -gt 0 ]; do
       case "$2" in
         *:/work/in:*) in_dir="$source" ;;
         *:/work/prev:*) prev_dir="$source" ;;
+        *:/work/.scratch:*) scratch_dir="$source" ;;
         *:/work/.packages:*) packages="$source" ;;
         *:/fetch/project:*) project="$source" ;;
         *:/fetch/out:*) out="$source" ;;
@@ -190,7 +191,7 @@ case "$image" in
     exit $status
     ;;
 esac
-[ -e "$dir/image" ] || { echo "Error: localhost/nektar-sandbox:3: image not known" >&2; exit 125; }
+[ -e "$dir/image" ] || { echo "Error: localhost/nektar-sandbox:4: image not known" >&2; exit 125; }
 [ -n "$name" ] && echo $$ > "$dir/$name.pid"
 
 if [ "$entrypoint" = cat ]; then
@@ -207,9 +208,10 @@ if [ -n "$detach" ]; then
   done
   # the answer's container: its /work and /tmp, as nektar-run finds them in the image
   container="$dir/containers/$name"
-  mkdir -p "$container/work/out" "$container/work/run" "$container/tmp"
+  mkdir -p "$container/work/out" "$container/work/scratch" "$container/work/run" "$container/tmp"
   ln -s "$in_dir" "$container/work/in"
   ln -s "$prev_dir" "$container/work/prev"
+  [ -n "$scratch_dir" ] && ln -s "$scratch_dir" "$container/work/.scratch"
   if [ -n "$packages" ]; then
     ln -s "$packages" "$container/work/.packages"
   else
