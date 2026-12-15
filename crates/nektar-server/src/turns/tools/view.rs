@@ -25,10 +25,6 @@ use crate::turns::steps::{State, Step, ViewStep};
 /// The tool the model looks at a picture in the sandbox with.
 pub const VIEW_TOOL: &str = "view_image";
 
-/// How many pictures the model may look at in one answer: each is about as much of the context as
-/// an attached picture.
-pub const VIEWS: usize = 10;
-
 /// The largest file the model may look at, in bytes: `/work/out` holds 50 MB in all.
 const MOST_BYTES: u64 = 20 << 20;
 
@@ -45,8 +41,9 @@ const CANT_SEE: &str = "The chat model can't see pictures, so view_image can't s
                         Check the picture with code instead: its size, and the pixels or colors \
                         where it matters.";
 
-/// The tool as the request describes it to the model.
-pub fn view_tool() -> Value {
+/// The tool as the request describes it to the model, who may look at `most` pictures in one
+/// answer (Settings).
+pub fn view_tool(most: usize) -> Value {
     let description = format!(
         "Look at a picture in the sandbox yourself: one your code wrote to /work/out, or one of \
          the conversation's files in /work/in. You see it in the next message, scaled to at most \
@@ -54,8 +51,8 @@ pub fn view_tool() -> Value {
          to check what your code made before you go on: a crop or a resize before you hand it to \
          a workflow, a chart before you describe it, an edit before you call it done. Don't use it \
          to show the user a picture: files written to /work/out reach them anyway. PNG, JPEG and \
-         WebP; save another kind as PNG with {RUN_TOOL} first. At most {VIEWS} pictures in one \
-         answer."
+         WebP; save another kind as PNG with {RUN_TOOL} first. At most {most} {} in one answer.",
+        pictures(most)
     );
     json!({
         "type": "function",
@@ -122,7 +119,7 @@ fn asked(call: &Call) -> ViewStep {
 
 /// Reads the picture a call names from the sandbox, with a step in the reply for it. Answers what
 /// the model is told, and the picture to show it after the round, when there is one. `views` is
-/// how many it has looked at in the answer.
+/// how many it has looked at in the answer, of the most Settings allows (`coding`'s limits).
 pub(super) async fn view_image(
     app: &Arc<App>,
     call: &Call,
@@ -133,7 +130,8 @@ pub(super) async fn view_image(
 ) -> (String, Option<Viewed>) {
     let mut step = asked(call);
     let at = reply.add_step(Step::View(&step));
-    let found = find(app, reply, coding, loaded, &step.path, *views).await;
+    let most = coding.sandboxed.limits.views;
+    let found = find(app, reply, coding, loaded, &step.path, (*views, most)).await;
     let (answer, viewed) = match found {
         Ok((path, picture)) => {
             *views += 1;
@@ -145,8 +143,8 @@ pub(super) async fn view_image(
             step.hash = stored(app, picture.hash).await;
             let answer = format!(
                 "{label}, shown to you in the next message. It isn't added to your reply. {} of \
-                 {VIEWS} views left in this answer.",
-                VIEWS - *views,
+                 {most} views left in this answer.",
+                most.saturating_sub(*views),
             );
             let viewed = Viewed {
                 label,
@@ -166,6 +164,11 @@ pub(super) async fn view_image(
     (answer, viewed)
 }
 
+/// "picture" or "pictures", for `n` of them.
+fn pictures(n: usize) -> &'static str {
+    if n == 1 { "picture" } else { "pictures" }
+}
+
 /// The hash of a file the store keeps, for the page to show it: none for one it doesn't.
 async fn stored(app: &Arc<App>, hash: String) -> Option<String> {
     let path = app.store.attachment_path(&hash)?;
@@ -183,11 +186,12 @@ async fn find(
     coding: &mut Coding,
     loaded: &[UsedSkill],
     given: &str,
-    views: usize,
+    (views, most): (usize, usize),
 ) -> Result<(String, Picture), String> {
-    if views >= VIEWS {
+    if views >= most {
         return Err(format!(
-            "At most {VIEWS} pictures can be viewed in one answer: answer with what you've seen."
+            "At most {most} {} can be viewed in one answer: answer with what you've seen.",
+            pictures(most)
         ));
     }
     let places = places(given)?;
@@ -667,8 +671,16 @@ mod tests {
 
     #[test]
     fn the_tool_says_when_to_use_it() {
-        let tool = view_tool();
+        let tool = view_tool(30);
         let description = tool["function"]["description"].as_str().unwrap();
+        assert!(description.contains("At most 30 pictures in one answer."));
+        let one = view_tool(1);
+        assert!(
+            one["function"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("At most 1 picture in one answer.")
+        );
         assert!(description.contains("a crop or a resize before you hand it to a workflow"));
         assert!(description.contains("the user doesn't"));
         assert_eq!(tool["function"]["parameters"]["required"], json!(["path"]));

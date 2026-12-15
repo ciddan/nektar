@@ -43,6 +43,8 @@ impl Store {
         clear_temporary_files(&attachments);
         let previews = dir.join("previews");
         builder.create(&previews)?;
+        let thumbnails = previews.join("thumbnails");
+        builder.create(&thumbnails)?;
         let builtin_files = dir.join("builtin-skills");
         builder.create(&builtin_files)?;
         // by hash, so one there is the one compiled in
@@ -60,6 +62,7 @@ impl Store {
             builtin_files,
             builtin_skills: true,
             previews,
+            thumbnails,
         };
         let mut db = store.connect()?;
         store.back_up_before_migrating(&db)?;

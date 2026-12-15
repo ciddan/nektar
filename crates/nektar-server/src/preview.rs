@@ -69,6 +69,55 @@ pub fn smaller(picture: DynamicImage) -> Result<(&'static str, Vec<u8>), String>
     Ok((mime, out.into_inner()))
 }
 
+/// A thumbnail's shorter side, in pixels: the Files page's largest tiles are 240 pixels wide,
+/// twice that on a sharp screen.
+pub const THUMB_SIDE: u32 = 480;
+/// A thumbnail's longer side at most: a tile is never more than 2.4 times as tall as it is wide.
+const THUMB_LONGEST: u32 = 1152;
+/// A picture this small is its own thumbnail.
+const THUMB_SMALL_ENOUGH: usize = 48 * 1024;
+const THUMB_QUALITY: u8 = 80;
+
+/// The thumbnail of a picture of type `mime`, and its type, for a tile or a row of the Files
+/// page: none when the picture serves as its own (small already, or a type Nektar doesn't
+/// resize), or when the thumbnail would be no smaller.
+pub fn thumbnail(mime: &str, bytes: &[u8]) -> Result<Option<(&'static str, Vec<u8>)>, String> {
+    let format = match mime {
+        "image/jpeg" => ImageFormat::Jpeg,
+        "image/png" => ImageFormat::Png,
+        "image/webp" => ImageFormat::WebP,
+        _ => return Ok(None),
+    };
+    if bytes.len() <= THUMB_SMALL_ENOUGH {
+        return Ok(None);
+    }
+    let picture = image::load_from_memory_with_format(bytes, format)
+        .map_err(|error| format!("Could not read the picture: {error}"))?;
+    // the shorter side at most THUMB_SIDE, the longer at most THUMB_LONGEST
+    let (width, height) = (picture.width(), picture.height());
+    let (wide, high) = if width >= height {
+        (THUMB_LONGEST, THUMB_SIDE)
+    } else {
+        (THUMB_SIDE, THUMB_LONGEST)
+    };
+    let smaller = if width > wide || height > high {
+        picture.resize(wide, high, FilterType::Triangle)
+    } else {
+        picture
+    };
+    let mut out = Cursor::new(Vec::new());
+    let (mime, written) = if smaller.color().has_alpha() {
+        ("image/png", smaller.write_to(&mut out, ImageFormat::Png))
+    } else {
+        let rgb = DynamicImage::ImageRgb8(smaller.into_rgb8());
+        let jpeg = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, THUMB_QUALITY);
+        ("image/jpeg", rgb.write_with_encoder(jpeg))
+    };
+    written.map_err(|error| format!("Could not write the thumbnail: {error}"))?;
+    let out = out.into_inner();
+    Ok((out.len() < bytes.len()).then_some((mime, out)))
+}
+
 /// A picture's width and height in pixels, from its header alone: none for a type Nektar doesn't
 /// read (JPEG, PNG, WebP and AVIF it does).
 pub fn size(mut picture: impl BufRead + Seek) -> Option<(u32, u32)> {
@@ -245,5 +294,46 @@ mod tests {
     fn a_picture_that_isnt_one_is_an_error() {
         let error = make("image/jpeg", &vec![0; SMALL_ENOUGH * 2]).unwrap_err();
         assert!(error.starts_with("Could not read the picture"), "{error}");
+    }
+
+    #[test]
+    fn a_thumbnail_fits_a_tile_on_a_sharp_screen() {
+        let size = |bytes: &[u8]| self::size(Cursor::new(bytes)).unwrap();
+        // the shorter side at 480
+        let wide = encoded(DynamicImage::ImageRgb8(noisy(1600, 900)), ImageFormat::Png);
+        let (mime, thumb) = thumbnail("image/png", &wide).unwrap().unwrap();
+        assert_eq!((mime, size(&thumb)), ("image/jpeg", (853, 480)));
+        assert!(thumb.len() < wide.len() / 10);
+        // a tall strip: the longer side at most 1152
+        let tall = encoded(DynamicImage::ImageRgb8(noisy(600, 2400)), ImageFormat::Png);
+        let (_, thumb) = thumbnail("image/png", &tall).unwrap().unwrap();
+        assert_eq!(size(&thumb), (288, 1152));
+        // a noisy PNG already small in pixels: the same size, as a smaller JPEG
+        let small = encoded(DynamicImage::ImageRgb8(noisy(300, 200)), ImageFormat::Png);
+        let (_, thumb) = thumbnail("image/png", &small).unwrap().unwrap();
+        assert_eq!(size(&thumb), (300, 200));
+        // transparency stays
+        let noise = noisy(900, 900);
+        let clear = RgbaImage::from_fn(900, 900, |x, y| {
+            let Rgb([r, g, b]) = *noise.get_pixel(x, y);
+            Rgba([r, g, b, 128])
+        });
+        let clear = encoded(DynamicImage::ImageRgba8(clear), ImageFormat::Png);
+        let (mime, thumb) = thumbnail("image/png", &clear).unwrap().unwrap();
+        assert_eq!((mime, size(&thumb)), ("image/png", (480, 480)));
+    }
+
+    #[test]
+    fn a_small_picture_or_one_not_resized_is_its_own_thumbnail() {
+        let tiny = encoded(DynamicImage::ImageRgb8(noisy(40, 30)), ImageFormat::Png);
+        assert_eq!(thumbnail("image/png", &tiny).unwrap(), None);
+        assert_eq!(
+            thumbnail("image/gif", &vec![0; THUMB_SMALL_ENOUGH * 4]).unwrap(),
+            None
+        );
+        assert_eq!(
+            thumbnail("image/avif", &vec![0; THUMB_SMALL_ENOUGH * 4]).unwrap(),
+            None
+        );
     }
 }

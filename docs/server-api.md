@@ -60,16 +60,37 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   ASCII). The layout, how file names are made safe in it, and what an import refuses (a 400
   that says why) are in [skills.md](skills.md#exporting-and-importing-a-skill). Exporting an
   unknown skill is a 404.
-- `GET /store/files` lists every file the chats' messages name, on every branch and fork,
-  newest first: what the user attached (a picture once, with its original in `also` when one
-  was kept), what a reply's code wrote, what ComfyUI made, and what a reply downloaded for its
-  code (`origin` `downloaded`, with the `url` it came from), each with its chats.
+- `GET /store/files` is the Files page's list, a page at a time, of every file the chats'
+  messages name, on every branch and fork: what the user attached (a picture once, with its
+  original in `also` when one was kept), what a reply's code wrote, what ComfyUI made, and what
+  a reply downloaded for its code (`origin` `downloaded`, with the `url` it came from), each
+  with its chats and, for a picture, its `width` and `height`. The files are newest first: by
+  the time of the first message with each, then by hash. It takes
+  - `filter`: `all` (the default), `uploaded`, `generated` (the code's files and ComfyUI's
+    pictures) or `downloaded`;
+  - `q`: a search, found in a file's name or in the title of a chat it is in, whatever the case;
+  - `after`: where the page starts, the `next` of the page before;
+  - `limit`: how many files at most, 100 when not said, never more than 500.
+
+  It answers `{"files": [...], "next": "..." | null, "counts": {"all", "uploaded",
+  "generated", "downloaded"}, "size": bytes}`: `next` is the last file's place (its time and
+  hash), none after the last page; `counts` are how many files the search finds under each
+  filter, and `size` the bytes of all those under the filter, the same on every page. As a
+  place doesn't move when a file is deleted or added, the pages read one after another have
+  each file once and leave none out, whatever changed between them; a file added since is on
+  the first page when it is read again. A cursor that names no place, or a filter there isn't,
+  is a 400.
+  `GET /store/attachments/{hash}/thumb` is a picture as a tile or a row of the Files page shows
+  it: a JPEG 480 pixels on its shorter side (and at most 1152 on its longer), PNG when it has
+  transparency, made once, from the preview when there is one, and kept beside the previews; the
+  picture itself when it is as small, or of a type Nektar doesn't resize. As `/preview`, it
+  never changes and is cached for a year.
   `POST /store/files/delete {"hashes": [...]}` deletes files from every message that names
   them: their hashes leave `images`, `files` and an image step's `pictures`, and the message
   keeps a note of each in `deleted` (`{name, mime, picture}`), which the page shows where the
-  file was and the model is told of in a line. Then the bytes and the preview go, unless a draft,
-  a queued message or a skill still names them. It is refused with a 400, and nothing changes,
-  while a reply is being written in one of those chats.
+  file was and the model is told of in a line. Then the bytes, the preview and the thumbnail go,
+  unless a draft, a queued message or a skill still names them. It is refused with a 400, and
+  nothing changes, while a reply is being written in one of those chats.
 - `GET /store/projects` lists the chat list's projects in the user's order, each with its
   `id`, `name`, `parentId` (the project it is inside, or null at the top), `position`, `created`
   and `count` of chats directly in it. A project can be inside another, at most three levels

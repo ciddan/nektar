@@ -64,9 +64,14 @@ export async function loadQueue(id = store.cur?.id ?? '') {
   }
   const items = await getQueue(id).catch(() => null)
   if (!items || (store.cur?.id ?? '') !== id) return
+  // those still on their way to the server stay, after what it has
+  const sending = queue.conv === id ? queue.items.filter((q) => posting.has(q.id)) : []
   queue.conv = id
-  queue.items = items
+  queue.items = [...items, ...sending.filter((q) => !items.some((s) => s.id === q.id))]
 }
+
+/** The messages queued on this page that the server may not have yet. */
+const posting = new Set<string>()
 
 /** A queued message has been sent: it is no longer in the queue. */
 export function dequeued(id: string) {
@@ -102,10 +107,11 @@ export async function enqueue(
   }
   // shown at once, as the server will have it
   queue.items.push({ ...ask, conversation: cur.id, created: Date.now(), held: false, ahead: false })
-  // the reply being written must be saved before a message can follow it
-  if (answeringHere()) await turnStarted()
-  await afterSaves()
+  posting.add(ask.id)
   try {
+    // the reply being written must be saved before a message can follow it
+    if (answeringHere()) await turnStarted()
+    await afterSaves()
     const saved = await postQueue(summaryOf(cur), ask)
     const at = queue.items.findIndex((q) => q.id === ask.id)
     // (gone: sent already, its reply followed)
@@ -113,6 +119,8 @@ export async function enqueue(
   } catch (e) {
     dequeued(ask.id)
     return "Couldn't queue the message: " + failure(e)
+  } finally {
+    posting.delete(ask.id)
   }
   void refreshConversations()
   watchQueue()

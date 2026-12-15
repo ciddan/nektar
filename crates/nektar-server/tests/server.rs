@@ -5024,6 +5024,126 @@ async fn an_exported_skill_imports_as_a_new_one_with_its_files() {
 }
 
 #[tokio::test]
+async fn the_files_page_reads_the_files_a_page_at_a_time() {
+    let nektar = nektar().await;
+    // two chats, Garden and Heron, with a document in each of their questions, a minute apart
+    let mut hashes = Vec::new();
+    for (chat, title) in [("garden", "Garden"), ("heron", "Heron")] {
+        let path = format!("/store/conversations/{chat}");
+        let meta = json!({"title": title, "created": 1, "updated": 1});
+        assert_eq!(
+            call(&nektar, "PUT", &path, Some(meta), &PAGE).await.status,
+            204
+        );
+        for n in 0..4 {
+            let name = format!("{chat}-{n}.txt");
+            let headers = [PAGE[0], ("Content-Type", "text/plain")];
+            let stored = call_raw(
+                &nektar,
+                "POST",
+                "/store/files",
+                Some(name.as_bytes()),
+                &headers,
+            )
+            .await;
+            let hash = stored.json()["hash"].as_str().unwrap().to_owned();
+            let created = if chat == "garden" {
+                n * 2 + 1
+            } else {
+                n * 2 + 2
+            } * 60_000;
+            let parent = (n > 0).then(|| format!("q{}", n - 1));
+            let question = json!({"id": format!("q{n}"), "parent": parent, "created": created,
+                                  "role": "user", "content": "notes",
+                                  "files": [{"name": name, "mime": "text/plain", "size": 11, "hash": hash}]});
+            let at = format!("{path}/messages/q{n}");
+            assert_eq!(
+                call(&nektar, "PUT", &at, Some(question), &PAGE)
+                    .await
+                    .status,
+                204
+            );
+            hashes.push((created, hash));
+        }
+    }
+    hashes.sort_by(|a, b| b.cmp(a));
+    let newest_first: Vec<String> = hashes.into_iter().map(|(_, hash)| hash).collect();
+    let names = |page: &Value| -> Vec<String> {
+        page["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["hash"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // only the page reads them
+    let first = "/store/files?limit=3";
+    assert_eq!(call(&nektar, "GET", first, None, &[]).await.status, 403);
+    let page = call(&nektar, "GET", first, None, &PAGE).await;
+    assert_eq!(page.status, 200, "{}", page.text());
+    let page = page.json();
+    assert_eq!(names(&page), newest_first[..3]);
+    assert_eq!(
+        page["counts"],
+        json!({"all": 8, "uploaded": 8, "generated": 0, "downloaded": 0})
+    );
+    assert_eq!(
+        page["size"],
+        json!(4 * "garden-0.txt".len() + 4 * "heron-0.txt".len())
+    );
+
+    // the next page's first file goes, between the pages: the rest come, each once
+    let gone = json!({"hashes": [newest_first[3]]});
+    let deleted = call(&nektar, "POST", "/store/files/delete", Some(gone), &PAGE).await;
+    assert_eq!(deleted.status, 204, "{}", deleted.text());
+    let mut seen = names(&page);
+    let mut next = page["next"].as_str().map(str::to_owned);
+    while let Some(after) = next {
+        let path = format!("/store/files?limit=3&after={after}");
+        let page = call(&nektar, "GET", &path, None, &PAGE).await.json();
+        assert_eq!(page["counts"]["all"], 7);
+        seen.extend(names(&page));
+        next = page["next"].as_str().map(str::to_owned);
+    }
+    let left: Vec<String> = newest_first
+        .iter()
+        .filter(|hash| **hash != newest_first[3])
+        .cloned()
+        .collect();
+    assert_eq!(seen, left);
+
+    // searched and filtered on the server, whatever the page
+    let herons = call(&nektar, "GET", "/store/files?q=HERON&limit=2", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(herons["counts"]["all"], 4);
+    assert_eq!(herons["files"].as_array().unwrap().len(), 2);
+    assert!(herons["next"].is_string());
+    let named = call(&nektar, "GET", "/store/files?q=garden-1", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(named["files"][0]["name"], "garden-1.txt");
+    let generated = call(&nektar, "GET", "/store/files?filter=generated", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(generated["files"], json!([]));
+    assert_eq!(generated["counts"]["uploaded"], 7);
+
+    // a cursor that names no file's place, or a filter there isn't, is refused
+    for path in [
+        "/store/files?after=yesterday",
+        "/store/files?filter=everything",
+    ] {
+        assert_eq!(
+            call(&nektar, "GET", path, None, &PAGE).await.status,
+            400,
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn store_conversation_search_edit_delete_and_fork() {
     let nektar = nektar().await;
     let path = "/store/conversations/chat";
@@ -5477,6 +5597,46 @@ fn wide_png() -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn settings_set_how_many_pictures_the_model_may_look_at_in_an_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let nektar = sandboxed(dir.path()).await;
+    let saved = call(
+        &nektar,
+        "PUT",
+        "/store/settings",
+        Some(json!({"codeViews": 1})),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(saved.status, 204, "{}", saved.text());
+    let photo = png_picture();
+    let photo_hash = upload_file(&nektar, "image/png", &photo).await;
+    let mut asked = question("q1", None, "Look at my photo twice");
+    asked["files"] = json!([{"name": "photo.png", "hash": photo_hash, "mime": "image/png", "size": photo.len()}]);
+    let flm = &nektar.flm;
+    flm.call_tool("view_image", json!({"path": "photo.png"}));
+    flm.call_tool("view_image", json!({"path": "photo.png"}));
+    let model = json!({"model": "qwen3.6-hauhau:35b-a3b"});
+    whole_turn(&nektar, turn_request("chat", asked, "r1", model)).await;
+
+    let tools = last_with_tools(&nektar)["tools"].to_string();
+    assert!(
+        tools.contains("At most 1 picture in one answer."),
+        "{tools}"
+    );
+    let answers = tool_answers(&nektar);
+    assert!(
+        answers[0].ends_with("0 of 1 views left in this answer."),
+        "{}",
+        answers[0]
+    );
+    assert_eq!(
+        answers[1],
+        "Error: At most 1 picture can be viewed in one answer: answer with what you've seen."
+    );
+}
+
+#[tokio::test]
 async fn the_model_looks_at_pictures_in_the_sandbox_that_the_reply_doesn_t_show() {
     use base64::Engine as _;
     let dir = tempfile::tempdir().unwrap();
@@ -5533,7 +5693,7 @@ async fn the_model_looks_at_pictures_in_the_sandbox_that_the_reply_doesn_t_show(
     assert_eq!(
         answers[1],
         "/work/out/banner.png (2000×100, shown at 1280×64), shown to you in the next message. It \
-         isn't added to your reply. 9 of 10 views left in this answer."
+         isn't added to your reply. 49 of 50 views left in this answer."
     );
     assert!(answers[3].starts_with("Error: /tmp/banner.png isn't in /work/out or /work/in"));
     let sent = last_with_tools(&nektar);
@@ -6360,13 +6520,15 @@ async fn the_server_downloads_a_file_that_the_answer_s_code_and_later_ones_read(
     let listed = call(&nektar, "GET", "/store/files", None, &PAGE)
         .await
         .json();
-    let downloaded: Vec<(&str, &str)> = listed
+    let mut downloaded: Vec<(&str, &str)> = listed["files"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|f| f["origin"] == "downloaded")
         .map(|f| (f["name"].as_str().unwrap(), f["url"].as_str().unwrap()))
         .collect();
+    // of one reply, so in the order of their hashes
+    downloaded.sort();
     assert_eq!(
         downloaded,
         [
@@ -8521,6 +8683,21 @@ async fn a_large_picture_is_shown_and_sent_to_a_model_as_its_preview() {
     let read = image::load_from_memory(&preview.body).unwrap();
     assert_eq!((read.width(), read.height()), (1280, 720));
     assert!(preview.body.len() < png.len() / 2);
+    // for the Files page's tiles: a thumbnail, 480 on its shorter side, also only for the page
+    let path = format!("/store/attachments/{hash}/thumb");
+    assert_eq!(call(&nektar, "GET", &path, None, &[]).await.status, 403);
+    let thumbnail = call(&nektar, "GET", &path, None, &PAGE).await;
+    assert_eq!(thumbnail.status, 200);
+    assert_eq!(thumbnail.header("Content-Type"), Some("image/jpeg"));
+    assert!(
+        thumbnail
+            .header("Cache-Control")
+            .unwrap()
+            .contains("immutable")
+    );
+    let read = image::load_from_memory(&thumbnail.body).unwrap();
+    assert_eq!((read.width(), read.height()), (853, 480));
+    assert!(thumbnail.body.len() < preview.body.len() / 2);
     // the original stays as it was, to enlarge and save
     let original = call(
         &nektar,

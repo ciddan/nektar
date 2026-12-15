@@ -395,11 +395,13 @@ test('how often code runs in an answer, how much of its output the model reads, 
   const time = card.getByLabel('Time a run may take')
   const memory = card.getByLabel('Memory a run may use')
   const files = card.getByLabel('Files kept')
+  const views = card.getByLabel('Pictures the model looks at')
   await expect(runs).toHaveValue('20')
   await expect(output).toHaveValue('40000')
   await expect(time).toHaveValue('300')
   await expect(memory).toHaveValue('2')
   await expect(files).toHaveValue('100')
+  await expect(views).toHaveValue('50')
 
   await runs.fill('25')
   await runs.blur()
@@ -414,21 +416,29 @@ test('how often code runs in an answer, how much of its output the model reads, 
   await files.fill('5000')
   await files.blur()
   await expect(files).toHaveValue('1000')
+  await views.fill('80')
+  await views.blur()
   const stored = async () => {
-    const { codeRuns, codeOutput, codeTime, codeMemory, codeFiles } = await (
+    const { codeRuns, codeOutput, codeTime, codeMemory, codeFiles, codeViews } = await (
       await storeRequest(app, '/settings')
     ).json()
-    return { codeRuns, codeOutput, codeTime, codeMemory, codeFiles }
+    return { codeRuns, codeOutput, codeTime, codeMemory, codeFiles, codeViews }
   }
-  await expect
-    .poll(stored)
-    .toEqual({ codeRuns: 25, codeOutput: 65536, codeTime: 90, codeMemory: 32, codeFiles: 1000 })
+  await expect.poll(stored).toEqual({
+    codeRuns: 25,
+    codeOutput: 65536,
+    codeTime: 90,
+    codeMemory: 32,
+    codeFiles: 1000,
+    codeViews: 80,
+  })
   await page.reload()
   await expect(runs).toHaveValue('25')
   await expect(output).toHaveValue('65536')
   await expect(time).toHaveValue('90')
   await expect(memory).toHaveValue('32')
   await expect(files).toHaveValue('1000')
+  await expect(views).toHaveValue('80')
 
   await runs.fill('0')
   await runs.blur()
@@ -439,9 +449,17 @@ test('how often code runs in an answer, how much of its output the model reads, 
   await files.fill('0')
   await files.blur()
   await expect(files).toHaveValue('1')
-  await expect
-    .poll(stored)
-    .toEqual({ codeRuns: 1, codeOutput: 65536, codeTime: 5, codeMemory: 32, codeFiles: 1 })
+  await views.fill('9999')
+  await views.blur()
+  await expect(views).toHaveValue('500')
+  await expect.poll(stored).toEqual({
+    codeRuns: 1,
+    codeOutput: 65536,
+    codeTime: 5,
+    codeMemory: 32,
+    codeFiles: 1,
+    codeViews: 500,
+  })
 })
 
 test('how large a file the model downloads may be, how long it may take, and how many an answer may download, are kept within bounds', async ({

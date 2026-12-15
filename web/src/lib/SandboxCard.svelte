@@ -11,6 +11,7 @@
     CODE_OUTPUT,
     CODE_RUNS,
     CODE_TIME,
+    CODE_VIEWS,
     DOWNLOAD_MB,
     DOWNLOAD_TIME,
     DOWNLOADS,
@@ -158,6 +159,21 @@
         onchange={(e) => {
           settings.codeFiles = within(e.currentTarget.valueAsNumber, CODE_FILES)
           e.currentTarget.value = String(settings.codeFiles)
+        }}
+      />
+    </div>
+    <div class="field">
+      <label for="code-views">Pictures the model looks at <small>an answer, up to {CODE_VIEWS.most}</small></label>
+      <input
+        id="code-views"
+        class="input"
+        type="number"
+        min={CODE_VIEWS.least}
+        max={CODE_VIEWS.most}
+        value={settings.codeViews}
+        onchange={(e) => {
+          settings.codeViews = within(e.currentTarget.valueAsNumber, CODE_VIEWS)
+          e.currentTarget.value = String(settings.codeViews)
         }}
       />
     </div>

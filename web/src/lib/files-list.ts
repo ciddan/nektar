@@ -1,38 +1,13 @@
-// The Files page's list (views/Files.svelte): every file in the chats, as the server lists them
-// (store/files.rs), filtered, searched and put under the day they came.
+// The Files page's list (views/Files.svelte): the files as the server lists them, a page at a
+// time (store/files.rs), put under the day they came.
 import type { FileChat, KeptFile } from './server-types'
 
-export type FileFilter = 'all' | 'uploaded' | 'generated' | 'downloaded'
-
-/** Where a file came from, as the filters have it: what the user attached, what Nektar made (the
- * code's files and ComfyUI's pictures), and what a reply's code downloaded. */
-function sourceOf(file: KeptFile): Exclude<FileFilter, 'all'> {
+/** Where a file came from, as the filters have it (store/files.rs, `FileFilter`): what the user
+ * attached, what Nektar made (the code's files and ComfyUI's pictures), and what a reply's code
+ * downloaded. */
+export function sourceOf(file: KeptFile): 'uploaded' | 'generated' | 'downloaded' {
   if (file.origin === 'uploaded' || file.origin === 'downloaded') return file.origin
   return 'generated'
-}
-
-/** Its name in a chat or in a chat's title has `query` in it. */
-function matches(file: KeptFile, query: string) {
-  const needle = query.trim().toLowerCase()
-  if (!needle) return true
-  return [file.name ?? '', ...file.chats.map((chat) => chat.title)].some((text) =>
-    text.toLowerCase().includes(needle),
-  )
-}
-
-/** The files the search finds, under the filter. */
-export function shownFiles(files: KeptFile[], filter: FileFilter, query: string): KeptFile[] {
-  return files.filter(
-    (file) => matches(file, query) && (filter === 'all' || filter === sourceOf(file)),
-  )
-}
-
-/** How many files the search finds under each filter. */
-export function filterCounts(files: KeptFile[], query: string): Record<FileFilter, number> {
-  const found = files.filter((file) => matches(file, query))
-  const counts = { all: found.length, uploaded: 0, generated: 0, downloaded: 0 }
-  for (const file of found) counts[sourceOf(file)]++
-  return counts
 }
 
 /** What a day is called above its files: Today, Yesterday, else its date. */

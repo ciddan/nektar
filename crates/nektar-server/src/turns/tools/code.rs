@@ -34,6 +34,9 @@ pub struct CodeLimits {
     pub memory: u64,
     /// the most files kept of what the answer's runs write to /work/out
     pub files: usize,
+    /// the pictures in the sandbox the model may look at in one answer (view_image), each about
+    /// as much of the context as an attached picture
+    pub views: usize,
     pub downloads: DownloadLimits,
 }
 
@@ -52,6 +55,8 @@ impl CodeLimits {
     pub const MOST_MEMORY: u64 = 32;
     pub const FILES: usize = 100;
     pub const MOST_FILES: usize = 1000;
+    pub const VIEWS: usize = 50;
+    pub const MOST_VIEWS: usize = 500;
 
     /// The limits Settings has, each kept within its bounds; the defaults where it has none.
     pub fn from_settings(settings: &serde_json::Map<String, Value>) -> Self {
@@ -66,6 +71,7 @@ impl CodeLimits {
                 .map_or(Self::TIME, |n| n.clamp(Self::LEAST_TIME, Self::MOST_TIME)),
             memory: whole("codeMemory").map_or(Self::MEMORY, |n| n.clamp(1, Self::MOST_MEMORY)),
             files: number("codeFiles").map_or(Self::FILES, |n| n.clamp(1, Self::MOST_FILES)),
+            views: number("codeViews").map_or(Self::VIEWS, |n| n.clamp(1, Self::MOST_VIEWS)),
             downloads: DownloadLimits::from_settings(settings),
         }
     }
@@ -88,6 +94,7 @@ impl Default for CodeLimits {
             time: Self::TIME,
             memory: Self::MEMORY,
             files: Self::FILES,
+            views: Self::VIEWS,
             downloads: DownloadLimits::default(),
         }
     }
@@ -687,7 +694,7 @@ mod tests {
         assert_eq!(
             limits(serde_json::json!(
                 {"codeRuns": 12, "codeOutput": 20_000, "codeTime": 90, "codeMemory": 4,
-                 "codeFiles": 250}
+                 "codeFiles": 250, "codeViews": 80}
             )),
             CodeLimits {
                 runs: 12,
@@ -695,12 +702,14 @@ mod tests {
                 time: 90,
                 memory: 4,
                 files: 250,
+                views: 80,
                 ..CodeLimits::default()
             }
         );
         assert_eq!(
             limits(serde_json::json!(
-                {"codeRuns": 0, "codeOutput": 5, "codeTime": 0, "codeMemory": 0, "codeFiles": 0}
+                {"codeRuns": 0, "codeOutput": 5, "codeTime": 0, "codeMemory": 0, "codeFiles": 0,
+                 "codeViews": 0}
             )),
             CodeLimits {
                 runs: 1,
@@ -708,13 +717,15 @@ mod tests {
                 time: CodeLimits::LEAST_TIME,
                 memory: 1,
                 files: 1,
+                views: 1,
                 ..CodeLimits::default()
             }
         );
         assert_eq!(
             limits(serde_json::json!({
                 "codeRuns": 1_000_000, "codeOutput": 1_000_000,
-                "codeTime": 1_000_000, "codeMemory": 1_000_000, "codeFiles": 1_000_000
+                "codeTime": 1_000_000, "codeMemory": 1_000_000, "codeFiles": 1_000_000,
+                "codeViews": 1_000_000
             })),
             CodeLimits {
                 runs: CodeLimits::MOST_RUNS,
@@ -722,6 +733,7 @@ mod tests {
                 time: CodeLimits::MOST_TIME,
                 memory: CodeLimits::MOST_MEMORY,
                 files: CodeLimits::MOST_FILES,
+                views: CodeLimits::MOST_VIEWS,
                 ..CodeLimits::default()
             }
         );
@@ -729,7 +741,7 @@ mod tests {
         assert_eq!(
             limits(serde_json::json!(
                 {"codeRuns": "lots", "codeOutput": -3, "codeTime": 1.5, "codeMemory": "2g",
-                 "codeFiles": "all"}
+                 "codeFiles": "all", "codeViews": -1}
             )),
             CodeLimits::default()
         );
