@@ -980,7 +980,10 @@ async fn every_page_only_route_is_closed_to_others() {
         assert_eq!(reply.status, 403, "GET {path} under another name");
         for method in ["GET", "HEAD"] {
             let reply = call(&nektar, method, path, None, &[]).await;
-            assert_eq!(reply.status, 403, "{method} {path} without the page's header");
+            assert_eq!(
+                reply.status, 403,
+                "{method} {path} without the page's header"
+            );
         }
     }
     let changes = [
@@ -1588,7 +1591,9 @@ async fn settings_list_the_search_engines_and_turn_them_off_one_by_one() {
     let off = json!({"off": ["searxng/bing", "searxng/brave", "duckduckgo"]});
     call(&nektar, "POST", "/web/providers", Some(off), &PAGE).await;
     assert_eq!(
-        call(&nektar, "GET", "/web/status", None, &PAGE).await.json(),
+        call(&nektar, "GET", "/web/status", None, &PAGE)
+            .await
+            .json(),
         json!({"search": false, "engine": null})
     );
     let refused = call(&nektar, "GET", "/web/search?q=four", None, &PAGE).await;
@@ -2310,7 +2315,9 @@ async fn model_pull_reports_progress_and_updates_picker() {
     let nektar = nektar_with_cli().await;
     let job = nektar.start_pull().await;
     assert_eq!(job["phase"], "downloading");
-    let listing = call(&nektar, "GET", "/flm/models", None, &PAGE).await.json();
+    let listing = call(&nektar, "GET", "/flm/models", None, &PAGE)
+        .await
+        .json();
     assert_eq!(listing["pull"]["id"], job["id"]);
     let again = call(
         &nektar,
@@ -2523,7 +2530,14 @@ async fn model_removal_names_shared_and_dependent_models_and_keeps_dependants() 
     fs::write(draft.join("config.json"), "{}").unwrap();
     nektar.flm.set_loaded(Some("qwen-shared:0.6b"));
 
-    let preview = call(&nektar, "GET", "/flm/remove?model=qwen3%3A0.6b", None, &PAGE).await;
+    let preview = call(
+        &nektar,
+        "GET",
+        "/flm/remove?model=qwen3%3A0.6b",
+        None,
+        &PAGE,
+    )
+    .await;
     assert_eq!(preview.status, 200, "{}", preview.text());
     let preview = preview.json();
     assert_eq!(
