@@ -95,9 +95,9 @@ test('an exported conversation imports as a new one, and goes on', async ({ page
   await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
   expect(flm.last.messages[0]).toEqual({ role: 'system', content: 'Write a haiku in Swedish.' })
   expect(JSON.stringify(flm.last.messages[1])).toContain('Bees make honey.')
-  // the skill it loaded, and the code it ran, sent again before the reply
+  // the skill it loaded, the search it made and the code it ran, sent again before the reply
   const calls = flm.last.messages.flatMap((m) => m.tool_calls ?? []).map((c) => c.function.name)
-  expect(calls).toEqual(['use_skill', 'run'])
+  expect(calls).toEqual(['use_skill', 'search', 'run'])
 
   // exported again, it says what was imported
   await page.getByTitle('Export the conversation').click()

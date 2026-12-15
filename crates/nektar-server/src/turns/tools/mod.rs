@@ -60,6 +60,17 @@ pub(super) struct Picturing {
     pub(super) looking: bool,
 }
 
+/// Which of the tools that hand each other addresses and files an answer is offered: a tool's
+/// description and answers name another only when it's offered. They come in two sets: web
+/// search's, and running code's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Offered {
+    /// `search` and `open`
+    pub web: bool,
+    /// `run`, `clone_repo`, `install_packages` and `download_file`
+    pub code: bool,
+}
+
 /// The tools an answer has, and what they have done in it so far.
 pub(super) struct Tools {
     /// web search is on
@@ -129,6 +140,7 @@ impl Tools {
                 installs: 0,
                 packages_given: false,
                 downloads: 0,
+                failed_downloads: 0,
             }),
             comfy,
             images: ImageRuns {
@@ -257,11 +269,20 @@ impl Tools {
         self.web || !self.skills.is_empty() || self.coding.is_some() || self.files || self.workflows
     }
 
+    /// Which of the tools that hand each other addresses and files the answer has.
+    pub(super) fn offered(&self) -> Offered {
+        Offered {
+            web: self.web,
+            code: self.coding.is_some(),
+        }
+    }
+
     /// The tools as the request describes them to the model.
     pub(super) fn definitions(&self) -> Vec<Value> {
         let mut tools: Vec<Value> = Vec::new();
+        let offered = self.offered();
         if self.web {
-            tools.extend(web_tools());
+            tools.extend(web_tools(offered));
         }
         if !self.skills.is_empty() {
             tools.push(skill_tool(&self.skills));
@@ -283,7 +304,7 @@ impl Tools {
             ));
             tools.push(clone_tool(self.most_mb, &coding.sandboxed.git_hosts));
             tools.push(install_tool(self.most_packages));
-            tools.push(download_tool(coding.sandboxed.limits.downloads, self.web));
+            tools.push(download_tool(coding.sandboxed.limits.downloads, offered));
         }
         tools
     }
@@ -292,7 +313,8 @@ impl Tools {
     pub(super) fn max_rounds(&self) -> usize {
         let runs = if let Some(coding) = &self.coding {
             let limits = coding.sandboxed.limits;
-            limits.runs + CLONES + INSTALLS + limits.downloads.count
+            // the downloads that fail have as many rounds of their own
+            limits.runs + CLONES + INSTALLS + 2 * limits.downloads.count
         } else {
             0
         };
@@ -315,6 +337,12 @@ impl Tools {
         stop: &mut watch::Receiver<bool>,
     ) -> Result<String, Stopped> {
         let nodes = self.nodes();
+        // what the answer can still use: a next step names search or open only while a round of
+        // them is left
+        let offered = Offered {
+            web: self.web && self.searches < WEB_ROUNDS,
+            ..self.offered()
+        };
         let Tools {
             skills,
             loaded,
@@ -367,7 +395,7 @@ impl Tools {
             (CLONE_TOOL, Some(coding), _) => {
                 reply.phase(Phase::Cloning);
                 let cloned = tokio::select! {
-                    result = repo::clone_repo(app, call, reply, coding) => Some(result),
+                    result = repo::clone_repo(app, call, reply, coding, offered) => Some(result),
                     _ = stopped(stop) => None,
                 };
                 cloned.ok_or_else(|| stop_step(reply, &["clone"]))
@@ -375,7 +403,7 @@ impl Tools {
             (INSTALL_TOOL, Some(coding), _) => {
                 reply.phase(Phase::Installing);
                 let installed = tokio::select! {
-                    result = install::install_packages(app, call, reply, coding, loaded) => Some(result),
+                    result = install::install_packages(app, call, reply, coding, loaded, offered) => Some(result),
                     _ = stopped(stop) => None,
                 };
                 installed.ok_or_else(|| stop_step(reply, &["install"]))
@@ -384,7 +412,7 @@ impl Tools {
                 reply.phase(Phase::Downloading);
                 let pictures = base.map(|_| &mut images.in_chat);
                 let downloaded = tokio::select! {
-                    result = download::download_file(app, call, reply, coding, pictures) => Some(result),
+                    result = download::download_file(app, call, reply, coding, pictures, offered) => Some(result),
                     _ = stopped(stop) => None,
                 };
                 downloaded.ok_or_else(|| stop_step(reply, &["download"]))
@@ -393,9 +421,11 @@ impl Tools {
                 Ok(format!("There is no tool named {name}."))
             }
             _ if self.searches < WEB_ROUNDS => {
+                // this round is one of them
+                let left = WEB_ROUNDS - self.searches - 1;
                 reply.phase(Phase::Searching);
                 let found = tokio::select! {
-                    result = web::web_tool(app, call, reply) => Some(result),
+                    result = web::web_tool(app, call, reply, offered, left) => Some(result),
                     _ = stopped(stop) => None,
                 };
                 // a search, or a page being read

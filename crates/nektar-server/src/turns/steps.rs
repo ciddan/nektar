@@ -65,6 +65,25 @@ pub struct WebStep {
     pub err: Option<String>,
     /// what it found, as numbers of the reply's `sources`, from 1
     pub results: Vec<usize>,
+    /// a file opened that isn't text: its type
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+    /// and its size, when the server said it
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    /// the links of the page opened, files first, as later answers are given them again
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub links: Option<Vec<PageLink>>,
+}
+
+/// A link on a page opened.
+#[derive(Serialize, TS)]
+pub struct PageLink {
+    /// its words
+    pub text: String,
+    pub url: String,
+    /// it leads to a file rather than a page
+    pub file: bool,
 }
 
 /// Code the model ran in the sandbox. What the run gave is there once it ran.
@@ -328,6 +347,9 @@ mod tests {
             state: State::Run,
             err: None,
             results: Vec::new(),
+            mime: None,
+            size: None,
+            links: None,
         };
         assert_eq!(
             kept(Step::Web(&step)),

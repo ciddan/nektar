@@ -7,15 +7,16 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use super::Call;
 use super::code::{self, Coding};
+use super::{Call, Offered};
 use crate::App;
 use crate::fetch::{blocked_lines, blocked_note};
 use crate::manifests::{self, Dropped, Language, Lock, Rebuilt};
 use crate::packages::{Installed, language_name, set_of};
+use crate::repos;
 use crate::sandbox::TurnFolder;
 use crate::turns::reply::Reply;
-use crate::turns::request::{UsedSkill, size_text};
+use crate::turns::request::{CLONE_TOOL, DOWNLOAD_TOOL, UsedSkill, size_text};
 use crate::turns::steps::{InstallStep, State, Step};
 
 /// How many installs one answer may make, and the rounds it adds when it may: calls refused
@@ -45,6 +46,7 @@ pub(super) async fn install_packages(
     reply: &mut Reply,
     coding: &mut Coding,
     loaded: &[UsedSkill],
+    offered: Offered,
 ) -> String {
     let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
     let Asked {
@@ -97,7 +99,11 @@ pub(super) async fn install_packages(
         Ok(rebuilt) => {
             coding.installs += 1;
             reply.set_step(at, Step::Install(&step));
-            install(app, reply, coding, &rebuilt, &mut step).await
+            let answer = install(app, reply, coding, &rebuilt, &mut step, offered).await;
+            format!(
+                "{answer}\n\n{} of {INSTALLS} installs left in this answer.",
+                INSTALLS.saturating_sub(coding.installs)
+            )
         }
     };
     reply.set_step(at, Step::Install(&step));
@@ -153,6 +159,7 @@ async fn install(
     coding: &mut Coding,
     rebuilt: &Rebuilt,
     step: &mut InstallStep,
+    offered: Offered,
 ) -> String {
     let language = rebuilt.language();
     let path = set_of(language).1;
@@ -184,6 +191,9 @@ async fn install(
         }
         Err(failed) => {
             let mut answer = format!("Error: {}", failed.why);
+            if failed.output.as_deref().is_some_and(not_found) {
+                answer.push_str(not_found_hint(offered));
+            }
             answer.push_str(&dropped_text(&rebuilt.dropped));
             if let Some(output) = &failed.output {
                 answer.push_str(&format!(
@@ -297,7 +307,8 @@ fn lock_text(lock: &Lock) -> Option<String> {
     }
 }
 
-/// What the model is told of what the filter left out.
+/// What the model is told of what the filter left out, and, for a dependency from a git
+/// repository or an address, the tool that fetches it (both come with this one).
 fn dropped_text(dropped: &[Dropped]) -> String {
     if dropped.is_empty() {
         return String::new();
@@ -306,10 +317,111 @@ fn dropped_text(dropped: &[Dropped]) -> String {
         .iter()
         .map(|d| format!("- {}: {}", d.what, d.why))
         .collect();
-    format!(
+    let mut text = format!(
         "\n\nLeft out, as packages are installed from the registries alone:\n{}",
         lines.join("\n")
-    )
+    );
+    let mut repositories = Vec::new();
+    let mut files = Vec::new();
+    for (tool, address) in dropped.iter().filter_map(|d| fetched_elsewhere(&d.what)) {
+        let list = if tool == CLONE_TOOL {
+            &mut repositories
+        } else {
+            &mut files
+        };
+        if !list.contains(&address) {
+            list.push(address);
+        }
+    }
+    if !repositories.is_empty() {
+        text.push_str(&format!(
+            "\n\n{CLONE_TOOL} fetches a repository left out ({}): code finds it in \
+             /work/in/repos, and can use it from there.",
+            repositories.join(", ")
+        ));
+    }
+    if !files.is_empty() {
+        text.push_str(&format!(
+            "\n\n{DOWNLOAD_TOOL} fetches a file left out ({}): code finds it in /work/in.",
+            files.join(", ")
+        ));
+    }
+    text
+}
+
+/// Where a dependency left out, as written (`tools: github:me/tools`, `x @ https://…/x.whl`),
+/// comes from, when it's a git repository or a file at an address: the tool that fetches it,
+/// and the address it takes.
+fn fetched_elsewhere(what: &str) -> Option<(&'static str, String)> {
+    for word in what.split_whitespace() {
+        let word = word.trim_matches(|c| matches!(c, '"' | '\'' | ',' | ';'));
+        let (git, word) = match word.strip_prefix("git+") {
+            Some(rest) => (true, rest),
+            None => (false, word),
+        };
+        for (shorthand, host) in [("github:", "github.com"), ("gitlab:", "gitlab.com")] {
+            if let Some(path) = word.strip_prefix(shorthand) {
+                let path = path.split(['#', '@']).next().unwrap_or_default();
+                return Some((CLONE_TOOL, format!("https://{host}/{path}")));
+            }
+        }
+        let Ok(mut url) = url::Url::parse(word) else {
+            continue;
+        };
+        if !matches!(url.scheme(), "http" | "https") {
+            continue;
+        }
+        url.set_fragment(None);
+        // a user name or token is no part of where it is, and isn't passed on
+        let _ = url.set_username("");
+        let _ = url.set_password(None);
+        // the branch or tag after the path, as pip has it: `….git@v1`
+        let path = url.path().to_owned();
+        if (git || path.contains(".git@"))
+            && let Some((before, _)) = path.rsplit_once('@')
+        {
+            url.set_path(before);
+        }
+        // a repository's own address, on GitHub or GitLab, in groups or not
+        let named = repos::source(url.as_str(), &[]).is_ok_and(|source| {
+            url.path().trim_matches('/').trim_end_matches(".git") == source.label
+        });
+        let tool = if git || url.path().ends_with(".git") || named {
+            CLONE_TOOL
+        } else {
+            DOWNLOAD_TOOL
+        };
+        return Some((tool, url.to_string()));
+    }
+    None
+}
+
+/// What the model is told when the installer said a package isn't on the registry: to check
+/// its name, with search when the answer has it.
+fn not_found_hint(offered: Offered) -> &'static str {
+    if offered.web {
+        " A package wasn't found on the registry: check its name with search."
+    } else {
+        " A package wasn't found on the registry: check its name."
+    }
+}
+
+/// What the installers print when a package isn't on the registry, in lower case: npm's,
+/// pnpm's, Yarn's, bun's, Deno's and uv's.
+const NOT_FOUND: [&str; 7] = [
+    "e404",
+    "404 not found",
+    "err_pnpm_fetch_404",
+    "couldn't find package",
+    "could not find npm package",
+    "could not find jsr package",
+    "not found in the package registry",
+];
+
+/// Whether an installer's output says a package isn't on the registry.
+fn not_found(output: &str) -> bool {
+    let output = output.to_lowercase();
+    NOT_FOUND.iter().any(|words| output.contains(words))
 }
 
 /// The end of `text`, its last `most` characters at most.
@@ -404,6 +516,95 @@ mod tests {
     use crate::fetch_proxy::Blocked;
 
     #[test]
+    fn a_dependency_left_out_from_git_or_an_address_names_the_tool_that_fetches_it() {
+        let fetched = |what: &str| fetched_elsewhere(what);
+        let clone = |address: &str| Some((CLONE_TOOL, address.to_owned()));
+        assert_eq!(
+            fetched("tools: github:me/tools#v2"),
+            clone("https://github.com/me/tools")
+        );
+        assert_eq!(
+            fetched("lib: gitlab:group/lib"),
+            clone("https://gitlab.com/group/lib")
+        );
+        assert_eq!(
+            fetched("x: git+https://github.com/me/x.git#main"),
+            clone("https://github.com/me/x.git")
+        );
+        assert_eq!(
+            fetched("git+https://example.org/me/x@v1"),
+            clone("https://example.org/me/x")
+        );
+        assert_eq!(
+            fetched("x: https://github.com/me/x"),
+            clone("https://github.com/me/x")
+        );
+        assert_eq!(
+            fetched("x @ https://files.example/x-1.0-py3-none-any.whl"),
+            Some((
+                DOWNLOAD_TOOL,
+                "https://files.example/x-1.0-py3-none-any.whl".to_owned()
+            ))
+        );
+        assert_eq!(
+            fetched("t: https://github.com/me/t/archive/v1.tar.gz"),
+            Some((
+                DOWNLOAD_TOOL,
+                "https://github.com/me/t/archive/v1.tar.gz".to_owned()
+            ))
+        );
+        assert_eq!(fetched("local: file:../lib"), None);
+        // a token is left out, and a branch cut from the path alone
+        assert_eq!(
+            fetched("x: git+https://user:tok@github.com/me/x.git@v1"),
+            clone("https://github.com/me/x.git")
+        );
+        assert_eq!(
+            fetched("x: https://github.com/me/x/"),
+            clone("https://github.com/me/x/")
+        );
+        assert_eq!(
+            fetched("p: https://gitlab.com/g/s/p"),
+            clone("https://gitlab.com/g/s/p")
+        );
+        assert_eq!(fetched("packageManager yarn@1"), None);
+
+        let text = dropped_text(&[
+            Dropped {
+                what: "tools: github:me/tools".into(),
+                why: "a git repository".into(),
+            },
+            Dropped {
+                what: "engines".into(),
+                why: "a field that isn't kept".into(),
+            },
+        ]);
+        assert!(
+            text.ends_with(
+                "clone_repo fetches a repository left out (https://github.com/me/tools): code \
+                 finds it in /work/in/repos, and can use it from there."
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn an_installer_saying_a_package_isn_t_there_is_heard() {
+        assert!(not_found(
+            "npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/nope"
+        ));
+        assert!(not_found(
+            "  × No solution found when resolving dependencies:\n  ╰─▶ Because nope was not found in the package registry"
+        ));
+        assert!(not_found(
+            "error: Could not find npm package 'nope' matching '*'."
+        ));
+        assert!(!not_found(
+            "npm error code ETARGET\nnpm error notarget No matching version"
+        ));
+    }
+
+    #[test]
     fn a_manifest_s_project_is_named_by_its_folder() {
         assert_eq!(project_name("/work/in/repos/tools/package.json"), "tools");
         assert_eq!(project_name("/work/in/repos/tools"), "tools");
@@ -445,6 +646,8 @@ mod tests {
              Asked for:\n- pandas 2.2.3 (pandas>=2)\n- nektar-hello (nektar-hello)\n\n\
              Left out, as packages are installed from the registries alone:\n\
              - git+https://x/y: a git repository\n\n\
+             clone_repo fetches a repository left out (https://x/y): code finds it in \
+             /work/in/repos, and can use it from there.\n\n\
              The lockfile: uv.lock left out, as it pins what the filter left out: the versions \
              were resolved afresh."
         );
@@ -454,5 +657,12 @@ mod tests {
     fn a_failed_install_s_output_is_kept_by_its_end() {
         assert_eq!(tail("abc", 5), "abc");
         assert_eq!(tail("abcdef", 2), "[cut: 4 characters before]\nef");
+    }
+
+    #[test]
+    fn a_package_not_found_is_checked_with_search_only_when_there_is_search() {
+        let web = |web| Offered { web, code: true };
+        assert!(not_found_hint(web(true)).ends_with("check its name with search."));
+        assert!(not_found_hint(web(false)).ends_with("check its name."));
     }
 }

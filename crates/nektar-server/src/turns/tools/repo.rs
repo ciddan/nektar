@@ -5,13 +5,13 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use super::Call;
 use super::code::Coding;
+use super::{Call, Offered};
 use crate::App;
-use crate::repos::{self, Cloned};
+use crate::repos::{self, At, Cloned, RepoPage, Source};
 use crate::sandbox::REPOS_FOLDER;
 use crate::turns::reply::Reply;
-use crate::turns::request::size_text;
+use crate::turns::request::{DOWNLOAD_TOOL, size_text};
 use crate::turns::steps::{CloneStep, State, Step};
 
 /// How many repositories one answer may clone, and the rounds it adds when it may: calls
@@ -20,20 +20,27 @@ use crate::turns::steps::{CloneStep, State, Step};
 pub(super) const CLONES: usize = 3;
 
 /// Clones the repository a call names, with a step in the reply for it. Answers what the model
-/// is given: where the code finds it, and what is in it.
+/// is given: where the code finds it, and what is in it. A file's or folder's page in a
+/// repository is cloned at the branch its address names, and the answer says where the file
+/// is. A refusal names the tool that can do instead, among those `offered`.
 pub(super) async fn clone_repo(
     app: &Arc<App>,
     call: &Call,
     reply: &mut Reply,
     coding: &mut Coding,
+    offered: Offered,
 ) -> String {
     let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
     let url = args["url"].as_str().unwrap_or_default().trim();
-    let reference = args["ref"]
+    let own_hosts = &coding.sandboxed.git_hosts;
+    let mut page = repos::repo_page(url, own_hosts);
+    let given = args["ref"]
         .as_str()
         .map(str::trim)
         .filter(|r| !r.is_empty());
-    let source = repos::source(url, &coding.sandboxed.git_hosts).and_then(|source| {
+    let reference = given.or(page.as_ref().map(|p| p.reference.as_str()));
+    let repository = page.as_ref().map_or(url, |p| p.repo.as_str());
+    let source = repos::source(repository, own_hosts).and_then(|source| {
         reference.map_or(Ok(()), repos::check_ref)?;
         Ok(source)
     });
@@ -56,28 +63,67 @@ pub(super) async fn clone_repo(
     };
     let at = reply.add_step(Step::Clone(&step));
 
+    // the next step after a refusal, for this answer alone: the step keeps the reason
+    let mut next = String::new();
+    // what the answer says of the branch a page's address named, when it isn't one
+    let mut note = String::new();
+    let mut place = At::Default;
     let cloned = match source {
-        Err(why) => Err(why),
+        Err(why) => {
+            if !url.is_empty() && !repos::host_allowed(url, own_hosts) {
+                next = elsewhere();
+            }
+            Err(why)
+        }
         Ok(source) => {
+            place = match (given, page.as_mut()) {
+                (Some(given), _) => At::Named(given.to_owned()),
+                (None, None) => At::Default,
+                (None, Some(page)) => {
+                    let (place, said) = page_at(app, &source, page).await;
+                    note = said;
+                    place
+                }
+            };
+            step.reference = match &place {
+                At::Default => None,
+                At::Named(name) | At::Commit(name) => Some(name.clone()),
+            };
+            reply.set_step(at, Step::Clone(&step));
             app.repos
-                .clone(&reply.conversation, &source, reference)
+                .clone(&reply.conversation, &source, &place)
                 .await
+                .inspect_err(|why| {
+                    if app.repos.is_too_large(why) {
+                        next = too_large(page.as_ref(), offered);
+                    }
+                })
         }
     };
+    let left = clones_left(coding.clones);
     let answer = match cloned {
         Ok(cloned) => {
             // the runs after it are given it
             coding.repos_given = false;
             let path = format!("/work/in/{REPOS_FOLDER}/{}", cloned.name);
-            let answer = clone_answer(&step.repo, reference, &path, &cloned);
+            let mut answer = clone_answer(&step.repo, step.reference.as_deref(), &path, &cloned);
+            answer.push_str(&note);
+            if let Some(page) = page.as_ref().filter(|p| !p.path.is_empty()) {
+                let file = page.file_path();
+                let found = app
+                    .repos
+                    .path_in(&reply.conversation, &cloned.name, &file)
+                    .is_some_and(|kept| kept.exists());
+                answer.push_str(&page_found(page, &file, &path, found, &place));
+            }
             step.state = State::Ok;
             step.path = Some(path);
             step.commit = cloned.commit;
             step.size = Some(cloned.size);
-            answer
+            format!("{answer}\n\n{left}")
         }
         Err(why) => {
-            let answer = format!("Error: {why}");
+            let answer = format!("Error: {why}{next}\n\n{left}");
             step.state = State::Err;
             step.err = Some(why);
             answer
@@ -86,6 +132,37 @@ pub(super) async fn clone_repo(
     reply.set_step(at, Step::Clone(&step));
     reply.save().await;
     answer
+}
+
+/// Where a clone of the repository a `page` is in is at: the commit the page's address names,
+/// or its branch or tag, told from the path that follows by the repository's own (so
+/// `release/1.0` is one, and the page is changed to say so). Else its default branch, with a
+/// note that says so for the answer.
+async fn page_at(app: &Arc<App>, source: &Source, page: &mut RepoPage) -> (At, String) {
+    if repos::is_commit(&page.reference) {
+        return (At::Commit(page.reference.clone()), String::new());
+    }
+    // branches it can't list, git won't clone: it says why
+    let Ok(refs) = app.repos.refs(source).await else {
+        return (At::Named(page.reference.clone()), String::new());
+    };
+    match page
+        .with_refs(&refs)
+        .filter(|told| repos::check_ref(&told.reference).is_ok())
+    {
+        Some(told) => {
+            *page = told;
+            (At::Named(page.reference.clone()), String::new())
+        }
+        None => (
+            At::Default,
+            format!(
+                "\n\n{} in the address isn't a branch or tag of the repository, nor a whole \
+                 commit hash: its default branch was cloned.",
+                page.reference
+            ),
+        ),
+    }
 }
 
 /// What the model is told of a repository cloned: where it is, at what commit, and its top
@@ -109,6 +186,66 @@ fn clone_answer(repo: &str, reference: Option<&str>, path: &str, cloned: &Cloned
         answer.push_str(&format!("\n\nIts top level:\n{}", cloned.top.join("\n")));
     }
     answer
+}
+
+/// What's left of the answer's clones.
+fn clones_left(used: usize) -> String {
+    format!(
+        "{} of {CLONES} clones left in this answer.",
+        CLONES.saturating_sub(used)
+    )
+}
+
+/// Where a file or folder a page's address named is in the clone, or that it isn't there (at
+/// the `place` cloned); for one file, that downloading it alone is lighter.
+fn page_found(page: &RepoPage, file: &str, path: &str, found: bool, place: &At) -> String {
+    let what = if page.file { "file" } else { "folder" };
+    if !found {
+        let at = match place {
+            At::Default => "its default branch".to_owned(),
+            At::Named(name) | At::Commit(name) => name.clone(),
+        };
+        return format!(
+            "\n\nThe {what} {file} the address named isn't in it at {at}: look for it in its top \
+             level above."
+        );
+    }
+    let mut answer = format!("\n\nThe {what} the address named is {path}/{file}.");
+    // the default branch, cloned in place of a name that isn't one, has no address of its own
+    if let Some(raw) = page.raw().filter(|_| *place != At::Default) {
+        answer.push_str(&format!(
+            " For one file, {DOWNLOAD_TOOL} with its own address, {raw}, is lighter than a clone."
+        ));
+    }
+    answer
+}
+
+/// What can do instead when a repository is too large to clone: its files one at a time, by
+/// their own addresses, which its pages list.
+fn too_large(page: Option<&RepoPage>, offered: Offered) -> String {
+    let example = page
+        .and_then(RepoPage::raw)
+        .map(|raw| format!(" (this one's is {raw})"))
+        .unwrap_or_default();
+    let listed = if offered.web {
+        " open on the repository's page, or a folder's, lists its files."
+    } else {
+        ""
+    };
+    format!(
+        " {DOWNLOAD_TOOL} fetches single files by their own addresses: on GitHub \
+         https://raw.githubusercontent.com/<owner>/<repo>/<branch>/<path>, on GitLab \
+         https://gitlab.com/<project>/-/raw/<branch>/<path>{example}.{listed}"
+    )
+}
+
+/// What can do instead when a repository's host isn't one to clone from (download_file comes
+/// with clone_repo).
+fn elsewhere() -> String {
+    format!(
+        " {DOWNLOAD_TOOL} fetches its files, or an archive of the repository, from any public \
+         address."
+    )
 }
 
 #[cfg(test)]
@@ -138,6 +275,39 @@ mod tests {
             clone_answer("me/tools", None, "/work/in/repos/tools", &empty),
             "Cloned me/tools, but it is empty: it has no commits, and no files. Code finds it in \
              /work/in/repos/tools."
+        );
+    }
+
+    #[test]
+    fn a_repository_too_large_points_to_its_files_and_to_open_only_with_web_search() {
+        let page = repos::repo_page("https://github.com/a/b/blob/main/data.csv", &[]).unwrap();
+        let web = |web| Offered { web, code: true };
+        let with_web = too_large(Some(&page), web(true));
+        assert!(
+            with_web
+                .contains("(this one's is https://raw.githubusercontent.com/a/b/main/data.csv)")
+                && with_web
+                    .ends_with("open on the repository's page, or a folder's, lists its files."),
+            "{with_web}"
+        );
+        let without = too_large(None, web(false));
+        assert!(!without.contains("open"), "{without}");
+        // the default branch, cloned in place of a name that isn't one, has no address to give
+        let found = page_found(&page, "data.csv", "/work/in/repos/b", true, &At::Default);
+        assert_eq!(
+            found,
+            "\n\nThe file the address named is /work/in/repos/b/data.csv."
+        );
+        let at_main = At::Named("main".into());
+        let found = page_found(&page, "data.csv", "/work/in/repos/b", true, &at_main);
+        assert!(
+            found.contains("download_file with its own address"),
+            "{found}"
+        );
+        let missing = page_found(&page, "data.csv", "/work/in/repos/b", false, &At::Default);
+        assert!(
+            missing.contains("isn't in it at its default branch"),
+            "{missing}"
         );
     }
 }

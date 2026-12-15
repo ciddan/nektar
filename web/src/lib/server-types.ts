@@ -60,6 +60,19 @@ export type StepState = "run" | "queued" | "running" | "ok" | "err" | "stopped";
 export type WebKind = "search" | "open";
 
 /**
+ * A link on a page opened.
+ */
+export type PageLink = { 
+/**
+ * its words
+ */
+text: string, url: string, 
+/**
+ * it leads to a file rather than a page
+ */
+file: boolean, };
+
+/**
  * A web search, or a page of the web read.
  */
 export type WebStep = { kind: WebKind, 
@@ -78,7 +91,19 @@ title?: string, state: StepState, err?: string,
 /**
  * what it found, as numbers of the reply's `sources`, from 1
  */
-results: Array<number>, };
+results: Array<number>, 
+/**
+ * a file opened that isn't text: its type
+ */
+mime?: string, 
+/**
+ * and its size, when the server said it
+ */
+size?: number, 
+/**
+ * the links of the page opened, files first, as later answers are given them again
+ */
+links?: Array<PageLink>, };
 
 /**
  * Code the model ran in the sandbox. What the run gave is there once it ran.

@@ -24,7 +24,7 @@ use crate::runner::{Runner, llama_context, mark_flm};
 use crate::serve_settings::ServeSettings;
 use crate::store::SearchChoices;
 use crate::upstream::relay;
-use crate::web::{DUCKDUCKGO, SEARXNG_ENGINE, WebError};
+use crate::web::{DUCKDUCKGO, ReadLimits, SEARXNG_ENGINE, WebError};
 use crate::{App, models, page, reasoning, system};
 
 /// The largest request passed on to a runner.
@@ -615,7 +615,17 @@ async fn web_search(
             Err(error) => Err(error),
         },
         "/web/page" => match number("max", &asked.max, 5000) {
-            Ok(max) => app.web.page(&asked.url, max).await,
+            Ok(max) => {
+                let max = max.clamp(200, 20_000) as usize;
+                let limits = ReadLimits {
+                    page: max,
+                    text: max,
+                };
+                app.web
+                    .page(&asked.url, limits)
+                    .await
+                    .map(|page| page.to_json())
+            }
             Err(error) => Err(error),
         },
         _ => return reply(StatusCode::NOT_FOUND, json!({"error": "no such route"})),
@@ -625,6 +635,7 @@ async fn web_search(
         Err(WebError::BadRequest(message)) => {
             reply(StatusCode::BAD_REQUEST, json!({"error": message}))
         }
+        Err(WebError::Missing(message)) => reply(StatusCode::NOT_FOUND, json!({"error": message})),
         Err(WebError::Failed(message)) => reply(StatusCode::BAD_GATEWAY, json!({"error": message})),
     }
 }

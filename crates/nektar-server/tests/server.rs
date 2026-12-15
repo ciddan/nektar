@@ -5365,7 +5365,8 @@ async fn the_model_runs_code_on_the_attached_files_and_the_user_gets_what_it_wri
     assert_eq!(
         answered["content"],
         "Exit code 0.\n\nOutput:\nThe NPU is fast.\n\n\nFiles in /work/out: answer.txt (2 bytes, \
-         written now).\n\nThe user can download: answer.txt."
+         written now).\n\nThe user can download: answer.txt.\n\n19 of 20 runs left in this \
+         answer."
     );
     // the turn's folder goes with it, once the conversation is named
     let folder = dir.path().join("data/sandbox/r1");
@@ -5522,6 +5523,37 @@ impl GitHost {
         }
         git(&["rev-parse", "HEAD"], &work)
     }
+
+    /// Puts `files` on a new `branch` of repository `name`, from its main branch.
+    fn branch(&self, name: &str, branch: &str, files: &[(&str, &[u8])]) {
+        let work = self.repos.join(format!("{name}.work"));
+        let bare = self.repos.join(format!("{name}.git"));
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+                .args(args)
+                .current_dir(&work)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["checkout", "--quiet", "-b", branch, "main"]);
+        for (path, bytes) in files {
+            let path = work.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        git(&["add", "--all"]);
+        git(&["commit", "--quiet", "--message=branch"]);
+        git(&["push", "--quiet", bare.to_str().unwrap(), branch]);
+        git(&["checkout", "--quiet", "main"]);
+    }
 }
 
 impl Drop for GitHost {
@@ -5529,6 +5561,82 @@ impl Drop for GitHost {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+#[tokio::test]
+async fn a_file_s_address_is_cloned_at_its_commit_or_its_branch_even_with_a_slash() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = GitHost::start(dir.path());
+    let first = host.commit("tools", &[("README.md", b"Tools, first.")]);
+    host.commit("tools", &[("README.md", b"Tools, second.")]);
+    host.branch("tools", "release/1.0", &[("docs/x.md", b"Released.")]);
+    // the user's own host, its pages written as GitLab writes them
+    let own = format!("127.0.0.1:{}", host.port);
+    let nektar = cloning(dir.path(), &host, 200, &[&own]).await;
+    let page = |rest: &str| format!("https://127.0.0.1:{}/tools/-/blob/{rest}", host.port);
+    nektar.flm.call_tool(
+        "clone_repo",
+        json!({"url": page(&format!("{first}/README.md"))}),
+    );
+    nektar
+        .flm
+        .call_tool("clone_repo", json!({"url": page("release/1.0/docs/x.md")}));
+    nektar
+        .flm
+        .call_tool("clone_repo", json!({"url": page("nope/README.md")}));
+    let start = turn_request(
+        "chat",
+        question("q1", None, "Read them."),
+        "r1",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+    let steps = reply["steps"].as_array().unwrap();
+    let told = tool_answers(&nektar);
+    let repo = format!("127.0.0.1:{}/tools", host.port);
+
+    // a permalink: the commit it names, fetched on its own
+    assert_eq!(
+        (&steps[0]["state"], &steps[0]["ref"], &steps[0]["commit"]),
+        (&json!("ok"), &json!(first), &json!(first)),
+        "{}",
+        steps[0]
+    );
+    assert!(
+        told[0].contains("The file the address named is /work/in/repos/tools/README.md."),
+        "{}",
+        told[0]
+    );
+    // a branch with a slash in its name, told from the path by the repository's branches
+    assert_eq!(steps[1]["ref"], "release/1.0", "{}", steps[1]);
+    assert!(
+        told[1].starts_with(&format!("Cloned {repo} (release/1.0) at commit")),
+        "{}",
+        told[1]
+    );
+    assert!(
+        told[1].contains("The file the address named is /work/in/repos/tools/docs/x.md."),
+        "{}",
+        told[1]
+    );
+    // a name that is no branch: the default branch, and the model told so
+    assert_eq!(steps[2]["state"], "ok", "{}", steps[2]);
+    assert_eq!(steps[2]["ref"], Value::Null);
+    assert!(
+        told[2].contains(
+            "nope in the address isn't a branch or tag of the repository, nor a whole commit \
+             hash: its default branch was cloned."
+        ),
+        "{}",
+        told[2]
+    );
+    assert!(
+        told[2].ends_with("0 of 3 clones left in this answer."),
+        "{}",
+        told[2]
+    );
 }
 
 /// A server with the stand-in podman, its image built, Settings' "Running code" on,
@@ -5602,7 +5710,7 @@ async fn the_server_clones_a_repository_that_the_conversation_s_later_code_reads
     );
     assert!(told[0].contains("/work/in/repos/tools"), "{}", told[0]);
     assert!(
-        told[0].ends_with("Its top level:\nsrc/\nREADME.md"),
+        told[0].ends_with("Its top level:\nsrc/\nREADME.md\n\n2 of 3 clones left in this answer."),
         "{}",
         told[0]
     );
@@ -5752,6 +5860,98 @@ async fn fake_files() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
                 )
             }),
         )
+        // like Overpass: no file for anything that claims to be a browser
+        .route(
+            "/picky",
+            get(|headers: header::HeaderMap| async move {
+                let agent = headers
+                    .get(header::USER_AGENT)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default()
+                    .to_owned();
+                if agent.starts_with("Mozilla/") {
+                    return (axum::http::StatusCode::NOT_ACCEPTABLE, String::new());
+                }
+                (axum::http::StatusCode::OK, format!("agent\n{agent}\n"))
+            }),
+        )
+        // a page that links to its data, and the data
+        .route(
+            "/stats/kalmar",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                    r#"<html><head><title>Kalmar in numbers</title></head><body>
+                    <nav><a href="/">Home</a></nav>
+                    <main><h1>Kalmar</h1><p>About 41,000 people live in Kalmar, as the
+                    <a href="../data/towns.csv">table of towns</a> shows; all of it is in
+                    <a href="/stats/all.zip">one archive</a>. See also
+                    <a href="/stats/about.html">how it was counted</a>.</p></main>
+                    </body></html>"#,
+                )
+            }),
+        )
+        .route(
+            "/stats/all.zip",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "application/zip")],
+                    b"PK\x03\x04\x14\0\0\0\x08\0rest of the archive".to_vec(),
+                )
+            }),
+        )
+        .route(
+            "/stats/towns.json",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "application/json")],
+                    r#"{"Kalmar": 41000, "Växjö": 97000}"#,
+                )
+            }),
+        )
+        .route(
+            "/stats/report.pdf",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "application/pdf")],
+                    b"%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\n".to_vec(),
+                )
+            }),
+        )
+        // a table longer than the 8 kB its type is told by, its columns apart by tabs
+        .route(
+            "/stats/long.tsv",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/tab-separated-values")],
+                    long_table(),
+                )
+            }),
+        )
+        // a page nested deeper than any page is
+        .route(
+            "/stats/deep",
+            get(|| async {
+                let depth = 100_000;
+                (
+                    [(header::CONTENT_TYPE, "text/html")],
+                    format!(
+                        "<html><body>{}deep{}</body></html>",
+                        "<div>".repeat(depth),
+                        "</div>".repeat(depth)
+                    ),
+                )
+            }),
+        )
+        // the page about Kalmar, moved: its links are relative to where it is now
+        .route(
+            "/a/b/c/kalmar",
+            get(|| async { Redirect::to("/stats/kalmar") }),
+        )
+        .route(
+            "/stats/gone",
+            get(|| async { (axum::http::StatusCode::NOT_FOUND, "Not here") }),
+        )
         .route("/export", get(|| async { Redirect::to("/tiles/export") }))
         .route(
             "/tiles/export",
@@ -5895,7 +6095,8 @@ async fn the_server_downloads_a_file_that_the_answer_s_code_and_later_ones_read(
         told[0],
         format!(
             "Downloaded towns.csv (text/csv, 25 bytes) from {csv}. Code finds it read-only in \
-             /work/in/towns.csv, in this answer and later ones. The user can download it too."
+             /work/in/towns.csv, in this answer and later ones. The user can download it \
+             too.\n\n9 of 10 downloads left in this answer; 10 more may fail."
         )
     );
     assert!(told[3].starts_with("Error: the file is larger"), "{told:?}");
@@ -6205,6 +6406,494 @@ async fn files_one_run_writes_take_names_no_other_file_of_the_reply_has() {
     );
 }
 
+/// A table of 1,200 lines, more than 8 kB: each line's number, two tabs, and the number again.
+fn long_table() -> String {
+    (1..=1200).map(|n| format!("line {n}\t\t{n}\n")).collect()
+}
+
+/// Nektar with web search and running code, its pages and files fetched from `fake_files`.
+async fn fetching(dir: &Path) -> (Nektar, u16, tokio::task::JoinHandle<()>) {
+    let (address, files) = fake_files().await;
+    let nektar = nektar_with(Options {
+        podman: Some(fake_podman(dir)),
+        web_resolve: vec![("files.test".to_owned(), address)],
+        ..Options::default()
+    })
+    .await;
+    fs::write(dir.join("podman/image"), "").unwrap();
+    let settings = json!({"advancedTools": true});
+    let saved = call(&nektar, "PUT", "/store/settings", Some(settings), &PAGE).await;
+    assert_eq!(saved.status, 204, "{}", saved.text());
+    (nektar, address.port(), files)
+}
+
+/// Asks a question with web search on, and answers the reply when it's done.
+async fn asked_with_web(nektar: &Nektar, id: &str, parent: Option<&str>, reply: &str) -> Value {
+    let settings = json!({"model": "qwen3:0.6b", "web": true});
+    let start = turn_request("chat", question(id, parent, "Find it."), reply, settings);
+    let started = call(nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    finished_reply(nektar, "chat", reply).await
+}
+
+#[tokio::test]
+async fn open_reads_a_page_with_its_links_text_of_any_type_and_tells_what_a_file_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let (nektar, port, _files) = fetching(dir.path()).await;
+    let at = |path: &str| format!("http://files.test:{port}{path}");
+    nektar
+        .flm
+        .call_tool("open", json!({"url": at("/stats/kalmar")}));
+    nektar
+        .flm
+        .call_tool("open", json!({"url": at("/stats/towns.json")}));
+    nektar
+        .flm
+        .call_tool("open", json!({"url": at("/stats/all.zip")}));
+    // an address the page gave, downloaded for the code
+    nektar
+        .flm
+        .call_tool("download_file", json!({"url": at("/data/towns.csv")}));
+    let reply = asked_with_web(&nektar, "q1", None, "r1").await;
+    let told = tool_answers(&nektar);
+
+    // the page: its text, its links where they were, and the files it links to after it
+    assert!(told[0].starts_with(&format!(
+        "[1] Kalmar in numbers\n{}\n\n",
+        at("/stats/kalmar")
+    )));
+    assert!(
+        told[0].contains(&format!(
+            "[table of towns]({}) shows",
+            at("/data/towns.csv")
+        )),
+        "{}",
+        told[0]
+    );
+    assert!(!told[0].contains("Home"), "{}", told[0]);
+    assert!(
+        told[0].contains(&format!(
+            "Files linked from this page:\n[table of towns]({})\n[one archive]({})",
+            at("/data/towns.csv"),
+            at("/stats/all.zip")
+        )),
+        "{}",
+        told[0]
+    );
+    assert!(told[0].ends_with("2 of 3 rounds of searches and pages left in this answer."));
+    // JSON is text, given as it is
+    assert!(
+        told[1].contains(r#"{"Kalmar": 41000, "Växjö": 97000}"#),
+        "{}",
+        told[1]
+    );
+    // a zip isn't read, only told, with the tool that fetches it
+    assert!(
+        told[2].starts_with(&format!(
+            "{} is a file, not text to read: application/zip, 29 bytes. download_file fetches \
+             it for code to read.",
+            at("/stats/all.zip")
+        )),
+        "{}",
+        told[2]
+    );
+    assert!(
+        told[3].starts_with("Downloaded towns.csv (text/csv"),
+        "{}",
+        told[3]
+    );
+    assert!(told[3].ends_with("9 of 10 downloads left in this answer; 10 more may fail."));
+
+    // the steps: the page with its links kept, the file with its type and size
+    let steps = reply["steps"].as_array().unwrap();
+    assert_eq!(steps[0]["title"], "Kalmar in numbers");
+    let links: Vec<&str> = steps[0]["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["url"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        links,
+        [
+            at("/data/towns.csv"),
+            at("/stats/all.zip"),
+            at("/stats/about.html")
+        ]
+    );
+    assert_eq!(
+        (&steps[2]["state"], &steps[2]["mime"], &steps[2]["size"]),
+        (&json!("ok"), &json!("application/zip"), &json!(29)),
+        "{}",
+        steps[2]
+    );
+
+    // a later answer is given the page's links again, to download from
+    nektar
+        .flm
+        .call_tool("run", json!({"language": "bash", "code": "true"}));
+    asked_with_web(&nektar, "q2", Some("r1"), "r2").await;
+    let sent = last_with_tools(&nektar);
+    let again = sent["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "tool" && m["name"] == "open")
+        .map(|m| m["content"].as_str().unwrap().to_owned())
+        .unwrap();
+    assert_eq!(
+        again,
+        format!(
+            "Read \"Kalmar in numbers\", {}, then. Its links, files first:\n[table of \
+             towns]({})\n[one archive]({})\n[how it was counted]({})",
+            at("/stats/kalmar"),
+            at("/data/towns.csv"),
+            at("/stats/all.zip"),
+            at("/stats/about.html")
+        )
+    );
+}
+
+#[tokio::test]
+async fn nothing_at_an_address_says_where_to_find_it_and_failures_count_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (nektar, port, _files) = fetching(dir.path()).await;
+    let at = |path: &str| format!("http://files.test:{port}{path}");
+    nektar
+        .flm
+        .call_tool("open", json!({"url": at("/stats/gone")}));
+    nektar
+        .flm
+        .call_tool("download_file", json!({"url": at("/stats/gone")}));
+    nektar
+        .flm
+        .call_tool("download_file", json!({"url": at("/data/towns.csv")}));
+    let reply = asked_with_web(&nektar, "q1", None, "r1").await;
+    let told = tool_answers(&nektar);
+    assert_eq!(
+        told[0],
+        "Error: the server answered 404 Not Found: there is no page at that address. Find its \
+         address with search.\n\n2 of 3 rounds of searches and pages left in this answer."
+    );
+    assert_eq!(
+        told[1],
+        "Error: the server answered 404 Not Found: there is no file at that address. Don't \
+         guess another path: find the file's address with search, or open the page that links \
+         to it and take the address from its links.\n\n10 of 10 downloads left in this answer; \
+         9 more may fail."
+    );
+    assert!(told[2].ends_with("9 of 10 downloads left in this answer; 9 more may fail."));
+    let steps = reply["steps"].as_array().unwrap();
+    assert_eq!(
+        (&steps[0]["state"], &steps[1]["state"], &steps[2]["state"]),
+        (&json!("err"), &json!("err"), &json!("ok"))
+    );
+    // the steps keep the reason alone: the next step was for that answer, with its tools
+    assert_eq!(
+        steps[0]["err"],
+        "the server answered 404 Not Found: there is no page at that address."
+    );
+
+    // a later answer without web search is told what happened, and not to search
+    nektar
+        .flm
+        .call_tool("run", json!({"language": "bash", "code": "true"}));
+    let start = turn_request(
+        "chat",
+        question("q2", Some("r1"), "And now?"),
+        "r2",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    finished_reply(&nektar, "chat", "r2").await;
+    let sent = last_with_tools(&nektar);
+    let again: Vec<&str> = sent["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .filter_map(|m| m["content"].as_str())
+        .collect();
+    assert!(
+        again.contains(
+            &"Error: the server answered 404 Not Found: there is no page at that address."
+        ),
+        "{again:?}"
+    );
+    assert!(
+        !again.iter().any(|told| told.contains("search")),
+        "{again:?}"
+    );
+}
+
+#[tokio::test]
+async fn with_no_rounds_of_web_left_a_missing_page_points_nowhere_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let (nektar, port, _files) = fetching(dir.path()).await;
+    let gone = format!("http://files.test:{port}/stats/gone");
+    for _ in 0..3 {
+        nektar.flm.call_tool("open", json!({"url": gone}));
+    }
+    nektar.flm.call_tool("download_file", json!({"url": gone}));
+    asked_with_web(&nektar, "q1", None, "r1").await;
+    let told = tool_answers(&nektar);
+    assert!(
+        told[1].contains("Find its address with search."),
+        "{}",
+        told[1]
+    );
+    assert_eq!(
+        told[2],
+        "Error: the server answered 404 Not Found: there is no page at that address.\n\n0 of 3 \
+         rounds of searches and pages left in this answer."
+    );
+    assert!(
+        told[3].contains("Don't guess another path: ask the user for the file's address."),
+        "{}",
+        told[3]
+    );
+}
+
+#[tokio::test]
+async fn open_tells_a_pdf_is_a_file_for_code_to_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (nektar, port, _files) = fetching(dir.path()).await;
+    let url = format!("http://files.test:{port}/stats/report.pdf");
+    nektar.flm.call_tool("open", json!({"url": url}));
+    let reply = asked_with_web(&nektar, "q1", None, "r1").await;
+    let told = tool_answers(&nektar);
+    assert_eq!(
+        told[0],
+        format!(
+            "{url} is a file, not text to read: application/pdf, 45 bytes. download_file \
+             fetches it for code to read.\n\n2 of 3 rounds of searches and pages left in this \
+             answer."
+        )
+    );
+    let step = &reply["steps"][0];
+    assert_eq!(
+        (&step["state"], &step["mime"], &step["size"]),
+        (&json!("ok"), &json!("application/pdf"), &json!(45)),
+        "{step}"
+    );
+}
+
+#[tokio::test]
+async fn open_reads_a_text_whole_past_its_first_8_kb_with_its_spaces_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (nektar, port, _files) = fetching(dir.path()).await;
+    let url = format!("http://files.test:{port}/stats/long.tsv");
+    let table = long_table();
+    assert!(table.len() > 8 << 10 && table.len() < 20_000);
+
+    // read whole, every byte in its place
+    let asked = format!("/web/page?url={url}&max=20000");
+    let read = call(&nektar, "GET", &asked, None, &PAGE).await;
+    assert_eq!(read.status, 200, "{}", read.text());
+    let read = read.json();
+    assert_eq!(read["kind"], "text");
+    assert_eq!(read["text"], table.trim_end());
+    assert_eq!(read["truncated"], false);
+
+    // the model's share, cut at a line's end, says how long it is and where all of it is
+    nektar.flm.call_tool("open", json!({"url": url}));
+    asked_with_web(&nektar, "q1", None, "r1").await;
+    let told = tool_answers(&nektar);
+    assert!(
+        told[0].contains("line 1\t\t1\nline 2\t\t2\n"),
+        "{}",
+        told[0]
+    );
+    assert!(
+        told[0].contains(&format!(
+            "\n[text cut: {} characters in all. download_file fetches the whole file for code to \
+             read.]",
+            table.trim_end().chars().count()
+        )),
+        "{}",
+        told[0]
+    );
+}
+
+#[tokio::test]
+async fn a_page_nested_too_deep_is_refused_at_once_and_the_server_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (nektar, port, _files) = fetching(dir.path()).await;
+    nektar.flm.call_tool(
+        "open",
+        json!({"url": format!("http://files.test:{port}/stats/deep")}),
+    );
+    let started = std::time::Instant::now();
+    asked_with_web(&nektar, "q1", None, "r1").await;
+    assert!(started.elapsed() < Duration::from_secs(10));
+    let told = tool_answers(&nektar);
+    assert!(
+        told[0].starts_with("Error: its elements nest more than 512 deep, too deep to read"),
+        "{}",
+        told[0]
+    );
+    let status = call(&nektar, "GET", "/store/settings", None, &PAGE).await;
+    assert_eq!(status.status, 200);
+}
+
+#[tokio::test]
+async fn a_page_reached_by_a_redirect_has_its_links_resolved_where_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let (nektar, port, _files) = fetching(dir.path()).await;
+    let at = |path: &str| format!("http://files.test:{port}{path}");
+    nektar
+        .flm
+        .call_tool("open", json!({"url": at("/a/b/c/kalmar")}));
+    let reply = asked_with_web(&nektar, "q1", None, "r1").await;
+    let step = &reply["steps"][0];
+    assert_eq!(step["links"][0]["url"], at("/data/towns.csv"), "{step}");
+    let told = tool_answers(&nektar);
+    assert!(
+        told[0].starts_with(&format!("[1] Kalmar in numbers\n{}\n", at("/stats/kalmar"))),
+        "{}",
+        told[0]
+    );
+}
+
+#[tokio::test]
+async fn code_that_reached_for_the_network_is_told_which_tools_fetch() {
+    let dir = tempfile::tempdir().unwrap();
+    let (nektar, _port, _files) = fetching(dir.path()).await;
+    nektar.flm.call_tool(
+        "run",
+        json!({"language": "bash", "code":
+            "echo 'curl: (6) Could not resolve host: example.com' >&2; exit 6"}),
+    );
+    let reply = ask(&nektar, "chat", None, "Fetch it in code.", "r1").await;
+    let told = tool_answers(&nektar);
+    assert!(
+        told[0].contains("Could not resolve host: example.com"),
+        "{}",
+        told[0]
+    );
+    assert!(
+        told[0].contains("download_file") && told[0].contains("clone_repo"),
+        "{}",
+        told[0]
+    );
+    // the user sees what the code printed, not what the model is told to do
+    let step = &reply["steps"][0];
+    assert!(!step.to_string().contains("download_file"), "{step}");
+}
+
+#[tokio::test]
+async fn downloads_that_fail_have_a_limit_of_their_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let (address, _files) = fake_files().await;
+    let nektar = nektar_with(Options {
+        podman: Some(fake_podman(dir.path())),
+        web_resolve: vec![("files.test".to_owned(), address)],
+        ..Options::default()
+    })
+    .await;
+    fs::write(dir.path().join("podman/image"), "").unwrap();
+    let settings = json!({"advancedTools": true, "downloads": 2});
+    let saved = call(&nektar, "PUT", "/store/settings", Some(settings), &PAGE).await;
+    assert_eq!(saved.status, 204, "{}", saved.text());
+    let gone = format!("http://files.test:{}/stats/gone", address.port());
+    let csv = format!("http://files.test:{}/data/towns.csv", address.port());
+    nektar.flm.call_tool("download_file", json!({"url": gone}));
+    nektar.flm.call_tool("download_file", json!({"url": gone}));
+    nektar.flm.call_tool("download_file", json!({"url": csv}));
+    let start = turn_request(
+        "chat",
+        question("q1", None, "Fetch it."),
+        "r1",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+    let told = tool_answers(&nektar);
+    // without web search, the model is pointed to the user for an address
+    assert_eq!(
+        told[0],
+        "Error: the server answered 404 Not Found: there is no file at that address. Don't \
+         guess another path: ask the user for the file's address.\n\n2 of 2 downloads left in \
+         this answer; 1 more may fail."
+    );
+    assert!(
+        told[1].ends_with("\n\nNo downloads left in this answer."),
+        "{}",
+        told[1]
+    );
+    assert_eq!(
+        told[2],
+        "Download limit reached for this answer, as many downloads as may fail have failed: go \
+         on with the files you have."
+    );
+    // the step keeps the reason alone
+    let steps = reply["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2, "{steps:?}");
+    assert_eq!(
+        steps[0]["err"],
+        "the server answered 404 Not Found: there is no file at that address."
+    );
+}
+
+#[tokio::test]
+async fn open_says_it_comes_from_nektar_not_a_browser() {
+    let dir = tempfile::tempdir().unwrap();
+    let (nektar, port, _files) = fetching(dir.path()).await;
+    let url = format!("http://files.test:{port}/picky");
+    nektar.flm.call_tool("open", json!({"url": url}));
+    asked_with_web(&nektar, "q1", None, "r1").await;
+    let told = tool_answers(&nektar);
+    assert!(
+        told[0].contains(&format!("agent\nNektar/{}", env!("CARGO_PKG_VERSION"))),
+        "{}",
+        told[0]
+    );
+}
+
+#[tokio::test]
+async fn a_download_says_it_comes_from_nektar_not_a_browser() {
+    let dir = tempfile::tempdir().unwrap();
+    let (address, _files) = fake_files().await;
+    let nektar = nektar_with(Options {
+        podman: Some(fake_podman(dir.path())),
+        web_resolve: vec![("files.test".to_owned(), address)],
+        ..Options::default()
+    })
+    .await;
+    fs::write(dir.path().join("podman/image"), "").unwrap();
+    let settings = json!({"advancedTools": true});
+    let saved = call(&nektar, "PUT", "/store/settings", Some(settings), &PAGE).await;
+    assert_eq!(saved.status, 204, "{}", saved.text());
+    let url = format!("http://files.test:{}/picky", address.port());
+    nektar.flm.call_tool("download_file", json!({"url": url}));
+    let start = turn_request(
+        "chat",
+        question("q1", None, "Fetch it."),
+        "r1",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+    let step = &reply["steps"][0];
+    assert_eq!(step["state"], "ok", "{step}");
+    let hash = step["hash"].as_str().unwrap();
+    let kept = call(
+        &nektar,
+        "GET",
+        &format!("/store/attachments/{hash}"),
+        None,
+        &PAGE,
+    )
+    .await;
+    assert_eq!(
+        kept.text(),
+        format!("agent\nNektar/{}\n", env!("CARGO_PKG_VERSION"))
+    );
+}
+
 #[tokio::test]
 async fn an_answer_downloads_no_more_than_settings_allow() {
     let dir = tempfile::tempdir().unwrap();
@@ -6351,13 +7040,29 @@ async fn only_public_https_repositories_on_the_allowed_hosts_and_within_the_limi
         why[4],
         "The repository is larger than 1 MB, the most that can be cloned."
     );
+    // the answers alone name what can do instead
+    assert!(
+        told[4].starts_with(&format!(
+            "Error: {} download_file fetches single files by their own addresses",
+            why[4]
+        )),
+        "{}",
+        told[4]
+    );
     assert!(why[5].contains("not found"), "{}", why[5]);
     assert!(
         why[6].contains("Remote branch nope not found"),
         "{}",
         why[6]
     );
-    assert_eq!(told[0], format!("Error: {}", why[0]));
+    assert_eq!(
+        told[0],
+        format!(
+            "Error: {} download_file fetches its files, or an archive of the repository, from \
+             any public address.\n\n3 of 3 clones left in this answer.",
+            why[0]
+        )
+    );
     // the fourth that reaches the network is one too many
     assert_eq!(
         told[7],
@@ -6397,7 +7102,7 @@ async fn an_empty_repository_is_cloned_with_no_commit() {
         tool_answers(&nektar)[0],
         format!(
             "Cloned {repo}, but it is empty: it has no commits, and no files. Code finds it in \
-             /work/in/repos/void."
+             /work/in/repos/void.\n\n2 of 3 clones left in this answer."
         )
     );
 }
@@ -6885,6 +7590,7 @@ async fn an_install_that_can_t_be_made_says_why_and_keeps_the_set_it_had() {
         json!({}),
         json!({"packages": ["nektar-hello==1.0"], "language": "python"}),
         json!({"packages": ["nektar-sdist-only"], "language": "python"}),
+        json!({"packages": ["nektar-nowhere"], "language": "python"}),
     ] {
         nektar.flm.call_tool("install_packages", args);
     }
@@ -6922,6 +7628,13 @@ async fn an_install_that_can_t_be_made_says_why_and_keeps_the_set_it_had() {
         told[6].contains("The end of what it printed:"),
         "{}",
         told[6]
+    );
+    // a package the registry doesn't have: its name to check, without search, which this
+    // answer hasn't
+    assert!(
+        told[7].contains("A package wasn't found on the registry: check its name.\n\n"),
+        "{}",
+        told[7]
     );
     let failed = &reply["steps"][6];
     assert_eq!(failed["state"], "err", "{failed}");
@@ -9726,7 +10439,8 @@ async fn a_picture_code_wrote_goes_to_a_workflow_s_picture_slot_by_its_file_name
     let answers = tool_answers(&nektar);
     assert!(
         answers[1].ends_with(
-            "generate_image takes cropped.png by file name, in a slot that takes a picture."
+            "generate_image takes cropped.png by file name, in a slot that takes a picture.\n\n\
+             19 of 20 runs left in this answer."
         ),
         "{answers:?}"
     );

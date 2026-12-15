@@ -197,6 +197,13 @@
             <span>Reads <b>{step.file}</b> from {step.skill}</span>
             <small>{step.state === 'err' ? step.err : nf(step.chars ?? 0) + ' characters'}</small>
           </div>
+        {:else if step.kind === 'open' && step.mime}
+          <!-- a file opened that isn't text: not read, only told what it is -->
+          <div class="wstep is-{step.state}">
+            <Icon name="file" size="sm" />
+            <span>Opens <b title={step.url}>{lastPart(step.url)}</b>, a file</span>
+            <small>{step.mime}, {step.size == null ? 'size unknown' : byteSize(step.size)}</small>
+          </div>
         {:else}
           <div class="wstep is-{step.state}">
             <Icon name={step.kind === 'open' ? 'link' : 'search'} size="sm" />

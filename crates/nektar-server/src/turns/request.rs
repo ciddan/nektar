@@ -11,7 +11,9 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
+use super::tools::Offered;
 use crate::store::{Message, Role, Skill};
+use crate::web::markdown_link;
 
 /// The tool the model loads a skill with.
 pub const SKILL_TOOL: &str = "use_skill";
@@ -516,7 +518,9 @@ pub fn api_messages(
         if m.role == Role::Assistant {
             // the repositories, packages and files downloaded first, as code that reads them
             // runs after
-            let mut exchange = clone_exchange(m, &(first + k).to_string(), in_paths);
+            // the searches and pages first, as what they found leads to the rest
+            let mut exchange = web_exchange(m, &(first + k).to_string());
+            exchange.extend(clone_exchange(m, &(first + k).to_string(), in_paths));
             exchange.extend(install_exchange(m, &(first + k).to_string(), in_paths));
             exchange.extend(download_exchange(m, &(first + k).to_string(), in_paths));
             exchange.extend(run_exchange(m, &(first + k).to_string()));
@@ -755,11 +759,11 @@ pub fn run_system() -> String {
          TypeScript (with Node, bun or Deno), or a bash script, with no network. Use it to read \
          the files the user attached (a picture's metadata, a spreadsheet, a PDF's tables), to \
          calculate exactly, to convert files, or to check code, rather than guessing. The user sees the code you run and what it prints, and gets the \
-         files you write to /work/out. Don't use it for what you can answer directly. To read a \
-         public git repository's code, clone it with {CLONE_TOOL}; to use packages the sandbox \
-         lacks, install them with {INSTALL_TOOL}; and to work with a file from the web (a map, \
-         a dataset, a PDF), download it with {DOWNLOAD_TOOL}: the sandbox itself can't \
-         download anything."
+         files you write to /work/out. Don't use it for what you can answer directly. The \
+         sandbox has no network, so code can't fetch anything itself: to read a public git \
+         repository's code, clone it with {CLONE_TOOL}; to use packages the sandbox lacks, \
+         install them with {INSTALL_TOOL}; and to work with a file from the web, download it \
+         with {DOWNLOAD_TOOL}, then read it in /work/in."
     )
 }
 
@@ -833,22 +837,29 @@ pub fn install_tool(most: u64) -> Value {
 
 pub const DOWNLOAD_TOOL: &str = "download_file";
 
-/// The tool that downloads a file for the code, within `limits`. It points to `open` for pages
-/// to read when the answer has `web` search.
-pub fn download_tool(limits: super::tools::DownloadLimits, web: bool) -> Value {
-    let pages = if web {
-        "not web pages to read: use open for those"
+/// The tool that downloads a file for the code, within `limits`. It says where addresses come
+/// from, naming search and open when they're `offered`.
+pub fn download_tool(limits: super::tools::DownloadLimits, offered: Offered) -> Value {
+    let (pages, found) = if offered.web {
+        (
+            "not web pages to read: use open for those",
+            "a search's results, the links open gives from a page, the user, or an address you are \
+             sure of",
+        )
     } else {
-        "not web pages to read"
+        (
+            "not web pages to read",
+            "the user, or an address you are sure of",
+        )
     };
     let description = format!(
         "Download a file from a public http or https URL for the code you run: the server \
          fetches it, and your runs in this conversation, now and in later answers, find it \
          read-only in /work/in. The user can download it too. It's for data your code reads (a \
-         CSV or GeoJSON file, a picture, a PDF, an archive), {pages}. At most {} a file and {} \
-         a download, {} in one answer. Fetch what you need in one file, rather than \
-         many tiles or pages from one site: many sites, such as OpenStreetMap's tile servers, \
-         don't allow that.",
+         CSV or GeoJSON file, a picture, a PDF, an archive), {pages}. Take the address from \
+         {found}: don't guess a file's path on a site. At most {} a file and {} a download, {} \
+         in one answer. Fetch what you need in one file, rather than many tiles or pages from \
+         one site: many sites, such as OpenStreetMap's tile servers, don't allow that.",
         crate::fetch::limit_text(limits.bytes()),
         crate::sandbox::spoken(limits.duration()),
         match limits.count {
@@ -933,6 +944,116 @@ pub fn download_exchange(m: &Message, key: &str, in_paths: &InPaths) -> Vec<Valu
             [
                 json!({"role": "assistant", "content": "", "tool_calls": [call]}),
                 json!({"role": "tool", "tool_call_id": id, "name": DOWNLOAD_TOOL, "content": note}),
+            ]
+        })
+        .collect()
+}
+
+/// The searches a reply made and the pages it opened (its `search` and `open` steps, those that
+/// ended), each as its call (the tool's name and arguments) and a note of what it found, as the
+/// conversation's later turns send them again: a search's results by title and address, a
+/// page's title and links. So an address found in one answer can be used in the next. Not the
+/// snippets or the page's text: the reply said what mattered of those.
+fn earlier_web(m: &Message) -> Vec<(&'static str, Value, String)> {
+    let sources = list(m, "sources");
+    let source = |n: &Value| {
+        let k = n
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())?
+            .checked_sub(1)?;
+        let s = sources.get(k)?;
+        Some((s["title"].as_str()?, s["url"].as_str()?))
+    };
+    list(m, "steps")
+        .iter()
+        .filter(|s| matches!(s["kind"].as_str(), Some("search" | "open")) && s["state"] != "run")
+        .map(|s| {
+            let text = |key: &str| s[key].as_str().unwrap_or_default();
+            let opened = s["kind"] == "open";
+            let found: Vec<(&str, &str)> = s["results"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(source)
+                .collect();
+            // what open said of a file before it read text of any kind
+            let unread = text("err")
+                .strip_prefix("not a text page (")
+                .and_then(|kind| kind.strip_suffix(')'));
+            let note = if let Some(kind) = unread {
+                format!(
+                    "{} wasn't read then: open read web pages and plain text alone, and it was \
+                     {kind}. open reads text of any kind now.",
+                    text("url")
+                )
+            } else if !text("err").is_empty() {
+                format!("Error: {}", text("err"))
+            } else if s["state"] == "stopped" {
+                STOPPED.to_owned()
+            } else if !opened {
+                let lines: Vec<String> = found
+                    .iter()
+                    .map(|(title, url)| format!("- {title}: {url}"))
+                    .collect();
+                if lines.is_empty() {
+                    format!("No results for \"{}\" then.", text("q"))
+                } else {
+                    format!("Results for \"{}\" then:\n{}", text("q"), lines.join("\n"))
+                }
+            } else if !text("mime").is_empty() {
+                let size = s["size"]
+                    .as_u64()
+                    .map_or_else(|| "size unknown".to_owned(), size_text);
+                format!(
+                    "{} was a file, not text to read: {}, {size}.",
+                    text("url"),
+                    text("mime")
+                )
+            } else {
+                let (title, url) = found.first().copied().unwrap_or(("", text("url")));
+                let mut note = if title.is_empty() || title == url {
+                    format!("Read {url} then.")
+                } else {
+                    format!("Read \"{title}\", {url}, then.")
+                };
+                let links: Vec<String> = s["links"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|link| {
+                        Some(markdown_link(link["text"].as_str()?, link["url"].as_str()?))
+                    })
+                    .collect();
+                if !links.is_empty() {
+                    note.push_str(&format!(" Its links, files first:\n{}", links.join("\n")));
+                }
+                note
+            };
+            let (name, args) = if opened {
+                ("open", json!({"url": text("url")}))
+            } else {
+                ("search", json!({"query": text("q")}))
+            };
+            (name, args, note)
+        })
+        .collect()
+}
+
+/// The searches and pages of a reply, each a call and its result, as later turns send them;
+/// `key` names the calls.
+pub fn web_exchange(m: &Message, key: &str) -> Vec<Value> {
+    earlier_web(m)
+        .into_iter()
+        .enumerate()
+        .flat_map(|(i, (name, args, note))| {
+            let id = format!("call_web_{key}_{i}");
+            let call = json!({
+                "id": id, "type": "function",
+                "function": {"name": name, "arguments": args.to_string()},
+            });
+            [
+                json!({"role": "assistant", "content": "", "tool_calls": [call]}),
+                json!({"role": "tool", "tool_call_id": id, "name": name, "content": note}),
             ]
         })
         .collect()
@@ -1165,8 +1286,10 @@ pub fn run_exchange(m: &Message, key: &str) -> Vec<Value> {
 
 /// What a reply's runs and pictures add to what is sent, for guessing its size.
 pub fn runs_text(m: &Message) -> String {
-    earlier_clones(m, &InPaths::new())
+    let web = earlier_web(m)
         .into_iter()
+        .map(|(_, args, note)| (args, note));
+    web.chain(earlier_clones(m, &InPaths::new()))
         .chain(earlier_installs(m, &InPaths::new()))
         .chain(earlier_downloads(m, &InPaths::new()))
         .chain(earlier_runs(m))
@@ -1385,8 +1508,23 @@ pub fn size_text(bytes: u64) -> String {
     }
 }
 
-/// Web search's two tools, whose calls the turn runs with the server's own web code.
-pub fn web_tools() -> [Value; 2] {
+/// Web search's two tools, whose calls the turn runs with the server's own web code. `open`
+/// points to download_file for a file it doesn't read, when that's `offered`.
+pub fn web_tools(offered: Offered) -> [Value; 2] {
+    let files = if offered.code {
+        format!(
+            " Anything else (a PDF, a picture, an archive) it only tells what it is: fetch that \
+             for code to read with {DOWNLOAD_TOOL}."
+        )
+    } else {
+        " Anything else (a PDF, a picture, an archive) it only tells what it is.".to_owned()
+    };
+    let open = format!(
+        "Read what is at an address: a web page's text, cut to a few thousand characters, with \
+         its links written [words](address) and the files it links to listed after it; or a text \
+         file (JSON, CSV, XML, code), cut to about 12,000 characters.{files} Use it on a link \
+         from the results when the snippet is not enough, or on a link a page gave."
+    );
     [
         json!({
             "type": "function",
@@ -1406,10 +1544,10 @@ pub fn web_tools() -> [Value; 2] {
             "type": "function",
             "function": {
                 "name": "open",
-                "description": "Read the text of a web page (cut to a few thousand characters). Use it on a link from the results when the snippet is not enough.",
+                "description": open,
                 "parameters": {
                     "type": "object",
-                    "properties": {"url": {"type": "string", "description": "the link to read"}},
+                    "properties": {"url": {"type": "string", "description": "the address to read"}},
                     "required": ["url"],
                 },
             },
@@ -1532,10 +1670,85 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_s_searches_and_pages_go_again_with_their_addresses() {
+        let steps = json!([
+            {"kind": "search", "q": "Kalmar population", "url": "", "state": "ok", "results": [1, 2]},
+            {"kind": "open", "q": "", "url": "https://stats.example/kalmar", "state": "ok",
+             "title": "Kalmar in numbers", "results": [1],
+             "links": [
+                {"text": "The table", "url": "https://stats.example/kalmar.csv", "file": true},
+                {"text": "About", "url": "https://stats.example/about", "file": false},
+             ]},
+            {"kind": "open", "q": "", "url": "https://stats.example/all.zip", "state": "ok",
+             "results": [], "mime": "application/zip", "size": 2_300_000},
+            {"kind": "open", "q": "", "url": "https://stats.example/gone", "state": "err",
+             "err": "the server answered 404 Not Found: there is no page at that address.",
+             "results": []},
+            {"kind": "search", "q": "nothing", "url": "", "state": "ok", "results": []},
+            {"kind": "open", "q": "", "url": "https://stats.example/towns.csv", "state": "err",
+             "err": "not a text page (text/csv)", "results": []},
+            {"kind": "open", "q": "", "url": "https://x.example", "state": "run", "results": []},
+        ]);
+        let sources = json!([
+            {"url": "https://stats.example/kalmar", "title": "Kalmar in numbers"},
+            {"url": "https://wiki.example/Kalmar", "title": "Kalmar"},
+        ]);
+        let m = message(
+            "assistant",
+            "About 41,000.",
+            json!({"steps": steps, "sources": sources}),
+        );
+        let exchange = web_exchange(&m, "1");
+        let calls: Vec<String> = exchange
+            .iter()
+            .filter_map(|e| {
+                let f = &e["tool_calls"][0]["function"];
+                Some(format!(
+                    "{} {}",
+                    f["name"].as_str()?,
+                    f["arguments"].as_str()?
+                ))
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                r#"search {"query":"Kalmar population"}"#,
+                r#"open {"url":"https://stats.example/kalmar"}"#,
+                r#"open {"url":"https://stats.example/all.zip"}"#,
+                r#"open {"url":"https://stats.example/gone"}"#,
+                r#"search {"query":"nothing"}"#,
+                r#"open {"url":"https://stats.example/towns.csv"}"#,
+            ]
+        );
+        let notes: Vec<&str> = exchange
+            .iter()
+            .filter(|e| e["role"] == "tool")
+            .map(|e| e["content"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            notes,
+            [
+                "Results for \"Kalmar population\" then:\n- Kalmar in numbers: \
+                 https://stats.example/kalmar\n- Kalmar: https://wiki.example/Kalmar",
+                "Read \"Kalmar in numbers\", https://stats.example/kalmar, then. Its links, files \
+                 first:\n[The table](https://stats.example/kalmar.csv)\n\
+                 [About](https://stats.example/about)",
+                "https://stats.example/all.zip was a file, not text to read: application/zip, 2.3 \
+                 MB.",
+                "Error: the server answered 404 Not Found: there is no page at that address.",
+                "No results for \"nothing\" then.",
+                // as open said it before it read text of any kind
+                "https://stats.example/towns.csv wasn't read then: open read web pages and plain \
+                 text alone, and it was text/csv. open reads text of any kind now.",
+            ]
+        );
+    }
+
+    #[test]
     fn the_code_a_reply_ran_goes_again_before_it_cut_short() {
         let long = "x".repeat(2000);
         let steps = json!([
-            {"kind": "search", "q": "rust", "state": "ok", "results": []},
             {"kind": "run", "language": "python", "code": "print(6 * 7)", "state": "ok",
              "exit": 0, "stdout": "42\n", "stderr": "", "files": ["chart.png"]},
             {"kind": "run", "language": "bash", "code": "sleep 99", "state": "err",
@@ -2174,5 +2387,33 @@ mod tests {
         let sent = with_system_prompt(messages, "Be brief.");
         assert_eq!(sent[0]["content"], "Be brief.\n\nTools.");
         assert_eq!(sent.len(), 2);
+    }
+
+    #[test]
+    fn open_and_download_file_name_each_other_only_when_both_are_offered() {
+        let offered = |web, code| Offered { web, code };
+        let open = |o| {
+            web_tools(o)[1]["function"]["description"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert!(open(offered(true, true)).contains("download_file"));
+        assert!(!open(offered(true, false)).contains("download_file"));
+        assert!(!open(offered(true, true)).contains("PDF's text"));
+        let download = |o| {
+            download_tool(super::super::tools::DownloadLimits::default(), o)["function"]
+                ["description"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let with_web = download(offered(true, true));
+        assert!(with_web.contains("use open for those") && with_web.contains("a search's results"));
+        let without = download(offered(false, true));
+        assert!(
+            !without.contains("open") && !without.contains("search"),
+            "{without}"
+        );
     }
 }

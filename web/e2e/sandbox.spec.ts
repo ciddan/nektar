@@ -602,7 +602,11 @@ test('a file the server could not download says why, in red', async ({ page, app
   await expect(lastReply(page)).toContainText('Hello there!')
   // and the model was told why
   const told = flm.requests.findLast((r) => r.messages.at(-1)?.role === 'tool')
-  expect(told?.messages.at(-1)?.content).toBe('Error: not a public address: 127.0.0.1')
+  // refused before any request, it uses up neither a download nor a failure
+  expect(told?.messages.at(-1)?.content).toBe(
+    'Error: not a public address: 127.0.0.1\n\n10 of 10 downloads left in this answer; 10 more ' +
+      'may fail.',
+  )
 })
 
 test('a file downloaded shows where it came from, saves, and is listed as downloaded', async ({

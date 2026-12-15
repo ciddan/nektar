@@ -96,5 +96,5 @@ listed here and `NEKTAR_API_KEY` if `flm serve` requires a key.
 | `--all-models` | off | list every catalog model, not only installed ones (choosing one makes FLM download it) |
 | `--data-dir DIR` | `$XDG_DATA_HOME/nektar` or `~/.local/share/nektar`; `.dev-data` in a debug build (`NEKTAR_DATA`) | the data folder: the database, pictures and llama.cpp's models |
 | `--port N` | `8790` (`NEKTAR_PORT`) | the loopback port, or `0` to choose a free port |
-| `--searx URL` | DuckDuckGo (`NEKTAR_SEARX`) | a SearXNG instance for the chat's web search |
+| `--searx URL` | DuckDuckGo (`NEKTAR_SEARX`) | a SearXNG instance for the chat's web search; strongly recommended, as asking DuckDuckGo directly is a last resort ([Web search](web-search.md)) |
 | `--static DIR` | embedded in release builds, `web/dist/` in debug builds | serve the page from a different directory (`NEKTAR_STATIC`) |

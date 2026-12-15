@@ -198,6 +198,9 @@ sandbox stays offline: what leaves the machine is the URL, which `open` already 
   killed mid-download: the store clears what was left when it next opens (temporary files no one
   has written to for an hour, as another server may share the folder). A link that can't be fetched
   (not http or https) is refused before anything is asked of the network, and doesn't count.
+  A download that fails doesn't use up one of the answer's downloads either: failures have a limit
+  of their own, as many as the downloads allowed, so guessing still stops. Each answer says what's
+  left of both.
 - Its name is the one the model gave, else the one the server's `Content-Disposition` gives, else
   the URL's last part, made safe as the names in `/work/in` are (no folders, not hidden, and at
   most 200 bytes, cut before the extension). One without an extension gets one from its type.
@@ -221,4 +224,54 @@ its type and size, and later answers are told it again, or, when it has been del
 it has to be downloaded again.
 
 The tool asks the model to fetch what it needs in one file, rather than many tiles or pages from
-one site, as OpenStreetMap's tile servers and others like them ask.
+one site, as OpenStreetMap's tile servers and others like them ask. Downloads, and the pages
+`open` reads, go out as `Nektar/<version>`, with nothing about the user (see
+[Who Nektar says it is](web-search.md#who-nektar-says-it-is)).
+
+## The tools as one set
+
+A task that finds something on the web and works on it goes through several tools in turn. They
+are built to hand each other what the next one needs, whatever the task:
+
+- **Addresses.** `search` gives addresses; `open` gives a page's text with its links' addresses,
+  and the files it links to listed after it. Any address a tool shows can go to `open`,
+  `download_file` or `clone_repo`. `download_file`'s description says to take an address from
+  those, the user, or one the model is sure of, and not to guess a file's path.
+- **Paths.** `download_file`, `clone_repo`, `install_packages` and `run` say where what they
+  brought now is, for `run` and `install_packages` (a manifest) to use.
+- **Later answers** are given an answer's searches (their results' titles and addresses) and
+  pages (their titles and links) again, as they are its downloads, clones, installs and runs.
+- **Limits.** Each tool with a limit ends its answer with what's left: "7 of 10 downloads left
+  in this answer."
+- **Refusals name a next step**, and only a tool the answer has:
+
+| Tool | When | The answer adds |
+|---|---|---|
+| `open` | it isn't text | its type and size; `download_file` fetches it for code |
+| `open` | nothing there (404, 410) | find its address with `search`, while a round of searches is left |
+| `download_file` | nothing there (404, 410) | don't guess another path: `search`, or `open` the page that links to it; without them, ask the user |
+| `download_file` | a file's page on GitHub (`/blob/`) or GitLab (`/-/blob/`) | fetches the file from its own address instead, and says so |
+| `download_file` | as many downloads as may fail have failed | no more downloads in this answer |
+| `download_file` | it's a web page | `open` reads pages |
+| `clone_repo` | a file's or folder's page | clones the repository at the commit or the branch the address names, and says where the file is, or that it isn't there; for one file, `download_file` with its own address is lighter |
+| `clone_repo` | too large | `download_file` fetches single files by their own addresses; `open` lists a repository's files |
+| `clone_repo` | a host it may not clone from | `download_file` fetches files, or an archive of the repository |
+| `install_packages` | a dependency by git or an address, left out | `clone_repo` (or `download_file`) fetches it, by its address |
+| `install_packages` | the installer says a package doesn't exist | check its name (with `search`, when the answer has it) |
+| `run` | the output shows the code tried the network | the sandbox has no network: `download_file`, `clone_repo` and `install_packages` bring things in |
+
+`run`'s hint is found by a short list of each language's words for a network that isn't there
+(`Temporary failure in name resolution`, `getaddrinfo`, `ENOTFOUND`, `Could not resolve host`,
+…), added after the output, never in place of it.
+
+A next step is for the answer it's given in, with that answer's tools: the reply's step keeps the
+reason alone, and so do later answers, which are told it again.
+
+A file's page names its branch before the path, and a branch with a slash in its name
+(`release/1.0`) can't be told from the path by the address alone. So `clone_repo` lists the
+repository's branches and tags first (`git ls-remote`) and takes the longest of the address's
+parts that is one. A whole commit hash (a permalink) is fetched on its own (`git fetch
+--depth=1 origin <hash>`), as `git clone` takes branches and tags only. A name that is neither
+clones the default branch, and the answer says so. The user's own git hosts' pages are read as
+GitLab writes them (`<host>/<path>/-/blob/<branch>/<file>`); `download_file` never fetches from
+those hosts.

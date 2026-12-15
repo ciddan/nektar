@@ -12,7 +12,9 @@ use super::download::DownloadLimits;
 use crate::App;
 use crate::sandbox::{self, Language, TurnFolder};
 use crate::turns::reply::Reply;
-use crate::turns::request::{Picture, UsedSkill, cut, loadable_picture, size_text};
+use crate::turns::request::{
+    CLONE_TOOL, DOWNLOAD_TOOL, INSTALL_TOOL, Picture, UsedSkill, cut, loadable_picture, size_text,
+};
 use crate::turns::steps::{RunStep, State, Step};
 
 /// How many times one answer may run code, how much of what a run prints the model is given,
@@ -125,6 +127,8 @@ pub(super) struct Coding {
     pub(super) packages_given: bool,
     /// the files downloaded in the answer
     pub(super) downloads: usize,
+    /// the downloads that failed in the answer, which have a limit of their own
+    pub(super) failed_downloads: usize,
 }
 
 impl Coding {
@@ -244,7 +248,15 @@ pub(super) async fn run_code(
             } else {
                 State::Err
             };
-            let answer = run_answer(&run, &outs, &given, &slotted, limits);
+            let mut answer = run_answer(&run, &outs, &given, &slotted, limits);
+            if reached_for_network(&run.stdout) || reached_for_network(&run.stderr) {
+                answer.push_str(&no_network());
+            }
+            answer.push_str(&format!(
+                "\n\n{} of {} runs left in this answer.",
+                limits.runs.saturating_sub(coding.runs),
+                limits.runs
+            ));
             step.exit = Some(run.exit);
             step.timed_out = Some(run.timed_out);
             step.stdout = Some(cut(&run.stdout, limits.output));
@@ -457,6 +469,35 @@ fn reply_name(kept: &[Value], name: &str, outs: &[&str], given: &[String]) -> St
     sandbox::unique_name(name, &taken)
 }
 
+/// What languages and tools print when code tries the network and can't: Python's, Node's,
+/// bun's, Deno's, curl's and wget's, among others.
+const NETWORK_ERRORS: [&str; 9] = [
+    "Temporary failure in name resolution",
+    "Name or service not known",
+    "getaddrinfo",
+    "ENOTFOUND",
+    "EAI_AGAIN",
+    "Network is unreachable",
+    "Could not resolve host",
+    "unable to resolve host address",
+    "dns error",
+];
+
+/// What the model is told after the output of code that tried the network: the tools that
+/// fetch for it, which come with this one.
+fn no_network() -> String {
+    format!(
+        "\n\nThe sandbox has no network, so code can't fetch anything itself: {DOWNLOAD_TOOL} \
+         brings a file in, {CLONE_TOOL} a git repository and {INSTALL_TOOL} packages, for code to \
+         find in /work/in, /work/in/repos and the packages' folders."
+    )
+}
+
+/// Whether what a run printed says it tried to reach the network.
+fn reached_for_network(printed: &str) -> bool {
+    NETWORK_ERRORS.iter().any(|error| printed.contains(error))
+}
+
 /// What the model is told of a run: how it ended, what it printed (at most `limits.output`
 /// characters of each), the files in `out`, and which of those it wrote a workflow can take.
 fn run_answer(
@@ -519,10 +560,27 @@ fn run_answer(
 
 #[cfg(test)]
 mod tests {
-    use super::{CodeLimits, Written, reply_name, run_answer, slot_pictures};
+    use super::{
+        CodeLimits, Written, no_network, reached_for_network, reply_name, run_answer, slot_pictures,
+    };
     use crate::sandbox::{OutFile, Run};
     use crate::turns::request::{Picture, cut, run_tool};
     use serde_json::json;
+
+    #[test]
+    fn code_that_reached_for_the_network_is_told_which_tools_fetch() {
+        for printed in [
+            "urllib.error.URLError: <urlopen error [Errno -3] Temporary failure in name resolution>",
+            "Error: getaddrinfo ENOTFOUND tile.openstreetmap.org",
+            "curl: (6) Could not resolve host: example.com",
+            "TypeError: error sending request: dns error: failed to lookup address",
+        ] {
+            assert!(reached_for_network(printed), "{printed}");
+        }
+        assert!(!reached_for_network("NameError: name 'x' is not defined"));
+        let hint = no_network();
+        assert!(hint.contains("download_file") && hint.contains("clone_repo"));
+    }
 
     #[test]
     fn pictures_code_writes_can_go_to_a_workflow_by_name_and_the_model_is_told() {

@@ -30,6 +30,8 @@ use crate::sandbox::{folder_size, link_tree, read_at_most};
 pub const CLONE_MB: u64 = 200;
 /// How long a clone may take.
 pub const TIME_LIMIT: Duration = Duration::from_secs(120);
+/// How long listing a repository's branches and tags may take.
+const LIST_TIME: Duration = Duration::from_secs(30);
 /// How often a clone's size is checked while it runs.
 const CHECK_EVERY: Duration = Duration::from_millis(200);
 /// The most of git's errors that are kept, in bytes.
@@ -240,6 +242,147 @@ pub fn source(given: &str, own_hosts: &[String]) -> Result<Source, String> {
     }
 }
 
+/// A file's or a folder's page within a repository on GitHub or GitLab, as
+/// `github.com/owner/repo/blob/main/src/lib.rs` or `gitlab.com/group/project/-/tree/v1/docs`,
+/// or on one of the user's own hosts as GitLab writes them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RepoPage {
+    /// the repository's own address, as `https://github.com/owner/repo`
+    pub repo: String,
+    /// a file's page (`blob`), not a folder's (`tree`)
+    pub file: bool,
+    /// the branch, tag or commit in the address. A name with a slash in it (`release/1.0`)
+    /// can't be told from the path that follows: its first part is taken.
+    pub reference: String,
+    /// the file's or folder's path in the repository, as the address has it; empty for its top
+    pub path: String,
+    /// GitHub, GitLab or the user's own host, with its port when the address has one
+    host: String,
+    /// the repository's path there, as `owner/repo`
+    repo_path: String,
+}
+
+impl RepoPage {
+    /// The address of the file itself, rather than its page: GitHub's on
+    /// raw.githubusercontent.com, GitLab's at `/-/raw/`. None for a folder.
+    pub fn raw(&self) -> Option<String> {
+        let RepoPage {
+            repo_path,
+            reference,
+            path,
+            ..
+        } = self;
+        if !self.file || path.is_empty() {
+            return None;
+        }
+        Some(if self.host == "github.com" {
+            format!("https://raw.githubusercontent.com/{repo_path}/{reference}/{path}")
+        } else {
+            format!("https://{}/{repo_path}/-/raw/{reference}/{path}", self.host)
+        })
+    }
+
+    /// The page with its branch or tag told from the path that follows by the repository's
+    /// own `refs`: the longest of the address's parts that is one, as `release/1.0` in
+    /// `blob/release/1.0/README.md`. None when none of them is.
+    pub fn with_refs(&self, refs: &[String]) -> Option<RepoPage> {
+        let parts: Vec<&str> = std::iter::once(self.reference.as_str())
+            .chain(self.path.split('/').filter(|p| !p.is_empty()))
+            .collect();
+        (1..=parts.len()).rev().find_map(|taken| {
+            let name = parts[..taken].join("/");
+            refs.contains(&name).then(|| RepoPage {
+                reference: name,
+                path: parts[taken..].join("/"),
+                ..self.clone()
+            })
+        })
+    }
+
+    /// The path in the repository as its folders have it, not as an address has it.
+    pub fn file_path(&self) -> String {
+        percent_encoding::percent_decode_str(&self.path)
+            .decode_utf8_lossy()
+            .into_owned()
+    }
+}
+
+/// The page within a repository an address is, if it is one: a file's (`blob`) or a folder's
+/// (`tree`), on GitHub or GitLab, or on one of the user's `own_hosts` as GitLab writes them
+/// (`/-/blob/`). Its query and fragment (`?plain=1`, `#L10`) are left out.
+pub fn repo_page(given: &str, own_hosts: &[String]) -> Option<RepoPage> {
+    let url = Url::parse(given.trim()).ok()?;
+    if url.scheme() != "https" {
+        return None;
+    }
+    let named = url.host()?;
+    let host = match url.port() {
+        Some(port) => format!("{named}:{port}"),
+        None => named.to_string(),
+    };
+    let known = HOSTS.contains(&host.as_str());
+    if !known
+        && !own(
+            &named,
+            url.port_or_known_default().unwrap_or(443),
+            own_hosts,
+        )
+    {
+        return None;
+    }
+    let segments: Vec<&str> = url.path_segments()?.filter(|s| !s.is_empty()).collect();
+    let (repo, rest) = if host == "github.com" {
+        (segments.get(..2)?, segments.get(2..)?)
+    } else {
+        let dash = segments.iter().position(|s| *s == "-")?;
+        (segments.get(..dash)?, segments.get(dash + 1..)?)
+    };
+    let [kind, reference, path @ ..] = rest else {
+        return None;
+    };
+    let file = match *kind {
+        "blob" => true,
+        "tree" => false,
+        _ => return None,
+    };
+    // GitHub's and GitLab's are owner/repo at least; the user's own may be a name alone
+    if repo.len() < if known { 2 } else { 1 } {
+        return None;
+    }
+    let repo_path = repo.join("/");
+    Some(RepoPage {
+        repo: format!("https://{host}/{repo_path}"),
+        file,
+        reference: (*reference).to_owned(),
+        path: path.join("/"),
+        host,
+        repo_path,
+    })
+}
+
+/// Whether a repository at `given` may be cloned from its host: GitHub, GitLab, or one of the
+/// user's `own_hosts`. `git@github.com:owner/repo` is on GitHub too.
+pub fn host_allowed(given: &str, own_hosts: &[String]) -> bool {
+    let given = given.trim();
+    let full = if given.contains("://") {
+        given.to_owned()
+    } else if let Some((user_host, _)) = given.split_once(':')
+        && let Some((_, host)) = user_host.split_once('@')
+    {
+        format!("https://{host}")
+    } else {
+        format!("https://{given}")
+    };
+    let Ok(url) = Url::parse(&full) else {
+        return false;
+    };
+    match url.host() {
+        Some(Host::Domain(domain)) if HOSTS.contains(&domain) => true,
+        Some(host) => own(&host, url.port_or_known_default().unwrap_or(443), own_hosts),
+        None => false,
+    }
+}
+
 /// A repository's folder name, from the last part of its path: letters, digits and `-_.`, not
 /// hidden.
 fn folder_name(path: &str) -> String {
@@ -261,6 +404,22 @@ fn folder_name(path: &str) -> String {
     } else {
         clean.to_owned()
     }
+}
+
+/// Where in a repository a clone is of.
+#[derive(Debug, Clone, PartialEq)]
+pub enum At {
+    /// its default branch
+    Default,
+    /// a branch or a tag
+    Named(String),
+    /// a commit, by its whole hash, as an address that is a permalink names it
+    Commit(String),
+}
+
+/// Whether `reference` is a commit's whole hash, SHA-1's or SHA-256's.
+pub fn is_commit(reference: &str) -> bool {
+    matches!(reference.len(), 40 | 64) && reference.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// A branch or tag as git may be given it, or why not.
@@ -320,6 +479,18 @@ impl Repos {
         repos
     }
 
+    /// Where a conversation's repository `name` is kept, with `path` in it: None when the
+    /// path would lead out of it.
+    pub fn path_in(&self, conversation: &str, name: &str, path: &str) -> Option<PathBuf> {
+        let inside = Path::new(path)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+        let plain = !name.is_empty() && !name.starts_with('.') && !name.contains('/');
+        (inside && plain)
+            .then(|| self.folder(conversation))?
+            .map(|f| f.join(name).join(path))
+    }
+
     /// Gives conversation `to` the repositories of `from`, as a fork of it: each file a hard
     /// link to its original, so a copy costs little. What `to` had goes. Each repository is
     /// made beside its place and moved there once whole: one that couldn't be is left out, as
@@ -373,14 +544,43 @@ impl Repos {
         }
     }
 
-    /// Clones `source` at `reference` (its default branch when none) into the conversation's
-    /// folder: in place of the one cloned from the same URL before, if any. That stays if this
-    /// clone fails.
+    /// The branches and tags of the repository at `source`, as git lists them.
+    pub async fn refs(&self, source: &Source) -> Result<Vec<String>, String> {
+        let home = self.root.join(".home");
+        tokio::fs::create_dir_all(&home)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut command = self.git_for(source, &home);
+        command
+            .args(["ls-remote", "--refs", "--quiet", "--"])
+            .arg(&source.url)
+            .stdout(Stdio::piped());
+        let listed = tokio::time::timeout(LIST_TIME, command.output())
+            .await
+            .map_err(|_| "git took too long to list its branches".to_owned())?
+            .map_err(|e| format!("Couldn't start git: {e}"))?;
+        if !listed.status.success() {
+            return Err("git couldn't list its branches".to_owned());
+        }
+        Ok(String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .filter_map(|line| line.split('\t').nth(1))
+            .filter_map(|name| {
+                name.strip_prefix("refs/heads/")
+                    .or_else(|| name.strip_prefix("refs/tags/"))
+            })
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// Clones `source` `at` its default branch, a branch or tag, or a commit, into the
+    /// conversation's folder: in place of the one cloned from the same URL before, if any. That
+    /// stays if this clone fails.
     pub async fn clone(
         &self,
         conversation: &str,
         source: &Source,
-        reference: Option<&str>,
+        at: &At,
     ) -> Result<Cloned, String> {
         let folder = self
             .folder(conversation)
@@ -401,55 +601,7 @@ impl Repos {
             .map_err(|e| format!("Couldn't make a folder for the repository: {e}"))?
         };
         let staging = Staging(folder.join(format!("{CLONING}{name}")));
-
-        let mut command = self.git(&home);
-        if let (Some(ca), true) = (&self.ca, source.own_host) {
-            command
-                .arg("-c")
-                .arg(format!("http.sslCAInfo={}", ca.display()));
-        }
-        command
-            .args([
-                "clone",
-                "--depth=1",
-                "--single-branch",
-                "--no-tags",
-                "--quiet",
-            ])
-            .args(reference.map(|r| format!("--branch={r}")))
-            .arg("--")
-            .arg(&source.url)
-            .arg(&staging.0)
-            .stderr(Stdio::piped());
-        let mut child = command
-            .spawn()
-            .map_err(|e| format!("Couldn't start git: {e}"))?;
-        // git starts helpers of its own (git-remote-https, index-pack): stopping the clone stops
-        // them all, as when the user stops the turn
-        let mut group = Group(child.id());
-        let errors = tokio::spawn(read_at_most(child.stderr.take().expect("piped"), MAX_ERROR));
-        let started = Instant::now();
-        let status = loop {
-            tokio::select! {
-                status = child.wait() => break status.map_err(|e| e.to_string())?,
-                () = tokio::time::sleep(CHECK_EVERY) => {}
-            }
-            if started.elapsed() > TIME_LIMIT {
-                return Err(format!(
-                    "The clone took more than {} seconds, and was stopped.",
-                    TIME_LIMIT.as_secs()
-                ));
-            }
-            if size_of(&staging.0).await > self.most {
-                return Err(self.too_large());
-            }
-        };
-        // it ended, and its helpers with it
-        group.0 = None;
-        let errors = errors.await.unwrap_or_default();
-        if !status.success() {
-            return Err(git_failed(&String::from_utf8_lossy(&errors)));
-        }
+        self.fetch_into(&staging.0, source, at, &home).await?;
         let size = size_of(&staging.0).await;
         if size > self.most {
             return Err(self.too_large());
@@ -487,6 +639,128 @@ impl Repos {
             size,
             top,
         })
+    }
+
+    /// Fetches `source` `at` its default branch, a branch or tag, or a commit, into `staging`,
+    /// within the time and size a clone may take.
+    async fn fetch_into(
+        &self,
+        staging: &Path,
+        source: &Source,
+        at: &At,
+        home: &Path,
+    ) -> Result<(), String> {
+        let started = Instant::now();
+        if let At::Commit(commit) = at {
+            // a clone takes branches and tags alone: a commit is fetched on its own
+            let mut init = self.git(home);
+            init.args(["init", "--quiet", "--"]).arg(staging);
+            let mut remote = self.git(home);
+            remote
+                .arg("-C")
+                .arg(staging)
+                .args(["remote", "add", "origin"])
+                .arg(&source.url);
+            for mut command in [init, remote] {
+                let done = command.status().await;
+                if !done.is_ok_and(|status| status.success()) {
+                    return Err("Couldn't make a folder for the repository.".to_owned());
+                }
+            }
+            let mut fetch = self.git_for(source, home);
+            fetch.arg("-C").arg(staging).args([
+                "fetch",
+                "--depth=1",
+                "--no-tags",
+                "--quiet",
+                "origin",
+                commit,
+            ]);
+            self.watched(fetch, staging, started).await?;
+            let mut checkout = self.git(home);
+            checkout
+                .arg("-C")
+                .arg(staging)
+                .args(["checkout", "--quiet", "--detach", "FETCH_HEAD"]);
+            self.watched(checkout, staging, started).await?;
+        } else {
+            let mut command = self.git_for(source, home);
+            command
+                .args([
+                    "clone",
+                    "--depth=1",
+                    "--single-branch",
+                    "--no-tags",
+                    "--quiet",
+                ])
+                .args(match at {
+                    At::Named(name) => Some(format!("--branch={name}")),
+                    _ => None,
+                })
+                .arg("--")
+                .arg(&source.url)
+                .arg(staging);
+            self.watched(command, staging, started).await?;
+        }
+        Ok(())
+    }
+
+    /// Runs git, for a clone being made in `staging`: stopped, and the clone given up, when it
+    /// passes the time a clone may take since it `started`, or the size it may be.
+    async fn watched(
+        &self,
+        mut command: Command,
+        staging: &Path,
+        started: Instant,
+    ) -> Result<(), String> {
+        command.stderr(Stdio::piped());
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("Couldn't start git: {e}"))?;
+        // git starts helpers of its own (git-remote-https, index-pack): stopping the clone stops
+        // them all, as when the user stops the turn
+        let mut group = Group(child.id());
+        let errors = tokio::spawn(read_at_most(child.stderr.take().expect("piped"), MAX_ERROR));
+        let status = loop {
+            tokio::select! {
+                status = child.wait() => break status.map_err(|e| e.to_string())?,
+                () = tokio::time::sleep(CHECK_EVERY) => {}
+            }
+            if started.elapsed() > TIME_LIMIT {
+                return Err(format!(
+                    "The clone took more than {} seconds, and was stopped.",
+                    TIME_LIMIT.as_secs()
+                ));
+            }
+            if size_of(staging).await > self.most {
+                return Err(self.too_large());
+            }
+        };
+        // it ended, and its helpers with it
+        group.0 = None;
+        let errors = errors.await.unwrap_or_default();
+        if status.success() {
+            Ok(())
+        } else {
+            Err(git_failed(&String::from_utf8_lossy(&errors)))
+        }
+    }
+
+    /// Git as [`Repos::git`], trusting the certificate of the user's own hosts for a
+    /// repository on one.
+    fn git_for(&self, source: &Source, home: &Path) -> Command {
+        let mut command = self.git(home);
+        if let (Some(ca), true) = (&self.ca, source.own_host) {
+            command
+                .arg("-c")
+                .arg(format!("http.sslCAInfo={}", ca.display()));
+        }
+        command
+    }
+
+    /// Whether `why` a clone failed is that the repository is too large.
+    pub fn is_too_large(&self, why: &str) -> bool {
+        why == self.too_large()
     }
 
     fn too_large(&self) -> String {
@@ -659,6 +933,99 @@ impl Drop for Group {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_s_page_on_github_or_gitlab_gives_its_own_address() {
+        let page = repo_page(
+            "https://github.com/nvkelso/natural-earth/blob/master/geojson/a%20b.json?plain=1#L3",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(page.repo, "https://github.com/nvkelso/natural-earth");
+        assert!(page.file);
+        assert_eq!(page.reference, "master");
+        assert_eq!(page.file_path(), "geojson/a b.json");
+        assert_eq!(
+            page.raw().unwrap(),
+            "https://raw.githubusercontent.com/nvkelso/natural-earth/master/geojson/a%20b.json"
+        );
+        let gitlab = repo_page(
+            "https://gitlab.com/group/sub/project/-/blob/v1/README.md",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(gitlab.repo, "https://gitlab.com/group/sub/project");
+        assert_eq!(
+            gitlab.raw().unwrap(),
+            "https://gitlab.com/group/sub/project/-/raw/v1/README.md"
+        );
+        // a folder's page names a place, not a file to fetch
+        let folder = repo_page("https://github.com/rust-lang/cargo/tree/master/src", &[]).unwrap();
+        assert!(!folder.file);
+        assert_eq!(
+            (folder.reference.as_str(), folder.path.as_str()),
+            ("master", "src")
+        );
+        assert_eq!(folder.raw(), None);
+        for not_a_page in [
+            "https://github.com/rust-lang/cargo",
+            "https://github.com/rust-lang/cargo/issues/1",
+            "https://raw.githubusercontent.com/a/b/main/c",
+            "http://github.com/a/b/blob/main/c",
+            "https://example.com/a/b/blob/main/c",
+        ] {
+            assert_eq!(repo_page(not_a_page, &[]), None, "{not_a_page}");
+        }
+    }
+
+    #[test]
+    fn a_page_on_the_user_s_own_host_is_read_as_gitlab_writes_it() {
+        let own = ["git.home.arpa:3000".to_owned()];
+        let page = repo_page("https://git.home.arpa:3000/me/tools/-/blob/main/a.py", &own).unwrap();
+        assert_eq!(page.repo, "https://git.home.arpa:3000/me/tools");
+        assert_eq!(
+            page.raw().unwrap(),
+            "https://git.home.arpa:3000/me/tools/-/raw/main/a.py"
+        );
+        assert_eq!(
+            repo_page("https://git.home.arpa:3000/me/tools/-/blob/main/a.py", &[]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_branch_with_a_slash_is_told_from_the_path_by_the_repository_s_branches() {
+        let page = repo_page("https://github.com/a/b/blob/release/1.0/docs/x.md", &[]).unwrap();
+        assert_eq!(
+            (page.reference.as_str(), page.path.as_str()),
+            ("release", "1.0/docs/x.md")
+        );
+        let refs = [
+            "main".to_owned(),
+            "release/1.0".to_owned(),
+            "release".to_owned(),
+        ];
+        let told = page.with_refs(&refs).unwrap();
+        assert_eq!(
+            (told.reference.as_str(), told.path.as_str()),
+            ("release/1.0", "docs/x.md")
+        );
+        assert_eq!(page.with_refs(&["main".to_owned()]), None);
+        assert!(is_commit("0778620dee27302aa0b0eb6bae676087f79ce851"));
+        assert!(!is_commit("0778620") && !is_commit("main"));
+    }
+
+    #[test]
+    fn a_host_is_one_to_clone_from_or_not() {
+        let own = ["git.home.arpa".to_owned()];
+        assert!(host_allowed("https://github.com/a/b", &own));
+        assert!(host_allowed("gitlab.com/a/b", &own));
+        assert!(host_allowed("https://git.home.arpa/me/x", &own));
+        assert!(!host_allowed("https://codeberg.org/a/b", &own));
+        assert!(!host_allowed("", &own));
+        assert!(host_allowed("git@github.com:a/b.git", &own));
+        assert!(!host_allowed("git@codeberg.org:a/b.git", &own));
+    }
 
     #[test]
     fn github_and_gitlab_urls_name_the_repository() {

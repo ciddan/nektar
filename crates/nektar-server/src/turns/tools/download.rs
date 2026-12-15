@@ -10,9 +10,10 @@ use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use url::Url;
 
-use super::Call;
 use super::code::{Coding, Written, slot_pictures};
+use super::{Call, Offered};
 use crate::App;
+use crate::repos;
 use crate::sandbox::{mime_for, safe_name, unique_name};
 use crate::store::plain_mime;
 use crate::turns::reply::Reply;
@@ -76,7 +77,9 @@ impl Default for DownloadLimits {
 
 /// Downloads the file a call names, with a step in the reply for it, and gives it to the code
 /// that runs after it. Answers what the model is given: where the code finds it, its type and
-/// size.
+/// size, and what's left of the answer's downloads. A file's page on GitHub or GitLab is
+/// fetched from the file's own address. A refusal names what can do instead, among the tools
+/// `offered`.
 pub(super) async fn download_file(
     app: &Arc<App>,
     call: &Call,
@@ -85,6 +88,7 @@ pub(super) async fn download_file(
     // the pictures a workflow may be handed, where the conversation runs workflows: a picture
     // downloaded joins them
     pictures: Option<&mut Vec<Picture>>,
+    offered: Offered,
 ) -> String {
     let limits = coding.sandboxed.limits.downloads;
     let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
@@ -93,15 +97,14 @@ pub(super) async fn download_file(
         .as_str()
         .map(str::trim)
         .filter(|n| !n.is_empty());
+    // a file's page in a repository: the file itself is at another address
+    let raw = repos::repo_page(url, &[]).and_then(|page| page.raw());
+    let fetched_from = raw.as_deref().unwrap_or(url);
     // a link that can't be fetched is refused before anything is asked of the network, and
     // doesn't count
     let fetchable = Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
-    if fetchable {
-        if coding.downloads >= limits.count {
-            return "Download limit reached for this answer: go on with the files you have."
-                .to_owned();
-        }
-        coding.downloads += 1;
+    if fetchable && let Some(refused) = used_up(coding, limits.count) {
+        return refused;
     }
     let mut step = DownloadStep {
         url: url.to_owned(),
@@ -116,13 +119,25 @@ pub(super) async fn download_file(
     };
     let at = reply.add_step(Step::Download(&step));
 
+    // a link refused before any request (not public, a password in it) counts as neither
+    let mut asked = fetchable;
+    // the next step after a refusal, for this answer alone: the step keeps the reason
+    let mut next = String::new();
     let fetched = if fetchable {
         let folder = app.store.incoming().to_owned();
         app.web
-            .download(url, &folder, limits.bytes(), limits.duration())
+            .download(fetched_from, &folder, limits.bytes(), limits.duration())
             .await
             .map_err(|error| match error {
-                WebError::BadRequest(why) | WebError::Failed(why) => why,
+                WebError::Missing(why) => {
+                    next = no_file_there(offered);
+                    format!("{why}: there is no file at that address.")
+                }
+                WebError::BadRequest(why) => {
+                    asked = false;
+                    why
+                }
+                WebError::Failed(why) => why,
             })
     } else {
         Err("http and https links only".to_owned())
@@ -131,6 +146,13 @@ pub(super) async fn download_file(
         Ok(downloaded) => keep(app, reply, given, downloaded).await,
         Err(why) => Err(why),
     };
+    if asked {
+        match kept {
+            Ok(_) => coding.downloads += 1,
+            Err(_) => coding.failed_downloads += 1,
+        }
+    }
+    let left = downloads_left(coding, limits.count);
     let answer = match kept {
         Ok(file) => {
             let name = coding.add_original(&file.name, &file.hash, file.path.clone());
@@ -143,7 +165,16 @@ pub(super) async fn download_file(
                 !slot_pictures(pictures, &[written]).is_empty()
             });
             let path = format!("/work/in/{name}");
-            let answer = download_answer(&file, &path, slotted);
+            let mut answer = download_answer(&file, &path, slotted);
+            if raw.is_some() {
+                answer.push_str(&format!(
+                    "\n\n{url} is the file's page: the file was fetched from its own address, \
+                     {fetched_from}."
+                ));
+            }
+            if file.mime == "text/html" && offered.web {
+                answer.push_str("\n\nIt's a web page: open reads a page's text and links.");
+            }
             step.state = State::Ok;
             step.final_url = Some(file.url);
             step.name = Some(file.name);
@@ -151,10 +182,10 @@ pub(super) async fn download_file(
             step.size = Some(file.size);
             step.hash = Some(file.hash);
             step.path = Some(path);
-            answer
+            format!("{answer}\n\n{left}")
         }
         Err(why) => {
-            let answer = format!("Error: {why}");
+            let answer = format!("Error: {why}{next}\n\n{left}");
             step.state = State::Err;
             step.err = Some(why);
             answer
@@ -163,6 +194,47 @@ pub(super) async fn download_file(
     reply.set_step(at, Step::Download(&step));
     reply.save().await;
     answer
+}
+
+/// Why the answer may download no more, when it may not: its downloads, or its failures, are
+/// used up.
+fn used_up(coding: &Coding, count: usize) -> Option<String> {
+    if coding.downloads >= count {
+        Some("Download limit reached for this answer: go on with the files you have.".to_owned())
+    } else if coding.failed_downloads >= count {
+        Some(
+            "Download limit reached for this answer, as many downloads as may fail have failed: \
+             go on with the files you have."
+                .to_owned(),
+        )
+    } else {
+        None
+    }
+}
+
+/// What's left of the answer's downloads: those that may be fetched, and those that may fail;
+/// none, once either is used up.
+fn downloads_left(coding: &Coding, count: usize) -> String {
+    if used_up(coding, count).is_some() {
+        return "No downloads left in this answer.".to_owned();
+    }
+    format!(
+        "{} of {count} downloads left in this answer; {} more may fail.",
+        count - coding.downloads,
+        count - coding.failed_downloads,
+    )
+}
+
+/// What to do when there's no file at an address: not guess another, but find the address
+/// where it's given, with the tools `offered` (web: a round of searches and pages left).
+fn no_file_there(offered: Offered) -> String {
+    if offered.web {
+        " Don't guess another path: find the file's address with search, or open the page that \
+         links to it and take the address from its links."
+            .to_owned()
+    } else {
+        " Don't guess another path: ask the user for the file's address.".to_owned()
+    }
 }
 
 /// A file downloaded and kept.
@@ -263,7 +335,7 @@ fn download_answer(file: &Kept, path: &str, slotted: bool) -> String {
 /// A file's name: the one the model `given`, else the one the server's Content-Disposition
 /// gives, else the last part of the URL's path; each made safe for `/work/in`, and cut, in
 /// bytes, before its extension ([`safe_name`]).
-fn name_from(given: Option<&str>, disposition: &str, url: &str) -> String {
+pub(super) fn name_from(given: Option<&str>, disposition: &str, url: &str) -> String {
     let from_path = || {
         let url = Url::parse(url).ok()?;
         let last = url.path_segments()?.rfind(|part| !part.is_empty())?;
@@ -372,7 +444,7 @@ fn fits(claimed: &str, head: &[u8], sniffed: Option<&str>) -> bool {
 /// A file's type: the one its first bytes say, when they say one; else the one the server's
 /// Content-Type says, else the one its `name` says, when the bytes don't contradict it; else
 /// just bytes. So a server's error page sent as a picture isn't kept as a picture.
-fn file_type(content_type: &str, name: &str, head: &[u8]) -> &'static str {
+pub(super) fn file_type(content_type: &str, name: &str, head: &[u8]) -> &'static str {
     let sniffed = sniffed(head);
     if let Some(found) = sniffed.filter(|s| *s != "application/zip") {
         return found;
@@ -610,5 +682,20 @@ mod tests {
              a picture."
         );
         assert!(!download_answer(&file, "/work/in/map.png", false).contains("generate_image"));
+    }
+
+    #[test]
+    fn a_file_not_there_is_looked_for_with_the_tools_the_answer_has() {
+        let web = |web| Offered { web, code: true };
+        let with_web = no_file_there(web(true));
+        assert!(
+            with_web.contains("search") && with_web.contains("open"),
+            "{with_web}"
+        );
+        let without = no_file_there(web(false));
+        assert_eq!(
+            without,
+            " Don't guess another path: ask the user for the file's address."
+        );
     }
 }

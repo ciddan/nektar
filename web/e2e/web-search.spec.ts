@@ -1,7 +1,14 @@
 // Web search in the chat: the model searches, and the reply lists each search it made. A search
 // that fails keeps its query, with the reason on the line below.
 import { expect, test } from './fixtures'
-import { TEXT_MODEL, chooseModel, lastReply, send } from './helpers'
+import {
+  TEXT_MODEL,
+  chooseModel,
+  lastReply,
+  openConversation,
+  seedConversations,
+  send,
+} from './helpers'
 
 const QUERY = 'Ottawa Senators schedule December 2026 and the top scorer this season'
 const REFUSED =
@@ -33,7 +40,9 @@ test('a failed search shows its query and why, and the model is told', async ({
   // the model reads why, and answers without it
   await expect(lastReply(page).locator('.md')).toContainText('Hello there!')
   const result = flm.last.messages.find((m) => m.role === 'tool')
-  expect(result?.content).toBe('Error: ' + REFUSED)
+  expect(result?.content).toBe(
+    'Error: ' + REFUSED + '\n\n2 of 3 rounds of searches and pages left in this answer.',
+  )
   expect(flm.searches).toEqual([QUERY])
 })
 
@@ -97,4 +106,41 @@ test('with DuckDuckGo turned off and no SearXNG, web search is off', async ({ pa
   await page.goto(app)
   await page.getByTitle('Options').click()
   await expect(page.getByRole('button', { name: /Web search/ })).toHaveCount(0)
+})
+
+test('a file opened that isn’t text shows what it is, not an error', async ({ page, app }) => {
+  const url = 'https://stats.example.com/files/all.zip'
+  await seedConversations(app, [
+    {
+      id: 'archive',
+      title: 'Archive',
+      created: 1,
+      messages: [
+        { role: 'user', content: 'What is in the archive?' },
+        {
+          role: 'assistant',
+          content: 'It is a zip file; I can download it for code to read.',
+          steps: [
+            {
+              kind: 'open',
+              q: '',
+              url,
+              state: 'ok',
+              results: [],
+              mime: 'application/zip',
+              size: 2_300_000,
+            },
+          ],
+        },
+      ],
+    },
+  ])
+  await page.goto(app)
+  await openConversation(page, 'Archive')
+
+  const step = lastReply(page).locator('.wstep')
+  await expect(step).toHaveClass(/is-ok/)
+  await expect(step.locator('span')).toHaveText('Opens all.zip, a file')
+  await expect(step.locator('b')).toHaveAttribute('title', url)
+  await expect(step.locator('small')).toHaveText('application/zip, 2.2 MB')
 })
