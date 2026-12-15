@@ -13430,3 +13430,148 @@ async fn a_lora_a_document_is_anchored_on_points_the_model_at_it_and_a_slot_take
     assert_eq!(uploads.len(), 2);
     assert_eq!(uploads[0].2, picture);
 }
+
+/// Saves a skill through the page's route.
+async fn save_skill(nektar: &Nektar, id: &str, skill: Value) {
+    let path = format!("/store/skills/{id}");
+    let saved = call(nektar, "PUT", &path, Some(skill), &PAGE).await;
+    assert_eq!(saved.status, 204, "{}", saved.text());
+}
+
+#[tokio::test]
+async fn the_model_proposes_documents_its_skills_describe_and_nothing_changes_until_approved() {
+    let nektar = nektar_with(Options::default()).await;
+    save_skill(
+        &nektar,
+        "recipes",
+        json!({"name": "Recipes", "description": "cooking", "text": "A recipe has steps.",
+               "updated": 1, "document_type": "recipe"}),
+    )
+    .await;
+    save_skill(
+        &nektar,
+        "bibles",
+        json!({"name": "Bibles", "description": "characters", "text": "A bible has a look.",
+               "updated": 2, "document_type": "character_bible", "manual": true}),
+    )
+    .await;
+    // a type has one skill
+    let taken = call(
+        &nektar,
+        "PUT",
+        "/store/skills/other",
+        Some(
+            json!({"name": "Other", "description": "", "text": "x", "updated": 3,
+                    "document_type": "recipe"}),
+        ),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(taken.status, 400, "{}", taken.text());
+
+    let flm = &nektar.flm;
+    let quiche = json!({"document_type": "recipe", "topic": "Quiche",
+        "document": {"serves": 4, "steps": ["bake"]}, "why": "you described it"});
+    flm.call_tool("propose_document", quiche.clone());
+    flm.call_tool("use_skill", json!({"name": "Recipes"}));
+    flm.call_tool("propose_document", quiche);
+    flm.call_tool(
+        "propose_document",
+        json!({"document_type": "character_bible", "topic": "Jenny",
+               "document": {}, "why": "x"}),
+    );
+    turn_with_calls(&nektar).await;
+
+    let sent = last_with_tools(&nektar);
+    let tools = sent["tools"].to_string();
+    assert!(
+        tools.contains("\"name\":\"propose_document\"") && tools.contains("[\"recipe\"]"),
+        "only the type a skill it can load describes: {tools}"
+    );
+    assert!(
+        !tools.contains("Bibles"),
+        "a manual skill isn't offered: {tools}"
+    );
+    let system = sent["messages"][0]["content"].as_str().unwrap();
+    assert!(
+        system.contains("- Recipes: cooking (it describes the documents of type recipe"),
+        "{system}"
+    );
+    assert!(!system.contains("Bibles"), "{system}");
+    let answers = tool_answers(&nektar);
+    assert!(
+        answers[0].contains("load the skill \"Recipes\" with use_skill first"),
+        "{}",
+        answers[0]
+    );
+    assert!(
+        answers[2]
+            .starts_with("Proposed a new recipe \"Quiche\". It waits for the user's approval"),
+        "{}",
+        answers[2]
+    );
+    assert!(
+        answers[3].contains("no skill describes documents of type \"character_bible\""),
+        "{}",
+        answers[3]
+    );
+
+    // nothing changed: the proposal waits
+    let documents = call(&nektar, "GET", "/store/documents", None, &PAGE).await;
+    assert_eq!(documents.json(), json!([]));
+    let pending = call(&nektar, "GET", "/store/proposals", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(pending.as_array().unwrap().len(), 1);
+    let id = pending[0]["id"].as_str().unwrap().to_owned();
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+    let step = reply["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["kind"] == "proposal" && s["state"] == "ok")
+        .unwrap();
+    assert_eq!(step["proposal"], id.as_str());
+    assert_eq!(step["new"], true);
+
+    let approve = format!("/store/proposals/{id}/approve");
+    let approved = call(&nektar, "POST", &approve, Some(json!({})), &PAGE).await;
+    assert_eq!(approved.status, 200, "{}", approved.text());
+    let approved = approved.json();
+    assert_eq!(approved["proposal"]["state"], "approved");
+    assert_eq!(approved["document"]["document"]["serves"], 4);
+    let again = call(&nektar, "POST", &approve, Some(json!({})), &PAGE).await;
+    assert_eq!(again.status, 400);
+
+    // the next question tells the model, once; the proposal is sent again as it was answered
+    let mut next = question("q2", Some("r1"), "And now?");
+    next["created"] = json!(i64::MAX / 2);
+    let start = turn_request(
+        "chat",
+        next,
+        "r2",
+        json!({"model": "qwen3.6-hauhau:35b-a3b", "web": false}),
+    );
+    whole_turn(&nektar, start).await;
+    let sent = nektar.flm.requests().into_iter().last().unwrap();
+    let messages = sent["messages"].as_array().unwrap();
+    let asked = messages.last().unwrap()["content"].to_string();
+    assert!(
+        asked.contains(
+            "(Nektar: since your last answer, the user approved your proposal of the recipe \
+             \\\"Quiche\\\": it is version 1 now.)"
+        ),
+        "{asked}"
+    );
+    let replayed: Vec<&Value> = messages
+        .iter()
+        .filter(|m| m["name"] == "propose_document")
+        .collect();
+    assert_eq!(replayed.len(), 1, "the one proposed: {messages:?}");
+    assert!(
+        replayed[0]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("Proposed a new recipe \"Quiche\".")
+    );
+}

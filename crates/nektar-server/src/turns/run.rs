@@ -25,7 +25,7 @@ use super::room::{
 use super::steps::{CompactStep, Compaction, State, Step};
 use super::summary::{self, Summarize};
 use super::title::{self, Naming};
-use super::tools::{Call, Picturing, Sandboxed, Tools};
+use super::tools::{Call, Picturing, Sandboxed, Tools, settled_notes};
 use super::{End, Kind, Phase, Turn, TurnEvent, TurnSettings};
 use crate::App;
 use crate::chat::{Load, Own};
@@ -205,7 +205,7 @@ async fn sent_history(app: &Arc<App>, history: History<'_>, in_paths: &InPaths) 
     let end = branch.len();
     // (the reply going on is sent as it is)
     let going_on = |k: usize| cont && from + k == end - 1;
-    let shown: Vec<Message> = branch[from..]
+    let mut shown: Vec<Message> = branch[from..]
         .iter()
         .enumerate()
         .filter(|(k, m)| {
@@ -213,12 +213,51 @@ async fn sent_history(app: &Arc<App>, history: History<'_>, in_paths: &InPaths) 
         })
         .map(|(_, m)| m.clone())
         .collect();
+    tell_settled(app, &mut shown).await;
     let sizes = picture_sizes(app, &shown).await;
     let mut messages = api_messages(&shown, from, pictures, in_paths, &sizes);
     if !tool_system.is_empty() {
         messages.insert(0, json!({"role": "system", "content": tool_system}));
     }
     with_system_prompt(messages, &system_text(prompt, branch, from))
+}
+
+/// Ends each question with a note of the model's proposals the user approved or rejected since
+/// the question before it (see `tools::settled_notes`).
+async fn tell_settled(app: &Arc<App>, messages: &mut [Message]) {
+    let ids: Vec<String> = messages
+        .iter()
+        .filter(|m| m.role == Role::Assistant)
+        .flat_map(|m| {
+            m.body
+                .get("steps")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        })
+        .filter(|s| s["kind"] == "proposal")
+        .filter_map(|s| s["proposal"].as_str().map(str::to_owned))
+        .collect();
+    if ids.is_empty() {
+        return;
+    }
+    let settled = match app
+        .store
+        .run(move |store| store.settled_proposals(&ids))
+        .await
+    {
+        Ok(settled) => settled,
+        Err(error) => {
+            eprintln!("nektar: the proposals couldn't be read: {error}");
+            return;
+        }
+    };
+    let notes = settled_notes(messages, &settled);
+    for (message, note) in messages.iter_mut().zip(notes) {
+        if let Some(note) = note {
+            message.content = format!("{}\n\n{note}", message.content);
+        }
+    }
 }
 
 /// The sizes of the pictures in `messages`, for the model to know how large each is.

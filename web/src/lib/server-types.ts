@@ -305,6 +305,41 @@ found?: number,
 chars?: number, };
 
 /**
+ * A change the model proposed to one of the user's documents, or a new one
+ * (turns/tools/proposals.rs). The proposal itself, and whether the user approved it, is in the
+ * store: the step names it.
+ */
+export type ProposalStep = { 
+/**
+ * the proposal's id; none when it was refused
+ */
+proposal?: string, document_type: string, topic: string, 
+/**
+ * a new document, not a change to one
+ */
+new: boolean, 
+/**
+ * the model's reason, in a line
+ */
+why: string, 
+/**
+ * the keys it sets or removes, as `$.prompting.tags`: the first of them
+ */
+changes: Array<string>, 
+/**
+ * how many more keys it sets or removes than `changes` lists
+ */
+more_changes: number, 
+/**
+ * the files it adds, replaces or removes, by name
+ */
+files: Array<string>, 
+/**
+ * it took the place of an earlier proposal of the same document in the chat
+ */
+replaces: boolean, state: StepState, err?: string, };
+
+/**
  * Pictures the model made with a ComfyUI workflow a loaded skill carries.
  */
 export type ImageStep = { skill: string, file: string, 
@@ -464,7 +499,7 @@ err?: string, };
 /**
  * A step of a reply, as it is kept: one of the kinds below, which `kind` names.
  */
-export type Step = { "kind": "run" } & RunStep | { "kind": "clone" } & CloneStep | { "kind": "install" } & InstallStep | { "kind": "download" } & DownloadStep | { "kind": "read" } & ReadStep | { "kind": "document" } & DocumentStep | { "kind": "image" } & ImageStep | { "kind": "view" } & ViewStep | { "kind": "map" } & MapStep | { "kind": "compact" } & CompactStep | WebStep;
+export type Step = { "kind": "run" } & RunStep | { "kind": "clone" } & CloneStep | { "kind": "install" } & InstallStep | { "kind": "download" } & DownloadStep | { "kind": "read" } & ReadStep | { "kind": "document" } & DocumentStep | { "kind": "proposal" } & ProposalStep | { "kind": "image" } & ImageStep | { "kind": "view" } & ViewStep | { "kind": "map" } & MapStep | { "kind": "compact" } & CompactStep | WebStep;
 
 /**
  * Where one of a reply's rounds of tool calls ended: how much of the reply's reasoning and text

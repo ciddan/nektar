@@ -69,6 +69,8 @@ export interface Settings {
   documentFiles: number
   /** how large a document's file may be, in MB */
   documentFileMb: number
+  /** how many changes to documents the model may propose in one answer */
+  documentProposals: number
   /** the skills that come with Nektar the user turned off, by id: they can't be deleted */
   skillsOff: string[]
   /** a turn summarizes the older messages first when the context is too full */
@@ -111,6 +113,7 @@ export const DOCUMENTS_READ_CHARS = { default: 12_000, least: 1000, most: 100_00
 export const DOCUMENT_FILES = { default: 20, least: 1, most: 200 }
 /** as large as the page uploads a file */
 export const DOCUMENT_FILE_MB = { default: 16, least: 1, most: 100 }
+export const DOCUMENT_PROPOSALS = { default: 50, least: 1, most: 500 }
 
 /** A run's time as it's said: "5 minutes", "90 seconds" (sandbox::spoken on the server). */
 export function spokenTime(seconds: number) {
@@ -155,6 +158,7 @@ const DEFAULTS: Settings = {
   documentsReadChars: DOCUMENTS_READ_CHARS.default,
   documentFiles: DOCUMENT_FILES.default,
   documentFileMb: DOCUMENT_FILE_MB.default,
+  documentProposals: DOCUMENT_PROPOSALS.default,
   skillsOff: [],
   autoCompact: true,
   filesRail: false,
@@ -205,6 +209,7 @@ export async function loadSettings() {
     documentsReadChars: within(stored.documentsReadChars, DOCUMENTS_READ_CHARS),
     documentFiles: within(stored.documentFiles, DOCUMENT_FILES),
     documentFileMb: within(stored.documentFileMb, DOCUMENT_FILE_MB),
+    documentProposals: within(stored.documentProposals, DOCUMENT_PROPOSALS),
   })
   document.documentElement.dataset.theme = settings.theme
 }

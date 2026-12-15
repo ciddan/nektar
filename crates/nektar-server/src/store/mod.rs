@@ -15,6 +15,7 @@ mod documents;
 mod drafts;
 mod files;
 mod projects;
+mod proposals;
 mod queue;
 mod schema;
 mod skill_export;
@@ -33,14 +34,15 @@ use crate::num::millis;
 
 pub use self::attachments::plain_mime;
 pub use self::conversations::{Conversation, Message, Role, branch};
-#[cfg(test)]
-pub use self::documents::DocumentFile;
-pub use self::documents::{Anchored, Document, DocumentEdit, DocumentLimits, DocumentSummary};
+pub use self::documents::{
+    Anchored, Document, DocumentEdit, DocumentFile, DocumentLimits, DocumentSummary,
+};
 pub use self::drafts::Draft;
 pub use self::files::FileQuery;
 /// for the page's types (page_types.rs)
 #[cfg(test)]
 pub use self::files::{FileChat, FileCounts, FileFilter, FileOrigin, FilesPage, KeptFile};
+pub use self::proposals::{NewProposal, Proposal, changed_paths};
 pub use self::queue::Queued;
 pub use self::skills::{Skill, SkillFile};
 
@@ -48,6 +50,8 @@ pub use self::skills::{Skill, SkillFile};
 pub enum Error {
     Invalid(&'static str),
     Missing(&'static str),
+    /// a change that clashes with one made since, and says where
+    Conflict(String),
     Internal(Box<dyn std::error::Error + Send + Sync>),
 }
 
@@ -71,6 +75,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Invalid(message) | Self::Missing(message) => out.write_str(message),
+            Self::Conflict(message) => out.write_str(message),
             Self::Internal(error) => error.fmt(out),
         }
     }
@@ -80,7 +85,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Internal(error) => Some(error.as_ref()),
-            Self::Invalid(_) | Self::Missing(_) => None,
+            Self::Invalid(_) | Self::Missing(_) | Self::Conflict(_) => None,
         }
     }
 }

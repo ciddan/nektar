@@ -48,16 +48,24 @@ impl Store {
                 })
             })
             .collect();
+        let mut fields = json!({
+            "id": skill.id,
+            "name": skill.name,
+            "description": skill.description,
+            "instructions": skill.text,
+            "updated": skill.updated,
+        });
+        // the two a skill has only when it describes documents, or the user alone chooses it
+        if let Some(document_type) = &skill.document_type {
+            fields["document_type"] = json!(document_type);
+        }
+        if skill.manual {
+            fields["manual"] = json!(true);
+        }
         let manifest = json!({
             "format": FORMAT,
             "version": VERSION,
-            "skill": {
-                "id": skill.id,
-                "name": skill.name,
-                "description": skill.description,
-                "instructions": skill.text,
-                "updated": skill.updated,
-            },
+            "skill": fields,
             "files": files,
         });
         let mut manifest = serde_json::to_vec_pretty(&manifest)?;

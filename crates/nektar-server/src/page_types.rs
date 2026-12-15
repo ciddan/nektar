@@ -25,8 +25,8 @@ use crate::supervisor::ServeState;
 use crate::turns::context::{COMPACT_AT, Use};
 use crate::turns::steps::{
     CloneStep, CompactStep, Compaction, DocumentAction, DocumentStep, DownloadStep, ImageStep,
-    InstallStep, MapPlace, MapStep, PageLink, ReadStep, RoundEnd, RunStep, State, Step, ViewStep,
-    WebKind, WebStep,
+    InstallStep, MapPlace, MapStep, PageLink, ProposalStep, ReadStep, RoundEnd, RunStep, State,
+    Step, ViewStep, WebKind, WebStep,
 };
 use crate::turns::{End, Kind, Phase, TurnEvent};
 use crate::{flm_serve, hf, llama_serve, pulls, reasoning, remote, sandbox};
@@ -66,6 +66,7 @@ fn declarations() -> String {
         declaration::<ReadStep>(config),
         declaration::<DocumentAction>(config),
         declaration::<DocumentStep>(config),
+        declaration::<ProposalStep>(config),
         declaration::<ImageStep>(config),
         declaration::<ViewStep>(config),
         declaration::<MapPlace>(config),

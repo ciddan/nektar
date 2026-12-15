@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::{Call, Offered};
 use crate::App;
 use crate::sandbox::DOCUMENTS_FOLDER;
-use crate::store::{Anchored, Document, DocumentLimits, DocumentSummary};
+use crate::store::{Anchored, Document, DocumentFile, DocumentLimits, DocumentSummary};
 use crate::turns::reply::Reply;
 use crate::turns::request::{IMAGE_TOOL, RUN_TOOL, cut};
 use crate::turns::steps::{DocumentAction, DocumentStep, State, Step};
@@ -483,6 +483,38 @@ fn size(bytes: i64) -> String {
 /// The part of a document a path names: `$`, then keys (`.look`, `["two words"]`) and places
 /// in lists (`[0]`). The `$` may be left out. Why there is none, for a path that names nothing.
 pub(super) fn at_path<'a>(document: &'a Value, path: &str) -> Result<&'a Value, String> {
+    let mut at = document;
+    let mut walked = String::from("$");
+    for step in path_segments(path)? {
+        at = match &step {
+            Segment::Key(key) => at
+                .get(key.as_str())
+                .ok_or_else(|| no_key(at, &walked, key))?,
+            Segment::Place(n) => at.get(*n).ok_or_else(|| match at.as_array() {
+                Some(items) => format!("{walked} has {} items, counted from 0.", items.len()),
+                None => format!("{walked} isn't a list."),
+            })?,
+        };
+        walked.push_str(&step.said());
+    }
+    Ok(at)
+}
+
+/// Why `at`, at `walked`, has no `key`.
+pub(super) fn no_key(at: &Value, walked: &str, key: &str) -> String {
+    let keys = at
+        .as_object()
+        .map(|fields| fields.keys().cloned().collect::<Vec<_>>().join(", "));
+    match keys {
+        Some(keys) if !keys.is_empty() => {
+            format!("{walked} has no key \"{key}\". Its keys are {keys}.")
+        }
+        _ => format!("{walked} has no key \"{key}\": it isn't an object with keys."),
+    }
+}
+
+/// A path in a document, as `$.prompting`, `$.outfits[0]` or `$["two words"]`, step by step.
+pub(super) fn path_segments(path: &str) -> Result<Vec<Segment>, String> {
     let wrong = || {
         format!(
             "\"{path}\" isn't a path in a document: give one such as $.prompting, \
@@ -490,8 +522,7 @@ pub(super) fn at_path<'a>(document: &'a Value, path: &str) -> Result<&'a Value, 
         )
     };
     let mut rest = path.trim().strip_prefix('$').unwrap_or(path.trim());
-    let mut at = document;
-    let mut walked = String::from("$");
+    let mut segments = Vec::new();
     while !rest.is_empty() {
         let (step, after) = if let Some(key) = rest.strip_prefix('.') {
             let end = key.find(['.', '[']).unwrap_or(key.len());
@@ -510,43 +541,35 @@ pub(super) fn at_path<'a>(document: &'a Value, path: &str) -> Result<&'a Value, 
                 Segment::Key(unquoted.to_owned())
             };
             (segment, &inner[end + 1..])
-        } else if walked == "$" {
+        } else if segments.is_empty() {
             // a first key without its dot: `prompting.tags`
             let end = rest.find(['.', '[']).unwrap_or(rest.len());
             (Segment::Key(rest[..end].to_owned()), &rest[end..])
         } else {
             return Err(wrong());
         };
-        at = match &step {
-            Segment::Key(key) if key.is_empty() => return Err(wrong()),
-            Segment::Key(key) => at.get(key.as_str()).ok_or_else(|| {
-                let keys = at
-                    .as_object()
-                    .map(|fields| fields.keys().cloned().collect::<Vec<_>>().join(", "));
-                match keys {
-                    Some(keys) if !keys.is_empty() => {
-                        format!("{walked} has no key \"{key}\". Its keys are {keys}.")
-                    }
-                    _ => format!("{walked} has no key \"{key}\": it isn't an object with keys."),
-                }
-            })?,
-            Segment::Place(n) => at.get(*n).ok_or_else(|| match at.as_array() {
-                Some(items) => format!("{walked} has {} items, counted from 0.", items.len()),
-                None => format!("{walked} isn't a list."),
-            })?,
-        };
-        walked.push_str(&match &step {
-            Segment::Key(key) => format!(".{key}"),
-            Segment::Place(n) => format!("[{n}]"),
-        });
+        if matches!(&step, Segment::Key(key) if key.is_empty()) {
+            return Err(wrong());
+        }
+        segments.push(step);
         rest = after;
     }
-    Ok(at)
+    Ok(segments)
 }
 
-enum Segment {
+pub(super) enum Segment {
     Key(String),
     Place(usize),
+}
+
+impl Segment {
+    /// The step as a path says it: `.key` or `[0]`.
+    pub(super) fn said(&self) -> String {
+        match self {
+            Segment::Key(key) => format!(".{key}"),
+            Segment::Place(n) => format!("[{n}]"),
+        }
+    }
 }
 
 /// The notes a tool's answer gets for the documents anchored on keys it came across: for each
@@ -592,6 +615,28 @@ pub(super) async fn document_picture(
     app: &Arc<App>,
     given: &Value,
 ) -> Result<Option<(String, String, String)>, String> {
+    let Some((shown, file)) = document_file(app, given).await? else {
+        return Ok(None);
+    };
+    if !matches!(
+        file.mime.as_str(),
+        "image/png" | "image/jpeg" | "image/webp"
+    ) {
+        return Err(format!(
+            "{} is a {}, not a PNG, JPEG or WebP picture.",
+            file.name, file.mime
+        ));
+    }
+    Ok(Some((shown, file.hash, file.mime)))
+}
+
+/// The file of a document `given` names by its path, as
+/// `/work/in/documents/character_bible/Jenny/notes.md`: its path, and the file as the store
+/// keeps it. None for a value that isn't such a path; why it can't be found, for one that is.
+pub(super) async fn document_file(
+    app: &Arc<App>,
+    given: &Value,
+) -> Result<Option<(String, DocumentFile)>, String> {
     let Some(text) = given.as_str().map(str::trim) else {
         return Ok(None);
     };
@@ -632,20 +677,11 @@ pub(super) async fn document_picture(
             )
         });
     };
-    if !matches!(
-        file.mime.as_str(),
-        "image/png" | "image/jpeg" | "image/webp"
-    ) {
-        return Err(format!(
-            "{} is a {}, not a PNG, JPEG or WebP picture.",
-            file.name, file.mime
-        ));
-    }
     let shown = format!(
         "{prefix}{}/{}/{}",
         document.document_type, document.topic, file.name
     );
-    Ok(Some((shown, file.hash.clone(), file.mime.clone())))
+    Ok(Some((shown, file.clone())))
 }
 
 #[cfg(test)]

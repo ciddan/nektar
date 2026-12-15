@@ -13,14 +13,14 @@ use axum::routing::{get, post, put};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::App;
 use crate::guards::{has_page_header, is_from_page, not_from_page};
 use crate::json::reply;
 use crate::store::{
-    Conversation, DocumentEdit, DocumentLimits, Draft, Error, FileQuery, Message, Prompt, Skill,
-    Store, plain_mime,
+    Conversation, DocumentEdit, DocumentFile, DocumentLimits, Draft, Error, FileQuery, Message,
+    Prompt, Skill, Store, plain_mime,
 };
 
 const MAX_JSON: usize = 64 << 20;
@@ -84,6 +84,10 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         .route("/documents/{id}/versions", get(document_versions))
         .route("/documents/{id}/restore", post(restore_document))
         .route("/document-types/{type}/export", get(export_documents))
+        .route("/proposals", get(proposals))
+        .route("/proposals/{id}", get(proposal))
+        .route("/proposals/{id}/approve", post(approve_proposal))
+        .route("/proposals/{id}/reject", post(reject_proposal))
         .route("/settings", get(settings).put(save_settings))
         .layer(middleware::from_fn_with_state(app, check_page))
 }
@@ -104,6 +108,7 @@ pub fn failure(error: Error) -> Response {
     let (status, message) = match error {
         Error::Invalid(message) => (StatusCode::BAD_REQUEST, message),
         Error::Missing(message) => (StatusCode::NOT_FOUND, message),
+        Error::Conflict(message) => return reply(StatusCode::CONFLICT, json!({"error": message})),
         Error::Internal(error) => {
             eprintln!("nektar: store: {error}");
             (
@@ -839,6 +844,57 @@ async fn restore_document(
             })
             .await,
     )
+}
+
+/// The proposals of the model's that wait for the user, oldest first (store/proposals.rs).
+async fn proposals(State(app): State<Arc<App>>) -> Response {
+    result(app.store.run(|store| store.proposals(true)).await)
+}
+
+/// A proposal, with the version it was made from and the version in use now.
+async fn proposal(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    result(app.store.run(move |store| store.proposal(&id)).await)
+}
+
+/// What the user approves: the proposal as it is, or as they edited it.
+#[derive(Deserialize, Default)]
+struct Approval {
+    document: Option<Value>,
+    #[serde(default)]
+    files: Vec<DocumentFile>,
+}
+
+/// Approves a proposal, as it is or as the user edited it: the proposal as settled, and the
+/// document as saved.
+async fn approve_proposal(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let bytes = match json_body(request).await {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
+    result(
+        app.store
+            .run(move |store| {
+                let approval: Approval = if bytes.is_empty() {
+                    Approval::default()
+                } else {
+                    parse(&bytes)?
+                };
+                let edited = approval.document.map(|document| (document, approval.files));
+                let (proposal, document) =
+                    store.approve_proposal(&id, edited, document_limits(store)?)?;
+                Ok(json!({"proposal": proposal, "document": document}))
+            })
+            .await,
+    )
+}
+
+/// Rejects a proposal: the proposal as settled.
+async fn reject_proposal(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    result(app.store.run(move |store| store.reject_proposal(&id)).await)
 }
 
 /// A type's documents and their files as one zip file to save (store/document_export.rs).

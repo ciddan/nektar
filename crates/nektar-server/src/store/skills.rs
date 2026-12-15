@@ -6,6 +6,7 @@ use serde_json::{Map, Value};
 
 use super::attachments::valid_hash;
 use super::builtin_skills::{builtin_file, builtins, is_builtin};
+use super::documents::valid_type;
 use super::{Error, Result, Store};
 
 /// What a model may load when a request fits it: its name and when to use it, which the model
@@ -21,6 +22,13 @@ pub struct Skill {
     /// what it carries, in the order they were added
     #[serde(default)]
     pub files: Vec<SkillFile>,
+    /// the type of document it describes, as `character_bible`: with it loaded, the model may
+    /// propose documents of that type
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_type: Option<String>,
+    /// only the user chooses it, for a message: the model isn't offered it
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual: bool,
 }
 
 /// A file a skill carries: a file of any kind, with the user's description of it. No type is
@@ -85,7 +93,8 @@ impl Store {
     pub fn skills(&self) -> Result<Vec<Skill>> {
         let db = self.connect()?;
         let mut stmt = db.prepare(
-            "SELECT id, name, description, text, updated FROM skills ORDER BY updated DESC, id",
+            "SELECT id, name, description, text, updated, document_type, manual FROM skills
+             ORDER BY updated DESC, id",
         )?;
         let mut skills: Vec<Skill> = stmt
             .query_map([], |row| {
@@ -96,6 +105,8 @@ impl Store {
                     text: row.get(3)?,
                     updated: row.get(4)?,
                     files: Vec::new(),
+                    document_type: row.get(5)?,
+                    manual: row.get(6)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -161,19 +172,49 @@ impl Store {
                 self.upload(mime, bytes)?;
             }
         }
+        skill.document_type = skill
+            .document_type
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty());
+        if let Some(document_type) = &skill.document_type
+            && !valid_type(document_type)
+        {
+            return Err(Error::Invalid(
+                "The type a skill describes is a short name in lower case: letters, digits and \
+                 _, starting with a letter, as character_bible.",
+            ));
+        }
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::check_skill_files(&tx, &mut skill.files)?;
+        if let Some(document_type) = &skill.document_type {
+            let other: Option<String> = tx
+                .query_row(
+                    "SELECT name FROM skills WHERE document_type = ?1 AND id != ?2",
+                    params![document_type, skill.id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if other.is_some() {
+                return Err(Error::Invalid(
+                    "Another skill describes this type of document: a type has one skill.",
+                ));
+            }
+        }
         tx.execute(
-            "INSERT INTO skills (id, name, description, text, updated) VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO skills (id, name, description, text, updated, document_type, manual)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description,
-                 text = excluded.text, updated = excluded.updated",
+                 text = excluded.text, updated = excluded.updated,
+                 document_type = excluded.document_type, manual = excluded.manual",
             params![
                 skill.id,
                 skill.name,
                 skill.description,
                 skill.text,
-                skill.updated
+                skill.updated,
+                skill.document_type,
+                skill.manual
             ],
         )?;
         let old_files = Self::skill_file_hashes(&tx, &skill.id)?;
@@ -288,6 +329,8 @@ mod tests {
             description: "pictures of people".into(),
             text: "Use the workflow.".into(),
             updated: 1,
+            document_type: None,
+            manual: false,
             files: files
                 .iter()
                 .map(|(name, hash)| SkillFile {

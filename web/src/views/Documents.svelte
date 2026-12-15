@@ -4,11 +4,17 @@
   // fields are drawn from its JSON, whatever the type; the JSON tab edits the JSON itself, and
   // History shows every version, any of which can be brought back. The copy is kept while
   // another page is shown (doc-store.svelte.ts); whatever would replace it asks first.
+  //
+  // The model's proposals that wait for the user are listed above, each a card to approve,
+  // reject, or open here to edit: then Approve saves it as edited.
   import { onMount } from 'svelte'
   import DocumentFiles from '../lib/documents/DocumentFiles.svelte'
   import DocumentHistory from '../lib/documents/DocumentHistory.svelte'
   import JsonFields from '../lib/documents/JsonFields.svelte'
+  import ProposalCards from '../lib/documents/ProposalCards.svelte'
   import {
+    approveProposal,
+    closeEditor,
     createDocument,
     deleteDocument,
     documentMatches,
@@ -18,13 +24,17 @@
     documentVersions,
     draftOf,
     editing,
+    editProposal,
     hasChanges,
     importDocuments,
     loadDocuments,
+    loadProposals,
+    proposals,
     readDocument,
     restoreVersion,
     saveDocument,
     type DocumentVersion,
+    type ProposalView,
     type StoredDocument,
   } from '../lib/doc-store.svelte'
   import { exportDocuments } from '../lib/export'
@@ -39,6 +49,8 @@
   /** the document open, as saved, and the copy being edited */
   const saved = $derived(editing.saved)
   const draft = $derived(editing.draft)
+  /** the proposal being edited, to approve as edited */
+  const proposal = $derived(editing.proposal)
   let tab = $state<'fields' | 'json' | 'history'>('fields')
   /** the JSON tab's text, and why it isn't a document, when it isn't */
   let jsonText = $state(editing.draft ? JSON.stringify(editing.draft.document, null, 2) : '')
@@ -71,22 +83,27 @@
   const dirty = $derived(hasChanges())
 
   onMount(async () => {
-    await loadDocuments()
+    await Promise.all([loadDocuments(), loadProposals()])
     const wanted = documentsView.open
-    documentsView.open = null
-    const kept = editing.saved && documents.items.some((d) => d.id === editing.saved?.id)
-    if (!kept) editing.saved = editing.draft = null
-    if (wanted) choose(wanted)
+    const proposed = documentsView.edit
+    documentsView.open = documentsView.edit = null
+    const kept =
+      editing.proposal || (editing.saved && documents.items.some((d) => d.id === editing.saved?.id))
+    if (!kept) closeEditor()
+    if (proposed) chooseProposal(proposed)
+    else if (wanted) choose(wanted)
     else if (!kept && documents.items[0]) await open(documents.items[0].id)
     ready = true
   })
 
-  // a reply's step asks for a document while the view is shown
+  // a reply's step asks for a document, or a card for a proposal, while the view is shown
   $effect(() => {
     const wanted = documentsView.open
-    if (!wanted || !ready) return
-    documentsView.open = null
-    choose(wanted)
+    const proposed = documentsView.edit
+    if ((!wanted && !proposed) || !ready) return
+    documentsView.open = documentsView.edit = null
+    if (proposed) chooseProposal(proposed)
+    else if (wanted) choose(wanted)
   })
 
   const reason = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -101,8 +118,24 @@
 
   /** Opens a document, asking first when the one open has changes. */
   function choose(id: string) {
-    if (id === saved?.id) return
+    if (id === saved?.id && !proposal) return
     unlessChanged(() => void open(id))
+  }
+
+  /** Opens a proposal to edit, then approve, asking first when what is open has changes. */
+  function chooseProposal(view: ProposalView) {
+    if (view.id === proposal?.id) return
+    unlessChanged(async () => {
+      problem = note = null
+      tab = 'fields'
+      try {
+        await editProposal(view)
+        jsonText = JSON.stringify(view.document, null, 2)
+        jsonProblem = null
+      } catch (error) {
+        problem = `Couldn’t open the proposal. ${reason(error)}`.trim()
+      }
+    })
   }
 
   /** Opens a document as it is saved now. */
@@ -117,6 +150,7 @@
 
   /** Shows a document as saved, its copy to edit fresh. */
   function show(document: StoredDocument) {
+    editing.proposal = null
     editing.saved = document
     editing.draft = draftOf(document)
     jsonText = JSON.stringify(document.document, null, 2)
@@ -161,6 +195,7 @@
 
   async function save() {
     if (!saved || !draft || jsonProblem) return
+    if (proposal) return approveEdited()
     const type = typeFrom(draft.document_type)
     if (!validType(type)) {
       problem = TYPE_RULE
@@ -189,9 +224,31 @@
     saving = false
   }
 
+  /** Approves the proposal being edited, as edited: its type and topic stay the proposal's. */
+  async function approveEdited() {
+    if (!proposal || !draft) return
+    saving = true
+    problem = note = null
+    try {
+      const edit = $state.snapshot(draft)
+      const done = await approveProposal(proposal.id, { document: edit.document, files: edit.files })
+      show(done)
+      note = `Approved as you edited it: version ${done.version}.`
+    } catch (error) {
+      problem = `Couldn’t approve it. ${reason(error)}`.trim()
+    }
+    saving = false
+  }
+
   /** Drops the changes: the document as it is saved now, which may be newer than the one the
-   * changes began from. */
+   * changes began from. A proposal being edited is left to wait, as it was. */
   async function discard() {
+    if (proposal) {
+      const back = saved?.id || documents.items[0]?.id
+      closeEditor()
+      if (back) await open(back)
+      return
+    }
     if (saved) await open(saved.id)
   }
 
@@ -292,7 +349,15 @@
 
 <div class="page__body library-page">
   <div class="wrap">
-    {#if documents.items.length}
+    {#if proposals.pending.length}
+      <section class="card doc-proposals" aria-label="Proposals">
+        <h2 class="h3">Proposed by the model</h2>
+        <p class="sub">Nothing changes until you approve a proposal, as it is or as you edit it.</p>
+        <ProposalCards ids={proposals.pending.map((p) => p.id)} />
+      </section>
+    {/if}
+    {#if proposals.error}<p class="notice" role="alert">{proposals.error}</p>{/if}
+    {#if documents.items.length || proposal}
       <div class="library">
         <section class="card library-list" aria-label="Documents">
           <div class="library-list__tools">
@@ -339,23 +404,34 @@
 
         {#if saved && draft}
           <section class="card form doc-editor" aria-label="Document editor">
+            {#if proposal}
+              <p class="notice doc-editor__proposal" role="status">
+                The model's proposal{#if proposal.why}: {proposal.why}{/if}. Approve saves it as you edit it; Cancel
+                leaves it waiting.
+                {#if saved.version && saved.version !== proposal.base_version}
+                  The document changed since it was proposed: approving replaces version {saved.version} with this.
+                {/if}
+              </p>
+            {/if}
             <div class="doc-editor__names">
               <label class="field">
                 <span>Type</span>
-                <input class="input" list="document-types" bind:value={draft.document_type} />
+                <input class="input" list="document-types" bind:value={draft.document_type} disabled={!!proposal} />
               </label>
               <label class="field">
                 <span>Topic <small>what it's about: a name, a title</small></span>
-                <input class="input" bind:value={draft.topic} />
+                <input class="input" bind:value={draft.topic} disabled={!!proposal} />
               </label>
             </div>
 
             <div class="doc-tabs" role="tablist" aria-label="Document">
               <button role="tab" aria-selected={tab === 'fields'} onclick={() => showTab('fields')}>Fields</button>
               <button role="tab" aria-selected={tab === 'json'} onclick={() => showTab('json')}>JSON</button>
-              <button role="tab" aria-selected={tab === 'history'} onclick={() => showTab('history')}>
-                History <small>v{saved.version}</small>
-              </button>
+              {#if saved.version && !proposal}
+                <button role="tab" aria-selected={tab === 'history'} onclick={() => showTab('history')}>
+                  History <small>v{saved.version}</small>
+                </button>
+              {/if}
             </div>
 
             {#if tab === 'fields'}
@@ -378,14 +454,21 @@
 
             {#if tab !== 'history'}
               <div class="row doc-editor__actions">
-                <button class="sbtn sbtn--primary" disabled={!dirty || saving || !!jsonProblem} onclick={save}>
-                  {saving ? 'Saving…' : 'Save'}
-                </button>
-                <button class="sbtn" disabled={!dirty || saving} onclick={discard}>Discard changes</button>
-                {#if dirty}<small class="doc-editor__state">Not saved yet</small>{/if}
-                <button class="sbtn library-row__delete doc-editor__delete" onclick={() => deleteDialog.showModal()}>
-                  <Icon name="trash" size="sm" />Delete
-                </button>
+                {#if proposal}
+                  <button class="sbtn sbtn--primary" disabled={saving || !!jsonProblem} onclick={save}>
+                    {saving ? 'Approving…' : 'Approve'}
+                  </button>
+                  <button class="sbtn" disabled={saving} onclick={discard}>Cancel</button>
+                {:else}
+                  <button class="sbtn sbtn--primary" disabled={!dirty || saving || !!jsonProblem} onclick={save}>
+                    {saving ? 'Saving…' : 'Save'}
+                  </button>
+                  <button class="sbtn" disabled={!dirty || saving} onclick={discard}>Discard changes</button>
+                  {#if dirty}<small class="doc-editor__state">Not saved yet</small>{/if}
+                  <button class="sbtn library-row__delete doc-editor__delete" onclick={() => deleteDialog.showModal()}>
+                    <Icon name="trash" size="sm" />Delete
+                  </button>
+                {/if}
               </div>
             {/if}
             {#if jsonProblem}<p class="problem" role="alert">{jsonProblem}</p>{/if}
@@ -403,7 +486,7 @@
         <p class="sub">
           Documents hold what you want the model to know about the things you work with: a character's look and
           how to prompt for them, a project's notes, a recipe. Each has a type, such as character_bible, and a topic,
-          such as a name. The model searches them and reads what an answer needs; it can't change them.
+          such as a name. The model searches them and reads what an answer needs. It can propose a change, with the type's skill, and nothing changes until you approve it.
         </p>
         <div class="row">
           <button class="sbtn sbtn--primary" onclick={askNew}><Icon name="plus" size="sm" />New document</button>
@@ -470,8 +553,13 @@
 </dialog>
 
 <dialog class="card library-delete" aria-labelledby="document-leave-title" bind:this={leaveDialog}>
-  <h2 class="h2" id="document-leave-title">Discard your changes?</h2>
-  <p class="sub">{saved?.topic} has changes that aren't saved.</p>
+  {#if proposal}
+    <h2 class="h2" id="document-leave-title">Leave the proposal?</h2>
+    <p class="sub">The proposal of {proposal.topic} keeps waiting for you, as the model made it.</p>
+  {:else}
+    <h2 class="h2" id="document-leave-title">Discard your changes?</h2>
+    <p class="sub">{saved?.topic} has changes that aren't saved.</p>
+  {/if}
   <div class="row">
     <form method="dialog"><button class="sbtn">Keep editing</button></form>
     <button
@@ -480,15 +568,25 @@
         const then = afterDiscard
         afterDiscard = null
         jsonProblem = null
-        if (editing.saved) editing.draft = draftOf(editing.saved)
+        if (editing.proposal) closeEditor()
+        else if (editing.saved) editing.draft = draftOf(editing.saved)
         leaveDialog.close()
         then?.()
-      }}>Discard changes</button
+      }}>{proposal ? 'Leave it' : 'Discard changes'}</button
     >
   </div>
 </dialog>
 
 <style>
+  .doc-proposals {
+    display: grid;
+    gap: 4px;
+    margin-bottom: 16px;
+  }
+  .doc-proposals h2,
+  .doc-proposals p {
+    margin: 0;
+  }
   .doc-type {
     display: flex;
     align-items: center;

@@ -8,6 +8,8 @@
     createSkill,
     deleteSkill,
     editSkill,
+    setDocumentType,
+    setManual,
     findSkill,
     importSkill,
     isBuiltin,
@@ -18,6 +20,7 @@
     turnSkill,
     type Skill,
   } from '../lib/skills.svelte'
+  import { typeFrom } from '../lib/json-doc'
   import { nf } from '../lib/util'
 
   let selectedId = $state(skills.items[0]?.id)
@@ -55,6 +58,13 @@
   }
 
   const reason = (error: unknown) => (error instanceof Error ? error.message : '')
+
+  /** why the type of document typed for the skill isn't taken, while it isn't */
+  let typeProblem = $state<string | null>(null)
+  $effect(() => {
+    void selectedId
+    typeProblem = null
+  })
 
   async function saveAsFile(s: Skill) {
     problem = null
@@ -172,6 +182,34 @@
               <span>Instructions <small>what the model reads once it uses the skill</small></span>
               <textarea class="area" rows="14" placeholder="How to do the task: steps, rules, a format, examples…" value={s.text} readonly={builtin} oninput={(e) => editSkill(s, 'text', e.currentTarget.value)}></textarea>
             </label>
+            {#if !builtin}
+              <div class="skill-documents">
+                <label class="field">
+                  <span>
+                    Documents it describes
+                    <small>a type, as character_bible: with the skill loaded, the model may propose such documents, for you to approve</small>
+                  </span>
+                  <input
+                    class="input"
+                    placeholder="None"
+                    value={s.document_type ?? ''}
+                    onchange={(e) => {
+                      const type = typeFrom(e.currentTarget.value)
+                      typeProblem = setDocumentType(s, type)
+                      if (!typeProblem) e.currentTarget.value = type
+                    }}
+                  />
+                </label>
+                {#if typeProblem}<p class="problem" role="alert">{typeProblem}</p>{/if}
+                <label class="check">
+                  <input type="checkbox" checked={s.manual ?? false} onchange={(e) => setManual(s, e.currentTarget.checked)} />
+                  <span>
+                    Only when I choose it
+                    <small>The model isn't offered it: you choose it for a message, beside the message box.</small>
+                  </span>
+                </label>
+              </div>
+            {/if}
             <SkillFiles skill={s} readonly={builtin} />
             {#if !s.name.trim() || !s.text.trim()}
               <p class="sub" style="margin:0">A skill needs a name and instructions before the model can use it.</p>
@@ -226,3 +264,14 @@
   </div>
 </dialog>
 
+
+<style>
+  /* the documents a skill describes, and whether only the user chooses it */
+  .skill-documents {
+    display: grid;
+    gap: 8px;
+  }
+  .skill-documents .problem {
+    margin: 0;
+  }
+</style>

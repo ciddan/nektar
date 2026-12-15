@@ -17,6 +17,7 @@
   import Reasoning from './Reasoning.svelte'
   import { reasoningSaid } from './reasoning'
   import MapStep from './MapStep.svelte'
+  import ProposalCards from './documents/ProposalCards.svelte'
   import { storedPreview } from './stored-image'
   import { phaseSaid, turnParts } from './turn-work'
   import { byteSize, fmt, host, nf, webUrl } from './util'
@@ -57,6 +58,12 @@
       in a panel of its own (WorkPanel.svelte), and its answer under it */
   const parts = $derived(turnParts(msg, streaming))
   const hasWork = $derived(!!msg.steps?.length)
+  /** the changes to documents it proposed, for the user to settle under the answer */
+  const proposed = $derived(
+    (msg.steps ?? []).flatMap((step) =>
+      step.kind === 'proposal' && step.state === 'ok' && step.proposal ? [step.proposal] : [],
+    ),
+  )
 </script>
 
 <div class="msg-asst" id="msg-{msg.id}" class:live={streaming}>
@@ -98,6 +105,10 @@
     <MessageEditor {msg} onclose={() => (editing = false)} />
   {:else}
     <Markdown text={parts.answer} sources={msg.sources} {streaming} />
+  {/if}
+
+  {#if proposed.length}
+    <ProposalCards ids={proposed} />
   {/if}
 
   {#if msg.files?.length}

@@ -14,6 +14,7 @@ mod install;
 mod loras;
 mod map;
 mod nodes;
+mod proposals;
 mod repo;
 mod skills;
 mod view;
@@ -33,6 +34,8 @@ use self::image::ImageRuns;
 pub(crate) use self::image::image_runs;
 use self::install::INSTALLS;
 pub(crate) use self::map::{MAPS, MOST_PLACES, place_line};
+use self::proposals::{Described, PROPOSE_TOOL, Proposing, Sources};
+pub use self::proposals::{earlier_proposals, proposal_exchange, settled_notes};
 use self::repo::CLONES;
 use self::view::Viewed;
 pub use self::view::{VIEW_TOOL, earlier_views, view_exchange};
@@ -125,6 +128,12 @@ pub(super) struct Tools {
     most_packages: u64,
     /// the user's documents, when there are any to read
     documents: Option<Documents>,
+    /// the skills only the user chooses: not offered to the model, but known as loaded
+    manual: Vec<Skill>,
+    /// the types of document the skills describe
+    described: Vec<Described>,
+    /// the documents the answer may propose, once the answer is given the documents' tools
+    proposing: Option<Proposing>,
 }
 
 impl Tools {
@@ -154,6 +163,24 @@ impl Tools {
             }
             None => HashMap::new(),
         };
+        let described = skills
+            .iter()
+            .chain(chosen)
+            .filter_map(|s| {
+                Some(Described {
+                    document_type: s.document_type.clone()?,
+                    skill: s.name.trim().to_owned(),
+                    manual: s.manual,
+                })
+            })
+            .fold(Vec::new(), |mut all: Vec<Described>, d| {
+                if !all.iter().any(|a| a.document_type == d.document_type) {
+                    all.push(d);
+                }
+                all
+            });
+        // a skill only the user chooses isn't the model's to load
+        let (manual, skills): (Vec<Skill>, Vec<Skill>) = skills.into_iter().partition(|s| s.manual);
         Tools {
             web,
             skills,
@@ -192,6 +219,9 @@ impl Tools {
             most_mb: app.repos.most_mb(),
             most_packages: app.packages.most(),
             documents: None,
+            manual,
+            described,
+            proposing: None,
         }
     }
 
@@ -212,6 +242,13 @@ impl Tools {
                 return;
             }
         };
+        if !self.described.is_empty() {
+            self.proposing = Some(Proposing {
+                described: self.described.clone(),
+                limits,
+                made: 0,
+            });
+        }
         if types.is_empty() {
             return;
         }
@@ -259,7 +296,15 @@ impl Tools {
 
     /// Whether the answer's tools show their work as steps in the reply.
     pub(super) fn has_steps(&self) -> bool {
-        self.web || self.coding.is_some() || self.documents.is_some()
+        self.web || self.coding.is_some() || self.documents.is_some() || self.proposing.is_some()
+    }
+
+    /// The types of document the answer may propose now; none when it may propose none.
+    fn proposable(&self) -> Vec<String> {
+        self.proposing
+            .as_ref()
+            .map(|p| p.types(&self.loaded))
+            .unwrap_or_default()
     }
 
     /// The skills the answer starts with, as the messages that give them to the model: the one
@@ -292,6 +337,7 @@ impl Tools {
                 let now = self
                     .skills
                     .iter()
+                    .chain(&self.manual)
                     .find(|s| key(&s.name) == key(&old.name))?;
                 let now = UsedSkill::of(now, &self.what);
                 (!old.same_as(&now)).then_some(now)
@@ -339,6 +385,7 @@ impl Tools {
             || self.files
             || self.workflows
             || self.documents.is_some()
+            || !self.proposable().is_empty()
     }
 
     /// Which of the tools that hand each other addresses and files the answer has.
@@ -370,6 +417,10 @@ impl Tools {
                 offered,
                 self.workflows,
             ));
+        }
+        let proposable = self.proposable();
+        if !proposable.is_empty() {
+            tools.push(proposals::propose_tool(&proposable));
         }
         if self.workflows {
             tools.push(image_tool(self.images.background, self.images.most));
@@ -411,7 +462,8 @@ impl Tools {
         let nodes = if self.nodes() { NODE_ROUNDS } else { 0 };
         let maps = if self.web { MAPS } else { 0 };
         let documents = self.documents.as_ref().map_or(0, |d| d.limits.reads);
-        MAX_ROUNDS + runs + images + nodes + maps + documents
+        let proposals = self.proposing.as_ref().map_or(0, |p| p.limits.proposals);
+        MAX_ROUNDS + runs + images + nodes + maps + documents + proposals
     }
 
     /// A search or read of the user's documents. A read's files go to the code that runs after
@@ -436,6 +488,18 @@ impl Tools {
             coding.documents.clone_from(&documents.read);
         }
         answer
+    }
+
+    /// A change proposed to a document, or a new one, while the answer may propose them.
+    async fn propose_call(&mut self, app: &Arc<App>, call: &Call, reply: &mut Reply) -> String {
+        let Some(proposing) = self.proposing.as_mut() else {
+            return format!("There is no tool named {}.", call.name);
+        };
+        let sources = Sources {
+            loaded: &self.loaded,
+            pictures: &self.images.in_chat,
+        };
+        proposals::propose_document(app, call, reply, proposing, &sources).await
     }
 
     /// Answers a call of the model's: what it is given back. A tool that takes its time ends
@@ -491,6 +555,9 @@ impl Tools {
             }
             (FIND_TOOL | READ_TOOL, _, _) if self.documents.is_some() => {
                 Ok(self.documents_call(app, call, reply, offered).await)
+            }
+            (PROPOSE_TOOL, _, _) if self.proposing.is_some() => {
+                Ok(self.propose_call(app, call, reply).await)
             }
             (NODES_TOOL, _, Some(base)) if nodes => {
                 tokio::select! {
