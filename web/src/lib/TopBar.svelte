@@ -13,7 +13,7 @@
   import { filesRailShown, openChatFileCount, toggleFilesRail } from './files-rail.svelte'
   import FilesSheet from './FilesSheet.svelte'
   import Icon from './Icon.svelte'
-  import { projectOf } from './projects.svelte'
+  import { pathOfChat } from './projects.svelte'
   import ModelMenu from './ModelMenu.svelte'
   import PromptPicker from './PromptPicker.svelte'
   import { route } from './router.svelte'
@@ -32,8 +32,8 @@
 
   // a conversation with something in it can be renamed and exported
   const conv = $derived(route.view === 'chat' && store.cur?.messages.length ? store.cur : null)
-  /** the project the open chat is in, named before its title */
-  const project = $derived(projectOf(conv))
+  /** the projects the open chat is in, from the top, named before its title */
+  const path = $derived(pathOfChat(conv))
 
   const TITLES = { chat: '', files: 'Files', prompts: 'Prompts', skills: 'Skills', models: 'Models', monitor: 'Monitor', settings: 'Settings' }
   const title = $derived(route.view === 'chat' ? (store.cur?.title ?? 'New chat') : TITLES[route.view])
@@ -115,11 +115,13 @@
   {:else}
     <span class="top__brand">Nektar</span><span class="top__sep"></span>
   {/if}
-  {#if conv && project && !viewport.narrow}
-    <span class="top__project" title="In the project {project.name}"
-      ><Icon name="folder" size="sm" /><span>{project.name}</span><span aria-hidden="true">/</span
-      ></span
-    >
+  {#if conv && path.length && !viewport.narrow}
+    <span class="top__project" title="In the project {path.map((p) => p.name).join(' / ')}">
+      <Icon name="folder" size="sm" />
+      {#each path as p (p.id)}
+        <span class="top__project-name">{p.name}</span><span aria-hidden="true">/</span>
+      {/each}
+    </span>
   {/if}
   {#if conv}
     <ConversationTitle {title} />
@@ -240,9 +242,15 @@
     font-weight: 500;
     white-space: nowrap;
   }
-  .top__project span:first-of-type {
+  /* a long path keeps its last project, and shortens those it is inside */
+  .top__project-name {
+    flex: 0 100 auto;
+    min-width: 1.5em;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .top__project-name:nth-last-child(2) {
+    flex-shrink: 1;
   }
   .top__spacer {
     flex: 1;

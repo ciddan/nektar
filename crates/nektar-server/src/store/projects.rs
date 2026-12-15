@@ -1,7 +1,8 @@
-//! Projects: folders the user puts conversations in. A conversation is in one or none; projects
-//! keep the order the user gives them, and deleting one deletes the conversations in it.
+//! Projects: folders the user puts conversations in, and other projects, at most `DEPTH_MAX`
+//! levels deep. A conversation is in one or none; projects keep the order the user gives them
+//! among their siblings, and deleting one deletes everything inside it.
 
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Error, Result, Store, now_ms};
@@ -9,15 +10,20 @@ use super::{Error, Result, Store, now_ms};
 /// The longest a project's name may be, in characters.
 const NAME_MAX: usize = 200;
 
+/// How many levels of projects there may be: a project, one inside it, and one inside that.
+pub const DEPTH_MAX: usize = 3;
+
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Project {
     pub id: String,
     pub name: String,
-    /// where it is in the list: lowest first
+    /// the project it is inside, if any
+    pub parent_id: Option<String>,
+    /// where it is among its siblings: lowest first
     pub position: i64,
     pub created: i64,
-    /// how many conversations are in it; set by the store
+    /// how many conversations are directly in it; set by the store
     pub count: i64,
 }
 
@@ -33,12 +39,66 @@ fn project_name(name: &str) -> Result<&str> {
     Ok(name)
 }
 
+/// What's too deep: the reason the store gives.
+const TOO_DEEP: Error = Error::Invalid("Projects go at most three levels deep.");
+
+/// The project and every project inside it, with how far down each is: the project itself 0.
+fn subtree(db: &Connection, id: &str) -> Result<Vec<(String, usize)>> {
+    let mut stmt = db.prepare(
+        "WITH RECURSIVE tree(id, depth) AS (
+             SELECT id, 0 FROM projects WHERE id = ?1
+             UNION ALL
+             SELECT p.id, tree.depth + 1 FROM projects AS p JOIN tree ON p.parent_id = tree.id
+             WHERE tree.depth < 64
+         )
+         SELECT id, depth FROM tree",
+    )?;
+    Ok(stmt
+        .query_map([id], |row| {
+            Ok((row.get(0)?, row.get::<_, i64>(1)?.try_into().unwrap_or(0)))
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// The project and those it is inside, nearest first; a missing project is `Error::Missing`.
+fn ancestry(db: &Connection, id: &str) -> Result<Vec<String>> {
+    let mut chain = Vec::new();
+    let mut next = Some(id.to_owned());
+    while let Some(id) = next {
+        let parent: Option<Option<String>> = db
+            .query_row(
+                "SELECT parent_id FROM projects WHERE id = ?1",
+                [&id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(parent) = parent else {
+            return Err(Error::Missing("Project not found."));
+        };
+        if chain.contains(&id) || chain.len() > 64 {
+            break; // a loop the store never makes; stop rather than spin
+        }
+        chain.push(id);
+        next = parent;
+    }
+    Ok(chain)
+}
+
+/// A place first among any project's siblings: above every project there is.
+fn first_place(db: &Connection) -> Result<i64> {
+    Ok(db.query_row(
+        "SELECT COALESCE(MIN(position), 1) - 1 FROM projects",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 impl Store {
-    /// Every project, in the user's order, with how many conversations each holds.
+    /// Every project, in the user's order, with how many conversations each holds directly.
     pub fn projects(&self) -> Result<Vec<Project>> {
         let db = self.connect()?;
         let mut stmt = db.prepare(
-            "SELECT p.id, p.name, p.position, p.created,
+            "SELECT p.id, p.name, p.parent_id, p.position, p.created,
                  (SELECT COUNT(*) FROM conversations AS c WHERE c.project_id = p.id)
              FROM projects AS p ORDER BY p.position, p.created, p.id",
         )?;
@@ -47,30 +107,80 @@ impl Store {
                 Ok(Project {
                     id: row.get(0)?,
                     name: row.get(1)?,
-                    position: row.get(2)?,
-                    created: row.get(3)?,
-                    count: row.get(4)?,
+                    parent_id: row.get(2)?,
+                    position: row.get(3)?,
+                    created: row.get(4)?,
+                    count: row.get(5)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Makes a project, at the top of the list, or renames one.
-    pub fn save_project(&self, id: &str, name: &str) -> Result<()> {
+    /// Makes a project, first among its siblings, inside `parent` or at the top; or renames one,
+    /// which stays where it is.
+    pub fn save_project(&self, id: &str, name: &str, parent: Option<&str>) -> Result<()> {
         if id.is_empty() {
             return Err(Error::Invalid("A project needs an id."));
         }
         let name = project_name(name)?;
-        self.connect()?.execute(
-            "INSERT INTO projects (id, name, position, created)
-             VALUES (?1, ?2, (SELECT COALESCE(MIN(position), 1) - 1 FROM projects), ?3)
-             ON CONFLICT(id) DO UPDATE SET name = excluded.name",
-            params![id, name, now_ms()],
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let renamed = tx.execute(
+            "UPDATE projects SET name = ?1 WHERE id = ?2",
+            params![name, id],
         )?;
+        if renamed == 0 {
+            if let Some(parent) = parent
+                && ancestry(&tx, parent)?.len() >= DEPTH_MAX
+            {
+                return Err(TOO_DEEP);
+            }
+            tx.execute(
+                "INSERT INTO projects (id, name, parent_id, position, created)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, name, parent, first_place(&tx)?, now_ms()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Puts a project inside `parent`, first among its children, or with None at the top. A
+    /// project can't go inside itself or anything inside it, nor deeper than `DEPTH_MAX`.
+    pub fn move_project(&self, id: &str, parent: Option<&str>) -> Result<()> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let moved = subtree(&tx, id)?;
+        if moved.is_empty() {
+            return Err(Error::Missing("Project not found."));
+        }
+        if let Some(parent) = parent {
+            let above = ancestry(&tx, parent)?;
+            if above.iter().any(|p| p == id) {
+                return Err(Error::Invalid("A project can't go inside itself."));
+            }
+            let height = moved.iter().map(|(_, depth)| depth + 1).max().unwrap_or(1);
+            if above.len() + height > DEPTH_MAX {
+                return Err(TOO_DEEP);
+            }
+        }
+        let current: Option<String> = tx.query_row(
+            "SELECT parent_id FROM projects WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        if current.as_deref() != parent {
+            tx.execute(
+                "UPDATE projects SET parent_id = ?1, position = ?2 WHERE id = ?3",
+                params![parent, first_place(&tx)?, id],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
     /// Puts the projects in the order of `ids`. Any not named keep their order, after those.
+    /// Siblings are ordered among themselves; the page sends the whole tree, in order.
     pub fn order_projects(&self, ids: &[String]) -> Result<()> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -117,30 +227,42 @@ impl Store {
         Ok(())
     }
 
-    /// The conversations in a project.
+    /// The conversations in a project and in every project inside it.
     pub fn project_conversations(&self, id: &str) -> Result<Vec<String>> {
         let db = self.connect()?;
-        let mut stmt = db.prepare("SELECT id FROM conversations WHERE project_id = ?1")?;
-        Ok(stmt
-            .query_map([id], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?)
+        Self::conversations_under(&db, id)
     }
 
-    /// Deletes a project and every conversation in it, all at once. Answers the conversations
-    /// deleted, whose cloned repositories and packages the caller forgets.
+    fn conversations_under(db: &Connection, id: &str) -> Result<Vec<String>> {
+        let mut chats = Vec::new();
+        let mut stmt = db.prepare("SELECT id FROM conversations WHERE project_id = ?1")?;
+        for (project, _) in subtree(db, id)? {
+            for chat in stmt.query_map([&project], |row| row.get::<_, String>(0))? {
+                chats.push(chat?);
+            }
+        }
+        Ok(chats)
+    }
+
+    /// Deletes a project, every project inside it and every conversation in any of them, all at
+    /// once. Answers the conversations deleted, whose cloned repositories and packages the caller
+    /// forgets.
     pub fn delete_project(&self, id: &str) -> Result<Vec<String>> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let chats: Vec<String> = tx
-            .prepare("SELECT id FROM conversations WHERE project_id = ?1")?
-            .query_map([id], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
+        let mut projects = subtree(&tx, id)?;
+        if projects.is_empty() {
+            return Err(Error::Missing("Project not found."));
+        }
+        let chats = Self::conversations_under(&tx, id)?;
         let mut old_images = Vec::new();
         for chat in &chats {
             old_images.extend(Self::delete_in(&tx, chat)?);
         }
-        if tx.execute("DELETE FROM projects WHERE id = ?1", [id])? == 0 {
-            return Err(Error::Missing("Project not found."));
+        // the deepest first: none is deleted while another still names it as its parent
+        projects.sort_by_key(|(_, depth)| std::cmp::Reverse(*depth));
+        for (project, _) in &projects {
+            tx.execute("DELETE FROM projects WHERE id = ?1", [project])?;
         }
         old_images.sort_unstable();
         old_images.dedup();
@@ -174,26 +296,26 @@ mod tests {
     fn projects_are_made_at_the_top_renamed_and_put_in_the_user_s_order() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        store.save_project("a", " Garden ").unwrap();
-        store.save_project("b", "Thesis").unwrap();
-        store.save_project("c", "Recipes").unwrap();
+        store.save_project("a", " Garden ", None).unwrap();
+        store.save_project("b", "Thesis", None).unwrap();
+        store.save_project("c", "Recipes", None).unwrap();
         assert_eq!(names(&store), ["Recipes", "Thesis", "Garden"]);
 
-        store.save_project("b", "Thesis, chapter 3").unwrap();
+        store.save_project("b", "Thesis, chapter 3", None).unwrap();
         assert_eq!(names(&store), ["Recipes", "Thesis, chapter 3", "Garden"]);
         assert!(matches!(
-            store.save_project("b", "   "),
+            store.save_project("b", "   ", None),
             Err(Error::Invalid(_))
         ));
         assert!(matches!(
-            store.save_project("d", &"x".repeat(NAME_MAX + 1)),
+            store.save_project("d", &"x".repeat(NAME_MAX + 1), None),
             Err(Error::Invalid(_))
         ));
 
         store.order_projects(&["a".into(), "c".into()]).unwrap();
         assert_eq!(names(&store), ["Garden", "Recipes", "Thesis, chapter 3"]);
         // a new one still goes at the top
-        store.save_project("d", "Lisbon").unwrap();
+        store.save_project("d", "Lisbon", None).unwrap();
         assert_eq!(names(&store)[0], "Lisbon");
     }
 
@@ -201,7 +323,7 @@ mod tests {
     fn a_chat_goes_into_a_project_and_out_and_a_save_from_the_page_leaves_it_where_it_is() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        store.save_project("p", "Garden").unwrap();
+        store.save_project("p", "Garden", None).unwrap();
         store.save_conversation(chat("loose"), true).unwrap();
         assert_eq!(project_of(&store, "loose"), None);
 
@@ -236,7 +358,7 @@ mod tests {
     fn a_chat_started_in_a_project_is_saved_in_it_and_its_fork_stays_beside_it() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        store.save_project("p", "Garden").unwrap();
+        store.save_project("p", "Garden", None).unwrap();
         let mut entry = chat("new");
         entry.project_id = Some("p".into());
         store
@@ -272,8 +394,8 @@ mod tests {
         let store = Store::open(dir.path()).unwrap();
         let only = store.upload("image/png", b"only theirs").unwrap();
         let shared = store.upload("image/png", b"shared").unwrap();
-        store.save_project("p", "Thesis").unwrap();
-        store.save_project("empty", "Recipes").unwrap();
+        store.save_project("p", "Thesis", None).unwrap();
+        store.save_project("empty", "Recipes", None).unwrap();
         for (id, images) in [
             ("in-1", vec![only.as_str(), shared.as_str()]),
             ("in-2", vec![only.as_str()]),
@@ -306,5 +428,135 @@ mod tests {
             Err(Error::Missing(_))
         ));
         assert!(store.projects().unwrap().is_empty());
+    }
+
+    fn parent_of(store: &Store, id: &str) -> Option<String> {
+        store
+            .projects()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == id)
+            .unwrap()
+            .parent_id
+    }
+
+    #[test]
+    fn a_project_is_made_inside_another_and_a_rename_leaves_it_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store.save_project("thesis", "Thesis", None).unwrap();
+        store
+            .save_project("ch1", "Chapter 1", Some("thesis"))
+            .unwrap();
+        store
+            .save_project("ch2", "Chapter 2", Some("thesis"))
+            .unwrap();
+        assert_eq!(parent_of(&store, "ch1").as_deref(), Some("thesis"));
+        // a new one goes first among its siblings
+        let inside: Vec<String> = store
+            .projects()
+            .unwrap()
+            .into_iter()
+            .filter(|p| p.parent_id.as_deref() == Some("thesis"))
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(inside, ["Chapter 2", "Chapter 1"]);
+        // a rename, whatever parent it names, doesn't move it
+        store.save_project("ch1", "Intro", None).unwrap();
+        assert_eq!(parent_of(&store, "ch1").as_deref(), Some("thesis"));
+        assert!(matches!(
+            store.save_project("x", "X", Some("nope")),
+            Err(Error::Missing(_))
+        ));
+        // three levels, and no more
+        store.save_project("deep", "Notes", Some("ch1")).unwrap();
+        assert!(matches!(
+            store.save_project("deeper", "Too far", Some("deep")),
+            Err(Error::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn a_project_moves_in_and_out_but_never_inside_itself_or_too_deep() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        for (id, parent) in [
+            ("a", None),
+            ("b", Some("a")),
+            ("c", Some("b")),
+            ("d", None),
+            ("e", None),
+            ("f", Some("e")),
+        ] {
+            store.save_project(id, id, parent).unwrap();
+        }
+        store.move_project("d", Some("a")).unwrap();
+        assert_eq!(parent_of(&store, "d").as_deref(), Some("a"));
+        store.move_project("d", None).unwrap();
+        assert_eq!(parent_of(&store, "d"), None);
+
+        // itself, its child, its grandchild
+        for into in ["a", "b", "c"] {
+            assert!(
+                matches!(store.move_project("a", Some(into)), Err(Error::Invalid(_))),
+                "a into {into}"
+            );
+        }
+        // e holds f: two levels, which fit under a top project but not under b
+        store.move_project("e", Some("d")).unwrap();
+        assert_eq!(parent_of(&store, "e").as_deref(), Some("d"));
+        assert!(matches!(
+            store.move_project("e", Some("b")),
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            store.move_project("d", Some("a")),
+            Err(Error::Invalid(_))
+        ));
+        assert_eq!(parent_of(&store, "e").as_deref(), Some("d"));
+        assert!(matches!(
+            store.move_project("nope", None),
+            Err(Error::Missing(_))
+        ));
+        assert!(matches!(
+            store.move_project("d", Some("nope")),
+            Err(Error::Missing(_))
+        ));
+        // moving into the parent it has already keeps its place
+        store.order_projects(&["f".into(), "e".into()]).unwrap();
+        store.move_project("f", Some("e")).unwrap();
+        assert_eq!(store.projects().unwrap()[0].id, "f");
+    }
+
+    #[test]
+    fn deleting_a_project_deletes_the_projects_inside_it_and_all_their_chats() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let only = store.upload("image/png", b"deep inside").unwrap();
+        store.save_project("top", "Thesis", None).unwrap();
+        store.save_project("mid", "Chapter 1", Some("top")).unwrap();
+        store.save_project("low", "Notes", Some("mid")).unwrap();
+        store.save_project("other", "Garden", None).unwrap();
+        for (id, project) in [("t", "top"), ("m", "mid"), ("l", "low"), ("o", "other")] {
+            store.save_conversation(chat(id), true).unwrap();
+            let images: &[&str] = if id == "l" { &[only.as_str()] } else { &[] };
+            store
+                .save_message(id, message(&format!("{id}-m"), None, "hi", images))
+                .unwrap();
+            store.move_conversation(id, Some(project)).unwrap();
+        }
+        let mut under = store.project_conversations("mid").unwrap();
+        under.sort();
+        assert_eq!(under, ["l", "m"]);
+
+        let mut deleted = store.delete_project("top").unwrap();
+        deleted.sort();
+        assert_eq!(deleted, ["l", "m", "t"]);
+        assert_eq!(names(&store), ["Garden"]);
+        for id in ["t", "m", "l"] {
+            assert!(store.conversation(id).is_err(), "{id} is gone");
+        }
+        assert!(store.conversation("o").is_ok());
+        assert!(store.attachment(&only).is_err());
     }
 }

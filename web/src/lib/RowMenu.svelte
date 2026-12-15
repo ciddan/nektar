@@ -11,6 +11,8 @@
     items?: MenuItem[]
     /** what the step of `items` says it is for */
     heading?: string
+    /** how deep it sits in a list of projects: 0 at the top */
+    indent?: number
   }
 </script>
 
@@ -103,14 +105,15 @@
 </script>
 
 {#snippet entries(list: MenuItem[])}
-  {#each list as item (item.label)}
-    {#if item.danger && list.indexOf(item) > 0}<div class="rowmenu__sep" role="separator"></div>{/if}
+  {#each list as item, index (index)}
+    {#if item.danger && index > 0}<div class="rowmenu__sep" role="separator"></div>{/if}
     <button
       role="menuitem"
       class:danger={item.danger}
       disabled={item.disabled}
       aria-haspopup={item.items ? 'menu' : undefined}
       aria-expanded={item.items ? step === item : undefined}
+      style:padding-left={item.indent ? `${12 + item.indent * 16}px` : undefined}
       onclick={(event) => choose(item, event)}
       onmouseenter={(event) => {
         // a step opens on hover only when none is: the pointer on its way to one crosses others

@@ -12317,3 +12317,205 @@ async fn projects_hold_chats_and_deleting_one_waits_for_a_reply_then_takes_its_c
         404
     );
 }
+
+/// The status of a PUT from the page.
+async fn put_status(nektar: &Nektar, path: &str, body: Value) -> u16 {
+    call(nektar, "PUT", path, Some(body), &PAGE).await.status
+}
+
+#[tokio::test]
+async fn projects_nest_three_deep_never_inside_themselves_and_go_with_all_inside_them() {
+    let nektar = nektar().await;
+    assert_eq!(
+        put_status(
+            &nektar,
+            "/store/projects/thesis",
+            json!({"name": "thesis", "parent": Value::Null})
+        )
+        .await,
+        204
+    );
+    assert_eq!(
+        put_status(
+            &nektar,
+            "/store/projects/chapter",
+            json!({"name": "chapter", "parent": json!("thesis")})
+        )
+        .await,
+        204
+    );
+    assert_eq!(
+        put_status(
+            &nektar,
+            "/store/projects/notes",
+            json!({"name": "notes", "parent": json!("chapter")})
+        )
+        .await,
+        204
+    );
+    // a fourth level is too deep; a parent that isn't there is missing
+    assert_eq!(
+        put_status(
+            &nektar,
+            "/store/projects/drafts",
+            json!({"name": "drafts", "parent": json!("notes")})
+        )
+        .await,
+        400
+    );
+    assert_eq!(
+        put_status(
+            &nektar,
+            "/store/projects/drafts",
+            json!({"name": "drafts", "parent": json!("nowhere")})
+        )
+        .await,
+        404
+    );
+    assert_eq!(
+        put_status(
+            &nektar,
+            "/store/projects/garden",
+            json!({"name": "garden", "parent": Value::Null})
+        )
+        .await,
+        204
+    );
+    let parent_of = |listed: &Value, id: &str| {
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == id)
+            .unwrap()["parentId"]
+            .clone()
+    };
+    let listed = call(&nektar, "GET", "/store/projects", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(parent_of(&listed, "notes"), "chapter");
+    assert_eq!(parent_of(&listed, "thesis"), Value::Null);
+
+    // into another and back out to the top
+    assert_eq!(
+        put_status(
+            &nektar,
+            "/store/projects/garden/parent",
+            json!({"parent": json!("thesis")})
+        )
+        .await,
+        204
+    );
+    assert_eq!(
+        put_status(
+            &nektar,
+            "/store/projects/garden/parent",
+            json!({"parent": Value::Null})
+        )
+        .await,
+        204
+    );
+    // never into itself or what's inside it, nor too deep
+    assert_eq!(
+        put_status(
+            &nektar,
+            "/store/projects/thesis/parent",
+            json!({"parent": json!("thesis")})
+        )
+        .await,
+        400
+    );
+    assert_eq!(
+        put_status(
+            &nektar,
+            "/store/projects/thesis/parent",
+            json!({"parent": json!("notes")})
+        )
+        .await,
+        400
+    );
+    assert_eq!(
+        put_status(
+            &nektar,
+            "/store/projects/chapter/parent",
+            json!({"parent": json!("garden")})
+        )
+        .await,
+        204
+    );
+    assert_eq!(
+        put_status(
+            &nektar,
+            "/store/projects/garden/parent",
+            json!({"parent": json!("thesis")})
+        )
+        .await,
+        400
+    );
+    assert_eq!(
+        put_status(
+            &nektar,
+            "/store/projects/nowhere/parent",
+            json!({"parent": Value::Null})
+        )
+        .await,
+        404
+    );
+    let listed = call(&nektar, "GET", "/store/projects", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(parent_of(&listed, "chapter"), "garden");
+    assert_eq!(parent_of(&listed, "garden"), Value::Null);
+
+    // a reply being written in a chat two levels down keeps the whole tree
+    nektar.flm.set_delay(Duration::from_millis(40));
+    let mut start = turn_request(
+        "deep",
+        question("q1", None, "Tell me something slow"),
+        "r1",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    start["conversation"]["projectId"] = json!("notes");
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let shallow = json!({"title": "Shallow", "created": 1, "updated": 1, "promptId": null});
+    assert_eq!(
+        put_status(&nektar, "/store/conversations/top", shallow).await,
+        204
+    );
+    assert_eq!(
+        put_status(
+            &nektar,
+            "/store/conversations/top/project",
+            json!({"project": "garden"})
+        )
+        .await,
+        204
+    );
+    let refused = call(&nektar, "DELETE", "/store/projects/garden", None, &PAGE).await;
+    assert_eq!(refused.status, 409, "{}", refused.text());
+    finished_reply(&nektar, "deep", "r1").await;
+    let deleted = call(&nektar, "DELETE", "/store/projects/garden", None, &PAGE).await;
+    assert_eq!(deleted.status, 204, "{}", deleted.text());
+    for chat in ["deep", "top"] {
+        let gone = call(
+            &nektar,
+            "GET",
+            &format!("/store/conversations/{chat}"),
+            None,
+            &PAGE,
+        )
+        .await;
+        assert_eq!(gone.status, 404, "{chat}");
+    }
+    let listed = call(&nektar, "GET", "/store/projects", None, &PAGE)
+        .await
+        .json();
+    let left: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(left, ["thesis"]);
+}

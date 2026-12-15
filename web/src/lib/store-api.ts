@@ -61,12 +61,18 @@ export const putConversationProject = (id: string, project: string | null) =>
 
 export const getProjects = async (): Promise<Project[]> => (await request('/store/projects')).json()
 
-/** Makes a project, at the top of the list, or renames one. */
-export const putProject = (id: string, name: string) => write(projectPath(id), 'PUT', { name })
+/** Makes a project, first among its siblings, inside `parent` or at the top; or renames one,
+ * which stays where it is. */
+export const putProject = (id: string, name: string, parent: string | null = null) =>
+  write(projectPath(id), 'PUT', { name, parent })
+
+/** Puts a project inside another, first among its children, or with null at the top. */
+export const putProjectParent = (id: string, parent: string | null) =>
+  write(projectPath(id) + '/parent', 'PUT', { parent })
 
 export const putProjectOrder = (ids: string[]) => write('/store/projects/order', 'PUT', { ids })
 
-/** Deletes a project and every conversation in it. */
+/** Deletes a project, the projects inside it, and every conversation in any of them. */
 export async function removeProject(id: string) {
   await write(projectPath(id), 'DELETE')
   await forgetKept()

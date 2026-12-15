@@ -7,14 +7,14 @@
     refreshConversations,
     shownConversations,
     store,
-    type ConvSummary,
   } from './convs.svelte'
   import DeleteProject from './DeleteProject.svelte'
   import Icon from './Icon.svelte'
   import { ImportError, importJson } from './import'
   import { drag } from './list-drag.svelte'
   import ProjectRow from './ProjectRow.svelte'
-  import { makeProject, moveInto, projects } from './projects.svelte'
+  import ProjectNameField from './ProjectNameField.svelte'
+  import { projects, projectsIn, type MovedNotice } from './projects.svelte'
   import { go, startNewChat } from './router.svelte'
   import { settings } from './settings.svelte'
 
@@ -32,43 +32,30 @@
     return () => clearTimeout(timer)
   })
 
-  /** a project being named, at the top of the list; with `chat`, it goes in once it's made */
-  let naming = $state<{ chat: ConvSummary | null } | null>(null)
+  const topProjects = $derived(projectsIn(null))
 
-  function focusOnShow(node: HTMLElement) {
-    node.focus()
-  }
-
-  function finishNaming(input: HTMLInputElement, keep: boolean) {
-    if (!naming) return
-    const chat = naming.chat
-    naming = null
-    if (!keep) return
-    const made = makeProject(input.value)
-    if (made && chat) {
-      const from = chat.projectId ?? null
-      moveInto(chat, made.id)
-      showMoved(chat, from)
-    }
-  }
-
-  /** "Moved to …", with Undo, for a few seconds after a chat is moved */
-  let moved = $state<{ chat: ConvSummary; from: string | null; to: string } | null>(null)
+  /** "Moved to …", with Undo, for a few seconds after a chat or a project is moved */
+  let moved = $state<{ to: string; undo: () => void } | null>(null)
   let movedTimer: ReturnType<typeof setTimeout> | undefined
 
-  function showMoved(chat: ConvSummary, from: string | null) {
+  function showMoved(notice: MovedNotice) {
     clearTimeout(movedTimer)
-    const to = chat.projectId
-      ? (projects.list.find((p) => p.id === chat.projectId)?.name ?? 'the project')
-      : 'Chats'
-    moved = { chat, from, to }
+    const project = projects.list.find((p) => p.id === notice.to)
+    const to = project
+      ? project.name
+      : notice.to
+        ? 'the project'
+        : notice.kind === 'chat'
+          ? 'Chats'
+          : 'the top'
+    moved = { to, undo: notice.undo }
     movedTimer = setTimeout(() => (moved = null), 6000)
   }
 
   function undoMove() {
     if (!moved) return
     clearTimeout(movedTimer)
-    moveInto(moved.chat, moved.from)
+    moved.undo()
     moved = null
   }
 
@@ -120,45 +107,26 @@
           class="btn-icon navlabel__btn"
           title="New project"
           aria-label="New project"
-          onclick={() => (naming = { chat: null })}><Icon name="plus" size="sm" /></button
+          onclick={() => (projects.naming = { parentId: null, chat: null })}
+          ><Icon name="plus" size="sm" /></button
         >
       </div>
-      {#if naming}
-        <div class="navname">
-          <span class="navname__folder"><Icon name="folder" size="sm" /></span>
-          <input
-            class="navname__input"
-            aria-label="Project name"
-            placeholder="Project name"
-            maxlength="200"
-            use:focusOnShow
-            onkeydown={(event) => {
-              if (event.key === 'Enter') finishNaming(event.currentTarget, true)
-              if (event.key === 'Escape') {
-                event.stopPropagation()
-                finishNaming(event.currentTarget, false)
-              }
-            }}
-            onblur={(event) => finishNaming(event.currentTarget, true)}
-          />
-        </div>
-        <p class="navname__hint">Enter makes it · Esc cancels</p>
+      {#if projects.naming && !projects.naming.parentId}
+        <ProjectNameField onmoved={showMoved} />
       {/if}
       <div class="navprojects">
-        {#each projects.list as project, index (project.id)}
+        {#each topProjects as project (project.id)}
           <ProjectRow
             {project}
-            {index}
+            depth={1}
             onmoved={showMoved}
-            onnewproject={(chat) => (naming = { chat })}
             onaskdelete={(p) => deleteDialog?.open(p)}
           />
         {/each}
         <div
           class="navprojects__end"
-          class:on={drag.active &&
-            drag.kind === 'project' &&
-            drag.over === `index:${projects.list.length}`}
+          data-drop-end
+          class:on={drag.active && drag.kind === 'project' && drag.over === 'end'}
         ></div>
       </div>
     {/if}
@@ -179,7 +147,7 @@
         {#if i === 0 || group(c.updated) !== group(loose[i - 1]!.updated)}
           <div class="navlabel navlabel--day">{group(c.updated)}</div>
         {/if}
-        <ChatRow {c} onmoved={showMoved} onnewproject={(chat) => (naming = { chat })} />
+        <ChatRow {c} onmoved={showMoved} showPath={searching} />
       {:else}
         <div class="navlabel navlabel--day">
           {searching ? 'No conversations' : list.length ? 'Every chat is in a project' : 'No conversations'}
@@ -291,54 +259,31 @@
     color: var(--ink-muted);
     white-space: nowrap;
   }
-  /* the + beside "Projects", and the name of a project being made */
+  /* the + beside "Projects" */
   .navlabel__btn {
     width: 26px;
     height: 26px;
     border-radius: 7px;
-  }
-  .navname {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    height: 40px;
-    padding: 0 2px 0 22px;
-  }
-  .navname__folder {
-    display: inline-flex;
-    color: var(--accent-text);
-  }
-  .navname__input {
-    flex: 1;
-    min-width: 0;
-    height: 34px;
-    padding: 0 8px;
-    border: 1.5px solid var(--accent);
-    border-radius: 9px;
-    outline: 0;
-    background: var(--surface);
-    color: var(--ink);
-    font: inherit;
-    font-size: 13.5px;
-  }
-  .navname__hint {
-    margin: 0;
-    padding: 0 10px 6px 45px;
-    color: var(--ink-muted);
-    font-size: 11.5px;
   }
   .navprojects {
     display: flex;
     flex-direction: column;
     gap: 1px;
   }
-  /* where a project dragged below the last one lands */
+  /* where a project dragged below the last one lands, last at the top: a line in its middle */
   .navprojects__end {
-    height: 2px;
-    margin: 0 6px;
-    border-radius: 1px;
+    position: relative;
+    height: 12px;
+    margin-bottom: -6px;
   }
-  .navprojects__end.on {
+  .navprojects__end.on::before {
+    content: '';
+    position: absolute;
+    left: 6px;
+    right: 6px;
+    top: 2px;
+    height: 2px;
+    border-radius: 1px;
     background: var(--accent);
   }
   .navlabel--chats {
