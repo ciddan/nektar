@@ -2,12 +2,13 @@
 
 With Settings → Running code on, as it is by default where Podman is installed, the chat's model can run Python, JavaScript or TypeScript
 (with Node, bun or Deno), or a shell script, to read what was attached (a picture's metadata, a
-spreadsheet, a PDF's tables), calculate, or check code. Each run is a Podman container of its own,
-from the image `deploy/sandbox/` describes: no network, a read-only system, no capabilities, at most
-2 CPUs and 256 processes, and by default 2 GB of memory and 5 minutes (Settings → Running code sets
-both, and how many runs one answer may have, 20 by default). It sees the chat's files read-only, and writes
-to a 50 MB folder in its own memory, which comes back to Nektar when the code ends; nothing in it
-reaches the network or this machine's disk. With the switch on, each picture and document is also
+spreadsheet, a PDF's tables), calculate, or check code. An answer's runs share a Podman container
+of their own, from the image `deploy/sandbox/` describes: no network, a read-only system, no
+capabilities, at most 2 CPUs and 256 processes, by default 2 GB of memory for all it holds, and 5
+minutes a run (Settings → Running code sets both, and how many runs one answer may have, 20 by
+default). It sees the chat's files read-only, and writes to a 50 MB folder in its own memory, which
+comes back to Nektar after each run; nothing in it reaches the network or this machine's disk.
+What lasts from run to run is in [Within an answer](#within-an-answer). With the switch on, each picture and document is also
 kept as it was attached, for the code to read. The model is told each file's name in `/work/in` with
 the message that brought it, not in the run tool's description: the tools come first in the prompt,
 and a new file there would have the server read the whole conversation again, where it otherwise
@@ -23,13 +24,86 @@ minute here. Settings shows the build as it goes, and what the image has. To bui
 instead:
 
 ```bash
-podman build -t localhost/nektar-sandbox:2 deploy/sandbox
+podman build -t localhost/nektar-sandbox:3 deploy/sandbox
 ```
 
 Nektar finds `podman` on PATH, or where `NEKTAR_PODMAN` says, and `git` on PATH.
 
 Code finds the packages the model installed for the conversation (see [Packages](#packages))
 read-only in `/work/node_modules`, `/work/deno` and `/work/python-packages`.
+
+## Within an answer
+
+The answer's first run starts its container, whose main process only waits (with `--init`, which
+reaps what the code leaves behind); each run, the first included, is a `podman exec` of
+`nektar-run` in it. So, as a notebook's cells do, the answer's runs share what earlier ones left:
+
+- **Python keeps its variables and imports.** A small kernel in the image
+  (`deploy/sandbox/nektar-kernel.py`, the standard library alone) is started by the first Python
+  run and runs each run's code in one set of globals, with `__name__ == "__main__"`, so
+  script-style code still runs. A traceback names the run (`File "<run 3>", line 2`), and a
+  function from an earlier run is found in it. `sys.exit(n)` gives exit code `n` and keeps the
+  variables.
+- **It shows the last line's value**, when the last line is an expression and its value isn't
+  `None`, as a notebook does: its `repr`, cut at 4,000 characters. A line ending with `;` hides
+  it. A script whose last line is `f.write(...)` now shows the count it returns.
+- **Matplotlib figures left open are saved** to `/work/out` as `figure-1.png` and on (150 dpi, a
+  name no file there has), and closed, at the end of each Python run. A figure the code saved
+  itself (`savefig`) isn't saved again. The result names the figures saved.
+- **bash keeps its working folder and exported variables**, without a shell left running:
+  `nektar-run` restores them from a file in `/work/run` before the script, and saves them after
+  it, `exit` included. Other variables, functions and aliases don't carry over, nor do the
+  variables `nektar-run` sets for each run.
+- **Files stay wherever they were written** (`/tmp`, `/work/out`), and **background processes
+  keep running**. Node, bun and Deno run each piece of code on its own, but in the same container.
+- **Before each run `/work/out` is made what Nektar has of the reply's files** (`/work/prev`, the
+  turn's `out` folder on this machine, mounted read-only): that copy, at most 20 files, is the
+  record, so a file left out, or one lost when what came back was too large, isn't there for the
+  next run either.
+
+The next answer starts a new container: only files carry over to it, as before.
+
+**The time limit stops the run, not the answer's state.** Bash, Node, bun and Deno are stopped by
+`timeout -s KILL` 2 seconds before the limit, with what their code started (its process group);
+the container lives on. Python is interrupted instead (`KeyboardInterrupt`), so its variables are
+kept; if it is still going 2 seconds later (code that ignores the interrupt, or a long call in C),
+the kernel is killed, and the next Python run starts a fresh one. If `podman exec` itself hasn't
+come back 3 seconds after the limit, Nektar removes the container, and the next run starts another
+with `/work/out`'s files. The result says which happened: Python interrupted with its variables
+kept, Python restarted without them, or the sandbox restarted with only the files.
+
+**Memory** is the container's, for all it holds: the kernel's variables, background processes,
+and what is written to `/tmp` and `/work/out`, which are in memory. A kernel the limit kills
+(during a run or between runs) is said to have stopped, with the limit, and the next Python run
+starts afresh. The 2 GB default was kept: raise it in Settings for data-heavy answers.
+
+**A fresh start.** The run tool takes `fresh: true`, which removes the answer's container and runs
+the code in a new one with `/work/out`'s files: after a package upgrade, or when the state is a
+mess. If the container went away by itself, the next run starts another, and says so.
+
+**Packages installed mid-answer show up.** The conversation's whole packages folder is mounted at
+`/work/.packages` (made empty first, if it has none yet), and `/work/node_modules`, `/work/deno`
+and `/work/python-packages` are links into it, in the image. An install replaces a set by renaming
+the new one into place, which a mount of the set itself wouldn't see; the folder's mount does. The
+kernel puts `/work/python-packages` on its path when it appears, and forgets what it cached of the
+folders before each run, so a package installed is found at its next import. One Python had
+imported already keeps its old version until a run with `fresh: true`, and the install's result
+says so. Node's and bun's lookup through the link, pnpm's links inside a set, and Deno's
+`DENO_DIR` through it were checked under Podman, as were the sets the fetch container leaves
+(labelled by its own `:z`).
+
+**Files that come in mid-answer show up too**: a download, a picture made, a skill's files. On
+Fedora with SELinux, a file created in a folder Podman labelled with `:z` gets that label, so the
+running container can read it. A hard link keeps its file's label instead, so the repositories
+linked into `/work/in/repos` mid-answer are given the label `/work/in` has, as `:z` would have
+given them when the container started (an extended attribute, set by the server; nothing where
+there is no SELinux).
+
+**When it goes.** The container belongs to the turn's folder, and is removed with it when the
+turn ends (`podman rm --force --time 0`), and when a run is given up on (the user stops the
+reply), as its state would be half made. Containers a server that stopped left are removed, by
+their label, when the next one starts. One answer's runs take turns in its container; at most two
+runs, over all answers, go at once.
 
 The run tool takes `python`, `bash`, `node`, `bun` or `deno`. Node, bun and Deno run the code as an
 ES module from `/work/run`, an in-memory folder, with top-level `await`; TypeScript too (Node only
@@ -154,7 +228,8 @@ folder, and its later runs find them read-only:
 - Python's in `/work/python-packages`, on `PYTHONPATH` before the sandbox's own packages, so a
   newer numpy wins over the image's; their commands are in `/work/python-packages/bin`.
 
-Installing a language's packages again replaces its set. A set may take 2 GB
+Installing a language's packages again replaces its set, which the answer's later runs find (see
+[Within an answer](#within-an-answer)). A set may take 2 GB
 (`NEKTAR_PACKAGES_MB`), and an install that would pass that stops and says so. Each install has
 five minutes, 2 GB of memory and 4 CPUs. Three installs an answer. The registries' downloads are
 kept for the next install in one cache for every chat, in `package-cache` in the data folder: it

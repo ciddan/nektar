@@ -1,18 +1,27 @@
 //! The sandbox where the chat's model runs code, with Settings' "Running code" on
 //! (plans/sandbox.md).
 //!
-//! Each run is a Podman container of its own, from the image deploy/sandbox describes, which
-//! nektar builds when asked: no network, a read-only system, no capabilities, and limits on
-//! memory, processes and time. It sees the turn's files read-only in `/work/in`, and what
-//! earlier runs of the turn wrote in `/work/prev`; the conversation's packages too, read-only
-//! (packages.rs), in `/work/node_modules`, `/work/deno` and `/work/python-packages`. It writes to `/work/out`, a folder in its
-//! memory; its entry point, nektar-run, sends that folder back as a tar on standard output, with
-//! the code's output and exit code. So nothing in the container reaches the network or this
-//! machine's disk, and what comes back is read here, within limits.
+//! An answer's runs share a Podman container of their own (plans/sandbox-state.md), from the
+//! image deploy/sandbox describes, which nektar builds when asked: no network, a read-only
+//! system, no capabilities, and limits on memory, processes and time. It sees the turn's files
+//! read-only in `/work/in`, and what earlier runs of the turn wrote in `/work/prev`; the
+//! conversation's packages too, read-only (packages.rs), mounted whole at `/work/.packages`, to
+//! which `/work/node_modules`, `/work/deno` and `/work/python-packages` link. It writes to
+//! `/work/out`, a folder in its memory.
+//!
+//! The answer's first run starts the container, whose main process only waits; each run is a
+//! `podman exec` of nektar-run in it, which sends the out folder back as a tar on standard
+//! output, with the code's output and exit code. So nothing in the container reaches the
+//! network or this machine's disk, and what comes back is read here, within limits. Within the
+//! answer, Python keeps its variables (a kernel in the image), bash its folder and exports, and
+//! `/tmp`, `/work/out` and background processes stay; a run stopped by the server, or one asked
+//! to start fresh, starts a new container, which has only the out folder's files.
 //!
 //! A turn has a folder of its own (`TurnFolder`): `in` with the originals of what was attached,
-//! and `out` with what the runs wrote. It goes when the turn ends; folders and containers left
-//! by a server that stopped are removed when the next one starts (`clean_up`).
+//! and `out` with what the runs wrote, and the answer's container. They go when the turn ends;
+//! folders and containers left by a server that stopped are removed when the next one starts
+//! (`clean_up`). How long a container lasts is the folder's: keeping it longer than an answer
+//! would mean keeping it somewhere that outlives the folder.
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
@@ -31,13 +40,13 @@ use tokio::sync::Semaphore;
 use crate::packages::Mounts;
 
 /// The image, its number raised when deploy/sandbox changes.
-pub const IMAGE: &str = "localhost/nektar-sandbox:2";
+pub const IMAGE: &str = "localhost/nektar-sandbox:3";
 /// marks the containers nektar starts, to find those left behind: the label's name, whose value
 /// says which server's they are (`Sandbox::label`)
 const LABEL: &str = "nektar-sandbox";
 /// the build context, as nektar was built with it: the sandbox's image's, and the fetch image's
 /// (fetch.rs)
-pub(crate) const CONTEXT: [(&str, &str); 5] = [
+pub(crate) const CONTEXT: [(&str, &str); 6] = [
     (
         "Containerfile",
         include_str!("../../../deploy/sandbox/Containerfile"),
@@ -45,6 +54,10 @@ pub(crate) const CONTEXT: [(&str, &str); 5] = [
     (
         "nektar-run",
         include_str!("../../../deploy/sandbox/nektar-run"),
+    ),
+    (
+        "nektar-kernel.py",
+        include_str!("../../../deploy/sandbox/nektar-kernel.py"),
     ),
     (
         "inventory.py",
@@ -61,8 +74,8 @@ pub(crate) const CONTEXT: [(&str, &str); 5] = [
 ];
 /// what the image has, written into it when it was built (inventory.py)
 const INVENTORY: &str = "/etc/nektar-sandbox/inventory.txt";
-/// How long a run may take before its container is stopped, and how much memory it may use:
-/// Settings' "Time a run may take" and "Memory a run may use", under Running code.
+/// How long a run may take before it is stopped, and how much memory the answer's sandbox may
+/// use: Settings' "Time a run may take" and "Memory a run may use", under Running code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub time: Duration,
@@ -87,8 +100,13 @@ pub fn spoken(time: Duration) -> String {
         s => format!("{s} seconds"),
     }
 }
-/// the code itself stops this much before, so its output and files still come back
+/// the code itself stops this much before, so its output and files still come back: Python is
+/// interrupted then, and killed when it hasn't stopped by the time limit (nektar-kernel.py)
 const CODE_MARGIN: Duration = Duration::from_secs(2);
+/// the server gives up on a run this much after its time limit, and restarts the container
+const SERVER_MARGIN: Duration = Duration::from_secs(3);
+/// podman's exit code when it couldn't do what it was asked, as when the container is gone
+const PODMAN_FAILED: i32 = 125;
 /// the in-memory out folder's size, in MB
 const OUT_MB: usize = 50;
 /// the in-memory folder Node, bun and Deno run the code from, in MB
@@ -101,6 +119,8 @@ const MAX_TAR: usize = (OUT_MB + 2) << 20;
 const MAX_PODMAN_ERROR: usize = 4000;
 /// runs at once, over all turns
 const RUNS_AT_ONCE: usize = 2;
+/// nektar-run in the image, which each run execs
+const RUN_COMMAND: &str = "/usr/local/bin/nektar-run";
 /// the lines of a build's output kept for Settings
 const BUILD_LINES: usize = 400;
 
@@ -173,7 +193,7 @@ pub struct Status {
 /// What a run did.
 #[derive(Debug)]
 pub struct Run {
-    /// the code's exit code; none when the container was stopped
+    /// the code's exit code; none when the server stopped it
     pub exit: Option<i32>,
     /// stopped at the time limit
     pub timed_out: bool,
@@ -181,9 +201,14 @@ pub struct Run {
     pub stderr: String,
     /// the turn's out folder after the run, every file
     pub files: Vec<OutFile>,
-    /// what the model should know besides: files left out, and why
+    /// what the model should know besides: files left out, and why; state lost, and which
     pub notes: Vec<String>,
 }
+
+/// What the model is told when the answer's sandbox started again, by what it had before.
+const SANDBOX_RESTARTED: &str = "Python's variables and imports, the shell's folder and \
+                                 exports, /tmp and background processes are gone; the files in \
+                                 /work/out are kept.";
 
 #[derive(Debug, PartialEq)]
 pub struct OutFile {
@@ -204,6 +229,34 @@ pub struct TurnFolder {
     packages: Mounts,
     /// what each run may take
     limits: Limits,
+    /// the answer's container, once a run started it; held while a run uses it, so the turn's
+    /// runs take turns in it
+    container: tokio::sync::Mutex<Option<Container>>,
+}
+
+/// A container that lasts an answer, removed when it is dropped.
+struct Container {
+    name: String,
+    podman: PathBuf,
+}
+
+impl Drop for Container {
+    fn drop(&mut self) {
+        remove_container(self.podman.clone(), std::mem::take(&mut self.name));
+    }
+}
+
+/// Removes a container, whatever it runs, without waiting for it: on a thread of its own,
+/// which waits for podman whether or not there is a runtime to spawn on.
+fn remove_container(podman: PathBuf, name: String) {
+    std::thread::spawn(move || {
+        let _ = std::process::Command::new(podman)
+            .args(["rm", "--force", "--time", "0", &name])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    });
 }
 
 impl TurnFolder {
@@ -293,7 +346,85 @@ impl TurnFolder {
         for (name, kept) in repos {
             link_tree(kept, &folder.join(name))?;
         }
+        // a hard link keeps its file's label, which the answer's container, running already,
+        // would be refused
+        label_like(&path.join("in"), &folder);
         Ok(())
+    }
+}
+
+/// The SELinux label of the files of an extended attribute's name.
+const SELINUX: &std::ffi::CStr = c"security.selinux";
+
+/// Gives `folder` and what it holds the SELinux label `like` has, where they have another: what
+/// Podman's `:z` does for a mount's files as its container starts, for files added since. Does
+/// nothing where there is no SELinux.
+pub(crate) fn label_like(like: &Path, folder: &Path) {
+    let Some(label) = selinux_label(like) else {
+        return;
+    };
+    let mut folders = vec![folder.to_owned()];
+    while let Some(folder) = folders.pop() {
+        set_label(&folder, &label);
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => folders.push(entry.path()),
+                Ok(kind) if kind.is_file() => set_label(&entry.path(), &label),
+                _ => {}
+            }
+        }
+    }
+}
+
+fn c_path(path: &Path) -> Option<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(path.as_os_str().as_bytes()).ok()
+}
+
+/// A file's SELinux label, without following a link; none without SELinux.
+fn selinux_label(path: &Path) -> Option<Vec<u8>> {
+    let path = c_path(path)?;
+    let mut label = vec![0u8; 256];
+    // SAFETY: both pointers are valid for the lengths given, and the path is NUL-terminated
+    let size = unsafe {
+        libc::lgetxattr(
+            path.as_ptr(),
+            SELINUX.as_ptr(),
+            label.as_mut_ptr().cast(),
+            label.len(),
+        )
+    };
+    let size = usize::try_from(size).ok()?;
+    label.truncate(size);
+    Some(label)
+}
+
+fn set_label(path: &Path, label: &[u8]) {
+    if selinux_label(path).as_deref() == Some(label) {
+        return;
+    }
+    let Some(c_path) = c_path(path) else {
+        return;
+    };
+    // SAFETY: both pointers are valid for the lengths given, and the path is NUL-terminated
+    let set = unsafe {
+        libc::lsetxattr(
+            c_path.as_ptr(),
+            SELINUX.as_ptr(),
+            label.as_ptr().cast(),
+            label.len(),
+            0,
+        )
+    };
+    if set != 0 {
+        eprintln!(
+            "nektar: could not label {} for the sandbox: {}",
+            path.display(),
+            io::Error::last_os_error()
+        );
     }
 }
 
@@ -592,6 +723,7 @@ impl Sandbox {
             files: names,
             packages: Mounts::default(),
             limits: Limits::default(),
+            container: tokio::sync::Mutex::default(),
         };
         for (name, (_, stored)) in folder.files.iter().zip(originals) {
             // a copy, which btrfs and XFS make without copying the bytes
@@ -600,18 +732,35 @@ impl Sandbox {
         Ok(folder)
     }
 
-    /// Runs `code` in a container of its own, with the turn's folder.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one straight line, and the arguments that confine the container read best in one place"
-    )]
+    /// Runs `code` as [`Sandbox::run_with`] does, in the answer's container as it is.
+    #[cfg(test)]
     pub async fn run(
         &self,
         folder: &TurnFolder,
         language: Language,
         code: &str,
     ) -> Result<Run, String> {
-        let mut command = self.podman()?;
+        self.run_with(folder, language, code, false).await
+    }
+
+    /// Runs `code` in the answer's container, with the turn's folder: started by the answer's
+    /// first run, and again after one the server stopped. When `fresh`, in a new container,
+    /// which has only the out folder's files of what the answer's earlier runs left.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one straight line: the run, the container started again when it must be, and what came back"
+    )]
+    pub async fn run_with(
+        &self,
+        folder: &TurnFolder,
+        language: Language,
+        code: &str,
+        fresh: bool,
+    ) -> Result<Run, String> {
+        // Podman is there, before waiting for a turn
+        self.podman()?;
+        // the turn's runs one at a time, then no more than RUNS_AT_ONCE over all turns
+        let mut held = folder.container.lock().await;
         let _permit = self.runs.acquire().await.map_err(|e| e.to_string())?;
         let out = folder.out();
         let before = tokio::task::spawn_blocking({
@@ -620,88 +769,73 @@ impl Sandbox {
         })
         .await
         .map_err(|e| e.to_string())?;
+        let mut notes = Vec::new();
+        if fresh && held.take().is_some() {
+            notes.push(format!(
+                "This run began in a fresh sandbox: {SANDBOX_RESTARTED}"
+            ));
+        }
 
-        let name = format!(
-            "{LABEL}-{}-{}",
-            std::process::id(),
-            COUNT.fetch_add(1, Ordering::Relaxed)
-        );
         let Limits { time, memory } = folder.limits;
         let code_time = time.saturating_sub(CODE_MARGIN).max(Duration::from_secs(1));
-        let mount = |from: PathBuf, to: &str| format!("{}:{to}:ro,z", from.display());
-        command
-            .args(["run", "--rm", "--interactive", "--name", &name])
-            .arg(format!("--label={}", self.label))
-            .args(["--network=none", "--read-only"])
-            .args(["--tmpfs", "/tmp:rw,size=256m,mode=1777"])
-            .args(["--tmpfs", &format!("/work/out:rw,size={OUT_MB}m,mode=1777")])
-            .args(["--tmpfs", &format!("/work/run:rw,size={RUN_MB}m,mode=1777")])
-            .args(["--cap-drop=all", "--security-opt", "no-new-privileges"])
-            .args([
-                "--userns=keep-id",
-                &format!("--memory={memory}g"),
-                "--cpus=2",
-                "--pids-limit=256",
-            ])
-            .args(["-e", &format!("NEKTAR_TIME={}", code_time.as_secs())])
-            .args(["-v", &mount(folder.path.join("in"), "/work/in")])
-            .args(["-v", &mount(out.clone(), "/work/prev")]);
-        for (set, at) in &folder.packages.folders {
-            command.args(["-v", &mount(set.clone(), at)]);
-        }
-        for (key, value) in &folder.packages.env {
-            command.args(["-e", &format!("{key}={value}")]);
-        }
-        command
-            .args([IMAGE, language.as_str()])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let started = Instant::now();
-        let mut child = command
-            .spawn()
-            .map_err(|e| format!("Couldn't start podman: {e}"))?;
-        // a run given up on (the reply stopped) stops its container too
-        let mut running = Running {
-            podman: self.podman.clone(),
-            name: name.clone(),
-        };
-        let mut stdin = child.stdin.take().expect("piped");
-        let stdout = child.stdout.take().expect("piped");
-        let stderr = child.stderr.take().expect("piped");
-        let code = code.to_owned();
-        let finished = tokio::time::timeout(time, async {
-            let write = async move {
-                // the code may not read it all: what it leaves isn't an error
-                let _ = stdin.write_all(code.as_bytes()).await;
-                drop(stdin);
+        let mut retried = false;
+        let (tar, elapsed) = loop {
+            if held.is_none() {
+                *held = Some(self.start(folder).await?);
+            }
+            let name = held.as_ref().expect("started").name.clone();
+            let started = Instant::now();
+            let Some((tar, errors, status)) = self
+                .exec(
+                    folder,
+                    &name,
+                    language,
+                    code,
+                    code_time,
+                    time + SERVER_MARGIN,
+                )
+                .await?
+            else {
+                // stuck: the container goes, and with it what the run would have given back
+                *held = None;
+                return Ok(Run {
+                    exit: None,
+                    timed_out: true,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    files: listing(&out, &before),
+                    notes: vec![format!(
+                        "Stopped after {}, and the sandbox was restarted: this run's output and \
+                         files are lost. {SANDBOX_RESTARTED}",
+                        spoken(time)
+                    )],
+                });
             };
-            let ((), tar, errors, status) = tokio::join!(
-                write,
-                read_at_most(stdout, MAX_TAR),
-                read_at_most(stderr, MAX_PODMAN_ERROR),
-                child.wait()
-            );
-            (tar, errors, status)
-        })
-        .await;
-        let Ok((tar, errors, _status)) = finished else {
-            running.podman = None;
-            self.stop(&name).await;
-            return Ok(Run {
-                exit: None,
-                timed_out: true,
-                stdout: String::new(),
-                stderr: String::new(),
-                files: listing(&out, &before),
-                notes: vec![format!(
-                    "Stopped after {}; its output and files are lost.",
-                    spoken(time)
-                )],
-            });
+            if !untar(&tar).iter().any(|(path, _)| path == "exit") {
+                // the container is gone, or didn't run it: a new one for the next run, and for
+                // this one if the old one was simply gone
+                *held = None;
+                if status == Some(PODMAN_FAILED) && !retried {
+                    retried = true;
+                    notes.push(format!(
+                        "The sandbox had stopped, so it was started again: {SANDBOX_RESTARTED}"
+                    ));
+                    continue;
+                }
+                let errors = String::from_utf8_lossy(&errors).trim().to_owned();
+                return Err(if errors.is_empty() {
+                    format!(
+                        "The sandbox didn't run the code, and was restarted: {SANDBOX_RESTARTED}"
+                    )
+                } else {
+                    format!(
+                        "The sandbox didn't run the code, and was restarted: {errors}. \
+                         {SANDBOX_RESTARTED}"
+                    )
+                });
+            }
+            break (tar, started.elapsed());
         };
-        running.podman = None;
-        let elapsed = started.elapsed();
 
         let entries = untar(&tar);
         let text = |name: &str| {
@@ -710,18 +844,11 @@ impl Sandbox {
                 .find(|(path, _)| path == name)
                 .map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned())
         };
-        let Some(exit) = text("exit") else {
-            let errors = String::from_utf8_lossy(&errors).trim().to_owned();
-            return Err(if errors.is_empty() {
-                "The sandbox didn't run the code.".to_owned()
-            } else {
-                format!("The sandbox didn't run the code: {errors}")
-            });
-        };
-        let exit: Option<i32> = exit.trim().parse().ok();
+        let exit: Option<i32> = text("exit").and_then(|exit| exit.trim().parse().ok());
         let stdout = text("stdout").unwrap_or_default();
         let stderr = text("stderr").unwrap_or_default();
-        let mut notes = Vec::new();
+        let state = text("state").unwrap_or_default();
+        notes.extend(state_notes(&state, memory));
         if tar.len() >= MAX_TAR {
             notes.push("What came back was too large: some files are lost.".to_owned());
         }
@@ -737,10 +864,12 @@ impl Sandbox {
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("Couldn't keep the files written: {e}"))?;
         notes.extend(kept);
+        // `timeout` in nektar-run ends the code with KILL; Python's kernel says so itself
+        let timed_out = state.lines().any(|line| line == "timeout")
+            || (matches!(exit, Some(124 | 137)) && elapsed >= code_time);
         Ok(Run {
             exit,
-            // `timeout` in nektar-run ends the code with KILL
-            timed_out: matches!(exit, Some(124 | 137)) && elapsed >= code_time,
+            timed_out,
             stdout,
             stderr,
             files: listing(&out, &before),
@@ -748,16 +877,166 @@ impl Sandbox {
         })
     }
 
-    async fn stop(&self, name: &str) {
-        if let Ok(mut command) = self.podman() {
-            let _ = command
-                .args(["kill", name])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .await;
+    /// Starts the answer's container: the same confinement for every run in it, its main
+    /// process waiting for them.
+    async fn start(&self, folder: &TurnFolder) -> Result<Container, String> {
+        let mut command = self.podman()?;
+        let podman = self.podman.clone().expect("installed");
+        let name = format!(
+            "{LABEL}-{}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        );
+        // the conversation's packages, there before any is installed, so the mount has
+        // something to show the sets in as they come
+        if let Some(packages) = folder.packages.folder.clone() {
+            tokio::task::spawn_blocking(move || std::fs::create_dir_all(packages))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("Couldn't make the packages' folder: {e}"))?;
+        }
+        let memory = folder.limits.memory;
+        let mount = |from: &Path, to: &str| format!("{}:{to}:ro,z", from.display());
+        command
+            .args(["run", "--detach", "--init", "--rm", "--name", &name])
+            .arg(format!("--label={}", self.label))
+            .args(["--network=none", "--read-only"])
+            .args(["--tmpfs", "/tmp:rw,size=256m,mode=1777"])
+            .args(["--tmpfs", &format!("/work/out:rw,size={OUT_MB}m,mode=1777")])
+            .args(["--tmpfs", &format!("/work/run:rw,size={RUN_MB}m,mode=1777")])
+            .args(["--cap-drop=all", "--security-opt", "no-new-privileges"])
+            .args([
+                "--userns=keep-id",
+                &format!("--memory={memory}g"),
+                "--cpus=2",
+                "--pids-limit=256",
+            ])
+            .args(["-v", &mount(&folder.path.join("in"), "/work/in")])
+            .args(["-v", &mount(&folder.out(), "/work/prev")]);
+        if let Some(packages) = &folder.packages.folder {
+            command.args(["-v", &mount(packages, "/work/.packages")]);
+        }
+        command
+            .args([IMAGE, "wait"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        // removed should anything below fail, or the run be given up on
+        let container = Container { name, podman };
+        let output = command
+            .output()
+            .await
+            .map_err(|e| format!("Couldn't start podman: {e}"))?;
+        if !output.status.success() {
+            let errors = String::from_utf8_lossy(&output.stderr);
+            let errors: String = errors.trim().chars().take(MAX_PODMAN_ERROR).collect();
+            return Err(format!("The sandbox didn't start: {errors}"));
+        }
+        Ok(container)
+    }
+
+    /// Runs `code` in the container `name`: the code stopped after `code_time`, and podman
+    /// after `limit`. Answers what came back on its standard output and error, and podman's
+    /// exit code; none when it was still going at `limit`.
+    async fn exec(
+        &self,
+        folder: &TurnFolder,
+        name: &str,
+        language: Language,
+        code: &str,
+        code_time: Duration,
+        limit: Duration,
+    ) -> Result<Option<(Vec<u8>, Vec<u8>, Option<i32>)>, String> {
+        let mut command = self.podman()?;
+        command
+            .args(["exec", "--interactive"])
+            .args(["-e", &format!("NEKTAR_TIME={}", code_time.as_secs())]);
+        for (key, value) in &folder.packages.env {
+            command.args(["-e", &format!("{key}={value}")]);
+        }
+        command
+            .args([name, RUN_COMMAND, language.as_str()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("Couldn't start podman: {e}"))?;
+        // a run given up on (the reply stopped) takes the container with it: its state is half
+        // made. The next run finds it gone, and starts another
+        let mut running = Running {
+            podman: self.podman.clone(),
+            name: name.to_owned(),
+        };
+        let mut stdin = child.stdin.take().expect("piped");
+        let stdout = child.stdout.take().expect("piped");
+        let stderr = child.stderr.take().expect("piped");
+        let code = code.to_owned();
+        let finished = tokio::time::timeout(limit, async {
+            let write = async move {
+                // the code may not read it all: what it leaves isn't an error
+                let _ = stdin.write_all(code.as_bytes()).await;
+                drop(stdin);
+            };
+            let ((), tar, errors, status) = tokio::join!(
+                write,
+                read_at_most(stdout, MAX_TAR),
+                read_at_most(stderr, MAX_PODMAN_ERROR),
+                child.wait()
+            );
+            (tar, errors, status)
+        })
+        .await;
+        let Ok((tar, errors, status)) = finished else {
+            // stuck: the caller lets the container go, which removes it
+            running.podman = None;
+            return Ok(None);
+        };
+        running.podman = None;
+        Ok(Some((tar, errors, status.ok().and_then(|s| s.code()))))
+    }
+}
+
+/// What the model is told of the sandbox's state, by what nektar-run and the kernel said of it
+/// (`state` in the tar, a line each), the sandbox having `memory` GB.
+fn state_notes(state: &str, memory: u64) -> Vec<String> {
+    let mut notes = Vec::new();
+    let mut figures = Vec::new();
+    for line in state.lines() {
+        match line {
+            "python kept" => notes.push(
+                "Python was interrupted at the time limit (KeyboardInterrupt): its variables and \
+                 imports are kept."
+                    .to_owned(),
+            ),
+            "python restarted" => notes.push(
+                "Python didn't stop when interrupted, so it was restarted: its variables and \
+                 imports are gone; the files in /work/out are kept."
+                    .to_owned(),
+            ),
+            "python lost" => notes.push(format!(
+                "Python itself stopped during the run, killed or out of memory (the sandbox has \
+                 {memory} GB): its variables and imports are gone; the files in /work/out are \
+                 kept. The next Python run starts afresh."
+            )),
+            "python fresh" => notes.push(
+                "Python had stopped since the last run, so this run began without its \
+                 variables and imports; the files in /work/out are kept."
+                    .to_owned(),
+            ),
+            _ => {
+                if let Some(name) = line.strip_prefix("figure ") {
+                    figures.push(name);
+                }
+            }
         }
     }
+    if !figures.is_empty() {
+        notes.push(format!(
+            "The figures left open were saved to /work/out and closed: {}.",
+            figures.join(", ")
+        ));
+    }
+    notes
 }
 
 /// Reads a stream to its end, keeping at most `most` bytes of it.
@@ -824,8 +1103,8 @@ fn out_path(path: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
-/// Puts the out folder as the run left it in place of the one before: at most MAX_FILES files,
-/// by name. Answers what was left out.
+/// Puts the out folder as the run left it in place of what it had: at most MAX_FILES files, by
+/// name. Answers what was left out.
 fn keep_files(out: &Path, mut written: Vec<(String, Vec<u8>)>) -> io::Result<Vec<String>> {
     written.sort_by(|a, b| a.0.cmp(&b.0));
     let mut notes = Vec::new();
@@ -836,11 +1115,17 @@ fn keep_files(out: &Path, mut written: Vec<(String, Vec<u8>)>) -> io::Result<Vec
             left.join(", ")
         ));
     }
-    match std::fs::remove_dir_all(out) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
+    // emptied, not removed: the answer's container has this folder mounted, and would keep
+    // the one removed
     std::fs::create_dir_all(out)?;
+    for entry in std::fs::read_dir(out)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        } else {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
     for (name, bytes) in written {
         let path = out.join(&name);
         if let Some(parent) = path.parent() {
@@ -901,7 +1186,8 @@ fn files_in(dir: &Path) -> Vec<(String, PathBuf)> {
     found
 }
 
-/// A container running, which is stopped when this is dropped before the run ends.
+/// A run in the answer's container, which removes the container when this is dropped before the
+/// run ends.
 struct Running {
     /// none once the run has ended
     podman: Option<PathBuf>,
@@ -910,22 +1196,9 @@ struct Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        let Some(podman) = self.podman.take() else {
-            return;
-        };
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        let name = std::mem::take(&mut self.name);
-        runtime.spawn(async move {
-            let _ = Command::new(podman)
-                .args(["kill", &name])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .await;
-        });
+        if let Some(podman) = self.podman.take() {
+            remove_container(podman, std::mem::take(&mut self.name));
+        }
     }
 }
 
@@ -1050,15 +1323,22 @@ mod tests {
     /// its own.
     struct Fake {
         dir: tempfile::TempDir,
+        /// the stand-in's state
+        state: PathBuf,
         sandbox: Arc<Sandbox>,
     }
 
     impl Fake {
         fn new() -> Self {
+            Self::with_state("podman")
+        }
+
+        /// A stand-in whose state, its containers' folders with it, is at `state` in its folder.
+        fn with_state(state: &str) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-podman");
-            let state = dir.path().join("podman");
-            fs::create_dir(&state).unwrap();
+            let state = dir.path().join(state);
+            fs::create_dir_all(&state).unwrap();
             let podman = dir.path().join("podman.sh");
             fs::write(
                 &podman,
@@ -1073,12 +1353,13 @@ mod tests {
             let sandbox = Sandbox::new(Some(podman), dir.path().join("sandbox"));
             Fake {
                 dir,
+                state,
                 sandbox: Arc::new(sandbox),
             }
         }
 
         fn state(&self, name: &str) -> PathBuf {
-            self.dir.path().join("podman").join(name)
+            self.state.join(name)
         }
 
         fn built(self) -> Self {
@@ -1088,6 +1369,35 @@ mod tests {
 
         fn log(&self) -> String {
             fs::read_to_string(self.state("log")).unwrap_or_default()
+        }
+
+        /// How many containers were started.
+        fn started(&self) -> usize {
+            self.log()
+                .lines()
+                .filter(|l| l.starts_with("run --detach"))
+                .count()
+        }
+
+        /// The containers there now, by name.
+        fn containers(&self) -> Vec<String> {
+            let mut names: Vec<String> = fs::read_dir(self.state("containers"))
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            names.sort();
+            names
+        }
+
+        /// A container's folder, as the stand-in keeps it: its /work and /tmp.
+        fn container(&self) -> PathBuf {
+            let names = self.containers();
+            assert_eq!(names.len(), 1, "{names:?}");
+            self.state("containers").join(&names[0])
         }
 
         fn folder(&self, originals: &[(&str, &str)]) -> TurnFolder {
@@ -1102,6 +1412,17 @@ mod tests {
                 .collect();
             self.sandbox.turn_folder("turn-1", &stored).unwrap()
         }
+    }
+
+    /// Waits for `done`, at most 5 seconds.
+    async fn wait_for(done: impl Fn() -> bool) {
+        for _ in 0..100 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(done(), "not done in 5 seconds");
     }
 
     fn make_runnable(path: &Path) {
@@ -1125,7 +1446,8 @@ mod tests {
             .unwrap();
         assert_eq!(run.exit, Some(0));
         assert!(!run.timed_out);
-        assert_eq!(run.stdout, "The NPU is fast.\n");
+        // and the last line's value, as a notebook shows it: what write answers
+        assert_eq!(run.stdout, "The NPU is fast.\n1\n");
         assert_eq!(
             run.files,
             [OutFile {
@@ -1173,6 +1495,8 @@ mod tests {
         let log = fake.log();
         let run = log.lines().find(|line| line.starts_with("run ")).unwrap();
         for option in [
+            "--detach",
+            "--init",
             "--rm",
             "--network=none",
             "--read-only",
@@ -1185,14 +1509,17 @@ mod tests {
             &format!("--label={}", fake.sandbox.label),
             "--tmpfs /work/out:rw,size=50m,mode=1777",
             "--tmpfs /work/run:rw,size=16m,mode=1777",
-            "-e NEKTAR_TIME=298",
         ] {
             assert!(run.contains(option), "{option} in {run}");
         }
         let in_dir = folder.path.join("in");
         assert!(run.contains(&format!("-v {}:/work/in:ro,z", in_dir.display())));
         assert!(run.contains(&format!("-v {}:/work/prev:ro,z", folder.out().display())));
-        assert!(run.ends_with("localhost/nektar-sandbox:2 bash"), "{run}");
+        assert!(run.ends_with("localhost/nektar-sandbox:3 wait"), "{run}");
+        // the run itself, in it
+        let exec = log.lines().find(|line| line.starts_with("exec ")).unwrap();
+        assert!(exec.contains("-e NEKTAR_TIME=298"), "{exec}");
+        assert!(exec.ends_with(" /usr/local/bin/nektar-run bash"), "{exec}");
     }
 
     #[tokio::test]
@@ -1210,7 +1537,8 @@ mod tests {
         let log = fake.log();
         let run = log.lines().find(|line| line.starts_with("run ")).unwrap();
         assert!(run.contains("--memory=6g"), "{run}");
-        assert!(run.contains("-e NEKTAR_TIME=88"), "{run}");
+        let exec = log.lines().find(|line| line.starts_with("exec ")).unwrap();
+        assert!(exec.contains("-e NEKTAR_TIME=88"), "{exec}");
         assert_eq!(spoken(Duration::from_secs(90)), "90 seconds");
         assert_eq!(spoken(Duration::from_secs(60)), "1 minute");
         assert_eq!(spoken(Duration::from_secs(300)), "5 minutes");
@@ -1241,10 +1569,7 @@ mod tests {
         assert!(run.stdout.starts_with("42 file://"), "{}", run.stdout);
         assert!(run.stdout.ends_with("/run/main.mts\n"), "{}", run.stdout);
         let log = fake.log();
-        assert!(
-            log.lines()
-                .any(|l| l.ends_with("localhost/nektar-sandbox:2 node"))
-        );
+        assert!(log.lines().any(|l| l.ends_with("nektar-run node")));
     }
 
     #[tokio::test]
@@ -1269,6 +1594,15 @@ mod tests {
         assert_eq!(run.stdout, "begun\n");
         assert_eq!(run.files.len(), 1);
 
+        // the container lives on: the next run is in it
+        let run = fake
+            .sandbox
+            .run(&folder, Language::Bash, "ls out")
+            .await
+            .unwrap();
+        assert_eq!(run.stdout, "a.txt\n");
+        assert_eq!(fake.started(), 1);
+
         fs::write(fake.state("hang"), "").unwrap();
         let started = Instant::now();
         let run = fake
@@ -1276,15 +1610,484 @@ mod tests {
             .run(&folder, Language::Bash, "true")
             .await
             .unwrap();
-        assert!(started.elapsed() < Duration::from_secs(6));
+        // its time, and the server's margin
+        assert!(started.elapsed() < Duration::from_secs(9));
         assert!(run.timed_out);
         assert_eq!(run.exit, None);
         assert_eq!(run.files.len(), 1, "the files from before stay");
         assert!(
+            run.notes[0].contains("the sandbox was restarted"),
+            "{run:?}"
+        );
+        wait_for(|| {
             fake.log()
                 .lines()
-                .any(|line| line.starts_with("kill nektar-sandbox-"))
+                .any(|line| line.starts_with("rm --force --time 0 nektar-sandbox-"))
+        })
+        .await;
+        // and the next run is in another, with the files
+        fs::remove_file(fake.state("hang")).unwrap();
+        wait_for(|| fake.containers().is_empty()).await;
+        let run = fake
+            .sandbox
+            .run(&folder, Language::Bash, "ls out")
+            .await
+            .unwrap();
+        assert_eq!(run.stdout, "a.txt\n");
+        assert_eq!(fake.started(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_answer_s_runs_share_python_s_variables_the_shell_s_state_and_tmp() {
+        let fake = Fake::new().built();
+        let folder = fake.folder(&[]);
+        let run = |language, code: &'static str| fake.sandbox.run(&folder, language, code);
+
+        // like notebook cells: the last expression's value is shown, unless it ends with `;`
+        let first = run(
+            Language::Python,
+            "import math\nrows = [1, 2, 3]\nsum(rows) * 7",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (first.exit, first.stdout.as_str()),
+            (Some(0), "42\n"),
+            "{first:?}"
         );
+        let second = run(
+            Language::Python,
+            "rows.append(4)\nprint(math.prod(rows))\nlen(rows);",
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.stdout, "24\n", "{second:?}");
+        // a script's own guard still runs; sys.exit is the exit code, and the variables stay
+        let third = run(
+            Language::Python,
+            "if __name__ == '__main__':\n    print('main', len(rows))\nimport sys\nsys.exit(3)",
+        )
+        .await
+        .unwrap();
+        assert_eq!((third.exit, third.stdout.as_str()), (Some(3), "main 4\n"));
+        let fourth = run(Language::Python, "def f():\n    return 1 / 0\nf()")
+            .await
+            .unwrap();
+        assert_eq!(fourth.exit, Some(1));
+        assert!(
+            fourth.stderr.contains("File \"<run 4>\", line 2, in f"),
+            "{}",
+            fourth.stderr
+        );
+        assert!(
+            !fourth.stderr.contains("nektar-kernel"),
+            "{}",
+            fourth.stderr
+        );
+        assert!(fourth.notes.is_empty(), "{fourth:?}");
+
+        // the shell keeps its folder and exports, not its other variables; /tmp stays
+        run(
+            Language::Bash,
+            // the stand-in's /tmp
+            "cd \"$NEKTAR_TMP\"; mkdir -p shell; cd shell\n\
+             export GREETING=hello; LOCAL=gone; echo kept > note.txt; exit 0",
+        )
+        .await
+        .unwrap();
+        let shell = run(
+            Language::Bash,
+            "basename \"$PWD\"; echo \"$GREETING ${LOCAL:-unset}\"; cat note.txt",
+        )
+        .await
+        .unwrap();
+        assert_eq!(shell.stdout, "shell\nhello unset\nkept\n", "{shell:?}");
+        // and Python doesn't take the shell's folder
+        let python = run(Language::Python, "import os\nos.path.basename(os.getcwd())")
+            .await
+            .unwrap();
+        assert_ne!(python.stdout, "'shell'\n");
+        assert_eq!(fake.started(), 1, "one container for the answer");
+    }
+
+    #[tokio::test]
+    async fn python_keeps_its_variables_however_deep_the_folders_are() {
+        // the page's tests keep the stand-in's state deep in their output: the kernel's socket
+        // there is longer than a socket's address may be
+        let fake = Fake::with_state(&"deep-folder-".repeat(10));
+        let fake = fake.built();
+        let folder = fake.folder(&[]);
+        let first = fake
+            .sandbox
+            .run(&folder, Language::Python, "x = 6")
+            .await
+            .unwrap();
+        assert_eq!(
+            (first.exit, first.stderr.as_str()),
+            (Some(0), ""),
+            "{first:?}"
+        );
+        let second = fake
+            .sandbox
+            .run(&folder, Language::Python, "x * 7")
+            .await
+            .unwrap();
+        assert_eq!(second.stdout, "42\n", "{second:?}");
+    }
+
+    #[tokio::test]
+    async fn python_stopped_at_the_time_limit_keeps_its_variables_and_one_that_won_t_stop_is_restarted()
+     {
+        let fake = Fake::new().built();
+        let mut folder = fake.folder(&[]);
+        folder.set_limits(Limits {
+            time: Duration::from_secs(3),
+            memory: 2,
+        });
+        let run = |code: &'static str| fake.sandbox.run(&folder, Language::Python, code);
+
+        let slow = run("total = 41\nprint('begun', flush=True)\nimport time\ntime.sleep(30)")
+            .await
+            .unwrap();
+        assert!(slow.timed_out, "{slow:?}");
+        assert_eq!(slow.exit, Some(124));
+        assert_eq!(slow.stdout, "begun\n");
+        assert!(slow.stderr.contains("KeyboardInterrupt"), "{slow:?}");
+        assert_eq!(
+            slow.notes,
+            [
+                "Python was interrupted at the time limit (KeyboardInterrupt): its variables and \
+              imports are kept."
+            ]
+        );
+        let after = run("total + 1").await.unwrap();
+        assert_eq!(
+            (after.exit, after.stdout.as_str()),
+            (Some(0), "42\n"),
+            "{after:?}"
+        );
+
+        // code that ignores the interrupt is killed, and Python with it
+        let stuck = run(
+            "import signal, time\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\n\
+             time.sleep(30)",
+        )
+        .await
+        .unwrap();
+        assert!(stuck.timed_out, "{stuck:?}");
+        assert_eq!(stuck.exit, Some(137));
+        assert!(
+            stuck.notes[0].starts_with("Python didn't stop when interrupted, so it was restarted")
+        );
+        let after = run("print(total)").await.unwrap();
+        assert!(after.stderr.contains("NameError"), "{after:?}");
+        assert!(after.notes.is_empty(), "said once: {after:?}");
+        assert_eq!(fake.started(), 1, "the container lived on");
+    }
+
+    #[tokio::test]
+    async fn python_that_died_is_said_to_have_lost_its_variables() {
+        let fake = Fake::new().built();
+        let folder = fake.folder(&[]);
+        let run = |code: &'static str| fake.sandbox.run(&folder, Language::Python, code);
+        run("kept = 1").await.unwrap();
+
+        // during a run, as when it runs out of memory
+        let died = run("import os, signal\nos.kill(os.getpid(), signal.SIGKILL)")
+            .await
+            .unwrap();
+        assert_eq!(died.exit, Some(137));
+        assert!(!died.timed_out);
+        assert!(
+            died.notes[0].starts_with("Python itself stopped during the run, killed or out of memory (the sandbox has 2 GB)"),
+            "{died:?}"
+        );
+        run("kept = 2").await.unwrap();
+
+        // between runs: by a background process's memory, say
+        let pid = fs::read_to_string(fake.container().join("work/run/.nektar/kernel.pid")).unwrap();
+        std::process::Command::new("kill")
+            .args(["-KILL", pid.trim()])
+            .status()
+            .unwrap();
+        let after = run("print(kept)").await.unwrap();
+        assert!(after.stderr.contains("NameError"), "{after:?}");
+        assert_eq!(
+            after.notes,
+            [
+                "Python had stopped since the last run, so this run began without its variables \
+              and imports; the files in /work/out are kept."
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fresh_run_starts_a_new_container_with_the_files_alone() {
+        let fake = Fake::new().built();
+        let folder = fake.folder(&[]);
+        fake.sandbox
+            .run(
+                &folder,
+                Language::Python,
+                "x = 1\nopen('out/a.txt', 'w').write('a')",
+            )
+            .await
+            .unwrap();
+        let old = fake.containers();
+        let fresh = fake
+            .sandbox
+            .run_with(
+                &folder,
+                Language::Python,
+                "print(open('out/a.txt').read())\nx",
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(fresh.stdout, "a\n");
+        assert!(fresh.stderr.contains("NameError"), "{fresh:?}");
+        assert_eq!(
+            fresh.notes,
+            [
+                "This run began in a fresh sandbox: Python's variables and imports, the shell's \
+              folder and exports, /tmp and background processes are gone; the files in \
+              /work/out are kept."
+            ]
+        );
+        assert_eq!(fake.started(), 2);
+        wait_for(|| fake.containers().len() == 1).await;
+        assert_ne!(fake.containers(), old);
+    }
+
+    #[tokio::test]
+    async fn a_container_that_went_away_is_started_again_and_the_model_told() {
+        let fake = Fake::new().built();
+        let folder = fake.folder(&[]);
+        let run = |code: &'static str| fake.sandbox.run(&folder, Language::Bash, code);
+        run("export A=1; echo x > out/x.txt").await.unwrap();
+        fs::remove_dir_all(fake.container()).unwrap();
+        let again = run("echo \"${A:-unset}\"; ls out").await.unwrap();
+        assert_eq!(again.stdout, "unset\nx.txt\n");
+        assert!(
+            again.notes[0].starts_with("The sandbox had stopped, so it was started again"),
+            "{again:?}"
+        );
+        assert_eq!(fake.started(), 2);
+    }
+
+    #[tokio::test]
+    async fn the_container_goes_with_the_turn_and_one_a_stopped_server_left_with_the_next() {
+        let fake = Fake::new().built();
+        let folder = fake.folder(&[]);
+        fake.sandbox
+            .run(&folder, Language::Python, "x = 1")
+            .await
+            .unwrap();
+        let [name] = &fake.containers()[..] else {
+            panic!("one container");
+        };
+        let kernel = fs::read_to_string(fake.container().join("work/run/.nektar/kernel.pid"))
+            .unwrap()
+            .trim()
+            .to_owned();
+        drop(folder);
+        wait_for(|| fake.containers().is_empty()).await;
+        assert!(
+            fake.log()
+                .lines()
+                .any(|l| l == format!("rm --force --time 0 {name}")),
+            "{}",
+            fake.log()
+        );
+        // gone, or a zombie no one has reaped yet
+        let alive = || {
+            fs::read_to_string(format!("/proc/{kernel}/stat")).is_ok_and(|stat| {
+                !stat
+                    .rsplit_once(") ")
+                    .is_some_and(|(_, s)| s.starts_with('Z'))
+            })
+        };
+        wait_for(|| !alive()).await;
+
+        // a server that stopped: its turn's folder isn't dropped, its container left
+        let folder = fake.folder(&[]);
+        fake.sandbox
+            .run(&folder, Language::Bash, "true")
+            .await
+            .unwrap();
+        let [left] = &fake.containers()[..] else {
+            panic!("one container");
+        };
+        let left = left.clone();
+        std::mem::forget(folder);
+        fake.sandbox.clean_up().await;
+        assert!(fake.containers().is_empty());
+        assert!(
+            fake.log()
+                .lines()
+                .any(|l| l == format!("rm --force {left}"))
+        );
+    }
+
+    #[tokio::test]
+    async fn packages_installed_during_the_answer_are_found_by_its_next_runs() {
+        let fake = Fake::new().built();
+        let mut folder = fake.folder(&[]);
+        let packages = fake.dir.path().join("packages/chat");
+        folder.give_packages(Mounts {
+            folder: Some(packages.clone()),
+            env: Vec::new(),
+        });
+        let run = |folder, code: &'static str| fake.sandbox.run(folder, Language::Python, code);
+        let before = run(&folder, "import greet").await.unwrap();
+        assert!(before.stderr.contains("ModuleNotFoundError"), "{before:?}");
+        assert!(packages.is_dir(), "made for the mount");
+        assert!(
+            fake.log()
+                .contains(&format!("-v {}:/work/.packages:ro,z", packages.display()))
+        );
+
+        // installed as packages.rs does: the set made aside, then renamed into place
+        let install = |module: &str| {
+            let staging = packages.join(".installing-python");
+            fs::create_dir_all(&staging).unwrap();
+            fs::write(
+                staging.join(format!("{module}.py")),
+                format!("NAME = '{module}'\n"),
+            )
+            .unwrap();
+            let set = packages.join("python");
+            if set.exists() {
+                fs::remove_dir_all(&set).unwrap();
+            }
+            fs::rename(&staging, &set).unwrap();
+        };
+        install("greet");
+        let first = run(&folder, "import greet\ngreet.NAME").await.unwrap();
+        assert_eq!(first.stdout, "'greet'\n", "{first:?}");
+        // and installed again, in place of that
+        install("hello");
+        let second = run(&folder, "import hello\nhello.NAME").await.unwrap();
+        assert_eq!(second.stdout, "'hello'\n", "{second:?}");
+        // the shell's runs find them too
+        let shell = fake
+            .sandbox
+            .run(
+                &folder,
+                Language::Bash,
+                "ls \"${NEKTAR_WORK:-/work}/python-packages\"",
+            )
+            .await
+            .unwrap();
+        assert_eq!(shell.stdout, "hello.py\n", "{shell:?}");
+        assert_eq!(fake.started(), 1);
+    }
+
+    #[tokio::test]
+    async fn figures_left_open_are_saved_to_out_unless_the_code_saved_them() {
+        let fake = Fake::new().built();
+        let mut folder = fake.folder(&[]);
+        // a stand-in for Matplotlib, as a package of the conversation's: this machine may have
+        // none
+        let packages = fake.dir.path().join("packages/chat");
+        let set = packages.join("python/matplotlib");
+        fs::create_dir_all(&set).unwrap();
+        fs::write(set.join("__init__.py"), "").unwrap();
+        fs::write(
+            set.join("figure.py"),
+            "class Figure:\n    def savefig(self, path, **kwargs):\n        open(path, 'w').write('png')\n",
+        )
+        .unwrap();
+        fs::write(
+            set.join("pyplot.py"),
+            "from matplotlib.figure import Figure\n\
+             figures = {}\n\
+             def figure(number=None):\n    \
+                 number = number or len(figures) + 1\n    \
+                 return figures.setdefault(number, Figure())\n\
+             def get_fignums():\n    return sorted(figures)\n\
+             def close(which):\n    figures.clear()\n",
+        )
+        .unwrap();
+        folder.give_packages(Mounts {
+            folder: Some(packages),
+            env: Vec::new(),
+        });
+        let run = fake
+            .sandbox
+            .run(
+                &folder,
+                Language::Python,
+                "import matplotlib.pyplot as plt\n\
+                 plt.figure()\n\
+                 plt.figure().savefig('out/mine.png');",
+            )
+            .await
+            .unwrap();
+        assert_eq!((run.exit, run.stderr.as_str()), (Some(0), ""), "{run:?}");
+        let names: Vec<&str> = run.files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["figure-1.png", "mine.png"]);
+        assert_eq!(
+            run.notes,
+            ["The figures left open were saved to /work/out and closed: figure-1.png."]
+        );
+        let next = fake
+            .sandbox
+            .run(&folder, Language::Python, "plt.figure()\nNone")
+            .await
+            .unwrap();
+        let written: Vec<&str> = next
+            .files
+            .iter()
+            .filter(|f| f.changed)
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(written, ["figure-2.png"], "a name of its own");
+    }
+
+    #[tokio::test]
+    async fn an_answer_s_runs_take_turns_in_its_container() {
+        let fake = Fake::new().built();
+        let folder = fake.folder(&[]);
+        let (a, b) = tokio::join!(
+            fake.sandbox.run(
+                &folder,
+                Language::Bash,
+                "echo a >> out/order.txt; sleep 1; echo a >> out/order.txt"
+            ),
+            fake.sandbox
+                .run(&folder, Language::Bash, "echo b >> out/order.txt"),
+        );
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert_eq!((a.exit, b.exit), (Some(0), Some(0)));
+        let order = fs::read_to_string(folder.out().join("order.txt")).unwrap();
+        assert!(order == "a\na\nb\n" || order == "b\na\na\n", "{order}");
+        assert_eq!(fake.started(), 1);
+    }
+
+    #[test]
+    fn files_linked_into_in_get_its_label() {
+        let dir = tempfile::tempdir().unwrap();
+        let (like, folder) = (dir.path().join("in"), dir.path().join("in/repos/r"));
+        fs::create_dir_all(&folder).unwrap();
+        let stored = dir.path().join("stored.txt");
+        fs::write(&stored, "x").unwrap();
+        fs::hard_link(&stored, folder.join("linked.txt")).unwrap();
+        if selinux_label(&like).is_none() {
+            eprintln!("no SELinux here: nothing to label");
+            label_like(&like, &folder);
+            return;
+        }
+        // `in` as Podman's `:z` leaves it, the file as it was stored
+        set_label(&like, b"system_u:object_r:container_file_t:s0\0");
+        let label = selinux_label(&like).unwrap();
+        assert_ne!(selinux_label(&stored).unwrap(), label);
+        label_like(&like, &folder);
+        assert_eq!(
+            selinux_label(&folder.join("linked.txt")),
+            Some(label.clone())
+        );
+        assert_eq!(selinux_label(&folder), Some(label));
     }
 
     #[tokio::test]
@@ -1394,7 +2197,7 @@ mod tests {
         );
         assert_eq!(
             fs::read_to_string(fake.state("context")).unwrap(),
-            "Containerfile\ninventory.py\nnektar-fetch\nnektar-relay\nnektar-run\n"
+            "Containerfile\ninventory.py\nnektar-fetch\nnektar-kernel.py\nnektar-relay\nnektar-run\n"
         );
         assert_eq!(
             fake.log()
@@ -1546,6 +2349,169 @@ mod tests {
             .await
             .unwrap();
         assert_ne!(run.stdout.trim(), "0", "{run:?}");
+    }
+
+    /// The answer's state in the real image, under the machine's own Podman: only when asked
+    /// for, `cargo test -p nektar-server -- --ignored real_sandbox`.
+    #[tokio::test]
+    #[ignore = "needs Podman and the sandbox's image"]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one answer's runs, in order, each building on the last"
+    )]
+    async fn real_sandbox_keeps_an_answer_s_state_and_lets_it_go_with_the_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let sandbox = Sandbox::new(Some("podman".into()), dir.path().join("sandbox"));
+        assert!(
+            sandbox.ready().await,
+            "podman build -t {IMAGE} deploy/sandbox"
+        );
+        let mut folder = sandbox.turn_folder("real-state", &[]).unwrap();
+        folder.set_limits(Limits {
+            time: Duration::from_secs(6),
+            memory: 2,
+        });
+        let packages = dir.path().join("packages/real");
+        folder.give_packages(Mounts {
+            folder: Some(packages.clone()),
+            env: Vec::new(),
+        });
+        let run = |language, code: &'static str| sandbox.run(&folder, language, code);
+        let names = || async {
+            let listed = std::process::Command::new("podman")
+                .args(["ps", "--all", "--format", "{{.Names}}", "--filter"])
+                .arg(format!("label={}", sandbox.label))
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&listed.stdout).trim().to_owned()
+        };
+
+        // Python's variables, the last value, and the shell's folder and exports
+        let first = run(
+            Language::Python,
+            "import numpy as np\na = np.arange(5)\na.sum()",
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.stdout, "np.int64(10)\n", "{first:?}");
+        let started = names().await;
+        assert!(started.starts_with("nektar-sandbox-"), "{started}");
+        let shell = run(
+            Language::Bash,
+            "mkdir -p /tmp/w && cd /tmp/w && export GREETING=hi && echo x > f\n\
+             sleep 300 > /dev/null 2>&1 &\necho $! > bg.pid",
+        )
+        .await
+        .unwrap();
+        assert_eq!(shell.exit, Some(0), "{shell:?}");
+        let shell = run(
+            Language::Bash,
+            "pwd; echo $GREETING; cat f; kill -0 $(cat bg.pid) && echo running",
+        )
+        .await
+        .unwrap();
+        assert_eq!(shell.stdout, "/tmp/w\nhi\nx\nrunning\n", "{shell:?}");
+        let again = run(Language::Python, "print(a * 2)").await.unwrap();
+        assert_eq!(again.stdout, "[0 2 4 6 8]\n", "{again:?}");
+
+        // figures left open are saved, not those the code saved itself
+        let figures = run(
+            Language::Python,
+            "import matplotlib.pyplot as plt\nplt.plot([1, 3, 2]); plt.show()\n\
+             mine = plt.figure(); plt.plot([2, 1]); mine.savefig('out/mine.png')",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (figures.exit, figures.stderr.as_str()),
+            (Some(0), ""),
+            "{figures:?}"
+        );
+        let names_out: Vec<&str> = figures.files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names_out, ["figure-1.png", "mine.png"], "{figures:?}");
+
+        // a time limit interrupts Python and keeps it; code that won't stop restarts it
+        let slow = run(Language::Python, "b = 7\nimport time\ntime.sleep(60)")
+            .await
+            .unwrap();
+        assert!(slow.timed_out && slow.exit == Some(124), "{slow:?}");
+        assert!(
+            slow.notes[0].starts_with("Python was interrupted"),
+            "{slow:?}"
+        );
+        let kept = run(Language::Python, "b + a.sum()").await.unwrap();
+        assert_eq!(kept.stdout, "np.int64(17)\n", "{kept:?}");
+        let stuck = run(
+            Language::Python,
+            "import signal, time\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\ntime.sleep(60)",
+        )
+        .await
+        .unwrap();
+        assert_eq!(stuck.exit, Some(137), "{stuck:?}");
+        assert!(
+            stuck.notes[0].starts_with("Python didn't stop"),
+            "{stuck:?}"
+        );
+        let gone = run(Language::Python, "b").await.unwrap();
+        assert!(gone.stderr.contains("NameError"), "{gone:?}");
+        // and one that runs out of memory
+        let big = run(Language::Python, "c = 1\nb = bytearray(3 * 1024**3)")
+            .await
+            .unwrap();
+        assert_eq!(big.exit, Some(137), "{big:?}");
+        assert!(big.notes[0].starts_with("Python itself stopped"), "{big:?}");
+        assert_eq!(names().await, started, "the same container all along");
+
+        // what comes in during the answer: packages, renamed into place as an install does,
+        // and a repository's files, linked into `in` (their label is the store's)
+        let staging = packages.join(".installing-python");
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join("late.py"), "def hi(): return 'hi'\n").unwrap();
+        fs::rename(&staging, packages.join("python")).unwrap();
+        let store = dir.path().join("repos/real/tools");
+        fs::create_dir_all(&store).unwrap();
+        fs::write(store.join("README"), "a tool\n").unwrap();
+        TurnFolder::give_repos(folder.path(), &[("tools".to_owned(), store)]).unwrap();
+        let late = run(
+            Language::Python,
+            "import late\nprint(late.hi(), open('/work/in/repos/tools/README').read().strip())",
+        )
+        .await
+        .unwrap();
+        assert_eq!(late.stdout, "hi a tool\n", "{late:?}");
+
+        // a fresh run: a new container, with the out folder's files alone
+        let fresh = sandbox
+            .run_with(
+                &folder,
+                Language::Bash,
+                "pwd; echo ${GREETING:-unset}; ls out",
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            fresh.stdout, "/work\nunset\nfigure-1.png\nmine.png\n",
+            "{fresh:?}"
+        );
+        let second = names().await;
+        assert!(second.starts_with("nektar-sandbox-") && second != started);
+
+        // the turn's end takes its container; so does the next server, for one a server left
+        drop(folder);
+        for _ in 0..100 {
+            if names().await.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(names().await, "", "removed with the turn");
+        let folder = sandbox.turn_folder("real-left", &[]).unwrap();
+        sandbox.run(&folder, Language::Bash, "true").await.unwrap();
+        assert!(!names().await.is_empty());
+        std::mem::forget(folder);
+        sandbox.clean_up().await;
+        assert_eq!(names().await, "", "swept");
     }
 
     #[test]
