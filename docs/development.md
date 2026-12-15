@@ -123,6 +123,16 @@ ones with it (`e2e/files-paging.spec.ts`).
 node web/scripts/seed-files.ts http://127.0.0.1:8790 3000 1024
 ```
 
+To see a chat with hundreds of messages, seed one: questions, a picture with every fifth, and
+replies of long Markdown with a table, code, maths, reasoning and steps, a picture made in every
+fifth. It takes how many questions (each with its reply) and the chat's id, `long` by default.
+The thread draws only the messages near what is on screen (`web/src/lib/thread-window.svelte.ts`);
+the browser tests seed a shorter chat with it (`e2e/chat-paging.spec.ts`).
+
+```bash
+node web/scripts/seed-chat.ts http://127.0.0.1:8790 300 long
+```
+
 App tests (`web/e2e/app/`) drive the desktop app in WebKitGTK through `WebKitWebDriver`. On
 Fedora 45, `webkitgtk6.0` provides the driver. Each test opens its own window, with its own
 port, data directory, D-Bus session and stand-in FLM. Run the suite in a graphical session.

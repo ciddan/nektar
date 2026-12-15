@@ -2,9 +2,15 @@
 // reply's reasoning. The box follows only while the reader leaves it there.
 //
 // The reader always wins. Whatever they do to scroll (a wheel turned up, a finger moving, the
-// scrollbar pressed, a key) lets go at once, before a follow already asked for can pull the
-// box back. Scrolling back to the end takes it again. The box's own scrolling is told from the
-// reader's by where it left the box: a scroll event elsewhere is the reader's.
+// scrollbar or the wheel pressed, a key) lets go at once, before a follow already asked for can
+// pull the box back; the page's own jumps let go first too (`letGo`). Scrolling back to the end
+// takes it again. A scroll that is none of these doesn't let go: the browser pulls the box up
+// by itself when what it holds shrinks under its end, and that isn't the reader leaving it.
+//
+// Given the things the box holds, in order (`anchors`), it keeps the one the reader reads in
+// place while what is above it changes size: messages drawn above (thread-window.svelte.ts), a
+// picture loaded. The browser's own scroll anchoring is off in such a box, as its moves would look
+// like the reader's.
 
 /** keys that scroll away from the end */
 const KEYS_UP = new Set(['PageUp', 'Home', 'ArrowUp'])
@@ -19,15 +25,29 @@ export class FollowEnd {
   fromEnd = $state(0)
 
   #box: HTMLElement | undefined
-  /** where the box last scrolled itself to, to tell its scroll events from the reader's */
+  /** where the box last scrolled itself to, to tell its scroll events from the others */
   #wrote = -1
   #frame = 0
 
+  /** the first thing on screen, and how far below the box's top it was */
+  #anchor: { at: Element; top: number } | undefined
+
   /** keys that scroll up let go too: for the chat's thread, which takes them unfocused */
   readonly keys: boolean
+  /** whether the box's end is the end of what it shows: the thread's isn't while its newest
+   * messages aren't drawn, and it doesn't follow then */
+  readonly canFollow: () => boolean
+  /** the things the box holds, in order, to keep the one on screen in place */
+  readonly anchors: (() => Iterable<Element>) | undefined
 
-  constructor({ keys = false } = {}) {
+  constructor({
+    keys = false,
+    canFollow = () => true,
+    anchors,
+  }: { keys?: boolean; canFollow?: () => boolean; anchors?: () => Iterable<Element> } = {}) {
     this.keys = keys
+    this.canFollow = canFollow
+    this.anchors = anchors
   }
 
   /** Attaches to the box that scrolls. */
@@ -37,9 +57,10 @@ export class FollowEnd {
       if (e.deltaY < 0) this.letGo()
     }
     const ontouchmove = () => this.letGo()
-    // a press on the scrollbar, which is beside the box's content
+    // a press on the scrollbar, which is beside the box's content, or of the wheel, to scroll
+    // by moving the mouse
     const onpointerdown = (e: PointerEvent) => {
-      if (e.target === box && e.offsetX > box.clientWidth) this.letGo()
+      if ((e.target === box && e.offsetX > box.clientWidth) || e.button === 1) this.letGo()
     }
     const onkeydown = (e: KeyboardEvent) => {
       if (KEYS_UP.has(e.key) && !isEditable(e.target)) this.letGo()
@@ -48,11 +69,15 @@ export class FollowEnd {
       this.#measure()
       if (Math.abs(box.scrollTop - this.#wrote) < 1) return
       this.#wrote = -1
-      this.following = this.fromEnd <= AT_END
+      // back at the end: following it again
+      if (this.fromEnd <= AT_END && this.canFollow()) this.following = true
+      this.#remember()
     }
     // what the box holds changed size: it was written to, a picture loaded, a row appeared
+    // and the box itself, as what is under it grows or the window turns
     const resized = new ResizeObserver(() => this.#settle())
     for (const child of box.children) resized.observe(child)
+    resized.observe(box)
     box.addEventListener('wheel', onwheel, { passive: true })
     box.addEventListener('touchmove', ontouchmove, { passive: true })
     box.addEventListener('pointerdown', onpointerdown)
@@ -98,18 +123,51 @@ export class FollowEnd {
     this.#scroll(top)
   }
 
-  /** To the end if the box follows it; else only how far it is from it. */
+  /** To the end if the box follows it; else what the reader reads stays in place. */
   #settle() {
+    if (this.following && !this.canFollow()) this.letGo()
     if (this.following) this.#scroll(Infinity)
-    else this.#measure()
+    else this.#keepInPlace()
   }
 
-  #scroll(top: number) {
+  /** Notes the first thing on screen, and where. */
+  #remember() {
+    const box = this.#box
+    if (!box || !this.anchors) return
+    const top = box.getBoundingClientRect().top
+    this.#anchor = undefined
+    for (const at of this.anchors()) {
+      const place = at.getBoundingClientRect()
+      if (place.bottom <= top) continue
+      this.#anchor = { at, top: place.top - top }
+      return
+    }
+  }
+
+  /** Scrolls by as much as the thing noted on screen moved, as what is above it changed. It
+   * stays noted where the reader left it, so that the box's scrolling by whole pixels doesn't add
+   * up from one change to the next. */
+  #keepInPlace() {
+    const box = this.#box
+    const anchor = this.#anchor
+    if (!box || !anchor?.at.isConnected) {
+      this.#measure()
+      this.#remember()
+      return
+    }
+    const moved =
+      anchor.at.getBoundingClientRect().top - box.getBoundingClientRect().top - anchor.top
+    if (Math.abs(moved) >= 1) this.#scroll(box.scrollTop + moved, { remember: false })
+    this.#measure()
+  }
+
+  #scroll(top: number, { remember = true } = {}) {
     const box = this.#box
     if (!box) return
     box.scrollTop = Math.min(top, box.scrollHeight)
     this.#wrote = box.scrollTop
     this.#measure()
+    if (remember) this.#remember()
   }
 
   #measure() {

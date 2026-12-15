@@ -7,6 +7,7 @@
   import DeletedFiles from './DeletedFiles.svelte'
   import Icon from './Icon.svelte'
   import { storedImage } from './stored-image'
+  import { scrollToMessage } from './thread-window.svelte'
 
   let {
     note,
@@ -38,8 +39,8 @@
   const why = $derived(note.state === 'err' && step?.kind === 'image' ? step.err : undefined)
 
   function goTo() {
-    const at = document.getElementById(`step-${note.about}-${note.step}`)
-    at?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    if (!note.about) return
+    void scrollToMessage(note.about, () => document.getElementById(`step-${note.about}-${note.step}`))
   }
 </script>
 

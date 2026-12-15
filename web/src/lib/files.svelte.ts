@@ -156,5 +156,5 @@ export async function showInChat(chat: FileChat, hash: string) {
   // after the chat has scrolled to its end, as it does when it opens
   await frame()
   await frame()
-  goToFile(chat.message, hash)
+  await goToFile(chat.message, hash)
 }

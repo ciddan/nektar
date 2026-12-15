@@ -4,6 +4,7 @@
   import { store } from './convs.svelte'
   import Icon from './Icon.svelte'
   import { jobsIn, type Job } from './jobs.svelte'
+  import { scrollToMessage } from './thread-window.svelte'
   import { skipLook } from './turns-api'
 
   const making = $derived(jobsIn(store.cur?.id).filter((j) => !j.landed))
@@ -20,9 +21,7 @@
     return started.length ? Math.max(0, Math.round((now - Math.min(...started)) / 1000)) : 0
   })
   const toStep = (job: Job) =>
-    document
-      .getElementById(`step-${job.reply}-${job.at}`)
-      ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    void scrollToMessage(job.reply, () => document.getElementById(`step-${job.reply}-${job.at}`))
 </script>
 
 {#if making.length || ready.length}

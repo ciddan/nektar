@@ -8,6 +8,7 @@
   import { fileName, fileTag, groupLabel, ordered, type ChatFile, type FileGroup } from './chat-files'
   import { saveOriginal } from './export'
   import { goToFile, openChatFiles } from './files-rail.svelte'
+  import { threadWindow } from './thread-window.svelte'
   import Icon from './Icon.svelte'
   import Lightbox, { type PictureDetail } from './Lightbox.svelte'
   import { settings } from './settings.svelte'
@@ -67,6 +68,9 @@
   const shownIds = $derived(groups.map((group) => group.message.id).join(' '))
   $effect(() => {
     const ids = shownIds.split(' ').filter(Boolean)
+    // the thread draws only some of its messages: those it draws are watched as it draws them
+    void threadWindow.start
+    void threadWindow.end
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
