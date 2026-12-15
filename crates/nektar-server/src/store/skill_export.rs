@@ -102,7 +102,7 @@ fn archive_name(skill: &str, keep: impl Fn(char) -> bool) -> String {
 /// Where each file goes in the archive, by its name: `files/` and a name that is safe to unzip
 /// on any system, unique with case ignored. A later file whose name comes out as an earlier
 /// one's gets a number, as `notes (2).txt`.
-fn archive_paths<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+pub(super) fn archive_paths<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut taken: Vec<String> = Vec::new();
     names
         .map(|name| {

@@ -19,6 +19,7 @@
   import TopBar from './lib/TopBar.svelte'
   import { viewport } from './lib/viewport.svelte'
   import Chat from './views/Chat.svelte'
+  import Documents from './views/Documents.svelte'
   import Files from './views/Files.svelte'
   import Models from './views/Models.svelte'
   import Monitor from './views/Monitor.svelte'
@@ -122,6 +123,9 @@
     {/if}
     {#if route.view === 'skills'}
       <section class="view is-active"><Skills /></section>
+    {/if}
+    {#if route.view === 'documents'}
+      <section class="view is-active"><Documents /></section>
     {/if}
     {#if route.view === 'models'}
       <section class="view is-active"><Models /></section>

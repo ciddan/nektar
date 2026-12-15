@@ -96,6 +96,16 @@ function advancedTools(): Section {
   }
 }
 
+function documentsSection(): Section {
+  return {
+    id: 'documents',
+    group: 'Tools',
+    title: 'Documents',
+    text: `${nf(settings.documentReads)} searches and reads an answer`,
+    detail: `${nf(settings.documentsReadChars)} characters a read · ${nf(settings.documentFiles)} files a document`,
+  }
+}
+
 function remoteApiSection(): Section | null {
   const remote = remoteApi.status
   if (!remote) return null
@@ -177,6 +187,7 @@ export function settingsSections(): Section[] {
     chatModel(),
     webSearch(),
     advancedTools(),
+    documentsSection(),
     remoteApiSection(),
     flm(),
     llama(),

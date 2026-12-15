@@ -59,6 +59,16 @@ export interface Settings {
   downloadTime: number
   /** how many files one answer may download */
   downloads: number
+  /** how many documents a search of the model's lists */
+  documentsListed: number
+  /** how many times the model may search or read documents in one answer */
+  documentReads: number
+  /** how much of a document one read gives the model, in characters */
+  documentsReadChars: number
+  /** how many files a document carries */
+  documentFiles: number
+  /** how large a document's file may be, in MB */
+  documentFileMb: number
   /** the skills that come with Nektar the user turned off, by id: they can't be deleted */
   skillsOff: string[]
   /** a turn summarizes the older messages first when the context is too full */
@@ -92,6 +102,15 @@ export const IMAGE_RUNS = { default: 4, least: 1, most: 100 }
 export const DOWNLOAD_MB = { default: 50, least: 1, most: 1024 }
 export const DOWNLOAD_TIME = { default: 60, least: 5, most: 600 }
 export const DOWNLOADS = { default: 10, least: 1, most: 100 }
+
+/** the bounds of the limits on documents, as the server keeps them (DocumentLimits in
+ * store/documents.rs) */
+export const DOCUMENTS_LISTED = { default: 20, least: 1, most: 200 }
+export const DOCUMENT_READS = { default: 20, least: 1, most: 200 }
+export const DOCUMENTS_READ_CHARS = { default: 12_000, least: 1000, most: 100_000 }
+export const DOCUMENT_FILES = { default: 20, least: 1, most: 200 }
+/** as large as the page uploads a file */
+export const DOCUMENT_FILE_MB = { default: 16, least: 1, most: 100 }
 
 /** A run's time as it's said: "5 minutes", "90 seconds" (sandbox::spoken on the server). */
 export function spokenTime(seconds: number) {
@@ -131,6 +150,11 @@ const DEFAULTS: Settings = {
   downloadMb: DOWNLOAD_MB.default,
   downloadTime: DOWNLOAD_TIME.default,
   downloads: DOWNLOADS.default,
+  documentsListed: DOCUMENTS_LISTED.default,
+  documentReads: DOCUMENT_READS.default,
+  documentsReadChars: DOCUMENTS_READ_CHARS.default,
+  documentFiles: DOCUMENT_FILES.default,
+  documentFileMb: DOCUMENT_FILE_MB.default,
   skillsOff: [],
   autoCompact: true,
   filesRail: false,
@@ -176,6 +200,11 @@ export async function loadSettings() {
     downloadMb: within(stored.downloadMb, DOWNLOAD_MB),
     downloadTime: within(stored.downloadTime, DOWNLOAD_TIME),
     downloads: within(stored.downloads, DOWNLOADS),
+    documentsListed: within(stored.documentsListed, DOCUMENTS_LISTED),
+    documentReads: within(stored.documentReads, DOCUMENT_READS),
+    documentsReadChars: within(stored.documentsReadChars, DOCUMENTS_READ_CHARS),
+    documentFiles: within(stored.documentFiles, DOCUMENT_FILES),
+    documentFileMb: within(stored.documentFileMb, DOCUMENT_FILE_MB),
   })
   document.documentElement.dataset.theme = settings.theme
 }

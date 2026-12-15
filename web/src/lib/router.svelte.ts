@@ -3,7 +3,16 @@
 // open in its drawer, if one is: `#settings/<id>`.
 import { newConv, openConv, store } from './convs.svelte'
 
-const VIEWS = ['chat', 'files', 'prompts', 'skills', 'models', 'monitor', 'settings'] as const
+const VIEWS = [
+  'chat',
+  'files',
+  'prompts',
+  'skills',
+  'documents',
+  'models',
+  'monitor',
+  'settings',
+] as const
 export type View = (typeof VIEWS)[number]
 
 /** The view the address names, and for the chat the conversation, for Settings the section, if

@@ -11,6 +11,7 @@ use sha2::Digest as _;
 use tokio::sync::watch;
 
 use super::Call;
+use super::documents;
 use super::loras;
 use super::skills::{file_bytes, loaded_file};
 use crate::App;
@@ -502,7 +503,26 @@ fn failed(reply: &mut Reply, at: usize, mut step: ImageStep, why: String) -> (St
     (answer, Vec::new())
 }
 
-/// The pictures a workflow's picture slot may be given.
+/// The LoRAs a call of the image tool switches on, by name: a slot's `{"jenny_v2": 0.8}` or
+/// `<lora:jenny_v2:0.8>`.
+pub(super) fn loras_switched_on(call: &Call) -> Vec<String> {
+    let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
+    let Some(slots) = args["slots"].as_object() else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = Vec::new();
+    for loras in slots.values().filter_map(comfy::wanted_loras) {
+        for (name, strength) in loras {
+            if strength.is_number() && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+/// The pictures a workflow's picture slot may be given: besides these, a document's picture by
+/// its path (documents.rs).
 struct Givable<'a> {
     /// the conversation, whose scratch folder's pictures it may be given by their paths
     conversation: &'a str,
@@ -546,8 +566,19 @@ async fn fill_workflow(
         let scratch = scratch_picture(app, givable.conversation, given)
             .await
             .map_err(|why| format!("The slot {slot}: {why}"))?;
+        let document = documents::document_picture(app, given)
+            .await
+            .map_err(|why| format!("The slot {slot}: {why}"))?;
         let (label, hash, mime, bytes) = if let Some(found) = scratch {
             found
+        } else if let Some((label, hash, mime)) = document {
+            let stored = hash.clone();
+            let (_, bytes) = app
+                .store
+                .run(move |store| store.attachment(&stored))
+                .await
+                .map_err(|error| format!("The picture {label} couldn't be read: {error}"))?;
+            (label, hash, mime, bytes)
         } else {
             let picture = find_picture(givable.pictures, given)
                 .map_err(|why| format!("The slot {slot}: {why}"))?;
@@ -774,7 +805,10 @@ pub(super) fn pictures_parts(hashes: &[String]) -> Vec<Value> {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{IMAGE_RUNS, MOST_IMAGE_RUNS, find_picture, image_runs, previews_from};
+    use super::{
+        Call, IMAGE_RUNS, MOST_IMAGE_RUNS, find_picture, image_runs, loras_switched_on,
+        previews_from,
+    };
     use crate::comfy::PreviewFrom;
     use crate::turns::request::Picture;
 
@@ -868,5 +902,20 @@ mod tests {
                 .unwrap_err()
                 .starts_with("it takes a picture's label")
         );
+    }
+
+    #[test]
+    fn the_loras_a_call_switches_on_are_read_from_either_form() {
+        let call = Call {
+            args: json!({"slots": {
+                "loras": {"jenny_v2": 0.8, "grain": 0.5, "off": "no"},
+                "more": "<lora:Film:0.4> and <lora:jenny_v2:1>",
+                "prompt": "a woman on a bridge",
+            }})
+            .to_string(),
+            ..Call::default()
+        };
+        assert_eq!(loras_switched_on(&call), ["jenny_v2", "grain", "Film"]);
+        assert!(loras_switched_on(&Call::default()).is_empty());
     }
 }

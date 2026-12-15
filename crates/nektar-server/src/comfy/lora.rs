@@ -336,7 +336,7 @@ pub(super) fn takes_loras(loras: &Loras, value: &Value) -> bool {
 
 /// The LoRAs a slot's `value` switches on, by name with its strength: `{"name": 0.6}`, or text
 /// with `<lora:name:0.6>` in it. None for anything else.
-fn wanted_loras(value: &Value) -> Option<Vec<(String, Value)>> {
+pub fn wanted_loras(value: &Value) -> Option<Vec<(String, Value)>> {
     match value {
         Value::Object(map) => Some(
             map.iter()

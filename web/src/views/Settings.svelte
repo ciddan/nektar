@@ -3,6 +3,7 @@
   // figures. A tile opens its section's card in a drawer, at `#settings/<id>`.
   import { onMount } from 'svelte'
   import ComfyCard from '../lib/ComfyCard.svelte'
+  import DocumentsCard from '../lib/DocumentsCard.svelte'
   import { engine, refresh } from '../lib/engine.svelte'
   import FlmServeCard from '../lib/FlmServeCard.svelte'
   import { loadServe } from '../lib/flm-serve.svelte'
@@ -135,6 +136,8 @@
         <WebSearchCard />
       {:else if open.id === 'advanced-tools'}
         <SandboxCard />
+      {:else if open.id === 'documents'}
+        <DocumentsCard />
       {:else if open.id === 'remote-api'}
         <RemoteApiCard />
       {:else if open.id === 'flm-serve'}

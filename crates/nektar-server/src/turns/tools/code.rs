@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::Call;
 use super::download::DownloadLimits;
 use crate::App;
-use crate::sandbox::{self, Language, TurnFolder};
+use crate::sandbox::{self, GivenDocument, Language, TurnFolder};
 use crate::turns::reply::Reply;
 use crate::turns::request::{
     CLONE_TOOL, DOWNLOAD_TOOL, INSTALL_TOOL, Picture, UsedSkill, cut, loadable_picture, size_text,
@@ -160,6 +160,8 @@ pub(super) struct Coding {
     pub(super) downloads: usize,
     /// the downloads that failed in the answer, which have a limit of their own
     pub(super) failed_downloads: usize,
+    /// the documents read in the answer, whose files each run is given
+    pub(super) documents: Vec<super::documents::ReadDocument>,
 }
 
 impl Coding {
@@ -312,7 +314,8 @@ pub(super) async fn run_code(
 
 /// The turn's folder in the sandbox, made the first time with copies of the originals, and given
 /// those that came since (the pictures the turn made). Each run gives it the files of the skills
-/// loaded by then, and the conversation's repositories and packages when some came since.
+/// loaded and the documents read by then, and the conversation's repositories and packages when
+/// some came since.
 pub(super) async fn folder<'a>(
     app: &Arc<App>,
     reply: &Reply,
@@ -392,6 +395,24 @@ pub(super) async fn folder<'a>(
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("Couldn't give the sandbox the skills' files: {e}"))?;
+    let documents: Vec<GivenDocument> = coding
+        .documents
+        .iter()
+        .map(|read| {
+            let files = read
+                .files
+                .iter()
+                .filter_map(|(name, hash)| Some((name.clone(), app.store.attachment_path(hash)?)))
+                .filter(|(_, path)| path.is_file())
+                .collect();
+            (read.document_type.clone(), read.topic.clone(), files)
+        })
+        .collect();
+    let path = folder.path().to_owned();
+    tokio::task::spawn_blocking(move || TurnFolder::give_documents(&path, &documents))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("Couldn't give the sandbox the documents' files: {e}"))?;
     Ok(folder)
 }
 

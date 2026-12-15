@@ -167,6 +167,8 @@ The code reads, in `/work/in`, read-only:
 - the git repositories the model had Nektar clone, in `/work/in/repos` (see
   [Git repositories](#git-repositories));
 - the files the model had Nektar download from the web (see [Files from the web](#files-from-the-web));
+- the files of the documents the model read in the answer, in `/work/in/documents/<type>/<topic>/`
+  (see [documents.md](documents.md));
 
 and the packages the model had Nektar install, in their own folders (see [Packages](#packages)).
 In each case Nektar's server does the fetching, and the sandbox only reads what it brought.

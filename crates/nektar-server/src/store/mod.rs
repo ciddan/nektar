@@ -3,11 +3,15 @@
 //! schema.rs, and each of the rest has a file: conversations.rs (with their messages),
 //! attachments.rs (the files, and when they go), files.rs (every chat's files, and deleting
 //! one from all of them), drafts.rs, queue.rs (messages waiting to be sent), skills.rs, and
-//! skill_export.rs and skill_import.rs (a skill as a zip file, and back).
+//! skill_export.rs and skill_import.rs (a skill as a zip file, and back), documents.rs (the
+//! documents the user keeps for the model to read) and document_export.rs (a type's documents
+//! as a zip file, and back).
 
 mod attachments;
 mod builtin_skills;
 mod conversations;
+mod document_export;
+mod documents;
 mod drafts;
 mod files;
 mod projects;
@@ -29,6 +33,9 @@ use crate::num::millis;
 
 pub use self::attachments::plain_mime;
 pub use self::conversations::{Conversation, Message, Role, branch};
+#[cfg(test)]
+pub use self::documents::DocumentFile;
+pub use self::documents::{Anchored, Document, DocumentEdit, DocumentLimits, DocumentSummary};
 pub use self::drafts::Draft;
 pub use self::files::FileQuery;
 /// for the page's types (page_types.rs)
