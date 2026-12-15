@@ -8,6 +8,8 @@ SKILL_FOLDER holds:
 
     manifest.json     {"name": "...", "description": "...",
                        "files": [{"name": "workflow.json", "description": "..."}, ...]}
+                      and, for a skill that describes a type of document, "document_type":
+                      "recipe"; for one only the user chooses, "manual": true
     instructions.md   the skill's instructions, as the model will read them
     <each file the manifest lists, under its own name>
 
@@ -165,6 +167,19 @@ def read_folder(folder):
         description = ""
     if not instructions.strip():
         problems.append("instructions.md is empty.")
+    document_type = manifest.get("document_type")
+    if document_type is not None and (
+        not isinstance(document_type, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,39}", document_type)
+    ):
+        problems.append(
+            "manifest.json's document_type is a short name in lower case: letters, digits and _, "
+            "starting with a letter, as character_bible."
+        )
+        document_type = None
+    manual = manifest.get("manual", False)
+    if not isinstance(manual, bool):
+        problems.append("manifest.json's manual is true or false.")
+        manual = False
 
     files = manifest.get("files", [])
     if not isinstance(files, list):
@@ -223,6 +238,8 @@ def read_folder(folder):
         "name": name.strip(),
         "description": description.strip(),
         "instructions": instructions.strip() + "\n",
+        "document_type": document_type,
+        "manual": manual,
         "files": kept,
     }
     return skill, problems
@@ -251,15 +268,21 @@ def build_zip(skill):
     names = [name for name, _, _ in skill["files"]]
     paths = archive_paths(names)
     updated = int(time.time() * 1000)
+    fields = {
+        "name": skill["name"],
+        "description": skill["description"],
+        "instructions": skill["instructions"],
+        "updated": updated,
+    }
+    # only when set, as Nektar's own exports
+    if skill.get("document_type"):
+        fields["document_type"] = skill["document_type"]
+    if skill.get("manual"):
+        fields["manual"] = True
     manifest = {
         "format": FORMAT,
         "version": VERSION,
-        "skill": {
-            "name": skill["name"],
-            "description": skill["description"],
-            "instructions": skill["instructions"],
-            "updated": updated,
-        },
+        "skill": fields,
         "files": [
             {
                 "name": name,

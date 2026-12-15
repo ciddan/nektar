@@ -40,6 +40,19 @@ another skill has comes in without it.
 given, nor can the model load it. You choose it for a message in the **+** menu, as any other.
 A skill for writing documents you'd rather the model touched only when asked is one.
 
+The model is told which skill writes each type: with a skill it can load, to load it and
+propose; with one only you choose, that it can't change those documents now, and to ask you to
+choose the skill if you want it to.
+
+An example comes with Nektar: **Character bibles**, in
+[`skills/examples/character-bibles-skill.zip`](../skills/examples/character-bibles-skill.zip),
+made from the folder beside it. Import it and it is your own skill, to change as you like. It
+describes `character_bible` documents (a character's look, outfits, story, and how to prompt for
+them with their LoRA: base model, trigger words, a tag block, rules, LoRA strength) and is
+marked **Only when I choose it**. Choose it for a message and ask for a character's bible:
+the model reads the LoRA's notes with `find_loras` (with your skill that makes pictures
+loaded) and proposes the bible for you to approve.
+
 ## Files
 
 A skill can carry files: a list of names to choose from, a template, a ComfyUI workflow. Add

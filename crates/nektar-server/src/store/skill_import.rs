@@ -239,6 +239,32 @@ mod tests {
         assert_eq!(store.skills().unwrap().len(), 3);
     }
 
+    /// The example skills in `skills/examples/`: each zip, as its folder packaged it.
+    #[test]
+    fn the_example_character_bibles_skill_imports_as_its_folder_says() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/examples/");
+        let zip = std::fs::read(format!("{root}character-bibles-skill.zip")).unwrap();
+        let instructions =
+            std::fs::read_to_string(format!("{root}character-bibles/instructions.md")).unwrap();
+        let manifest: Value = serde_json::from_str(
+            &std::fs::read_to_string(format!("{root}character-bibles/manifest.json")).unwrap(),
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let skill = store.import_skill(&zip).unwrap();
+        assert_eq!(
+            skill.text.trim(),
+            instructions.trim(),
+            "the zip is out of date: package skills/examples/character-bibles again with \
+             skills/skill-author/files/package_skill.py"
+        );
+        assert_eq!(skill.name, manifest["name"]);
+        assert_eq!(skill.description, manifest["description"]);
+        assert_eq!(skill.document_type.as_deref(), Some("character_bible"));
+        assert!(skill.manual);
+    }
+
     #[test]
     fn a_skill_that_describes_documents_exports_and_imports_so_unless_its_type_is_taken() {
         let dir = tempfile::tempdir().unwrap();

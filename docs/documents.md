@@ -144,6 +144,11 @@ replaces or removes, where the document hasn't changed that key or file since. W
 the approval is refused with the keys and files that clash, for you to edit it, then approve
 it. A proposal of a new document of a topic made since is treated the same way.
 
+The model is told, for each type, which skill writes it: one it can load, one you chose for
+the message, or one only you choose, in which case it tells you to choose it rather than try.
+For the rest, that only you change them. The example **Character bibles** skill
+([skills.md](skills.md#documents-a-skill-describes)) writes `character_bible` documents.
+
 A later proposal of the same document in the same chat takes the place of one that waits: the
 earlier card says so. Each settled proposal is told to the model once, at the end of the next
 message you send: that you approved it (and as which version, and whether you edited it

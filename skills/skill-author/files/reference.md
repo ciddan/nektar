@@ -11,6 +11,12 @@
   `/work/in/skills/<skill's name>/`.
 - A JSON file that is a ComfyUI workflow in the API format gives the model the generate_image
   tool (comfyui.md).
+- **document_type** (optional): the type of the user's documents it describes, as
+  `character_bible`. Its instructions then say how such a document is laid out and written;
+  with it loaded, the model may propose documents of that type, which the user approves. A type
+  has one skill. In `manifest.json` as `"document_type": "character_bible"`.
+- **manual** (optional): `true` keeps the skill from the model: only the user chooses it, for
+  a message. In `manifest.json` as `"manual": true`.
 
 ## The zip Import reads
 
@@ -18,7 +24,7 @@
 
 - `skill.json`:
   `{"format": "nektar-skill", "version": 1, "skill": {"name", "description", "instructions",
-  "updated"}, "files": [{"name", "path", "description", "mime", "size", "sha256"}]}`
+  "updated", "document_type"?, "manual"?}, "files": [{"name", "path", "description", "mime", "size", "sha256"}]}`
 - `files/<name>`: each file, its name made safe to unzip (characters `\ / : * ? " < > |` and
   control characters as `_`).
 - Every entry stored, not compressed: Import refuses a compressed zip. `zip -0` makes one.

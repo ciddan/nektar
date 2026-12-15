@@ -54,6 +54,47 @@ impl Proposing {
     }
 }
 
+/// What the system message says of who writes the documents: for each type a skill describes,
+/// how the model proposes changes to it, or that only the user can choose its skill; that the
+/// rest only the user changes. `chosen` is the skill the user chose for the message.
+pub(super) fn writers_system(described: &[Described], chosen: Option<&str>) -> String {
+    let key = |name: &str| name.trim().to_lowercase();
+    let mut lines: Vec<String> = described
+        .iter()
+        .map(|d| {
+            let Described {
+                document_type,
+                skill,
+                manual,
+            } = d;
+            if !manual {
+                format!(
+                    "The {document_type} documents are written with the skill \"{skill}\": to \
+                     add one or change one, load it, then propose it with {PROPOSE_TOOL}."
+                )
+            } else if chosen.is_some_and(|c| key(c) == key(skill)) {
+                format!(
+                    "The {document_type} documents are written with the skill \"{skill}\", \
+                     which the user chose for this message: propose them with {PROPOSE_TOOL}."
+                )
+            } else {
+                format!(
+                    "The {document_type} documents are written with the skill \"{skill}\", \
+                     which only the user chooses: you can't add or change one now. If they ask \
+                     you to, tell them to choose \"{skill}\" for their message, in the message \
+                     box's + menu."
+                )
+            }
+        })
+        .collect();
+    lines.push(
+        "Nothing you propose changes a document until the user approves it. Documents of any \
+         other type only the user changes, on the Documents page."
+            .to_owned(),
+    );
+    lines.join(" ")
+}
+
 fn is_loaded(loaded: &[UsedSkill], skill: &str) -> bool {
     let key = |name: &str| name.trim().to_lowercase();
     loaded.iter().any(|s| key(&s.name) == key(skill))
@@ -767,6 +808,32 @@ mod tests {
             files: Vec::new(),
         };
         assert_eq!(proposing.types(&[chosen]), ["recipe", "character_bible"]);
+    }
+
+    #[test]
+    fn the_system_message_says_which_skill_writes_each_type() {
+        let described = [
+            Described {
+                document_type: "recipe".into(),
+                skill: "Recipes".into(),
+                manual: false,
+            },
+            Described {
+                document_type: "character_bible".into(),
+                skill: "Character bibles".into(),
+                manual: true,
+            },
+        ];
+        let text = writers_system(&described, None);
+        assert!(text.contains(
+            "The recipe documents are written with the skill \"Recipes\": to add one or change \
+             one, load it"
+        ));
+        assert!(text.contains("which only the user chooses: you can't add or change one now"));
+        assert!(text.contains("choose \"Character bibles\" for their message"));
+        let chosen = writers_system(&described, Some("character bibles"));
+        assert!(chosen.contains("which the user chose for this message"));
+        assert!(writers_system(&[], None).starts_with("Nothing you propose"));
     }
 
     #[test]
