@@ -115,9 +115,10 @@ impl Store {
                     eprintln!("nektar: could not remove attachment {hash}: {error}");
                     continue;
                 }
-                // its preview, if it had one: made again if the picture comes back
+                // its preview and thumbnail, if it had them: made again if the picture comes back
                 if valid_hash(&hash) && !Self::has_attachment(&tx, &hash)? {
                     let _ = fs::remove_file(self.previews.join(&hash));
+                    let _ = fs::remove_file(self.thumbnails.join(&hash));
                 }
                 tx.execute("DELETE FROM attachment_deletions WHERE hash = ?1", [&hash])?;
             }
@@ -282,6 +283,40 @@ impl Store {
             }
         }
     }
+    /// A picture to show on a tile or a row of the Files page: its thumbnail, made once and
+    /// kept, made from its preview when that is kept; else the preview or the picture itself,
+    /// when it is as small ([`preview::thumbnail`]).
+    pub fn thumbnail(&self, hash: &str) -> Result<(String, Vec<u8>)> {
+        if valid_hash(hash)
+            && let Ok(bytes) = fs::read(self.thumbnails.join(hash))
+        {
+            return Ok((preview::mime_of(&bytes).to_owned(), bytes));
+        }
+        // the preview is far quicker to read than ComfyUI's picture of megabytes
+        let (mime, bytes) = match fs::read(self.previews.join(hash)) {
+            Ok(bytes) if valid_hash(hash) => (preview::mime_of(&bytes).to_owned(), bytes),
+            _ => self.attachment(hash)?,
+        };
+        match preview::thumbnail(&mime, &bytes) {
+            Ok(Some((mime, smaller))) => {
+                // written whole, then put in place, as a preview is
+                let path = self.thumbnails.join(hash);
+                let partial = path.with_extension(format!("{}.part", std::process::id()));
+                if let Err(error) =
+                    fs::write(&partial, &smaller).and_then(|()| fs::rename(&partial, &path))
+                {
+                    eprintln!("nektar: could not keep the thumbnail of {hash}: {error}");
+                    let _ = fs::remove_file(&partial);
+                }
+                Ok((mime.to_owned(), smaller))
+            }
+            Ok(None) => Ok((mime, bytes)),
+            Err(error) => {
+                eprintln!("nektar: no thumbnail of {hash}: {error}");
+                Ok((mime, bytes))
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -369,6 +404,12 @@ pub(super) mod tests {
         assert!(preview.len() < png.get_ref().len() / 2);
         let kept = store.previews.join(&hash);
         assert_eq!(fs::read(&kept).unwrap(), preview);
+        // the Files page's thumbnail, made from the preview and kept too
+        let (mime, thumbnail) = store.thumbnail(&hash).unwrap();
+        assert_eq!(mime, "image/jpeg");
+        assert_eq!(preview::size(io::Cursor::new(&thumbnail)), Some((853, 480)));
+        let kept_thumbnail = store.thumbnails.join(&hash);
+        assert_eq!(fs::read(&kept_thumbnail).unwrap(), thumbnail);
         // the kept one is read, not made again
         fs::write(&kept, b"\xff\xd8 the kept preview").unwrap();
         assert_eq!(
@@ -382,6 +423,11 @@ pub(super) mod tests {
             ("image/jpeg".into(), b"a small picture".to_vec())
         );
         assert!(!store.previews.join(&small).exists());
+        assert_eq!(
+            store.thumbnail(&small).unwrap(),
+            ("image/jpeg".into(), b"a small picture".to_vec())
+        );
+        assert!(!store.thumbnails.join(&small).exists());
 
         // no message names the picture, and a day has gone: its preview goes with it
         let long_ago = SystemTime::now() - ABANDONED_AFTER - Duration::from_secs(60);
@@ -393,7 +439,9 @@ pub(super) mod tests {
             .unwrap();
         let reopened = Store::open(dir.path()).unwrap();
         assert!(!kept.exists());
+        assert!(!kept_thumbnail.exists());
         assert!(matches!(reopened.preview(&hash), Err(Error::Missing(_))));
+        assert!(matches!(reopened.thumbnail(&hash), Err(Error::Missing(_))));
     }
 
     pub(crate) fn age(store: &Store, hash: &str, by: Duration) {

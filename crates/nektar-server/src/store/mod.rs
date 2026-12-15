@@ -30,9 +30,10 @@ use crate::num::millis;
 pub use self::attachments::plain_mime;
 pub use self::conversations::{Conversation, Message, Role, branch};
 pub use self::drafts::Draft;
+pub use self::files::FileQuery;
 /// for the page's types (page_types.rs)
 #[cfg(test)]
-pub use self::files::{FileChat, FileOrigin, KeptFile};
+pub use self::files::{FileChat, FileCounts, FileFilter, FileOrigin, FilesPage, KeptFile};
 pub use self::queue::Queued;
 pub use self::skills::{Skill, SkillFile};
 
@@ -89,6 +90,8 @@ pub struct Store {
     builtin_skills: bool,
     /// smaller copies of the pictures in `attachments`, by the same hash, made when first asked for
     previews: PathBuf,
+    /// the Files page's thumbnails of those pictures, by the same hash, made when first asked for
+    thumbnails: PathBuf,
 }
 
 /// What Settings changed of the web search providers (web/mod.rs): those turned off, DuckDuckGo or

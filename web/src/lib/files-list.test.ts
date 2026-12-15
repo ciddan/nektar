@@ -4,10 +4,9 @@ import {
   chatsOf,
   dayLabel,
   displayName,
-  filterCounts,
   hashesOf,
   originLabel,
-  shownFiles,
+  sourceOf,
   totalSize,
 } from './files-list'
 import type { FileChat, KeptFile } from './server-types'
@@ -55,38 +54,14 @@ const map = kept({
 })
 const all = [dusk, sketch, itinerary]
 
-describe('shownFiles', () => {
-  test('filters by where the files came from', () => {
-    expect(shownFiles(all, 'all', '')).toEqual(all)
-    expect(shownFiles(all, 'uploaded', '')).toEqual([sketch])
-    expect(shownFiles(all, 'generated', '')).toEqual([dusk, itinerary])
-  })
-
-  test('a file downloaded for code is neither uploaded nor generated', () => {
-    const files = [...all, map]
-    expect(shownFiles(files, 'downloaded', '')).toEqual([map])
-    expect(shownFiles(files, 'generated', '')).toEqual([dusk, itinerary])
-    expect(shownFiles(files, 'uploaded', '')).toEqual([sketch])
-    expect(originLabel(map)).toBe('Downloaded')
-  })
-
-  test("finds a file by its name or its chat's title", () => {
-    expect(shownFiles(all, 'all', 'SKETCH')).toEqual([sketch])
-    expect(shownFiles(all, 'all', 'skåne')).toEqual([itinerary])
-    expect(shownFiles(all, 'all', 'fork')).toEqual([dusk])
-    expect(shownFiles(all, 'uploaded', 'skåne')).toEqual([])
-  })
-})
-
-test('filterCounts counts what the search finds', () => {
-  expect(filterCounts(all, '')).toEqual({ all: 3, uploaded: 1, generated: 2, downloaded: 0 })
-  expect(filterCounts(all, 'feeder')).toEqual({ all: 2, uploaded: 1, generated: 1, downloaded: 0 })
-  expect(filterCounts([...all, map], 'skåne')).toEqual({
-    all: 2,
-    uploaded: 0,
-    generated: 1,
-    downloaded: 1,
-  })
+test('a file is uploaded, generated or downloaded, as the filters have it', () => {
+  expect([dusk, sketch, itinerary, map].map(sourceOf)).toEqual([
+    'generated',
+    'uploaded',
+    'generated',
+    'downloaded',
+  ])
+  expect(originLabel(map)).toBe('Downloaded')
 })
 
 describe('days', () => {

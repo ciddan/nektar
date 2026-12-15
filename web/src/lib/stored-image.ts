@@ -1,4 +1,4 @@
-import { getPicture, getPreview } from './store-api'
+import { getPicture, getPreview, getThumbnail } from './store-api'
 
 /** Loads a guarded attachment for an img element, as it is, and releases its browser URL with the
  * element: for a picture shown large. */
@@ -8,6 +8,10 @@ export const storedImage = (node: HTMLImageElement, initial: string | undefined)
 /** As `storedImage`, the picture's preview: for a picture shown a few hundred pixels wide. */
 export const storedPreview = (node: HTMLImageElement, initial: string | undefined) =>
   showStored(node, initial, getPreview)
+
+/** As `storedImage`, the picture's thumbnail: for a tile or a row of the Files page. */
+export const storedThumbnail = (node: HTMLImageElement, initial: string | undefined) =>
+  showStored(node, initial, getThumbnail)
 
 function showStored(
   node: HTMLImageElement,

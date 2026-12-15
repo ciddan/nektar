@@ -18,7 +18,9 @@ use serde_json::json;
 use crate::App;
 use crate::guards::{has_page_header, is_from_page, not_from_page};
 use crate::json::reply;
-use crate::store::{Conversation, Draft, Error, Message, Prompt, Skill, Store, plain_mime};
+use crate::store::{
+    Conversation, Draft, Error, FileQuery, Message, Prompt, Skill, Store, plain_mime,
+};
 
 const MAX_JSON: usize = 64 << 20;
 /// a skill's export: its files, at most 32 MB, and skill.json
@@ -57,6 +59,7 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         .route("/attachments/{hash}", get(attachment))
         .route("/attachments/{hash}/recognized", get(recognized))
         .route("/attachments/{hash}/preview", get(preview))
+        .route("/attachments/{hash}/thumb", get(thumbnail))
         .route("/files", get(files).post(upload_file))
         .route("/files/delete", post(delete_files))
         .route(
@@ -198,9 +201,10 @@ impl From<(Conversation, Vec<Message>)> for Detail {
     }
 }
 
-/// Every file in the chats, newest first (store/files.rs).
-async fn files(State(app): State<Arc<App>>) -> Response {
-    result(app.store.run(Store::files).await)
+/// A page of the files in the chats, newest first: those `q` finds under `filter`, from after
+/// `after`, `limit` at most (store/files.rs).
+async fn files(State(app): State<Arc<App>>, Query(query): Query<FileQuery>) -> Response {
+    result(app.store.run(move |store| store.files_page(&query)).await)
 }
 
 #[derive(Deserialize)]
@@ -542,6 +546,15 @@ async fn attachment(State(app): State<Arc<App>>, Path(hash): Path<String>) -> Re
 /// (`Store::preview`), or the file itself when it is small or not a picture Nektar resizes.
 async fn preview(State(app): State<Arc<App>>, Path(hash): Path<String>) -> Response {
     match app.store.run(move |store| store.preview(&hash)).await {
+        Ok((mime, bytes)) => stored_file(mime, bytes),
+        Err(error) => failure(error),
+    }
+}
+
+/// A picture as the Files page shows it on a tile or a row: a thumbnail made once
+/// (`Store::thumbnail`), or the preview or the file itself when that is as small.
+async fn thumbnail(State(app): State<Arc<App>>, Path(hash): Path<String>) -> Response {
+    match app.store.run(move |store| store.thumbnail(&hash)).await {
         Ok((mime, bytes)) => stored_file(mime, bytes),
         Err(error) => failure(error),
     }

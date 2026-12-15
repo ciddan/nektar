@@ -836,4 +836,32 @@ created: number,
  */
 chats: Array<FileChat>, };
 
+/**
+ * Which files the Files list shows, by where they came from: what the user attached, what
+ * Nektar made (the code's files and ComfyUI's pictures), and what a reply's code downloaded.
+ */
+export type FileFilter = "all" | "uploaded" | "generated" | "downloaded";
+
+/**
+ * How many files the search finds under each filter.
+ */
+export type FileCounts = { all: number, uploaded: number, generated: number, downloaded: number, };
+
+/**
+ * A page of the Files list.
+ */
+export type FilesPage = { files: Array<KeptFile>, 
+/**
+ * where the next page starts, to ask for as `after`: none after the last page
+ */
+next: string | null, 
+/**
+ * how many files the search finds under each filter, on every page
+ */
+counts: FileCounts, 
+/**
+ * the bytes of all the files the search finds under the filter, on every page
+ */
+size: number, };
+
 export const COMPACT_AT = 0.7

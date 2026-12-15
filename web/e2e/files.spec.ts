@@ -7,7 +7,10 @@ const imagePicker = "input[type=file][accept='image/*']"
  * Files page, which reads them from the server, has them too. */
 async function filesSaved(app: string, count: number) {
   await expect
-    .poll(async () => ((await (await storeRequest(app, '/files')).json()) as unknown[]).length)
+    .poll(async () => {
+      const page = (await (await storeRequest(app, '/files')).json()) as { counts: { all: number } }
+      return page.counts.all
+    })
     .toBe(count)
 }
 

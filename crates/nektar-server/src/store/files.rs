@@ -73,6 +73,106 @@ pub struct KeptFile {
     pub chats: Vec<FileChat>,
 }
 
+/// Which files the Files list shows, by where they came from: what the user attached, what
+/// Nektar made (the code's files and ComfyUI's pictures), and what a reply's code downloaded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, ts_rs::TS)]
+#[serde(rename_all = "lowercase")]
+pub enum FileFilter {
+    #[default]
+    All,
+    Uploaded,
+    Generated,
+    Downloaded,
+}
+
+impl FileFilter {
+    fn takes(self, origin: FileOrigin) -> bool {
+        match self {
+            Self::All => true,
+            Self::Uploaded => origin == FileOrigin::Uploaded,
+            Self::Generated => matches!(origin, FileOrigin::Code | FileOrigin::Comfyui),
+            Self::Downloaded => origin == FileOrigin::Downloaded,
+        }
+    }
+}
+
+/// A page of the Files list, as asked for: the files the search finds under the filter, newest
+/// first, from after the file `after` names.
+#[derive(Debug, Default, Deserialize)]
+pub struct FileQuery {
+    #[serde(default)]
+    pub filter: FileFilter,
+    /// found in a file's name or in the title of a chat it is in, whatever the case
+    #[serde(default)]
+    pub q: String,
+    /// where the page starts: the `next` of the page before
+    pub after: Option<String>,
+    /// how many files at most: [`FILES_PAGE`] when not said, never more than [`FILES_PAGE_MOST`]
+    pub limit: Option<usize>,
+}
+
+/// How many files a page has when the page doesn't say.
+pub const FILES_PAGE: usize = 100;
+/// The most files a page has.
+pub const FILES_PAGE_MOST: usize = 500;
+
+/// How many files the search finds under each filter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, ts_rs::TS)]
+pub struct FileCounts {
+    pub all: u32,
+    pub uploaded: u32,
+    pub generated: u32,
+    pub downloaded: u32,
+}
+
+impl FileCounts {
+    fn add(&mut self, origin: FileOrigin) {
+        self.all += 1;
+        match origin {
+            FileOrigin::Uploaded => self.uploaded += 1,
+            FileOrigin::Code | FileOrigin::Comfyui => self.generated += 1,
+            FileOrigin::Downloaded => self.downloaded += 1,
+        }
+    }
+}
+
+/// A page of the Files list.
+#[derive(Clone, Debug, PartialEq, Serialize, ts_rs::TS)]
+pub struct FilesPage {
+    pub files: Vec<KeptFile>,
+    /// where the next page starts, to ask for as `after`: none after the last page
+    pub next: Option<String>,
+    /// how many files the search finds under each filter, on every page
+    pub counts: FileCounts,
+    /// the bytes of all the files the search finds under the filter, on every page
+    #[ts(type = "number")]
+    pub size: u64,
+}
+
+/// A file's place in the list, as a page's `next` names it: its time, then its hash, which a file
+/// deleted or added since doesn't move.
+fn cursor(file: &KeptFile) -> String {
+    format!("{}:{}", file.created, file.hash)
+}
+
+fn place_of(cursor: &str) -> Result<(i64, &str)> {
+    cursor
+        .split_once(':')
+        .and_then(|(created, hash)| Some((created.parse().ok()?, hash)))
+        .filter(|(_, hash)| valid_hash(hash))
+        .ok_or(Error::Invalid("Invalid page cursor."))
+}
+
+/// Its name, or the title of a chat it is in, has `needle` in it: in lower case, as `needle` is.
+fn found(file: &KeptFile, needle: &str) -> bool {
+    needle.is_empty()
+        || file
+            .name
+            .iter()
+            .chain(file.chats.iter().map(|chat| &chat.title))
+            .any(|text| text.to_lowercase().contains(needle))
+}
+
 /// What a message said of a file deleted from it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 struct Deleted {
@@ -328,8 +428,72 @@ fn forget(role: &str, body: &mut Map<String, Value>, gone: &HashSet<String>) -> 
 }
 
 impl Store {
-    /// Every file the chats' messages name, on every branch, newest first.
+    /// A page of the Files list: the files the search finds under the filter, newest first, and
+    /// how many there are under each filter. Only the page's pictures are opened, for their size.
+    pub fn files_page(&self, query: &FileQuery) -> Result<FilesPage> {
+        let after = query.after.as_deref().map(place_of).transpose()?;
+        let limit = query.limit.unwrap_or(FILES_PAGE).clamp(1, FILES_PAGE_MOST);
+        let needle = query.q.trim().to_lowercase();
+        let mut counts = FileCounts::default();
+        let mut size = 0;
+        let mut files = Vec::new();
+        for file in self.listed()? {
+            if !found(&file, &needle) {
+                continue;
+            }
+            counts.add(file.origin);
+            if !query.filter.takes(file.origin) {
+                continue;
+            }
+            size += file.size;
+            let past = after.is_none_or(|place| (file.created, file.hash.as_str()) < place);
+            // one more than the page, to know there is a next one
+            if past && files.len() <= limit {
+                files.push(file);
+            }
+        }
+        let next = if files.len() > limit {
+            files.truncate(limit);
+            files.last().map(cursor)
+        } else {
+            None
+        };
+        for file in &mut files {
+            self.size_picture(file);
+        }
+        Ok(FilesPage {
+            files,
+            next,
+            counts,
+            size,
+        })
+    }
+
+    /// Every file, with the pictures' sizes: the whole list, as the tests read it.
+    #[cfg(test)]
     pub fn files(&self) -> Result<Vec<KeptFile>> {
+        let mut files = self.listed()?;
+        for file in &mut files {
+            self.size_picture(file);
+        }
+        Ok(files)
+    }
+
+    /// A picture's width and height, read from its file.
+    fn size_picture(&self, file: &mut KeptFile) {
+        if let Some((width, height)) = file
+            .picture
+            .then(|| self.picture_size(&file.hash))
+            .flatten()
+        {
+            file.width = Some(width);
+            file.height = Some(height);
+        }
+    }
+
+    /// Every file the chats' messages name, on every branch, newest first: by the time of the
+    /// first message with it, then by hash. Without the pictures' sizes, which mean opening them.
+    fn listed(&self) -> Result<Vec<KeptFile>> {
         let db = self.connect()?;
         let rows: Vec<Saved> = db
             .prepare(
@@ -399,10 +563,6 @@ impl Store {
                     .filter(|also| *also != found.hash && kept.contains_key(also))
                     .into_iter()
                     .collect();
-                let size_of = found
-                    .picture
-                    .then(|| self.picture_size(&found.hash))
-                    .flatten();
                 let size = also
                     .first()
                     .and_then(|also| kept.get(also))
@@ -417,8 +577,8 @@ impl Store {
                     mime: found.mime.unwrap_or_else(|| mime.clone()),
                     size,
                     picture: found.picture,
-                    width: size_of.map(|(width, _)| width),
-                    height: size_of.map(|(_, height)| height),
+                    width: None,
+                    height: None,
                     origin: found.origin,
                     url: found.url,
                     background: found.background,
@@ -427,7 +587,7 @@ impl Store {
                 });
             }
         }
-        files.reverse();
+        files.sort_by(|a, b| (b.created, &b.hash).cmp(&(a.created, &a.hash)));
         Ok(files)
     }
 
@@ -580,36 +740,51 @@ mod tests {
                 )
             })
             .collect();
-        // newest first; the background picture once, named as the reply has it
-        assert_eq!(
-            summary,
-            [
-                (
-                    dusk.as_str(),
-                    Some("dusk.png"),
-                    FileOrigin::Comfyui,
-                    true,
-                    true
-                ),
-                (
-                    &poster,
-                    Some("poster.png"),
-                    FileOrigin::Comfyui,
-                    true,
-                    false
-                ),
-                (&csv, Some("palette.csv"), FileOrigin::Code, false, false),
-                (&notes, Some("notes.md"), FileOrigin::Uploaded, false, false),
-                (
-                    &scaled,
-                    Some("feeder.jpg"),
-                    FileOrigin::Uploaded,
-                    true,
-                    false
-                ),
-            ]
-        );
-        let picture = &files[4];
+        // newest first, then by hash; the background picture once, named as the reply has it
+        let mut expected = [
+            (
+                2,
+                dusk.as_str(),
+                Some("dusk.png"),
+                FileOrigin::Comfyui,
+                true,
+                true,
+            ),
+            (
+                2,
+                &poster,
+                Some("poster.png"),
+                FileOrigin::Comfyui,
+                true,
+                false,
+            ),
+            (2, &csv, Some("palette.csv"), FileOrigin::Code, false, false),
+            (
+                1,
+                &notes,
+                Some("notes.md"),
+                FileOrigin::Uploaded,
+                false,
+                false,
+            ),
+            (
+                1,
+                &scaled,
+                Some("feeder.jpg"),
+                FileOrigin::Uploaded,
+                true,
+                false,
+            ),
+        ];
+        expected.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|(_, hash, name, origin, picture, background)| {
+                (hash, name, origin, picture, background)
+            })
+            .collect();
+        assert_eq!(summary, expected);
+        let picture = files.iter().find(|f| f.hash == scaled).unwrap();
         assert_eq!(picture.also, [photo]);
         assert_eq!(picture.size, b"feeder, as taken".len() as u64);
         assert_eq!(picture.chats[0].message, "q");
@@ -636,13 +811,13 @@ mod tests {
         );
         store.save_message("maps", reply).unwrap();
         let files = store.files().unwrap();
-        let listed: Vec<(&str, FileOrigin, Option<&str>)> = files
+        let mut listed: Vec<(&str, FileOrigin, Option<&str>)> = files
             .iter()
             .map(|f| (f.name.as_deref().unwrap(), f.origin, f.url.as_deref()))
             .collect();
+        listed.sort_by_key(|(name, ..)| std::cmp::Reverse(*name));
         assert_eq!(
             listed,
-            // newest first: the later in the reply first
             [
                 ("towns.csv", FileOrigin::Code, None),
                 (
@@ -699,12 +874,13 @@ mod tests {
         store
             .save_message("c", message("q", None, "two", &[&wide, &unreadable]))
             .unwrap();
-        let sizes: Vec<(Option<u32>, Option<u32>)> = store
+        let mut sizes: Vec<(Option<u32>, Option<u32>)> = store
             .files()
             .unwrap()
             .iter()
             .map(|f| (f.width, f.height))
             .collect();
+        sizes.sort();
         assert_eq!(sizes, [(None, None), (Some(30), Some(20))]);
     }
 
@@ -727,6 +903,197 @@ mod tests {
         let chats: Vec<&str> = palette.chats.iter().map(|c| c.title.as_str()).collect();
         assert_eq!(chats, ["Chat", "Feeder (fork)"]);
         assert_eq!(files.len(), 5);
+    }
+
+    /// `count` chats with a question and a reply each, made a minute apart, the newest last:
+    /// the question attaches two documents and the reply's code writes two files, so that each
+    /// time has two files. A chat's title is "Garden" or "Heron" by turns. Answers the hashes
+    /// newest first, as the list has them.
+    fn many(store: &Store, count: usize) -> Vec<String> {
+        let mut listed = Vec::new();
+        for c in 0..count {
+            let id = format!("c{c}");
+            let mut conversation = chat(&id);
+            conversation.title = if c % 2 == 0 { "Garden" } else { "Heron" }.into();
+            store.save_conversation(conversation, true).unwrap();
+            let created = 60_000 * (c as i64 + 1);
+            let mut upload = |name: String, mime: &str, at: i64| {
+                let hash = store.upload(mime, name.as_bytes()).unwrap();
+                listed.push((at, hash.clone()));
+                file(&name, &hash, mime)
+            };
+            let documents = json!([
+                upload(format!("notes-{c}.md"), "text/markdown", created),
+                upload(format!("list-{c}.txt"), "text/plain", created),
+            ]);
+            let question = with(
+                message("q", None, "notes", &[]),
+                created,
+                json!({ "files": documents }),
+            );
+            store.save_message(&id, question).unwrap();
+            // the reply's a millisecond after its question
+            let written = json!([
+                upload(format!("table-{c}.csv"), "text/csv", created + 1),
+                upload(format!("chart-{c}.svg"), "image/svg+xml", created + 1),
+            ]);
+            let mut reply = message("r", Some("q"), "done", &[]);
+            reply.role = crate::store::Role::Assistant;
+            let reply = with(reply, created + 1, json!({ "files": written }));
+            store.save_message(&id, reply).unwrap();
+        }
+        listed.sort_by(|a, b| b.cmp(a));
+        listed.into_iter().map(|(_, hash)| hash).collect()
+    }
+
+    fn query(limit: usize, after: Option<String>) -> FileQuery {
+        FileQuery {
+            limit: Some(limit),
+            after,
+            ..FileQuery::default()
+        }
+    }
+
+    #[test]
+    fn the_pages_go_through_every_file_once_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let listed = many(&store, 5);
+        let mut seen = Vec::new();
+        let mut after = None;
+        let mut pages = 0;
+        loop {
+            let page = store.files_page(&query(3, after)).unwrap();
+            assert_eq!(page.counts.all, 20);
+            assert!(page.files.len() <= 3);
+            seen.extend(page.files.into_iter().map(|f| f.hash));
+            pages += 1;
+            after = page.next;
+            if after.is_none() {
+                break;
+            }
+        }
+        assert_eq!(pages, 7);
+        assert_eq!(seen, listed);
+        // a page that ends on the last file has no next one
+        let whole = store.files_page(&query(20, None)).unwrap();
+        assert_eq!((whole.files.len(), whole.next), (20, None));
+        // and one not said is FILES_PAGE long
+        assert_eq!(
+            store.files_page(&FileQuery::default()).unwrap().files.len(),
+            20
+        );
+    }
+
+    #[test]
+    fn a_file_deleted_or_added_between_pages_leaves_no_gap_and_none_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let listed = many(&store, 4);
+        let first = store.files_page(&query(5, None)).unwrap();
+        let mut seen: Vec<String> = first.files.iter().map(|f| f.hash.clone()).collect();
+        assert_eq!(seen, listed[..5]);
+
+        // one shown and one not yet go, and a new chat brings newer files
+        let gone = [listed[1].clone(), listed[6].clone()];
+        store.delete_files(&gone, |_| false).unwrap();
+        store.save_conversation(chat("new"), true).unwrap();
+        let fresh = store.upload("text/plain", b"a fresh one").unwrap();
+        let question = with(
+            message("q", None, "more", &[]),
+            10_000_000,
+            json!({"files": [file("fresh.txt", &fresh, "text/plain")]}),
+        );
+        store.save_message("new", question).unwrap();
+
+        let mut after = first.next;
+        while let Some(cursor) = after {
+            let page = store.files_page(&query(5, Some(cursor))).unwrap();
+            seen.extend(page.files.into_iter().map(|f| f.hash));
+            after = page.next;
+        }
+        let expected: Vec<&String> = listed.iter().filter(|hash| **hash != gone[1]).collect();
+        assert_eq!(seen.iter().collect::<Vec<_>>(), expected);
+        // the new file is first on a page read again from the top
+        assert_eq!(
+            store.files_page(&query(1, None)).unwrap().files[0].hash,
+            fresh
+        );
+    }
+
+    #[test]
+    fn the_search_and_the_filter_are_the_whole_list_s_on_every_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        many(&store, 6);
+        // the chats' titles: three Herons
+        let herons = FileQuery {
+            q: " HERON ".into(),
+            limit: Some(2),
+            ..FileQuery::default()
+        };
+        let page = store.files_page(&herons).unwrap();
+        let counts = FileCounts {
+            all: 12,
+            uploaded: 6,
+            generated: 6,
+            downloaded: 0,
+        };
+        assert_eq!(page.counts, counts);
+        assert!(page.files.iter().all(|f| f.chats[0].title == "Heron"));
+        // the files' names, under a filter: the size is of all it finds, not the page's
+        let tables = FileQuery {
+            q: "table-".into(),
+            filter: FileFilter::Generated,
+            limit: Some(4),
+            ..FileQuery::default()
+        };
+        let page = store.files_page(&tables).unwrap();
+        assert_eq!((page.counts.all, page.counts.generated), (6, 6));
+        assert_eq!(page.files.len(), 4);
+        assert!(
+            page.files
+                .iter()
+                .all(|f| f.name.as_deref().unwrap().starts_with("table-"))
+        );
+        let sizes: u64 = (0..6).map(|c| format!("table-{c}.csv").len() as u64).sum();
+        assert_eq!(page.size, sizes);
+        let next = store
+            .files_page(&FileQuery {
+                after: page.next,
+                ..tables
+            })
+            .unwrap();
+        assert_eq!((next.files.len(), next.next), (2, None));
+        // what the user attached
+        let uploaded = FileQuery {
+            filter: FileFilter::Uploaded,
+            limit: Some(100),
+            ..FileQuery::default()
+        };
+        let page = store.files_page(&uploaded).unwrap();
+        assert_eq!(page.files.len(), 12);
+        assert!(page.files.iter().all(|f| f.origin == FileOrigin::Uploaded));
+        // a page is never longer than FILES_PAGE_MOST, nor shorter than one file
+        let one = store.files_page(&query(0, None)).unwrap();
+        assert_eq!(one.files.len(), 1);
+    }
+
+    #[test]
+    fn a_cursor_that_names_no_place_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        for cursor in ["", "12", "x:abc", &format!("12:{}", "g".repeat(64))] {
+            assert!(
+                matches!(
+                    store.files_page(&query(5, Some(cursor.into()))),
+                    Err(Error::Invalid(_))
+                ),
+                "{cursor}"
+            );
+        }
+        let fine = format!("12:{}", "a".repeat(64));
+        assert!(store.files_page(&query(5, Some(fine))).is_ok());
     }
 
     #[test]
