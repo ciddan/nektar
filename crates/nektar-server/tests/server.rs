@@ -10770,6 +10770,39 @@ async fn a_picture_code_wrote_goes_to_a_workflow_s_picture_slot_by_its_file_name
 }
 
 #[tokio::test]
+async fn settings_set_how_many_workflow_runs_an_answer_may_have() {
+    let (nektar, comfy) = nektar_with_workflow().await;
+    let settings = json!({"imageRuns": 1});
+    let saved = call(&nektar, "PUT", "/store/settings", Some(settings), &PAGE).await;
+    assert_eq!(saved.status, 204, "{}", saved.text());
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    let make = json!({"wait": true, "skill": "Portraits", "file": "portrait.json"});
+    nektar.flm.call_tool("generate_image", make.clone());
+    nektar.flm.call_tool("generate_image", make);
+    let start = turn_request(
+        "chat",
+        question("q1", None, "Paint two cats"),
+        "r1",
+        json!({"model": "qwen3.6-hauhau:35b-a3b", "web": false}),
+    );
+    whole_turn(&nektar, start).await;
+
+    let sent = last_with_tools(&nektar);
+    let tools = sent["tools"].to_string();
+    assert!(
+        tools.contains("You may run a workflow once in one answer."),
+        "{tools}"
+    );
+    assert_eq!(
+        tool_answers(&nektar)[2],
+        "Error: At most 1 workflow run an answer: answer now with what you made."
+    );
+    assert_eq!(comfy.state.lock().unwrap().prompts.len(), 1);
+}
+
+#[tokio::test]
 async fn a_picture_slot_refuses_a_picture_the_chat_doesnt_have() {
     let mut graph = small_workflow();
     graph["10"] = json!({"class_type": "LoadImage", "_meta": {"title": "@image"},

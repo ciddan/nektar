@@ -50,6 +50,7 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         reasoning,
         summarize,
         sandboxed,
+        image_runs,
     } = setup;
     let mut stop = turn.stop.subscribe();
     turn.emit(TurnEvent::Start { reply: &reply });
@@ -91,6 +92,7 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         prompt: &summarize.prompt,
         pictures: summarize.pictures,
         sandboxed,
+        image_runs,
     };
     let mut request = first_request(&app, &mut reply, asked).await;
     let mut room = Room {
@@ -152,6 +154,8 @@ struct Asked<'a> {
     /// the model reads pictures
     pictures: bool,
     sandboxed: Option<Sandboxed>,
+    /// Settings' "Workflow runs in one answer"
+    image_runs: usize,
 }
 
 /// A turn's request to the model, which grows with each round, and what goes with it.
@@ -246,6 +250,7 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
         prompt,
         pictures,
         sandboxed,
+        image_runs,
     } = asked;
     // a reply going on: as it was, without tools
     let cont = kind == Kind::Continue;
@@ -259,6 +264,7 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
         comfy: app.comfy_address().filter(|_| !cont),
         settings: settings.clone(),
         looking: kind == Kind::Event,
+        most: image_runs,
     };
     let sandboxed = sandboxed.filter(|_| !cont);
     let chosen_now = chosen.as_ref();
@@ -651,6 +657,8 @@ pub struct Setup {
     pub summarize: Summarize,
     /// the sandbox the model may run code in
     pub sandboxed: Option<Sandboxed>,
+    /// Settings' "Workflow runs in one answer"
+    pub image_runs: usize,
 }
 
 /// What one round of the reply streamed.

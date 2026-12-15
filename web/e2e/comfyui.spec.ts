@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
-import { chooseModel, lastReply, send } from './helpers'
+import { chooseModel, lastReply, send, storeRequest } from './helpers'
 
 /** A stand-in ComfyUI: a workflow running until `busy` is false, and the frees it was asked for. */
 async function fakeComfy() {
@@ -44,6 +44,32 @@ async function handOverTo(page: Page, app: string, comfyUrl: string) {
   )
   return card
 }
+
+test('how many workflows the model may run in one answer is kept within bounds', async ({
+  page,
+  appWithLlama,
+}) => {
+  await page.goto(appWithLlama + '/#settings/comfyui')
+  const runs = page.locator('#comfyui').getByLabel('Workflow runs in one answer')
+  await expect(runs).toHaveValue('4')
+  const stored = async () =>
+    (await (await storeRequest(appWithLlama, '/settings')).json()).imageRuns
+
+  await runs.fill('500')
+  await runs.blur()
+  await expect(runs).toHaveValue('100')
+  await expect.poll(stored).toBe(100)
+  await runs.fill('30')
+  await runs.blur()
+  await expect.poll(stored).toBe(30)
+  await page.reload()
+  await expect(runs).toHaveValue('30')
+
+  await runs.fill('0')
+  await runs.blur()
+  await expect(runs).toHaveValue('1')
+  await expect.poll(stored).toBe(1)
+})
 
 test('the ComfyUI card shares the GPU side by side, or hands it over to ComfyUI', async ({
   page,

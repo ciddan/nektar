@@ -1398,7 +1398,7 @@ pub fn skill_file_tool() -> Value {
 /// loaded: a tool list that changed partway through a turn would have the model read its whole
 /// prompt again. It changes with how ComfyUI shares the GPU: side by side, the pictures are made
 /// in the background unless the model waits for them; handing the GPU over, a call always waits.
-pub fn image_tool(background: bool) -> Value {
+pub fn image_tool(background: bool, most: usize) -> Value {
     const WORKFLOW: &str = "Make pictures with ComfyUI, by running a workflow that a skill you \
                             have loaded carries: its list of files says which files are \
                             workflows, and what each slot takes. Give values only for the slots \
@@ -1415,13 +1415,18 @@ pub fn image_tool(background: bool) -> Value {
             "description": "a value for each slot to set, by the slot's name",
         },
     });
+    let runs = if most == 1 {
+        "You may run a workflow once in one answer.".to_owned()
+    } else {
+        format!("You may run workflows up to {most} times in one answer.")
+    };
     let description = if background {
         properties["wait"] = json!({
             "type": "boolean",
             "description": "true: this reply waits for the pictures, only to go on from them",
         });
         format!(
-            "{WORKFLOW} ComfyUI makes them in the background while the chat goes on: the call \
+            "{WORKFLOW} {runs} ComfyUI makes them in the background while the chat goes on: the call \
              answers at once, and you finish this reply without them. Later, when they are \
              done, Nektar shows them to the user under this reply, and sends you a message of \
              its own with them, their labels and seed: you answer it as a new turn, and that's \
@@ -1432,8 +1437,8 @@ pub fn image_tool(background: bool) -> Value {
         )
     } else {
         format!(
-            "{WORKFLOW} The call waits for them: they are shown to the user in your reply, and \
-             you are told their labels, seed and size."
+            "{WORKFLOW} {runs} The call waits for them: they are shown to the user in your \
+             reply, and you are told their labels, seed and size."
         )
     };
     json!({
@@ -1761,7 +1766,7 @@ mod tests {
 
     #[test]
     fn pictures_side_by_side_are_offered_in_the_background_and_handed_over_always_wait() {
-        let side_by_side = image_tool(true);
+        let side_by_side = image_tool(true, 4);
         let function = &side_by_side["function"];
         let description = function["description"].as_str().unwrap();
         assert!(
@@ -1774,7 +1779,12 @@ mod tests {
             "boolean"
         );
 
-        let handed_over = image_tool(false);
+        assert!(
+            description.contains("You may run workflows up to 4 times in one answer."),
+            "{description}"
+        );
+
+        let handed_over = image_tool(false, 4);
         let function = &handed_over["function"];
         let description = function["description"].as_str().unwrap();
         assert!(description.ends_with("The call waits for them: they are shown to the user in your reply, and you are told their labels, seed and size."), "{description}");
