@@ -945,29 +945,43 @@ async fn the_page_cant_be_framed_and_its_files_arent_guessed_at() {
     }
 }
 
-/// The routes behind `require_page` take what the page sends, and nothing less: a read needs
-/// the page's address, a change its header and a JSON body too, whichever route it is.
+/// The routes behind `require_page` take what the page sends, and nothing less: every request
+/// needs the page's address and its header, a read too, and a change a JSON body as well,
+/// whichever route it is. Another site's `<img src>` can't read the answer, but without the
+/// header a read would still make the server act: search the web, look up Hugging Face, or
+/// fetch FLM's catalog again.
 #[tokio::test]
 async fn every_page_only_route_is_closed_to_others() {
     let nektar = nektar().await;
-    let rebound = [("Host", "evil.example")];
+    let rebound = [("Host", "evil.example"), ("X-Nektar-UI", "1")];
     let reads = [
         "/web/providers",
         "/web/status",
+        "/web/search?q=nektar",
+        "/web/page?url=http://127.0.0.1:9/",
         "/sandbox",
         "/flm/models",
+        "/flm/models?refresh=1",
         "/flm/pull",
+        "/flm/pull?id=x",
         "/flm/remove?model=qwen3:0.6b",
         "/flm/serve",
+        "/models/sampling",
         "/remote",
         "/llama/serve",
         "/llama/models",
+        "/llama/files",
         "/llama/hf?repo=a/b",
         "/llama/pull",
+        "/llama/pull?id=x",
     ];
     for path in reads {
         let reply = call(&nektar, "GET", path, None, &rebound).await;
         assert_eq!(reply.status, 403, "GET {path} under another name");
+        for method in ["GET", "HEAD"] {
+            let reply = call(&nektar, method, path, None, &[]).await;
+            assert_eq!(reply.status, 403, "{method} {path} without the page's header");
+        }
     }
     let changes = [
         "/web/providers",
@@ -998,7 +1012,7 @@ async fn every_page_only_route_is_closed_to_others() {
         assert_eq!(reply.status, 403, "DELETE {path} without the page's header");
     }
     // and the page itself is let in: refused, if at all, for what it asked
-    let reply = call(&nektar, "GET", "/sandbox", None, &[]).await;
+    let reply = call(&nektar, "GET", "/sandbox", None, &PAGE).await;
     assert_eq!(reply.status, 200);
     let reply = call(&nektar, "POST", "/flm/pull", Some(json!({})), &PAGE).await;
     assert_eq!(reply.status, 400, "{}", reply.text());
@@ -1491,11 +1505,11 @@ async fn web_search_uses_searxng_when_it_answers() {
     })
     .await;
 
-    let status = call(&nektar, "GET", "/web/status", None, &[]).await;
+    let status = call(&nektar, "GET", "/web/status", None, &PAGE).await;
     assert_eq!(status.status, 200);
     assert_eq!(status.json(), json!({"search": true, "engine": "searxng"}));
 
-    let found = call(&nektar, "GET", "/web/search?q=the+answer&n=5", None, &[]).await;
+    let found = call(&nektar, "GET", "/web/search?q=the+answer&n=5", None, &PAGE).await;
     assert_eq!(found.status, 200);
     let found = found.json();
     assert_eq!(found["q"], "the answer");
@@ -1535,7 +1549,7 @@ async fn settings_list_the_search_engines_and_turn_them_off_one_by_one() {
     assert_eq!(providers["last"], Value::Null);
 
     // all engines on: SearXNG chooses
-    call(&nektar, "GET", "/web/search?q=one", None, &[]).await;
+    call(&nektar, "GET", "/web/search?q=one", None, &PAGE).await;
     assert!(!searches.lock().unwrap()[0].contains("engines="));
     let last = call(&nektar, "GET", "/web/providers", None, &PAGE)
         .await
@@ -1556,7 +1570,7 @@ async fn settings_list_the_search_engines_and_turn_them_off_one_by_one() {
         json!({"name": "bing", "on": false, "default": true})
     );
     assert_eq!(saved.json()["off"], json!(["searxng/bing"]));
-    call(&nektar, "GET", "/web/search?q=two", None, &[]).await;
+    call(&nektar, "GET", "/web/search?q=two", None, &PAGE).await;
     assert!(searches.lock().unwrap()[1].ends_with("engines=brave"));
 
     // an engine SearXNG has off itself, turned on: asked by name
@@ -1567,17 +1581,17 @@ async fn settings_list_the_search_engines_and_turn_them_off_one_by_one() {
         json!({"name": "yahoo", "on": true, "default": false})
     );
     assert_eq!(saved.json()["on"], json!(["searxng/yahoo"]));
-    call(&nektar, "GET", "/web/search?q=three", None, &[]).await;
+    call(&nektar, "GET", "/web/search?q=three", None, &PAGE).await;
     assert!(searches.lock().unwrap()[2].ends_with("engines=brave%2Cyahoo"));
 
     // every engine off, and DuckDuckGo: nothing to search with
     let off = json!({"off": ["searxng/bing", "searxng/brave", "duckduckgo"]});
     call(&nektar, "POST", "/web/providers", Some(off), &PAGE).await;
     assert_eq!(
-        call(&nektar, "GET", "/web/status", None, &[]).await.json(),
+        call(&nektar, "GET", "/web/status", None, &PAGE).await.json(),
         json!({"search": false, "engine": null})
     );
-    let refused = call(&nektar, "GET", "/web/search?q=four", None, &[]).await;
+    let refused = call(&nektar, "GET", "/web/search?q=four", None, &PAGE).await;
     assert_eq!(refused.status, 502);
     assert!(
         refused.json()["error"]
@@ -1596,7 +1610,7 @@ async fn the_same_search_again_soon_gets_the_results_found_before() {
         ..Options::default()
     })
     .await;
-    let search = |path: &'static str| call(&nektar, "GET", path, None, &[]);
+    let search = |path: &'static str| call(&nektar, "GET", path, None, &PAGE);
     let first = search("/web/search?q=the+answer&n=5").await.json();
     assert_eq!(first["results"].as_array().unwrap().len(), 2);
     // the same words, whatever their case and spacing
@@ -1699,7 +1713,7 @@ async fn web_search_reads_duckduckgo_without_searxng() {
         ..Options::default()
     })
     .await;
-    let found = call(&nektar, "GET", "/web/search?q=a&n=5", None, &[]).await;
+    let found = call(&nektar, "GET", "/web/search?q=a&n=5", None, &PAGE).await;
     assert_eq!(found.status, 200, "{}", found.text());
     assert_eq!(found.json()["results"][0]["url"], "https://example.com/a");
     assert_eq!(found.json()["results"][0]["snippet"], "About a");
@@ -1758,7 +1772,7 @@ async fn after_duckduckgos_bot_check_search_is_off_for_a_while() {
     })
     .await;
     // both pages are asked, and both answer with the bot check
-    let first = call(&nektar, "GET", "/web/search?q=a", None, &[]).await;
+    let first = call(&nektar, "GET", "/web/search?q=a", None, &PAGE).await;
     assert_eq!(first.status, 502);
     let error = first.json()["error"].as_str().unwrap().to_owned();
     assert!(error.contains("bot check"), "{error}");
@@ -1766,7 +1780,7 @@ async fn after_duckduckgos_bot_check_search_is_off_for_a_while() {
     assert_eq!(searches.load(std::sync::atomic::Ordering::SeqCst), 2);
 
     // the next search doesn't ask again
-    let second = call(&nektar, "GET", "/web/search?q=b", None, &[]).await;
+    let second = call(&nektar, "GET", "/web/search?q=b", None, &PAGE).await;
     assert_eq!(second.status, 502);
     assert!(
         second.json()["error"]
@@ -1780,7 +1794,7 @@ async fn after_duckduckgos_bot_check_search_is_off_for_a_while() {
 #[tokio::test]
 async fn web_search_without_searxng_is_duckduckgo() {
     let nektar = nektar().await;
-    let status = call(&nektar, "GET", "/web/status", None, &[]).await;
+    let status = call(&nektar, "GET", "/web/status", None, &PAGE).await;
     assert_eq!(status.json()["engine"], "duckduckgo");
 }
 
@@ -1792,11 +1806,11 @@ async fn web_search_wants_a_query_and_numbers() {
         "/web/search?q=x&n=many",
         "/web/page?url=x&max=lots",
     ] {
-        let reply = call(&nektar, "GET", path, None, &[]).await;
+        let reply = call(&nektar, "GET", path, None, &PAGE).await;
         assert_eq!(reply.status, 400, "{path}");
         assert!(reply.json()["error"].is_string(), "{path}");
     }
-    let reply = call(&nektar, "GET", "/web/elsewhere", None, &[]).await;
+    let reply = call(&nektar, "GET", "/web/elsewhere", None, &PAGE).await;
     assert_eq!(reply.status, 404);
 }
 
@@ -1816,7 +1830,7 @@ async fn web_page_refuses_this_machine_and_the_local_network() {
             "/web/page?url={}",
             percent_encoding::utf8_percent_encode(address, percent_encoding::NON_ALPHANUMERIC)
         );
-        let reply = call(&nektar, "GET", &path, None, &[]).await;
+        let reply = call(&nektar, "GET", &path, None, &PAGE).await;
         assert_eq!(reply.status, 400, "{address}: {}", reply.text());
     }
 }
@@ -1827,10 +1841,11 @@ async fn web_search_is_only_for_the_page() {
     let port = nektar.port();
     let other_port = format!("127.0.0.1:{}", port + 1);
     let foreign_origin = format!("http://127.0.0.1:{}", port + 1);
-    let cases: [&[(&str, &str)]; 3] = [
-        &[("Host", "evil.example")],
-        &[("Host", other_port.as_str())],
-        &[("Origin", foreign_origin.as_str())],
+    let cases: [&[(&str, &str)]; 4] = [
+        &[("Host", "evil.example"), ("X-Nektar-UI", "1")],
+        &[("Host", other_port.as_str()), ("X-Nektar-UI", "1")],
+        &[("Origin", foreign_origin.as_str()), ("X-Nektar-UI", "1")],
+        &[],
     ];
     for headers in cases {
         let reply = call(&nektar, "GET", "/web/status", None, headers).await;
@@ -1841,7 +1856,7 @@ async fn web_search_is_only_for_the_page() {
         "GET",
         "/web/status",
         None,
-        &[("Host", &format!("localhost:{port}"))],
+        &[("Host", &format!("localhost:{port}")), ("X-Nektar-UI", "1")],
     )
     .await;
     assert_eq!(reply.status, 200);
@@ -2111,7 +2126,7 @@ impl Nektar {
     }
 
     async fn library_model(&self, tag: &str) -> Value {
-        let listing = call(self, "GET", "/flm/models", None, &[]).await.json();
+        let listing = call(self, "GET", "/flm/models", None, &PAGE).await.json();
         listing["models"]
             .as_array()
             .unwrap()
@@ -2137,7 +2152,7 @@ impl Nektar {
     /// A download's snapshots, until it ends.
     async fn follow_pull(&self, job: &Value) -> Vec<Value> {
         let path = format!("/flm/pull?id={}", job["id"].as_str().unwrap());
-        let reply = call(self, "GET", &path, None, &[]).await;
+        let reply = call(self, "GET", &path, None, &PAGE).await;
         assert_eq!(reply.status, 200);
         sse_events(&reply)
     }
@@ -2152,7 +2167,7 @@ async fn model_library_joins_ready_on_disk_and_loaded_states() {
     let nektar = nektar_with_cli().await;
     let body = with(chat_body("hi"), json!({"stream": false}));
     call(&nektar, "POST", "/v1/chat/completions", Some(body), &[]).await;
-    let listing = call(&nektar, "GET", "/flm/models", None, &[]).await;
+    let listing = call(&nektar, "GET", "/flm/models", None, &PAGE).await;
     assert_eq!(listing.status, 200);
     let listing = listing.json();
     assert_eq!(listing["cli_error"], Value::Null);
@@ -2191,7 +2206,7 @@ async fn chat_picker_uses_the_cli_readiness() {
 #[tokio::test]
 async fn model_library_shows_the_catalog_when_cli_is_missing() {
     let nektar = nektar().await;
-    let listing = call(&nektar, "GET", "/flm/models", None, &[]).await;
+    let listing = call(&nektar, "GET", "/flm/models", None, &PAGE).await;
     assert_eq!(listing.status, 200);
     let listing = listing.json();
     assert!(listing["cli_error"].as_str().unwrap().contains("no-flm"));
@@ -2212,8 +2227,8 @@ async fn model_library_shows_the_catalog_when_cli_is_missing() {
 async fn model_routes_are_only_for_the_page() {
     let nektar = nektar_with_cli().await;
     for headers in [
-        [("Host", "example.com")],
-        [("Origin", "https://example.com")],
+        [("Host", "example.com"), ("X-Nektar-UI", "1")],
+        [("Origin", "https://example.com"), ("X-Nektar-UI", "1")],
     ] {
         for path in ["/flm/models", "/flm/pull", "/flm/remove?model=qwen3%3A0.6b"] {
             assert_eq!(
@@ -2284,7 +2299,7 @@ async fn model_routes_are_only_for_the_page() {
     .await;
     assert_eq!(nothing.status, 400);
     assert_eq!(
-        call(&nektar, "GET", "/flm/pull", None, &[]).await.json(),
+        call(&nektar, "GET", "/flm/pull", None, &PAGE).await.json(),
         Value::Null
     );
     assert!(nektar.models_dir().join("Qwen3-0.6B-NPU2").is_dir());
@@ -2295,7 +2310,7 @@ async fn model_pull_reports_progress_and_updates_picker() {
     let nektar = nektar_with_cli().await;
     let job = nektar.start_pull().await;
     assert_eq!(job["phase"], "downloading");
-    let listing = call(&nektar, "GET", "/flm/models", None, &[]).await.json();
+    let listing = call(&nektar, "GET", "/flm/models", None, &PAGE).await.json();
     assert_eq!(listing["pull"]["id"], job["id"]);
     let again = call(
         &nektar,
@@ -2429,7 +2444,7 @@ async fn model_pull_needs_a_fresh_inventory_when_flm_list_fails() {
     assert!(!nektar.picker().await.contains(&PULL_MODEL.to_owned()));
 
     fs::remove_file(nektar.models_dir().join(".inventory-unavailable")).unwrap();
-    let refreshed = call(&nektar, "GET", "/flm/models?refresh=1", None, &[])
+    let refreshed = call(&nektar, "GET", "/flm/models?refresh=1", None, &PAGE)
         .await
         .json();
     let model = refreshed["models"]
@@ -2508,7 +2523,7 @@ async fn model_removal_names_shared_and_dependent_models_and_keeps_dependants() 
     fs::write(draft.join("config.json"), "{}").unwrap();
     nektar.flm.set_loaded(Some("qwen-shared:0.6b"));
 
-    let preview = call(&nektar, "GET", "/flm/remove?model=qwen3%3A0.6b", None, &[]).await;
+    let preview = call(&nektar, "GET", "/flm/remove?model=qwen3%3A0.6b", None, &PAGE).await;
     assert_eq!(preview.status, 200, "{}", preview.text());
     let preview = preview.json();
     assert_eq!(
@@ -2701,7 +2716,7 @@ async fn nektar_starting_flm(flm_url: String, config: Option<&'static str>) -> N
 
 impl Nektar {
     async fn serve_status(&self) -> Value {
-        let reply = call(self, "GET", "/flm/serve", None, &[]).await;
+        let reply = call(self, "GET", "/flm/serve", None, &PAGE).await;
         assert_eq!(reply.status, 200, "{}", reply.text());
         reply.json()
     }
@@ -3606,7 +3621,7 @@ async fn nektar_starting_llama(settings: &str) -> Nektar {
 
 impl Nektar {
     async fn llama_serve_status(&self) -> Value {
-        let reply = call(self, "GET", "/llama/serve", None, &[]).await;
+        let reply = call(self, "GET", "/llama/serve", None, &PAGE).await;
         assert_eq!(reply.status, 200, "{}", reply.text());
         reply.json()
     }
@@ -4334,6 +4349,7 @@ async fn the_servers_nektar_started_stop_when_it_is_killed() {
     for _ in 0..100 {
         let body = client
             .get(format!("{url}/llama/serve"))
+            .header("X-Nektar-UI", "1")
             .send()
             .await
             .unwrap()
@@ -4397,7 +4413,7 @@ impl Nektar {
     /// The last Hugging Face download, once it has ended.
     async fn pull_ended(&self) -> Value {
         for _ in 0..200 {
-            let pull = call(self, "GET", "/llama/pull", None, &[]).await.json();
+            let pull = call(self, "GET", "/llama/pull", None, &PAGE).await.json();
             if !matches!(
                 pull["phase"].as_str(),
                 Some("downloading" | "verifying" | "cancelling")

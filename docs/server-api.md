@@ -2,6 +2,15 @@
 
 The Rust server adapts FastFlowLM's OpenAI API for the page.
 
+- A route "for the page only" (`/web/`, `/sandbox`, `/flm/`, `/models/sampling`, `/remote`,
+  `/llama/`, `/store/`, `/turns`, `/jobs`, `/queue`) answers a caller on this machine, under the
+  page's own name and, when it sends one, the page's `Origin`, and only with the page's
+  `X-Nektar-UI: 1` header, on every method: a `GET` or `HEAD` too. Another site can make a
+  browser send a `GET` without asking (an `<img src>`), and though it can't read the answer,
+  the server would still act on it, such as search the web or look up Hugging Face. Outside
+  `/store/`, `/turns`, `/jobs` and `/queue`, a change sends a JSON body as well. Anything else
+  gets a 403. The page sends the header on every request, so it reads server-sent events with
+  `fetch`, not `EventSource`, which can't, and shows a stored picture from the bytes it fetched.
 - `/health` is answered here once `flm serve` (or `llama-server`) answers, with the context size
   and the memory and CPU of the runner in use (from `/proc`), how busy the GPU is and the memory
   it holds, and which runners answer. The GPU is an NVIDIA card through NVML when there is one

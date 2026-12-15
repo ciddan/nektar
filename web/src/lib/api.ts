@@ -1,7 +1,7 @@
 // What the page asks its server about the models and what runs them, with the shapes of the
 // answers. The requests themselves are http.ts's.
 
-import { getJson, postJson, request } from './http'
+import { followEvents, getJson, postJson, request, type Follower } from './http'
 import type {
   ContextUse,
   Health,
@@ -315,7 +315,9 @@ const llamaPullUrl = (id: string) => '/llama/pull?' + new URLSearchParams({ id }
 
 export const currentLlamaPull = () => getJson<LlamaPull | null>('/llama/pull')
 
-export const llamaPullEvents = (id: string) => new EventSource(llamaPullUrl(id))
+/** Follows a download's snapshots, until `signal` aborts. */
+export const followLlamaPull = (id: string, signal: AbortSignal, follower: Follower<LlamaPull>) =>
+  followEvents(llamaPullUrl(id), signal, follower)
 
 export const beginLlamaPull = (pull: HfPullRequest) => postJson<LlamaPull>('/llama/pull', pull)
 
@@ -352,7 +354,9 @@ const pullUrl = (id: string) => '/flm/pull?' + new URLSearchParams({ id })
 
 export const currentPull = () => getJson<ModelPull | null>('/flm/pull')
 
-export const pullEvents = (id: string) => new EventSource(pullUrl(id))
+/** Follows a download's snapshots, until `signal` aborts. */
+export const followPull = (id: string, signal: AbortSignal, follower: Follower<ModelPull>) =>
+  followEvents(pullUrl(id), signal, follower)
 
 export const beginPull = (model: string) => postJson<ModelPull>('/flm/pull', { model })
 

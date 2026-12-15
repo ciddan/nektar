@@ -136,8 +136,10 @@ in place of an NPU and a GPU, and the browser and app tests.
 
 The server listens on `127.0.0.1` and has no login. API routes require a loopback `Host`, or one
 `--allow-host` names, and reject write requests with an `Origin` from another site. The
-page-only routes (`/web/`, `/flm/`, `/llama/`, `/remote`) also check the caller's address, the
-page's request header and, when present, its exact `Origin`. Behind a reverse proxy, everyone
+page-only routes (`/web/`, `/sandbox`, `/flm/`, `/models/sampling`, `/remote`, `/llama/`,
+`/store/`, `/turns`, `/jobs`, `/queue`; see [the server's API](docs/server-api.md)) also check
+the caller's address, the page's request header on every request, a read too, and, when
+present, its exact `Origin`. Behind a reverse proxy, everyone
 who can reach the proxy can use Nektar: keep it on a private network, as
 [with Tailscale](docs/phone.md).
 

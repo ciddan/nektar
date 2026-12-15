@@ -194,10 +194,11 @@ pub fn is_page_change(headers: &HeaderMap) -> bool {
     has_page_header(headers) && json
 }
 
-/// For the routes only the page may use: refuses a request that isn't from it. To read, being
-/// the page is enough; to change something, the request carries the page's header too, and to
-/// send a change, a JSON body. A route in this layer is closed to everything else without a
-/// line of its own.
+/// For the routes only the page may use: refuses a request that isn't from it. Every request
+/// carries the page's header, a read too: another site can't read the answer to a plain `GET`
+/// (an `<img src>`), but it would still make the server act, such as search the web. To send a
+/// change, it carries a JSON body as well. A route in this layer is closed to everything else
+/// without a line of its own.
 pub async fn require_page(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -206,8 +207,7 @@ pub async fn require_page(
 ) -> Response {
     let headers = request.headers();
     let allowed = match *request.method() {
-        Method::GET | Method::HEAD => true,
-        Method::DELETE => has_page_header(headers),
+        Method::GET | Method::HEAD | Method::DELETE => has_page_header(headers),
         _ => is_page_change(headers),
     };
     if !allowed || !is_from_page(&app, headers, peer) {

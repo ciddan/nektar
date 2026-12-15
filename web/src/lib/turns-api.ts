@@ -1,7 +1,7 @@
 // Turns run by the server (crates/nektar-server/src/turns): the page starts one, follows its
 // events, and stops it. The reply is written and saved whether or not a page follows it. And the
 // pictures ComfyUI makes in the background after a turn (turns/jobs.rs), followed the same way.
-import { getJson, postJson, request } from './http'
+import { getJson, postJson, request, serverEvents } from './http'
 import type { ConvSummary, ImageStep, Msg } from './convs.svelte'
 import type { TurnEvent, TurnKind } from './server-types'
 
@@ -76,7 +76,7 @@ export function turnEvents(
   seen: number,
   signal: AbortSignal,
 ): AsyncGenerator<{ id: number; event: TurnEvent }> {
-  return events(`/turns/${encodeURIComponent(turn)}/events`, seen, signal)
+  return serverEvents(`/turns/${encodeURIComponent(turn)}/events`, signal, seen)
 }
 
 /** Pictures being made in the background, for step `at` of a reply, as the server lists them. */
@@ -110,7 +110,7 @@ export function jobEvents(
   seen: number,
   signal: AbortSignal,
 ): AsyncGenerator<{ id: number; event: JobEvent }> {
-  return events(`/jobs/${encodeURIComponent(job)}/events`, seen, signal)
+  return serverEvents(`/jobs/${encodeURIComponent(job)}/events`, signal, seen)
 }
 
 export async function stopJob(job: string) {
@@ -120,44 +120,6 @@ export async function stopJob(job: string) {
 /** The note goes in without Nektar's look. */
 export async function skipLook(job: string) {
   await request(`/jobs/${encodeURIComponent(job)}/skip`, { method: 'POST' })
-}
-
-/** Server-sent events after the first `seen`, each with its number (0: not numbered). */
-async function* events<E>(
-  path: string,
-  seen: number,
-  signal: AbortSignal,
-): AsyncGenerator<{ id: number; event: E }> {
-  const response = await request(path, {
-    headers: { 'Last-Event-ID': String(seen) },
-    signal,
-  })
-  if (!response.body) return
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  try {
-    for (;;) {
-      const { value, done } = await reader.read()
-      buffer += decoder.decode(value ?? new Uint8Array(), { stream: !done })
-      const frames = buffer.split(/\r?\n\r?\n/)
-      buffer = frames.pop() ?? ''
-      for (const frame of frames) {
-        let id = 0
-        let data = ''
-        for (const line of frame.split(/\r?\n/)) {
-          if (line.startsWith('id:')) id = Number(line.slice(3).trim())
-          else if (line.startsWith('data:')) data += line.slice(line.startsWith('data: ') ? 6 : 5)
-        }
-        // a comment that only keeps the stream open has neither
-        if (!data) continue
-        yield { id, event: JSON.parse(data) as E }
-      }
-      if (done) return
-    }
-  } finally {
-    reader.cancel().catch(() => {})
-  }
 }
 
 /** A message waiting in a branch's queue, as the server keeps it (store/queue.rs): sent after
