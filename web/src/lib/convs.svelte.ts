@@ -26,7 +26,7 @@ import {
   removeConversation,
   removeMessage,
 } from './store-api'
-import type { Reasoning, Role, Step } from './server-types'
+import type { Reasoning, Role, RoundEnd, Step } from './server-types'
 import { afterWrites, queueWrite } from './store-writes.svelte'
 
 export interface Stats {
@@ -50,6 +50,8 @@ export interface Stats {
    * hasn't it, and on llama.cpp the budget when it cut the thinking short, or that the last
    * round had no room left to think */
   reasoning?: { level: Reasoning; asked?: Reasoning; budget?: number; skipped?: boolean }
+  /** seconds the turn took, from its start to its end */
+  took?: number
 }
 
 export type {
@@ -117,6 +119,10 @@ export interface Msg {
   /** the Reasoning block open or closed, as the user left it */
   thinkOpen?: boolean
   steps?: Step[]
+  /** where each round of tool calls ended in the reasoning, the text and the steps, so that the
+   * page draws the work in the order it was done (turn-work.ts); none on a reply from before,
+   * or once its text is edited */
+  rounds?: RoundEnd[]
   sources?: Source[]
   /** On the first message kept when the conversation was compacted: what the messages before it
    * said. The model is sent this in their place. */
@@ -598,6 +604,8 @@ export function deleteMessage(conv: Conv, m: Msg) {
 export function editMessage(conv: Conv, m: Msg, text: string) {
   if (!conv.messages.includes(m) || text === m.content) return
   m.content = text
+  // the rounds' ends were where the text was: the edited text is the answer alone
+  delete m.rounds
   m.edited = Date.now()
   conv.updated = m.edited
   const summary = summaryOf(conv)

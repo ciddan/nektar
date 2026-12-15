@@ -12,6 +12,7 @@ import {
   VISION_MODEL,
   lastReply,
   openConversation,
+  openWork,
   png,
   seedConversations,
   send,
@@ -95,6 +96,7 @@ test('code the model runs shows with what it printed, and the files it wrote can
   await expect(step.locator('summary small')).toHaveText(['exit 0', '2 files'])
   await expect(step).not.toHaveClass(/is-err/)
   await expect(reply).toContainText('Hello there!')
+  await openWork(reply)
   // closed, then open: the code and what it printed
   await expect(step.locator('.codeblock')).toHaveCount(2)
   await expect(step.locator('.codeblock').first()).toBeHidden()
@@ -176,6 +178,7 @@ test('a picture the model looks at is a step of the reply, not one of its pictur
   expect(looked?.role).toBe('user')
   expect(JSON.stringify(looked?.content)).toContain('the pictures your view_image calls asked for')
 
+  await openWork(reply)
   // the step's picture, larger, is the one the model looked at
   await step.getByRole('button', { name: 'Show what the model saw' }).click()
   const lightbox = page.locator('dialog.lightbox')
@@ -214,6 +217,7 @@ test('code that fails shows red, with its errors', async ({ page, app, flm }) =>
   await expect(step).toHaveClass(/is-err/)
   await expect(step.locator('summary')).toContainText('Ran a shell script')
   await expect(step.locator('summary small')).toHaveText('exit 3')
+  await openWork(lastReply(page))
   await step.locator('summary').click()
   const errors = step.locator('.errors .codeblock')
   await expect(errors).toContainText('errors')
@@ -239,6 +243,7 @@ test('a file the page cannot read is attached for code: the model is sent its na
 
   // the code finds it in /work/in, as it was attached
   const step = lastReply(page).locator('details.run')
+  await openWork(lastReply(page))
   await step.locator('summary').click()
   await expect(step.locator('.codeblock').nth(1)).toContainText('30')
 
@@ -566,6 +571,7 @@ test('code run with Node, bun or Deno names its runtime, and TypeScript as such'
     'Ran TypeScript with Deno',
     'Ran TypeScript with bun',
   ])
+  await openWork(lastReply(page))
   const deno = lastReply(page).locator('details.run').nth(1)
   await deno.locator('summary').click()
   await expect(deno.locator('.codehead span').first()).toHaveText('typescript')
@@ -640,6 +646,7 @@ test('packages the model installs show how many, for what, and what was left out
   const steps = lastReply(page).locator('details.install')
   await expect(steps).toHaveCount(3)
 
+  await openWork(lastReply(page))
   const ok = steps.nth(0)
   await expect(ok).toHaveClass(/is-ok/)
   await expect(ok.locator('summary')).toContainText('Installed 42 npm packages for tools')
@@ -677,6 +684,7 @@ test('packages installed while the model answers come from the registry, and it 
   const step = lastReply(page).locator('details.install')
   await expect(step).toHaveClass(/is-ok/, { timeout: 20_000 })
   await expect(step.locator('summary')).toContainText('Installed 1 Python package')
+  await openWork(lastReply(page))
   await step.locator('summary').click()
   await expect(step.locator('.installed')).toHaveText('nektar-hello 1.0')
   await expect(step).toContainText(
@@ -704,6 +712,7 @@ test('packages the registry does not have say why, in red', async ({
   const step = lastReply(page).locator('details.install')
   await expect(step).toHaveClass(/is-err/, { timeout: 20_000 })
   await expect(step.locator('summary')).toContainText("Couldn't install nektar-nowhere")
+  await openWork(lastReply(page))
   await step.locator('summary').click()
   await expect(step.locator('.why')).toContainText("uv couldn't install the packages")
   await expect(step.locator('.errors')).toContainText('nektar-nowhere')
@@ -782,6 +791,7 @@ test('a file downloaded shows where it came from, saves, and is listed as downlo
   await expect(step).toHaveClass(/is-ok/)
   await expect(step.locator('span').first()).toHaveText('Downloaded towns.csv from cdn.example.com')
   await expect(step.locator('small')).toHaveText('text/csv, 25 B')
+  await openWork(lastReply(page))
   const site = step.getByRole('link', { name: 'cdn.example.com' })
   await expect(site).toHaveAttribute('href', from)
   await expect(site).toHaveAttribute('title', `${from}\n(asked for ${asked})`)

@@ -1,0 +1,134 @@
+import { describe, expect, test } from 'vitest'
+import type { Msg, Step } from './convs.svelte'
+import { phaseSaid, stepDetail, stepGoes, took, turnParts } from './turn-work'
+
+const run = (code: string, state: 'run' | 'ok' | 'err' = 'ok'): Step => ({
+  kind: 'run',
+  language: 'python',
+  code,
+  state,
+})
+
+const reply = (fields: Partial<Msg>): Msg => ({
+  id: 'r1',
+  parent: 'q1',
+  created: 0,
+  role: 'assistant',
+  content: '',
+  ...fields,
+})
+
+/** The parts as the tests read them: each round's thought, text and steps' places. */
+function shape(msg: Msg, writing = false) {
+  const { work, answer } = turnParts(msg, writing)
+  return {
+    work: work.map((r) => ({ thought: r.thought, said: r.said, steps: r.steps.map((s) => s.at) })),
+    answer,
+  }
+}
+
+// a turn of two rounds of tool calls and an answer, as the server writes it: the reasoning of a
+// later round after a blank line, the text after the tools' results too
+const reasoning = 'Read the metadata.\n\nCompare the graphs.\n\nThe masks missed.'
+const content = 'Let me dig into the metadata.\n\nNow the graphs:\n\nFound it: the masks.'
+const steps = [run('meta()', 'err'), run('meta2()'), run('diff()')]
+const rounds = [
+  {
+    reasoning: 'Read the metadata.'.length,
+    content: 'Let me dig into the metadata.'.length,
+    steps: 2,
+  },
+  {
+    reasoning: 'Read the metadata.\n\nCompare the graphs.'.length,
+    content: 'Let me dig into the metadata.\n\nNow the graphs:'.length,
+    steps: 3,
+  },
+]
+
+describe('a reply cut into its work and its answer', () => {
+  test('each round in order: its thought, what it said, its steps; then the answer', () => {
+    expect(shape(reply({ reasoning, content, steps, rounds }))).toEqual({
+      work: [
+        { thought: 'Read the metadata.', said: 'Let me dig into the metadata.', steps: [0, 1] },
+        { thought: 'Compare the graphs.', said: 'Now the graphs:', steps: [2] },
+        { thought: 'The masks missed.', said: '', steps: [] },
+      ],
+      answer: 'Found it: the masks.',
+    })
+  })
+
+  test('while written, a round with steps after the last end is still a round: no answer yet', () => {
+    const writing = reply({
+      reasoning: 'Read the metadata.\n\nCompare the graphs.',
+      content: 'Let me dig into the metadata.\n\nNow the graphs:',
+      steps: [steps[0], steps[1], run('diff()', 'run')],
+      rounds: [rounds[0]],
+    })
+    expect(shape(writing, true)).toEqual({
+      work: [
+        { thought: 'Read the metadata.', said: 'Let me dig into the metadata.', steps: [0, 1] },
+        { thought: 'Compare the graphs.', said: 'Now the graphs:', steps: [2] },
+      ],
+      answer: '',
+    })
+  })
+
+  test('while written, text after the last round with no steps of its own is the answer', () => {
+    const answering = reply({ reasoning, content, steps, rounds })
+    expect(shape(answering, true).answer).toBe('Found it: the masks.')
+  })
+
+  test('a reply from before round ends were kept: its work is one round, its text all answer', () => {
+    expect(shape(reply({ reasoning, content, steps }))).toEqual({
+      work: [{ thought: reasoning, said: '', steps: [0, 1, 2] }],
+      answer: content,
+    })
+  })
+
+  test('ends that no longer fit the text, as after an edit, are let go of', () => {
+    const edited = reply({ reasoning, content: 'Short now.', steps, rounds })
+    expect(shape(edited)).toEqual({
+      work: [{ thought: reasoning, said: '', steps: [0, 1, 2] }],
+      answer: 'Short now.',
+    })
+    const backwards = reply({ reasoning, content, steps, rounds: [rounds[1], rounds[0]] })
+    expect(shape(backwards).answer).toBe(content)
+  })
+
+  test('stopped among its tools, the last thing the model said is the answer', () => {
+    const stopped = reply({
+      reasoning: 'Read the metadata.',
+      content: 'Let me dig into the metadata.',
+      steps: [run('meta()', 'err')],
+    })
+    expect(shape(stopped)).toEqual({
+      work: [{ thought: 'Read the metadata.', said: '', steps: [0] }],
+      answer: 'Let me dig into the metadata.',
+    })
+  })
+
+  test('a reply with no work has no rounds, only its answer', () => {
+    expect(shape(reply({ content: 'Hello there!' }))).toEqual({ work: [], answer: 'Hello there!' })
+  })
+})
+
+describe('what the panel says', () => {
+  test("a step's state, as the panel marks it", () => {
+    expect(stepGoes(run('x', 'run'))).toBe('going')
+    expect(stepGoes({ ...run('x'), state: 'queued' })).toBe('going')
+    expect(stepGoes(run('x', 'err'))).toBe('err')
+    expect(stepGoes(run('x'))).toBe('ok')
+  })
+
+  test('the time it took, in seconds, minutes or hours', () => {
+    expect(took(8.4)).toBe('8 s')
+    expect(took(372)).toBe('6 min 12 s')
+    expect(took(3840)).toBe('1 h 4 min')
+  })
+
+  test('what a step in progress does: the first line of its code', () => {
+    expect(stepDetail(run('\n  import os\nprint(1)'))).toBe('import os')
+    expect(phaseSaid('running')).toBe('Running code')
+    expect(phaseSaid('calling')).toBe('Writing the calls to its tools')
+  })
+})

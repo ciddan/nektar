@@ -11,6 +11,7 @@ import {
   VISION_MODEL,
   chooseModel,
   lastReply,
+  openWork,
   openConversation,
   seedConversations,
   png,
@@ -224,6 +225,7 @@ test('the model makes a picture with a skill’s workflow, and the reply shows i
   await expect(step.locator('summary small')).toHaveText(/^\d+(\.\d)? s$/)
   // ComfyUI shares the GPU side by side: the step says the model waited for it
   await expect(step.locator('.waited')).toHaveText('waited')
+  await openWork(lastReply(page))
   // it opens to the slots as set, the prompt in full
   await step.locator('summary').click()
   await expect(step.locator('dt')).toHaveText(['prompt', 'loras'])
@@ -344,6 +346,7 @@ test('Stop takes the picture being made off ComfyUI’s queue', async ({ page, a
   await expect(step.getByRole('progressbar')).toHaveCount(0)
   await expect(preview).toHaveCount(0)
   await expect.poll(() => comfy.deleted).toEqual([{ delete: ['job-1'] }])
+  await openWork(lastReply(page))
   await step.locator('summary').click()
   await expect(step).toContainText('No slots set')
   comfy.close()

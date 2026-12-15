@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
-use super::steps::Step;
+use super::steps::{RoundEnd, Step};
 use super::{Phase, Turn, TurnEvent};
 use crate::App;
 use crate::store::Message;
@@ -105,6 +105,19 @@ impl Reply {
         let mut steps = self.field("steps");
         steps[at] = json!(step);
         self.set("steps", json!(steps));
+    }
+
+    /// A round of tool calls is over: where it ended is kept on the reply (`rounds`), so that
+    /// its reasoning, its text and its steps can be told from the next round's.
+    pub(super) fn end_round(&mut self) {
+        let end = RoundEnd {
+            reasoning: self.reasoning().encode_utf16().count(),
+            content: self.message.content.encode_utf16().count(),
+            steps: self.field("steps").len(),
+        };
+        let mut rounds = self.field("rounds");
+        rounds.push(json!(end));
+        self.set("rounds", json!(rounds));
     }
 
     pub(super) async fn save(&mut self) {

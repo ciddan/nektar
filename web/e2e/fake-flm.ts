@@ -203,6 +203,9 @@ export class FakeFlm {
   imageCall: { skill: string; file: string; slots?: object; wait?: boolean } | null = null
   /** words the model thinks before it calls a tool, 150 ms apart */
   thinkBeforeTools = ''
+  /** what the model says before it calls a tool, by the tool: its words come after its
+   * thinking, as the text of the round */
+  sayBeforeTools: Record<string, string> = {}
   /** a reply to stream piece by piece, `delay` ms apart, in place of the usual one */
   replyPieces: string[] | null = null
   disconnects = 0
@@ -378,6 +381,8 @@ export class FakeFlm {
         send(chunk({ role: 'assistant', reasoning_content: word + ' ' }))
         await sleep(150)
       }
+    const said = this.sayBeforeTools[tool]
+    if (said) send(chunk({ role: 'assistant', content: said }))
     send(chunk({ role: 'assistant', tool_calls: [call] }))
     send(chunk({}, 'tool_calls'))
     if (body.stream_options?.include_usage)

@@ -1,0 +1,161 @@
+// A reply's work, in the order it was done: each round of tool calls with what the model thought
+// and said before it, then the answer. The server keeps where each round ended (`rounds` on the
+// reply, RoundEnd in server-types.ts); a reply saved before it kept them, or edited since, has
+// none, and its work is one round, its text all answer. WorkPanel.svelte draws the rounds.
+import type { Msg, Step } from './convs.svelte'
+import type { Phase } from './chat.svelte'
+import type { RoundEnd, StepState } from './server-types'
+
+/** A step, with its place among the reply's steps. */
+export interface PlacedStep {
+  step: Step
+  at: number
+}
+
+/** One round of the work: what the model thought, what it said, then the steps it took. */
+export interface WorkRound {
+  thought: string
+  said: string
+  steps: PlacedStep[]
+}
+
+/** A reply cut into its work and its answer. */
+export interface TurnParts {
+  work: WorkRound[]
+  answer: string
+}
+
+/** The round ends that fit the reply as it is: in order, and within its reasoning, text and
+ * steps. None when one doesn't: the text was edited, or the reply is from before. */
+function fittingEnds(msg: Msg): RoundEnd[] {
+  const ends = msg.rounds ?? []
+  const steps = msg.steps?.length ?? 0
+  const reasoning = msg.reasoning?.length ?? 0
+  let last: RoundEnd = { reasoning: 0, content: 0, steps: 0 }
+  for (const end of ends) {
+    const inOrder =
+      end.reasoning >= last.reasoning && end.content >= last.content && end.steps >= last.steps
+    const within =
+      end.reasoning <= reasoning && end.content <= msg.content.length && end.steps <= steps
+    if (!inOrder || !within) return []
+    last = end
+  }
+  return ends
+}
+
+/**
+ * Cuts a reply into its rounds of work and its answer. Each round end the server kept closes a
+ * round; what comes after the last is the round being written, or the answer:
+ * - with steps of its own, while the reply is written, it is a round, its text what the model
+ *   says before the steps (the answer comes later);
+ * - with steps, once written (stopped among its tools, or from before round ends were kept), its
+ *   text is the answer: the last the model said;
+ * - with none, its text is the answer, and its thought a round of its own.
+ */
+export function turnParts(msg: Msg, writing: boolean): TurnParts {
+  const steps = msg.steps ?? []
+  const reasoning = msg.reasoning ?? ''
+  const placed = (from: number, to?: number) =>
+    steps.slice(from, to).map((step, i) => ({ step, at: from + i }))
+  const work: WorkRound[] = []
+  let from: RoundEnd = { reasoning: 0, content: 0, steps: 0 }
+  for (const end of fittingEnds(msg)) {
+    work.push({
+      thought: reasoning.slice(from.reasoning, end.reasoning).trim(),
+      said: msg.content.slice(from.content, end.content).trim(),
+      steps: placed(from.steps, end.steps),
+    })
+    from = end
+  }
+  const thought = reasoning.slice(from.reasoning).trim()
+  const text = msg.content.slice(from.content).trim()
+  const rest = placed(from.steps)
+  let answer = text
+  if (rest.length && writing) {
+    work.push({ thought, said: text, steps: rest })
+    answer = ''
+  } else if (rest.length || thought) {
+    work.push({ thought, said: '', steps: rest })
+  }
+  return { work: work.filter((r) => r.thought || r.said || r.steps.length), answer }
+}
+
+/** How a step is, for the work's summary: going, done, failed or stopped. */
+export function stepGoes(step: Step): 'going' | 'ok' | 'err' | 'stopped' {
+  const state: StepState = step.state
+  if (state === 'run' || state === 'queued' || state === 'running') return 'going'
+  return state
+}
+
+/** The steps in all the rounds. */
+export const allSteps = (work: WorkRound[]) => work.flatMap((r) => r.steps)
+
+/** The characters the model thought in all the rounds. */
+export const thoughtLength = (work: WorkRound[]) => work.reduce((n, r) => n + r.thought.length, 0)
+
+/** A time in seconds as the work's summary says it: "8 s", "6 min 12 s", "1 h 4 min". */
+export function took(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds))
+  if (s < 60) return `${s} s`
+  const min = Math.floor(s / 60)
+  if (min < 60) return `${min} min ${s % 60} s`
+  return `${Math.floor(min / 60)} h ${min % 60} min`
+}
+
+/** What a phase of the turn says the model does now. */
+export function phaseSaid(phase: Phase): string {
+  switch (phase) {
+    case 'calling':
+      return 'Writing the calls to its tools'
+    case 'thinking':
+      return 'Thinking'
+    case 'writing':
+      return 'Writing'
+    case 'searching':
+      return 'Searching the web'
+    case 'locating':
+      return 'Finding places'
+    case 'running':
+      return 'Running code'
+    case 'cloning':
+      return 'Cloning a repository'
+    case 'installing':
+      return 'Installing packages'
+    case 'downloading':
+      return 'Downloading a file'
+    case 'generating':
+      return 'Making a picture'
+    case 'summarizing':
+      return 'Summarizing the earlier messages'
+    case 'waiting':
+      return 'Waiting for ComfyUI to finish its images'
+    case 'loading':
+      return 'Loading the model'
+    default:
+      return 'Reading the prompt'
+  }
+}
+
+/** What a step in progress is doing, in a few words beside the phase: the first line of the
+ * code that runs, the query searched, the repository cloned. Empty for others. */
+export function stepDetail(step: Step): string {
+  switch (step.kind) {
+    case 'run':
+      return (
+        step.code
+          .split('\n')
+          .find((line) => line.trim())
+          ?.trim() ?? ''
+      )
+    case 'clone':
+      return step.repo
+    case 'download':
+      return step.url
+    case 'search':
+      return step.q
+    case 'open':
+      return step.url
+    default:
+      return ''
+  }
+}

@@ -289,6 +289,17 @@ pub enum Compaction {
     Summarized,
 }
 
+/// Where one of a reply's rounds of tool calls ended: how much of the reply's reasoning and text
+/// had been written by then, and how many steps it had. The page draws the reply's work in the
+/// order it was done from these (`rounds` on the reply). The lengths are in UTF-16 units, as the
+/// page counts a string's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+pub struct RoundEnd {
+    pub reasoning: usize,
+    pub content: usize,
+    pub steps: usize,
+}
+
 /// Room made in the context between a turn's rounds, so that the next round fits.
 #[derive(Serialize, TS)]
 #[ts(optional_fields)]
