@@ -4,7 +4,7 @@ import type { Project } from './projects.svelte'
 import type { Prompt } from './prompts.svelte'
 import type { Skill } from './skills.svelte'
 import type { Settings } from './settings.svelte'
-import type { KeptFile } from './server-types'
+import type { FileFilter, FilesPage } from './server-types'
 
 const conversationPath = (id: string) => '/store/conversations/' + encodeURIComponent(id)
 const promptPath = (id: string) => '/store/prompts/' + encodeURIComponent(id)
@@ -129,8 +129,23 @@ export const putDraft = (id: string, draft: StoredDraft) => write(draftPath(id),
 
 export const removeDraft = (id: string) => write(draftPath(id), 'DELETE')
 
-/** Every file in the chats, newest first. */
-export const getFiles = async (): Promise<KeptFile[]> => (await request('/store/files')).json()
+/** What a page of the Files list asks for (store/files.rs): the files `q` finds under `filter`,
+ * newest first, from after `after`, at most `limit` (the server's 100 when not said). */
+export interface FilesAsked {
+  filter: FileFilter
+  q: string
+  after?: string | null
+  limit?: number
+}
+
+/** A page of the files in the chats. */
+export async function getFilesPage(asked: FilesAsked, signal?: AbortSignal): Promise<FilesPage> {
+  const params = new URLSearchParams({ filter: asked.filter })
+  if (asked.q) params.set('q', asked.q)
+  if (asked.after) params.set('after', asked.after)
+  if (asked.limit) params.set('limit', String(asked.limit))
+  return (await request('/store/files?' + params.toString(), { signal })).json()
+}
 
 /** Deletes files from every chat they're in, and their bytes. */
 export async function deleteStoredFiles(hashes: string[]) {
@@ -259,6 +274,12 @@ async function forgetKept() {
 /** A stored file as it is: a picture to enlarge or save. */
 export const getPicture = (hash: string, signal?: AbortSignal): Promise<Blob> =>
   keptFile(attachmentPath(hash), signal)
+
+/** A stored picture as a tile of the Files page shows it: a JPEG 480 pixels on its shorter side,
+ * or the picture itself when it is as small (store_routes.rs, `thumbnail`). Not kept with the
+ * files above, which thousands of tiles would push out: the browser's own cache keeps it. */
+export const getThumbnail = async (hash: string, signal?: AbortSignal): Promise<Blob> =>
+  (await request(attachmentPath(hash) + '/thumb', { signal })).blob()
 
 /** A stored picture as a reply shows it: a JPEG at most 1280 pixels wide, or the picture itself
  * when it is small already (store_routes.rs, `preview`). */

@@ -1,40 +1,53 @@
 <script lang="ts">
   // Every file in the chats: what the user attached, and what Nektar made, newest first, under
-  // the day it came, as a list or a gallery (FilesGallery.svelte). A picture opens large; another file is saved; its chat opens at it. Files
-  // are deleted from every chat they're in, one at a time or selected together: with Select, a
-  // Ctrl- or Shift-click, or on a touch screen a long press.
+  // the day it came, as a list (FilesList.svelte) or a gallery (FilesGallery.svelte). The server
+  // sends them a page at a time, searched and filtered (store/files.rs), and the next page is
+  // read as the list nears its end. A picture opens large; another file is saved; its chat
+  // opens at it. Files are deleted from every chat they're in, one at a time or selected
+  // together: with Select, a Ctrl- or Shift-click, or on a touch screen a long press.
   import { SvelteSet } from 'svelte/reactivity'
   import { fileTag } from '../lib/chat-files'
-  import {
-    byDay,
-    chatsOf,
-    displayName,
-    filterCounts,
-    ORIGIN_ICONS,
-    originLabel,
-    shownFiles,
-    totalSize,
-    type FileFilter,
-  } from '../lib/files-list'
-  import { deleteFiles, files, loadFiles, saveFile, showInChat } from '../lib/files.svelte'
+  import { byDay, chatsOf, displayName, originLabel, totalSize } from '../lib/files-list'
+  import { deleteFiles, files, loadAll, loadFiles, loadMore, saveFile, showInChat } from '../lib/files.svelte'
   import FilesGallery from '../lib/FilesGallery.svelte'
+  import FilesList from '../lib/FilesList.svelte'
   import Icon from '../lib/Icon.svelte'
   import Lightbox, { type PictureDetail } from '../lib/Lightbox.svelte'
-  import { longPress } from '../lib/long-press'
   import PoseCanvas from '../lib/mascot/PoseCanvas.svelte'
   import { TILE_SIZES } from '../lib/masonry'
-  import type { KeptFile } from '../lib/server-types'
+  import type { FileFilter, KeptFile } from '../lib/server-types'
   import { settings } from '../lib/settings.svelte'
-  import { storedPreview } from '../lib/stored-image'
-  import { byteSize, host, webUrl } from '../lib/util'
+  import { storedThumbnail } from '../lib/stored-image'
+  import { byteSize } from '../lib/util'
 
-  void loadFiles()
+  /** How long the typing pauses before the search is sent. */
+  const SEARCH_PAUSE = 250
 
   let query = $state('')
   let filter = $state<FileFilter>('all')
-  const counts = $derived(filterCounts(files.items, query))
-  const shown = $derived(shownFiles(files.items, filter, query))
+  void loadFiles('all', '')
+
+  const shown = $derived(files.items)
   const days = $derived(byDay(shown))
+  /** how many files the search finds under the filter, read or not */
+  const total = $derived(files.counts[filter])
+
+  let searching: ReturnType<typeof setTimeout> | undefined
+  function search() {
+    clearTimeout(searching)
+    searching = setTimeout(() => void loadFiles(filter, query), SEARCH_PAUSE)
+  }
+
+  function show(value: FileFilter) {
+    filter = value
+    clearTimeout(searching)
+    void loadFiles(filter, query)
+  }
+
+  /** Reads the next page as the list nears its end, unless the last one failed: then Retry. */
+  function nearEnd() {
+    if (!files.moreError) void loadMore()
+  }
 
   const FILTERS: { value: FileFilter; label: string }[] = [
     { value: 'all', label: 'All' },
@@ -55,6 +68,15 @@
     selecting = false
     selected.clear()
     anchor = null
+  }
+
+  /** Selects every file the search finds, reading the pages not read yet. */
+  let selectingAll = $state(false)
+  async function selectAll() {
+    selectingAll = true
+    const read = await loadAll()
+    selectingAll = false
+    if (read) shown.forEach((file) => selected.add(file.hash))
   }
 
   function toggle(file: KeptFile, range = false) {
@@ -88,6 +110,11 @@
     ),
   )
 
+  // the pictures shown large step on into the next page
+  $effect(() => {
+    if (enlarged !== null && enlarged >= pictures.length - 3 && files.next) void loadMore()
+  })
+
   function open(file: KeptFile, event: MouseEvent) {
     if (selecting || event.ctrlKey || event.metaKey || event.shiftKey) {
       toggle(file, event.shiftKey)
@@ -96,9 +123,6 @@
     if (file.picture) enlarged = pictures.indexOf(file)
     else saveFile(file)
   }
-
-  const time = (created: number) =>
-    new Date(created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 
   // ---- deleting
 
@@ -137,12 +161,18 @@
     <div class="files-tools">
       <label class="navsearch files-search">
         <Icon name="search" size="sm" />
-        <input type="search" aria-label="Search files and chats" placeholder="Search files and chats" bind:value={query} />
+        <input
+          type="search"
+          aria-label="Search files and chats"
+          placeholder="Search files and chats"
+          bind:value={query}
+          oninput={search}
+        />
       </label>
       <div class="seg files-filters" role="group" aria-label="Show">
         {#each FILTERS as f (f.value)}
-          <button aria-pressed={filter === f.value} onclick={() => (filter = f.value)}>
-            {f.label}<span class="files-count">{counts[f.value]}</span>
+          <button aria-pressed={filter === f.value} onclick={() => show(f.value)}>
+            {f.label}<span class="files-count">{files.counts[f.value]}</span>
           </button>
         {/each}
       </div>
@@ -170,8 +200,8 @@
         </div>
       {/if}
       <span class="spacer"></span>
-      {#if shown.length}
-        <span class="files-total">{plural(shown.length, 'file')} · {byteSize(totalSize(shown))}</span>
+      {#if total}
+        <span class="files-total">{plural(total, 'file')} · {byteSize(files.size)}</span>
       {/if}
       <button
         class="sbtn files-select"
@@ -191,27 +221,27 @@
     {:else if !shown.length}
       <section class="card files-empty">
         <PoseCanvas pose="read" scale={4} />
-        {#if !files.items.length}
+        {#if !files.q.trim() && !files.counts.all}
           <h1 class="h2">No files yet</h1>
           <p class="sub">Pictures and files you attach to a message, and what Nektar makes, show up here, from every chat.</p>
-        {:else if query.trim() && !counts.all}
+        {:else if !files.counts.all}
           <h1 class="h2">No files match “{query.trim()}”</h1>
           <p class="sub">The search looks in the files’ names and their chats’ titles.</p>
         {:else if filter === 'uploaded'}
           <h1 class="h2">Nothing uploaded yet</h1>
           <p class="sub">
-            Pictures and files you attach to a message show up here, from every chat. The {plural(counts.generated, 'file')}
-            Nektar made {counts.generated === 1 ? 'is' : 'are'} under Generated.
+            Pictures and files you attach to a message show up here, from every chat. The {plural(files.counts.generated, 'file')}
+            Nektar made {files.counts.generated === 1 ? 'is' : 'are'} under Generated.
           </p>
-          <button class="sbtn" onclick={() => (filter = 'generated')}>Show generated files</button>
+          <button class="sbtn" onclick={() => show('generated')}>Show generated files</button>
         {:else if filter === 'downloaded'}
           <h1 class="h2">Nothing downloaded yet</h1>
           <p class="sub">Files a reply downloads from the web for its code show up here, from every chat.</p>
-          <button class="sbtn" onclick={() => (filter = 'all')}>Show all files</button>
+          <button class="sbtn" onclick={() => show('all')}>Show all files</button>
         {:else}
           <h1 class="h2">Nothing generated yet</h1>
           <p class="sub">Files a reply’s code writes, and pictures ComfyUI makes, show up here, from every chat.</p>
-          <button class="sbtn" onclick={() => (filter = 'uploaded')}>Show uploaded files</button>
+          <button class="sbtn" onclick={() => show('uploaded')}>Show uploaded files</button>
         {/if}
       </section>
     {:else if settings.filesView === 'gallery'}
@@ -223,78 +253,32 @@
           onopen={open}
           ontoggle={toggle}
           ondelete={(file) => askDelete([file])}
+          onnearend={nearEnd}
         />
       </section>
     {:else}
-      <section class="card files-list" aria-label="Files" class:selecting>
-        {#each days as day (day.label)}
-          <h2 class="files-day">{day.label}</h2>
-          <ul>
-            {#each day.files as file (file.hash)}
-              {@const name = displayName(file)}
-              {@const isSelected = selected.has(file.hash)}
-              {@const chat = file.chats[0]}
-              <li class="file-row" class:selected={isSelected} use:longPress={() => toggle(file)}>
-                {#if selecting}
-                  <input
-                    type="checkbox"
-                    class="file-row__check"
-                    aria-label="Select {name}"
-                    checked={isSelected}
-                    onclick={(e) => {
-                      toggle(file, e.shiftKey)
-                      // a Shift-click on a ticked box leaves it ticked, in the range
-                      e.currentTarget.checked = selected.has(file.hash)
-                    }}
-                  />
-                {/if}
-                <!-- the thumbnail does what the name does: one stop for the keyboard -->
-                <button class="file-row__thumb" tabindex="-1" aria-hidden="true" onclick={(e) => open(file, e)}>
-                  {#if file.picture}
-                    <img use:storedPreview={file.hash} alt="" />
-                  {:else}
-                    <span class="file-row__tag">{fileTag({ ...file, name })}</span>
-                  {/if}
-                </button>
-                <span class="file-row__text">
-                  <button
-                    class="file-row__name"
-                    title={selecting ? `Select ${name}` : file.picture ? `Show ${name} larger` : `Save ${name}`}
-                    onclick={(e) => open(file, e)}>{name}</button
-                  >
-                  <span class="file-row__where">
-                    {#if chat}
-                      <button class="file-row__chat" title="Show it in {chat.title}" onclick={() => void showInChat(chat, file.hash)}
-                        >{chat.title}</button
-                      >
-                    {/if}
-                    {#if file.chats.length > 1}<span>· +{plural(file.chats.length - 1, 'more chat')}</span>{/if}
-                    {#if file.background}<span>· in the background</span>{/if}
-                    {#if file.url}
-                      <span
-                        >· from <a class="file-row__from" href={webUrl(file.url)} target="_blank" rel="noopener noreferrer" title={file.url}
-                          >{host(file.url) || file.url}</a
-                        ></span
-                      >
-                    {/if}
-                  </span>
-                </span>
-                <span class="file-row__origin is-{file.origin}" title={file.url ? `Downloaded from ${file.url}` : originLabel(file)}
-                  ><Icon name={ORIGIN_ICONS[file.origin]} size="xs" /><span class="file-row__origin-text">{originLabel(file)}</span></span
-                >
-                <span class="file-row__size">{byteSize(file.size)}</span>
-                <span class="file-row__time">{time(file.created)}</span>
-                <button
-                  class="btn-icon file-row__delete"
-                  aria-label="Delete {name}"
-                  title="Delete"
-                  onclick={() => askDelete([file])}><Icon name="trash" size="sm" /></button
-                >
-              </li>
-            {/each}
-          </ul>
-        {/each}
+      <section class="card files-list" aria-label="Files">
+        <FilesList
+          {days}
+          {selecting}
+          {selected}
+          onopen={open}
+          ontoggle={toggle}
+          ondelete={(file) => askDelete([file])}
+          onnearend={nearEnd}
+        />
       </section>
+    {/if}
+
+    {#if files.loaded && !files.error && shown.length}
+      {#if files.moreError}
+        <section class="card notice files-more" role="alert">
+          {files.moreError}
+          <button class="sbtn" onclick={() => void loadMore()}>Retry</button>
+        </section>
+      {:else if files.next}
+        <p class="sub files-more">Loading more files…</p>
+      {/if}
     {/if}
 
     {#if selecting && chosen.length}
@@ -302,7 +286,7 @@
       <div class="files-bar" role="region" aria-label="Selected files">
         <b>{chosen.length} selected</b>
         <span class="files-bar__about">{byteSize(totalSize(chosen))}, in {plural(chats, 'chat')}</span>
-        <button class="sbtn" onclick={() => shown.forEach((file) => selected.add(file.hash))}>Select all {shown.length}</button>
+        <button class="sbtn" disabled={selectingAll} onclick={selectAll}>Select all {total}</button>
         <button class="sbtn" onclick={() => selected.clear()}>Clear</button>
         <button class="sbtn files-bar__delete" onclick={() => askDelete(chosen)}
           ><Icon name="trash" size="sm" />Delete {plural(chosen.length, 'file')}</button
@@ -328,12 +312,12 @@
     <div class="files-delete__thumbs">
       {#each doomed.slice(0, 8) as file (file.hash)}
         {#if file.picture}
-          <img use:storedPreview={file.hash} alt="" />
+          <img use:storedThumbnail={file.hash} alt="" />
         {:else}
-          <span class="file-row__tag">{fileTag({ ...file, name: displayName(file) })}</span>
+          <span class="files-delete__tag">{fileTag({ ...file, name: displayName(file) })}</span>
         {/if}
       {/each}
-      {#if doomed.length > 8}<span class="file-row__tag">+{doomed.length - 8}</span>{/if}
+      {#if doomed.length > 8}<span class="files-delete__tag">+{doomed.length - 8}</span>{/if}
     </div>
     <p class="sub">
       {one ? 'It’s' : 'They’re'} in {doomedChats.length === 1 ? names[0] : `${doomedChats.length} chats: ${list(names)}`}.
@@ -396,160 +380,9 @@
   .files-list {
     padding: 8px 10px 14px;
   }
-  .files-list ul {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-  .files-day {
-    margin: 12px 10px 6px;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--ink-muted);
-  }
-  .file-row {
-    display: grid;
-    grid-template-columns: 40px minmax(0, 1fr) auto 72px 72px 32px;
-    align-items: center;
-    column-gap: 14px;
-    padding: 6px 8px;
-    border-radius: 12px;
-  }
-  .selecting .file-row {
-    grid-template-columns: 18px 40px minmax(0, 1fr) auto 72px 72px 32px;
-  }
-  .file-row:hover,
-  .file-row:focus-within {
-    background: var(--surface-2);
-  }
-  .file-row.selected {
-    background: var(--accent-tint);
-  }
-  .file-row__check {
-    width: 18px;
-    height: 18px;
-    margin: 0;
-    accent-color: var(--accent);
-  }
-  .file-row__thumb {
-    width: 40px;
-    height: 40px;
-    padding: 0;
-    border: 0;
-    border-radius: 9px;
-    overflow: hidden;
-    background: var(--surface-2);
-    cursor: pointer;
-  }
-  .file-row__thumb img {
-    display: block;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-  }
-  .file-row__tag {
-    display: inline-grid;
-    place-items: center;
-    width: 40px;
-    height: 40px;
-    box-sizing: border-box;
-    border: 1px solid var(--line);
-    border-radius: 9px;
-    background: var(--surface-2);
-    color: var(--ink);
-    font-size: 10.5px;
-    font-weight: 900;
-    letter-spacing: 0.04em;
-  }
-  .file-row__text {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 1px;
-    min-width: 0;
-  }
-  .file-row__name,
-  .file-row__chat {
-    max-width: 100%;
-    padding: 0;
-    border: 0;
-    background: none;
-    font: inherit;
-    text-align: left;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-  .file-row__name {
-    color: var(--ink);
-    font-size: 13.5px;
-    font-weight: 600;
-  }
-  .file-row__where {
-    display: flex;
-    gap: 5px;
-    max-width: 100%;
-    font-size: 12px;
-    color: var(--ink-muted);
-    white-space: nowrap;
-  }
-  .file-row__chat {
-    min-width: 0;
-    color: var(--accent-text);
-  }
-  .file-row__name:hover,
-  .file-row__chat:hover,
-  .file-row__from:hover {
-    text-decoration: underline;
-  }
-  .file-row__from {
-    color: inherit;
-    text-decoration: none;
-  }
-  .file-row__origin {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 3px 9px;
-    border-radius: 999px;
-    background: var(--surface-2);
-    color: var(--ink-soft);
-    font-size: 11.5px;
-    font-weight: 600;
-  }
-  .file-row__origin.is-comfyui {
-    color: var(--accent-text);
-  }
-  .file-row__size,
-  .file-row__time {
-    white-space: nowrap;
-    color: var(--ink-muted);
-    font-size: 12.5px;
-    text-align: right;
-    font-variant-numeric: tabular-nums;
-  }
-  .file-row__delete {
-    width: 30px;
-    height: 30px;
-    opacity: 0;
-  }
-  .file-row:hover .file-row__delete,
-  .file-row:focus-within .file-row__delete {
-    opacity: 1;
-  }
-  .file-row__delete:hover {
-    color: var(--del);
-  }
-  @media (hover: none) {
-    .file-row__delete {
-      opacity: 1;
-    }
-    /* a long press selects: no text selection or picture menu under the finger */
-    .file-row {
-      -webkit-touch-callout: none;
-      user-select: none;
-    }
+  .files-more {
+    margin: 12px 0 0;
+    text-align: center;
   }
   .files-empty {
     display: grid;
@@ -592,6 +425,20 @@
     gap: 6px;
     margin: 12px 0 4px;
   }
+  .files-delete__tag {
+    display: inline-grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    box-sizing: border-box;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--surface-2);
+    color: var(--ink);
+    font-size: 10.5px;
+    font-weight: 900;
+    letter-spacing: 0.04em;
+  }
   .files-delete__thumbs img {
     width: 40px;
     height: 40px;
@@ -607,37 +454,19 @@
   .files-delete__refusal {
     color: var(--del);
   }
-  /* a narrow page: the size and time go, the kind stays */
+  /* a narrow page: the selection's bar wraps */
   @container (max-width: 640px) {
-    .file-row__size,
-    .file-row__time {
-      display: none;
-    }
-    .file-row {
-      grid-template-columns: 40px minmax(0, 1fr) auto 32px;
-      column-gap: 10px;
-    }
-    .selecting .file-row {
-      grid-template-columns: 18px 40px minmax(0, 1fr) auto 32px;
-    }
     .files-bar {
       flex-wrap: wrap;
       justify-content: center;
     }
   }
-  /* a phone: the four filters two by two, the kind as its icon, the chat's name alone */
+  /* a phone: the four filters two by two */
   @container (max-width: 460px) {
     .files-filters {
       display: grid;
       grid-template-columns: 1fr 1fr;
       width: 100%;
-    }
-    .file-row__origin {
-      padding: 6px;
-    }
-    .file-row__origin-text,
-    .file-row__where > span {
-      display: none;
     }
   }
 </style>

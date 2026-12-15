@@ -1,18 +1,21 @@
 <script lang="ts">
   // The Files page as a gallery: each day's files as tiles in columns, pictures in their own
-  // shape (masonry.ts), other files as cards with their type. A tile opens, selects and is
-  // deleted as a row of the list does (views/Files.svelte); over it, under the pointer, its name
-  // and chat, and buttons to go to it and to delete it.
+  // shape (masonry.ts), other files as cards with their type. Each tile's place is worked out
+  // before it is drawn (files-layout.ts), and only the tiles on screen are drawn; near the end,
+  // `onnearend` reads more. A tile opens, selects and is deleted as a row of the list does
+  // (views/Files.svelte); over it, under the pointer, its name and chat, and buttons to go to it
+  // and to delete it.
   import type { SvelteSet } from 'svelte/reactivity'
   import { fileTag } from './chat-files'
+  import { type Day, galleryLayout, onScreen, within } from './files-layout'
   import { displayName, ORIGIN_ICONS, originLabel } from './files-list'
   import { showInChat } from './files.svelte'
   import Icon from './Icon.svelte'
   import { longPress } from './long-press'
-  import { TILE_WIDTH, columnCount, heightFor, intoColumns } from './masonry'
+  import { TILE_WIDTH } from './masonry'
   import type { KeptFile } from './server-types'
   import { settings } from './settings.svelte'
-  import { storedPreview } from './stored-image'
+  import { storedThumbnail } from './stored-image'
   import { byteSize } from './util'
 
   let {
@@ -22,125 +25,127 @@
     onopen,
     ontoggle,
     ondelete,
+    onnearend,
   }: {
-    days: { label: string; files: KeptFile[] }[]
+    days: Day[]
     selecting: boolean
     selected: SvelteSet<string>
     onopen: (file: KeptFile, event: MouseEvent) => void
     ontoggle: (file: KeptFile, range: boolean) => void
     ondelete: (file: KeptFile) => void
+    onnearend: () => void
   } = $props()
 
-  const GAP = 8
-
   let width = $state(0)
-  const columns = $derived(columnCount(width, TILE_WIDTH[settings.filesTile], GAP))
-  const laidOut = $derived(
-    days.map((day) => ({
-      label: day.label,
-      columns: intoColumns(day.files.map(heightFor), columns).map((places) =>
-        places.map((at) => day.files[at]!),
-      ),
-    })),
-  )
+  let view = $state({ from: 0, to: 0 })
+  const layout = $derived(galleryLayout(days, width, TILE_WIDTH[settings.filesTile]))
+  const drawn = $derived(within(layout, view.from, view.to))
+
+  // the gallery's end within a screen of the window's: the next page
+  $effect(() => {
+    if (width && view.to >= layout.height) onnearend()
+  })
 </script>
 
-<div class="gallery" bind:clientWidth={width} style:--gap="{GAP}px">
-  {#each laidOut as day (day.label)}
-    <h2 class="gallery__day">{day.label}</h2>
-    <div class="gallery__columns">
-      {#each day.columns as column, c (c)}
-        <ul class="gallery__column">
-          {#each column as file (file.hash)}
-            {@const name = displayName(file)}
-            {@const isSelected = selected.has(file.hash)}
-            {@const chat = file.chats[0]}
-            <li
-              class="tile"
-              class:selected={isSelected}
-              class:card={!file.picture}
-              style:aspect-ratio="1 / {heightFor(file)}"
-              use:longPress={() => ontoggle(file, false)}
+<ul
+  class="gallery"
+  style:height="{layout.height}px"
+  bind:clientWidth={width}
+  use:onScreen={(from, to) => (view = { from, to })}
+>
+  {#each drawn as place (place.key)}
+    {#if place.kind === 'day'}
+      <li class="gallery__day" style:top="{place.top}px" style:height="{place.height}px"><h2>{place.label}</h2></li>
+    {:else}
+      {@const file = place.file}
+      {@const name = displayName(file)}
+      {@const isSelected = selected.has(file.hash)}
+      {@const chat = file.chats[0]}
+      <li
+        class="tile"
+        class:selected={isSelected}
+        class:card={!file.picture}
+        style:top="{place.top}px"
+        style:left="{place.left}px"
+        style:width="{place.width}px"
+        style:height="{place.height}px"
+        use:longPress={() => ontoggle(file, false)}
+      >
+        <button
+          class="tile__open"
+          title={selecting ? `Select ${name}` : file.picture ? `Show ${name} larger` : `Save ${name}`}
+          aria-label={name}
+          onclick={(e) => onopen(file, e)}
+        >
+          {#if file.picture}
+            <img use:storedThumbnail={file.hash} alt="" />
+          {:else}
+            <b class="tile__tag">{fileTag({ ...file, name })}</b>
+            <span class="tile__card-name">{name}</span>
+            <small>{byteSize(file.size)}</small>
+          {/if}
+        </button>
+        {#if selecting}
+          <input
+            type="checkbox"
+            class="tile__check"
+            aria-label="Select {name}"
+            checked={isSelected}
+            onclick={(e) => {
+              ontoggle(file, e.shiftKey)
+              e.currentTarget.checked = selected.has(file.hash)
+            }}
+          />
+        {/if}
+        <div class="tile__about">
+          <span class="tile__name"><Icon name={ORIGIN_ICONS[file.origin]} size="xs" />{name}</span>
+          {#if chat}<span class="tile__chat">{chat.title}{file.chats.length > 1 ? ` +${file.chats.length - 1}` : ''}</span>{/if}
+        </div>
+        <div class="tile__actions">
+          {#if chat}
+            <button
+              class="tile__btn"
+              title="Show it in {chat.title}"
+              aria-label="Show {name} in {chat.title}"
+              onclick={() => void showInChat(chat, file.hash)}><Icon name="cont" size="xs" /></button
             >
-              <button
-                class="tile__open"
-                title={selecting ? `Select ${name}` : file.picture ? `Show ${name} larger` : `Save ${name}`}
-                aria-label={name}
-                onclick={(e) => onopen(file, e)}
-              >
-                {#if file.picture}
-                  <img use:storedPreview={file.hash} alt="" />
-                {:else}
-                  <b class="tile__tag">{fileTag({ ...file, name })}</b>
-                  <span class="tile__card-name">{name}</span>
-                  <small>{byteSize(file.size)}</small>
-                {/if}
-              </button>
-              {#if selecting}
-                <input
-                  type="checkbox"
-                  class="tile__check"
-                  aria-label="Select {name}"
-                  checked={isSelected}
-                  onclick={(e) => {
-                    ontoggle(file, e.shiftKey)
-                    e.currentTarget.checked = selected.has(file.hash)
-                  }}
-                />
-              {/if}
-              <div class="tile__about">
-                <span class="tile__name"><Icon name={ORIGIN_ICONS[file.origin]} size="xs" />{name}</span>
-                {#if chat}<span class="tile__chat">{chat.title}{file.chats.length > 1 ? ` +${file.chats.length - 1}` : ''}</span>{/if}
-              </div>
-              <div class="tile__actions">
-                {#if chat}
-                  <button
-                    class="tile__btn"
-                    title="Show it in {chat.title}"
-                    aria-label="Show {name} in {chat.title}"
-                    onclick={() => void showInChat(chat, file.hash)}><Icon name="cont" size="xs" /></button
-                  >
-                {/if}
-                <button class="tile__btn tile__delete" title="Delete" aria-label="Delete {name}" onclick={() => ondelete(file)}
-                  ><Icon name="trash" size="xs" /></button
-                >
-              </div>
-              <span class="sr-only">{originLabel(file)}</span>
-            </li>
-          {/each}
-        </ul>
-      {/each}
-    </div>
+          {/if}
+          <button class="tile__btn tile__delete" title="Delete" aria-label="Delete {name}" onclick={() => ondelete(file)}
+            ><Icon name="trash" size="xs" /></button
+          >
+        </div>
+        <span class="sr-only">{originLabel(file)}</span>
+      </li>
+    {/if}
   {/each}
-</div>
+</ul>
 
 <style>
-  .gallery__day {
-    margin: 14px 2px 8px;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--ink-muted);
-  }
-  .gallery__day:first-child {
-    margin-top: 2px;
-  }
-  .gallery__columns {
-    display: flex;
-    gap: var(--gap);
-    align-items: flex-start;
-  }
-  .gallery__column {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: var(--gap);
+  /* each tile and heading where the layout puts it */
+  .gallery {
+    position: relative;
     margin: 0;
     padding: 0;
     list-style: none;
   }
+  .gallery > li {
+    position: absolute;
+    box-sizing: border-box;
+  }
+  .gallery__day {
+    left: 0;
+    right: 0;
+    display: flex;
+    align-items: flex-end;
+    padding: 0 2px 8px;
+  }
+  .gallery__day h2 {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-muted);
+  }
   .tile {
-    position: relative;
     border-radius: 12px;
     overflow: hidden;
     background: var(--surface-2);

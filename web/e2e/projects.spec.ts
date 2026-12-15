@@ -107,8 +107,10 @@ async function projectMenu(page: Page, name: string) {
  * the target's middle, or near its top edge. */
 async function drag(page: Page, from: Locator, to: Locator, where: 'middle' | 'top' = 'middle') {
   const a = (await from.boundingBox())!
+  // Onto the row as the pointer finds it: the list may still be sliding open over the page, and
+  // hover waits until the point lands on the row and not on what the list hasn't uncovered yet.
+  await from.hover({ position: { x: 30, y: a.height / 2 } })
   const b = (await to.boundingBox())!
-  await page.mouse.move(a.x + 30, a.y + a.height / 2)
   await page.mouse.down()
   await page.mouse.move(a.x + 34, a.y + a.height / 2 + 8, { steps: 4 })
   const y = where === 'top' ? b.y + 3 : b.y + b.height / 2

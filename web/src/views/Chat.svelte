@@ -19,16 +19,25 @@
   import SummaryDivider from '../lib/SummaryDivider.svelte'
   import UserMessage from '../lib/UserMessage.svelte'
   import { FollowEnd } from '../lib/follow-end.svelte'
+  import { nextStep, threadWindow, type Placed } from '../lib/thread-window.svelte'
   import { tick, untrack } from 'svelte'
 
   let pickerOpen = $state(false)
   let stage: HTMLDivElement | undefined = $state()
+  let threadBox: HTMLDivElement | undefined = $state()
   let forkDialog: ForkDialog | undefined = $state()
 
   const messages = $derived(store.cur?.messages ?? [])
   /** the messages beside each other, as branches, by the message they follow */
   const siblings = $derived(store.cur ? siblingsByParent(store.cur) : new Map<string, Msg[]>())
   const siblingsOf = (m: Msg) => siblings.get(m.parent ?? '') ?? [m]
+
+  // Only a run of the messages is drawn, those near what is on screen (thread-window.svelte.ts):
+  // the newest when the chat opens, older ones as the reader scrolls up.
+  const drawnRange = $derived(threadWindow.range(store.cur?.id, messages.length))
+  const drawn = $derived(messages.slice(drawnRange[0], drawnRange[1]))
+  /** the newest message is drawn, and whatever comes after it will be */
+  const atEnd = $derived(threadWindow.atEnd(store.cur?.id, messages.length))
   /** the question whose text is being edited, in place */
   let editing = $state<string | null>(null)
   /** the pictures shown large: a message's, from the one clicked */
@@ -54,7 +63,65 @@
 
   // The thread follows its end as it grows only while the reader leaves it there: scrolling away
   // lets go at once, and coming back to the end, or the button to it, takes it again.
-  const thread = new FollowEnd({ keys: true })
+  // While the newest messages aren't drawn, the thread's end isn't the chat's, and it doesn't
+  // follow. What the reader reads stays in place as messages are drawn above it.
+  const thread = new FollowEnd({
+    keys: true,
+    canFollow: () => untrack(() => atEnd),
+    anchors: () => threadBox?.children ?? [],
+  })
+  // a jump to an older message (thread-window.svelte.ts) leaves the end
+  threadWindow.letGo = () => thread.letGo()
+
+  // Near the top or the bottom of what is drawn, more is drawn; far off screen, it goes. Checked
+  // once a frame at most, as the thread scrolls or what it draws changes.
+  let checking = 0
+  function check() {
+    if (checking) return
+    checking = requestAnimationFrame(() => {
+      checking = 0
+      drawMore()
+    })
+  }
+  $effect(() => {
+    void drawnRange
+    check()
+    return () => {
+      cancelAnimationFrame(checking)
+      checking = 0
+    }
+  })
+
+  /** where a drawn message is in the thread: a reply's room under its question included */
+  function placeOf(m: Msg, top: number): Placed | null {
+    const found = document.getElementById('msg-' + m.id)
+    const at = found?.parentElement?.classList.contains('reply') ? found.parentElement : found
+    if (!at) return null
+    const place = at.getBoundingClientRect()
+    return { top: place.top - top, bottom: place.bottom - top }
+  }
+
+  function drawMore() {
+    const conv = store.cur
+    if (!stage || !conv || store.loading) return
+    const total = messages.length
+    const [start] = drawnRange
+    const top = stage.getBoundingClientRect().top - stage.scrollTop
+    const places: Placed[] = []
+    for (const m of drawn) {
+      const place = placeOf(m, top)
+      if (!place) return
+      places.push(place)
+    }
+    const view = { top: stage.scrollTop, height: stage.clientHeight, total: stage.scrollHeight }
+    const step = nextStep(view, places, { older: start > 0, newer: !atEnd })
+    if (step === 'older') threadWindow.older()
+    else if (step === 'newer') threadWindow.newer(total)
+    else if (step) {
+      if ('dropFirst' in step) threadWindow.dropFirst(step.dropFirst)
+      else threadWindow.dropLast(step.dropLast, total)
+    }
+  }
 
   // A question asked goes to the top of the thread, and its reply is written under it while the
   // thread stays still: the reader reads the reply from its start, at their own pace. The reply
@@ -74,12 +141,15 @@
         enlarged = null
         editing = null
         room = null
+        threadWindow.showEnd(conv, messages.length)
         void tick().then(() => thread.toEnd())
         return
       }
       if (!asked || asked.id === seen.asked) return
       if (reply?.role !== 'assistant' || reply.parent !== asked.id) return
       seen.asked = asked.id
+      // asked while reading older messages: the newest are drawn again, the question with them
+      if (!threadWindow.atEnd(conv, messages.length)) threadWindow.showEnd(conv, messages.length)
       // no following in the meantime: the question goes to the top
       thread.letGo()
       void pin(asked.id, reply.id)
@@ -107,6 +177,15 @@
     thread.scrollTo(top)
   }
 
+  /** To the newest message, drawing it first if the reader went back to older ones. */
+  async function toEnd() {
+    if (!atEnd) {
+      threadWindow.showEnd(store.cur?.id, messages.length)
+      await tick()
+    }
+    thread.toEnd()
+  }
+
   /** Escape stops the reply, unless it closes something: a picture shown large, a menu, the
    * title being edited. Each of those marks its Escape as handled. */
   function stopOnEscape(e: KeyboardEvent) {
@@ -117,7 +196,7 @@
 
 <svelte:window onkeydown={stopOnEscape} />
 
-<div class="stage" bind:this={stage} {@attach thread.attach}>
+<div class="stage" bind:this={stage} {@attach thread.attach} onscroll={check}>
   <div class="empty">
     <div class="pickers">
       <div class="picker">
@@ -136,9 +215,10 @@
       <PromptPicker />
     </div>
   </div>
-  <div class="thread" aria-busy={store.loading}>
+  <div class="thread" aria-busy={store.loading} bind:this={threadBox}>
     {#if store.loading}<p role="status">Loading conversation…</p>{/if}
-    {#each messages as m, i (m.id)}
+    {#each drawn as m, k (m.id)}
+      {@const i = drawnRange[0] + k}
       {#if m.summary}<SummaryDivider summary={m.summary} />{/if}
       {#if m.event}
         <PictureNote
@@ -167,26 +247,29 @@
         </div>
       {/if}
     {/each}
-    <QueuedMessages />
-    {#if answeringHere() && !chat.replying}
-      <p class="status-line" role="status">
-        <span class="dots"><i></i><i></i><i></i></span>Summarizing the earlier messages
-      </p>
-    {:else if chat.compactFailed?.conv === store.cur?.id}
-      <p class="notice" role="alert">Couldn't summarize the earlier messages: {chat.compactFailed?.message}</p>
+    <!-- what follows the newest message, shown with it when it is drawn -->
+    {#if atEnd}
+      <QueuedMessages />
+      {#if answeringHere() && !chat.replying}
+        <p class="status-line" role="status">
+          <span class="dots"><i></i><i></i><i></i></span>Summarizing the earlier messages
+        </p>
+      {:else if chat.compactFailed?.conv === store.cur?.id}
+        <p class="notice" role="alert">Couldn't summarize the earlier messages: {chat.compactFailed?.message}</p>
+      {/if}
     {/if}
   </div>
 </div>
 
 <Composer onneedmodel={() => (pickerOpen = true)}>
   {#snippet above()}
-    {#if messages.length && thread.fromEnd > 160}
+    {#if messages.length && (thread.fromEnd > 160 || !atEnd)}
       {@const writing = answeringHere()}
       <button
         class="jumpdown"
         class:writing
         title={writing ? 'Follow the reply as it’s written' : 'Go to the end'}
-        onclick={() => thread.toEnd()}><Icon name="up" size="sm" /></button
+        onclick={toEnd}><Icon name="up" size="sm" /></button
       >
     {/if}
   {/snippet}
@@ -208,8 +291,9 @@
     overflow-x: hidden;
     /* on a phone, scrolling past the end doesn't move the page behind */
     overscroll-behavior: contain;
-    /* the thread moves only as the reader or its following moves it (follow-end.svelte.ts):
-       the browser's scroll anchoring would move it too, and look like the reader */
+    /* the thread moves only as the reader or follow-end.svelte.ts moves it, which follows the
+       end and keeps what the reader reads in place as messages are drawn above it: the
+       browser's scroll anchoring would move it too */
     overflow-anchor: none;
     position: relative;
   }

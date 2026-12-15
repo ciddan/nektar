@@ -186,6 +186,35 @@ test('a reply joined before the server has saved it never takes another messageâ
   await expect(page.locator('.msg-asst')).toHaveCount(2)
 })
 
+test('a message queued as the reply ends stays, and is answered, when it reaches the server late', async ({
+  page,
+  app,
+  flm,
+}) => {
+  await chooseModel(app, TEXT_MODEL)
+  await page.goto(app)
+  // the queued message reaches the server only after the page has read the queue again, as the
+  // reply ended
+  await page.route('**/queue', async (route) => {
+    if (route.request().method() === 'POST') await new Promise((done) => setTimeout(done, 1500))
+    await route.continue()
+  })
+  flm.replyPieces = ['one ', 'two ', 'three']
+  flm.delay = 300
+  await send(page, 'First question')
+  await expect(lastReply(page)).toContainText('one')
+  flm.replyPieces = null
+  flm.delay = 2
+  await send(page, 'Second question')
+  await expect(queued(page)).toHaveCount(1)
+
+  await expect(userTexts(page)).toHaveCount(2, { timeout: 15_000 })
+  await expect(userTexts(page).last()).toHaveText('Second question')
+  await expect(page.locator('.msg-asst')).toHaveCount(2)
+  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect(queued(page)).toHaveCount(0)
+})
+
 test('a queue outlasts a reload', async ({ page, app, flm }) => {
   await chooseModel(app, TEXT_MODEL)
   await page.goto(app)

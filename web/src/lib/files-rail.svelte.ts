@@ -6,6 +6,7 @@ import { store } from './convs.svelte'
 import { closePreview, preview } from './preview.svelte'
 import { route } from './router.svelte'
 import { settings } from './settings.svelte'
+import { scrollToMessage } from './thread-window.svelte'
 import { viewport } from './viewport.svelte'
 
 /** The open chat's files, by message, oldest first. */
@@ -33,14 +34,14 @@ export function toggleFilesRail() {
 }
 
 /** Shows a file where its message in the open chat has it, or the message, and marks it for a
- * moment. A picture or a file's chip names its file's hash (stored-image.ts, the messages'
- * chips). */
-export function goToFile(message: string, hash: string) {
-  const found = document.getElementById(`msg-${message}`)
-  if (!found) return
-  const at = found.querySelector(`[data-attachment="${CSS.escape(hash)}"]`) ?? found
-  const still = matchMedia('(prefers-reduced-motion: reduce)').matches
-  at.scrollIntoView({ behavior: still ? 'auto' : 'smooth', block: 'center' })
+ * moment: the message is drawn first if it isn't (thread-window.svelte.ts). A picture or a
+ * file's chip names its file's hash (stored-image.ts, the messages' chips). */
+export async function goToFile(message: string, hash: string) {
+  const at = await scrollToMessage(message, () => {
+    const found = document.getElementById(`msg-${message}`)
+    return found?.querySelector(`[data-attachment="${CSS.escape(hash)}"]`) ?? found
+  })
+  if (!at) return
   const accent = getComputedStyle(at).getPropertyValue('--accent')
   at.animate(
     [
