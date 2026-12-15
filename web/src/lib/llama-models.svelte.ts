@@ -55,35 +55,36 @@ export const removeModel = (id: string) => change(() => api.removeLlamaModel(id)
 export const setOptions = (id: string, options: api.LlamaRunOptions) =>
   change(() => api.setLlamaOptions(id, options)).then((r) => r.model)
 
-let source: EventSource | null = null
+/** the download being followed: aborted to stop following it */
+let following: AbortController | null = null
 
 /** Shows a download, and follows it until it ends; then reads the models again. */
 function follow(pull: api.LlamaPull) {
-  source?.close()
-  source = null
+  following?.abort()
+  following = null
   llama.pull = pull
   if (!isPulling(pull)) return
-  const stream = api.llamaPullEvents(pull.id)
-  source = stream
-  stream.addEventListener('message', (event) => {
-    if (source !== stream) return
-    const next = JSON.parse(event.data) as api.LlamaPull
-    llama.pull = next
-    if (isPulling(next)) return
-    stream.close()
-    source = null
-    void Promise.all([loadLlama(), refresh(true)])
-  })
-  stream.addEventListener('error', async () => {
-    // the server went away a moment, or the download did
-    const current = await api.currentLlamaPull().catch(() => undefined)
-    if (source !== stream || current === undefined) return
-    if (!current || current.id !== pull.id || !isPulling(current)) {
-      stream.close()
-      source = null
-      llama.pull = current
-      void loadLlama()
-    }
+  const controller = new AbortController()
+  following = controller
+  void api.followLlamaPull(pull.id, controller.signal, {
+    event(next) {
+      llama.pull = next
+      if (isPulling(next)) return
+      controller.abort()
+      following = null
+      void Promise.all([loadLlama(), refresh(true)])
+    },
+    async dropped() {
+      // the server went away a moment, or the download did
+      const current = await api.currentLlamaPull().catch(() => undefined)
+      if (following !== controller || current === undefined) return
+      if (!current || current.id !== pull.id || !isPulling(current)) {
+        controller.abort()
+        following = null
+        llama.pull = current
+        void loadLlama()
+      }
+    },
   })
 }
 

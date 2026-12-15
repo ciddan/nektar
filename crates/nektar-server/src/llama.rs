@@ -31,14 +31,13 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::App;
 use crate::config_only;
-use crate::guards::{has_page_header, not_from_page};
 use crate::hf::{self, PullRequest};
 use crate::json::{error, reply};
 use crate::llama_models::{self, Device, KvCache, LocalModel, RunOptions};
@@ -109,12 +108,8 @@ pub async fn models(State(app): State<Arc<App>>) -> Response {
     )
 }
 
-/// `GET /llama/files?dir=`: by default `~/models`, else the home folder. It lists this
-/// computer's folders, so it wants the page's own header, which another site can't send.
-pub async fn files(Query(asked): Query<Asked>, headers: HeaderMap) -> Response {
-    if !has_page_header(&headers) {
-        return not_from_page();
-    }
+/// `GET /llama/files?dir=`: by default `~/models`, else the home folder.
+pub async fn files(Query(asked): Query<Asked>) -> Response {
     let dir = match asked.dir.trim() {
         "" => default_folder(),
         dir => PathBuf::from(dir),

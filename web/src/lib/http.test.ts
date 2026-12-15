@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { RequestError, getJson, postJson, request } from './http'
+import {
+  RETRY_MS,
+  RequestError,
+  followEvents,
+  getJson,
+  postJson,
+  request,
+  serverEvents,
+} from './http'
 
 /** What the page asked for last: `fetch` answers `response` and keeps the request. */
 function answering(response: Response) {
@@ -14,7 +22,10 @@ function answering(response: Response) {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, statusText: 'Status text' })
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
 
 describe('request', () => {
   test('says the request is the page’s own', async () => {
@@ -65,4 +76,71 @@ test('postJson sends its body as JSON, with the page’s header', async () => {
   expect(path).toBe('/turns')
   expect(init).toMatchObject({ method: 'POST', body: '{"kind":"compact"}' })
   expect(headers).toEqual({ 'X-Nektar-UI': '1', 'Content-Type': 'application/json' })
+})
+
+/** A stream of server-sent events, as the server writes it. */
+const stream = (text: string) =>
+  new Response(text, { headers: { 'Content-Type': 'text/event-stream' } })
+
+describe('serverEvents', () => {
+  test('reads each event, with its number, and passes over a comment', async () => {
+    const asked = answering(stream('id: 1\ndata: {"a":1}\n\n: keepalive\n\ndata: {"a":2}\r\n\r\n'))
+    const read = []
+    for await (const e of serverEvents('/turns/t1/events', new AbortController().signal, 0))
+      read.push(e)
+    expect(read).toEqual([
+      { id: 1, event: { a: 1 } },
+      { id: 0, event: { a: 2 } },
+    ])
+    expect(asked().headers).toEqual({ 'X-Nektar-UI': '1', 'Last-Event-ID': '0' })
+  })
+
+  test('sends no Last-Event-ID when nothing was read before', async () => {
+    const asked = answering(stream(''))
+    for await (const _ of serverEvents('/flm/pull?id=p', new AbortController().signal));
+    expect(asked().headers).toEqual({ 'X-Nektar-UI': '1' })
+  })
+})
+
+describe('followEvents', () => {
+  test('reads the stream again a moment after it drops, until the signal aborts', async () => {
+    vi.useFakeTimers()
+    const replies = [stream('data: 1\n\n'), stream('data: 2\n\n')]
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => replies.shift() ?? stream('')),
+    )
+    const controller = new AbortController()
+    const events: number[] = []
+    let drops = 0
+    const following = followEvents<number>('/llama/pull?id=p', controller.signal, {
+      event(n) {
+        events.push(n)
+        if (n === 2) controller.abort()
+      },
+      async dropped() {
+        drops++
+      },
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(events).toEqual([1])
+    expect(drops).toBe(1)
+    await vi.advanceTimersByTimeAsync(RETRY_MS)
+    await following
+    expect(events).toEqual([1, 2])
+    // stopped by the follower: not a drop
+    expect(drops).toBe(1)
+  })
+
+  test('asks the follower when the server refuses the stream', async () => {
+    answering(json({ error: 'No such download.' }, 404))
+    const controller = new AbortController()
+    await followEvents('/flm/pull?id=gone', controller.signal, {
+      event() {},
+      async dropped() {
+        controller.abort()
+      },
+    })
+    expect(controller.signal.aborted).toBe(true)
+  })
 })
