@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte'
   import { chat } from './lib/chat.svelte'
   import { newConv, refreshConversations, store } from './lib/convs.svelte'
+  import { loadBin } from './lib/bin.svelte'
   import { loadProjects } from './lib/projects.svelte'
   import { refresh } from './lib/engine.svelte'
   import FilesRail from './lib/FilesRail.svelte'
@@ -78,6 +79,7 @@
   onfocus={() => {
     void refreshConversations()
     void loadProjects()
+    void loadBin()
   }}
   onpagehide={flushWrites}
   onkeydown={newChatOnShortcut}

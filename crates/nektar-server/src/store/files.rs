@@ -515,14 +515,15 @@ impl Store {
     }
 
     /// Every file the chats' messages name, on every branch, newest first: by the time of the
-    /// first message with it, then by hash. Without the pictures' sizes, which mean opening them.
+    /// first message with it, then by hash. Not the files of chats in the bin. Without the
+    /// pictures' sizes, which mean opening them.
     fn listed(&self) -> Result<Vec<KeptFile>> {
         let db = self.connect()?;
         let rows: Vec<Saved> = db
             .prepare(
                 "SELECT m.conversation_id, c.title, m.id, m.created, m.role, m.body
                  FROM messages AS m JOIN conversations AS c ON c.id = m.conversation_id
-                 WHERE EXISTS (SELECT 1 FROM message_attachments AS a
+                 WHERE c.binned IS NULL AND EXISTS (SELECT 1 FROM message_attachments AS a
                                WHERE a.conversation_id = m.conversation_id AND a.message_id = m.id)
                  ORDER BY m.created, c.created, m.conversation_id, m.id",
             )?

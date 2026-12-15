@@ -85,6 +85,8 @@ export interface Settings {
   filesTile: TileSize
   /** the projects shown open in the conversation list, by id (projects.svelte.ts) */
   openProjects: string[]
+  /** how many days a deleted chat waits in the bin before it goes for good (bin.svelte.ts) */
+  binDays: number
 }
 
 /** the bounds of the code limits, as the server keeps them (CodeLimits in turns/tools/code.rs) */
@@ -114,6 +116,10 @@ export const DOCUMENT_FILES = { default: 20, least: 1, most: 200 }
 /** as large as the page uploads a file */
 export const DOCUMENT_FILE_MB = { default: 16, least: 1, most: 100 }
 export const DOCUMENT_PROPOSALS = { default: 50, least: 1, most: 500 }
+
+/** the bounds of the days a chat waits in the bin, as the server keeps them (BinDays in
+ * store/bin.rs) */
+export const BIN_DAYS = { default: 3, least: 1, most: 30 }
 
 /** A run's time as it's said: "5 minutes", "90 seconds" (sandbox::spoken on the server). */
 export function spokenTime(seconds: number) {
@@ -166,6 +172,7 @@ const DEFAULTS: Settings = {
   filesView: 'list',
   filesTile: 'medium',
   openProjects: [],
+  binDays: BIN_DAYS.default,
 }
 
 export const settings: Settings = $state({ ...DEFAULTS })
@@ -210,6 +217,7 @@ export async function loadSettings() {
     documentFiles: within(stored.documentFiles, DOCUMENT_FILES),
     documentFileMb: within(stored.documentFileMb, DOCUMENT_FILE_MB),
     documentProposals: within(stored.documentProposals, DOCUMENT_PROPOSALS),
+    binDays: within(stored.binDays, BIN_DAYS),
   })
   document.documentElement.dataset.theme = settings.theme
 }

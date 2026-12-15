@@ -146,7 +146,8 @@ tells it which is for what, and to copy what the user should get to `/work/out` 
   what the runs change goes back to it, so a later answer finds it as the last one left it, until
   the model removes the files. It is the conversation's, not a branch's: an answer regenerated, or
   one on another branch, finds what the newest run left. A fork of the chat gets a copy;
-  deleting the chat, or its project, deletes it.
+  it is deleted once the chat is deleted for good, from the bin, and kept while the chat waits
+  there.
 - **Its size.** It is in the container's memory, as `/work/out` is, and counts in what the
   sandbox may use: 200 MB by default; Settings → Running code's "Scratch folder" sets it, from
   10 MB up to 4,096. A run that fills it gets the usual "No space left on device".
@@ -205,7 +206,8 @@ certificate in `NEKTAR_GIT_CA`. It is used in place of the system's, for clones 
 hosts only: GitHub's and GitLab's are always checked against the system's.
 
 A conversation's repositories are kept with it, in `repos/<conversation>` in Nektar's data folder,
-so its later replies find them without cloning again; they are deleted with the conversation.
+so its later replies find them without cloning again; they are deleted with the conversation,
+once it is deleted for good from the bin.
 Cloning the same URL again fetches it afresh. A fork gets the conversation's repositories, as
 hard links, so the copy costs little. An imported conversation has none: the model is told that
 a repository its earlier replies cloned isn't there, and to clone it again. A clone or a run the
@@ -284,7 +286,7 @@ five minutes, 2 GB of memory and 4 CPUs. Three installs an answer. The registrie
 kept for the next install in one cache for every chat, in `package-cache` in the data folder: it
 holds public packages only, and the oldest go once it passes 20 GB
 (`NEKTAR_PACKAGE_CACHE_MB`). As with repositories, a fork gets the conversation's sets as hard
-links, deleting the conversation deletes them, an imported one has none (the model is told to
+links, deleting the conversation for good deletes them, an imported one has none (the model is told to
 install them again), and a set left half made is removed when the server starts.
 
 The fetch image is a second stage of the sandbox's Containerfile, built the first time

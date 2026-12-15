@@ -16,6 +16,7 @@ import App from './App.svelte'
 
 import { refreshConversations } from './lib/convs.svelte'
 import { loadProjects } from './lib/projects.svelte'
+import { loadBin } from './lib/bin.svelte'
 import { loadPrompts } from './lib/prompts.svelte'
 import { loadSandbox } from './lib/sandbox.svelte'
 import { loadSettings, watchSettings } from './lib/settings.svelte'
@@ -28,6 +29,8 @@ async function start() {
     await Promise.all([loadSettings(), loadPrompts(), loadSkills(), refreshConversations()])
     // after the settings, as it drops projects no longer there from the open ones
     void loadProjects()
+    // for its count in the chat list
+    void loadBin()
     // whether Podman is there, for what the composer takes: not waited for
     void loadSandbox()
   } catch {

@@ -43,8 +43,12 @@ API client, or a phone on your tailnet.
   JSON, and import the JSON again.
 - **Projects**: folders for chats in the conversation list, in the order you drag them into, and
   inside one another up to three levels deep. A chat or a project goes into one by dragging it
-  there or from its ⋯ menu, and comes out the same way. Deleting a project deletes everything
-  inside it, after a box you tick.
+  there or from its ⋯ menu, and comes out the same way. Deleting a project deletes the projects
+  inside it and puts its chats in the bin.
+- **A bin for deleted chats**: Delete in a chat's ⋯ menu puts it in the bin at once, with Undo.
+  From the bin, at the foot of the chat list, a chat is restored to its project or deleted for
+  good, and the bin is emptied; a chat left there goes for good by itself after 3 days, or the
+  days set in Settings → General.
 - **Replies that outlast the page**: the server writes each reply, so it carries on when the
   window closes or the phone sleeps. A reply whose model goes round in circles, thinking or
   writing the same lines six times in a row, is stopped and says so.

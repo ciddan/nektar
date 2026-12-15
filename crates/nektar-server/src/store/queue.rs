@@ -154,6 +154,7 @@ impl Store {
 
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::not_binned(&tx, &conversation.id)?;
         for hash in &hashes {
             if !Self::has_attachment(&tx, hash)? {
                 return Err(Error::Missing("Attachment not found."));
@@ -241,13 +242,16 @@ impl Store {
     }
 
     /// The message to send next: the newest the user asked to send now, else the oldest whose
-    /// queue isn't held.
+    /// queue isn't held. None in a chat in the bin.
     pub fn next_queued(&self) -> Result<Option<Queued>> {
         let db = self.connect()?;
         let row = db
             .query_row(
                 &format!(
-                    "SELECT {COLUMNS} FROM queued WHERE held = 0 OR ahead > 0 {ORDER} LIMIT 1"
+                    "SELECT {COLUMNS} FROM queued
+                     WHERE (held = 0 OR ahead > 0)
+                       AND conversation_id IN (SELECT id FROM conversations WHERE binned IS NULL)
+                     {ORDER} LIMIT 1"
                 ),
                 [],
                 queued,

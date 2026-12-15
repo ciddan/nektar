@@ -15,13 +15,13 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::App;
 use crate::guards::{has_page_header, is_from_page, not_from_page};
 use crate::json::reply;
 use crate::store::{
     Conversation, DocumentEdit, DocumentFile, DocumentLimits, Draft, Error, FileQuery, Message,
     Prompt, Skill, Store, plain_mime,
 };
+use crate::{App, chat_bin};
 
 const MAX_JSON: usize = 64 << 20;
 /// a skill's export: its files, at most 32 MB, and skill.json
@@ -50,6 +50,9 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         .route("/conversations/{id}/fork", post(fork))
         .route("/conversations/{id}/project", put(move_conversation))
         .route("/conversations/{id}/read", post(mark_read))
+        .route("/conversations/{id}/bin", post(chat_bin::bin_chat))
+        .route("/conversations/{id}/restore", post(chat_bin::restore))
+        .route("/bin", get(chat_bin::listed).delete(chat_bin::empty))
         .route(
             "/conversations/{id}/messages/{message}",
             put(save_message)
@@ -122,7 +125,7 @@ pub fn failure(error: Error) -> Response {
 
 /// The 409 for a change to a conversation a reply is being written in: the turn moves its shown
 /// branch, and the messages it is made of stay as they are until it ends.
-fn answering(app: &App, conversation: &str) -> Option<Response> {
+pub fn answering(app: &App, conversation: &str) -> Option<Response> {
     app.turns.running_in(conversation).then(|| {
         reply(
             StatusCode::CONFLICT,
@@ -131,14 +134,14 @@ fn answering(app: &App, conversation: &str) -> Option<Response> {
     })
 }
 
-fn result<T: Serialize>(value: Result<T, Error>) -> Response {
+pub fn result<T: Serialize>(value: Result<T, Error>) -> Response {
     match value {
         Ok(value) => reply(StatusCode::OK, json!(value)),
         Err(error) => failure(error),
     }
 }
 
-fn saved(value: Result<(), Error>) -> Response {
+pub fn saved(value: Result<(), Error>) -> Response {
     match value {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => failure(error),
@@ -235,10 +238,14 @@ async fn delete_files(State(app): State<Arc<App>>, request: Request) -> Response
     .await
 }
 
+/// A conversation, every branch's messages; one in the bin is a 404, as it isn't listed.
 async fn conversation(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
     result(
         app.store
-            .run(move |store| store.conversation(&id).map(Detail::from))
+            .run(move |store| {
+                store.not_in_bin(&id)?;
+                store.conversation(&id).map(Detail::from)
+            })
             .await,
     )
 }
@@ -307,6 +314,7 @@ async fn save_conversation(
     )
 }
 
+/// Deletes a conversation for good, from the bin or the list, with what its code had.
 async fn delete_conversation(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
     if let Some(conflict) = answering(&app, &id) {
         return conflict;
@@ -318,15 +326,7 @@ async fn delete_conversation(State(app): State<Arc<App>>, Path(id): Path<String>
             .await
     };
     if deleted.is_ok() {
-        // and the git repositories cloned for its code, the packages installed for it, and its
-        // code's working files
-        let gone = app.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            gone.repos.forget(&id);
-            gone.packages.forget(&id);
-            gone.scratch.forget(&id);
-        })
-        .await;
+        chat_bin::forget(&app, vec![id]).await;
     }
     saved(deleted)
 }
@@ -400,8 +400,8 @@ async fn order_projects(State(app): State<Arc<App>>, request: Request) -> Respon
     .await
 }
 
-/// Deletes a project, the projects inside it and all their conversations, unless a reply is being
-/// written in one of them.
+/// Deletes a project and the projects inside it, and puts all their conversations in the bin,
+/// unless a reply is being written in one of them.
 async fn delete_project(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
     let chats = {
         let id = id.clone();
@@ -417,22 +417,13 @@ async fn delete_project(State(app): State<Arc<App>>, Path(id): Path<String>) -> 
         }
         Err(error) => return failure(error),
     }
-    let deleted = app.store.run(move |store| store.delete_project(&id)).await;
-    match deleted {
-        Ok(chats) => {
-            // and the git repositories cloned for their code, the packages installed for them, and
-            // their code's working files
-            let gone = app.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                for chat in &chats {
-                    gone.repos.forget(chat);
-                    gone.packages.forget(chat);
-                    gone.scratch.forget(chat);
-                }
-            })
-            .await;
-            StatusCode::NO_CONTENT.into_response()
-        }
+    let now = app.clock.now_ms();
+    match app
+        .store
+        .run(move |store| store.delete_project(&id, now))
+        .await
+    {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => failure(error),
     }
 }

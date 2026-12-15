@@ -1,5 +1,5 @@
 // A draft per chat, kept by the server until it is sent (plans/drafts.md).
-import type { Locator, Page } from '@playwright/test'
+import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
@@ -8,7 +8,6 @@ import {
   lastReply,
   openConversation,
   png,
-  savedConversations,
   seedConversations,
   send,
 } from './helpers'
@@ -127,59 +126,3 @@ test('the Draft tag shows as the user writes, and goes when the message is sent'
   await expect(await listed(page, 'Alpha')).not.toContainText('Draft')
   await expect.poll(() => savedDraft(app, 'alpha')).toBeNull()
 })
-
-test('deleting a chat asks first: Cancel and Escape keep it', async ({ page, app }) => {
-  await chooseModel(app, TEXT_MODEL)
-  await seedTwo(app)
-  await page.goto(app)
-  const alpha = await listed(page, 'Alpha')
-  const asking = page.getByRole('group', { name: 'Delete Alpha?' })
-
-  await askToDelete(page, alpha)
-  await expect(asking).toContainText('Delete this chat?')
-  // Cancel has the focus: Enter on a misclick keeps the chat
-  await expect(asking.getByRole('button', { name: 'Cancel' })).toBeFocused()
-  await page.keyboard.press('Enter')
-  await expect(asking).toHaveCount(0)
-  await expect(alpha).toBeVisible()
-
-  await askToDelete(page, alpha)
-  await page.keyboard.press('Escape')
-  await expect(asking).toHaveCount(0)
-  await expect(alpha).toBeVisible()
-  expect((await savedConversations(app)).map((c) => c.title).toSorted()).toEqual(['Alpha', 'Beta'])
-
-  await askToDelete(page, alpha)
-  await asking.getByRole('button', { name: 'Delete' }).click()
-  await expect(alpha).toHaveCount(0)
-  await expect
-    .poll(async () => (await savedConversations(app)).map((c) => c.title))
-    .toEqual(['Beta'])
-})
-
-test('deleting a chat deletes its draft', async ({ page, app }) => {
-  await chooseModel(app, TEXT_MODEL)
-  await seedTwo(app)
-  await page.goto(app)
-  await openConversation(page, 'Beta')
-  await box(page).fill('Never sent')
-  await expect.poll(async () => (await savedDraft(app, 'beta'))?.text).toBe('Never sent')
-
-  const beta = await listed(page, 'Beta')
-  await askToDelete(page, beta)
-  await page
-    .getByRole('group', { name: 'Delete Beta?' })
-    .getByRole('button', { name: 'Delete' })
-    .click()
-  await expect(page.locator('.navsession', { hasText: 'Beta' })).toHaveCount(0)
-  await expect.poll(() => savedDraft(app, 'beta')).toBeNull()
-  // the new chat it left for doesn't take its text
-  await expect(box(page)).toHaveValue('')
-})
-
-/** asks to delete a listed chat, from its ⋯ menu */
-async function askToDelete(page: Page, row: Locator) {
-  await row.hover()
-  await row.getByRole('button', { name: /^More actions for/ }).click()
-  await page.getByRole('menuitem', { name: 'Delete' }).click()
-}

@@ -56,6 +56,15 @@ export async function savedConversations(base: string) {
   }[]
 }
 
+/** The chats in the bin, the latest binned first. */
+export async function savedBin(base: string) {
+  return (await (await storeRequest(base, '/bin')).json()) as {
+    id: string
+    title: string
+    projectId: string | null
+  }[]
+}
+
 export async function savedMessages(base: string, title: string) {
   const saved = (await savedConversations(base)).find((conv) => conv.title === title)
   if (!saved) return []

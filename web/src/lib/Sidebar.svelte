@@ -1,5 +1,7 @@
 <script lang="ts">
   import { mascotAct } from './mascot/mascot'
+  import { bin } from './bin.svelte'
+  import BinDialog from './BinDialog.svelte'
   import ChatRow from './ChatRow.svelte'
   import { group } from './chat-list'
   import {
@@ -45,9 +47,7 @@
       ? project.name
       : notice.to
         ? 'the project'
-        : notice.kind === 'chat'
-          ? 'Chats'
-          : 'the top'
+        : { chat: 'Chats', project: 'the top', bin: 'the bin' }[notice.kind]
     moved = { to, undo: notice.undo }
     movedTimer = setTimeout(() => (moved = null), 6000)
   }
@@ -60,6 +60,8 @@
   }
 
   let deleteDialog = $state<DeleteProject>()
+  let binDialog = $state<BinDialog>()
+  const binCount = $derived(bin.chats.length === 1 ? '1 chat' : `${bin.chats.length} chats`)
 
   let picker: HTMLInputElement
   let importing = $state(false)
@@ -167,6 +169,7 @@
     </div>
   {/if}
   <DeleteProject bind:this={deleteDialog} />
+  <BinDialog bind:this={binDialog} />
   <div class="nav__foot">
     {#if importError}<p class="notice import-error" role="alert">{importError}</p>{/if}
     <input
@@ -176,6 +179,13 @@
       hidden
       onchange={importFile}
     />
+    <button class="navitem" onclick={() => binDialog?.open()}>
+      <Icon name="trash" />
+      <span class="navitem__text">Bin</span>
+      {#if bin.chats.length}
+        <span class="navitem__count" aria-label="{binCount} in the bin">{bin.chats.length}</span>
+      {/if}
+    </button>
     <button class="navitem" disabled={importing} onclick={() => picker.click()}>
       <Icon name="upload" />
       <span class="navitem__text">{importing ? 'Importing…' : 'Import a chat'}</span>
@@ -428,5 +438,16 @@
   }
   .navitem__text {
     flex: 1;
+  }
+  /* how many chats wait in the bin */
+  .navitem__count {
+    min-width: 22px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--surface-3);
+    color: var(--ink-muted);
+    font-size: 12px;
+    font-weight: 600;
+    text-align: center;
   }
 </style>

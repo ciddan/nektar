@@ -1,11 +1,11 @@
 <script lang="ts">
   // A chat in the conversation list: its title and marks, and its menu from ⋯, a right-click or
-  // a long press, where it's renamed, moved to a project, exported or deleted. A mouse drags it
-  // onto a project (list-drag.svelte.ts).
+  // a long press, where it's renamed, moved to a project, exported or deleted: to the bin, at
+  // once, with Undo in the list's notice. A mouse drags it onto a project (list-drag.svelte.ts).
+  import { restore, toBin } from './bin.svelte'
   import { chat } from './chat.svelte'
   import { when } from './chat-list'
   import {
-    deleteConv,
     fromStored,
     openConv,
     renameListed,
@@ -39,7 +39,7 @@
     showPath = false,
   }: {
     c: ConvSummary
-    /** it was moved by a drag or the menu */
+    /** it was moved by a drag or the menu, or put in the bin */
     onmoved: (notice: MovedNotice) => void
     /** say which projects it is in: in search results, where the list isn't grouped */
     showPath?: boolean
@@ -57,15 +57,13 @@
     c.id !== store.cur?.id || !!store.cur.messages.length || store.convs.some((e) => e.id === c.id),
   )
 
-  /** the row asks whether to delete it: a misclick deletes nothing */
-  let asking = $state(false)
   let renaming = $state(false)
   let menuAt = $state<{ x: number; y: number } | null>(null)
   let error = $state('')
   let row = $state<HTMLDivElement>()
 
   function open() {
-    if (asking || renaming) return
+    if (renaming) return
     void openConv(c.id)
     go('chat')
   }
@@ -140,28 +138,14 @@
         ],
       },
     ]
-    if (!answering)
-      list.push({ label: 'Delete', icon: 'trash', danger: true, onselect: () => (asking = true) })
+    if (!answering) list.push({ label: 'Delete', icon: 'trash', danger: true, onselect: remove })
     return list
   })
 
-  function remove(event: Event) {
-    event.stopPropagation()
-    asking = false
-    deleteConv(c.id)
-  }
-
-  function cancel(event: Event) {
-    event.stopPropagation()
-    asking = false
-  }
-
-  function cancelOnEscape(event: KeyboardEvent) {
-    if (event.key === 'Escape') cancel(event)
-  }
-
-  function focusOnShow(node: HTMLElement) {
-    node.focus()
+  /** To the bin: the list's notice offers Undo. */
+  function remove() {
+    const binned = toBin(c)
+    if (binned) onmoved({ kind: 'bin', to: null, undo: () => restore(binned) })
   }
 
   function focusAndSelect(input: HTMLInputElement) {
@@ -176,13 +160,7 @@
   }
 </script>
 
-{#if asking && !answering}
-  <div class="navsession navsession--ask" role="group" aria-label="Delete {c.title}?">
-    <span title={c.title}>Delete this chat?</span>
-    <button class="sbtn navask__delete" onclick={remove} onkeydown={cancelOnEscape}>Delete</button>
-    <button class="sbtn" use:focusOnShow onclick={cancel} onkeydown={cancelOnEscape}>Cancel</button>
-  </div>
-{:else if renaming}
+{#if renaming}
   <div class="navsession navsession--rename">
     <input
       class="navrename"
@@ -370,24 +348,6 @@
   .navsession.has-menu .convmore,
   .navsession:focus-within .convmore {
     display: grid;
-  }
-  /* a chat asking whether to delete it, in its own row */
-  .navsession--ask {
-    gap: 6px;
-    padding-right: 6px;
-    background: var(--surface-2);
-    cursor: default;
-  }
-  .navsession--ask span {
-    font-size: 12.5px;
-  }
-  .navsession--ask .sbtn {
-    height: 26px;
-    padding: 0 9px;
-    font-size: 12px;
-  }
-  .navask__delete {
-    color: var(--del);
   }
   .navsession--rename {
     padding: 0 2px;

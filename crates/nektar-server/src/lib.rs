@@ -11,6 +11,7 @@
 
 mod catalog;
 mod chat;
+mod chat_bin;
 mod comfy;
 mod commands;
 mod config_only;
@@ -445,6 +446,8 @@ pub struct App {
     scratch: scratch::Scratch,
     /// when Nominatim was last asked where a place is, to ask it at most once a second
     geocoded: tokio::sync::Mutex<Option<std::time::Instant>>,
+    /// the time, as the bin reads it
+    clock: chat_bin::Clock,
 }
 
 impl App {
@@ -534,6 +537,13 @@ pub struct Running {
 impl Running {
     pub fn url(&self) -> String {
         format!("http://{}", self.addr)
+    }
+
+    /// Moves the bin's clock on by `time`, as if it had passed: for tests, which don't wait days
+    /// for a chat to leave the bin.
+    #[doc(hidden)]
+    pub fn pass_time(&self, time: Duration) {
+        self.app.clock.pass(time);
     }
 
     /// Serves until the server fails.
@@ -669,6 +679,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
         packages: packages(&config),
         scratch: scratch::Scratch::new(config.data_dir.join("scratch")),
         geocoded: tokio::sync::Mutex::new(None),
+        clock: chat_bin::Clock::default(),
         port: addr.port(),
         config,
     });
@@ -706,9 +717,10 @@ fn packages(config: &Config) -> packages::Packages {
 }
 
 /// Starts flm serve and llama-server, if nektar is to, and clears away the sandbox's
-/// containers and the clones and installs half made that a run before this one left: each in
-/// its own time, while the server answers.
+/// containers and the clones and installs half made that a run before this one left, and the
+/// chats whose days in the bin are up: each in its own time, while the server answers.
 fn start_at_launch(app: &Arc<App>) {
+    chat_bin::watch(app);
     let starting = app.clone();
     tokio::spawn(async move { starting.flm_serve.start_at_launch(&starting.library).await });
     let starting = app.clone();

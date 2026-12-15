@@ -4,10 +4,11 @@
 //! attachments.rs (the files, and when they go), files.rs (every chat's files, and deleting
 //! one from all of them), drafts.rs, queue.rs (messages waiting to be sent), skills.rs, and
 //! skill_export.rs and skill_import.rs (a skill as a zip file, and back), documents.rs (the
-//! documents the user keeps for the model to read) and document_export.rs (a type's documents
-//! as a zip file, and back).
+//! documents the user keeps for the model to read), document_export.rs (a type's documents
+//! as a zip file, and back) and bin.rs (deleted chats, until they go for good).
 
 mod attachments;
+mod bin;
 mod builtin_skills;
 mod conversations;
 mod document_export;
@@ -33,6 +34,10 @@ use serde_json::{Map, Value};
 use crate::num::millis;
 
 pub use self::attachments::plain_mime;
+pub use self::bin::BinDays;
+/// for the page's types (page_types.rs)
+#[cfg(test)]
+pub use self::bin::BinnedChat;
 pub use self::conversations::{Conversation, Message, Role, branch};
 pub use self::documents::{
     Anchored, Document, DocumentEdit, DocumentFile, DocumentLimits, DocumentSummary,
