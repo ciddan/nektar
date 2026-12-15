@@ -9,6 +9,11 @@ told that a skill is instructions for it to follow itself, not a service to send
 that a skill's files are named when it's loaded: a skill that names another tells it to load
 that one too.
 
+A skill says how to do something. What the model should know about the things you work with (a
+character's look, a project's notes) belongs in a [document](documents.md), which it searches
+and reads when a request needs it; a skill can say how a type of document is laid out and how
+to use it.
+
 The reply says which skill it used, and whether the model or you chose it. To choose one
 yourself, which suits a small model that chooses poorly, pick it under "Skill for this message"
 in the message box's **+** menu; it applies to that message.

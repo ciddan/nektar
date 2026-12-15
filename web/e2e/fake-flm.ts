@@ -199,6 +199,9 @@ export class FakeFlm {
   /** a skill's file to read: a request that offers read_skill_file and ends with use_skill's
    * answer gets a call to it */
   readCall: { skill: string; file: string } | null = null
+  /** a document to read: a request that offers read_document and ends with the user's message
+   * gets a call to it */
+  documentCall: { document_type: string; topic: string; path?: string } | null = null
   /** after loading a skill, the model makes a picture with its workflow (generate_image) */
   imageCall: { skill: string; file: string; slots?: object; wait?: boolean } | null = null
   /** words the model thinks before it calls a tool, 150 ms apart */
@@ -344,6 +347,10 @@ export class FakeFlm {
     const offersView = body.tools?.some((t) => t.function.name === 'view_image')
     if (this.viewCall && offersView && after?.role === 'tool' && after.name === 'run') {
       return this.callTool(res, body, 'view_image', this.viewCall)
+    }
+    const offersDocuments = body.tools?.some((t) => t.function.name === 'read_document')
+    if (this.documentCall && offersDocuments && fromUser) {
+      return this.callTool(res, body, 'read_document', this.documentCall)
     }
     const offersRun = body.tools?.some((t) => t.function.name === 'run')
     if (this.runCall && offersRun && fromUser) {

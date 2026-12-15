@@ -17,6 +17,7 @@ pub enum Step<'a> {
     Install(&'a InstallStep),
     Download(&'a DownloadStep),
     Read(&'a ReadStep),
+    Document(&'a DocumentStep),
     Image(&'a ImageStep),
     View(&'a ViewStep),
     Map(&'a MapStep),
@@ -312,6 +313,48 @@ pub struct CompactStep {
     /// why the summary couldn't be written
     #[serde(skip_serializing_if = "Option::is_none")]
     pub err: Option<String>,
+}
+
+/// What the model did with the user's documents: searched them, or read one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum DocumentAction {
+    Find,
+    Read,
+}
+
+/// A search of the user's documents, or one of them read (turns/tools/documents.rs).
+#[derive(Serialize, TS)]
+#[ts(optional_fields)]
+pub struct DocumentStep {
+    pub action: DocumentAction,
+    /// the search's words
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// the type searched or read
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_type: Option<String>,
+    /// the document read, by its topic as the store has it
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+    /// the part read, as `$.prompting`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// the version read
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<i64>,
+    /// the document's id, for the page to open it
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub state: State,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub err: Option<String>,
+    /// how many documents the search found
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub found: Option<usize>,
+    /// how long what was read is, in characters
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chars: Option<usize>,
 }
 
 /// A text file of a loaded skill that the model read.

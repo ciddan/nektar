@@ -5,7 +5,7 @@
 // A skill is saved as the server zips it, with its files.
 import type { Conv, StoredFile } from './convs.svelte'
 import { findPrompt, promptName } from './prompts.svelte'
-import { getPicture, getSkillExport } from './store-api'
+import { getDocumentsExport, getPicture, getSkillExport } from './store-api'
 import { afterWrites } from './store-writes.svelte'
 
 /** A file name from the conversation's title: lower case, words joined by dashes. */
@@ -90,6 +90,12 @@ export async function exportJson(conv: Conv, model: string | null) {
 export async function saveOriginal(file: StoredFile) {
   const blob = await getPicture(file.hash)
   download(file.name, blob, file.mime)
+}
+
+/** Saves a type's documents as one zip file: each one's JSON and the files it carries. */
+export async function exportDocuments(type: string) {
+  const { name, zip } = await getDocumentsExport(type)
+  download(name, zip, 'application/zip')
 }
 
 /** Saves a skill as one zip file: its fields and the files it carries. Its edits still being

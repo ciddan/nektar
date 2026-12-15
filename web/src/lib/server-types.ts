@@ -263,6 +263,48 @@ export type ReadStep = { skill: string, file: string, state: StepState, err?: st
 chars?: number, };
 
 /**
+ * What the model did with the user's documents: searched them, or read one.
+ */
+export type DocumentAction = "find" | "read";
+
+/**
+ * A search of the user's documents, or one of them read (turns/tools/documents.rs).
+ */
+export type DocumentStep = { action: DocumentAction, 
+/**
+ * the search's words
+ */
+query?: string, 
+/**
+ * the type searched or read
+ */
+document_type?: string, 
+/**
+ * the document read, by its topic as the store has it
+ */
+topic?: string, 
+/**
+ * the part read, as `$.prompting`
+ */
+path?: string, 
+/**
+ * the version read
+ */
+version?: number, 
+/**
+ * the document's id, for the page to open it
+ */
+id?: string, state: StepState, err?: string, 
+/**
+ * how many documents the search found
+ */
+found?: number, 
+/**
+ * how long what was read is, in characters
+ */
+chars?: number, };
+
+/**
  * Pictures the model made with a ComfyUI workflow a loaded skill carries.
  */
 export type ImageStep = { skill: string, file: string, 
@@ -422,7 +464,7 @@ err?: string, };
 /**
  * A step of a reply, as it is kept: one of the kinds below, which `kind` names.
  */
-export type Step = { "kind": "run" } & RunStep | { "kind": "clone" } & CloneStep | { "kind": "install" } & InstallStep | { "kind": "download" } & DownloadStep | { "kind": "read" } & ReadStep | { "kind": "image" } & ImageStep | { "kind": "view" } & ViewStep | { "kind": "map" } & MapStep | { "kind": "compact" } & CompactStep | WebStep;
+export type Step = { "kind": "run" } & RunStep | { "kind": "clone" } & CloneStep | { "kind": "install" } & InstallStep | { "kind": "download" } & DownloadStep | { "kind": "read" } & ReadStep | { "kind": "document" } & DocumentStep | { "kind": "image" } & ImageStep | { "kind": "view" } & ViewStep | { "kind": "map" } & MapStep | { "kind": "compact" } & CompactStep | WebStep;
 
 /**
  * Where one of a reply's rounds of tool calls ended: how much of the reply's reasoning and text

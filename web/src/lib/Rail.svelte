@@ -9,6 +9,7 @@
     { view: 'files', icon: 'files', tip: 'Files' },
     { view: 'prompts', icon: 'list', tip: 'Prompts' },
     { view: 'skills', icon: 'spark2', tip: 'Skills' },
+    { view: 'documents', icon: 'layers', tip: 'Documents' },
     { view: 'models', icon: 'cube', tip: 'Models' },
     { view: 'monitor', icon: 'pulse', tip: 'Monitor' },
   ]

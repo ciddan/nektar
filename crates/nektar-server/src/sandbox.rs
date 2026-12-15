@@ -385,6 +385,26 @@ impl TurnFolder {
 }
 
 impl TurnFolder {
+    /// Gives `in/documents` of the turn's folder at `path` the files of the documents read, as
+    /// they were then, in place of what it had: each a document's type and topic, and its
+    /// files' names and where the store keeps them. A topic is a folder's name already
+    /// (`store::valid_topic`).
+    pub fn give_documents(path: &Path, documents: &[GivenDocument]) -> io::Result<()> {
+        let folder = path.join("in").join(DOCUMENTS_FOLDER);
+        match std::fs::remove_dir_all(&folder) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        for (document_type, topic, files) in documents.iter().filter(|(_, _, f)| !f.is_empty()) {
+            let dir = folder.join(safe_name(document_type)).join(safe_name(topic));
+            std::fs::create_dir_all(&dir)?;
+            for (name, stored) in files {
+                std::fs::copy(stored, dir.join(safe_name(name)))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Gives `in/repos` of the turn's folder at `path` the conversation's repositories, in
     /// place of what it had: each its folder's name and where it is kept. Their files are
     /// linked, not copied, as a repository may have thousands; the sandbox sees them read-only.
@@ -1438,18 +1458,30 @@ impl Drop for Running {
 /// The names the attached files `names` have in `/work/in`, in their order: each made safe, and
 /// each its own.
 pub fn in_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    // the folders of the skills' files and the repositories are taken
-    let mut taken: Vec<String> = vec![SKILLS_FOLDER.to_owned(), REPOS_FOLDER.to_owned()];
+    // the folders of the skills' files, the documents' and the repositories are taken
+    let mut taken: Vec<String> = vec![
+        SKILLS_FOLDER.to_owned(),
+        DOCUMENTS_FOLDER.to_owned(),
+        REPOS_FOLDER.to_owned(),
+    ];
     for name in names {
         let name = unique_name(&safe_name(name), &taken);
         taken.push(name);
     }
-    taken.split_off(2)
+    taken.split_off(3)
 }
 
 /// The folder in `/work/in` that holds the files of the skills loaded, each skill's in a folder
 /// of its name ([`safe_name`]).
 pub const SKILLS_FOLDER: &str = "skills";
+
+/// A document read, as the sandbox is given it: its type, its topic, and its files' names and
+/// where the store keeps them.
+pub type GivenDocument = (String, String, Vec<(String, PathBuf)>);
+
+/// The folder in `/work/in` that holds the files of the documents the answer read, each in
+/// `<type>/<topic>/`.
+pub const DOCUMENTS_FOLDER: &str = "documents";
 
 /// The folder in `/work/in` that holds the git repositories the conversation cloned
 /// (repos.rs), each in a folder of its own.
@@ -3234,8 +3266,8 @@ mod tests {
     #[test]
     fn an_attached_file_never_takes_the_skills_or_the_repositories_folder() {
         assert_eq!(
-            in_names(["skills", "repos", "a.txt"]),
-            ["skills (2)", "repos (2)", "a.txt"]
+            in_names(["skills", "documents", "repos", "a.txt"]),
+            ["skills (2)", "documents (2)", "repos (2)", "a.txt"]
         );
     }
 

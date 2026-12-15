@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use super::Call;
+use super::documents::Documents;
 use super::skills::{file_bytes, loaded_file};
+use super::{Call, with_lora_notes};
 use crate::App;
 use crate::comfy::{self, LoraInfo, NO_BASE_MODEL, Others, Workflow};
 use crate::turns::request::{UsedSkill, cut};
@@ -25,12 +26,13 @@ const NOTES_TEXT: usize = 400;
 const TRIGGER_WORD_NODE: &str = "TriggerWord Toggle (LoraManager)";
 
 /// Searches the LoRAs a loaded skill's workflow may take, as a call asks. Answers what the model
-/// is given.
+/// is given, with a note for each of the user's `documents` anchored on a LoRA it lists.
 pub(super) async fn find_loras(
     app: &Arc<App>,
     call: &Call,
     loaded: &[UsedSkill],
     base: &str,
+    documents: Option<&Documents>,
 ) -> String {
     let args: Value = serde_json::from_str(if call.args.is_empty() {
         "{}"
@@ -42,10 +44,28 @@ pub(super) async fn find_loras(
     let file = args["file"].as_str().unwrap_or("").trim();
     let query = args["query"].as_str().unwrap_or("").trim();
     let names_only = args["names_only"].as_bool().unwrap_or(false);
-    match search(app, base, loaded, (skill, file), query, names_only).await {
+    let answer = match search(app, base, loaded, (skill, file), query, names_only).await {
         Ok(answer) => answer,
-        Err(why) => format!("Error: {why}"),
+        Err(why) => return format!("Error: {why}"),
+    };
+    let names = listed(&answer);
+    with_lora_notes(app, answer, &names, documents).await
+}
+
+/// The names an answer of `find_loras` may list LoRAs by: each line `- <name>`, then the end
+/// or ` (` and what the LoRA is. As a name can hold ` (` itself, each place it does gives one:
+/// `- Jenny (Show) (Illustrious)` gives `Jenny` and `Jenny (Show)`, and an anchor names one.
+fn listed(answer: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for rest in answer.lines().filter_map(|line| line.strip_prefix("- ")) {
+        let ends = rest.match_indices(" (").map(|(at, _)| at);
+        for name in ends.chain([rest.len()]).map(|end| rest[..end].trim()) {
+            if !name.is_empty() && !names.iter().any(|n| n == name) {
+                names.push(name.to_owned());
+            }
+        }
     }
+    names
 }
 
 /// The LoRAs a workflow's slots take besides their own (`nominated`), as ComfyUI (`info`) and
@@ -311,7 +331,23 @@ fn lora_line(lora: &LoraInfo, own: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{MOST_NAMES, names_of_base};
+    use super::{MOST_NAMES, listed, names_of_base};
+
+    #[test]
+    fn the_loras_an_answer_lists_are_read_back_by_name() {
+        let answer = "The LoRAs for Illustrious:\n\
+                      - Jenny v2 (\"Jenny\", Illustrious, in characters). Trigger words: jen.\n\
+                      - own_style (the workflow's own)\n\
+                      - bare\n\
+                      Give the slot loras a LoRA by its name.";
+        let names = listed(answer);
+        for name in ["Jenny v2", "own_style", "bare"] {
+            assert!(names.iter().any(|n| n == name), "{name} in {names:?}");
+        }
+        // a name with " (" in it
+        let names = listed("- Jenny (Show) (Illustrious, in characters)");
+        assert!(names.iter().any(|n| n == "Jenny (Show)"), "{names:?}");
+    }
 
     #[test]
     fn a_listing_of_names_is_sorted_and_cut_at_its_most() {

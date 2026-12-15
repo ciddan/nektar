@@ -2,9 +2,12 @@
 //! instructions and files (skills.rs), their ComfyUI workflows (image.rs) and the LoRAs those
 //! may take (loras.rs), code in the sandbox (code.rs), the git repositories it reads (repo.rs),
 //! the packages it imports (install.rs) and the files it downloads (download.rs), the pictures
-//! the model looks at there (view.rs), and the maps that show where places are (map.rs). [`Tools`] holds which of them an answer has, and what they have done in it so far.
+//! the model looks at there (view.rs), the maps that show where places are (map.rs), and the
+//! documents the user keeps (documents.rs). [`Tools`] holds which of them an answer has, and
+//! what they have done in it so far.
 
 mod code;
+mod documents;
 mod download;
 mod image;
 mod install;
@@ -24,6 +27,7 @@ use tokio::sync::watch;
 
 use self::code::Coding;
 pub use self::code::{Attached, CodeLimits, Sandboxed};
+use self::documents::{Documents, FIND_TOOL, READ_TOOL};
 pub use self::download::DownloadLimits;
 use self::image::ImageRuns;
 pub(crate) use self::image::image_runs;
@@ -45,7 +49,7 @@ use super::request::{
 use super::{Phase, TurnSettings};
 use crate::App;
 use crate::sandbox;
-use crate::store::{Message, Skill};
+use crate::store::{DocumentLimits, Message, Skill};
 
 /// How many times one answer may call tools at all: the searches, and loading skills.
 const MAX_ROUNDS: usize = WEB_ROUNDS + 3;
@@ -119,6 +123,8 @@ pub(super) struct Tools {
     most_mb: u64,
     /// the most a set of packages may take, in bytes, as the install tool says
     most_packages: u64,
+    /// the user's documents, when there are any to read
+    documents: Option<Documents>,
 }
 
 impl Tools {
@@ -164,6 +170,7 @@ impl Tools {
                 packages_given: false,
                 downloads: 0,
                 failed_downloads: 0,
+                documents: Vec::new(),
             }),
             comfy,
             images: ImageRuns {
@@ -184,7 +191,36 @@ impl Tools {
             viewed: Vec::new(),
             most_mb: app.repos.most_mb(),
             most_packages: app.packages.most(),
+            documents: None,
         }
+    }
+
+    /// Lets the answer search and read the user's documents, when there are any, within
+    /// Settings' limits on them.
+    pub(super) async fn offer_documents(&mut self, app: &Arc<App>) {
+        let found = app
+            .store
+            .run(|store| {
+                let types = store.document_types()?;
+                Ok((types, DocumentLimits::from_settings(&store.settings()?)))
+            })
+            .await;
+        let (types, limits) = match found {
+            Ok(found) => found,
+            Err(error) => {
+                eprintln!("nektar: the documents couldn't be read: {error}");
+                return;
+            }
+        };
+        if types.is_empty() {
+            return;
+        }
+        self.documents = Some(Documents {
+            types: types.into_iter().map(|(name, _)| name).collect(),
+            limits,
+            used: 0,
+            read: Vec::new(),
+        });
     }
 
     /// Where the code finds each of the conversation's files, named with the message it came
@@ -211,6 +247,9 @@ impl Tools {
         [
             self.web.then(|| web_system(&today())),
             (!self.skills.is_empty()).then(|| skills_system(&self.skills)),
+            self.documents
+                .as_ref()
+                .map(|d| documents::documents_system(&d.types)),
             self.coding.is_some().then(run_system),
         ]
         .into_iter()
@@ -220,7 +259,7 @@ impl Tools {
 
     /// Whether the answer's tools show their work as steps in the reply.
     pub(super) fn has_steps(&self) -> bool {
-        self.web || self.coding.is_some()
+        self.web || self.coding.is_some() || self.documents.is_some()
     }
 
     /// The skills the answer starts with, as the messages that give them to the model: the one
@@ -294,7 +333,12 @@ impl Tools {
 
     /// Whether the answer has any tool to call.
     pub(super) fn any(&self) -> bool {
-        self.web || !self.skills.is_empty() || self.coding.is_some() || self.files || self.workflows
+        self.web
+            || !self.skills.is_empty()
+            || self.coding.is_some()
+            || self.files
+            || self.workflows
+            || self.documents.is_some()
     }
 
     /// Which of the tools that hand each other addresses and files the answer has.
@@ -318,6 +362,14 @@ impl Tools {
         }
         if self.files {
             tools.push(skill_file_tool());
+        }
+        if let Some(documents) = &self.documents {
+            tools.push(documents::find_tool(&documents.types));
+            tools.push(documents::read_tool(
+                &documents.types,
+                offered,
+                self.workflows,
+            ));
         }
         if self.workflows {
             tools.push(image_tool(self.images.background, self.images.most));
@@ -358,7 +410,32 @@ impl Tools {
         };
         let nodes = if self.nodes() { NODE_ROUNDS } else { 0 };
         let maps = if self.web { MAPS } else { 0 };
-        MAX_ROUNDS + runs + images + nodes + maps
+        let documents = self.documents.as_ref().map_or(0, |d| d.limits.reads);
+        MAX_ROUNDS + runs + images + nodes + maps + documents
+    }
+
+    /// A search or read of the user's documents. A read's files go to the code that runs after
+    /// it.
+    async fn documents_call(
+        &mut self,
+        app: &Arc<App>,
+        call: &Call,
+        reply: &mut Reply,
+        offered: Offered,
+    ) -> String {
+        let workflows = self.workflows;
+        let Some(documents) = self.documents.as_mut() else {
+            return format!("There is no tool named {}.", call.name);
+        };
+        if call.name == FIND_TOOL {
+            return documents::find_documents(app, call, reply, documents).await;
+        }
+        let answer =
+            documents::read_document(app, call, reply, documents, (offered, workflows)).await;
+        if let Some(coding) = &mut self.coding {
+            coding.documents.clone_from(&documents.read);
+        }
+        answer
     }
 
     /// Answers a call of the model's: what it is given back. A tool that takes its time ends
@@ -392,7 +469,10 @@ impl Tools {
             }
             (IMAGE_TOOL, coding, Some(base)) => {
                 let made = image::generate_image(app, call, reply, loaded, base, stop, images);
-                let (mut answer, made) = made.await?;
+                let (answer, made) = made.await?;
+                let switched_on = image::loras_switched_on(call);
+                let mut answer =
+                    with_lora_notes(app, answer, &switched_on, self.documents.as_ref()).await;
                 // the code that runs after it finds the pictures beside the conversation's files
                 if let Some(coding) = coding
                     && let Some(given) = code::give_pictures(app, reply, coding, &made)
@@ -403,10 +483,14 @@ impl Tools {
                 Ok(answer)
             }
             (LORAS_TOOL, _, Some(base)) if self.workflows => {
+                let documents = self.documents.as_ref();
                 tokio::select! {
-                    answer = loras::find_loras(app, call, loaded, base) => Ok(answer),
+                    answer = loras::find_loras(app, call, loaded, base, documents) => Ok(answer),
                     _ = stopped(stop) => Err(Stopped::ByUser),
                 }
+            }
+            (FIND_TOOL | READ_TOOL, _, _) if self.documents.is_some() => {
+                Ok(self.documents_call(app, call, reply, offered).await)
             }
             (NODES_TOOL, _, Some(base)) if nodes => {
                 tokio::select! {
@@ -456,23 +540,35 @@ impl Tools {
             (name, _, _) if !self.web || !searching_tool(name) => {
                 Ok(format!("There is no tool named {name}."))
             }
-            _ if self.searches < WEB_ROUNDS => {
-                // this round is one of them
-                let left = WEB_ROUNDS - self.searches - 1;
-                reply.phase(Phase::Searching);
-                let found = tokio::select! {
-                    result = web::web_tool(app, call, reply, offered, left) => Some(result),
-                    _ = stopped(stop) => None,
-                };
-                // a search, or a page being read
-                found.ok_or_else(|| stop_step(reply, &["search", "open"]))
-            }
-            _ => Ok(
-                "Search limit reached for this answer: answer now with what you found, \
-                     citing the sources."
-                    .to_owned(),
-            ),
+            _ => self.web_call(app, call, reply, stop, offered).await,
         }
+    }
+
+    /// A search of the web, or a page read, while a round of them is left.
+    async fn web_call(
+        &self,
+        app: &Arc<App>,
+        call: &Call,
+        reply: &mut Reply,
+        stop: &mut watch::Receiver<bool>,
+        offered: Offered,
+    ) -> Result<String, Stopped> {
+        if self.searches >= WEB_ROUNDS {
+            return Ok(
+                "Search limit reached for this answer: answer now with what you found, \
+                       citing the sources."
+                    .to_owned(),
+            );
+        }
+        // this round is one of them
+        let left = WEB_ROUNDS - self.searches - 1;
+        reply.phase(Phase::Searching);
+        let found = tokio::select! {
+            result = web::web_tool(app, call, reply, offered, left) => Some(result),
+            _ = stopped(stop) => None,
+        };
+        // a search, or a page being read
+        found.ok_or_else(|| stop_step(reply, &["search", "open"]))
     }
 
     /// Shows the model the picture in the sandbox a call names, after the round. A model that
@@ -562,8 +658,51 @@ fn searching_tool(name: &str) -> bool {
         NODES_TOOL,
         MAP_TOOL,
         VIEW_TOOL,
+        FIND_TOOL,
+        READ_TOOL,
     ]
     .contains(&name)
+}
+
+/// The notes for the documents anchored on the LoRAs named, that the answer hasn't `read`.
+/// A tool's answer that came across LoRAs, with a note for each document anchored on one the
+/// answer hasn't read.
+async fn with_lora_notes(
+    app: &Arc<App>,
+    answer: String,
+    names: &[String],
+    documents: Option<&Documents>,
+) -> String {
+    let Some(documents) = documents else {
+        return answer;
+    };
+    let notes = lora_notes(app, names, &documents.read).await;
+    std::iter::once(answer)
+        .chain(notes)
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+async fn lora_notes(
+    app: &Arc<App>,
+    names: &[String],
+    read: &[documents::ReadDocument],
+) -> Vec<String> {
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let anchors = match app.store.run(|store| store.anchored("lora:")).await {
+        Ok(anchors) => anchors,
+        Err(error) => {
+            eprintln!("nektar: the documents' anchors couldn't be read: {error}");
+            return Vec::new();
+        }
+    };
+    let keys: Vec<(String, String)> = names
+        .iter()
+        .map(|name| (format!("lora:{name}"), format!("the LoRA {name}")))
+        .collect();
+    documents::anchored_notes(&anchors, &keys, read)
 }
 
 /// A tool call as the stream gives it, in pieces.

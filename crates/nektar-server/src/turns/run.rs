@@ -270,6 +270,9 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
     let sandboxed = sandboxed.filter(|_| !cont);
     let chosen_now = chosen.as_ref();
     let mut tools = Tools::new(app, web, skills, chosen_now, sandboxed, picturing, branch).await;
+    if !cont {
+        tools.offer_documents(app).await;
+    }
 
     let end = branch.len();
     let from = sent_from(branch);

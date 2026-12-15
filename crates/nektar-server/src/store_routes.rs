@@ -19,7 +19,8 @@ use crate::App;
 use crate::guards::{has_page_header, is_from_page, not_from_page};
 use crate::json::reply;
 use crate::store::{
-    Conversation, Draft, Error, FileQuery, Message, Prompt, Skill, Store, plain_mime,
+    Conversation, DocumentEdit, DocumentLimits, Draft, Error, FileQuery, Message, Prompt, Skill,
+    Store, plain_mime,
 };
 
 const MAX_JSON: usize = 64 << 20;
@@ -75,6 +76,14 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         .route("/skills", get(skills).post(import_skill))
         .route("/skills/{id}", put(save_skill).delete(delete_skill))
         .route("/skills/{id}/export", get(export_skill))
+        .route("/documents", get(documents).post(import_documents))
+        .route(
+            "/documents/{id}",
+            get(document).put(save_document).delete(delete_document),
+        )
+        .route("/documents/{id}/versions", get(document_versions))
+        .route("/documents/{id}/restore", post(restore_document))
+        .route("/document-types/{type}/export", get(export_documents))
         .route("/settings", get(settings).put(save_settings))
         .layer(middleware::from_fn_with_state(app, check_page))
 }
@@ -698,11 +707,14 @@ async fn export_skill(State(app): State<Arc<App>>, Path(id): Path<String>) -> Re
         Ok(export) => export,
         Err(error) => return failure(error),
     };
-    let name = utf8_percent_encode(&export.file_name, NON_ALPHANUMERIC);
-    let disposition = format!(
-        "attachment; filename=\"{}\"; filename*=UTF-8''{name}",
-        export.ascii_file_name
-    );
+    zip_file(&export.file_name, &export.ascii_file_name, export.bytes)
+}
+
+/// A zip file to save, under a name.
+fn zip_file(file_name: &str, ascii_file_name: &str, bytes: Vec<u8>) -> Response {
+    let name = utf8_percent_encode(file_name, NON_ALPHANUMERIC);
+    let disposition =
+        format!("attachment; filename=\"{ascii_file_name}\"; filename*=UTF-8''{name}");
     // only ASCII letters, digits, dashes, dots and percent signs: always a header's value
     let disposition = HeaderValue::from_str(&disposition)
         .unwrap_or_else(|_| HeaderValue::from_static("attachment"));
@@ -720,31 +732,148 @@ async fn export_skill(State(app): State<Arc<App>>, Path(id): Path<String>) -> Re
                 HeaderValue::from_static("nosniff"),
             ),
         ],
-        export.bytes,
+        bytes,
     )
         .into_response()
 }
 
 /// A skill from a zip file an export made, saved as a new skill: the skill as saved.
 async fn import_skill(State(app): State<Arc<App>>, request: Request) -> Response {
+    let zip = match zip_body(request, MAX_SKILL_ZIP, "a skill").await {
+        Ok(zip) => zip,
+        Err(refused) => return refused,
+    };
+    result(app.store.run(move |store| store.import_skill(&zip)).await)
+}
+
+/// A request's zip file, or the answer that it has none or it is larger than `most` bytes.
+async fn zip_body(
+    request: Request,
+    most: usize,
+    what: &str,
+) -> Result<axum::body::Bytes, Response> {
     let is_zip = request
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.split(';').next() == Some("application/zip"));
     if !is_zip {
-        return reply(
+        return Err(reply(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             json!({"error": "Expected a zip file."}),
-        );
+        ));
     }
-    let Ok(zip) = to_bytes(request.into_body(), MAX_SKILL_ZIP).await else {
-        return reply(
+    to_bytes(request.into_body(), most).await.map_err(|_| {
+        reply(
             StatusCode::PAYLOAD_TOO_LARGE,
-            json!({"error": "The zip file is too large for a skill."}),
-        );
+            json!({"error": format!("The zip file is too large for {what}.")}),
+        )
+    })
+}
+
+/// Settings' limits on documents, as the store has them now.
+fn document_limits(store: &Store) -> Result<DocumentLimits, Error> {
+    Ok(DocumentLimits::from_settings(&store.settings()?))
+}
+
+async fn documents(State(app): State<Arc<App>>) -> Response {
+    result(app.store.run(Store::documents).await)
+}
+
+async fn document(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    result(app.store.run(move |store| store.document(&id)).await)
+}
+
+/// Saves a document, new or edited: the document as saved.
+async fn save_document(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let bytes = match json_body(request).await {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
     };
-    result(app.store.run(move |store| store.import_skill(&zip)).await)
+    result(
+        app.store
+            .run(move |store| {
+                let edit: DocumentEdit = parse(&bytes)?;
+                store.save_document(&id, edit, document_limits(store)?)
+            })
+            .await,
+    )
+}
+
+async fn delete_document(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    saved(app.store.run(move |store| store.delete_document(&id)).await)
+}
+
+async fn document_versions(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    result(
+        app.store
+            .run(move |store| store.document_versions(&id))
+            .await,
+    )
+}
+
+#[derive(Deserialize)]
+struct Restore {
+    version: i64,
+}
+
+/// Brings back an earlier version of a document as its newest: the document as it is then.
+async fn restore_document(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let bytes = match json_body(request).await {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
+    result(
+        app.store
+            .run(move |store| {
+                let Restore { version } = parse(&bytes)?;
+                store.restore_document(&id, version)
+            })
+            .await,
+    )
+}
+
+/// A type's documents and their files as one zip file to save (store/document_export.rs).
+async fn export_documents(
+    State(app): State<Arc<App>>,
+    Path(document_type): Path<String>,
+) -> Response {
+    let export = app
+        .store
+        .run(move |store| store.export_documents(&document_type))
+        .await;
+    match export {
+        // a type's name is ASCII already
+        Ok(export) => zip_file(&export.file_name, &export.file_name, export.bytes),
+        Err(error) => failure(error),
+    }
+}
+
+/// The documents of a zip file an export made: what was added, and what updated.
+async fn import_documents(State(app): State<Arc<App>>, request: Request) -> Response {
+    let zip = match zip_body(
+        request,
+        DocumentLimits::MOST_ZIP_BYTES,
+        "Nektar's documents",
+    )
+    .await
+    {
+        Ok(zip) => zip,
+        Err(refused) => return refused,
+    };
+    result(
+        app.store
+            .run(move |store| store.import_documents(&zip, document_limits(store)?))
+            .await,
+    )
 }
 
 async fn settings(State(app): State<Arc<App>>) -> Response {

@@ -3,6 +3,13 @@ import type { ConvSummary, Msg, Original, StoredConv } from './convs.svelte'
 import type { Project } from './projects.svelte'
 import type { Prompt } from './prompts.svelte'
 import type { Skill } from './skills.svelte'
+import type {
+  DocumentEdit,
+  DocumentSummary,
+  DocumentVersion,
+  DocumentsImport,
+  StoredDocument,
+} from './doc-store.svelte'
 import type { Settings } from './settings.svelte'
 import type { FileFilter, FilesPage } from './server-types'
 
@@ -11,6 +18,7 @@ const promptPath = (id: string) => '/store/prompts/' + encodeURIComponent(id)
 const projectPath = (id: string) => '/store/projects/' + encodeURIComponent(id)
 const draftPath = (id: string) => '/store/drafts/' + encodeURIComponent(id)
 const skillPath = (id: string) => '/store/skills/' + encodeURIComponent(id)
+const documentPath = (id: string) => '/store/documents/' + encodeURIComponent(id)
 const messagePath = (id: string, message: string) =>
   conversationPath(id) + '/messages/' + encodeURIComponent(message)
 const attachmentPath = (hash: string) => '/store/attachments/' + encodeURIComponent(hash)
@@ -197,6 +205,52 @@ export async function getSkillExport(id: string): Promise<{ name: string; zip: B
   const response = await request(skillPath(id) + '/export')
   const name = attachmentName(response.headers.get('Content-Disposition')) ?? 'skill.zip'
   return { name, zip: await response.blob() }
+}
+
+/** Sends JSON, and answers the JSON the store answers. */
+async function exchange<T>(path: string, method: 'PUT' | 'POST', value: unknown): Promise<T> {
+  const response = await request(path, {
+    method,
+    body: JSON.stringify(value),
+    headers: { 'Content-Type': 'application/json' },
+  })
+  return response.json()
+}
+
+export const getDocuments = async (): Promise<DocumentSummary[]> =>
+  (await request('/store/documents')).json()
+
+export const getDocument = async (id: string): Promise<StoredDocument> =>
+  (await request(documentPath(id))).json()
+
+/** Saves a document, new or edited: the document as saved, with the version it is now. */
+export const putDocument = (id: string, edit: DocumentEdit) =>
+  exchange<StoredDocument>(documentPath(id), 'PUT', edit)
+
+export const removeDocument = (id: string) => write(documentPath(id), 'DELETE')
+
+export const getDocumentVersions = async (id: string): Promise<DocumentVersion[]> =>
+  (await request(documentPath(id) + '/versions')).json()
+
+/** Brings back an earlier version of a document as its newest. */
+export const restoreDocumentVersion = (id: string, version: number) =>
+  exchange<StoredDocument>(documentPath(id) + '/restore', 'POST', { version })
+
+/** A type's documents and their files as one zip file, and the name the server gives it. */
+export async function getDocumentsExport(type: string): Promise<{ name: string; zip: Blob }> {
+  const response = await request('/store/document-types/' + encodeURIComponent(type) + '/export')
+  const name = attachmentName(response.headers.get('Content-Disposition')) ?? type + '.zip'
+  return { name, zip: await response.blob() }
+}
+
+/** Saves the documents an exported zip file holds: what was added, and what updated. */
+export async function importDocumentsZip(zip: Blob): Promise<DocumentsImport> {
+  const response = await request('/store/documents', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/zip' },
+    body: zip,
+  })
+  return response.json()
 }
 
 export const getSettings = async (): Promise<Partial<Settings>> =>

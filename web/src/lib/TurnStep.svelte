@@ -2,6 +2,8 @@
   // One step of a reply: what the model did on the way to its answer, as a line that says how it
   // went (a run, a picture made, a page read, a file downloaded). WorkPanel.svelte lists them.
   import { chat } from './chat.svelte'
+  import { documentsView } from './doc-store.svelte'
+  import { go } from './router.svelte'
   import type { DownloadStep, Msg, Step, StoredFile } from './convs.svelte'
   import { saveOriginal } from './export'
   import Icon from './Icon.svelte'
@@ -193,6 +195,36 @@
     <span>Reads <b>{step.file}</b> from {step.skill}</span>
     <small>{step.state === 'err' ? step.err : nf(step.chars ?? 0) + ' characters'}</small>
   </div>
+{:else if step.kind === 'document'}
+  <!-- the user's documents searched, or one read: the one read opens on the Documents page -->
+  <div class="wstep is-{step.state}">
+    <Icon name={step.action === 'find' ? 'search' : 'layers'} size="sm" />
+    {#if step.action === 'find'}
+      <span>
+        Searches the documents{#if step.query}&#32;for <b>{step.query}</b>{/if}{#if step.document_type}&#32;of {step.document_type}{/if}
+      </span>
+      <small>{step.state === 'err' ? step.err : `${nf(step.found ?? 0)} found`}</small>
+    {:else}
+      <span>
+        Reads
+        {#if step.id}
+          <button
+            class="wstep__link"
+            title="Open it in Documents"
+            onclick={() => {
+              documentsView.open = step.id ?? null
+              go('documents')
+            }}><b>{step.topic}</b></button
+          >
+        {:else}<b>{step.topic}</b>{/if}
+        {step.document_type}{#if step.path}, {step.path}{/if}
+      </span>
+      <small>
+        {#if step.state === 'err'}{step.err}
+        {:else}version {step.version}, {nf(step.chars ?? 0)} characters{/if}
+      </small>
+    {/if}
+  </div>
 {:else if step.kind === 'open' && step.mime}
   <!-- a file opened that isn't text: not read, only told what it is -->
   <div class="wstep is-{step.state}">
@@ -259,6 +291,17 @@
     flex: 1 1 100%;
     margin-left: 24px; /* under the query, past the icon and the gap */
     color: var(--del);
+  }
+  /* a document read, which opens it on the Documents page */
+  .wstep__link {
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    cursor: pointer;
+  }
+  .wstep__link:hover b {
+    text-decoration: underline;
   }
   /* a downloaded file's name, which saves it, and the site it came from */
   .wstep.download a,

@@ -35,7 +35,7 @@
   /** the projects the open chat is in, from the top, named before its title */
   const path = $derived(pathOfChat(conv))
 
-  const TITLES = { chat: '', files: 'Files', prompts: 'Prompts', skills: 'Skills', models: 'Models', monitor: 'Monitor', settings: 'Settings' }
+  const TITLES = { chat: '', files: 'Files', prompts: 'Prompts', skills: 'Skills', documents: 'Documents', models: 'Models', monitor: 'Monitor', settings: 'Settings' }
   const title = $derived(route.view === 'chat' ? (store.cur?.title ?? 'New chat') : TITLES[route.view])
 
   const PILL: Record<Phase, { s: string; text: string }> = {
