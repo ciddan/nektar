@@ -13497,7 +13497,14 @@ async fn the_model_proposes_documents_its_skills_describe_and_nothing_changes_un
         system.contains("- Recipes: cooking (it describes the documents of type recipe"),
         "{system}"
     );
-    assert!(!system.contains("Bibles"), "{system}");
+    assert!(!system.contains("- Bibles:"), "not in the skills: {system}");
+    assert!(
+        system.contains(
+            "The character_bible documents are written with the skill \"Bibles\", which only \
+             the user chooses"
+        ),
+        "{system}"
+    );
     let answers = tool_answers(&nektar);
     assert!(
         answers[0].contains("load the skill \"Recipes\" with use_skill first"),

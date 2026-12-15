@@ -132,6 +132,8 @@ pub(super) struct Tools {
     manual: Vec<Skill>,
     /// the types of document the skills describe
     described: Vec<Described>,
+    /// the skill the user chose for the message, by name
+    chosen: Option<String>,
     /// the documents the answer may propose, once the answer is given the documents' tools
     proposing: Option<Proposing>,
 }
@@ -221,6 +223,7 @@ impl Tools {
             documents: None,
             manual,
             described,
+            chosen: chosen.map(|s| s.name.trim().to_owned()),
             proposing: None,
         }
     }
@@ -287,6 +290,8 @@ impl Tools {
             self.documents
                 .as_ref()
                 .map(|d| documents::documents_system(&d.types)),
+            (self.documents.is_some() || self.proposing.is_some())
+                .then(|| proposals::writers_system(&self.described, self.chosen.as_deref())),
             self.coding.is_some().then(run_system),
         ]
         .into_iter()

@@ -1,0 +1,7 @@
+{
+  "name": "Character bibles",
+  "description": "Write or update character bibles: one document per character, with their look, outfits, story and how to prompt for them with their LoRA. Use when the user asks to make, fill in or correct a character's bible.",
+  "document_type": "character_bible",
+  "manual": true,
+  "files": []
+}
