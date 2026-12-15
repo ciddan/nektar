@@ -4,10 +4,13 @@ import type { Project } from './projects.svelte'
 import type { Prompt } from './prompts.svelte'
 import type { Skill } from './skills.svelte'
 import type {
+  Approval,
   DocumentEdit,
   DocumentSummary,
   DocumentVersion,
   DocumentsImport,
+  Proposal,
+  ProposalView,
   StoredDocument,
 } from './doc-store.svelte'
 import type { Settings } from './settings.svelte'
@@ -19,6 +22,7 @@ const projectPath = (id: string) => '/store/projects/' + encodeURIComponent(id)
 const draftPath = (id: string) => '/store/drafts/' + encodeURIComponent(id)
 const skillPath = (id: string) => '/store/skills/' + encodeURIComponent(id)
 const documentPath = (id: string) => '/store/documents/' + encodeURIComponent(id)
+const proposalPath = (id: string) => '/store/proposals/' + encodeURIComponent(id)
 const messagePath = (id: string, message: string) =>
   conversationPath(id) + '/messages/' + encodeURIComponent(message)
 const attachmentPath = (hash: string) => '/store/attachments/' + encodeURIComponent(hash)
@@ -252,6 +256,22 @@ export async function importDocumentsZip(zip: Blob): Promise<DocumentsImport> {
   })
   return response.json()
 }
+
+/** The model's proposals that wait for the user, oldest first. */
+export const getProposals = async (): Promise<Proposal[]> =>
+  (await request('/store/proposals')).json()
+
+/** A proposal, with the version it was made from and the version in use now. */
+export const getProposal = async (id: string): Promise<ProposalView> =>
+  (await request(proposalPath(id))).json()
+
+/** Approves a proposal, as it is or as the user edited it: it, settled, and the document saved. */
+export const postApproval = (id: string, edited: { document: unknown; files: unknown } | null) =>
+  exchange<Approval>(proposalPath(id) + '/approve', 'POST', edited ?? {})
+
+/** Rejects a proposal: it, settled. */
+export const postRejection = (id: string) =>
+  exchange<Proposal>(proposalPath(id) + '/reject', 'POST', {})
 
 export const getSettings = async (): Promise<Partial<Settings>> =>
   (await request('/store/settings')).json()

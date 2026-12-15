@@ -139,6 +139,8 @@ fn read(source: &Source) -> Builtin {
             // listed before the user's own, which sort by their last edit
             updated: 0,
             files: skill_files,
+            document_type: None,
+            manual: false,
         },
         files,
     }

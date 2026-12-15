@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Map, Value, json};
 
 use super::steps::MapPlace;
-use super::tools::{Offered, earlier_views, view_exchange};
+use super::tools::{Offered, earlier_proposals, earlier_views, proposal_exchange, view_exchange};
 use crate::store::{Message, Role, Skill};
 use crate::web::markdown_link;
 
@@ -528,6 +528,10 @@ pub fn api_messages(
             exchange.extend(run_exchange(m, &(first + k).to_string()));
             exchange.extend(view_exchange(list(m, "steps"), &(first + k).to_string()));
             exchange.extend(image_exchange(m, &(first + k).to_string(), sizes));
+            exchange.extend(proposal_exchange(
+                list(m, "steps"),
+                &(first + k).to_string(),
+            ));
             let names = in_names_of(m, in_paths);
             if let Some(last) = exchange.iter_mut().rfind(|e| e["role"] == "tool")
                 && !names.is_empty()
@@ -683,7 +687,14 @@ pub fn skills_system(skills: &[Skill]) -> String {
             } else {
                 description
             };
-            format!("- {}: {description}", s.name.trim())
+            match &s.document_type {
+                Some(document_type) => format!(
+                    "- {}: {description} (it describes the documents of type {document_type}: \
+                     load it to write one)",
+                    s.name.trim()
+                ),
+                None => format!("- {}: {description}", s.name.trim()),
+            }
         })
         .collect();
     format!(
@@ -1327,6 +1338,7 @@ pub fn runs_text(m: &Message) -> String {
         .chain(earlier_runs(m))
         .chain(earlier_views(list(m, "steps")))
         .chain(earlier_images(m, &Sizes::new()))
+        .chain(earlier_proposals(list(m, "steps")))
         .map(|(args, note)| args.to_string() + &note)
         .collect()
 }

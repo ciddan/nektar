@@ -27,6 +27,10 @@ struct ManifestSkill {
     #[serde(default)]
     description: String,
     instructions: String,
+    #[serde(default)]
+    document_type: Option<String>,
+    #[serde(default)]
+    manual: bool,
 }
 
 #[derive(Deserialize)]
@@ -97,6 +101,13 @@ impl Store {
             });
         }
         let id = format!("{}-{}", rand::random::<u32>(), rand::random::<u32>());
+        // a type another skill describes stays that skill's: a type has one
+        let taken = self.all_skills()?;
+        let document_type = manifest.skill.document_type.filter(|wanted| {
+            !taken
+                .iter()
+                .any(|s| s.document_type.as_deref() == Some(wanted.trim()))
+        });
         self.save_skill(Skill {
             id: id.clone(),
             name: self.free_name(&manifest.skill.name)?,
@@ -104,6 +115,8 @@ impl Store {
             text: manifest.skill.instructions,
             updated: now_ms(),
             files,
+            document_type,
+            manual: manifest.skill.manual,
         })?;
         self.skill(&id)
     }
@@ -191,6 +204,8 @@ mod tests {
             description: "pictures of people".into(),
             text: "Use the workflow.".into(),
             updated: 1,
+            document_type: None,
+            manual: false,
             files: vec![SkillFile {
                 name: "a:b.txt".into(),
                 hash: hash.clone(),
@@ -222,6 +237,34 @@ mod tests {
         let second = store.import_skill(&zip).unwrap();
         assert_eq!(second.name, "Portraits (imported 2)");
         assert_eq!(store.skills().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_skill_that_describes_documents_exports_and_imports_so_unless_its_type_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let skill = Skill {
+            id: "b".into(),
+            name: "Bibles".into(),
+            description: String::new(),
+            text: "A bible has a look.".into(),
+            updated: 1,
+            document_type: Some("character_bible".into()),
+            manual: true,
+            files: Vec::new(),
+        };
+        store.save_skill(skill).unwrap();
+        let zip = store.export_skill("b").unwrap().bytes;
+        // the type stays the skill's that has it
+        let taken = store.import_skill(&zip).unwrap();
+        assert_eq!((taken.document_type, taken.manual), (None, true));
+
+        let other = Store::open(dir.path().join("other").as_path()).unwrap();
+        let imported = other.import_skill(&zip).unwrap();
+        assert_eq!(
+            (imported.document_type.as_deref(), imported.manual),
+            (Some("character_bible"), true)
+        );
     }
 
     #[test]

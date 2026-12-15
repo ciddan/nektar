@@ -63,6 +63,8 @@ pub struct DocumentVersion {
     pub saved: i64,
     pub document: Value,
     pub files: Vec<DocumentFile>,
+    /// the proposal of the model's it came from, when the user approved one
+    pub proposal: Option<String>,
 }
 
 /// What the page saves: the document as edited, and the version it was edited from.
@@ -76,6 +78,9 @@ pub struct DocumentEdit {
     /// the version the edit started from; none for a new document
     #[serde(default)]
     pub base_version: Option<i64>,
+    /// the proposal it comes from, approved: never the page's to say
+    #[serde(skip)]
+    pub proposal: Option<String>,
 }
 
 /// A document an anchor names: `lora:jenny2` in its `anchors`.
@@ -100,6 +105,8 @@ pub struct DocumentLimits {
     pub files: usize,
     /// how large one of them may be, in MB
     pub file_mb: usize,
+    /// how many changes to documents the model may propose in one answer
+    pub proposals: usize,
 }
 
 impl DocumentLimits {
@@ -112,6 +119,8 @@ impl DocumentLimits {
     pub const MOST_READ_CHARS: usize = 100_000;
     pub const FILES: usize = 20;
     pub const MOST_FILES: usize = 200;
+    pub const PROPOSALS: usize = 50;
+    pub const MOST_PROPOSALS: usize = 500;
     pub const FILE_MB: usize = 16;
     /// as large as the page uploads a file (`/store/files`)
     pub const MOST_FILE_MB: usize = 100;
@@ -136,6 +145,8 @@ impl DocumentLimits {
             files: number("documentFiles").map_or(Self::FILES, |n| n.clamp(1, Self::MOST_FILES)),
             file_mb: number("documentFileMb")
                 .map_or(Self::FILE_MB, |n| n.clamp(1, Self::MOST_FILE_MB)),
+            proposals: number("documentProposals")
+                .map_or(Self::PROPOSALS, |n| n.clamp(1, Self::MOST_PROPOSALS)),
         }
     }
 
@@ -291,7 +302,7 @@ impl Store {
         Self::document_in(&db, id)?.ok_or(Error::Missing("Document not found."))
     }
 
-    fn document_in(db: &Connection, id: &str) -> Result<Option<Document>> {
+    pub(super) fn document_in(db: &Connection, id: &str) -> Result<Option<Document>> {
         let found = db
             .query_row(
                 &format!(
@@ -326,7 +337,11 @@ impl Store {
         }))
     }
 
-    fn version_files(db: &Connection, id: &str, version: i64) -> Result<Vec<DocumentFile>> {
+    pub(super) fn version_files(
+        db: &Connection,
+        id: &str,
+        version: i64,
+    ) -> Result<Vec<DocumentFile>> {
         let mut stmt = db.prepare(
             "SELECT f.name, f.hash, f.mime, a.bytes, f.description
              FROM document_files AS f JOIN attachments AS a ON a.hash = f.hash
@@ -449,7 +464,7 @@ impl Store {
                     && same_files(&current.files, &edit.files);
                 if !same {
                     let version = Self::next_version(tx, id)?;
-                    Self::insert_version(tx, id, version, &edit.document, &edit.files, now)?;
+                    Self::insert_version(tx, id, version, &edit, now)?;
                     tx.execute(
                         "UPDATE documents SET version = ?2 WHERE id = ?1",
                         params![id, version],
@@ -472,7 +487,7 @@ impl Store {
                      VALUES (?1, ?2, ?3, 1, ?4, ?4)",
                     params![id, document_type, topic, now],
                 )?;
-                Self::insert_version(tx, id, 1, &edit.document, &edit.files, now)?;
+                Self::insert_version(tx, id, 1, &edit, now)?;
             }
         }
         Self::index_document(tx, id)
@@ -486,18 +501,25 @@ impl Store {
         )?)
     }
 
+    /// Adds `edit`'s document and files as version `version` of document `id`.
     fn insert_version(
         db: &Connection,
         id: &str,
         version: i64,
-        document: &Value,
-        files: &[DocumentFile],
+        edit: &DocumentEdit,
         saved: i64,
     ) -> Result<()> {
+        let (document, files) = (&edit.document, &edit.files);
         db.execute(
-            "INSERT INTO document_versions (document_id, version, body, saved)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![id, version, serde_json::to_string(document)?, saved],
+            "INSERT INTO document_versions (document_id, version, body, saved, proposal)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                id,
+                version,
+                serde_json::to_string(document)?,
+                saved,
+                edit.proposal
+            ],
         )?;
         let mut insert = db.prepare(
             "INSERT INTO document_files
@@ -545,19 +567,22 @@ impl Store {
             return Err(Error::Missing("Document not found."));
         }
         let mut stmt = db.prepare(
-            "SELECT version, saved, body FROM document_versions
+            "SELECT version, saved, body, proposal FROM document_versions
              WHERE document_id = ?1 ORDER BY version DESC",
         )?;
-        let rows: Vec<(i64, i64, String)> = stmt
-            .query_map([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        let rows: Vec<(i64, i64, String, Option<String>)> = stmt
+            .query_map([id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
             .collect::<rusqlite::Result<_>>()?;
         rows.into_iter()
-            .map(|(version, saved, body)| {
+            .map(|(version, saved, body, proposal)| {
                 Ok(DocumentVersion {
                     version,
                     saved,
                     document: serde_json::from_str(&body)?,
                     files: Self::version_files(&db, id, version)?,
+                    proposal,
                 })
             })
             .collect()
@@ -581,7 +606,15 @@ impl Store {
         let files = Self::version_files(&tx, id, version)?;
         let next = Self::next_version(&tx, id)?;
         let now = now_ms();
-        Self::insert_version(&tx, id, next, &serde_json::from_str(&body)?, &files, now)?;
+        let restored = DocumentEdit {
+            document_type: String::new(),
+            topic: String::new(),
+            document: serde_json::from_str(&body)?,
+            files,
+            base_version: None,
+            proposal: None,
+        };
+        Self::insert_version(&tx, id, next, &restored, now)?;
         tx.execute(
             "UPDATE documents SET version = ?2, updated = ?3 WHERE id = ?1",
             params![id, next, now],
@@ -719,7 +752,11 @@ fn same_files(a: &[DocumentFile], b: &[DocumentFile]) -> bool {
 }
 
 /// Refuses files a document can't carry; sets each one's size from what the store has.
-fn check_files(db: &Connection, files: &mut [DocumentFile], limits: DocumentLimits) -> Result<()> {
+pub(super) fn check_files(
+    db: &Connection,
+    files: &mut [DocumentFile],
+    limits: DocumentLimits,
+) -> Result<()> {
     if files.len() > limits.files {
         return Err(Error::Invalid(
             "A document carries more files than Settings allow (Documents, \"Files a document \
@@ -784,6 +821,7 @@ pub(crate) mod tests {
             document,
             files: Vec::new(),
             base_version: None,
+            proposal: None,
         }
     }
 
@@ -1146,33 +1184,36 @@ pub(crate) mod tests {
                 reads: 20,
                 read_chars: 12_000,
                 files: 20,
-                file_mb: 16
+                file_mb: 16,
+                proposals: 50
             }
         );
         assert_eq!(
             limits(
                 json!({"documentsListed": 50, "documentReads": 30, "documentsReadChars": 30_000,
-                          "documentFiles": 40, "documentFileMb": 64})
+                          "documentFiles": 40, "documentFileMb": 64, "documentProposals": 10})
             ),
             DocumentLimits {
                 listed: 50,
                 reads: 30,
                 read_chars: 30_000,
                 files: 40,
-                file_mb: 64
+                file_mb: 64,
+                proposals: 10
             }
         );
         assert_eq!(
             limits(
                 json!({"documentsListed": 0, "documentReads": 0, "documentsReadChars": 10,
-                          "documentFiles": 9999, "documentFileMb": 9999})
+                          "documentFiles": 9999, "documentFileMb": 9999, "documentProposals": 0})
             ),
             DocumentLimits {
                 listed: 1,
                 reads: 1,
                 read_chars: 1000,
                 files: 200,
-                file_mb: 100
+                file_mb: 100,
+                proposals: 1
             }
         );
     }

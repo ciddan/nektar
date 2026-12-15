@@ -1,10 +1,11 @@
 <script lang="ts">
   // Settings' "Documents": the limits on what the model reads of the user's documents in an
-  // answer, and on what a document carries.
+  // answer, what it proposes, and what a document carries.
   import { go } from './router.svelte'
   import {
     DOCUMENT_FILE_MB,
     DOCUMENT_FILES,
+    DOCUMENT_PROPOSALS,
     DOCUMENT_READS,
     DOCUMENTS_LISTED,
     DOCUMENTS_READ_CHARS,
@@ -13,7 +14,13 @@
     type Settings,
   } from './settings.svelte'
 
-  type Limit = 'documentsListed' | 'documentReads' | 'documentsReadChars' | 'documentFiles' | 'documentFileMb'
+  type Limit =
+    | 'documentsListed'
+    | 'documentReads'
+    | 'documentsReadChars'
+    | 'documentFiles'
+    | 'documentFileMb'
+    | 'documentProposals'
   type Bounds = { default: number; least: number; most: number }
 
   function set(key: Limit, bounds: Bounds, input: HTMLInputElement) {
@@ -27,7 +34,7 @@
   <p class="sub" style="margin:0">
     The model searches and reads the documents you keep on the <button class="linklike" onclick={() => go('documents')}
       >Documents</button
-    > page while it answers. It can't change them.
+    > page while it answers, and proposes changes to them that wait for your approval.
   </p>
   <div class="grid2">
     {@render limit('documents-listed', 'Documents a search lists', 'documentsListed', DOCUMENTS_LISTED)}
@@ -41,6 +48,7 @@
     )}
     {@render limit('document-files', 'Files a document carries', 'documentFiles', DOCUMENT_FILES)}
     {@render limit('document-file-mb', "A file's size", 'documentFileMb', DOCUMENT_FILE_MB, 'MB')}
+    {@render limit('document-proposals', 'Changes proposed in one answer', 'documentProposals', DOCUMENT_PROPOSALS)}
   </div>
 </div>
 

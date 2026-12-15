@@ -155,6 +155,8 @@ export function stepDetail(step: Step): string {
       return step.q
     case 'open':
       return step.url
+    case 'proposal':
+      return `${step.document_type} ${step.topic}`
     default:
       return ''
   }

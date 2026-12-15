@@ -178,6 +178,7 @@ impl Store {
                 document: document.document,
                 files,
                 base_version: None,
+                proposal: None,
             });
         }
         // then the documents, all or none

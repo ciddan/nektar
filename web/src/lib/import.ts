@@ -47,6 +47,7 @@ const isStep = (s: Record<string, unknown>) =>
   (s.kind === 'download' && typeof s.url === 'string') ||
   (s.kind === 'view' && typeof s.path === 'string') ||
   (s.kind === 'document' && (s.action === 'find' || s.action === 'read')) ||
+  (s.kind === 'proposal' && typeof s.document_type === 'string' && typeof s.topic === 'string') ||
   (s.kind === 'map' &&
     Array.isArray(s.asked) &&
     Array.isArray(s.places) &&

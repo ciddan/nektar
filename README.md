@@ -110,7 +110,7 @@ To install the desktop app, build its RPM or AppImage with `pnpm --dir web tauri
 | [llama.cpp](docs/llama-cpp.md) | adding models, run options, sharing memory with FastFlowLM, letting an AMD GPU map more memory |
 | [A remote API](docs/remote-api.md) | OpenAI, OpenRouter, or a server on another machine |
 | [Skills](docs/skills.md) | how the model chooses and loads them, their files, and pictures with ComfyUI |
-| [Documents](docs/documents.md) | what you keep for the model to read: their versions, files, anchors and export |
+| [Documents](docs/documents.md) | what you keep for the model to read: their versions, files, anchors, export, and the changes the model proposes |
 | [Web search](docs/web-search.md) | setting up SearXNG beside Nektar |
 | [Running code in a sandbox](docs/sandbox.md) | the Podman container and its limits |
 | [From a phone, over Tailscale](docs/phone.md) | the server as a service, behind Caddy, under a name of its own |

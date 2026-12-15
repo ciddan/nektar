@@ -3,6 +3,7 @@
 import type { StoredFile } from './convs.svelte'
 import { composer } from './drafts.svelte'
 import { settings } from './settings.svelte'
+import { validType } from './json-doc'
 import { getSkills, importSkillZip, putSkill, removeSkill, uploadOriginal } from './store-api'
 import { queueWrite } from './store-writes.svelte'
 
@@ -17,6 +18,11 @@ export interface Skill {
   updated: number
   /** What it carries, in the order they were added. */
   files: SkillFile[]
+  /** The type of document it describes, as character_bible: with it loaded, the model may
+   * propose documents of that type, for the user to approve. A type has one skill. */
+  document_type?: string
+  /** Only the user chooses it, for a message: the model isn't offered it. */
+  manual?: boolean
 }
 
 /** A file a skill carries, of any kind. No type is kept: a tool that uses it checks it. */
@@ -88,6 +94,8 @@ export function createSkill(copy?: Skill): string {
     text: copy?.text ?? '',
     updated: Date.now(),
     files: copy ? $state.snapshot(copy.files) : [],
+    // a copy describes no documents: a type has one skill
+    ...(copy?.manual ? { manual: true } : {}),
   }
   // after those that come with Nektar, which stay first
   skills.items.splice(skills.items.filter(isBuiltin).length, 0, skill)
@@ -110,6 +118,31 @@ export function editSkill(s: Skill, field: 'name' | 'description' | 'text', valu
   s[field] = value
   s.updated = Date.now()
   persist(s, 250)
+}
+
+/** The skill, of the others, that describes documents of `type`: a type has one. */
+export const describing = (type: string, other: Skill) =>
+  skills.items.find((s) => s.id !== other.id && s.document_type === type)
+
+/** Sets the type of document a skill describes, or none: why it can't, when it can't. */
+export function setDocumentType(s: Skill, type: string): string | null {
+  if (type && !validType(type))
+    return 'A type is a short name: letters, digits and _, starting with a letter.'
+  const taken = type ? describing(type, s) : undefined
+  if (taken) return `${skillName(taken)} describes ${type} documents already: a type has one skill.`
+  if (type) s.document_type = type
+  else delete s.document_type
+  s.updated = Date.now()
+  persist(s)
+  return null
+}
+
+/** Sets whether only the user chooses the skill. */
+export function setManual(s: Skill, manual: boolean) {
+  if (manual) s.manual = true
+  else delete s.manual
+  s.updated = Date.now()
+  persist(s)
 }
 
 /** A control character, as Rust's `char::is_control` has them. */

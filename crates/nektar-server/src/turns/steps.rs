@@ -18,6 +18,7 @@ pub enum Step<'a> {
     Download(&'a DownloadStep),
     Read(&'a ReadStep),
     Document(&'a DocumentStep),
+    Proposal(&'a ProposalStep),
     Image(&'a ImageStep),
     View(&'a ViewStep),
     Map(&'a MapStep),
@@ -355,6 +356,44 @@ pub struct DocumentStep {
     /// how long what was read is, in characters
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chars: Option<usize>,
+}
+
+/// A change the model proposed to one of the user's documents, or a new one
+/// (turns/tools/proposals.rs). The proposal itself, and whether the user approved it, is in the
+/// store: the step names it.
+#[derive(Serialize, TS)]
+#[ts(optional_fields)]
+pub struct ProposalStep {
+    /// the proposal's id; none when it was refused
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<String>,
+    pub document_type: String,
+    pub topic: String,
+    /// a new document, not a change to one
+    pub new: bool,
+    /// the model's reason, in a line
+    pub why: String,
+    /// the keys it sets or removes, as `$.prompting.tags`: the first of them
+    pub changes: Vec<String>,
+    /// how many more keys it sets or removes than `changes` lists
+    #[serde(skip_serializing_if = "is_zero")]
+    pub more_changes: usize,
+    /// the files it adds, replaces or removes, by name
+    pub files: Vec<String>,
+    /// it took the place of an earlier proposal of the same document in the chat
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub replaces: bool,
+    pub state: State,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub err: Option<String>,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// A text file of a loaded skill that the model read.

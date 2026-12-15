@@ -5,6 +5,7 @@
   import { documentsView } from './doc-store.svelte'
   import { go } from './router.svelte'
   import type { DownloadStep, Msg, Step, StoredFile } from './convs.svelte'
+  import type { ProposalStep } from './server-types'
   import { saveOriginal } from './export'
   import Icon from './Icon.svelte'
   import ImageStep from './ImageStep.svelte'
@@ -43,6 +44,16 @@
       files.find((f) => f.hash === download.hash) ??
       null
     )
+  }
+
+  /** How much a proposal changes: "3 keys, 1 file". */
+  function proposalSize(proposal: ProposalStep) {
+    const keys = proposal.changes.length + (proposal.more_changes ?? 0)
+    const parts = [
+      keys && `${nf(keys)} ${keys === 1 ? 'key' : 'keys'}`,
+      proposal.files.length && `${nf(proposal.files.length)} ${proposal.files.length === 1 ? 'file' : 'files'}`,
+    ].filter(Boolean)
+    return parts.join(', ')
   }
 
   /** A path's last part, to name the file: /work/out/crop.png -> crop.png */
@@ -224,6 +235,20 @@
         {:else}version {step.version}, {nf(step.chars ?? 0)} characters{/if}
       </small>
     {/if}
+  </div>
+{:else if step.kind === 'proposal'}
+  <!-- a change proposed to a document: its card, under the answer, is where the user settles it -->
+  <div class="wstep is-{step.state}">
+    <Icon name="layers" size="sm" />
+    <span>
+      Proposes {step.new ? 'a new' : 'a change to the'}
+      {step.document_type} <b>{step.topic}</b>
+    </span>
+    <small>
+      {#if step.state === 'err'}{step.err}
+      {:else if step.new}a new document
+      {:else}{proposalSize(step)}{/if}
+    </small>
   </div>
 {:else if step.kind === 'open' && step.mime}
   <!-- a file opened that isn't text: not read, only told what it is -->

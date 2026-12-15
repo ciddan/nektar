@@ -3,7 +3,9 @@
 A skill tells the model how to do something; a document tells it what is so. Documents are
 what you keep for the model to read while it answers: a character's look and how to prompt for
 them, a project's notes, a recipe, a car's specifications. The model searches them and reads
-the ones a request needs. It can't change them: only you can, on the **Documents** page.
+the ones a request needs. It never changes one itself: it proposes a change, with the skill that
+describes the document's type, and the change is made only when you approve it (see
+[Proposals](#proposals)). You can also edit them yourself on the **Documents** page.
 
 Each document has a **type**, a **topic** and a body:
 
@@ -110,6 +112,44 @@ document is anchored on it, the tool's answer tells the model there is a documen
 and topic, to read before it prompts for it, and to follow it. It says so until the model reads
 that document in the answer.
 
+## Proposals
+
+The model never changes a document: it proposes. A skill can describe a type of document (its
+**Documents it describes** field, [skills.md](skills.md#documents-a-skill-describes)); with that
+skill loaded, the model is given `propose_document` for that type, and proposes a new document
+of it or a change to one. The skill says how such a document is written: the tool takes what
+the skill says, and Nektar checks only what it checks of any save.
+
+A proposal is the document as it would be, whole, or changes to the one there is: each sets a
+value at a path, as `$.prompting.tags` or `$.outfits[2]`, or removes it; a path one past a
+list's end adds to it. It may add, replace or remove files: from `/work/scratch`
+([sandbox.md](sandbox.md)), from a document's files, as
+`/work/in/documents/<type>/<topic>/<file>`, or a picture in the chat by its label. It says why,
+in a line. The model is told it is proposed, and not to say the document changed.
+
+Nothing changes until you settle it. Each proposal is a card under the reply that made it:
+what it changes, key by key, and its files; why; and **Approve**, **Edit, then approve** and
+**Reject**. Above two or more that wait, **Approve all** and **Reject all** do each in turn. The
+**Documents** page lists every proposal that waits, from any chat, above the documents.
+
+- **Approve** saves the document as proposed, as a new version: its history says the version
+  came from a proposal.
+- **Edit, then approve** opens it in the editor, against the document as it is; **Approve**
+  there saves it as you edited it, and **Cancel** leaves it waiting.
+- **Reject** leaves the document as it is.
+
+A document can change after the model proposed a change to it. Approving then makes the same
+changes to it as it is now: each key the proposal sets or removes, and each file it adds,
+replaces or removes, where the document hasn't changed that key or file since. Where it has,
+the approval is refused with the keys and files that clash, for you to edit it, then approve
+it. A proposal of a new document of a topic made since is treated the same way.
+
+A later proposal of the same document in the same chat takes the place of one that waits: the
+earlier card says so. Each settled proposal is told to the model once, at the end of the next
+message you send: that you approved it (and as which version, and whether you edited it
+first), or rejected it. Earlier messages are sent as they were, so the runner's cache of them
+holds.
+
 ## Settings
 
 Settings' **Documents** card holds the limits, each with its bounds:
@@ -121,6 +161,7 @@ Settings' **Documents** card holds the limits, each with its bounds:
 | Characters one read gives | 12,000 | 1,000–100,000 |
 | Files a document carries | 20 | 1–200 |
 | A file's size | 16 MB | 1–100 MB, as large as the page uploads a file |
+| Changes proposed in one answer | 50 | 1–500 |
 
 ## Exporting and importing
 
@@ -170,3 +211,11 @@ The page's routes, all under `/store/` and for the page only:
 - `GET /store/documents/{id}/versions`, the latest first, and `POST
   /store/documents/{id}/restore` with `{"version": n}`.
 - `GET /store/document-types/{type}/export`, the zip.
+- `GET /store/proposals`, the proposals that wait, oldest first; `GET /store/proposals/{id}`, one
+  with the version it was made from (`before`) and the version in use now (`current_version`).
+- `POST /store/proposals/{id}/approve`, with `{}` or the document as edited
+  (`{"document": …, "files": […]}`): the proposal settled and the document saved. A clash with a
+  change made since is a 409 naming it; a proposal settled already is a 400.
+- `POST /store/proposals/{id}/reject`: the proposal settled.
+
+A proposal keeps its files until it is settled; the sweep of unused attachments knows them.

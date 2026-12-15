@@ -56,7 +56,8 @@ impl Store {
              AND NOT EXISTS (SELECT 1 FROM draft_attachments WHERE hash = ?1)
              AND NOT EXISTS (SELECT 1 FROM queued_attachments WHERE hash = ?1)
              AND NOT EXISTS (SELECT 1 FROM skill_files WHERE hash = ?1)
-             AND NOT EXISTS (SELECT 1 FROM document_files WHERE hash = ?1)",
+             AND NOT EXISTS (SELECT 1 FROM document_files WHERE hash = ?1)
+             AND NOT EXISTS (SELECT 1 FROM proposal_files WHERE hash = ?1)",
         )?;
         let mut enqueue =
             db.prepare("INSERT OR IGNORE INTO attachment_deletions (hash) VALUES (?1)")?;
@@ -78,7 +79,8 @@ impl Store {
                    AND NOT EXISTS (SELECT 1 FROM draft_attachments AS d WHERE d.hash = a.hash)
                    AND NOT EXISTS (SELECT 1 FROM queued_attachments AS q WHERE q.hash = a.hash)
                    AND NOT EXISTS (SELECT 1 FROM skill_files AS s WHERE s.hash = a.hash)
-                   AND NOT EXISTS (SELECT 1 FROM document_files AS f WHERE f.hash = a.hash)",
+                   AND NOT EXISTS (SELECT 1 FROM document_files AS f WHERE f.hash = a.hash)
+                   AND NOT EXISTS (SELECT 1 FROM proposal_files AS p WHERE p.hash = a.hash)",
             )?
             .query_map([], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;

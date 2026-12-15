@@ -643,14 +643,39 @@ async fn slot_kinds(
     Ok((info, kinds))
 }
 
-/// The picture in `conversation`'s scratch folder that a slot's value names by its path, as
-/// `/work/scratch/crop.png`: the path, a hash of its bytes, its type and its bytes. None for a
-/// value that isn't such a path; why it can't be given, for one that is.
+/// A picture in the chat's scratch folder that a slot's value names, as `/work/scratch/a.png`:
+/// how it is shown, its hash, type and bytes. None when the value isn't such a path.
 async fn scratch_picture(
     app: &Arc<App>,
     conversation: &str,
     given: &Value,
 ) -> Result<Option<(String, String, String, Vec<u8>)>, String> {
+    let Some((shown, bytes)) = scratch_file(app, conversation, given, None).await? else {
+        return Ok(None);
+    };
+    let mime = match image::guess_format(&bytes) {
+        Ok(image::ImageFormat::Png) => "image/png",
+        Ok(image::ImageFormat::Jpeg) => "image/jpeg",
+        Ok(image::ImageFormat::WebP) => "image/webp",
+        _ => {
+            return Err(format!(
+                "{shown} isn't a PNG, JPEG or WebP: save it as PNG with {RUN_TOOL} first."
+            ));
+        }
+    };
+    let hash = hex(&sha2::Sha256::digest(&bytes));
+    Ok(Some((shown, hash, mime.to_owned(), bytes)))
+}
+
+/// A file in the chat's scratch folder that `given` names, as `/work/scratch/notes/a.png`: how it
+/// is shown, and its bytes; an error when it is larger than `most` bytes. None when `given`
+/// isn't such a path.
+pub(super) async fn scratch_file(
+    app: &Arc<App>,
+    conversation: &str,
+    given: &Value,
+    most: Option<u64>,
+) -> Result<Option<(String, Vec<u8>)>, String> {
     let Some(text) = given.as_str().map(str::trim) else {
         return Ok(None);
     };
@@ -679,28 +704,29 @@ async fn scratch_picture(
         // a file of the folder's own: the sandbox sends back no links, but the folder is on disk
         let real = path.canonicalize().ok()?;
         let within = folder.canonicalize().is_ok_and(|f| real.starts_with(f));
-        (within && real.is_file()).then(|| std::fs::read(real).ok())?
+        if !within || !real.is_file() {
+            return None;
+        }
+        let size = real.metadata().ok()?.len();
+        if most.is_some_and(|most| size > most) {
+            return Some(Err(size));
+        }
+        std::fs::read(real).ok().map(Ok)
     })
     .await
     .map_err(|error| error.to_string())?;
-    let Some(bytes) = read else {
-        return Err(format!(
+    match read {
+        Some(Ok(bytes)) => Ok(Some((shown, bytes))),
+        Some(Err(size)) => Err(format!(
+            "{shown} is {} MB, more than the {} MB a file may be.",
+            size.div_ceil(1 << 20),
+            most.unwrap_or_default() >> 20
+        )),
+        None => Err(format!(
             "there is no {shown}: write it there with {RUN_TOOL} first, or check its name with a \
              run that lists /work/scratch."
-        ));
-    };
-    let mime = match image::guess_format(&bytes) {
-        Ok(image::ImageFormat::Png) => "image/png",
-        Ok(image::ImageFormat::Jpeg) => "image/jpeg",
-        Ok(image::ImageFormat::WebP) => "image/webp",
-        _ => {
-            return Err(format!(
-                "{shown} isn't a PNG, JPEG or WebP: save it as PNG with {RUN_TOOL} first."
-            ));
-        }
-    };
-    let hash = hex(&sha2::Sha256::digest(&bytes));
-    Ok(Some((shown, hash, mime.to_owned(), bytes)))
+        )),
+    }
 }
 
 /// Bytes as lowercase hexadecimal.
@@ -714,7 +740,10 @@ fn hex(bytes: &[u8]) -> String {
 
 /// The picture in the conversation a slot's value names: by its label ("picture 3f9a2c", or
 /// its start), or the file name of a picture a workflow made or code wrote.
-fn find_picture<'a>(pictures: &'a [Picture], given: &Value) -> Result<&'a Picture, String> {
+pub(super) fn find_picture<'a>(
+    pictures: &'a [Picture],
+    given: &Value,
+) -> Result<&'a Picture, String> {
     let labels = || {
         pictures
             .iter()

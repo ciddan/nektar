@@ -27,6 +27,19 @@ When you change a skill the conversation has loaded (its instructions, or its fi
 turn gives it to the model again, as if it had loaded it anew, saying it changed and to follow
 these instructions in place of the earlier ones. From then on its files are the new ones.
 
+## Documents a skill describes
+
+A skill can describe one type of [document](documents.md), in its **Documents it describes**
+field: `recipe`, `character_bible`. Its instructions then say how such a document is laid out
+and written. With the skill loaded, the model may propose documents of that type, for you to
+approve ([documents.md](documents.md#proposals)); the list of skills it is given says which
+type each describes. A type has one skill: a second is refused, and an imported skill whose type
+another skill has comes in without it.
+
+**Only when I choose it** keeps a skill from the model: it isn't in the list the model is
+given, nor can the model load it. You choose it for a message in the **+** menu, as any other.
+A skill for writing documents you'd rather the model touched only when asked is one.
+
 ## Files
 
 A skill can carry files: a list of names to choose from, a template, a ComfyUI workflow. Add
@@ -50,7 +63,9 @@ The download button in a skill's row in the library saves the skill as one zip f
 it: `image-prompts-skill.zip`. Edits still being saved go in first. The zip holds:
 
 - `skill.json`: the skill's id, name, description (`description`), instructions
-  (`instructions`) and last edit (`updated`, in milliseconds since 1970), and each file's name,
+  (`instructions`) and last edit (`updated`, in milliseconds since 1970), the type of document
+  it describes (`document_type`) and `"manual": true` when only you choose it, each only when
+  set, and each file's name,
   where it is in the zip (`path`), description, type (`mime`), size in bytes and SHA-256 hash.
   `"format": "nektar-skill"` and `"version": 1` say what it is, so an import can read it.
 - `files/`: the files the skill carries, as they were added, in its order. They aren't
