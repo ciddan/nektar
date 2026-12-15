@@ -1,6 +1,6 @@
 // Small things the browser tests do often.
 import { crc32, deflateSync } from 'node:zlib'
-import type { Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
 import { strToU8, zipSync } from 'fflate'
 
 export const TEXT_MODEL = 'qwen3:0.6b'
@@ -112,6 +112,16 @@ export async function send(page: Page, text: string) {
 }
 
 export const lastReply = (page: Page) => page.locator('.msg-asst').last()
+
+/** Opens a written reply's work (WorkPanel.svelte), which closes once the reply is written: its
+ * steps can be clicked then. */
+export async function openWork(reply: Locator) {
+  await expect(reply.locator('.msg-actions')).toBeVisible()
+  const work = reply.locator('details.work')
+  if (!(await work.evaluate((panel) => (panel as HTMLDetailsElement).open)))
+    await work.locator('summary.work__head').click()
+  await expect(work).toHaveAttribute('open', '')
+}
 
 /** Opens a saved conversation from the sidebar, and closes the sidebar again. */
 export async function openConversation(page: Page, title: string) {

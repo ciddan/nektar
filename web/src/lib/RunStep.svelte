@@ -21,6 +21,14 @@
           ? 'out of time'
           : `exit ${step.exit ?? '?'}`,
   )
+  /** why a failed run failed, in a line, beside how it ended: the sandbox's reason, or the last
+   * line of what the code wrote to its errors */
+  const why = $derived.by(() => {
+    if (step.state !== 'err') return ''
+    if (step.err) return step.err
+    const lines = (step.stderr ?? '').split('\n').filter((line) => line.trim())
+    return lines.at(-1)?.trim() ?? ''
+  })
 </script>
 
 <details class="run is-{step.state}">
@@ -38,6 +46,9 @@
     {/if}
     {#if step.files?.length}
       <small class="files">{step.files.length} {step.files.length === 1 ? 'file' : 'files'}</small>
+    {/if}
+    {#if why}
+      <span class="why-line" title={why}>{why}</span>
     {/if}
     <Icon name="chev" size="sm" />
   </summary>
@@ -101,6 +112,17 @@
   .run.is-err > summary small:not(.files) {
     color: var(--del);
     font-weight: 600;
+  }
+  /* the reason, in a line that gives way to the rest of the summary */
+  .why-line {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: color-mix(in srgb, var(--del) 75%, var(--ink-muted));
   }
   .files::before {
     content: '· ';

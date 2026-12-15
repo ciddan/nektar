@@ -5357,6 +5357,13 @@ async fn the_model_runs_code_on_the_attached_files_and_the_user_gets_what_it_wri
     let reply = finished_reply(&nektar, "chat", "r1").await;
     assert_eq!(reply["finish"], "stop", "{reply}");
     assert_eq!(reply["content"], "Hello there!");
+    // where the round of tool calls ended, for the page to draw the work in order: nothing
+    // written before the call, then its one step; the answer after
+    assert_eq!(
+        reply["rounds"],
+        json!([{"reasoning": 0, "content": 0, "steps": 1}])
+    );
+    assert!(reply["stats"]["took"].as_f64().unwrap() > 0.0, "{reply}");
 
     // the step, for the page
     let step = &reply["steps"][0];

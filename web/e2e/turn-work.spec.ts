@@ -1,0 +1,175 @@
+// A reply that took steps shows its work in a panel above its answer: each round in the order it
+// was done (what the model thought, what it said, the steps it took), open while the reply is
+// written and closed to its head once it is. A reply saved before rounds were kept shows its
+// work as one round, and all its text as the answer.
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { Locator } from '@playwright/test'
+import { podmanState } from './backend'
+import { expect, test } from './fixtures'
+import {
+  TEXT_MODEL,
+  VISION_MODEL,
+  chooseModel,
+  lastReply,
+  openConversation,
+  png,
+  seedConversations,
+  send,
+  storeRequest,
+} from './helpers'
+
+test.use({ podman: true })
+
+/** the stand-in podman's state, for the backend the `app` fixture started */
+const state = (name: string) => join(podmanState(test.info().outputPath('backend')), name)
+
+/** The reply's work, its rounds in order, and its answer under the panel. */
+function parts(reply: Locator) {
+  const work = reply.locator('details.work')
+  return {
+    work,
+    head: work.locator('summary.work__head'),
+    rounds: work.locator('.round'),
+    answer: reply.locator(':scope > .md'),
+  }
+}
+
+/** What the open panel's rounds hold, in order: their thoughts' labels, what they said, their
+ * steps' first lines. */
+async function expectRounds(reply: Locator) {
+  const { rounds } = parts(reply)
+  await expect(rounds).toHaveCount(3)
+  const first = rounds.nth(0)
+  await expect(first.locator('.thought summary')).toContainText('Thought')
+  await expect(first.locator('.said')).toHaveText('Let me crop it.')
+  await expect(first.locator('details.run summary')).toContainText('Ran a shell script')
+  await expect(first.locator('details.run')).toHaveClass(/is-err/)
+  await expect(first.locator('.why-line')).toHaveText('the crop went wrong')
+  const second = rounds.nth(1)
+  await expect(second.locator('.said')).toHaveText('Now let me look at it.')
+  await expect(second.locator('.wstep.view span').first()).toHaveText('Looked at crop.png')
+  // the thinking before the answer, a round of its own
+  const last = rounds.nth(2)
+  await expect(last.locator('.thought summary')).toContainText('Thought')
+  await expect(last.locator('.said, .steps')).toHaveCount(0)
+}
+
+test('the work shows in order in a panel while written, and closes above the answer', async ({
+  page,
+  app,
+  flm,
+}) => {
+  writeFileSync(state('image'), '')
+  await storeRequest(app, '/settings', 'PUT', { model: VISION_MODEL, advancedTools: true })
+  const crop = png(20, 10)
+  flm.runCall = {
+    language: 'bash',
+    code: `echo ${crop.toString('base64')} | base64 -d > out/crop.png\necho the crop went wrong >&2; exit 2`,
+  }
+  flm.viewCall = { path: '/work/out/crop.png' }
+  flm.thinkBeforeTools = 'Crop it first, then look.'
+  flm.sayBeforeTools = { run: 'Let me crop it.', view_image: 'Now let me look at it.' }
+  await page.goto(app)
+  await send(page, 'Crop it.')
+
+  // while written: open, saying what the model does now
+  const reply = lastReply(page)
+  const { work, head, answer } = parts(reply)
+  await expect(work).toHaveAttribute('open', '')
+  await expect(head).toContainText('Working')
+  await expect(work.locator('.work__now')).toBeVisible()
+  // the first round's text, said before its step, is in the panel and not the answer
+  await expect(work.locator('.round .said').first()).toHaveText('Let me crop it.')
+
+  // written: closed to its head, the answer alone under it
+  await expect(answer).toHaveText('Hello there!')
+  await expect(work).not.toHaveAttribute('open')
+  await expect(work.locator('.work__now')).toHaveCount(0)
+  await expect(head).toContainText(/Worked for \d+ s/)
+  await expect(head).toContainText('2 rounds')
+  await expect(head).toContainText('2 steps')
+  await expect(head.locator('.failed')).toHaveText('1 failed')
+  await expect(head.locator('.pips i')).toHaveCount(2)
+  await expect(head.locator('.pips i').first()).toHaveClass(/is-err/)
+
+  await head.click()
+  await expect(work).toHaveAttribute('open', '')
+  await expectRounds(reply)
+  // a thought opens to what the model thought
+  await parts(reply).rounds.nth(0).locator('.thought summary').click()
+  await expect(parts(reply).rounds.nth(0).locator('.thought__body')).toHaveText(
+    'Crop it first, then look.',
+  )
+
+  // through a reload, as saved: the rounds where they were
+  await page.reload()
+  await openConversation(page, 'Crop it.')
+  const saved = parts(lastReply(page))
+  await expect(saved.answer).toHaveText('Hello there!')
+  await expect(saved.work).not.toHaveAttribute('open')
+  await saved.head.click()
+  await expectRounds(lastReply(page))
+
+  // an edited reply's text is its answer alone: its rounds were where the old text was
+  await lastReply(page).hover()
+  await page.getByTitle('Edit the reply').click()
+  await page.locator('.msg-asst textarea').fill('Cropped, and it looks right.')
+  await page.getByRole('button', { name: 'Save' }).click()
+  await expect(saved.answer).toHaveText('Cropped, and it looks right.')
+  await page.reload()
+  await openConversation(page, 'Crop it.')
+  await expect(parts(lastReply(page)).answer).toHaveText('Cropped, and it looks right.')
+  await expect(parts(lastReply(page)).head).toContainText('2 steps')
+})
+
+test('a reply saved before rounds were kept shows its work as one round, its text as the answer', async ({
+  page,
+  app,
+}) => {
+  await seedConversations(app, [
+    {
+      id: 'old',
+      title: 'Old turn',
+      created: 1,
+      messages: [
+        { role: 'user', content: 'Count the files.' },
+        {
+          role: 'assistant',
+          reasoning: 'List them first.\n\nThen count.',
+          content: 'Let me list them.\n\nThere are 3 files.',
+          steps: [
+            { kind: 'run', language: 'bash', code: 'ls', state: 'ok', exit: 0, stdout: 'a b c' },
+            { kind: 'run', language: 'bash', code: 'ls | wc -l', state: 'ok', exit: 0 },
+          ],
+          finish: 'stop',
+        },
+      ],
+    },
+  ])
+  await page.goto(app)
+  await openConversation(page, 'Old turn')
+
+  const { work, head, rounds, answer } = parts(lastReply(page))
+  await expect(answer).toContainText('Let me list them.')
+  await expect(answer).toContainText('There are 3 files.')
+  await expect(work).not.toHaveAttribute('open')
+  await expect(head).toContainText('2 steps')
+  await expect(head).not.toContainText('rounds')
+  await expect(head).not.toContainText('Worked for')
+  await head.click()
+  await expect(rounds).toHaveCount(1)
+  await expect(rounds.locator('.thought summary')).toContainText('Thought')
+  await expect(rounds.locator('details.run')).toHaveCount(2)
+  await expect(rounds.locator('.said')).toHaveCount(0)
+})
+
+test('a reply without steps keeps its reasoning block, and no panel', async ({ page, app }) => {
+  await chooseModel(app, TEXT_MODEL)
+  await page.goto(app)
+  await send(page, 'Hello')
+  const reply = lastReply(page)
+  await expect(reply.locator(':scope > .md')).toHaveText('Hello there!')
+  await expect(reply.locator('details.thinking')).toHaveCount(1)
+  await expect(reply.locator('details.work')).toHaveCount(0)
+})

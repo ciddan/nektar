@@ -1,0 +1,311 @@
+<script lang="ts">
+  // One step of a reply: what the model did on the way to its answer, as a line that says how it
+  // went (a run, a picture made, a page read, a file downloaded). WorkPanel.svelte lists them.
+  import { chat } from './chat.svelte'
+  import type { DownloadStep, Msg, Step, StoredFile } from './convs.svelte'
+  import { saveOriginal } from './export'
+  import Icon from './Icon.svelte'
+  import ImageStep from './ImageStep.svelte'
+  import InstallStep from './InstallStep.svelte'
+  import Lightbox from './Lightbox.svelte'
+  import MapStep from './MapStep.svelte'
+  import RunStep from './RunStep.svelte'
+  import { storedPreview } from './stored-image'
+  import { byteSize, host, nf, webUrl } from './util'
+
+  let {
+    step,
+    at,
+    reply,
+    live,
+  }: {
+    step: Step
+    /** its place among the reply's steps */
+    at: number
+    reply: Msg
+    /** the reply is being written */
+    live: boolean
+  } = $props()
+
+  /** a picture the model looked at, shown large: its hash */
+  let viewed = $state<string | null>(null)
+  let viewedAt = $state(0)
+
+  /** The file a download step kept, to save, as the reply's files have it: none until it is
+      kept, or once it's deleted. */
+  function downloaded(download: DownloadStep): StoredFile | null {
+    if (download.state !== 'ok' || !download.hash) return null
+    const files = reply.files ?? []
+    return (
+      files.find((f) => f.hash === download.hash && f.name === download.name) ??
+      files.find((f) => f.hash === download.hash) ??
+      null
+    )
+  }
+
+  /** A path's last part, to name the file: /work/out/crop.png -> crop.png */
+  const fileName = (path: string) => path.split('/').filter(Boolean).at(-1) ?? path
+
+  /** A picture's width and height, as a step says them: 2000×100 */
+  const pixels = ([width, height]: [number, number]) => `${width}×${height}`
+
+  /** A link's last part, to name what it leads to: example.com/maps/kalmar.png -> kalmar.png */
+  function lastPart(url: string) {
+    try {
+      const parts = new URL(url).pathname.split('/').filter(Boolean)
+      return decodeURIComponent(parts.at(-1) ?? '') || host(url) || url
+    } catch {
+      return url
+    }
+  }
+</script>
+
+{#if step.kind === 'run'}
+  <RunStep {step} />
+{:else if step.kind === 'image'}
+  <ImageStep
+    {step}
+    reply={reply.id}
+    {at}
+    {live}
+    preview={chat.preview?.reply === reply.id && chat.preview.step === at ? chat.preview.src : undefined}
+  />
+{:else if step.kind === 'clone'}
+  <!-- a git repository the server cloned for the code: where it is, once it is -->
+  <div class="wstep is-{step.state}" title={step.path && (step.commit ? `${step.path}, at ${step.commit}` : step.path)}>
+    <Icon name="download" size="sm" />
+    <span>
+      {step.state === 'run'
+        ? 'Clones'
+        : step.state === 'err'
+          ? "Couldn't clone"
+          : step.state === 'stopped'
+            ? 'Stopped cloning'
+            : 'Cloned'}
+      <b>{step.repo}</b>{step.ref ? ` (${step.ref})` : ''}
+    </span>
+    <small>
+      {#if step.state === 'run'}<span class="dots"><i></i><i></i><i></i></span>
+      {:else if step.state === 'err'}{step.err}
+      {:else if step.state === 'stopped'}stopped by you
+      {:else if !step.commit}empty, no commits
+      {:else}at {step.commit.slice(0, 7)}, {byteSize(step.size ?? 0)}{/if}
+    </small>
+  </div>
+{:else if step.kind === 'install'}
+  <InstallStep {step} />
+{:else if step.kind === 'map'}
+  <MapStep {step} />
+{:else if step.kind === 'download'}
+  <!-- a file the server downloaded for the code: its name saves it, its site opens the
+       link it came from (and, on hover, the one asked for, when a redirect led elsewhere) -->
+  {@const from = step.finalUrl ?? step.url}
+  {@const kept = downloaded(step)}
+  <div class="wstep download is-{step.state}">
+    <Icon name="download" size="sm" />
+    <span>
+      {step.state === 'run'
+        ? 'Downloads'
+        : step.state === 'err'
+          ? "Couldn't download"
+          : step.state === 'stopped'
+            ? 'Stopped downloading'
+            : 'Downloaded'}
+      {#if kept}
+        <button class="filelink" title="Save {kept.name}" onclick={() => saveOriginal(kept)}>{kept.name}</button>
+      {:else}
+        <b title={step.state === 'ok' ? 'Deleted since' : undefined}>{step.name ?? lastPart(step.url)}</b>
+      {/if}
+      {#if host(from)}
+        from <a
+          href={webUrl(from)}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={from === step.url ? from : `${from}\n(asked for ${step.url})`}>{host(from)}</a
+        >
+      {/if}
+    </span>
+    <small>
+      {#if step.state === 'run'}<span class="dots"><i></i><i></i><i></i></span>
+      {:else if step.state === 'err'}{step.err}
+      {:else if step.state === 'stopped'}stopped by you
+      {:else}{step.mime}, {byteSize(step.size ?? 0)}{/if}
+    </small>
+  </div>
+{:else if step.kind === 'compact'}
+  <!-- room made in the context between rounds: cleared results stay in the steps above -->
+  <div class="wstep is-{step.state}">
+    <Icon name="layers" size="sm" />
+    <span>
+      {#if step.how === 'cleared'}
+        Cleared <b>{step.results} older tool {step.results === 1 ? 'result' : 'results'}</b>
+      {:else}
+        {step.state === 'run'
+          ? 'Summarizes'
+          : step.state === 'err'
+            ? "Couldn't summarize"
+            : step.state === 'stopped'
+              ? 'Stopped summarizing'
+              : 'Summarized'}
+        <b>the earlier messages</b>
+      {/if}
+    </span>
+    <small>
+      {#if step.state === 'run'}<span class="dots"><i></i><i></i><i></i></span>
+      {:else if step.state === 'err'}{step.err}
+      {:else if step.state === 'stopped'}stopped by you
+      {:else}to make room in the context{/if}
+    </small>
+  </div>
+{:else if step.kind === 'view'}
+  <!-- a picture in the sandbox the model looked at, for itself: not one of the reply's
+       pictures, so it shows here alone, small, and larger on a click -->
+  <div class="wstep view is-{step.state}" title="{step.path}: shown to the model alone">
+    {#if step.hash}
+      {@const hash = step.hash}
+      <button class="viewed" title="Show what the model saw" onclick={() => (viewed = hash)}
+        ><img use:storedPreview={hash} alt="" /></button
+      >
+    {:else}
+      <Icon name="image" size="sm" />
+    {/if}
+    <span>
+      {step.state === 'run'
+        ? 'Looks at'
+        : step.state === 'err'
+          ? "Couldn't look at"
+          : step.state === 'stopped'
+            ? 'Stopped looking at'
+            : 'Looked at'}
+      <b>{fileName(step.path) || 'a picture'}</b>
+    </span>
+    <small>
+      {#if step.state === 'run'}<span class="dots"><i></i><i></i><i></i></span>
+      {:else if step.state === 'err'}{step.err}
+      {:else if step.state === 'stopped'}stopped by you
+      {:else if step.size && step.shown}{pixels(step.size)}, seen at {pixels(step.shown)}
+      {:else if step.size}{pixels(step.size)}{/if}
+    </small>
+  </div>
+{:else if step.kind === 'read'}
+  <div class="wstep is-{step.state}">
+    <Icon name="file" size="sm" />
+    <span>Reads <b>{step.file}</b> from {step.skill}</span>
+    <small>{step.state === 'err' ? step.err : nf(step.chars ?? 0) + ' characters'}</small>
+  </div>
+{:else if step.kind === 'open' && step.mime}
+  <!-- a file opened that isn't text: not read, only told what it is -->
+  <div class="wstep is-{step.state}">
+    <Icon name="file" size="sm" />
+    <span>Opens <b title={step.url}>{lastPart(step.url)}</b>, a file</span>
+    <small>{step.mime}, {step.size == null ? 'size unknown' : byteSize(step.size)}</small>
+  </div>
+{:else}
+  <div class="wstep is-{step.state}">
+    <Icon name={step.kind === 'open' ? 'link' : 'search'} size="sm" />
+    <span>
+      {step.kind === 'open' ? 'Reads' : 'Searches'}
+      <b>{step.kind === 'open' ? step.title || host(step.url) || step.url : step.q}</b>
+    </span>
+    <small>
+      {#if step.state === 'run'}<span class="dots"><i></i><i></i><i></i></span>
+      {:else if step.state === 'err'}{step.err}
+      {:else if step.state === 'stopped'}stopped by you
+      {:else if step.kind === 'search'}{step.results.length} results
+      {:else}[{step.results[0]}]{/if}
+    </small>
+  </div>
+{/if}
+
+{#if viewed !== null}
+  <Lightbox images={[viewed]} bind:index={viewedAt} onclose={() => (viewed = null)} />
+{/if}
+
+<style>
+  /* a step that is a line: an icon, what it did, and how it went at the end */
+  .wstep {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--ink-muted);
+    min-width: 0;
+  }
+  .wstep span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .wstep b {
+    color: var(--ink-soft);
+    font-weight: 600;
+  }
+  .wstep small {
+    margin-left: auto;
+    flex: none;
+    font-size: 11.5px;
+  }
+  /* a failed step keeps its query, and says why on the line below, as long as it takes */
+  .wstep.is-err {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  /* beside its icon, however narrow: the reason takes the next line */
+  .wstep.is-err span {
+    flex: 1 1 0;
+  }
+  .wstep.is-err small {
+    flex: 1 1 100%;
+    margin-left: 24px; /* under the query, past the icon and the gap */
+    color: var(--del);
+  }
+  /* a downloaded file's name, which saves it, and the site it came from */
+  .wstep.download a,
+  .filelink {
+    color: var(--ink-soft);
+    font-weight: 600;
+  }
+  .wstep.download a {
+    text-decoration: none;
+  }
+  .wstep.download a:hover {
+    text-decoration: underline;
+  }
+  .filelink {
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+    text-decoration: underline;
+    text-decoration-color: var(--line);
+    text-underline-offset: 2px;
+  }
+  .filelink:hover {
+    text-decoration-color: currentColor;
+  }
+  /* what the model looked at, in place of the step's icon */
+  .viewed {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    overflow: hidden;
+    background: var(--surface);
+    cursor: zoom-in;
+  }
+  .viewed:hover,
+  .viewed:focus-visible {
+    border-color: var(--accent);
+  }
+  .viewed img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+</style>

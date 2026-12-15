@@ -6,6 +6,7 @@
   import type { Msg } from './convs.svelte'
   import DeletedFiles from './DeletedFiles.svelte'
   import Icon from './Icon.svelte'
+  import { showInPage } from './reveal'
   import { storedImage } from './stored-image'
 
   let {
@@ -39,7 +40,7 @@
 
   function goTo() {
     const at = document.getElementById(`step-${note.about}-${note.step}`)
-    at?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    if (at) void showInPage(at)
   }
 </script>
 

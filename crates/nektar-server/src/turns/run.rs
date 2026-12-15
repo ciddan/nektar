@@ -578,6 +578,7 @@ async fn write_rounds(
             let at = push_message(body, shown) - request.start;
             room.rounds.pictures(at);
         }
+        reply.end_round();
         if !reply.content().is_empty() && !reply.content().ends_with('\n') {
             reply.add_content("\n\n");
         }
@@ -911,6 +912,7 @@ fn stats(last: &Round, clock: &Clock, out_total: Option<u64>, from: usize) -> Va
         "pps": pps,
         "tps": tps,
         "from": from,
+        "took": (done - clock.start).as_secs_f64(),
     })
 }
 
