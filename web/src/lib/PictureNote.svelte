@@ -6,9 +6,8 @@
   import type { Msg } from './convs.svelte'
   import DeletedFiles from './DeletedFiles.svelte'
   import Icon from './Icon.svelte'
-  import { openStep } from './reveal'
+  import { goToStep } from './reveal'
   import { storedImage } from './stored-image'
-  import { scrollToMessage } from './thread-window.svelte'
 
   let {
     note,
@@ -40,9 +39,7 @@
   const why = $derived(note.state === 'err' && step?.kind === 'image' ? step.err : undefined)
 
   function goTo() {
-    const about = note.about
-    if (!about) return
-    void scrollToMessage(about, () => (note.step === undefined ? null : openStep(about, note.step)))
+    if (note.about && note.step !== undefined) void goToStep(note.about, note.step)
   }
 </script>
 
