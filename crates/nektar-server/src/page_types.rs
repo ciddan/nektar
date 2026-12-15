@@ -24,8 +24,8 @@ use crate::store::{FileChat, FileOrigin, KeptFile, Role};
 use crate::supervisor::ServeState;
 use crate::turns::context::{COMPACT_AT, Use};
 use crate::turns::steps::{
-    CloneStep, CompactStep, Compaction, DownloadStep, ImageStep, InstallStep, PageLink, ReadStep,
-    RunStep, State, Step, WebKind, WebStep,
+    CloneStep, CompactStep, Compaction, DownloadStep, ImageStep, InstallStep, MapPlace, MapStep,
+    PageLink, ReadStep, RunStep, State, Step, WebKind, WebStep,
 };
 use crate::turns::{End, Kind, Phase, TurnEvent};
 use crate::{flm_serve, hf, llama_serve, pulls, reasoning, remote, sandbox};
@@ -64,6 +64,8 @@ fn declarations() -> String {
         declaration::<DownloadStep>(config),
         declaration::<ReadStep>(config),
         declaration::<ImageStep>(config),
+        declaration::<MapPlace>(config),
+        declaration::<MapStep>(config),
         declaration::<Compaction>(config),
         declaration::<CompactStep>(config),
         declaration::<Step>(config),

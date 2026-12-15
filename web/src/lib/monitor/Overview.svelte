@@ -61,6 +61,8 @@
     // the model writes its calls' arguments
     calling: 'writing',
     searching: 'searching',
+    // places looked up for a map, on the web
+    locating: 'searching',
     running: 'running',
     // the sandbox's work too: a repository cloned for the code, packages installed and files
     // downloaded for it

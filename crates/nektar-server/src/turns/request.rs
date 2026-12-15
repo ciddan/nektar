@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
+use super::steps::MapPlace;
 use super::tools::Offered;
 use crate::store::{Message, Role, Skill};
 use crate::web::markdown_link;
@@ -520,6 +521,7 @@ pub fn api_messages(
             // runs after
             // the searches and pages first, as what they found leads to the rest
             let mut exchange = web_exchange(m, &(first + k).to_string());
+            exchange.extend(map_exchange(m, &(first + k).to_string()));
             exchange.extend(clone_exchange(m, &(first + k).to_string(), in_paths));
             exchange.extend(install_exchange(m, &(first + k).to_string(), in_paths));
             exchange.extend(download_exchange(m, &(first + k).to_string(), in_paths));
@@ -1555,11 +1557,137 @@ pub fn web_tools(offered: Offered) -> [Value; 2] {
     ]
 }
 
+pub const MAP_TOOL: &str = "show_map";
+
+/// The tool that shows places on a map in the reply: offered with web search, as it looks the
+/// places up on the web and the page fetches the map from it. Data drawn on a map is for code
+/// to draw, when that's `offered`.
+pub fn map_tool(offered: Offered) -> Value {
+    let data = if offered.code {
+        format!(
+            " It's for where things are, not for data: a chart over a region is for code to draw \
+             (run, with the data fetched by {DOWNLOAD_TOOL})."
+        )
+    } else {
+        " It's for where things are, not for data.".to_owned()
+    };
+    let description = format!(
+        "Show places on an interactive map in your reply, each with a card: its name, what it \
+         is, a picture and a line from Wikipedia. The server looks the places up (OpenStreetMap) \
+         and tells you what it found and where; a place it can't find isn't shown, so don't \
+         guess one. Use it when the user asks where a place is, or to see places on a map, \
+         rather than describing it or drawing a map. At most {} places on a map, {} maps in \
+         one answer.{data}",
+        super::tools::MOST_PLACES,
+        super::tools::MAPS,
+    );
+    json!({
+        "type": "function",
+        "function": {
+            "name": MAP_TOOL,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "places": {
+                        "type": "array",
+                        "description": "the places, each a name to look up, as specific as it takes (\"Kalmar slott, Kalmar\"), or an object with lat and lon for a point you were given; either may have a label",
+                        "items": {
+                            "anyOf": [
+                                {"type": "string"},
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "name": {"type": "string"},
+                                        "lat": {"type": "number"},
+                                        "lon": {"type": "number"},
+                                        "label": {"type": "string", "description": "what the map calls it, in place of its name"},
+                                    },
+                                },
+                            ],
+                        },
+                    },
+                    "language": {"type": "string", "description": "the language of the user's question, as a code (en, sv, de): the cards are in it where Wikipedia has it"},
+                    "zoom": {"type": "number", "description": "how close to show a single place, 1 (the world) to 18 (a street); by default, the whole of it"},
+                },
+                "required": ["places"],
+            },
+        },
+    })
+}
+
+/// The maps a reply showed (its `map` steps, those that ended), as the call was made and a note
+/// of what it showed, as the conversation's later turns send them again: what was found where,
+/// and what wasn't.
+fn earlier_maps(m: &Message) -> Vec<(Value, String)> {
+    list(m, "steps")
+        .iter()
+        .filter(|s| s["kind"] == "map" && s["state"] != "run")
+        .map(|s| {
+            let asked: Vec<&str> = s["asked"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let missing: Vec<&str> = s["missing"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let places: Vec<String> = s["places"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| serde_json::from_value::<MapPlace>(p.clone()).ok())
+                .map(|p| format!("- {}", super::tools::place_line(&p)))
+                .collect();
+            let note = if s["state"] == "stopped" {
+                STOPPED.to_owned()
+            } else if places.is_empty() {
+                format!(
+                    "Error: {}. No map was shown.",
+                    s["err"].as_str().unwrap_or("not found")
+                )
+            } else {
+                let mut note = format!("Showed a map then of:\n{}", places.join("\n"));
+                if !missing.is_empty() {
+                    note.push_str(&format!("\nNot found: {}.", missing.join(", ")));
+                }
+                note
+            };
+            (json!({"places": asked}), note)
+        })
+        .collect()
+}
+
+/// The maps of a reply, each a call and its result, as later turns send them; `key` names the
+/// calls.
+pub fn map_exchange(m: &Message, key: &str) -> Vec<Value> {
+    earlier_maps(m)
+        .into_iter()
+        .enumerate()
+        .flat_map(|(i, (args, note))| {
+            let id = format!("call_map_{key}_{i}");
+            let call = json!({
+                "id": id, "type": "function",
+                "function": {"name": MAP_TOOL, "arguments": args.to_string()},
+            });
+            [
+                json!({"role": "assistant", "content": "", "tool_calls": [call]}),
+                json!({"role": "tool", "tool_call_id": id, "name": MAP_TOOL, "content": note}),
+            ]
+        })
+        .collect()
+}
+
 /// What the model is told of web search, with today's date, as "Thursday, December 10, 2026".
 pub fn web_system(today: &str) -> String {
     format!(
-        "Today is {today}. You have two tools: search (a web search) and open (reads a page). Your memory is old and can be wrong: for people, projects, companies, products, numbers, dates, news or any fact worth checking, call search before answering, with a query you choose. Do not search for greetings, questions about yourself, calculations, creative writing or general explanations. \
+        "Today is {today}. You have three tools: search (a web search), open (reads a page) and {MAP_TOOL} (shows places on a map in your reply). Your memory is old and can be wrong: for people, projects, companies, products, numbers, dates, news or any fact worth checking, call search before answering, with a query you choose. Do not search for greetings, questions about yourself, calculations, creative writing or general explanations. \
          Cite a source by its number in square brackets, for example [1], only if that number is among the results you received; with no results write no numbers. \
+         When the user asks where a place is, or to see places on a map, call {MAP_TOOL}: don't draw a map, or make one with code, to show where something is. \
          Always answer in the language of the user's last message, whatever language the search results are in."
     )
 }

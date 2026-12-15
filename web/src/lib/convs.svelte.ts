@@ -57,6 +57,8 @@ export type {
   DownloadStep,
   ImageStep,
   InstallStep,
+  MapPlace,
+  MapStep,
   ReadStep,
   RunStep,
   Step,

@@ -74,6 +74,7 @@ use tokio::task::JoinHandle;
 
 pub use catalog::{BUILTIN_MODEL_LIST, FlmPaths, default_model_lists, default_models_dirs};
 pub use fetch::Registries;
+pub use web::MapServices;
 
 pub struct Config {
     /// 0 takes a free port
@@ -160,6 +161,9 @@ pub struct Config {
     /// that keeps them to public addresses, each at an address of its own: the tests' stand-in
     /// web servers. Nothing else sets it.
     pub web_resolve: Vec<(String, std::net::SocketAddr)>,
+    /// the geocoders and Wikipedia, which the map tool asks: the public ones, unless the tests
+    /// name their stand-ins
+    pub map_services: MapServices,
 }
 
 /// FLM's address when nothing names another.
@@ -309,6 +313,7 @@ impl Config {
             registry_ca: var("NEKTAR_REGISTRY_CA").map(PathBuf::from),
             builtin_skills: var("NEKTAR_BUILTIN_SKILLS").is_none_or(|on| on.trim() != "0"),
             web_resolve: Vec::new(),
+            map_services: MapServices::default(),
         })
     }
 }
@@ -435,6 +440,8 @@ pub struct App {
     repos: repos::Repos,
     /// the packages installed for that code, each conversation's
     packages: packages::Packages,
+    /// when Nominatim was last asked where a place is, to ask it at most once a second
+    geocoded: tokio::sync::Mutex<Option<std::time::Instant>>,
 }
 
 impl App {
@@ -655,6 +662,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
             config.git_ca.clone(),
         ),
         packages: packages(&config),
+        geocoded: tokio::sync::Mutex::new(None),
         port: addr.port(),
         config,
     });

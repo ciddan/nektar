@@ -48,6 +48,8 @@ export type Phase =
   /** writing calls to its tools */
   | 'calling'
   | 'searching'
+  /** looking places up for a map */
+  | 'locating'
   | 'running'
   | 'cloning'
   | 'installing'

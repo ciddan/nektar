@@ -1,13 +1,15 @@
 //! The tools a turn's answer may call between rounds: web search (web.rs), the skills'
 //! instructions and files (skills.rs), their ComfyUI workflows (image.rs) and the LoRAs those
 //! may take (loras.rs), code in the sandbox (code.rs), the git repositories it reads (repo.rs),
-//! the packages it imports (install.rs) and the files it downloads (download.rs). [`Tools`] holds which of them an answer has, and what they have done in it so far.
+//! the packages it imports (install.rs) and the files it downloads (download.rs), and the maps
+//! that show where places are (map.rs). [`Tools`] holds which of them an answer has, and what they have done in it so far.
 
 mod code;
 mod download;
 mod image;
 mod install;
 mod loras;
+mod map;
 mod nodes;
 mod repo;
 mod skills;
@@ -24,16 +26,17 @@ pub use self::code::{Attached, CodeLimits, Sandboxed};
 pub use self::download::DownloadLimits;
 use self::image::{IMAGE_CALLS, ImageRuns};
 use self::install::INSTALLS;
+pub(crate) use self::map::{MAPS, MOST_PLACES, place_line};
 use self::repo::CLONES;
 use self::web::WEB_ROUNDS;
 use super::answer::{Stopped, stopped};
 use super::reply::Reply;
 use super::request::{
-    CLONE_TOOL, DOWNLOAD_TOOL, IMAGE_TOOL, INSTALL_TOOL, InPaths, LORAS_TOOL, NODES_TOOL, RUN_TOOL,
-    SKILL_FILE_TOOL, SKILL_TOOL, UsedSkill, WORKFLOW_FOR_IMAGES, branch_pictures,
+    CLONE_TOOL, DOWNLOAD_TOOL, IMAGE_TOOL, INSTALL_TOOL, InPaths, LORAS_TOOL, MAP_TOOL, NODES_TOOL,
+    RUN_TOOL, SKILL_FILE_TOOL, SKILL_TOOL, UsedSkill, WORKFLOW_FOR_IMAGES, branch_pictures,
     changed_skill_exchange, clone_tool, download_tool, image_tool, install_tool, load_skill,
-    loras_tool, nodes_tool, run_system, run_tool, skill_exchange, skill_file_tool, skill_tool,
-    skills_in, skills_system, today, used_skill, web_system, web_tools,
+    loras_tool, map_tool, nodes_tool, run_system, run_tool, skill_exchange, skill_file_tool,
+    skill_tool, skills_in, skills_system, today, used_skill, web_system, web_tools,
 };
 use super::{Phase, TurnSettings};
 use crate::App;
@@ -92,6 +95,8 @@ pub(super) struct Tools {
     workflows: bool,
     /// the rounds that searched the web or opened pages
     searches: usize,
+    /// the maps shown
+    maps: usize,
     /// the pictures made in this round
     made: Vec<String>,
     /// the most a repository cloned may take, in MB, as the clone tool says
@@ -153,6 +158,7 @@ impl Tools {
             files: false,
             workflows: false,
             searches: 0,
+            maps: 0,
             made: Vec::new(),
             most_mb: app.repos.most_mb(),
             most_packages: app.packages.most(),
@@ -283,6 +289,7 @@ impl Tools {
         let offered = self.offered();
         if self.web {
             tools.extend(web_tools(offered));
+            tools.push(map_tool(offered));
         }
         if !self.skills.is_empty() {
             tools.push(skill_tool(&self.skills));
@@ -324,7 +331,8 @@ impl Tools {
             0
         };
         let nodes = if self.nodes() { NODE_ROUNDS } else { 0 };
-        MAX_ROUNDS + runs + images + nodes
+        let maps = if self.web { MAPS } else { 0 };
+        MAX_ROUNDS + runs + images + nodes + maps
     }
 
     /// Answers a call of the model's: what it is given back. A tool that takes its time ends
@@ -417,6 +425,7 @@ impl Tools {
                 };
                 downloaded.ok_or_else(|| stop_step(reply, &["download"]))
             }
+            (MAP_TOOL, _, _) if self.web => self.show_map(app, call, reply, stop).await,
             (name, _, _) if !self.web || !searching_tool(name) => {
                 Ok(format!("There is no tool named {name}."))
             }
@@ -437,6 +446,27 @@ impl Tools {
                     .to_owned(),
             ),
         }
+    }
+
+    /// Shows the places a call names on a map, while the answer has a map left.
+    async fn show_map(
+        &mut self,
+        app: &Arc<App>,
+        call: &Call,
+        reply: &mut Reply,
+        stop: &mut watch::Receiver<bool>,
+    ) -> Result<String, Stopped> {
+        if self.maps >= MAPS {
+            return Ok("Map limit reached for this answer: answer with the maps shown.".to_owned());
+        }
+        self.maps += 1;
+        reply.phase(Phase::Locating);
+        let left = MAPS - self.maps;
+        let shown = tokio::select! {
+            answer = map::show_map(app, call, reply, left) => Some(answer),
+            _ = stopped(stop) => None,
+        };
+        shown.ok_or_else(|| stop_step(reply, &["map"]))
     }
 
     /// Ends a round whose `calls` were answered: a round that searched counts against the
@@ -466,7 +496,8 @@ fn stop_step(reply: &mut Reply, kinds: &[&str]) -> Stopped {
     Stopped::ByUser
 }
 
-/// Whether a tool is one of web search's: any but the skills', the sandbox's and the pictures'.
+/// Whether a tool is one of web search's that searches or reads pages: any but the skills', the
+/// sandbox's, the pictures' and the map's.
 fn searching_tool(name: &str) -> bool {
     ![
         SKILL_TOOL,
@@ -478,6 +509,7 @@ fn searching_tool(name: &str) -> bool {
         IMAGE_TOOL,
         LORAS_TOOL,
         NODES_TOOL,
+        MAP_TOOL,
     ]
     .contains(&name)
 }

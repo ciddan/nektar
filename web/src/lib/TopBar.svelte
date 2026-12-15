@@ -47,6 +47,7 @@
     writing: { s: 'gen', text: 'Writing' },
     calling: { s: 'gen', text: 'Writing tool calls' },
     searching: { s: 'tool', text: 'Searching the web' },
+    locating: { s: 'tool', text: 'Finding places' },
     running: { s: 'tool', text: 'Running code' },
     cloning: { s: 'tool', text: 'Cloning a repository' },
     installing: { s: 'tool', text: 'Installing packages' },

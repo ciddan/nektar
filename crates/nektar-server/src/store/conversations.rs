@@ -128,6 +128,22 @@ pub(super) fn attachments_of(body: &Map<String, Value>) -> Result<Vec<&str>> {
         .collect()
 }
 
+/// The pictures a reply's maps keep for their cards (its `map` steps' places), which the message
+/// names as long as the store has them: a chat imported without them shows its cards without
+/// pictures.
+pub(super) fn map_pictures_of(body: &Map<String, Value>) -> Vec<&str> {
+    body.get("steps")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|step| step.get("kind").and_then(Value::as_str) == Some("map"))
+        .filter_map(|step| step.get("places")?.as_array())
+        .flatten()
+        .filter_map(|place| place.get("picture")?.as_str())
+        .filter(|hash| valid_hash(hash))
+        .collect()
+}
+
 /// The branch from the first message to `leaf`, taken out of `messages`. Without a leaf that is
 /// one of them: the branch to the newest message.
 pub fn branch(messages: &mut Vec<Message>, leaf: Option<&str>) -> Vec<Message> {
@@ -571,6 +587,7 @@ impl Store {
         body.remove("thinkOpen");
         let mut files = attachments_of(&body)?;
         files.extend(skill_files_of(&body));
+        files.extend(map_pictures_of(&body));
         files.sort_unstable();
         files.dedup();
         let count = tx.execute(
@@ -720,7 +737,10 @@ impl Store {
                 params![id, message.id, hash],
             )?;
         }
-        for hash in skill_files_of(&message.body) {
+        for hash in skill_files_of(&message.body)
+            .into_iter()
+            .chain(map_pictures_of(&message.body))
+        {
             if Self::has_attachment(tx, hash)? {
                 tx.execute(
                     "INSERT OR IGNORE INTO message_attachments (conversation_id, message_id, hash)

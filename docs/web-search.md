@@ -78,6 +78,36 @@ and a 1.5 kB one made the reader take 256 MB of memory. So `open` says what a PD
 reads it from `/work/in` after `download_file`, in a container whose time and memory are
 bounded.
 
+## Maps
+
+With web search on, the model also has `show_map`: asked where a place is, it names the places
+(up to 10 on a map, 3 maps in an answer), and the reply shows them on a map the user can move
+around in, with a card for each: its name, what it is, where, a picture and a few lines from
+Wikipedia. The model is told what was found and where, so its text agrees with the map. Maps
+that show data, a chart over a region, are for code to draw.
+
+**The server looks the places up.** It asks [Nominatim](https://nominatim.org), OpenStreetMap's
+geocoder, once a place and at most once a second, as Nominatim's policy asks; when Nominatim
+fails (not when it finds nothing) it asks [Photon](https://photon.komoot.io). A place neither
+finds is named as not found, never guessed; with none found there's no map, and the step says
+so. The card's lines and picture come from the Wikipedia article OpenStreetMap tags the place
+with (Wikipedia's page summary), in the language of the user's question when the article has
+one in it, else in the place's own. The picture is kept with the chat's files, so the card
+still shows offline; the reply's step keeps the rest (the places, where they are, their cards),
+and opening the chat again draws the same map without asking anything again. Later answers are
+told what each map showed.
+
+**The page draws the map** with [MapLibre GL](https://maplibre.org), loaded only when a reply
+has a map. The tiles are [OpenFreeMap](https://openfreemap.org)'s vector tiles, fetched by the
+page itself from `tiles.openfreemap.org` (no key, no account), in OpenFreeMap's `positron` style
+coloured to the app's theme. In a reply, the map leaves the mouse wheel and one finger to the
+chat's scrolling: Ctrl and the wheel, or two fingers, move it. Its full-size button gives it the
+window. The attribution OpenStreetMap's licence asks for is on every map.
+
+So a map tells these services what was asked: Nominatim, Photon and Wikipedia see the server's
+address and the places' names, and OpenFreeMap sees the page's address and the part of the world
+shown. No Google service is asked.
+
 ## Who Nektar says it is
 
 Two identities, for two kinds of request:
@@ -87,10 +117,11 @@ Two identities, for two kinds of request:
   caller's User-Agent only in its limiter, which Nektar's settings turn off. It reaches only
   DuckDuckGo, when Nektar asks it directly, and that is left alone: search engines get nothing
   from Nektar but its users' searches.
-- **Pages the model opens and files it downloads** go out as `Nektar/<version>`, with nothing
-  about the user. Data services ask for an honest name (Nominatim's and Wikimedia's policies), and
-  some refuse anything that claims to be a browser: Overpass answers that with 406, and
-  OpenStreetMap's tile server with a picture saying "Access blocked".
+- **Pages the model opens, files it downloads and the places it looks up** go out as
+  `Nektar/<version>`, with nothing about the user. Data services ask for an honest name
+  (Nominatim's and Wikimedia's policies), and some refuse anything that claims to be a browser:
+  Overpass answers that with 406, and OpenStreetMap's tile server with a picture saying "Access
+  blocked".
 
 Both fetch the same way: public addresses only, redirects checked, no cookies or credentials (see
 [Files from the web](sandbox.md#files-from-the-web)).

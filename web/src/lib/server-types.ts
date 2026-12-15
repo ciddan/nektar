@@ -16,7 +16,7 @@ export type TurnKind = "send" | "again" | "continue" | "compact" | "summary" | "
 /**
  * What a turn is doing, as the page shows it.
  */
-export type TurnPhase = "waiting" | "loading" | "reading" | "thinking" | "writing" | "calling" | "searching" | "running" | "cloning" | "installing" | "downloading" | "generating" | "summarizing";
+export type TurnPhase = "waiting" | "loading" | "reading" | "thinking" | "writing" | "calling" | "searching" | "locating" | "running" | "cloning" | "installing" | "downloading" | "generating" | "summarizing";
 
 /**
  * How a turn's work ended: with one of these.
@@ -306,6 +306,74 @@ background?: boolean,
 waited?: boolean, };
 
 /**
+ * A place on a map, and what its card says of it.
+ */
+export type MapPlace = { 
+/**
+ * as the model asked for it
+ */
+asked: string, 
+/**
+ * its name, as the geocoder gives it, or the model's label
+ */
+name: string, 
+/**
+ * what it is, as OpenStreetMap says: "city", "castle"
+ */
+kind?: string, 
+/**
+ * where it is: its region and country
+ */
+in?: string, lat: number, lon: number, 
+/**
+ * what it covers: west, south, east, north
+ */
+bounds?: [number, number, number, number], 
+/**
+ * its page on OpenStreetMap
+ */
+osm?: string, 
+/**
+ * its article on Wikipedia
+ */
+wikipedia?: string, 
+/**
+ * the article's first lines
+ */
+summary?: string, 
+/**
+ * the article's picture, kept in the store: its hash
+ */
+picture?: string, };
+
+/**
+ * A map the model showed: the places it asked for, those found, each with what the page's card
+ * shows of it, and those not found. Opening the chat again draws the same map from this, with
+ * no new lookups.
+ */
+export type MapStep = { 
+/**
+ * the places as the model asked for them: a name to look up, or coordinates
+ */
+asked: Array<string>, state: StepState, 
+/**
+ * why there's no map
+ */
+err?: string, 
+/**
+ * those found, in the order asked
+ */
+places: Array<MapPlace>, 
+/**
+ * those not found, as asked
+ */
+missing: Array<string>, 
+/**
+ * how close the model asked the map to show one place, as a map's zoom (1 to 18)
+ */
+zoom?: number, };
+
+/**
  * How a turn made room in the context between its rounds.
  */
 export type Compaction = "cleared" | "summarized";
@@ -326,7 +394,7 @@ err?: string, };
 /**
  * A step of a reply, as it is kept: one of the kinds below, which `kind` names.
  */
-export type Step = { "kind": "run" } & RunStep | { "kind": "clone" } & CloneStep | { "kind": "install" } & InstallStep | { "kind": "download" } & DownloadStep | { "kind": "read" } & ReadStep | { "kind": "image" } & ImageStep | { "kind": "compact" } & CompactStep | WebStep;
+export type Step = { "kind": "run" } & RunStep | { "kind": "clone" } & CloneStep | { "kind": "install" } & InstallStep | { "kind": "download" } & DownloadStep | { "kind": "read" } & ReadStep | { "kind": "image" } & ImageStep | { "kind": "map" } & MapStep | { "kind": "compact" } & CompactStep | WebStep;
 
 /**
  * What runs a model. Written as its name in the API (see [`Runner::id`]).

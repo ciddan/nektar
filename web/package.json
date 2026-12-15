@@ -25,6 +25,7 @@
     "@tauri-apps/api": "^2.13.0",
     "fflate": "^0.8.3",
     "highlight.js": "11.12.0",
+    "maplibre-gl": "^5.24.1",
     "markdown-it": "15.0.3",
     "pdfjs-dist": "^6.5.438"
   },

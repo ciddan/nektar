@@ -4,7 +4,7 @@
 //! A step is written here as it is made and as it goes on. One read back from a saved reply is
 //! read as JSON, by the fields it has: a reply saved by an older Nektar may have fewer.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use ts_rs::TS;
 
@@ -18,6 +18,7 @@ pub enum Step<'a> {
     Download(&'a DownloadStep),
     Read(&'a ReadStep),
     Image(&'a ImageStep),
+    Map(&'a MapStep),
     Compact(&'a CompactStep),
     /// a search or a page opened: it says which itself
     #[serde(untagged)]
@@ -221,6 +222,60 @@ pub struct DownloadStep {
     /// why it wasn't downloaded
     #[serde(skip_serializing_if = "Option::is_none")]
     pub err: Option<String>,
+}
+
+/// A map the model showed: the places it asked for, those found, each with what the page's card
+/// shows of it, and those not found. Opening the chat again draws the same map from this, with
+/// no new lookups.
+#[derive(Serialize, TS)]
+#[ts(optional_fields)]
+pub struct MapStep {
+    /// the places as the model asked for them: a name to look up, or coordinates
+    pub asked: Vec<String>,
+    pub state: State,
+    /// why there's no map
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub err: Option<String>,
+    /// those found, in the order asked
+    pub places: Vec<MapPlace>,
+    /// those not found, as asked
+    pub missing: Vec<String>,
+    /// how close the model asked the map to show one place, as a map's zoom (1 to 18)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<f64>,
+}
+
+/// A place on a map, and what its card says of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
+pub struct MapPlace {
+    /// as the model asked for it
+    pub asked: String,
+    /// its name, as the geocoder gives it, or the model's label
+    pub name: String,
+    /// what it is, as OpenStreetMap says: "city", "castle"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// where it is: its region and country
+    #[serde(rename = "in", skip_serializing_if = "Option::is_none")]
+    pub within: Option<String>,
+    pub lat: f64,
+    pub lon: f64,
+    /// what it covers: west, south, east, north
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<[f64; 4]>,
+    /// its page on OpenStreetMap
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub osm: Option<String>,
+    /// its article on Wikipedia
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wikipedia: Option<String>,
+    /// the article's first lines
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// the article's picture, kept in the store: its hash
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
 }
 
 /// How a turn made room in the context between its rounds.
@@ -459,6 +514,48 @@ mod tests {
                    "finalUrl": "https://cdn.example.com/map.png", "name": "map.png",
                    "mime": "image/png", "size": 2400, "hash": "abc",
                    "path": "/work/in/map.png", "state": "ok"})
+        );
+    }
+
+    #[test]
+    fn a_map_step_keeps_its_places_and_those_not_found() {
+        let mut step = MapStep {
+            asked: vec!["Kalmar".into(), "Nowhere".into()],
+            state: State::Run,
+            err: None,
+            places: Vec::new(),
+            missing: Vec::new(),
+            zoom: None,
+        };
+        assert_eq!(
+            kept(Step::Map(&step)),
+            json!({"kind": "map", "asked": ["Kalmar", "Nowhere"], "state": "run",
+                   "places": [], "missing": []})
+        );
+        step.state = State::Ok;
+        step.places = vec![MapPlace {
+            asked: "Kalmar".into(),
+            name: "Kalmar".into(),
+            kind: Some("city".into()),
+            within: Some("Kalmar County, Sweden".into()),
+            lat: 56.66,
+            lon: 16.36,
+            bounds: Some([16.3, 56.6, 16.4, 56.7]),
+            osm: None,
+            wikipedia: Some("https://en.wikipedia.org/wiki/Kalmar".into()),
+            summary: Some("Kalmar is a city.".into()),
+            picture: None,
+        }];
+        step.missing = vec!["Nowhere".into()];
+        assert_eq!(
+            kept(Step::Map(&step)),
+            json!({"kind": "map", "asked": ["Kalmar", "Nowhere"], "state": "ok",
+                   "places": [{"asked": "Kalmar", "name": "Kalmar", "kind": "city",
+                               "in": "Kalmar County, Sweden", "lat": 56.66, "lon": 16.36,
+                               "bounds": [16.3, 56.6, 16.4, 56.7],
+                               "wikipedia": "https://en.wikipedia.org/wiki/Kalmar",
+                               "summary": "Kalmar is a city."}],
+                   "missing": ["Nowhere"]})
         );
     }
 

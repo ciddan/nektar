@@ -101,6 +101,8 @@ struct Options {
     /// names the pages and files the model fetches are at, past the public-address check: the
     /// stand-in web servers
     web_resolve: Vec<(String, std::net::SocketAddr)>,
+    /// the geocoders and Wikipedia the map tool asks: by default nowhere that answers
+    map_services: Option<nektar_server::MapServices>,
 }
 
 async fn nektar_with(options: Options) -> Nektar {
@@ -168,6 +170,14 @@ async fn nektar_with(options: Options) -> Nektar {
         registry_ca: options.registry_ca,
         builtin_skills: options.builtin_skills,
         web_resolve: options.web_resolve,
+        map_services: options
+            .map_services
+            .unwrap_or_else(|| nektar_server::MapServices {
+                nominatim: "http://127.0.0.1:9".to_owned(),
+                photon: "http://127.0.0.1:9".to_owned(),
+                wikipedia: "http://127.0.0.1:9/{lang}".to_owned(),
+                nominatim_every: Duration::ZERO,
+            }),
     };
     if let Some(text) = options.config_file {
         fs::write(dir.path().join("config.toml"), text).unwrap();
@@ -6434,6 +6444,285 @@ async fn asked_with_web(nektar: &Nektar, id: &str, parent: Option<&str>, reply: 
     let started = call(nektar, "POST", "/turns", Some(start), &PAGE).await;
     assert_eq!(started.status, 200, "{}", started.text());
     finished_reply(nektar, "chat", reply).await
+}
+
+/// A stand-in for the services the map tool asks, at `places.test`: Nominatim (which fails for
+/// Öland), Photon, and Wikipedia in English and Swedish, with a picture. It keeps the
+/// User-Agent and query of each request to the geocoders.
+async fn fake_places() -> (
+    std::net::SocketAddr,
+    std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    use axum::extract::{Path as UrlPath, Query};
+    use axum::http::{HeaderMap, StatusCode, header};
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    let asked: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    let agent = |headers: &HeaderMap| {
+        headers
+            .get(header::USER_AGENT)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let nominatim = {
+        let asked = asked.clone();
+        move |headers: HeaderMap, Query(q): Query<HashMap<String, String>>| async move {
+            let query = q.get("q").cloned().unwrap_or_default();
+            asked.lock().unwrap().push((agent(&headers), query.clone()));
+            let found = match query.as_str() {
+                "Kalmar" => json!([{
+                    "osm_type": "relation", "osm_id": 935_485, "lat": "56.6634", "lon": "16.3567",
+                    "type": "administrative", "addresstype": "city", "name": "Kalmar",
+                    "address": {"county": "Kalmar County", "country": "Sweden"},
+                    "extratags": {"wikipedia": "sv:Kalmar"},
+                    "boundingbox": ["56.62", "56.71", "16.25", "16.42"],
+                }]),
+                "Kalmar slott" => json!([{
+                    "osm_type": "way", "osm_id": 2_486_771, "lat": "56.6589", "lon": "16.3540",
+                    "type": "castle", "addresstype": "historic", "name": "Kalmar slott",
+                    "address": {"county": "Kalmar County", "country": "Sweden"},
+                    "extratags": {"wikipedia": "sv:Kalmar slott"},
+                }]),
+                "Öland" => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                _ => json!([]),
+            };
+            axum::Json(found).into_response()
+        }
+    };
+    let photon = {
+        let asked = asked.clone();
+        move |headers: HeaderMap, Query(q): Query<HashMap<String, String>>| async move {
+            let query = q.get("q").cloned().unwrap_or_default();
+            asked
+                .lock()
+                .unwrap()
+                .push((agent(&headers), format!("photon {query}")));
+            let features = if query == "Öland" {
+                json!([{
+                    "geometry": {"type": "Point", "coordinates": [16.65, 56.75]},
+                    "properties": {"osm_type": "R", "osm_id": 1_430_587, "osm_value": "island",
+                                   "name": "Öland", "state": "Kalmar County", "country": "Sweden"},
+                }])
+            } else {
+                json!([])
+            };
+            axum::Json(json!({"type": "FeatureCollection", "features": features}))
+        }
+    };
+    let langlinks = |UrlPath(lang): UrlPath<String>, Query(q): Query<HashMap<String, String>>| async move {
+        let title = q.get("titles").cloned().unwrap_or_default();
+        let links = if lang == "sv"
+            && title == "Kalmar"
+            && q.get("lllang").map(String::as_str) == Some("en")
+        {
+            json!([{"lang": "en", "title": "Kalmar"}])
+        } else {
+            json!([])
+        };
+        axum::Json(json!({"query": {"pages": [{"title": title, "langlinks": links}]}}))
+    };
+    let summary = |headers: HeaderMap, UrlPath((lang, title)): UrlPath<(String, String)>| async move {
+        let host = headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        match (lang.as_str(), title.as_str()) {
+            ("en", "Kalmar") => axum::Json(json!({
+                "type": "standard", "title": "Kalmar",
+                "extract": "Kalmar is a city in the southeast of Sweden. It has a castle.",
+                "content_urls": {"desktop": {"page": "https://en.wikipedia.org/wiki/Kalmar"}},
+                "thumbnail": {"source": format!("http://{host}/thumb/kalmar.png")},
+            }))
+            .into_response(),
+            ("sv", "Kalmar_slott") => axum::Json(json!({
+                "type": "standard", "title": "Kalmar slott",
+                "extract": "Kalmar slott är ett slott i Kalmar.",
+                "content_urls": {"desktop": {"page": "https://sv.wikipedia.org/wiki/Kalmar_slott"}},
+            }))
+            .into_response(),
+            _ => StatusCode::NOT_FOUND.into_response(),
+        }
+    };
+    let app = axum::Router::new()
+        .route("/nominatim/search", get(nominatim))
+        .route("/photon/api", get(photon))
+        .route("/wiki/{lang}/w/api.php", get(langlinks))
+        .route(
+            "/wiki/{lang}/api/rest_v1/page/summary/{title}",
+            get(summary),
+        )
+        .route(
+            "/thumb/kalmar.png",
+            get(|| async { ([(header::CONTENT_TYPE, "image/png")], MAP_PNG) }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (address, asked, task)
+}
+
+#[tokio::test]
+async fn show_map_looks_places_up_and_keeps_them_with_their_cards_on_the_reply() {
+    let (address, asked, _places) = fake_places().await;
+    let site = format!("http://places.test:{}", address.port());
+    let nektar = nektar_with(Options {
+        web_resolve: vec![("places.test".to_owned(), address)],
+        map_services: Some(nektar_server::MapServices {
+            nominatim: format!("{site}/nominatim"),
+            photon: format!("{site}/photon"),
+            wikipedia: format!("{site}/wiki/{{lang}}"),
+            nominatim_every: Duration::ZERO,
+        }),
+        ..Options::default()
+    })
+    .await;
+    let places = json!(["Kalmar", "Kalmar slott", "Öland", "Kalmar Nyckelhamn"]);
+    nektar
+        .flm
+        .call_tool("show_map", json!({"places": places, "language": "en"}));
+    nektar
+        .flm
+        .call_tool("show_map", json!({"places": ["Kalmar Nyckelhamn"]}));
+    nektar.flm.call_tool(
+        "show_map",
+        json!({"places": [{"lat": 56.66, "lon": 16.36, "label": "Here"}], "zoom": 30}),
+    );
+    nektar
+        .flm
+        .call_tool("show_map", json!({"places": ["Kalmar"]}));
+    let reply = asked_with_web(&nektar, "q1", None, "r1").await;
+    assert_eq!(reply["finish"], "stop", "{reply}");
+
+    // the map: the places found, each with its card, and the one that wasn't
+    let steps = reply["steps"].as_array().unwrap();
+    let map = &steps[0];
+    assert_eq!(
+        (&map["kind"], &map["state"]),
+        (&json!("map"), &json!("ok")),
+        "{map}"
+    );
+    assert_eq!(map["asked"], places);
+    assert_eq!(map["missing"], json!(["Kalmar Nyckelhamn"]));
+    let kalmar = &map["places"][0];
+    assert_eq!(kalmar["name"], "Kalmar");
+    assert_eq!(kalmar["kind"], "city");
+    assert_eq!(kalmar["in"], "Kalmar County, Sweden");
+    assert_eq!(kalmar["bounds"], json!([16.25, 56.62, 16.42, 56.71]));
+    assert_eq!(
+        kalmar["osm"],
+        "https://www.openstreetmap.org/relation/935485"
+    );
+    // in English, though OpenStreetMap tags the Swedish article
+    assert_eq!(kalmar["wikipedia"], "https://en.wikipedia.org/wiki/Kalmar");
+    assert_eq!(
+        kalmar["summary"],
+        "Kalmar is a city in the southeast of Sweden. It has a castle."
+    );
+    // its picture, kept in the store
+    let picture = kalmar["picture"].as_str().unwrap();
+    let kept = call(
+        &nektar,
+        "GET",
+        &format!("/store/attachments/{picture}"),
+        None,
+        &PAGE,
+    )
+    .await;
+    assert_eq!(kept.status, 200);
+    // no article in English: the Swedish one, without a picture
+    let castle = &map["places"][1];
+    assert_eq!(castle["kind"], "castle");
+    assert_eq!(castle["summary"], "Kalmar slott är ett slott i Kalmar.");
+    assert_eq!(castle.get("picture"), None);
+    // Nominatim failed for Öland: Photon found it
+    assert_eq!(map["places"][2]["kind"], "island");
+    assert_eq!(map["places"][2]["lat"], 56.75);
+
+    // none found: no map; a point given: no lookup; then no maps left
+    assert_eq!(steps[1]["state"], "err");
+    assert_eq!(steps[1]["err"], "not found");
+    assert_eq!(steps[2]["state"], "ok");
+    assert_eq!(steps[2]["places"][0]["name"], "Here");
+    assert_eq!(steps[2]["zoom"], 18.0);
+    assert_eq!(steps.len(), 3);
+
+    // the geocoders were asked honestly, Photon only when Nominatim failed
+    let asked = asked.lock().unwrap().clone();
+    let queries: Vec<&str> = asked.iter().map(|(_, q)| q.as_str()).collect();
+    assert_eq!(
+        queries,
+        [
+            "Kalmar",
+            "Kalmar slott",
+            "Öland",
+            "photon Öland",
+            "Kalmar Nyckelhamn",
+            "Kalmar Nyckelhamn"
+        ]
+    );
+    assert!(
+        asked.iter().all(|(agent, _)| agent.starts_with("Nektar/")),
+        "{asked:?}"
+    );
+
+    // the model told what was found, so its text agrees with the map
+    let told = tool_answers(&nektar);
+    assert!(
+        told[0].starts_with(
+            "Shown on a map in the reply, with a card for each place:\n1. Kalmar (city in \
+             Kalmar County, Sweden), at 56.6634, 16.3567. Wikipedia: Kalmar is a city in the \
+             southeast of Sweden. It has a castle.\n2. Kalmar slott (castle in Kalmar County, \
+             Sweden), at 56.6589, 16.3540."
+        ),
+        "{}",
+        told[0]
+    );
+    assert!(
+        told[0].contains("\n\nNot found: Kalmar Nyckelhamn."),
+        "{}",
+        told[0]
+    );
+    assert!(
+        told[0].ends_with("2 of 3 maps left in this answer."),
+        "{}",
+        told[0]
+    );
+    assert!(
+        told[1].starts_with("Error: not found. No map is shown."),
+        "{}",
+        told[1]
+    );
+    assert_eq!(
+        told[3],
+        "Map limit reached for this answer: answer with the maps shown."
+    );
+
+    // a later answer is told of the map, and the reply keeps its picture
+    asked_with_web(&nektar, "q2", Some("r1"), "r2").await;
+    let sent = last_with_tools(&nektar);
+    let again: Vec<&str> = sent["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool" && m["name"] == "show_map")
+        .map(|m| m["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        again[0],
+        "Showed a map then of:\n- Kalmar (city in Kalmar County, Sweden), at 56.6634, 16.3567\n\
+         - Kalmar slott (castle in Kalmar County, Sweden), at 56.6589, 16.3540\n\
+         - Öland (island in Kalmar County, Sweden), at 56.7500, 16.6500\n\
+         Not found: Kalmar Nyckelhamn."
+    );
+    assert_eq!(again[1], "Error: not found. No map was shown.");
 }
 
 #[tokio::test]

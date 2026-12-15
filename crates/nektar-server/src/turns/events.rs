@@ -25,6 +25,8 @@ pub enum Phase {
     Calling,
     /// the web is searched, or a page of it read
     Searching,
+    /// places are looked up for a map
+    Locating,
     /// code runs in the sandbox
     Running,
     /// a git repository is cloned for it

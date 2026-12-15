@@ -26,6 +26,9 @@
 //! A file is downloaded for the sandbox's code the same way, past the same check
 //! ([`WebSearch::download`]): the server fetches it, and the sandbox, which has no network, only
 //! reads it.
+//!
+//! The map tool asks data services for JSON the same way ([`WebSearch::json`]): a geocoder for
+//! where places are, and Wikipedia for a line about each ([`MapServices`]).
 
 mod guard;
 mod page_text;
@@ -59,6 +62,37 @@ const SEARCH_USER_AGENT: &str = "Mozilla/5.0 (nektar local search)";
 /// policies ask for one), and some refuse anything that claims to be a browser: Overpass answers
 /// that with 406, and OpenStreetMap's tile server with a picture saying "Access blocked".
 const FETCH_USER_AGENT: &str = concat!("Nektar/", env!("CARGO_PKG_VERSION"));
+
+/// The most of a data service's JSON answer read.
+const JSON_MAX_BYTES: usize = 2 << 20;
+
+/// How long a data service has to answer, the whole of it.
+const JSON_TIME: Duration = Duration::from_secs(10);
+
+/// The services the map tool asks, each an address without a trailing slash: the public ones,
+/// unless the tests name their stand-ins.
+#[derive(Debug, Clone)]
+pub struct MapServices {
+    /// Nominatim, OpenStreetMap's geocoder, asked first
+    pub nominatim: String,
+    /// Photon, the geocoder asked when Nominatim fails
+    pub photon: String,
+    /// Wikipedia, with `{lang}` where its language goes: `https://{lang}.wikipedia.org`
+    pub wikipedia: String,
+    /// how long Nominatim is left between two requests: a second, as its policy asks
+    pub nominatim_every: Duration,
+}
+
+impl Default for MapServices {
+    fn default() -> Self {
+        MapServices {
+            nominatim: "https://nominatim.openstreetmap.org".to_owned(),
+            photon: "https://photon.komoot.io".to_owned(),
+            wikipedia: "https://{lang}.wikipedia.org".to_owned(),
+            nominatim_every: Duration::from_secs(1),
+        }
+    }
+}
 
 /// DuckDuckGo's two plain pages, the second for when the first answers with its bot check:
 /// from some addresses html.duckduckgo.com returns 202 and a challenge page instead of results.
@@ -776,6 +810,20 @@ impl WebSearch {
         tokio::time::timeout(time + Duration::from_secs(5), fetch)
             .await
             .unwrap_or_else(|_| Err(timed_out(time)))
+    }
+}
+
+impl WebSearch {
+    /// Asks a data service for JSON at `address`, fetched as [`page`](Self::page) fetches:
+    /// what it answered, read whole.
+    pub async fn json(&self, address: &str) -> Result<Value, WebError> {
+        let response = self.fetch(address, "application/json", JSON_TIME).await?;
+        let body = read_at_most(response, JSON_MAX_BYTES + 1).await?;
+        if body.len() > JSON_MAX_BYTES {
+            return Err(WebError::Failed("the service's answer was too long".into()));
+        }
+        serde_json::from_slice(&body)
+            .map_err(|_| WebError::Failed("the service's answer wasn't JSON".into()))
     }
 }
 

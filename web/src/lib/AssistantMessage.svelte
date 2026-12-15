@@ -18,6 +18,7 @@
   import { reasoningSaid } from './reasoning'
   import ImageStep from './ImageStep.svelte'
   import InstallStep from './InstallStep.svelte'
+  import MapStep from './MapStep.svelte'
   import RunStep from './RunStep.svelte'
   import { storedPreview } from './stored-image'
   import { byteSize, fmt, host, nf, webUrl } from './util'
@@ -130,6 +131,8 @@
           </div>
         {:else if step.kind === 'install'}
           <InstallStep {step} />
+        {:else if step.kind === 'map'}
+          <MapStep {step} />
         {:else if step.kind === 'download'}
           <!-- a file the server downloaded for the code: its name saves it, its site opens the
                link it came from (and, on hover, the one asked for, when a redirect led elsewhere) -->
@@ -233,7 +236,9 @@
     <div class="status-line">
       <span class="dots"><i></i><i></i><i></i></span>{chat.phase === 'searching'
         ? 'Searching the web'
-        : chat.phase === 'running'
+        : chat.phase === 'locating'
+          ? 'Finding places'
+          : chat.phase === 'running'
           ? 'Running code'
           : chat.phase === 'cloning'
           ? 'Cloning a repository'
