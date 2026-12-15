@@ -706,15 +706,21 @@ pub fn run_tool(inventory: &str, limits: super::tools::CodeLimits) -> Value {
         runs,
         output,
         memory,
+        swap,
         files: max_files,
         scratch_mb,
         ..
     } = limits;
     let limit = crate::sandbox::spoken(limits.sandbox().time);
+    let swap = if swap == 0 {
+        String::new()
+    } else {
+        format!(" (and {swap} GB of swap, which is slow)")
+    };
     let description = format!(
         "Run Python 3, JavaScript or TypeScript, or a bash script in a sandbox: a container \
          with no network, so nothing can be downloaded or installed from it. A run may take at \
-         most {limit}; the sandbox may use {memory} GB of memory, all it holds together. You \
+         most {limit}; the sandbox may use {memory} GB of memory{swap}, all it holds together. You \
          get the exit code and what it prints, cut at {output} characters each; print what you \
          need to see. You may run code up to {runs} times in one answer.\n\n\
          Within this answer, your runs share one sandbox, as a notebook's cells do:\n\

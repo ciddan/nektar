@@ -389,6 +389,7 @@ test('how often code runs in an answer, how much of its output the model reads, 
   const output = card.getByLabel('Output the model reads')
   const time = card.getByLabel('Time a run may take')
   const memory = card.getByLabel('Memory a run may use')
+  const swap = card.getByLabel('Swap a run may use')
   const files = card.getByLabel('Files kept')
   const views = card.getByLabel('Pictures the model looks at')
   const scratch = card.getByLabel('Scratch folder')
@@ -396,6 +397,7 @@ test('how often code runs in an answer, how much of its output the model reads, 
   await expect(output).toHaveValue('40000')
   await expect(time).toHaveValue('300')
   await expect(memory).toHaveValue('2')
+  await expect(swap).toHaveValue('1')
   await expect(files).toHaveValue('100')
   await expect(views).toHaveValue('50')
   await expect(scratch).toHaveValue('200')
@@ -418,16 +420,36 @@ test('how often code runs in an answer, how much of its output the model reads, 
   await scratch.fill('1')
   await scratch.blur()
   await expect(scratch).toHaveValue('10')
+  await swap.fill('0')
+  await swap.blur()
   const stored = async () => {
-    const { codeRuns, codeOutput, codeTime, codeMemory, codeFiles, codeViews, codeScratchMb } =
-      await (await storeRequest(app, '/settings')).json()
-    return { codeRuns, codeOutput, codeTime, codeMemory, codeFiles, codeViews, codeScratchMb }
+    const {
+      codeRuns,
+      codeOutput,
+      codeTime,
+      codeMemory,
+      codeSwap,
+      codeFiles,
+      codeViews,
+      codeScratchMb,
+    } = await (await storeRequest(app, '/settings')).json()
+    return {
+      codeRuns,
+      codeOutput,
+      codeTime,
+      codeMemory,
+      codeSwap,
+      codeFiles,
+      codeViews,
+      codeScratchMb,
+    }
   }
   await expect.poll(stored).toEqual({
     codeRuns: 25,
     codeOutput: 65536,
     codeTime: 90,
     codeMemory: 32,
+    codeSwap: 0,
     codeFiles: 1000,
     codeViews: 80,
     codeScratchMb: 10,
@@ -437,6 +459,7 @@ test('how often code runs in an answer, how much of its output the model reads, 
   await expect(output).toHaveValue('65536')
   await expect(time).toHaveValue('90')
   await expect(memory).toHaveValue('32')
+  await expect(swap).toHaveValue('0')
   await expect(files).toHaveValue('1000')
   await expect(views).toHaveValue('80')
   await expect(scratch).toHaveValue('10')
@@ -453,11 +476,15 @@ test('how often code runs in an answer, how much of its output the model reads, 
   await views.fill('9999')
   await views.blur()
   await expect(views).toHaveValue('500')
+  await swap.fill('99')
+  await swap.blur()
+  await expect(swap).toHaveValue('32')
   await expect.poll(stored).toEqual({
     codeRuns: 1,
     codeOutput: 65536,
     codeTime: 5,
     codeMemory: 32,
+    codeSwap: 32,
     codeFiles: 1,
     codeViews: 500,
     codeScratchMb: 10,

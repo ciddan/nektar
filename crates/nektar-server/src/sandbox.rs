@@ -84,6 +84,8 @@ pub struct Limits {
     pub time: Duration,
     /// in GB
     pub memory: u64,
+    /// the swap it may use besides, in GB
+    pub swap: u64,
     /// the files kept of the turn's out folder
     pub files: usize,
     /// the scratch folder's size, in MB: it is in the container's memory
@@ -95,6 +97,7 @@ impl Default for Limits {
         Limits {
             time: Duration::from_secs(300),
             memory: 2,
+            swap: 1,
             files: 100,
             scratch_mb: 200,
         }
@@ -856,6 +859,7 @@ impl Sandbox {
             memory,
             files,
             scratch_mb,
+            ..
         } = folder.limits;
         let code_time = time.saturating_sub(CODE_MARGIN).max(Duration::from_secs(1));
         let mut retried = false;
@@ -1016,7 +1020,10 @@ impl Sandbox {
                 .map_err(|e| format!("Couldn't make the packages' folder: {e}"))?;
         }
         let Limits {
-            memory, scratch_mb, ..
+            memory,
+            swap,
+            scratch_mb,
+            ..
         } = folder.limits;
         let mount = |from: &Path, to: &str| format!("{}:{to}:ro,z", from.display());
         // the conversation's, which the turn's folder links to: Podman is given the folder itself
@@ -1043,8 +1050,8 @@ impl Sandbox {
             .args([
                 "--userns=keep-id",
                 &format!("--memory={memory}g"),
-                // the same: no swap besides, which Podman would otherwise allow as much of again
-                &format!("--memory-swap={memory}g"),
+                // memory and swap together: without it, Podman allows as much swap as memory
+                &format!("--memory-swap={}g", memory + swap),
                 "--cpus=2",
                 "--pids-limit=256",
             ])
@@ -1808,7 +1815,7 @@ mod tests {
             "--security-opt no-new-privileges",
             "--userns=keep-id",
             "--memory=2g",
-            "--memory-swap=2g",
+            "--memory-swap=3g",
             "--cpus=2",
             "--pids-limit=256",
             &format!("--label={}", fake.sandbox.label),
@@ -1840,6 +1847,7 @@ mod tests {
         folder.set_limits(Limits {
             time: Duration::from_secs(90),
             memory: 6,
+            swap: 0,
             ..Limits::default()
         });
         fake.sandbox
@@ -1849,6 +1857,7 @@ mod tests {
         let log = fake.log();
         let run = log.lines().find(|line| line.starts_with("run ")).unwrap();
         assert!(run.contains("--memory=6g"), "{run}");
+        assert!(run.contains("--memory-swap=6g"), "no swap: {run}");
         let exec = log.lines().find(|line| line.starts_with("exec ")).unwrap();
         assert!(exec.contains("-e NEKTAR_TIME=88"), "{exec}");
         assert_eq!(spoken(Duration::from_secs(90)), "90 seconds");
@@ -2912,8 +2921,8 @@ mod tests {
             "{run:?}"
         );
 
-        // at most 2 GB of memory
-        let run = python("b = bytearray(3 * 1024**3); print('allocated')")
+        // at most 2 GB of memory, and 1 GB of swap
+        let run = python("b = bytearray(4 * 1024**3); print('allocated')")
             .await
             .unwrap();
         assert_ne!(run.exit, Some(0), "{run:?}");
@@ -3148,7 +3157,7 @@ mod tests {
         let gone = run(Language::Python, "b").await.unwrap();
         assert!(gone.stderr.contains("NameError"), "{gone:?}");
         // and one that runs out of memory
-        let big = run(Language::Python, "c = 1\nb = bytearray(3 * 1024**3)")
+        let big = run(Language::Python, "c = 1\nb = bytearray(4 * 1024**3)")
             .await
             .unwrap();
         assert_eq!(big.exit, Some(137), "{big:?}");

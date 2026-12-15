@@ -11,6 +11,7 @@
     CODE_OUTPUT,
     CODE_RUNS,
     CODE_SCRATCH_MB,
+    CODE_SWAP,
     CODE_TIME,
     CODE_VIEWS,
     DOWNLOAD_MB,
@@ -145,6 +146,21 @@
         onchange={(e) => {
           settings.codeMemory = within(e.currentTarget.valueAsNumber, CODE_MEMORY)
           e.currentTarget.value = String(settings.codeMemory)
+        }}
+      />
+    </div>
+    <div class="field">
+      <label for="code-swap">Swap a run may use <small>GB besides its memory, up to {CODE_SWAP.most}</small></label>
+      <input
+        id="code-swap"
+        class="input"
+        type="number"
+        min={CODE_SWAP.least}
+        max={CODE_SWAP.most}
+        value={settings.codeSwap}
+        onchange={(e) => {
+          settings.codeSwap = within(e.currentTarget.valueAsNumber, CODE_SWAP)
+          e.currentTarget.value = String(settings.codeSwap)
         }}
       />
     </div>

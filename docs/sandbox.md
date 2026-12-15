@@ -4,9 +4,9 @@ With Settings → Running code on, as it is by default where Podman is installed
 (with Node, bun or Deno), or a shell script, to read what was attached (a picture's metadata, a
 spreadsheet, a PDF's tables), calculate, or check code. An answer's runs share a Podman container
 of their own, from the image `deploy/sandbox/` describes: no network, a read-only system, no
-capabilities, at most 2 CPUs and 256 processes, by default 2 GB of memory for all it holds, and 5
-minutes a run (Settings → Running code sets both, and how many runs one answer may have, 20 by
-default). It sees the chat's files read-only, and writes to two folders in its own memory, which
+capabilities, at most 2 CPUs and 256 processes, by default 2 GB of memory for all it holds, with
+1 GB of swap besides, and 5 minutes a run (Settings → Running code sets each, and how many runs one
+answer may have, 20 by default). It sees the chat's files read-only, and writes to two folders in its own memory, which
 come back to Nektar after each run: `/work/out`, 50 MB, for the user (at most 100 files an answer
 by default; Settings → Running code's "Files kept" sets it, up to 1,000), and `/work/scratch`, for
 the model's own working files, which the user isn't given (see [The scratch
