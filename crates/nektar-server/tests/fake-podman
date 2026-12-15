@@ -3,7 +3,8 @@
 # asks (sandbox.rs), and runs the code with the real nektar-run and nektar-kernel.py from
 # deploy/sandbox, on this machine, outside a container: the tests choose the code. A container
 # started with `run --detach` is a folder, with what its /work and /tmp would have; `exec` runs
-# nektar-run with them, and `rm` removes it, and stops its Python kernel. A run of the fetch image (fetch.rs)
+# nektar-run with them, and `rm` removes it, and stops every process it started: those whose
+# NEKTAR_WORK is its /work (its Python kernel, and what bash left running). A run of the fetch image (fetch.rs)
 # runs the real nektar-fetch the same way, with this machine's package managers, with the
 # environment the run was given and nothing else: the tests point it at a stand-in registry.
 #
@@ -15,6 +16,9 @@
 #   fail-build    the build fails
 #   build-seconds how long the build takes (0)
 #   hang          a run never ends, so the server has to stop it
+#   start-seconds how long starting a container takes (0)
+#   full-tmp      a container's /tmp has no room
+#   full-run      nor its /work/run
 #   leftovers     what `ps` lists, as if containers were left from before
 #   containers/   the containers started and not removed, a folder each, which `ps` lists too
 #   <name>.pid    a run's process, for `kill` and `rm --force`
@@ -72,9 +76,14 @@ case "${1:-}" in
       [ -e "$dir/$name.pid" ] && kill -KILL "$(cat "$dir/$name.pid")" 2>/dev/null
       container="$dir/containers/$name"
       [ -d "$container" ] || continue
-      # its Python kernel, and what that started
-      pid="$(cat "$container/work/run/.nektar/kernel.pid" 2>/dev/null)"
-      [ -n "$pid" ] && { kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null; }
+      # what it runs: the processes whose environment has its /work
+      for environ in /proc/[0-9]*/environ; do
+        if tr '\0' '\n' < "$environ" 2>/dev/null | grep -qxF "NEKTAR_WORK=$container/work"; then
+          pid="${environ#/proc/}"
+          kill -KILL "${pid%/environ}" 2>/dev/null
+        fi
+      done
+      chmod -R u+w "$container" 2>/dev/null
       rm -rf "$container"
     done
     exit 0
@@ -97,6 +106,21 @@ case "${1:-}" in
     [ -d "$container" ] || { echo "Error: no container with name or ID \"$name\" found" >&2; exit 125; }
     echo $$ > "$dir/$name.pid"
     [ -e "$dir/hang" ] && exec sleep 600
+    # a /tmp with no room: nektar-run can't write there
+    mkdir -p "$container/tmp/.nektar"
+    if [ -e "$dir/full-tmp" ]; then
+      chmod 555 "$container/tmp/.nektar"
+    else
+      chmod 755 "$container/tmp/.nektar"
+    fi
+    # and /work/run: where nektar-run keeps a run's small files, a file it can't write in
+    this="$container/work/run/.nektar/this"
+    if [ -e "$dir/full-run" ]; then
+      rm -rf "$this"
+      : > "$this"
+    elif [ -f "$this" ]; then
+      rm -f "$this"
+    fi
     old_ifs="$IFS"
     IFS="$newline"
     # shellcheck disable=SC2086
@@ -175,6 +199,12 @@ if [ "$entrypoint" = cat ]; then
 fi
 
 if [ -n "$detach" ]; then
+  # slow to start, in short sleeps, so a kill leaves nothing sleeping on
+  tenths=$(($(cat "$dir/start-seconds" 2>/dev/null || echo 0) * 10))
+  while [ "$tenths" -gt 0 ]; do
+    sleep 0.1
+    tenths=$((tenths - 1))
+  done
   # the answer's container: its /work and /tmp, as nektar-run finds them in the image
   container="$dir/containers/$name"
   mkdir -p "$container/work/out" "$container/work/run" "$container/tmp"

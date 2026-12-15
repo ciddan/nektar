@@ -99,6 +99,7 @@ impl Default for Limits {
 /// A run's time, as the model and the user are told it: "5 minutes", "90 seconds".
 pub fn spoken(time: Duration) -> String {
     match time.as_secs() {
+        1 => "1 second".to_owned(),
         60 => "1 minute".to_owned(),
         s if s % 60 == 0 => format!("{} minutes", s / 60),
         s => format!("{s} seconds"),
@@ -111,6 +112,16 @@ const CODE_MARGIN: Duration = Duration::from_secs(2);
 const SERVER_MARGIN: Duration = Duration::from_secs(3);
 /// podman's exit code when it couldn't do what it was asked, as when the container is gone
 const PODMAN_FAILED: i32 = 125;
+/// nektar-run's exit code when it had no room to write the code (nektar-run)
+const NO_ROOM: i32 = 3;
+/// How long an answer's container may wait for its next run: past it the next run starts a new
+/// one, and the model is told. So an answer whose model thinks for long, or one a server that
+/// stopped left, doesn't hold its memory for long. The container stops itself a minute later
+/// (nektar-run's `wait`), should the server be gone.
+const IDLE: Duration = Duration::from_secs(600);
+const IDLE_IN_CONTAINER: Duration = Duration::from_secs(660);
+/// How long `podman run --detach` may take
+const START_TIME: Duration = Duration::from_secs(30);
 /// the in-memory out folder's size, in MB
 const OUT_MB: usize = 50;
 /// the in-memory folder Node, bun and Deno run the code from, in MB
@@ -164,6 +175,9 @@ pub struct Sandbox {
     /// what the image has, once read from it
     inventory: Mutex<Option<String>>,
     runs: Semaphore,
+    /// how long a container may take to start, and to wait between runs (shorter in tests)
+    start_time: Duration,
+    idle: Duration,
 }
 
 /// Numbers the containers, across every sandbox in the process: two containers can't share a
@@ -211,8 +225,8 @@ pub struct Run {
 
 /// What the model is told when the answer's sandbox started again, by what it had before.
 const SANDBOX_RESTARTED: &str = "Python's variables and imports, the shell's folder and \
-                                 exports, /tmp and background processes are gone; the files in \
-                                 /work/out are kept.";
+                                 exports, /tmp and background processes are gone; the files kept \
+                                 in /work/out remain.";
 
 #[derive(Debug, PartialEq)]
 pub struct OutFile {
@@ -242,6 +256,8 @@ pub struct TurnFolder {
 struct Container {
     name: String,
     podman: PathBuf,
+    /// when its last run ended, or it started
+    used: Instant,
 }
 
 impl Drop for Container {
@@ -495,7 +511,17 @@ impl Sandbox {
             build: Mutex::default(),
             inventory: Mutex::default(),
             runs: Semaphore::new(RUNS_AT_ONCE),
+            start_time: START_TIME,
+            idle: IDLE,
         }
+    }
+
+    /// The sandbox with other times for a container to start, and to wait for a run.
+    #[cfg(test)]
+    fn with_times(mut self, start_time: Duration, idle: Duration) -> Self {
+        self.start_time = start_time;
+        self.idle = idle;
+        self
     }
 
     fn podman(&self) -> Result<Command, String> {
@@ -669,6 +695,22 @@ impl Sandbox {
         if let Ok(Err(error)) = removed {
             eprintln!("nektar: could not remove the sandbox's folders: {error}");
         }
+        self.remove_containers().await;
+    }
+
+    /// Removes this server's containers, as it stops: the answers going on end with it, and
+    /// their containers would otherwise wait out their idle time, holding their memory.
+    pub async fn shut_down(&self) {
+        if tokio::time::timeout(Duration::from_secs(10), self.remove_containers())
+            .await
+            .is_err()
+        {
+            eprintln!("nektar: the sandbox's containers weren't all removed in 10 seconds");
+        }
+    }
+
+    /// Removes the containers labelled as this server's, whatever they run.
+    async fn remove_containers(&self) {
         let Ok(mut command) = self.podman() else {
             return;
         };
@@ -689,7 +731,7 @@ impl Sandbox {
         }
         if let Ok(mut command) = self.podman() {
             let _ = command
-                .args(["rm", "--force"])
+                .args(["rm", "--force", "--time", "0"])
                 .args(&ids)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -787,6 +829,18 @@ impl Sandbox {
         } = folder.limits;
         let code_time = time.saturating_sub(CODE_MARGIN).max(Duration::from_secs(1));
         let mut retried = false;
+        // waited too long: gone, or about to go by itself
+        if held
+            .as_ref()
+            .is_some_and(|container| container.used.elapsed() >= self.idle)
+        {
+            *held = None;
+            notes.push(format!(
+                "The sandbox had waited {} for a run, so it was stopped, and this run began in \
+                 a new one: {SANDBOX_RESTARTED}",
+                spoken(self.idle)
+            ));
+        }
         let (tar, elapsed) = loop {
             if held.is_none() {
                 *held = Some(self.start(folder).await?);
@@ -819,7 +873,18 @@ impl Sandbox {
                     )],
                 });
             };
+            if let Some(container) = held.as_mut() {
+                container.used = Instant::now();
+            }
             if !untar(&tar).iter().any(|(path, _)| path == "exit") {
+                if status == Some(NO_ROOM) {
+                    // the container is as it was: the model can make room, or start afresh
+                    let errors = String::from_utf8_lossy(&errors).trim().to_owned();
+                    return Err(format!(
+                        "The sandbox had no room for the code: {errors}. Run with fresh: true to \
+                         start a new sandbox, with the files kept in /work/out."
+                    ));
+                }
                 // the container is gone, or didn't run it: a new one for the next run, and for
                 // this one if the old one was simply gone
                 *held = None;
@@ -925,21 +990,59 @@ impl Sandbox {
             command.args(["-v", &mount(packages, "/work/.packages")]);
         }
         command
-            .args([IMAGE, "wait"])
+            .args([
+                IMAGE,
+                "wait",
+                &self.idle_in_container().as_secs().to_string(),
+            ])
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
-        // removed should anything below fail, or the run be given up on
-        let container = Container { name, podman };
-        let output = command
-            .output()
-            .await
+        let mut child = command
+            .spawn()
             .map_err(|e| format!("Couldn't start podman: {e}"))?;
-        if !output.status.success() {
-            let errors = String::from_utf8_lossy(&output.stderr);
-            let errors: String = errors.trim().chars().take(MAX_PODMAN_ERROR).collect();
-            return Err(format!("The sandbox didn't start: {errors}"));
-        }
-        Ok(container)
+        // In a task of its own, which goes on should the run be given up on: the container is
+        // either handed over, or dropped there, which removes it. Killing podman midway instead
+        // could leave a container behind it.
+        let container = Container {
+            name,
+            podman,
+            used: Instant::now(),
+        };
+        let start_time = self.start_time;
+        let (started, answer) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let stderr = child.stderr.take().expect("piped");
+            let finished = tokio::time::timeout(start_time, async {
+                tokio::join!(read_at_most(stderr, MAX_PODMAN_ERROR), child.wait())
+            })
+            .await;
+            let result = match finished {
+                Err(_) => {
+                    // stopped before the container is removed, so it can't come after
+                    let _ = child.kill().await;
+                    Err(format!(
+                        "The sandbox didn't start in {}.",
+                        spoken(start_time)
+                    ))
+                }
+                Ok((_, Err(e))) => Err(format!("Couldn't start podman: {e}")),
+                Ok((errors, Ok(status))) if !status.success() => {
+                    let errors = String::from_utf8_lossy(&errors).trim().to_owned();
+                    Err(format!("The sandbox didn't start: {errors}"))
+                }
+                Ok(_) => Ok(container),
+            };
+            // a container not handed over is dropped here, and removed
+            let _ = started.send(result);
+        });
+        answer
+            .await
+            .map_err(|_| "The sandbox didn't start.".to_owned())?
+    }
+
+    /// How long the container waits for a run before it stops itself.
+    fn idle_in_container(&self) -> Duration {
+        self.idle + (IDLE_IN_CONTAINER - IDLE)
     }
 
     /// Runs `code` in the container `name`: the code stopped after `code_time`, and podman
@@ -1026,6 +1129,11 @@ fn state_notes(state: &str, memory: u64) -> Vec<String> {
                  {memory} GB): its variables and imports are gone; the files in /work/out are \
                  kept. The next Python run starts afresh."
             )),
+            "tmp full" => notes.push(
+                "The sandbox's /tmp is full, so this run's output was lost: free space in /tmp \
+                 (rm in a bash run), or run with fresh: true."
+                    .to_owned(),
+            ),
             "python fresh" => notes.push(
                 "Python had stopped since the last run, so this run began without its \
                  variables and imports; the files in /work/out are kept."
@@ -1375,6 +1483,13 @@ mod tests {
             self.state.join(name)
         }
 
+        /// With these times to start a container in, and for one to wait for a run.
+        fn with_times(mut self, start_time: Duration, idle: Duration) -> Self {
+            let sandbox = Arc::try_unwrap(self.sandbox).ok().expect("not shared yet");
+            self.sandbox = Arc::new(sandbox.with_times(start_time, idle));
+            self
+        }
+
         fn built(self) -> Self {
             fs::write(self.state("image"), "").unwrap();
             self
@@ -1528,7 +1643,10 @@ mod tests {
         let in_dir = folder.path.join("in");
         assert!(run.contains(&format!("-v {}:/work/in:ro,z", in_dir.display())));
         assert!(run.contains(&format!("-v {}:/work/prev:ro,z", folder.out().display())));
-        assert!(run.ends_with("localhost/nektar-sandbox:3 wait"), "{run}");
+        assert!(
+            run.ends_with("localhost/nektar-sandbox:3 wait 660"),
+            "{run}"
+        );
         // the run itself, in it
         let exec = log.lines().find(|line| line.starts_with("exec ")).unwrap();
         assert!(exec.contains("-e NEKTAR_TIME=298"), "{exec}");
@@ -1801,6 +1919,238 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_first_python_run_that_won_t_stop_is_killed_in_time() {
+        let fake = Fake::new().built();
+        let mut folder = fake.folder(&[]);
+        folder.set_limits(Limits {
+            time: Duration::from_secs(3),
+            memory: 2,
+            ..Limits::default()
+        });
+        let began = Instant::now();
+        let stuck = fake
+            .sandbox
+            .run(
+                &folder,
+                Language::Python,
+                "import signal, time\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\n\
+                 print('begun', flush=True)\ntime.sleep(30)",
+            )
+            .await
+            .unwrap();
+        // the time, then the 2 seconds it is given to stop: not the server's margin too
+        let took = began.elapsed();
+        assert!(took < Duration::from_millis(6500), "{took:?}");
+        assert!(stuck.timed_out, "{stuck:?}");
+        assert_eq!((stuck.exit, stuck.stdout.as_str()), (Some(137), "begun\n"));
+        assert!(
+            stuck.notes[0].starts_with("Python didn't stop when interrupted, so it was restarted"),
+            "{stuck:?}"
+        );
+        let after = fake
+            .sandbox
+            .run(&folder, Language::Python, "print('again')")
+            .await
+            .unwrap();
+        assert_eq!(after.stdout, "again\n", "{after:?}");
+        assert_eq!(fake.started(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_file_kept_open_in_out_and_a_background_writer_go_on_writing_there() {
+        let fake = Fake::new().built();
+        let folder = fake.folder(&[]);
+        let run = |language, code: &'static str| fake.sandbox.run(&folder, language, code);
+        run(
+            Language::Python,
+            "log = open('out/log.txt', 'w')\nlog.write('a\\n')\nlog.flush()",
+        )
+        .await
+        .unwrap();
+        run(
+            Language::Bash,
+            "(for i in 1 2 3; do echo $i >> out/count.txt; sleep 0.2; done) &",
+        )
+        .await
+        .unwrap();
+        let more = run(Language::Python, "log.write('b\\n')\nlog.flush()")
+            .await
+            .unwrap();
+        assert_eq!(more.exit, Some(0), "{more:?}");
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        let read = run(Language::Bash, "cat out/log.txt out/count.txt")
+            .await
+            .unwrap();
+        assert_eq!(read.stdout, "a\nb\n1\n2\n3\n", "{read:?}");
+        // and the server keeps them as they are
+        assert_eq!(
+            fs::read_to_string(folder.out().join("log.txt")).unwrap(),
+            "a\nb\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_start_that_hangs_is_given_up_on_and_its_container_removed() {
+        let fake = Fake::new().built().with_times(Duration::from_secs(1), IDLE);
+        fs::write(fake.state("start-seconds"), "60").unwrap();
+        let folder = fake.folder(&[]);
+        let began = Instant::now();
+        let error = fake
+            .sandbox
+            .run(&folder, Language::Bash, "true")
+            .await
+            .unwrap_err();
+        assert!(began.elapsed() < Duration::from_secs(5));
+        assert!(error.starts_with("The sandbox didn't start in"), "{error}");
+        let removed = || {
+            fake.log()
+                .lines()
+                .any(|l| l.starts_with("rm --force --time 0 nektar-sandbox-"))
+        };
+        wait_for(removed).await;
+        assert!(fake.containers().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_run_given_up_on_as_its_container_starts_leaves_no_container() {
+        let fake = Fake::new().built();
+        fs::write(fake.state("start-seconds"), "1").unwrap();
+        let folder = fake.folder(&[]);
+        let run = fake.sandbox.run(&folder, Language::Bash, "true");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), run)
+                .await
+                .is_err()
+        );
+        // it started after all, and was removed then
+        let removed = || {
+            fake.log()
+                .lines()
+                .any(|l| l.starts_with("rm --force --time 0 nektar-sandbox-"))
+        };
+        wait_for(|| removed() && fake.containers().is_empty()).await;
+        assert_eq!(fake.started(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_container_that_waited_too_long_for_a_run_is_stopped_and_the_model_told() {
+        let fake = Fake::new()
+            .built()
+            .with_times(START_TIME, Duration::from_secs(1));
+        let folder = fake.folder(&[]);
+        let run = |code: &'static str| fake.sandbox.run(&folder, Language::Python, code);
+        run("x = 1").await.unwrap();
+        let started = fake.log();
+        let line = started.lines().find(|l| l.starts_with("run ")).unwrap();
+        assert!(line.ends_with(" wait 61"), "{line}");
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        let after = run("print(x)").await.unwrap();
+        assert!(after.stderr.contains("NameError"), "{after:?}");
+        assert_eq!(after.notes.len(), 1, "{after:?}");
+        assert!(
+            after.notes[0]
+                .starts_with("The sandbox had waited 1 second for a run, so it was stopped"),
+            "{after:?}"
+        );
+        assert_eq!(fake.started(), 2);
+        // the old one removed
+        wait_for(|| fake.containers().len() == 1).await;
+    }
+
+    #[tokio::test]
+    async fn shutting_down_removes_the_containers() {
+        let fake = Fake::new().built();
+        let folder = fake.folder(&[]);
+        fake.sandbox
+            .run(&folder, Language::Bash, "sleep 100 &")
+            .await
+            .unwrap();
+        assert_eq!(fake.containers().len(), 1);
+        fake.sandbox.shut_down().await;
+        assert!(fake.containers().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_full_tmp_or_run_folder_is_said_so() {
+        let fake = Fake::new().built();
+        let folder = fake.folder(&[]);
+        let run = |code: &'static str| fake.sandbox.run(&folder, Language::Python, code);
+        run("x = 5").await.unwrap();
+
+        // the code runs, which may be what makes room, but its output is lost
+        fs::write(fake.state("full-tmp"), "").unwrap();
+        let lost = run("x += 1\nprint('lost')").await.unwrap();
+        assert_eq!((lost.exit, lost.stdout.as_str()), (Some(0), ""));
+        assert_eq!(
+            lost.notes,
+            [
+                "The sandbox's /tmp is full, so this run's output was lost: free space in /tmp \
+                 (rm in a bash run), or run with fresh: true."
+            ]
+        );
+        fs::remove_file(fake.state("full-tmp")).unwrap();
+        assert_eq!(run("print(x)").await.unwrap().stdout, "6\n");
+
+        // with no room for the code, it isn't run
+        fs::write(fake.state("full-run"), "").unwrap();
+        let error = run("x += 1").await.unwrap_err();
+        assert!(
+            error.starts_with("The sandbox had no room for the code:")
+                && error.contains("/work/run is full")
+                && error.contains("fresh: true"),
+            "{error}"
+        );
+        fs::remove_file(fake.state("full-run")).unwrap();
+        assert_eq!(run("print(x)").await.unwrap().stdout, "6\n");
+        assert_eq!(fake.started(), 1);
+    }
+
+    #[tokio::test]
+    async fn python_s_code_runs_as_main_for_pickle_and_multiprocessing() {
+        let fake = Fake::new().built();
+        let folder = fake.folder(&[]);
+        let run = |code: &'static str| fake.sandbox.run(&folder, Language::Python, code);
+        let pickled = run("import pickle, sys\n\
+             class Point:\n    def __init__(self, x):\n        self.x = x\n\
+             p = pickle.loads(pickle.dumps(Point(3)))\n\
+             print(p.x, Point.__module__, sys.modules['__main__'].Point is Point)")
+        .await
+        .unwrap();
+        assert_eq!(pickled.stdout, "3 __main__ True\n", "{pickled:?}");
+        let pooled = run("import multiprocessing\n\
+             def square(n):\n    return n * n\n\
+             with multiprocessing.get_context('fork').Pool(2) as pool:\n    \
+             print(pool.map(square, [1, 2, 3]))\n\
+             print(pickle.loads(pickle.dumps(Point(4))).x)")
+        .await
+        .unwrap();
+        assert_eq!(pooled.stdout, "[1, 4, 9]\n4\n", "{pooled:?}");
+    }
+
+    #[tokio::test]
+    async fn python_s_last_value_and_its_streams_are_as_a_notebook_s() {
+        let fake = Fake::new().built();
+        let folder = fake.folder(&[]);
+        let run = |code: &'static str| fake.sandbox.run(&folder, Language::Python, code);
+        // `;` after text that isn't ASCII
+        assert_eq!(
+            run("print('x')\n\"Försäljning\";").await.unwrap().stdout,
+            "x\n"
+        );
+        assert_eq!(
+            run("\"Försäljning\"  # en kommentar").await.unwrap().stdout,
+            "'Försäljning'\n"
+        );
+        // streams the code closed are new the next run, and an error still gets out
+        let closed = run("import sys\nsys.stderr.close()\n1 / 0").await.unwrap();
+        assert_eq!(closed.exit, Some(1));
+        assert!(closed.stderr.contains("ZeroDivisionError"), "{closed:?}");
+        let next = run("sys.stdout.close()\nint('a')").await.unwrap();
+        assert!(next.stderr.contains("ValueError"), "{next:?}");
+        assert_eq!(run("print('back')").await.unwrap().stdout, "back\n");
+    }
+
+    #[tokio::test]
     async fn python_that_died_is_said_to_have_lost_its_variables() {
         let fake = Fake::new().built();
         let folder = fake.folder(&[]);
@@ -1865,8 +2215,8 @@ mod tests {
             fresh.notes,
             [
                 "This run began in a fresh sandbox: Python's variables and imports, the shell's \
-              folder and exports, /tmp and background processes are gone; the files in \
-              /work/out are kept."
+              folder and exports, /tmp and background processes are gone; the files kept in \
+              /work/out remain."
             ]
         );
         assert_eq!(fake.started(), 2);
@@ -1940,7 +2290,7 @@ mod tests {
         assert!(
             fake.log()
                 .lines()
-                .any(|l| l == format!("rm --force {left}"))
+                .any(|l| l == format!("rm --force --time 0 {left}"))
         );
     }
 
@@ -2279,7 +2629,10 @@ mod tests {
         fake.sandbox.clean_up().await;
         assert!(!path.exists());
         let log = fake.log();
-        assert!(log.lines().any(|line| line == "rm --force abc123 def456"));
+        assert!(
+            log.lines()
+                .any(|line| line == "rm --force --time 0 abc123 def456")
+        );
         // only its own: those labelled as this server's runs are
         let listed = log.lines().find(|line| line.starts_with("ps ")).unwrap();
         let own = format!("--filter label={}", fake.sandbox.label);
@@ -2456,6 +2809,41 @@ mod tests {
         let again = run(Language::Python, "print(a * 2)").await.unwrap();
         assert_eq!(again.stdout, "[0 2 4 6 8]\n", "{again:?}");
 
+        // the code is __main__: pickle and multiprocessing find what it defines
+        let main = run(
+            Language::Python,
+            "import multiprocessing, pickle\n\
+             class Point:\n    def __init__(self, x):\n        self.x = x\n\
+             def square(n):\n    return n * n\n\
+             with multiprocessing.Pool(2) as pool:\n    print(pool.map(square, [1, 2, 3]))\n\
+             print(pickle.loads(pickle.dumps(Point(3))).x)\n\
+             \"Försäljning\";",
+        )
+        .await
+        .unwrap();
+        assert_eq!(main.stdout, "[1, 4, 9]\n3\n", "{main:?}");
+        // a file kept open in out, written to from run to run
+        run(
+            Language::Python,
+            "log = open('out/log.txt', 'w')\nlog.write('a\\n')\nlog.flush()",
+        )
+        .await
+        .unwrap();
+        run(Language::Python, "log.write('b\\n')\nlog.flush()")
+            .await
+            .unwrap();
+        let log = run(Language::Bash, "cat /work/out/log.txt").await.unwrap();
+        assert_eq!(log.stdout, "a\nb\n", "{log:?}");
+        // stopping every sleep stops the code's, not the container
+        let killed = run(
+            Language::Bash,
+            "for p in /proc/[0-9]*; do\n\
+             [ \"$(cat $p/comm 2>/dev/null)\" = sleep ] && kill ${p#/proc/}\ndone\necho done",
+        )
+        .await
+        .unwrap();
+        assert_eq!(killed.stdout, "done\n", "{killed:?}");
+
         // figures left open are saved, not those the code saved itself
         let figures = run(
             Language::Python,
@@ -2470,7 +2858,11 @@ mod tests {
             "{figures:?}"
         );
         let names_out: Vec<&str> = figures.files.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names_out, ["figure-1.png", "mine.png"], "{figures:?}");
+        assert_eq!(
+            names_out,
+            ["figure-1.png", "log.txt", "mine.png"],
+            "{figures:?}"
+        );
 
         // a time limit interrupts Python and keeps it; code that won't stop restarts it
         let slow = run(Language::Python, "b = 7\nimport time\ntime.sleep(60)")
@@ -2483,6 +2875,7 @@ mod tests {
         );
         let kept = run(Language::Python, "b + a.sum()").await.unwrap();
         assert_eq!(kept.stdout, "np.int64(17)\n", "{kept:?}");
+        let began = Instant::now();
         let stuck = run(
             Language::Python,
             "import signal, time\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\ntime.sleep(60)",
@@ -2490,6 +2883,12 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(stuck.exit, Some(137), "{stuck:?}");
+        // killed at the limit, before the server would give up on it
+        assert!(
+            began.elapsed() < Duration::from_secs(8),
+            "{:?}",
+            began.elapsed()
+        );
         assert!(
             stuck.notes[0].starts_with("Python didn't stop"),
             "{stuck:?}"
@@ -2502,6 +2901,21 @@ mod tests {
             .unwrap();
         assert_eq!(big.exit, Some(137), "{big:?}");
         assert!(big.notes[0].starts_with("Python itself stopped"), "{big:?}");
+        // a full /tmp: the code runs, which may make room, its output lost, and the model told
+        run(Language::Bash, "head -c 300M /dev/zero > /tmp/fill")
+            .await
+            .unwrap();
+        let lost = run(Language::Python, "print('lost')").await.unwrap();
+        assert_eq!(lost.stdout, "", "{lost:?}");
+        assert!(
+            lost.notes
+                .iter()
+                .any(|n| n.starts_with("The sandbox's /tmp is full")),
+            "{lost:?}"
+        );
+        run(Language::Bash, "rm /tmp/fill").await.unwrap();
+        let room = run(Language::Bash, "echo room").await.unwrap();
+        assert_eq!(room.stdout, "room\n", "{room:?}");
         assert_eq!(names().await, started, "the same container all along");
 
         // what comes in during the answer: packages, renamed into place as an install does,
@@ -2533,7 +2947,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            fresh.stdout, "/work\nunset\nfigure-1.png\nmine.png\n",
+            fresh.stdout, "/work\nunset\nfigure-1.png\nlog.txt\nmine.png\n",
             "{fresh:?}"
         );
         let second = names().await;

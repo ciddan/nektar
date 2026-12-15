@@ -2,8 +2,8 @@
 # Runs the code on standard input as $1 ("python", "bash", "node", "bun" or "deno"), then writes
 # a tar to standard output: the code's output (stdout, stderr), its exit code (exit), what the
 # server should know of the sandbox's state (state), and the out folder. The code's own output
-# goes to files, so the tar is all the server reads. `nektar-run wait` is the container's main
-# process, which does nothing but wait.
+# goes to files, so the tar is all the server reads. With no room to write the code, it says so
+# on standard error, and ends with exit code 3, without a tar.
 #
 # One container lasts an answer: the server starts it, then runs this with `podman exec` for
 # each run (sandbox.rs). So /tmp, /work/out, /work/run and the processes the code leaves stay
@@ -12,31 +12,76 @@
 # - bash runs keep the shell's working folder and exported variables, in a file in /work/run;
 # - Node, bun and Deno run each piece of code on its own.
 #
-# The out folder is in memory (/work/out). Each run first makes it what the server kept of the
-# turn's files, mounted read-only at /work/prev: the server's copy is the record of the reply's
-# files. The server gives up on a run after its own time limit; `timeout` here stops the code
-# before that (NEKTAR_TIME, in seconds), so its output and files still come back, and the
-# container lives on. Python is interrupted instead, so its variables live on too.
-# NEKTAR_WORK and NEKTAR_TMP move /work and /tmp, and NEKTAR_KERNEL the kernel, for the tests,
-# which run this script outside a container.
+# `nektar-run wait SECONDS` is the container's main process: it waits for runs, and ends,
+# which stops the container, once none has run for SECONDS. So a container the server left
+# (it stopped, or crashed) doesn't hold its memory for longer than that.
+#
+# The out folder is in memory (/work/out). The first run in a container makes it what the
+# server kept of the turn's files, mounted read-only at /work/prev; after that it is left as
+# the runs leave it, so a file kept open from one run to the next is still the one there. The
+# server gives up on a run after its own time limit; `timeout` here stops the code before that
+# (NEKTAR_TIME, in seconds), so its output and files still come back, and the container lives
+# on. Python is interrupted instead, so its variables live on too. NEKTAR_WORK and NEKTAR_TMP
+# move /work and /tmp, and NEKTAR_KERNEL the kernel, for the tests, which run this script
+# outside a container.
 #
 # Node, bun and Deno run the code from /work/run (in memory), not /tmp: an import walks up from
 # the script's folder to the packages installed for the conversation, in /work/node_modules.
 # NODE_PATH would serve require alone, not import.
 set -u
-[ "${1:-}" = wait ] && exec sleep infinity
 work="${NEKTAR_WORK:-/work}"
 tmp="${NEKTAR_TMP:-/tmp}"
 kernel="${NEKTAR_KERNEL:-/opt/nektar/nektar-kernel.py}"
 time="${NEKTAR_TIME:-28}"
-# this run's files: hidden in /tmp, which has room for output before it is cut
-own="$tmp/.nektar"
-mkdir -p "$own" "$work/run/.nektar"
-rm -f "$own/stdout" "$own/stderr" "$own/exit" "$own/state" "$own/code"
-: > "$own/state"
-# the out folder, as the server has it
-find "$work/out" -mindepth 1 -delete 2>/dev/null
-cp -a "$work/prev/." "$work/out/" 2>/dev/null
+# nektar's own: when a run last ended, the run going on, the shell's state
+marks="$work/run/.nektar"
+
+if [ "${1:-}" = wait ]; then
+  idle="${2:-660}"
+  mkdir -p "$marks"
+  touch "$marks/used"
+  # a loop rather than one long sleep, which `pkill sleep` in the code would end
+  while :; do
+    sleep 10
+    busy="$(cat "$marks/busy" 2>/dev/null)"
+    [ -n "$busy" ] && kill -0 "$busy" 2>/dev/null && continue
+    [ -e "$marks/used" ] || touch "$marks/used"
+    last="$(stat -c %Y "$marks/used" 2>/dev/null || date +%s)"
+    [ $(($(date +%s) - last)) -ge "$idle" ] && exit 0
+  done
+fi
+
+# this run's small files, in /work/run, which the code rarely fills; its output as it comes,
+# in /tmp, which has room for it before it is cut
+own="$marks/this"
+raw="$tmp/.nektar"
+mkdir -p "$own" "$raw" 2>/dev/null
+echo $$ > "$marks/busy"
+rm -f "$own/stdout" "$own/stderr" "$own/exit" "$own/state" "$own/code" "$raw/stdout" "$raw/stderr"
+no_room() {
+  echo "nektar-run: the sandbox's $1 is full" >&2
+  rm -f "$marks/busy"
+  exit 3
+}
+# (`true`, not `:`, whose failed redirection would end the script)
+true 2>/dev/null > "$own/state" || no_room /work/run
+# the out folder, as the server has it, in a container that has just started
+if [ ! -e "$marks/synced" ]; then
+  find "$work/out" -mindepth 1 -delete 2>/dev/null
+  cp -a "$work/prev/." "$work/out/" 2>/dev/null
+  touch "$marks/synced"
+fi
+# no room in /tmp for the output: the code runs (it may be what makes room), its output lost
+if head -c 65536 /dev/zero > "$raw/room" 2>/dev/null; then
+  rm -f "$raw/room"
+else
+  rm -f "$raw/room"
+  echo "tmp full" >> "$own/state"
+  raw="$own/null"
+  mkdir -p "$raw"
+  ln -sf /dev/null "$raw/stdout"
+  ln -sf /dev/null "$raw/stderr"
+fi
 # Matplotlib's font cache, made when the image was built, where it can write (MPLCONFIGDIR)
 [ -d /opt/matplotlib ] && [ ! -d "$tmp/matplotlib" ] && cp -r /opt/matplotlib "$tmp/matplotlib" 2>/dev/null
 run_dir="$work/run"
@@ -45,7 +90,7 @@ case "${1:-}" in
   bun | deno) code="$run_dir/main.ts" ;;
   *) code="$own/code" ;;
 esac
-cat > "$code"
+cat > "$code" || no_room /work/run
 # plain output, without a terminal's colours, for the model to read
 export NO_COLOR=1 PYTHON_COLORS=0 TERM=dumb
 unset FORCE_COLOR CLICOLOR_FORCE
@@ -62,8 +107,8 @@ else
 fi
 # bash's state between runs: its folder and exported variables, restored before the code and
 # saved after it, even when it calls `exit`. Not the variables this script sets for each run.
-shell="$work/run/.nektar/shell"
-cat > "$own/bash" <<'EOF'
+shell="$marks/shell"
+cat > "$own/bash" <<'EOF' || no_room /work/run
 [ -f "$NEKTAR_SHELL" ] && . "$NEKTAR_SHELL"
 trap '__nektar_exit=$?
 {
@@ -79,7 +124,7 @@ exit $__nektar_exit' EXIT
 . "$NEKTAR_CODE"
 EOF
 case "${1:-}" in
-  python) run="python3 -I -S $kernel run $code $own $time" ;;
+  python) run="python3 -I -S $kernel run $code $raw $own/state $time" ;;
   bash) run="env NEKTAR_SHELL=$shell NEKTAR_CODE=$code NEKTAR_WORK_DIR=$work bash $own/bash" ;;
   # TypeScript too: Node strips erasable types from .mts, and runs it as an ES module
   node) run="node $code" ;;
@@ -88,7 +133,7 @@ case "${1:-}" in
   # all permissions, as the container is the boundary; only what was installed, in DENO_DIR.
   # Not --no-remote: it refuses jsr: packages too, which Deno fetches over https
   deno) run="deno run --allow-all --cached-only $code" ;;
-  *) echo "nektar-run: python, bash, node, bun or deno" >&2; exit 2 ;;
+  *) echo "nektar-run: python, bash, node, bun or deno" >&2; rm -f "$marks/busy"; exit 2 ;;
 esac
 cd "$work"
 started=$(date +%s)
@@ -97,19 +142,21 @@ if [ "$1" = python ]; then
   # shellcheck disable=SC2086
   NEKTAR_WORK="$work" $run < /dev/null > /dev/null 2> "$own/kernel"
   echo $? > "$own/exit"
-  # what went wrong with the kernel itself, if anything
-  [ -s "$own/kernel" ] && cat "$own/kernel" >> "$own/stderr"
 else
   # a new process group, which `timeout` stops whole: what the code started too
   # shellcheck disable=SC2086
-  timeout -s KILL "$time" $run < /dev/null > "$own/stdout" 2> "$own/stderr"
+  timeout -s KILL "$time" $run < /dev/null > "$raw/stdout" 2> "$raw/stderr"
   status=$?
   echo $status > "$own/exit"
   [ $status -eq 137 ] && [ $(($(date +%s) - started)) -ge "$time" ] && echo timeout >> "$own/state"
 fi
-touch "$own/stdout" "$own/stderr"
 # at most 64 KB of each, which is more than the model is shown
 for stream in stdout stderr; do
-  head -c 65536 "$own/$stream" > "$own/$stream.cut" && mv "$own/$stream.cut" "$own/$stream"
+  head -c 65536 "$raw/$stream" > "$own/$stream" 2>/dev/null || : > "$own/$stream"
 done
+# what went wrong with the kernel itself, if anything
+[ -s "$own/kernel" ] && cat "$own/kernel" >> "$own/stderr"
+rm -f "$raw/stdout" "$raw/stderr" "$own/kernel"
+touch "$marks/used"
+rm -f "$marks/busy"
 tar --format=ustar -cf - -C "$own" stdout stderr exit state -C "$work" out

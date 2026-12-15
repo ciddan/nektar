@@ -8149,6 +8149,49 @@ async fn a_reply_stopped_while_code_runs_stops_its_container() {
 }
 
 #[tokio::test]
+async fn a_server_that_stops_removes_its_answers_containers() {
+    let dir = tempfile::tempdir().unwrap();
+    let nektar = sandboxed(dir.path()).await;
+    nektar
+        .flm
+        .call_tool("run", json!({"language": "bash", "code": "sleep 100"}));
+    let start = turn_request(
+        "chat",
+        question("q1", None, "Wait"),
+        "r1",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let log = dir.path().join("podman/log");
+    let ran = || {
+        fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .any(|l| l.starts_with("exec --interactive"))
+    };
+    for _ in 0..100 {
+        if ran() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(ran());
+    let containers = dir.path().join("podman/containers");
+    assert_eq!(fs::read_dir(&containers).unwrap().count(), 1);
+
+    nektar.server.shutdown().await;
+    // gone as the server stopped, not after
+    assert_eq!(fs::read_dir(&containers).unwrap().count(), 0);
+    let log = fs::read_to_string(&log).unwrap();
+    assert!(
+        log.lines()
+            .any(|l| l.starts_with("ps --all --quiet --filter label=")),
+        "{log}"
+    );
+}
+
+#[tokio::test]
 async fn an_original_of_any_type_is_kept_and_served_only_for_saving() {
     let nektar = nektar().await;
     let upload = |bytes: &'static [u8], mime: &'static str| {

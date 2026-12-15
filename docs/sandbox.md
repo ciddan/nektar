@@ -41,13 +41,16 @@ reaps what the code leaves behind); each run, the first included, is a `podman e
 
 - **Python keeps its variables and imports.** A small kernel in the image
   (`deploy/sandbox/nektar-kernel.py`, the standard library alone) is started by the first Python
-  run and runs each run's code in one set of globals, with `__name__ == "__main__"`, so
-  script-style code still runs. A traceback names the run (`File "<run 3>", line 2`), and a
-  function from an earlier run is found in it. `sys.exit(n)` gives exit code `n` and keeps the
-  variables.
+  run, in a session of its own (forked twice, so the container's init reaps it), and runs each
+  run's code in one module registered as `sys.modules["__main__"]`, so script-style code still
+  runs, and pickle and multiprocessing (fork, Python 3.13's default) find the classes and
+  functions it defines. A traceback names the run (`File "<run 3>", line 2`), and a function from
+  an earlier run is found in it. `sys.exit(n)` gives exit code `n` and keeps the variables. Each
+  run gets new `sys.stdout` and `sys.stderr`, so code that closed or replaced them doesn't break
+  the next run. Threads the code leaves running print into whichever run is going when they print.
 - **It shows the last line's value**, when the last line is an expression and its value isn't
   `None`, as a notebook does: its `repr`, cut at 4,000 characters. A line ending with `;` hides
-  it. A script whose last line is `f.write(...)` now shows the count it returns.
+  it (whatever the text before it, ASCII or not). A script whose last line is `f.write(...)` now shows the count it returns.
 - **Matplotlib figures left open are saved** to `/work/out` as `figure-1.png` and on (150 dpi, a
   name no file there has), and closed, at the end of each Python run. A figure the code saved
   itself (`savefig`) isn't saved again. The result names the figures saved.
@@ -57,10 +60,11 @@ reaps what the code leaves behind); each run, the first included, is a `podman e
   variables `nektar-run` sets for each run.
 - **Files stay wherever they were written** (`/tmp`, `/work/out`), and **background processes
   keep running**. Node, bun and Deno run each piece of code on its own, but in the same container.
-- **Before each run `/work/out` is made what Nektar has of the reply's files** (`/work/prev`, the
-  turn's `out` folder on this machine, mounted read-only): that copy, the files kept, is the
-  record, so a file left out, or one lost when what came back was too large, isn't there for the
-  next run either.
+- **`/work/out` is left as the runs leave it.** Only a new container's first run makes it what
+  Nektar has of the reply's files (`/work/prev`, the turn's `out` folder on this machine, mounted
+  read-only). So a file kept open from one run to the next (`log = open("out/log.txt", "w")`), or
+  one a background process writes to, is the same file throughout. Nektar's copy, which each run
+  brings back, is the record the user sees and a new container starts from.
 
 The next answer starts a new container: only files carry over to it, as before.
 
@@ -77,6 +81,12 @@ kept, Python restarted without them, or the sandbox restarted with only the file
 and what is written to `/tmp` and `/work/out`, which are in memory. A kernel the limit kills
 (during a run or between runs) is said to have stopped, with the limit, and the next Python run
 starts afresh. The 2 GB default was kept: raise it in Settings for data-heavy answers.
+
+**A full `/tmp`.** A run's output goes to `/tmp` before it is cut to 64 KB, and its code to
+`/work/run`. With no room in `/tmp`, the code still runs (it may be what makes room), its output
+is lost, and the result says so: free space, or run with `fresh: true`. With no room in
+`/work/run` for the code, it isn't run, and the run tool answers so. Neither restarts the
+container.
 
 **A fresh start.** The run tool takes `fresh: true`, which removes the answer's container and runs
 the code in a new one with `/work/out`'s files: after a package upgrade, or when the state is a
@@ -102,9 +112,18 @@ there is no SELinux).
 
 **When it goes.** The container belongs to the turn's folder, and is removed with it when the
 turn ends (`podman rm --force --time 0`), and when a run is given up on (the user stops the
-reply), as its state would be half made. Containers a server that stopped left are removed, by
-their label, when the next one starts. One answer's runs take turns in its container; at most two
-runs, over all answers, go at once.
+reply), as its state would be half made; a run given up on while its container starts leaves
+none either: the start goes on, and the container it gives is removed. A start that takes over 30
+seconds is given up on. When the server stops, it removes its containers, by their label, and
+waits for that (10 seconds at most); those a server that crashed left are removed when the next
+one starts.
+
+**How many.** One answer's runs take turns in its container; at most two runs, over all answers,
+go at once. Containers aren't counted: each answer's holds its memory only while the answer runs
+code. One that has waited 10 minutes for a run is stopped by Nektar at the next run, which starts
+a new one, with `/work/out`'s files, and says so. The container's main process (`nektar-run
+wait`) also ends it after 11 minutes without a run, so one a crashed server left goes by itself.
+It sleeps in a loop, so code that runs `pkill sleep` doesn't stop it.
 
 The run tool takes `python`, `bash`, `node`, `bun` or `deno`. Node, bun and Deno run the code as an
 ES module from `/work/run`, an in-memory folder, with top-level `await`; TypeScript too (Node only
