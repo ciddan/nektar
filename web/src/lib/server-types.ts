@@ -306,6 +306,34 @@ background?: boolean,
 waited?: boolean, };
 
 /**
+ * A picture in the sandbox the model looked at: one its code wrote, or one of the
+ * conversation's files. The model is shown it in its next request; the reply doesn't show it as
+ * a picture of its own, and later answers aren't shown it again.
+ */
+export type ViewStep = { 
+/**
+ * where it is in the sandbox: as the model gave it, and in full once it is found
+ */
+path: string, state: StepState, 
+/**
+ * why it couldn't be shown
+ */
+err?: string, 
+/**
+ * its width and height in pixels
+ */
+size?: [number, number], 
+/**
+ * the width and height the model was shown it at, when that was smaller
+ */
+shown?: [number, number], 
+/**
+ * its hash, when the store keeps the same file (one the reply's code wrote, or one of the
+ * conversation's): the page shows it from there
+ */
+hash?: string, };
+
+/**
  * A place on a map, and what its card says of it.
  */
 export type MapPlace = { 
@@ -394,7 +422,7 @@ err?: string, };
 /**
  * A step of a reply, as it is kept: one of the kinds below, which `kind` names.
  */
-export type Step = { "kind": "run" } & RunStep | { "kind": "clone" } & CloneStep | { "kind": "install" } & InstallStep | { "kind": "download" } & DownloadStep | { "kind": "read" } & ReadStep | { "kind": "image" } & ImageStep | { "kind": "map" } & MapStep | { "kind": "compact" } & CompactStep | WebStep;
+export type Step = { "kind": "run" } & RunStep | { "kind": "clone" } & CloneStep | { "kind": "install" } & InstallStep | { "kind": "download" } & DownloadStep | { "kind": "read" } & ReadStep | { "kind": "image" } & ImageStep | { "kind": "view" } & ViewStep | { "kind": "map" } & MapStep | { "kind": "compact" } & CompactStep | WebStep;
 
 /**
  * What runs a model. Written as its name in the API (see [`Runner::id`]).

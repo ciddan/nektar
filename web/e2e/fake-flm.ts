@@ -184,6 +184,9 @@ export class FakeFlm {
   /** code to run: a request that offers the run tool and ends with the user's message gets a
    * call to it */
   runCall: { language: 'python' | 'bash'; code: string } | null = null
+  /** a picture to look at: a request that offers view_image and ends with run's answer gets a
+   * call to it */
+  viewCall: { path: string } | null = null
   /** a git repository to clone: a request that offers clone_repo and ends with the user's
    * message gets a call to it */
   cloneCall: { url: string; ref?: string } | null = null
@@ -304,7 +307,9 @@ export class FakeFlm {
       })
     }
     const offersSkills = body.tools?.some((t) => t.function.name === 'use_skill')
-    const fromUser = !naming && body.messages.at(-1)?.role === 'user'
+    // a message of Nektar's, such as the pictures a round showed the model, isn't the user's
+    const fromNektar = asked.includes('This message is from Nektar')
+    const fromUser = !naming && !fromNektar && body.messages.at(-1)?.role === 'user'
     if (this.skillCall && offersSkills && fromUser) {
       return this.callTool(res, body, 'use_skill', { name: this.skillCall })
     }
@@ -332,6 +337,10 @@ export class FakeFlm {
     const offersDownload = body.tools?.some((t) => t.function.name === 'download_file')
     if (this.downloadCall && offersDownload && fromUser) {
       return this.callTool(res, body, 'download_file', this.downloadCall)
+    }
+    const offersView = body.tools?.some((t) => t.function.name === 'view_image')
+    if (this.viewCall && offersView && after?.role === 'tool' && after.name === 'run') {
+      return this.callTool(res, body, 'view_image', this.viewCall)
     }
     const offersRun = body.tools?.some((t) => t.function.name === 'run')
     if (this.runCall && offersRun && fromUser) {

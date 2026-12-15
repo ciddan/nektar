@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Map, Value, json};
 
 use super::steps::MapPlace;
-use super::tools::Offered;
+use super::tools::{Offered, earlier_views, view_exchange};
 use crate::store::{Message, Role, Skill};
 use crate::web::markdown_link;
 
@@ -526,6 +526,7 @@ pub fn api_messages(
             exchange.extend(install_exchange(m, &(first + k).to_string(), in_paths));
             exchange.extend(download_exchange(m, &(first + k).to_string(), in_paths));
             exchange.extend(run_exchange(m, &(first + k).to_string()));
+            exchange.extend(view_exchange(list(m, "steps"), &(first + k).to_string()));
             exchange.extend(image_exchange(m, &(first + k).to_string(), sizes));
             let names = in_names_of(m, in_paths);
             if let Some(last) = exchange.iter_mut().rfind(|e| e["role"] == "tool")
@@ -710,17 +711,26 @@ pub fn run_tool(inventory: &str, limits: super::tools::CodeLimits) -> Value {
     } = limits;
     let limit = crate::sandbox::spoken(limits.sandbox().time);
     let description = format!(
-        "Run Python 3, JavaScript or TypeScript, or a bash script in a sandbox: a container of \
-         its own, with no network, so nothing can be downloaded or installed from it. It may \
-         take at most {limit} and {memory} GB of memory. You get the exit code and what it \
-         prints, cut at {output} characters each; print what you need to see. You may run code \
-         up to {runs} times in one answer.\n\n\
-         Every run is a new container, in /work: nothing it writes is there for the next run, \
-         but what it writes to /work/out. Only /tmp (256 MB, emptied when the run ends) and \
-         /work/out can be written; the rest, /work included, is read-only. So make and use \
-         working files in one run: write them under /tmp, and do the work that needs them in \
-         the same code. Don't cd to, or read, a folder an earlier run made in /tmp: it's \
-         gone.\n\n\
+        "Run Python 3, JavaScript or TypeScript, or a bash script in a sandbox: a container \
+         with no network, so nothing can be downloaded or installed from it. A run may take at \
+         most {limit}; the sandbox may use {memory} GB of memory, all it holds together. You \
+         get the exit code and what it prints, cut at {output} characters each; print what you \
+         need to see. You may run code up to {runs} times in one answer.\n\n\
+         Within this answer, your runs share one sandbox, as a notebook's cells do:\n\
+         - Python keeps its variables and imports from run to run, and shows the value of the \
+         last line when it is an expression (end it with ; to hide it). Matplotlib figures left \
+         open are saved to /work/out as PNGs, and closed.\n\
+         - bash keeps its working folder and exported variables, not its other variables or \
+         functions.\n\
+         - Files stay wherever they were written, and background processes keep running.\n\
+         - node, bun and deno run each piece of code on its own, with the files the others left.\n\
+         A run stopped at the time limit interrupts Python (KeyboardInterrupt) and keeps its \
+         variables; Python that won't stop, or that runs out of memory, is restarted without \
+         them, and the result says so. Pass fresh: true to start a run in a new sandbox, with \
+         only /work/out's files. The next answer starts a new sandbox: nothing but files carries \
+         over to it.\n\n\
+         Only /tmp (256 MB) and /work/out can be written; the rest, /work included, is \
+         read-only.\n\n\
          node, bun and deno run the code as an ES module, with top-level await, from /work/run. \
          All three take TypeScript: Node only of erasable syntax (no enums or namespaces), bun \
          and Deno whole. Deno runs with every permission, and only what is cached: import \
@@ -732,9 +742,11 @@ pub fn run_tool(inventory: &str, limits: super::tools::CodeLimits) -> Value {
          /work/in/repos.\n\n\
          The packages installed with {INSTALL_TOOL} are read-only in /work/node_modules (node \
          and bun find them from code anywhere in /work), /work/python-packages (on Python's \
-         path, before the sandbox's own) and /work/deno (Deno's cache).\n\n\
-         Write files for the user to /work/out: they are given to the user to download, and the \
-         answer's later runs find them there. At most {max_files} files, 50 MB in all.\n\n\
+         path, before the sandbox's own) and /work/deno (Deno's cache), as soon as they are \
+         installed.\n\n\
+         Write files for the user to /work/out: they are given to the user to download, this \
+         answer's later runs find them there, and later answers in /work/in. At most \
+         {max_files} files, 50 MB in all.\n\n\
          The sandbox has:\n{inventory}"
     );
     json!({
@@ -747,6 +759,7 @@ pub fn run_tool(inventory: &str, limits: super::tools::CodeLimits) -> Value {
                 "properties": {
                     "language": {"type": "string", "enum": ["python", "bash", "node", "bun", "deno"], "description": "what runs the code: Python, bash, or JavaScript and TypeScript with Node, bun or Deno"},
                     "code": {"type": "string", "description": "the program to run, whole"},
+                    "fresh": {"type": "boolean", "description": "true to run it in a new sandbox, without what this answer's earlier runs left but the files in /work/out; false when left out"},
                 },
                 "required": ["language", "code"],
             },
@@ -1295,6 +1308,7 @@ pub fn runs_text(m: &Message) -> String {
         .chain(earlier_installs(m, &InPaths::new()))
         .chain(earlier_downloads(m, &InPaths::new()))
         .chain(earlier_runs(m))
+        .chain(earlier_views(list(m, "steps")))
         .chain(earlier_images(m, &Sizes::new()))
         .map(|(args, note)| args.to_string() + &note)
         .collect()

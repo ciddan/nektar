@@ -62,6 +62,7 @@ export type {
   ReadStep,
   RunStep,
   Step,
+  ViewStep,
   WebStep,
 } from './server-types'
 

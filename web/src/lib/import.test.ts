@@ -119,8 +119,10 @@ describe('an exported conversation read back', () => {
       { kind: 'search', q: 'ferns', url: '', state: 'ok', results: [1] },
       { kind: 'read', skill: 's', file: 'a.md', state: 'ok' },
       { kind: 'image', skill: 's', file: 'w.json', slots: {}, state: 'ok' },
+      { kind: 'view', path: '/work/out/crop.png', state: 'ok', size: [640, 480] },
       // not whole, or of no kind there is
       { kind: 'run', state: 'ok' },
+      { kind: 'view', state: 'ok' },
       { kind: 'open', q: '', url: 'https://example.com' },
       { kind: 'read', skill: 's' },
       { kind: 'launch', code: 'x' },
@@ -142,7 +144,7 @@ describe('an exported conversation read back', () => {
     expect(question).not.toHaveProperty('steps')
     expect(question).not.toHaveProperty('sources')
     expect(question).not.toHaveProperty('skills')
-    expect(reply!.steps).toEqual(steps.slice(0, 4))
+    expect(reply!.steps).toEqual(steps.slice(0, 5))
     expect(reply!.sources).toEqual(sources.slice(0, 1))
     expect(reply!.skills).toEqual(skills.slice(0, 1))
     expect(bare).not.toHaveProperty('steps')

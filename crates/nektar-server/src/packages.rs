@@ -44,11 +44,14 @@ pub fn language_name(language: Language) -> &'static str {
 
 const LANGUAGES: [Language; 3] = [Language::Node, Language::Deno, Language::Python];
 
-/// The sets a run is given: each a folder and where the sandbox has it, read-only, and what
-/// Deno is told of the registries, as it keeps its cache by their names.
+/// The sets a run is given: the conversation's folder, which the sandbox has whole and read-only
+/// at `/work/.packages`, so a set installed while its container runs shows in it (a set is
+/// replaced by a rename, which a mount of the set itself wouldn't see); and what Deno is told
+/// of the registries, as it keeps its cache by their names.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mounts {
-    pub folders: Vec<(PathBuf, &'static str)>,
+    /// none for a conversation that can't keep packages
+    pub folder: Option<PathBuf>,
     pub env: Vec<(&'static str, String)>,
 }
 
@@ -139,10 +142,11 @@ impl Packages {
         let Some(folder) = self.folder(conversation) else {
             return Mounts::default();
         };
-        let mut mounts = Mounts::default();
+        let mut mounts = Mounts {
+            folder: Some(folder),
+            env: Vec::new(),
+        };
         for language in self.languages(conversation) {
-            let (name, at) = set_of(language);
-            mounts.folders.push((folder.join(name), at));
             if language == Language::Deno {
                 mounts.env = vec![
                     ("NPM_CONFIG_REGISTRY", self.registries.npm.clone()),
@@ -729,13 +733,7 @@ mod tests {
 
         assert_eq!(packages.languages("a"), [Language::Node, Language::Python]);
         let mounts = packages.mounts("a");
-        assert_eq!(
-            mounts.folders,
-            [
-                (from.join("node_modules"), "/work/node_modules"),
-                (from.join("python"), "/work/python-packages")
-            ]
-        );
+        assert_eq!(mounts.folder, Some(from.clone()));
         assert!(
             mounts.env.is_empty(),
             "Deno is told the registries only when it has a set"
@@ -758,6 +756,7 @@ mod tests {
         packages.forget("a");
         assert!(!from.exists());
         assert!(packages.languages("../b").is_empty());
+        assert_eq!(packages.mounts("../b"), Mounts::default());
     }
 
     /// Installs with the real fetch image, from the stand-in `registry`.
@@ -784,6 +783,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let registry = Registry::start();
         let packages = real_packages(dir.path(), &registry);
+        let sandbox = Sandbox::new(Some("podman".into()), dir.path().join("sandbox"));
+        assert!(
+            sandbox.ready().await,
+            "podman build -t {} deploy/sandbox",
+            crate::sandbox::IMAGE
+        );
+        // the answer's container running before any is installed: each shows in it as it comes
+        let mut folder = sandbox.turn_folder("real-turn", &[]).unwrap();
+        folder.give_packages(packages.mounts("real"));
+        let before = sandbox
+            .run(&folder, Run::Python, "x = 1\nimport nektar_hello")
+            .await
+            .unwrap();
+        assert!(before.stderr.contains("ModuleNotFoundError"), "{before:?}");
         for (language, asked) in [
             (Language::Node, vec!["@nektar/greet@^2"]),
             (Language::Python, vec!["nektar-hello==1.0"]),
@@ -798,13 +811,7 @@ mod tests {
             println!("{language:?}: {installed:?}");
             assert!(installed.count > 0);
         }
-        let sandbox = Sandbox::new(Some("podman".into()), dir.path().join("sandbox"));
-        assert!(
-            sandbox.ready().await,
-            "podman build -t {} deploy/sandbox",
-            crate::sandbox::IMAGE
-        );
-        let mut folder = sandbox.turn_folder("real-turn", &[]).unwrap();
+        // what Deno is told of the registries, now it has a set
         folder.give_packages(packages.mounts("real"));
         let ran = |language, code: &'static str| sandbox.run(&folder, language, code);
         let node = ran(
@@ -821,6 +828,8 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(python.stdout, "Hello, you!\n", "{python:?}");
+        let kept = ran(Run::Python, "x").await.unwrap();
+        assert_eq!(kept.stdout, "1\n", "the same Python: {kept:?}");
         let deno = ran(
             Run::Deno,
             "import { hello } from 'jsr:@nektar/hello@^1'\nimport pad from 'npm:nektar-left-pad@^1'\n\

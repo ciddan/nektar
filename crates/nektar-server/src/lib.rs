@@ -548,6 +548,8 @@ impl Running {
             self.app.hf_pulls.wait_idle(Duration::from_secs(5)),
             self.app.flm_serve.stop(),
             self.app.llama_serve.stop(),
+            // the answers going on end here: their containers go with them
+            self.app.sandbox.shut_down(),
         );
     }
 }

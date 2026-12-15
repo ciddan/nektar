@@ -265,6 +265,7 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
         settings: settings.clone(),
         looking: kind == Kind::Event,
         most: image_runs,
+        sees: pictures,
     };
     let sandboxed = sandboxed.filter(|_| !cont);
     let chosen_now = chosen.as_ref();

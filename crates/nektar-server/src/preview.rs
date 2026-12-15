@@ -38,6 +38,11 @@ pub fn make(mime: &str, bytes: &[u8]) -> Result<Option<(&'static str, Vec<u8>)>,
     }
     let picture = image::load_from_memory_with_format(bytes, format)
         .map_err(|error| format!("Could not read the picture: {error}"))?;
+    smaller(picture).map(Some)
+}
+
+/// A picture within [`PREVIEW_SIDE`], and its type: JPEG, or PNG for one with transparency.
+pub fn smaller(picture: DynamicImage) -> Result<(&'static str, Vec<u8>), String> {
     let smaller = if picture.width().max(picture.height()) > PREVIEW_SIDE {
         picture.resize(PREVIEW_SIDE, PREVIEW_SIDE, FilterType::Triangle)
     } else {
@@ -61,7 +66,7 @@ pub fn make(mime: &str, bytes: &[u8]) -> Result<Option<(&'static str, Vec<u8>)>,
         _ => smaller.write_to(&mut out, format),
     };
     written.map_err(|error| format!("Could not write the preview: {error}"))?;
-    Ok(Some((mime, out.into_inner())))
+    Ok((mime, out.into_inner()))
 }
 
 /// A thumbnail's shorter side, in pixels: the Files page's largest tiles are 240 pixels wide,
