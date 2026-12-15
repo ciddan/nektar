@@ -30,8 +30,8 @@ pub(crate) use self::image::image_runs;
 use self::install::INSTALLS;
 pub(crate) use self::map::{MAPS, MOST_PLACES, place_line};
 use self::repo::CLONES;
+use self::view::Viewed;
 pub use self::view::{VIEW_TOOL, earlier_views, view_exchange};
-use self::view::{VIEWS, Viewed};
 use self::web::WEB_ROUNDS;
 use super::answer::{Stopped, stopped};
 use super::reply::Reply;
@@ -335,7 +335,7 @@ impl Tools {
             tools.push(install_tool(self.most_packages));
             tools.push(download_tool(coding.sandboxed.limits.downloads, offered));
             if self.sees {
-                tools.push(view::view_tool());
+                tools.push(view::view_tool(coding.sandboxed.limits.views));
             }
         }
         tools
@@ -345,7 +345,7 @@ impl Tools {
     pub(super) fn max_rounds(&self) -> usize {
         let runs = if let Some(coding) = &self.coding {
             let limits = coding.sandboxed.limits;
-            let views = if self.sees { VIEWS } else { 0 };
+            let views = if self.sees { limits.views } else { 0 };
             // the downloads that fail have as many rounds of their own
             limits.runs + CLONES + INSTALLS + 2 * limits.downloads.count + views
         } else {

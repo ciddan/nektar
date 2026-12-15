@@ -5590,6 +5590,46 @@ fn wide_png() -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn settings_set_how_many_pictures_the_model_may_look_at_in_an_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let nektar = sandboxed(dir.path()).await;
+    let saved = call(
+        &nektar,
+        "PUT",
+        "/store/settings",
+        Some(json!({"codeViews": 1})),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(saved.status, 204, "{}", saved.text());
+    let photo = png_picture();
+    let photo_hash = upload_file(&nektar, "image/png", &photo).await;
+    let mut asked = question("q1", None, "Look at my photo twice");
+    asked["files"] = json!([{"name": "photo.png", "hash": photo_hash, "mime": "image/png", "size": photo.len()}]);
+    let flm = &nektar.flm;
+    flm.call_tool("view_image", json!({"path": "photo.png"}));
+    flm.call_tool("view_image", json!({"path": "photo.png"}));
+    let model = json!({"model": "qwen3.6-hauhau:35b-a3b"});
+    whole_turn(&nektar, turn_request("chat", asked, "r1", model)).await;
+
+    let tools = last_with_tools(&nektar)["tools"].to_string();
+    assert!(
+        tools.contains("At most 1 picture in one answer."),
+        "{tools}"
+    );
+    let answers = tool_answers(&nektar);
+    assert!(
+        answers[0].ends_with("0 of 1 views left in this answer."),
+        "{}",
+        answers[0]
+    );
+    assert_eq!(
+        answers[1],
+        "Error: At most 1 picture can be viewed in one answer: answer with what you've seen."
+    );
+}
+
+#[tokio::test]
 async fn the_model_looks_at_pictures_in_the_sandbox_that_the_reply_doesn_t_show() {
     use base64::Engine as _;
     let dir = tempfile::tempdir().unwrap();
@@ -5646,7 +5686,7 @@ async fn the_model_looks_at_pictures_in_the_sandbox_that_the_reply_doesn_t_show(
     assert_eq!(
         answers[1],
         "/work/out/banner.png (2000×100, shown at 1280×64), shown to you in the next message. It \
-         isn't added to your reply. 9 of 10 views left in this answer."
+         isn't added to your reply. 49 of 50 views left in this answer."
     );
     assert!(answers[3].starts_with("Error: /tmp/banner.png isn't in /work/out or /work/in"));
     let sent = last_with_tools(&nektar);

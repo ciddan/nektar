@@ -348,7 +348,9 @@ for showing the user a picture: what the code writes to `/work/out` reaches the 
   the context as an attached picture does. When the context fills, it is cleared with the older
   tool results, oldest first. It isn't kept with the reply: later answers are given the call and
   its result again ("You looked at it in that answer… view it again to see it"), not the picture.
-- **Limits.** 10 pictures an answer; each answer says how many are left.
+- **Limits.** 50 pictures an answer by default; Settings → Running code's "Pictures the model
+  looks at" sets it, up to 500. Each answer says how many are left. Each picture takes about as
+  much of the context as an attached one, so a long batch fills the context sooner.
 - **A model that can't see pictures** isn't offered the tool. One that calls it anyway is told so,
   and to check the picture with code instead.
 

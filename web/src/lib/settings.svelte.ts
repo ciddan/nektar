@@ -44,6 +44,8 @@ export interface Settings {
   codeMemory: number
   /** how many of the files code writes to /work/out an answer keeps */
   codeFiles: number
+  /** how many pictures in the sandbox the model may look at (view_image) in one answer */
+  codeViews: number
   /** how many times the model may run a ComfyUI workflow in one answer */
   imageRuns: number
   /** how large a file the model downloads for its code may be, in MB */
@@ -74,6 +76,7 @@ export const CODE_OUTPUT = { default: 40_000, least: 1000, most: 65_536 }
 export const CODE_TIME = { default: 300, least: 5, most: 3600 }
 export const CODE_MEMORY = { default: 2, least: 1, most: 32 }
 export const CODE_FILES = { default: 100, least: 1, most: 1000 }
+export const CODE_VIEWS = { default: 50, least: 1, most: 500 }
 /** the bounds of the workflow runs of an answer, as the server keeps them (image_runs in
  * turns/tools/image.rs) */
 export const IMAGE_RUNS = { default: 4, least: 1, most: 100 }
@@ -114,6 +117,7 @@ const DEFAULTS: Settings = {
   codeTime: CODE_TIME.default,
   codeMemory: CODE_MEMORY.default,
   codeFiles: CODE_FILES.default,
+  codeViews: CODE_VIEWS.default,
   imageRuns: IMAGE_RUNS.default,
   downloadMb: DOWNLOAD_MB.default,
   downloadTime: DOWNLOAD_TIME.default,
@@ -156,6 +160,7 @@ export async function loadSettings() {
     codeTime: within(stored.codeTime, CODE_TIME),
     codeMemory: within(stored.codeMemory, CODE_MEMORY),
     codeFiles: within(stored.codeFiles, CODE_FILES),
+    codeViews: within(stored.codeViews, CODE_VIEWS),
     imageRuns: within(stored.imageRuns, IMAGE_RUNS),
     downloadMb: within(stored.downloadMb, DOWNLOAD_MB),
     downloadTime: within(stored.downloadTime, DOWNLOAD_TIME),
