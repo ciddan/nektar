@@ -32,6 +32,8 @@ pub struct CodeLimits {
     pub time: u64,
     /// the most memory a run may use, in GB
     pub memory: u64,
+    /// the most files kept of what the answer's runs write to /work/out
+    pub files: usize,
     pub downloads: DownloadLimits,
 }
 
@@ -48,6 +50,8 @@ impl CodeLimits {
     pub const MOST_TIME: u64 = 3600;
     pub const MEMORY: u64 = 2;
     pub const MOST_MEMORY: u64 = 32;
+    pub const FILES: usize = 100;
+    pub const MOST_FILES: usize = 1000;
 
     /// The limits Settings has, each kept within its bounds; the defaults where it has none.
     pub fn from_settings(settings: &serde_json::Map<String, Value>) -> Self {
@@ -61,6 +65,7 @@ impl CodeLimits {
             time: whole("codeTime")
                 .map_or(Self::TIME, |n| n.clamp(Self::LEAST_TIME, Self::MOST_TIME)),
             memory: whole("codeMemory").map_or(Self::MEMORY, |n| n.clamp(1, Self::MOST_MEMORY)),
+            files: number("codeFiles").map_or(Self::FILES, |n| n.clamp(1, Self::MOST_FILES)),
             downloads: DownloadLimits::from_settings(settings),
         }
     }
@@ -70,6 +75,7 @@ impl CodeLimits {
         sandbox::Limits {
             time: Duration::from_secs(self.time),
             memory: self.memory,
+            files: self.files,
         }
     }
 }
@@ -81,6 +87,7 @@ impl Default for CodeLimits {
             output: Self::OUTPUT,
             time: Self::TIME,
             memory: Self::MEMORY,
+            files: Self::FILES,
             downloads: DownloadLimits::default(),
         }
     }
@@ -679,45 +686,50 @@ mod tests {
         assert_eq!(limits(serde_json::json!({})), CodeLimits::default());
         assert_eq!(
             limits(serde_json::json!(
-                {"codeRuns": 12, "codeOutput": 20_000, "codeTime": 90, "codeMemory": 4}
+                {"codeRuns": 12, "codeOutput": 20_000, "codeTime": 90, "codeMemory": 4,
+                 "codeFiles": 250}
             )),
             CodeLimits {
                 runs: 12,
                 output: 20_000,
                 time: 90,
                 memory: 4,
+                files: 250,
                 ..CodeLimits::default()
             }
         );
         assert_eq!(
             limits(serde_json::json!(
-                {"codeRuns": 0, "codeOutput": 5, "codeTime": 0, "codeMemory": 0}
+                {"codeRuns": 0, "codeOutput": 5, "codeTime": 0, "codeMemory": 0, "codeFiles": 0}
             )),
             CodeLimits {
                 runs: 1,
                 output: CodeLimits::LEAST_OUTPUT,
                 time: CodeLimits::LEAST_TIME,
                 memory: 1,
+                files: 1,
                 ..CodeLimits::default()
             }
         );
         assert_eq!(
             limits(serde_json::json!({
                 "codeRuns": 1_000_000, "codeOutput": 1_000_000,
-                "codeTime": 1_000_000, "codeMemory": 1_000_000
+                "codeTime": 1_000_000, "codeMemory": 1_000_000, "codeFiles": 1_000_000
             })),
             CodeLimits {
                 runs: CodeLimits::MOST_RUNS,
                 output: CodeLimits::MOST_OUTPUT,
                 time: CodeLimits::MOST_TIME,
                 memory: CodeLimits::MOST_MEMORY,
+                files: CodeLimits::MOST_FILES,
                 ..CodeLimits::default()
             }
         );
         // not a whole number: the default
         assert_eq!(
             limits(serde_json::json!(
-                {"codeRuns": "lots", "codeOutput": -3, "codeTime": 1.5, "codeMemory": "2g"}
+                {"codeRuns": "lots", "codeOutput": -3, "codeTime": 1.5, "codeMemory": "2g",
+                 "codeFiles": "all"}
             )),
             CodeLimits::default()
         );
@@ -729,6 +741,7 @@ mod tests {
                 output: 20_000,
                 time: 90,
                 memory: 4,
+                files: 250,
                 ..CodeLimits::default()
             },
         );
@@ -737,6 +750,7 @@ mod tests {
         assert!(description.contains("up to 12 times in one answer"));
         assert!(description.contains("A run may take at most 90 seconds"));
         assert!(description.contains("the sandbox may use 4 GB of memory"));
+        assert!(description.contains("At most 250 files, 50 MB in all."));
         // what lasts through the answer, and how to start over
         assert!(description.contains("Python keeps its variables and imports"));
         let fresh = &tool["function"]["parameters"]["properties"]["fresh"];

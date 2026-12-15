@@ -42,6 +42,10 @@ export interface Settings {
   codeTime: number
   /** how much memory a run may use, in GB */
   codeMemory: number
+  /** how many of the files code writes to /work/out an answer keeps */
+  codeFiles: number
+  /** how many times the model may run a ComfyUI workflow in one answer */
+  imageRuns: number
   /** how large a file the model downloads for its code may be, in MB */
   downloadMb: number
   /** how long a download may take, in seconds */
@@ -69,6 +73,10 @@ export const CODE_RUNS = { default: 20, least: 1, most: 1000 }
 export const CODE_OUTPUT = { default: 40_000, least: 1000, most: 65_536 }
 export const CODE_TIME = { default: 300, least: 5, most: 3600 }
 export const CODE_MEMORY = { default: 2, least: 1, most: 32 }
+export const CODE_FILES = { default: 100, least: 1, most: 1000 }
+/** the bounds of the workflow runs of an answer, as the server keeps them (image_runs in
+ * turns/tools/image.rs) */
+export const IMAGE_RUNS = { default: 4, least: 1, most: 100 }
 /** the bounds of the download limits, as the server keeps them (DownloadLimits in
  * turns/tools/download.rs) */
 export const DOWNLOAD_MB = { default: 50, least: 1, most: 1024 }
@@ -105,6 +113,8 @@ const DEFAULTS: Settings = {
   codeOutput: CODE_OUTPUT.default,
   codeTime: CODE_TIME.default,
   codeMemory: CODE_MEMORY.default,
+  codeFiles: CODE_FILES.default,
+  imageRuns: IMAGE_RUNS.default,
   downloadMb: DOWNLOAD_MB.default,
   downloadTime: DOWNLOAD_TIME.default,
   downloads: DOWNLOADS.default,
@@ -145,6 +155,8 @@ export async function loadSettings() {
     codeOutput: within(stored.codeOutput, CODE_OUTPUT),
     codeTime: within(stored.codeTime, CODE_TIME),
     codeMemory: within(stored.codeMemory, CODE_MEMORY),
+    codeFiles: within(stored.codeFiles, CODE_FILES),
+    imageRuns: within(stored.imageRuns, IMAGE_RUNS),
     downloadMb: within(stored.downloadMb, DOWNLOAD_MB),
     downloadTime: within(stored.downloadTime, DOWNLOAD_TIME),
     downloads: within(stored.downloads, DOWNLOADS),

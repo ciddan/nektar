@@ -66,6 +66,7 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         .route("/projects", get(projects))
         .route("/projects/order", put(order_projects))
         .route("/projects/{id}", put(save_project).delete(delete_project))
+        .route("/projects/{id}/parent", put(move_project))
         .route("/prompts", get(prompts))
         .route("/prompts/{id}", put(save_prompt).delete(delete_prompt))
         .route("/skills", get(skills).post(import_skill))
@@ -329,6 +330,9 @@ async fn projects(State(app): State<Arc<App>>) -> Response {
 #[derive(Deserialize)]
 struct Named {
     name: String,
+    /// for a new project: the one it is made inside
+    #[serde(default)]
+    parent: Option<String>,
 }
 
 async fn save_project(
@@ -337,7 +341,24 @@ async fn save_project(
     request: Request,
 ) -> Response {
     write(&app, request, move |store, named: Named| {
-        store.save_project(&id, &named.name)
+        store.save_project(&id, &named.name, named.parent.as_deref())
+    })
+    .await
+}
+
+/// Where the page puts a project: inside another, or with null at the top.
+#[derive(Deserialize)]
+struct Parent {
+    parent: Option<String>,
+}
+
+async fn move_project(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    write(&app, request, move |store, placed: Parent| {
+        store.move_project(&id, placed.parent.as_deref())
     })
     .await
 }
@@ -354,7 +375,8 @@ async fn order_projects(State(app): State<Arc<App>>, request: Request) -> Respon
     .await
 }
 
-/// Deletes a project and its conversations, unless a reply is being written in one of them.
+/// Deletes a project, the projects inside it and all their conversations, unless a reply is being
+/// written in one of them.
 async fn delete_project(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
     let chats = {
         let id = id.clone();

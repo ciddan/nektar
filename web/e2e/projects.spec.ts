@@ -1,5 +1,6 @@
 // Projects in the chat list: folders a chat goes into by its ⋯ menu or by dragging, that keep
-// the order they're dragged into, and that take their chats with them when deleted.
+// the order they're dragged into, that go inside one another, and that take everything inside
+// them with them when deleted.
 import type { Locator, Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 import {
@@ -15,6 +16,7 @@ import {
 interface SavedProject {
   id: string
   name: string
+  parentId: string | null
   count: number
 }
 
@@ -27,8 +29,16 @@ async function projectsOfChats(app: string) {
   return Object.fromEntries(saved.map((c) => [c.title, c.projectId ?? null]))
 }
 
-const makeProject = (app: string, id: string, name: string) =>
-  storeRequest(app, '/projects/' + id, 'PUT', { name })
+const makeProject = (app: string, id: string, name: string, parent: string | null = null) =>
+  storeRequest(app, '/projects/' + id, 'PUT', { name, parent })
+
+/** Each saved project's parent, by name. */
+async function parentsOfProjects(app: string) {
+  const saved = await savedProjects(app)
+  return Object.fromEntries(
+    saved.map((p) => [p.name, saved.find((q) => q.id === p.parentId)?.name ?? null]),
+  )
+}
 
 const putInProject = (app: string, chat: string, project: string | null) =>
   storeRequest(app, `/conversations/${chat}/project`, 'PUT', { project })
@@ -47,11 +57,16 @@ async function seed(app: string) {
 const list = (page: Page) => page.getByRole('complementary', { name: 'Conversations' })
 const chatRow = (page: Page, title: string) => list(page).locator('.navsession', { hasText: title })
 const projectRow = (page: Page, name: string) => list(page).locator('.proj', { hasText: name })
-/** the chats shown in a project, when it's open */
-const chatsIn = (page: Page, name: string) =>
-  projectRow(page, name)
-    .locator('xpath=following-sibling::*[1][contains(@class, "proj__chats")]')
-    .locator('.navsession')
+/** what's shown under a project, when it's open */
+const under = (page: Page, name: string) =>
+  projectRow(page, name).locator('xpath=following-sibling::*[1][contains(@class, "proj__chats")]')
+/** the chats shown directly in a project, when it's open */
+const chatsIn = (page: Page, name: string) => under(page, name).locator(':scope > .navsession')
+/** the names of the projects shown directly inside one, when it's open */
+const projectsInside = (page: Page, name: string) =>
+  under(page, name)
+    .locator(':scope > .proj .proj__name')
+    .evaluateAll((all) => all.map((n) => n.textContent?.trim()))
 const looseChats = (page: Page) => list(page).locator('.navloose .navsession')
 
 /** The titles of the chats in a part of the list, sorted, but for the open chat that has nothing
@@ -88,7 +103,8 @@ async function projectMenu(page: Page, name: string) {
   await showActions(projectRow(page, name), 'Actions for ' + name)
 }
 
-/** Drags with the mouse from one place on the page to another, in steps, as a hand does. */
+/** Drags with the mouse from one place on the page to another, in steps, as a hand does: onto
+ * the target's middle, or near its top edge. */
 async function drag(page: Page, from: Locator, to: Locator, where: 'middle' | 'top' = 'middle') {
   const a = (await from.boundingBox())!
   const b = (await to.boundingBox())!
@@ -372,5 +388,217 @@ test.describe('on a phone', () => {
     await sheet.getByRole('menuitem', { name: /^Garden/ }).click()
     await expect(sheet).toBeHidden()
     await expect.poll(async () => (await projectsOfChats(app)).Alpha).toBe('garden')
+  })
+
+  test('a long press moves a project into another from its sheet', async ({ page, app }) => {
+    await seed(app)
+    await makeProject(app, 'recipes', 'Recipes')
+    await openList(page, app)
+
+    const row = projectRow(page, 'Recipes')
+    const box = (await row.boundingBox())!
+    const touch = {
+      pointerType: 'touch',
+      isPrimary: true,
+      pointerId: 1,
+      clientX: box.x + 40,
+      clientY: box.y + box.height / 2,
+    }
+    await row.dispatchEvent('pointerdown', touch)
+    const sheet = page.getByRole('menu', { name: 'Recipes' })
+    await expect(sheet).toBeVisible()
+    await row.dispatchEvent('pointerup', touch)
+    await sheet.getByRole('menuitem', { name: 'Move to project' }).click()
+    await sheet.getByRole('menuitem', { name: /^Garden/ }).click()
+    await expect(sheet).toBeHidden()
+    await expect.poll(async () => (await parentsOfProjects(app)).Recipes).toBe('Garden')
+    await expect.poll(() => projectsInside(page, 'Garden')).toEqual(['Recipes'])
+  })
+})
+
+/** Garden holds Roses, which holds Climbers; Recipes is alone. Gamma is in Garden. */
+async function seedTree(app: string) {
+  await seed(app)
+  await makeProject(app, 'recipes', 'Recipes')
+  await makeProject(app, 'roses', 'Roses', 'garden')
+  await makeProject(app, 'climbers', 'Climbers', 'roses')
+}
+
+test.describe('inside one another', () => {
+  test('a project is made inside another from its menu, three levels at most', async ({
+    page,
+    app,
+  }) => {
+    await seed(app)
+    await openList(page, app)
+
+    await projectMenu(page, 'Garden')
+    await page.getByRole('menuitem', { name: 'New project inside' }).click()
+    const name = list(page).getByRole('textbox', { name: 'Project name' })
+    await name.fill('Roses')
+    await name.press('Enter')
+    // it opens Garden, and comes before Garden's chats
+    await expect.poll(() => projectsInside(page, 'Garden')).toEqual(['Roses'])
+    await expect.poll(() => titles(chatsIn(page, 'Garden'))).toEqual(['Gamma'])
+    await expect.poll(() => parentsOfProjects(app)).toEqual({ Garden: null, Roses: 'Garden' })
+
+    await projectMenu(page, 'Roses')
+    await page.getByRole('menuitem', { name: 'New project inside' }).click()
+    await name.fill('Climbers')
+    await name.press('Enter')
+    await expect.poll(() => projectsInside(page, 'Roses')).toEqual(['Climbers'])
+    await expect
+      .poll(() => parentsOfProjects(app))
+      .toEqual({ Garden: null, Roses: 'Garden', Climbers: 'Roses' })
+
+    // a third level has no room for a fourth
+    await projectMenu(page, 'Climbers')
+    await expect(page.getByRole('menuitem', { name: /^New project inside/ })).toBeDisabled()
+    await page.keyboard.press('Escape')
+
+    // Garden's count is every chat inside it, at any depth
+    const climbers = (await savedProjects(app)).find((p) => p.name === 'Climbers')!
+    await putInProject(app, 'beta', climbers.id)
+    await openList(page, app)
+    await expect(projectRow(page, 'Garden').locator('.proj__count')).toHaveText('2')
+  })
+
+  test('a project moves into another by its menu and out to the top, never into itself', async ({
+    page,
+    app,
+  }) => {
+    await seedTree(app)
+    await openList(page, app)
+
+    await projectMenu(page, 'Recipes')
+    await page.getByRole('menuitem', { name: 'Move to project' }).click()
+    // Climbers is at the third level: Recipes would be a fourth
+    await expect(page.getByRole('menuitem', { name: /^Climbers/ })).toBeDisabled()
+    await page.getByRole('menuitem', { name: /^Roses/ }).click()
+    await expect(list(page).getByRole('status')).toContainText('Moved to Roses')
+    await expect.poll(() => projectsInside(page, 'Roses')).toEqual(['Recipes', 'Climbers'])
+    await expect.poll(async () => (await parentsOfProjects(app)).Recipes).toBe('Roses')
+
+    // Garden's own step leaves out itself and everything inside it
+    await projectMenu(page, 'Garden')
+    await page.getByRole('menuitem', { name: 'Move to project' }).click()
+    await expect(page.getByRole('menuitem', { name: /^(Roses|Climbers|Recipes)/ })).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('Escape')
+
+    await projectMenu(page, 'Recipes')
+    await page.getByRole('menuitem', { name: 'Move to project' }).click()
+    await expect(page.getByRole('menuitem', { name: /^Roses/ })).toBeDisabled()
+    await page.getByRole('menuitem', { name: 'Move to the top' }).click()
+    await expect(list(page).getByRole('status')).toContainText('Moved to the top')
+    await expect.poll(async () => (await parentsOfProjects(app)).Recipes).toBeNull()
+    await expect(list(page).locator('.navprojects > .proj')).toHaveText([/Recipes/, /Garden/])
+
+    // Undo puts it back inside
+    await list(page).getByRole('button', { name: 'Undo' }).click()
+    await expect.poll(async () => (await parentsOfProjects(app)).Recipes).toBe('Roses')
+    await expect.poll(() => projectsInside(page, 'Roses')).toEqual(['Recipes', 'Climbers'])
+  })
+
+  test('dragging puts a project into another and back out, and a chat into one inside', async ({
+    page,
+    app,
+  }) => {
+    await seed(app)
+    await makeProject(app, 'recipes', 'Recipes')
+    await openList(page, app)
+
+    await drag(page, projectRow(page, 'Recipes'), projectRow(page, 'Garden'))
+    await expect.poll(async () => (await parentsOfProjects(app)).Recipes).toBe('Garden')
+    await expect.poll(() => projectsInside(page, 'Garden')).toEqual(['Recipes'])
+
+    // a chat dragged onto the project inside goes in it
+    await drag(page, chatRow(page, 'Alpha'), projectRow(page, 'Recipes'))
+    await expect.poll(async () => (await projectsOfChats(app)).Alpha).toBe('recipes')
+    await expect.poll(() => titles(chatsIn(page, 'Recipes'))).toEqual(['Alpha'])
+
+    // Garden can't go inside Recipes, which is inside it: the drop does nothing
+    await drag(page, projectRow(page, 'Garden'), projectRow(page, 'Recipes'))
+    await expect(projectRow(page, 'Garden')).not.toHaveClass(/is-dragged/)
+    await expect.poll(() => parentsOfProjects(app)).toEqual({ Garden: null, Recipes: 'Garden' })
+
+    // below the projects is last at the top
+    await drag(page, projectRow(page, 'Recipes'), list(page).locator('[data-drop-end]'))
+    await expect.poll(async () => (await parentsOfProjects(app)).Recipes).toBeNull()
+    await expect(list(page).locator('.navprojects > .proj')).toHaveText([/Garden/, /Recipes/])
+    await expect
+      .poll(async () => (await savedProjects(app)).map((p) => p.id))
+      .toEqual(['garden', 'recipes'])
+  })
+
+  test('each project stays folded or open after a reload, inside a folded one too', async ({
+    page,
+    app,
+  }) => {
+    await seedTree(app)
+    await putInProject(app, 'beta', 'roses')
+    await openList(page, app)
+    await projectRow(page, 'Garden').click()
+    await projectRow(page, 'Roses').click()
+    await expect.poll(() => titles(chatsIn(page, 'Roses'))).toEqual(['Beta'])
+
+    await openList(page, app)
+    await expect.poll(() => titles(chatsIn(page, 'Roses'))).toEqual(['Beta'])
+    await projectRow(page, 'Garden').click()
+    await expect(projectRow(page, 'Roses')).toHaveCount(0)
+    await openList(page, app)
+    await expect(projectRow(page, 'Roses')).toHaveCount(0)
+    await projectRow(page, 'Garden').click()
+    await expect.poll(() => titles(chatsIn(page, 'Roses'))).toEqual(['Beta'])
+  })
+
+  test('a search and the top bar show the projects a chat is in', async ({ page, app }) => {
+    await seedTree(app)
+    await putInProject(app, 'beta', 'climbers')
+    await page.goto(app + '#chat/beta')
+    await expect(
+      page.locator('header').getByTitle('In the project Garden / Roses / Climbers'),
+    ).toBeVisible()
+    await page.getByTitle('Conversations').click()
+
+    await list(page).getByPlaceholder('Search conversations').fill('beta')
+    await expect(list(page).locator('.proj')).toHaveCount(0)
+    await expect(chatRow(page, 'Beta').locator('.navpath')).toHaveText('Garden / Roses / Climbers')
+  })
+
+  test('deleting a project takes the projects inside it and all their chats', async ({
+    page,
+    app,
+  }) => {
+    await seedTree(app)
+    await putInProject(app, 'beta', 'climbers')
+    await openList(page, app)
+
+    await projectMenu(page, 'Garden')
+    await page.getByRole('menuitem', { name: /^Delete project/ }).click()
+    const dialog = page.getByRole('dialog', {
+      name: 'Delete “Garden”, 2 projects and 2 chats inside?',
+    })
+    await expect(dialog).toBeVisible()
+    const inner = dialog.getByLabel('Projects that will be deleted').getByRole('listitem')
+    await expect(inner).toHaveText([/Roses\s*0 chats/, /Roses \/ Climbers\s*1 chat/])
+    await expect(dialog.getByLabel('Chats that will be deleted').getByRole('listitem')).toHaveCount(
+      2,
+    )
+    const confirm = dialog.getByRole('button', { name: 'Delete project and all inside' })
+    await expect(confirm).toBeDisabled()
+    await dialog
+      .getByRole('checkbox', { name: 'Yes, delete all of it: 2 projects and 2 chats' })
+      .check()
+    await confirm.click()
+    await expect(dialog).toBeHidden()
+
+    await expect(list(page).locator('.proj')).toHaveText([/Recipes/])
+    await expect
+      .poll(async () => (await savedProjects(app)).map((p) => p.name))
+      .toEqual(['Recipes'])
+    await expect
+      .poll(async () => (await savedConversations(app)).map((c) => c.title))
+      .toEqual(['Alpha'])
   })
 })

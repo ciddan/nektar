@@ -74,13 +74,16 @@ pub(crate) const CONTEXT: [(&str, &str); 6] = [
 ];
 /// what the image has, written into it when it was built (inventory.py)
 const INVENTORY: &str = "/etc/nektar-sandbox/inventory.txt";
-/// How long a run may take before it is stopped, and how much memory the answer's sandbox may
-/// use: Settings' "Time a run may take" and "Memory a run may use", under Running code.
+/// How long a run may take before it is stopped, how much memory the answer's sandbox may use,
+/// and how many files of the out folder are kept: Settings' "Time a run may take", "Memory a run
+/// may use" and "Files kept", under Running code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub time: Duration,
     /// in GB
     pub memory: u64,
+    /// the files kept of the turn's out folder
+    pub files: usize,
 }
 
 impl Default for Limits {
@@ -88,6 +91,7 @@ impl Default for Limits {
         Limits {
             time: Duration::from_secs(300),
             memory: 2,
+            files: 100,
         }
     }
 }
@@ -111,8 +115,8 @@ const PODMAN_FAILED: i32 = 125;
 const OUT_MB: usize = 50;
 /// the in-memory folder Node, bun and Deno run the code from, in MB
 const RUN_MB: usize = 16;
-/// the files kept of a turn's out folder
-pub const MAX_FILES: usize = 20;
+/// the most names of files left out that a run's note lists
+const LEFT_OUT_NAMED: usize = 20;
 /// the most read of a run's tar: the out folder, and at most 64 KB of each output
 const MAX_TAR: usize = (OUT_MB + 2) << 20;
 /// the most kept of podman's own errors
@@ -776,7 +780,11 @@ impl Sandbox {
             ));
         }
 
-        let Limits { time, memory } = folder.limits;
+        let Limits {
+            time,
+            memory,
+            files,
+        } = folder.limits;
         let code_time = time.saturating_sub(CODE_MARGIN).max(Duration::from_secs(1));
         let mut retried = false;
         let (tar, elapsed) = loop {
@@ -858,7 +866,7 @@ impl Sandbox {
             .collect();
         let kept = tokio::task::spawn_blocking({
             let out = out.clone();
-            move || keep_files(&out, written)
+            move || keep_files(&out, written, files)
         })
         .await
         .map_err(|e| e.to_string())?
@@ -1103,17 +1111,22 @@ fn out_path(path: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
-/// Puts the out folder as the run left it in place of what it had: at most MAX_FILES files, by
+/// Puts the out folder as the run left it in place of what it had: at most `most` files, by
 /// name. Answers what was left out.
-fn keep_files(out: &Path, mut written: Vec<(String, Vec<u8>)>) -> io::Result<Vec<String>> {
+fn keep_files(
+    out: &Path,
+    mut written: Vec<(String, Vec<u8>)>,
+    most: usize,
+) -> io::Result<Vec<String>> {
     written.sort_by(|a, b| a.0.cmp(&b.0));
     let mut notes = Vec::new();
-    if written.len() > MAX_FILES {
-        let left: Vec<String> = written.drain(MAX_FILES..).map(|(name, _)| name).collect();
-        notes.push(format!(
-            "Only {MAX_FILES} files are kept; left out: {}.",
-            left.join(", ")
-        ));
+    if written.len() > most {
+        let left: Vec<String> = written.drain(most..).map(|(name, _)| name).collect();
+        let mut named = left[..left.len().min(LEFT_OUT_NAMED)].join(", ");
+        if left.len() > LEFT_OUT_NAMED {
+            named += &format!(" and {} more", left.len() - LEFT_OUT_NAMED);
+        }
+        notes.push(format!("Only {most} files are kept; left out: {named}."));
     }
     // emptied, not removed: the answer's container has this folder mounted, and would keep
     // the one removed
@@ -1529,6 +1542,7 @@ mod tests {
         folder.set_limits(Limits {
             time: Duration::from_secs(90),
             memory: 6,
+            ..Limits::default()
         });
         fake.sandbox
             .run(&folder, Language::Bash, "true")
@@ -1578,7 +1592,7 @@ mod tests {
         let mut folder = fake.folder(&[]);
         folder.set_limits(Limits {
             time: Duration::from_secs(3),
-            memory: 2,
+            ..Limits::default()
         });
         let run = fake
             .sandbox
@@ -1743,6 +1757,7 @@ mod tests {
         folder.set_limits(Limits {
             time: Duration::from_secs(3),
             memory: 2,
+            ..Limits::default()
         });
         let run = |code: &'static str| fake.sandbox.run(&folder, Language::Python, code);
 
@@ -2093,7 +2108,11 @@ mod tests {
     #[tokio::test]
     async fn output_and_files_are_kept_within_limits() {
         let fake = Fake::new().built();
-        let folder = fake.folder(&[]);
+        let mut folder = fake.folder(&[]);
+        folder.set_limits(Limits {
+            files: 20,
+            ..Limits::default()
+        });
         let code = "head -c 100000 /dev/zero | tr '\\0' a\n\
                     for i in $(seq 1 25); do echo $i > out/file-$(printf %02d $i).txt; done";
         let run = fake
@@ -2102,13 +2121,35 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(run.stdout.len(), 65536);
-        assert_eq!(run.files.len(), MAX_FILES);
+        assert_eq!(run.files.len(), 20);
         assert_eq!(run.files.last().unwrap().name, "file-20.txt");
         assert_eq!(
             run.notes,
             [
                 "Only 20 files are kept; left out: file-21.txt, file-22.txt, file-23.txt, file-24.txt, file-25.txt."
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_hundred_files_are_kept_by_default_and_a_long_list_left_out_is_cut_short() {
+        let fake = Fake::new().built();
+        let folder = fake.folder(&[]);
+        let code = "for i in $(seq 1 125); do echo $i > out/file-$(printf %03d $i).txt; done";
+        let run = fake
+            .sandbox
+            .run(&folder, Language::Bash, code)
+            .await
+            .unwrap();
+        assert_eq!(run.files.len(), 100);
+        assert_eq!(run.files.last().unwrap().name, "file-100.txt");
+        let named: Vec<String> = (101..=120).map(|i| format!("file-{i}.txt")).collect();
+        assert_eq!(
+            run.notes,
+            [format!(
+                "Only 100 files are kept; left out: {} and 5 more.",
+                named.join(", ")
+            )]
         );
     }
 
@@ -2370,6 +2411,7 @@ mod tests {
         folder.set_limits(Limits {
             time: Duration::from_secs(6),
             memory: 2,
+            ..Limits::default()
         });
         let packages = dir.path().join("packages/real");
         folder.give_packages(Mounts {

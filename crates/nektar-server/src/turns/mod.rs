@@ -393,6 +393,8 @@ struct Stored {
     git_hosts: Vec<String>,
     /// Settings' limits on the code one answer runs
     code_limits: tools::CodeLimits,
+    /// Settings' "Workflow runs in one answer"
+    image_runs: usize,
     /// the level the conversation asks its model to reason at, before it's clamped to what the
     /// model can do
     reasoning: Effort,
@@ -520,6 +522,7 @@ async fn reply_setup(
         reasoning: stored.reasoning,
         summarize,
         sandboxed,
+        image_runs: stored.image_runs,
     }
 }
 
@@ -621,6 +624,7 @@ fn stored_from(
         .map(str::to_owned)
         .collect();
     let code_limits = tools::CodeLimits::from_settings(&settings);
+    let image_runs = tools::image_runs(&settings);
     Ok(Stored {
         branch,
         reply,
@@ -632,6 +636,7 @@ fn stored_from(
         originals,
         git_hosts,
         code_limits,
+        image_runs,
         reasoning,
     })
 }

@@ -7,8 +7,9 @@ of their own, from the image `deploy/sandbox/` describes: no network, a read-onl
 capabilities, at most 2 CPUs and 256 processes, by default 2 GB of memory for all it holds, and 5
 minutes a run (Settings → Running code sets both, and how many runs one answer may have, 20 by
 default). It sees the chat's files read-only, and writes to a 50 MB folder in its own memory, which
-comes back to Nektar after each run; nothing in it reaches the network or this machine's disk.
-What lasts from run to run is in [Within an answer](#within-an-answer). With the switch on, each picture and document is also
+comes back to Nektar after each run (at most 100 files an answer by default; Settings → Running
+code's "Files kept" sets it, up to 1,000); nothing in it reaches the network or this machine's
+disk. What lasts from run to run is in [Within an answer](#within-an-answer). With the switch on, each picture and document is also
 kept as it was attached, for the code to read. The model is told each file's name in `/work/in` with
 the message that brought it, not in the run tool's description: the tools come first in the prompt,
 and a new file there would have the server read the whole conversation again, where it otherwise
@@ -57,7 +58,7 @@ reaps what the code leaves behind); each run, the first included, is a `podman e
 - **Files stay wherever they were written** (`/tmp`, `/work/out`), and **background processes
   keep running**. Node, bun and Deno run each piece of code on its own, but in the same container.
 - **Before each run `/work/out` is made what Nektar has of the reply's files** (`/work/prev`, the
-  turn's `out` folder on this machine, mounted read-only): that copy, at most 20 files, is the
+  turn's `out` folder on this machine, mounted read-only): that copy, the files kept, is the
   record, so a file left out, or one lost when what came back was too large, isn't there for the
   next run either.
 

@@ -24,7 +24,8 @@ use tokio::sync::watch;
 use self::code::Coding;
 pub use self::code::{Attached, CodeLimits, Sandboxed};
 pub use self::download::DownloadLimits;
-use self::image::{IMAGE_CALLS, ImageRuns};
+use self::image::ImageRuns;
+pub(crate) use self::image::image_runs;
 use self::install::INSTALLS;
 pub(crate) use self::map::{MAPS, MOST_PLACES, place_line};
 use self::repo::CLONES;
@@ -61,6 +62,8 @@ pub(super) struct Picturing {
     pub(super) settings: TurnSettings,
     /// the answer is Nektar's look at pictures made in the background: no more are made in it
     pub(super) looking: bool,
+    /// the most workflow runs the answer may have: Settings' "Workflow runs in one answer"
+    pub(super) most: usize,
 }
 
 /// Which of the tools that hand each other addresses and files an answer is offered: a tool's
@@ -122,6 +125,7 @@ impl Tools {
             comfy,
             settings,
             looking,
+            most,
         } = picturing;
         let what = match &comfy {
             Some(base) => {
@@ -150,6 +154,7 @@ impl Tools {
             comfy,
             images: ImageRuns {
                 runs: 0,
+                most,
                 in_chat: branch_pictures(branch),
                 background: app.comfy_side_by_side(),
                 settings,
@@ -298,7 +303,7 @@ impl Tools {
             tools.push(skill_file_tool());
         }
         if self.workflows {
-            tools.push(image_tool(self.images.background));
+            tools.push(image_tool(self.images.background, self.images.most));
             tools.push(loras_tool());
         }
         if self.nodes() {
@@ -326,7 +331,7 @@ impl Tools {
             0
         };
         let images = if self.workflows {
-            IMAGE_CALLS + LORA_ROUNDS
+            self.images.most + LORA_ROUNDS
         } else {
             0
         };

@@ -1,7 +1,9 @@
 <script lang="ts">
   // Settings' "ComfyUI": where it answers, and how it and llama.cpp share the GPU. These are
-  // saved with llama.cpp's settings, so the card is there whenever the server has them.
+  // saved with llama.cpp's settings, so the card is there whenever the server has them. How
+  // many workflows one answer may run is the page's own setting, kept with the others.
   import { hasLlamaCard, llamaServe, saveLlamaServe } from './llama-serve.svelte'
+  import { IMAGE_RUNS, settings, within } from './settings.svelte'
   import { textOrNull } from './util'
 
   const router = $derived(llamaServe.status)
@@ -29,6 +31,25 @@
         value={router.settings.comfyui ?? ''}
         onchange={(e) => saveAddress(e.currentTarget.value)}
       />
+    </div>
+    <div class="field">
+      <label for="image-runs">Workflow runs in one answer <small>up to {IMAGE_RUNS.most}</small></label>
+      <input
+        id="image-runs"
+        class="input"
+        type="number"
+        min={IMAGE_RUNS.least}
+        max={IMAGE_RUNS.most}
+        value={settings.imageRuns}
+        onchange={(e) => {
+          settings.imageRuns = within(e.currentTarget.valueAsNumber, IMAGE_RUNS)
+          e.currentTarget.value = String(settings.imageRuns)
+        }}
+      />
+      <small class="sub"
+        >How many times the model may run a workflow before it has to answer. Each picture is a run of its own, so a
+        batch to upscale needs as many as it has pictures.</small
+      >
     </div>
     <div class="field">
       <span>Sharing the GPU</span>

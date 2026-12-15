@@ -25,9 +25,22 @@ use crate::turns::request::{
 use crate::turns::steps::{ImageStep, State, Step};
 use crate::turns::{Phase, TurnSettings};
 
-/// Most workflow runs the model may ask for in one answer, and how long one may take.
-pub(super) const IMAGE_CALLS: usize = 4;
+/// Most workflow runs the model may ask for in one answer: by default, and the most Settings'
+/// "Workflow runs in one answer" (under ComfyUI) may give.
+pub const IMAGE_RUNS: usize = 4;
+pub const MOST_IMAGE_RUNS: usize = 100;
+/// How long one workflow run may take.
 const IMAGE_LIMIT: Duration = Duration::from_secs(10 * 60);
+
+/// The workflow runs Settings gives one answer, kept within bounds; the default where it has
+/// none.
+pub(crate) fn image_runs(settings: &serde_json::Map<String, Value>) -> usize {
+    settings
+        .get("imageRuns")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .map_or(IMAGE_RUNS, |n| n.clamp(1, MOST_IMAGE_RUNS))
+}
 
 /// What the model is told when it calls for pictures while it looks at those it made.
 const NO_PICTURES_NOW: &str = "Don't make pictures now: tell the user how those you made came \
@@ -63,9 +76,11 @@ pub(super) async fn generate_image(
     if images.looking {
         return Ok(failed(reply, at, step, NO_PICTURES_NOW.to_owned()));
     }
-    if images.runs >= IMAGE_CALLS {
+    if images.runs >= images.most {
+        let runs = if images.most == 1 { "run" } else { "runs" };
         let why = format!(
-            "At most {IMAGE_CALLS} workflow runs an answer: answer now with what you made."
+            "At most {} workflow {runs} an answer: answer now with what you made.",
+            images.most
         );
         return Ok(failed(reply, at, step, why));
     }
@@ -637,6 +652,8 @@ fn find_picture<'a>(pictures: &'a [Picture], given: &Value) -> Result<&'a Pictur
 /// may be handed, the user's and those made, as it goes on.
 pub(super) struct ImageRuns {
     pub(super) runs: usize,
+    /// the most the answer may have: Settings' "Workflow runs in one answer"
+    pub(super) most: usize,
     pub(super) in_chat: Vec<Picture>,
     /// ComfyUI makes pictures in the background, unless the model waits for them: it shares the
     /// GPU side by side with the chat model
@@ -667,9 +684,21 @@ pub(super) fn pictures_message(hashes: &[String]) -> Value {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{find_picture, previews_from};
+    use super::{IMAGE_RUNS, MOST_IMAGE_RUNS, find_picture, image_runs, previews_from};
     use crate::comfy::PreviewFrom;
     use crate::turns::request::Picture;
+
+    #[test]
+    fn settings_set_the_workflow_runs_of_an_answer_within_bounds() {
+        let runs = |settings: Value| image_runs(settings.as_object().unwrap());
+        assert_eq!(runs(json!({})), IMAGE_RUNS);
+        assert_eq!(runs(json!({"imageRuns": 30})), 30);
+        assert_eq!(runs(json!({"imageRuns": 0})), 1);
+        assert_eq!(runs(json!({"imageRuns": 1_000_000})), MOST_IMAGE_RUNS);
+        // not a whole number: the default
+        assert_eq!(runs(json!({"imageRuns": "lots"})), IMAGE_RUNS);
+        assert_eq!(runs(json!({"imageRuns": -3})), IMAGE_RUNS);
+    }
 
     #[test]
     fn a_workflow_with_kjnodes_preview_node_has_its_previews_and_another_comfyui_s() {

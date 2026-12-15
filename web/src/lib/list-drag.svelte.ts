@@ -1,10 +1,13 @@
 // Dragging in the conversation list: a chat onto a project, or out onto the loose chats; a project
-// up or down among the others. Pointer events, not the browser's drag and drop: the composer takes
+// into another, or before or after one, which takes it out of the one it was in. Pointer events, not the browser's drag and drop: the composer takes
 // files dragged over the window, and the desktop app's own drop handler stands between the page and
 // native drags. A mouse or a pen drags; a finger scrolls, and a long press opens the row's menu.
 //
 // Where it can land is marked in the page: `data-drop="project:<id>"` or `data-drop="loose"` for a
-// chat, `data-project-index="<i>"` on each project row for a project.
+// chat; for a project, `data-project-row="<id>"` on each project row, whose top quarter puts it
+// before that project, its bottom quarter after it, and its middle inside it (and its bottom too,
+// with `data-project-open`, when the project shows what's in it under the row), and
+// `data-drop-end` below the projects, which puts it last at the top.
 
 /** What is being dragged, and over what. */
 export const drag = $state({
@@ -16,7 +19,8 @@ export const drag = $state({
   from: '',
   x: 0,
   y: 0,
-  /** where it would land: `project:<id>`, `loose`, or for a project `index:<i>` */
+  /** where it would land: `project:<id>` or `loose` for a chat; for a project `into:<id>`,
+   * `before:<id>`, `after:<id>` or `end` */
   over: null as string | null,
 })
 
@@ -36,6 +40,8 @@ export interface DragSource {
   ondrop: (over: string) => void
   /** a project hovered while dragging, that may open */
   onhover?: (project: string) => void
+  /** whether it may land there; a place it may not is no target */
+  accepts?: (over: string) => boolean
 }
 
 /** Where the pointer is over, for what's dragged. */
@@ -43,11 +49,15 @@ function overAt(x: number, y: number, kind: 'chat' | 'project'): string | null {
   const element = document.elementFromPoint(x, y)
   if (!element) return null
   if (kind === 'chat') return element.closest<HTMLElement>('[data-drop]')?.dataset.drop ?? null
-  const row = element.closest<HTMLElement>('[data-project-index]')
+  if (element.closest('[data-drop-end]')) return 'end'
+  const row = element.closest<HTMLElement>('[data-project-row]')
   if (!row) return null
-  const index = Number(row.dataset.projectIndex)
+  const id = row.dataset.projectRow
   const box = row.getBoundingClientRect()
-  return `index:${y > box.top + box.height / 2 ? index + 1 : index}`
+  const at = (y - box.top) / box.height
+  if (at < 0.25) return `before:${id}`
+  if (at > 0.75 && row.dataset.projectOpen === undefined) return `after:${id}`
+  return `into:${id}`
 }
 
 /** Stops the click that ends a drag, so the row it was let go on doesn't open. */
@@ -96,9 +106,14 @@ export function listDrag(node: HTMLElement, source: DragSource) {
     event.preventDefault()
     drag.x = event.clientX
     drag.y = event.clientY
-    drag.over = overAt(event.clientX, event.clientY, current.kind)
+    const over = overAt(event.clientX, event.clientY, current.kind)
+    drag.over = over && (current.accepts?.(over) ?? true) ? over : null
     // a folded project, hovered a moment, opens
-    const project = drag.over?.startsWith('project:') ? drag.over.slice(8) : ''
+    const target = drag.over ?? ''
+    const project =
+      target.startsWith('project:') || target.startsWith('into:')
+        ? target.slice(target.indexOf(':') + 1)
+        : ''
     if (project !== hovered) {
       stopHover()
       hovered = project

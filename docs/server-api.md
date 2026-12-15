@@ -71,13 +71,19 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   a queued message or a skill still names them. It is refused with a 400, and nothing changes,
   while a reply is being written in one of those chats.
 - `GET /store/projects` lists the chat list's projects in the user's order, each with its
-  `id`, `name`, `position`, `created` and `count` of chats. `PUT /store/projects/{id}
-  {"name": "..."}` makes a project, first in the list, or renames one; a name is trimmed, and
-  an empty one or one over 200 characters is a 400. `PUT /store/projects/order {"ids": [...]}`
-  puts them in that order, those it doesn't name after, as they were. A chat's `projectId` is
-  set when it is first saved or started (a project that isn't there leaves it in none) and
-  kept by a fork; after that only `PUT /store/conversations/{id}/project {"project": id |
-  null}` moves it, without touching when it was last active. An unknown chat or project is a
-  404. `DELETE /store/projects/{id}` deletes the project and every chat in it, with their
-  drafts and the files only they name, in one go; it is refused with a 409, and nothing
-  changes, while a reply is being written in one of them.
+  `id`, `name`, `parentId` (the project it is inside, or null at the top), `position`, `created`
+  and `count` of chats directly in it. A project can be inside another, at most three levels
+  deep. `PUT /store/projects/{id} {"name": "...", "parent": id | null}` makes a project, first
+  among its siblings inside `parent` (or at the top), or renames one, which stays where it is; a
+  name is trimmed, and an empty one or one over 200 characters is a 400, as is a parent at the
+  third level; an unknown parent is a 404. `PUT /store/projects/{id}/parent {"parent": id | null}`
+  moves a project, with everything inside it, first among its new siblings; a 400 refuses a move
+  into the project itself or anything inside it, or one that would go deeper than three levels.
+  `PUT /store/projects/order {"ids": [...]}` puts them in that order, those it doesn't name after,
+  as they were; siblings keep the order they have among themselves, so the page sends them all. A
+  chat's `projectId` is set when it is first saved or started (a project that isn't there leaves
+  it in none) and kept by a fork; after that only `PUT /store/conversations/{id}/project
+  {"project": id | null}` moves it, without touching when it was last active. An unknown chat or
+  project is a 404. `DELETE /store/projects/{id}` deletes the project, every project inside it and
+  every chat in any of them, with their drafts and the files only they name, in one go; it is
+  refused with a 409, and nothing changes, while a reply is being written in one of them.

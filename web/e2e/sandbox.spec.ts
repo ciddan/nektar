@@ -318,7 +318,7 @@ test("the user's own git hosts are kept, one a line", async ({ page, app }) => {
   ])
 })
 
-test('how often code runs in an answer, how much of its output the model reads, and how long and how much memory a run may take, are kept within bounds', async ({
+test('how often code runs in an answer, how much of its output the model reads, and how long and how much memory a run may take, and how many files an answer keeps, are kept within bounds', async ({
   page,
   app,
 }) => {
@@ -328,10 +328,12 @@ test('how often code runs in an answer, how much of its output the model reads, 
   const output = card.getByLabel('Output the model reads')
   const time = card.getByLabel('Time a run may take')
   const memory = card.getByLabel('Memory a run may use')
+  const files = card.getByLabel('Files kept')
   await expect(runs).toHaveValue('20')
   await expect(output).toHaveValue('40000')
   await expect(time).toHaveValue('300')
   await expect(memory).toHaveValue('2')
+  await expect(files).toHaveValue('100')
 
   await runs.fill('25')
   await runs.blur()
@@ -343,20 +345,24 @@ test('how often code runs in an answer, how much of its output the model reads, 
   await memory.fill('100')
   await memory.blur()
   await expect(memory).toHaveValue('32')
+  await files.fill('5000')
+  await files.blur()
+  await expect(files).toHaveValue('1000')
   const stored = async () => {
-    const { codeRuns, codeOutput, codeTime, codeMemory } = await (
+    const { codeRuns, codeOutput, codeTime, codeMemory, codeFiles } = await (
       await storeRequest(app, '/settings')
     ).json()
-    return { codeRuns, codeOutput, codeTime, codeMemory }
+    return { codeRuns, codeOutput, codeTime, codeMemory, codeFiles }
   }
   await expect
     .poll(stored)
-    .toEqual({ codeRuns: 25, codeOutput: 65536, codeTime: 90, codeMemory: 32 })
+    .toEqual({ codeRuns: 25, codeOutput: 65536, codeTime: 90, codeMemory: 32, codeFiles: 1000 })
   await page.reload()
   await expect(runs).toHaveValue('25')
   await expect(output).toHaveValue('65536')
   await expect(time).toHaveValue('90')
   await expect(memory).toHaveValue('32')
+  await expect(files).toHaveValue('1000')
 
   await runs.fill('0')
   await runs.blur()
@@ -364,7 +370,12 @@ test('how often code runs in an answer, how much of its output the model reads, 
   await time.fill('1')
   await time.blur()
   await expect(time).toHaveValue('5')
-  await expect.poll(stored).toEqual({ codeRuns: 1, codeOutput: 65536, codeTime: 5, codeMemory: 32 })
+  await files.fill('0')
+  await files.blur()
+  await expect(files).toHaveValue('1')
+  await expect
+    .poll(stored)
+    .toEqual({ codeRuns: 1, codeOutput: 65536, codeTime: 5, codeMemory: 32, codeFiles: 1 })
 })
 
 test('how large a file the model downloads may be, how long it may take, and how many an answer may download, are kept within bounds', async ({

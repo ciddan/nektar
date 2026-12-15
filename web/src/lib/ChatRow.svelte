@@ -19,7 +19,15 @@
   import { jobsIn } from './jobs.svelte'
   import { drag, listDrag } from './list-drag.svelte'
   import { longPress } from './long-press'
-  import { chatsIn, moveInto, projectOf, projects, setOpen } from './projects.svelte'
+  import {
+    chatsUnder,
+    moveInto,
+    openPath,
+    pathName,
+    projects,
+    projectTree,
+    type MovedNotice,
+  } from './projects.svelte'
   import { go } from './router.svelte'
   import RowMenu, { type MenuItem } from './RowMenu.svelte'
   import { settings } from './settings.svelte'
@@ -28,14 +36,17 @@
   let {
     c,
     onmoved,
-    onnewproject,
+    showPath = false,
   }: {
     c: ConvSummary
-    /** it was moved, from `from` (a project's id, or null), by a drag or the menu */
-    onmoved: (c: ConvSummary, from: string | null) => void
-    /** "New project…" in its menu: a project to make, with it in */
-    onnewproject: (c: ConvSummary) => void
+    /** it was moved by a drag or the menu */
+    onmoved: (notice: MovedNotice) => void
+    /** say which projects it is in: in search results, where the list isn't grouped */
+    showPath?: boolean
   } = $props()
+
+  /** the projects it is in, from the top: "Thesis / Chapter 1" */
+  const path = $derived(pathName(c))
 
   /** a reply is being written in it, so it can't be deleted yet */
   const answering = $derived(chat.busy && store.answering?.id === c.id)
@@ -72,8 +83,9 @@
 
   function moveTo(projectId: string | null) {
     const from = c.projectId ?? null
-    moveInto(c, projectId)
-    onmoved(c, from)
+    const conv = c
+    moveInto(conv, projectId)
+    onmoved({ kind: 'chat', to: projectId, undo: () => moveInto(conv, from) })
   }
 
   /** The chat whole, for a file: the open one as it is here, another from the server. */
@@ -93,19 +105,24 @@
 
   const items = $derived.by((): MenuItem[] => {
     const here = c.projectId ?? null
-    const places: MenuItem[] = projects.list.map((p) =>
+    const places: MenuItem[] = projectTree().map(({ project: p, depth }) =>
       p.id === here
-        ? { label: p.name, icon: 'check', note: 'here now', disabled: true }
+        ? { label: p.name, icon: 'check', note: 'here now', disabled: true, indent: depth }
         : {
             label: p.name,
             icon: 'folder',
-            note: String(chatsIn(p.id).length),
+            note: String(chatsUnder(p.id).length),
+            indent: depth,
             onselect: () => moveTo(p.id),
           },
     )
     if (here)
       places.push({ label: 'Take out of project', icon: 'folder-out', onselect: () => moveTo(null) })
-    places.push({ label: 'New project…', icon: 'folder-plus', onselect: () => onnewproject(c) })
+    places.push({
+      label: 'New project…',
+      icon: 'folder-plus',
+      onselect: () => (projects.naming = { parentId: null, chat: c }),
+    })
     const list: MenuItem[] = [
       { label: 'Rename', icon: 'edit', onselect: () => (renaming = true) },
       {
@@ -208,10 +225,11 @@
         if (over === 'loose' && c.projectId) moveTo(null)
         else if (over.startsWith('project:') && over.slice(8) !== c.projectId) moveTo(over.slice(8))
       },
-      onhover: (project) => setOpen(project, true),
+      onhover: (project) => openPath(project),
     }}
   >
     <span>{c.title}</span>
+    {#if showPath && path}<small class="navpath" title="In {path}">{path}</small>{/if}
     {#if hasDraft(c)}<em class="navdraft" title="A message written here, not sent yet">Draft</em>{/if}
     {#if c.queued}<em class="navdraft" title="Messages waiting to be sent here">Queued {c.queued}</em>{/if}
     {#if jobsIn(c.id).some((j) => !j.landed)}
@@ -247,7 +265,7 @@
     {items}
     at={menuAt}
     title={c.title}
-    subtitle={projectOf(c)?.name ?? 'Not in a project'}
+    subtitle={path || 'Not in a project'}
     onclose={() => (menuAt = null)}
   />
 {/if}
@@ -287,6 +305,14 @@
   .navsession small {
     color: var(--ink-muted);
     font-size: 11.5px;
+  }
+  /* in search results, the projects it is in */
+  .navsession .navpath {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 45%;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .navsession.is-unread > span:first-child {
     color: var(--ink);
