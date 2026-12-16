@@ -201,6 +201,7 @@ pub struct Fork {
 }
 
 impl Store {
+    /// The chats in the list, those the search finds with `query`: not those in the bin.
     pub fn conversations(&self, query: Option<&str>) -> Result<Vec<Conversation>> {
         let db = self.connect()?;
         let mut stmt = db.prepare(
@@ -209,9 +210,10 @@ impl Store {
                  (SELECT COUNT(*) FROM queued AS q WHERE q.conversation_id = c.id), reasoning,
                  project_id
              FROM conversations AS c
-             WHERE ?1 IS NULL OR c.title LIKE ?1 ESCAPE '!'
-                OR EXISTS (SELECT 1 FROM messages AS m WHERE m.conversation_id = c.id
-                           AND m.content LIKE ?1 ESCAPE '!')
+             WHERE c.binned IS NULL
+               AND (?1 IS NULL OR c.title LIKE ?1 ESCAPE '!'
+                    OR EXISTS (SELECT 1 FROM messages AS m WHERE m.conversation_id = c.id
+                               AND m.content LIKE ?1 ESCAPE '!'))
              ORDER BY updated DESC, id",
         )?;
         let pattern = query.filter(|q| !q.is_empty()).map(|q| {
@@ -278,7 +280,9 @@ impl Store {
     /// Saves a conversation's title, prompt and times, and with `set_leaf` its shown branch: a
     /// rename leaves the branch as it is.
     pub fn save_conversation(&self, entry: Conversation, set_leaf: bool) -> Result<()> {
-        self.connect()?.execute(
+        let db = self.connect()?;
+        Self::not_binned(&db, &entry.id)?;
+        db.execute(
             "INSERT INTO conversations
                  (id, title, created, updated, prompt_id, leaf_id, reasoning, project_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?8, (SELECT id FROM projects WHERE id = ?9))
@@ -312,6 +316,7 @@ impl Store {
     ) -> Result<Vec<Message>> {
         {
             let db = self.connect()?;
+            Self::not_binned(&db, &entry.id)?;
             for id in [&question.id, &reply.id] {
                 if Self::has_message(&db, &entry.id, id)? {
                     return Err(Error::Invalid("That message is already saved."));
@@ -349,7 +354,9 @@ impl Store {
     /// Keeps the conversation's prompt and reasoning level as the page has them when a turn
     /// starts in it. A page that sends no level leaves the one kept.
     fn set_prompt(&self, entry: &Conversation) -> Result<()> {
-        let count = self.connect()?.execute(
+        let db = self.connect()?;
+        Self::not_binned(&db, &entry.id)?;
+        let count = db.execute(
             "UPDATE conversations SET prompt_id = ?1, reasoning = COALESCE(?3, reasoning)
              WHERE id = ?2",
             params![entry.prompt_id, entry.id, entry.reasoning.map(Effort::name)],
@@ -631,6 +638,7 @@ impl Store {
     /// Keeps a summary, of the messages before it, on message `message`.
     pub fn save_summary(&self, id: &str, message: &str, summary: &str) -> Result<()> {
         let db = self.connect()?;
+        Self::not_binned(&db, id)?;
         let count = db.execute(
             "UPDATE messages SET body = json_set(body, '$.summary', ?1)
              WHERE conversation_id = ?2 AND id = ?3",
@@ -685,6 +693,7 @@ impl Store {
         if !valid_message_id(&message.id) {
             return Err(Error::Invalid("Invalid message id."));
         }
+        Self::not_binned(tx, id)?;
         let images = attachments_of(&message.body)?;
         let now = now_ms();
         Self::touch(tx, id, now)?;
@@ -761,7 +770,9 @@ impl Store {
 
     /// Saves the reader's preference without rewriting the turn.
     pub fn save_reasoning_open(&self, id: &str, message: &str, open: bool) -> Result<()> {
-        let count = self.connect()?.execute(
+        let db = self.connect()?;
+        Self::not_binned(&db, id)?;
+        let count = db.execute(
             "UPDATE messages SET body = json_set(body, '$.thinkOpen', json(?1))
              WHERE conversation_id = ?2 AND id = ?3 AND role = 'assistant'",
             params![if open { "true" } else { "false" }, id, message],
@@ -778,6 +789,7 @@ impl Store {
     pub fn delete_message(&self, id: &str, message: &str) -> Result<()> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::not_binned(&tx, id)?;
         let (parent, body): (Option<String>, String) = tx
             .query_row(
                 "SELECT parent_id, body FROM messages WHERE conversation_id = ?1 AND id = ?2",
@@ -836,6 +848,7 @@ impl Store {
         }
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::not_binned(&tx, id)?;
         let source = tx
             .query_row(
                 "SELECT id, title, created, updated, prompt_id, leaf_id,
@@ -927,6 +940,7 @@ impl Store {
         Ok((copy, kept))
     }
 
+    /// Deletes a conversation for good, from the bin or the list.
     pub fn delete_conversation(&self, id: &str) -> Result<()> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -959,7 +973,7 @@ impl Store {
         Ok(())
     }
 
-    fn has_conversation(db: &Connection, id: &str) -> Result<bool> {
+    pub(super) fn has_conversation(db: &Connection, id: &str) -> Result<bool> {
         Ok(db.query_row(
             "SELECT EXISTS(SELECT 1 FROM conversations WHERE id = ?1)",
             [id],

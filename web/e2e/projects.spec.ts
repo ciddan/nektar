@@ -1,12 +1,13 @@
 // Projects in the chat list: folders a chat goes into by its ⋯ menu or by dragging, that keep
-// the order they're dragged into, that go inside one another, and that take everything inside
-// them with them when deleted.
+// the order they're dragged into, that go inside one another, and that take the projects inside
+// them with them when deleted, their chats going to the bin.
 import type { Locator, Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
   chooseModel,
   lastReply,
+  savedBin,
   savedConversations,
   seedConversations,
   send,
@@ -268,9 +269,8 @@ test("a project's + starts a chat in it, the main New chat outside any", async (
   await seed(app)
   await openList(page, app)
 
-  const garden = projectRow(page, 'Garden')
-  await garden.hover()
-  await garden.getByRole('button', { name: 'New chat in Garden' }).click()
+  // + shows while the pointer is on the row, which may still be sliding in
+  await showActions(projectRow(page, 'Garden'), 'New chat in Garden')
   await send(page, 'Which roses climb?')
   await expect(lastReply(page)).toBeVisible()
   await expect(page.locator('header').getByTitle('In the project Garden')).toBeVisible()
@@ -325,7 +325,7 @@ test('a search shows every match in one list, in projects or not', async ({ page
   await expect(projectRow(page, 'Garden')).toBeVisible()
 })
 
-test('deleting a project asks with a tick box, then deletes its chats', async ({ page, app }) => {
+test('deleting a project asks first, then puts its chats in the bin', async ({ page, app }) => {
   await seed(app)
   await putInProject(app, 'beta', 'garden')
   await page.goto(app + '#chat/gamma')
@@ -333,13 +333,16 @@ test('deleting a project asks with a tick box, then deletes its chats', async ({
 
   await projectMenu(page, 'Garden')
   await page.getByRole('menuitem', { name: /^Delete project/ }).click()
-  const dialog = page.getByRole('dialog', { name: 'Delete “Garden” and its 2 chats?' })
+  const dialog = page.getByRole('dialog', { name: 'Delete “Garden”?' })
   await expect(dialog).toBeVisible()
-  await expect(dialog.getByRole('listitem')).toHaveCount(2)
-  await expect(dialog.getByRole('listitem').filter({ hasText: 'Beta' })).toBeVisible()
-  await expect(dialog.getByRole('listitem').filter({ hasText: 'Gamma' })).toBeVisible()
-  const confirm = dialog.getByRole('button', { name: 'Delete project and 2 chats' })
-  await expect(confirm).toBeDisabled()
+  await expect(dialog).toHaveAccessibleDescription(
+    'The project is deleted for good. Its 2 chats go to the bin, where you can restore them for 3 days, into Chats.',
+  )
+  const going = dialog.getByLabel('Chats that go to the bin').getByRole('listitem')
+  await expect(going).toHaveCount(2)
+  await expect(going.filter({ hasText: 'Beta' })).toBeVisible()
+  await expect(going.filter({ hasText: 'Gamma' })).toBeVisible()
+  const confirm = dialog.getByRole('button', { name: 'Delete project' })
   await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused()
 
   // Cancel keeps it all
@@ -349,7 +352,6 @@ test('deleting a project asks with a tick box, then deletes its chats', async ({
 
   await projectMenu(page, 'Garden')
   await page.getByRole('menuitem', { name: /^Delete project/ }).click()
-  await dialog.getByRole('checkbox', { name: 'Yes, delete all 2 chats' }).check()
   await confirm.click()
   await expect(dialog).toBeHidden()
   await expect(projectRow(page, 'Garden')).toHaveCount(0)
@@ -360,6 +362,11 @@ test('deleting a project asks with a tick box, then deletes its chats', async ({
   await expect
     .poll(async () => (await savedConversations(app)).map((c) => c.title))
     .toEqual(['Alpha'])
+  // its chats wait in the bin
+  await expect(list(page).getByRole('button', { name: /^Bin/ })).toContainText('2')
+  await expect
+    .poll(async () => (await savedBin(app)).map((c) => c.title).toSorted())
+    .toEqual(['Beta', 'Gamma'])
 })
 
 test.describe('on a phone', () => {
@@ -568,7 +575,7 @@ test.describe('inside one another', () => {
     await expect(chatRow(page, 'Beta').locator('.navpath')).toHaveText('Garden / Roses / Climbers')
   })
 
-  test('deleting a project takes the projects inside it and all their chats', async ({
+  test('deleting a project takes the projects inside it, and bins all their chats', async ({
     page,
     app,
   }) => {
@@ -579,20 +586,13 @@ test.describe('inside one another', () => {
     await projectMenu(page, 'Garden')
     await page.getByRole('menuitem', { name: /^Delete project/ }).click()
     const dialog = page.getByRole('dialog', {
-      name: 'Delete “Garden”, 2 projects and 2 chats inside?',
+      name: 'Delete “Garden” and 2 projects inside?',
     })
     await expect(dialog).toBeVisible()
     const inner = dialog.getByLabel('Projects that will be deleted').getByRole('listitem')
     await expect(inner).toHaveText([/Roses\s*0 chats/, /Roses \/ Climbers\s*1 chat/])
-    await expect(dialog.getByLabel('Chats that will be deleted').getByRole('listitem')).toHaveCount(
-      2,
-    )
-    const confirm = dialog.getByRole('button', { name: 'Delete project and all inside' })
-    await expect(confirm).toBeDisabled()
-    await dialog
-      .getByRole('checkbox', { name: 'Yes, delete all of it: 2 projects and 2 chats' })
-      .check()
-    await confirm.click()
+    await expect(dialog.getByLabel('Chats that go to the bin').getByRole('listitem')).toHaveCount(2)
+    await dialog.getByRole('button', { name: 'Delete projects' }).click()
     await expect(dialog).toBeHidden()
 
     await expect(list(page).locator('.proj')).toHaveText([/Recipes/])

@@ -205,6 +205,7 @@ impl Store {
     /// time stays as it is: moving a chat doesn't make it the newest.
     pub fn move_conversation(&self, id: &str, project: Option<&str>) -> Result<()> {
         let db = self.connect()?;
+        Self::not_binned(&db, id)?;
         if let Some(project) = project {
             let known = db
                 .query_row(
@@ -228,6 +229,7 @@ impl Store {
     }
 
     /// The conversations in a project and in every project inside it.
+    #[cfg(test)]
     pub fn project_conversations(&self, id: &str) -> Result<Vec<String>> {
         let db = self.connect()?;
         Self::conversations_under(&db, id)
@@ -244,10 +246,16 @@ impl Store {
         Ok(chats)
     }
 
-    /// Deletes a project, every project inside it and every conversation in any of them, all at
-    /// once. Answers the conversations deleted, whose cloned repositories and packages the caller
-    /// forgets.
-    pub fn delete_project(&self, id: &str) -> Result<Vec<String>> {
+    /// Deletes a project and every project inside it, all at once, and puts every conversation
+    /// in any of them in the bin at time `now`, where each remembers the project it was in;
+    /// unless `busy` says a turn is running in one of them (asked with the write lock held, as
+    /// [`Store::bin_conversation`] does). Answers the conversations binned.
+    pub fn delete_project(
+        &self,
+        id: &str,
+        now: i64,
+        busy: impl Fn(&str) -> bool,
+    ) -> Result<Vec<String>> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut projects = subtree(&tx, id)?;
@@ -255,20 +263,20 @@ impl Store {
             return Err(Error::Missing("Project not found."));
         }
         let chats = Self::conversations_under(&tx, id)?;
-        let mut old_images = Vec::new();
+        if chats.iter().any(|chat| busy(chat)) {
+            return Err(super::bin::answering());
+        }
+        // a chat already in the bin that still names one of them (none should) loses the name
+        // too, keeping its time there, so no chat is left naming a project that's gone
         for chat in &chats {
-            old_images.extend(Self::delete_in(&tx, chat)?);
+            Self::bin_in(&tx, chat, now)?;
         }
         // the deepest first: none is deleted while another still names it as its parent
         projects.sort_by_key(|(_, depth)| std::cmp::Reverse(*depth));
         for (project, _) in &projects {
             tx.execute("DELETE FROM projects WHERE id = ?1", [project])?;
         }
-        old_images.sort_unstable();
-        old_images.dedup();
-        Self::queue_unused_files(&tx, &old_images)?;
         tx.commit()?;
-        self.remove_files(&mut db);
         Ok(chats)
     }
 }
@@ -389,7 +397,7 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_project_deletes_its_chats_and_the_files_only_they_used() {
+    fn deleting_a_project_bins_its_chats_which_keep_their_files_until_they_go_for_good() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let only = store.upload("image/png", b"only theirs").unwrap();
@@ -410,21 +418,35 @@ mod tests {
             }
         }
 
-        let mut deleted = store.delete_project("p").unwrap();
-        deleted.sort();
-        assert_eq!(deleted, ["in-1", "in-2"]);
-        assert!(store.conversation("in-1").is_err());
-        assert!(store.conversation("in-2").is_err());
+        let mut binned = store.delete_project("p", 10, |_| false).unwrap();
+        binned.sort();
+        assert_eq!(binned, ["in-1", "in-2"]);
+        let listed: Vec<String> = store
+            .conversations(None)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(listed, ["out"]);
+        let mut bin: Vec<String> = store.bin().unwrap().into_iter().map(|c| c.id).collect();
+        bin.sort();
+        assert_eq!(bin, ["in-1", "in-2"]);
         assert_eq!(names(&store), ["Recipes"]);
-        // the loose chat, and the file it shares, stay
+        // in the bin, every file stays; emptied, those only they used go
+        assert!(store.attachment(&only).is_ok());
+        store.purge_bin(i64::MAX, |_| false).unwrap();
+        assert!(store.conversation("in-1").is_err());
         assert!(store.conversation("out").is_ok());
         assert!(store.attachment(&shared).is_ok());
         assert!(store.attachment(&only).is_err());
 
         // an empty one goes as well; one not there is missing
-        assert_eq!(store.delete_project("empty").unwrap(), Vec::<String>::new());
+        assert_eq!(
+            store.delete_project("empty", 10, |_| false).unwrap(),
+            Vec::<String>::new()
+        );
         assert!(matches!(
-            store.delete_project("empty"),
+            store.delete_project("empty", 10, |_| false),
             Err(Error::Missing(_))
         ));
         assert!(store.projects().unwrap().is_empty());
@@ -529,7 +551,7 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_project_deletes_the_projects_inside_it_and_all_their_chats() {
+    fn deleting_a_project_deletes_the_projects_inside_it_and_bins_all_their_chats() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let only = store.upload("image/png", b"deep inside").unwrap();
@@ -549,14 +571,15 @@ mod tests {
         under.sort();
         assert_eq!(under, ["l", "m"]);
 
-        let mut deleted = store.delete_project("top").unwrap();
-        deleted.sort();
-        assert_eq!(deleted, ["l", "m", "t"]);
+        let mut binned = store.delete_project("top", 10, |_| false).unwrap();
+        binned.sort();
+        assert_eq!(binned, ["l", "m", "t"]);
         assert_eq!(names(&store), ["Garden"]);
-        for id in ["t", "m", "l"] {
-            assert!(store.conversation(id).is_err(), "{id} is gone");
-        }
-        assert!(store.conversation("o").is_ok());
-        assert!(store.attachment(&only).is_err());
+        assert_eq!(store.conversations(None).unwrap().len(), 1);
+        assert_eq!(store.bin().unwrap().len(), 3);
+        // the project each was in is gone: restored, each is in none
+        store.restore_conversation("l").unwrap();
+        assert_eq!(store.conversation("l").unwrap().0.project_id, None);
+        assert!(store.attachment(&only).is_ok());
     }
 }

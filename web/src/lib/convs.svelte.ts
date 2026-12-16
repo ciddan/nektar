@@ -15,6 +15,7 @@ import { RequestError } from './http'
 import { findPrompt } from './prompts.svelte'
 import { settings } from './settings.svelte'
 import {
+  binConversation,
   getConversation,
   getConversations,
   markRead,
@@ -25,6 +26,7 @@ import {
   putReasoningOpen,
   removeConversation,
   removeMessage,
+  restoreConversation,
 } from './store-api'
 import type { Reasoning, Role, RoundEnd, Step } from './server-types'
 import { afterWrites, queueWrite } from './store-writes.svelte'
@@ -227,8 +229,8 @@ export const store = $state({
  * here, with how many of their writes are still on the way. */
 const pending = new SvelteMap<string, Conv>()
 const writing = new Map<string, number>()
-/** Conversations deleted here that the server may still list. */
-const deleting = new SvelteSet<string>()
+/** Conversations put in the bin or deleted here that the server may still list. */
+const gone = new SvelteSet<string>()
 
 // Only the latest list and the latest conversation asked for are shown.
 let listRequest = 0
@@ -269,8 +271,8 @@ function matches(conv: Conv, query: string): boolean {
 /** The sidebar's list: the server's, with this page's changes on top, newest first. The open
  * conversation, and the one being answered, are listed until the server has them, at the top. */
 export function shownConversations(): ConvSummary[] {
-  const listed = store.convs.filter((c) => !pending.has(c.id) && !deleting.has(c.id))
-  const changed = [...pending.values()].filter((c) => matches(c, store.query))
+  const listed = store.convs.filter((c) => !pending.has(c.id) && !gone.has(c.id))
+  const changed = [...pending.values()].filter((c) => !gone.has(c.id) && matches(c, store.query))
   const shown = [...listed, ...changed].toSorted(
     (a, b) => b.updated - a.updated || a.id.localeCompare(b.id),
   )
@@ -345,7 +347,7 @@ export async function openConv(id: string) {
   readNow(id)
   try {
     const conv = fromStored(await getConversation(id))
-    if (request === openRequest && !deleting.has(id)) {
+    if (request === openRequest && !gone.has(id)) {
       store.cur = conv
       store.error = ''
     }
@@ -445,10 +447,46 @@ export async function reloadConversations(ids: string[]) {
   if (store.cur === shown) store.cur = conv
 }
 
-/** Deletes a conversation, unless a reply is being written in it. */
+/** Puts a conversation in the bin, unless a reply is being written in it: it leaves the list at
+ * once, and goes to the server after its writes still on the way, which it keeps. `then` runs
+ * once the server has it. Answers whether it went. */
+export function binConv(id: string, then?: () => Promise<void>): boolean {
+  if (store.answering?.id === id) return false
+  gone.add(id)
+  store.convs = store.convs.filter((c) => c.id !== id)
+  if (store.cur?.id === id) newConv()
+  queueWrite(queueKey(id), {
+    label: 'the chat to the bin',
+    async run() {
+      await binConversation(id)
+      await refreshConversations()
+      gone.delete(id)
+      await then?.()
+    },
+  })
+  return true
+}
+
+/** Takes a conversation out of the bin, back into the list, as `summary` until the server's list
+ * has it. `then` runs once the server has it back. */
+export function restoreConv(summary: ConvSummary, then?: () => Promise<void>) {
+  const id = summary.id
+  gone.delete(id)
+  if (!store.convs.some((c) => c.id === id)) store.convs = [...store.convs, summary]
+  queueWrite(queueKey(id), {
+    label: 'the chat out of the bin',
+    async run() {
+      await restoreConversation(id)
+      await refreshConversations()
+      await then?.()
+    },
+  })
+}
+
+/** Deletes a conversation for good, from the bin: what it still had to save is dropped. */
 export function deleteConv(id: string) {
   if (store.answering?.id === id) return
-  deleting.add(id)
+  gone.add(id)
   pending.delete(id)
   writing.delete(id)
   store.convs = store.convs.filter((c) => c.id !== id)
@@ -462,7 +500,7 @@ export function deleteConv(id: string) {
       async run() {
         await removeConversation(id)
         await refreshConversations()
-        deleting.delete(id)
+        gone.delete(id)
       },
     },
     { replace: true },
@@ -495,15 +533,10 @@ export function moveConversation(id: string, projectId: string | null) {
   })
 }
 
-/** Deletes conversations here at once, as `deleteConv` does, and then on the server with
- * `remove`, once their writes still on the way are done: deleting a project deletes its chats. */
-export function deleteConversations(ids: string[], remove: () => Promise<void>) {
-  for (const id of ids) {
-    deleting.add(id)
-    pending.delete(id)
-    writing.delete(id)
-    forgetDraft(id)
-  }
+/** Puts conversations in the bin here at once, as `binConv` does, and then on the server with
+ * `remove`, once their writes still on the way are done: deleting a project bins its chats. */
+export function binConversations(ids: string[], remove: () => Promise<void>) {
+  for (const id of ids) gone.add(id)
   store.convs = store.convs.filter((c) => !ids.includes(c.id))
   if (store.cur && ids.includes(store.cur.id)) newConv()
   queueWrite(PROJECTS_QUEUE, {
@@ -512,7 +545,7 @@ export function deleteConversations(ids: string[], remove: () => Promise<void>) 
       await Promise.all(ids.map((id) => afterWrites(queueKey(id))))
       await remove()
       await refreshConversations()
-      for (const id of ids) deleting.delete(id)
+      for (const id of ids) gone.delete(id)
     },
   })
 }

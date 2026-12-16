@@ -14,7 +14,7 @@ import type {
   StoredDocument,
 } from './doc-store.svelte'
 import type { Settings } from './settings.svelte'
-import type { FileFilter, FilesPage } from './server-types'
+import type { BinnedChat, FileFilter, FilesPage } from './server-types'
 
 const conversationPath = (id: string) => '/store/conversations/' + encodeURIComponent(id)
 const promptPath = (id: string) => '/store/prompts/' + encodeURIComponent(id)
@@ -27,7 +27,7 @@ const messagePath = (id: string, message: string) =>
   conversationPath(id) + '/messages/' + encodeURIComponent(message)
 const attachmentPath = (hash: string) => '/store/attachments/' + encodeURIComponent(hash)
 
-async function write(path: string, method: 'PUT' | 'PATCH' | 'DELETE', value?: unknown) {
+async function write(path: string, method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', value?: unknown) {
   const body = value === undefined ? undefined : JSON.stringify(value)
   await request(path, {
     method,
@@ -62,8 +62,33 @@ export async function removeMessage(id: string, message: string) {
 export const putReasoningOpen = (id: string, message: string, thinkOpen: boolean) =>
   write(messagePath(id, message), 'PATCH', { thinkOpen })
 
+/** Deletes a conversation for good, from the bin or the list, with the files only it names. */
 export async function removeConversation(id: string) {
   await write(conversationPath(id), 'DELETE')
+  await forgetKept()
+}
+
+/** Puts a conversation in the bin: out of the list, with everything it has kept. */
+export async function binConversation(id: string) {
+  await request(conversationPath(id) + '/bin', { method: 'POST' })
+}
+
+/** Takes a conversation out of the bin, back into its project if that is still there. One
+ * deleted for good meanwhile is gone: there is nothing to restore. */
+export async function restoreConversation(id: string) {
+  try {
+    await request(conversationPath(id) + '/restore', { method: 'POST' })
+  } catch (e) {
+    if (!(e instanceof RequestError && e.status === 404)) throw e
+  }
+}
+
+/** The chats in the bin, the latest binned first; those whose days are up have gone. */
+export const getBin = async (): Promise<BinnedChat[]> => (await request('/store/bin')).json()
+
+/** Deletes for good the chats `ids` the bin showed; one binned since stays. */
+export async function emptyBin(ids: string[]) {
+  await write('/store/bin/empty', 'POST', { ids })
   await forgetKept()
 }
 
@@ -84,7 +109,8 @@ export const putProjectParent = (id: string, parent: string | null) =>
 
 export const putProjectOrder = (ids: string[]) => write('/store/projects/order', 'PUT', { ids })
 
-/** Deletes a project, the projects inside it, and every conversation in any of them. */
+/** Deletes a project and the projects inside it, and puts every conversation in any of them in
+ * the bin. */
 export async function removeProject(id: string) {
   await write(projectPath(id), 'DELETE')
   await forgetKept()

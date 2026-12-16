@@ -32,6 +32,7 @@ export interface Section {
 }
 
 const onOff = (on: boolean) => (on ? 'on' : 'off')
+const days = (n: number) => (n === 1 ? '1 day' : `${n} days`)
 
 const serveHealth = (state?: ServeState): Health => {
   if (state === 'running' || state === 'external') return 'ok'
@@ -45,7 +46,9 @@ function general(): Section {
     group: 'Chat',
     title: 'General',
     text: `${settings.theme === 'dark' ? 'Dark' : 'Light'} · hummingbird ${settings.mascot ? 'shown' : 'hidden'}`,
-    detail: inApp ? `Shows ${shows}` : '',
+    detail: [inApp && `Shows ${shows}`, `Bin kept ${days(settings.binDays)}`]
+      .filter(Boolean)
+      .join(' · '),
   }
 }
 

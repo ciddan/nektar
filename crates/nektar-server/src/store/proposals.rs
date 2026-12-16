@@ -206,13 +206,18 @@ impl Store {
         })
     }
 
-    /// The proposals waiting for the user, oldest first; or every one, latest first.
+    /// The proposals waiting for the user, oldest first; or every one, latest first. Not those
+    /// made in a chat in the bin, while it is there.
     pub fn proposals(&self, pending_only: bool) -> Result<Vec<Proposal>> {
         let db = self.connect()?;
+        let listed = "conversation NOT IN (SELECT id FROM conversations WHERE binned IS NOT NULL)";
         let query = if pending_only {
-            format!("SELECT {COLUMNS} FROM proposals WHERE state = 'pending' ORDER BY created, id")
+            format!(
+                "SELECT {COLUMNS} FROM proposals WHERE state = 'pending' AND {listed}
+                 ORDER BY created, id"
+            )
         } else {
-            format!("SELECT {COLUMNS} FROM proposals ORDER BY created DESC, id")
+            format!("SELECT {COLUMNS} FROM proposals WHERE {listed} ORDER BY created DESC, id")
         };
         let mut stmt = db.prepare(&query)?;
         let rows: Vec<Proposal> = stmt

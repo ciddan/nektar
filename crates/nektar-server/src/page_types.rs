@@ -20,7 +20,9 @@ use crate::flm::Scheduler;
 use crate::routes::{Answering, Health, SystemUse};
 use crate::runner::Runner;
 use crate::serve_settings::{LlamaSettings, RemoteSettings, ServeSettings};
-use crate::store::{FileChat, FileCounts, FileFilter, FileOrigin, FilesPage, KeptFile, Role};
+use crate::store::{
+    BinnedChat, FileChat, FileCounts, FileFilter, FileOrigin, FilesPage, KeptFile, Role,
+};
 use crate::supervisor::ServeState;
 use crate::turns::context::{COMPACT_AT, Use};
 use crate::turns::steps::{
@@ -103,6 +105,7 @@ fn declarations() -> String {
         declaration::<FileFilter>(config),
         declaration::<FileCounts>(config),
         declaration::<FilesPage>(config),
+        declaration::<BinnedChat>(config),
         // and the share of the context at which a turn compacts first, for the meter's mark
         format!("export const COMPACT_AT = {COMPACT_AT}"),
     ];

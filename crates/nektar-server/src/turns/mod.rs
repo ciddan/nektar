@@ -763,6 +763,8 @@ impl Begun {
         store: &Store,
         conversation: Conversation,
     ) -> Result<(Vec<Message>, Option<Message>), Error> {
+        // the turn has begun: a chat binned before it is refused, and none is binned after it
+        store.refuse_binned(&conversation.id)?;
         Ok(match self {
             Begun::Send(question, answer) => (
                 store.start_turn(conversation, question, answer.clone())?,
@@ -894,6 +896,7 @@ async fn context_use(State(app): State<Arc<App>>, Query(counted): Query<Counted>
     let stored = app
         .store
         .run(move |store| {
+            store.not_in_bin(&conversation)?;
             let branch = match store.conversation(&conversation) {
                 Ok((entry, mut messages)) => {
                     crate::store::branch(&mut messages, entry.leaf.as_deref())

@@ -1,11 +1,11 @@
 // Projects: folders the user puts conversations in, kept by Nektar's server (store-api.ts). A
 // conversation is in one project or in none (its `projectId`); a project can be inside another,
 // at most three levels deep (project-tree.ts). Projects keep the order the user drags them into,
-// among their siblings, and deleting one deletes everything inside it. Which are shown open is a
-// setting.
+// among their siblings; deleting one deletes the projects inside it and puts their chats in the
+// bin (bin.svelte.ts). Which are shown open is a setting.
 import { chat } from './chat.svelte'
 import {
-  deleteConversations,
+  binConversations,
   moveConversation,
   PROJECTS_QUEUE,
   shownConversations,
@@ -222,14 +222,14 @@ export function moveInto(conv: ConvSummary, projectId: string | null) {
   openPath(projectId)
 }
 
-/** Deletes a project, every project inside it and every conversation in any of them, here at
- * once and then on the server. */
+/** Deletes a project and every project inside it, and puts every conversation in any of them in
+ * the bin: here at once, and then on the server. */
 export function deleteProject(id: string) {
   const gone = new Set(subtreeOf(projects.list, id).map((p) => p.id))
   const chats = chatsUnder(id).map((c) => c.id)
   projects.list = projects.list.filter((p) => !gone.has(p.id))
   settings.openProjects = settings.openProjects.filter((p) => !gone.has(p))
-  deleteConversations(chats, async () => {
+  binConversations(chats, async () => {
     await removeProject(id)
     await loadProjects()
   })
@@ -241,8 +241,9 @@ export const answeringIn = (id: string) => chat.busy && isUnder(store.answering,
 
 /** What the list says after something is moved by a drag or a menu: where it went, with Undo. */
 export interface MovedNotice {
-  kind: 'chat' | 'project'
-  /** the project it went into, or null: the loose chats, or the top of the projects */
+  /** a chat moved, a project moved, or a chat put in the bin */
+  kind: 'chat' | 'project' | 'bin'
+  /** the project it went into, or null: the loose chats, the top of the projects, or the bin */
   to: string | null
   undo: () => void
 }

@@ -515,14 +515,15 @@ impl Store {
     }
 
     /// Every file the chats' messages name, on every branch, newest first: by the time of the
-    /// first message with it, then by hash. Without the pictures' sizes, which mean opening them.
+    /// first message with it, then by hash. Not the files of chats in the bin. Without the
+    /// pictures' sizes, which mean opening them.
     fn listed(&self) -> Result<Vec<KeptFile>> {
         let db = self.connect()?;
         let rows: Vec<Saved> = db
             .prepare(
                 "SELECT m.conversation_id, c.title, m.id, m.created, m.role, m.body
                  FROM messages AS m JOIN conversations AS c ON c.id = m.conversation_id
-                 WHERE EXISTS (SELECT 1 FROM message_attachments AS a
+                 WHERE c.binned IS NULL AND EXISTS (SELECT 1 FROM message_attachments AS a
                                WHERE a.conversation_id = m.conversation_id AND a.message_id = m.id)
                  ORDER BY m.created, c.created, m.conversation_id, m.id",
             )?
@@ -627,9 +628,10 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Deletes files from every message that names them, in every chat, and then their bytes
-    /// and previews. Refused, with nothing changed, when a reply is being written in one of
-    /// those chats (`answering`).
+    /// Deletes files from every message that names them, in every chat in the list, and then
+    /// their bytes and previews, unless something else still names them: a chat in the bin keeps
+    /// its files until it goes for good. Refused, with nothing changed, when a reply is being
+    /// written in one of those chats (`answering`).
     pub fn delete_files(&self, hashes: &[String], answering: impl Fn(&str) -> bool) -> Result<()> {
         if hashes.iter().any(|hash| !valid_hash(hash)) {
             return Err(Error::Invalid("Invalid attachment hash."));
@@ -640,7 +642,9 @@ impl Store {
         let mut naming: Vec<(String, String)> = Vec::new();
         {
             let mut stmt = tx.prepare(
-                "SELECT DISTINCT conversation_id, message_id FROM message_attachments WHERE hash = ?1",
+                "SELECT DISTINCT a.conversation_id, a.message_id
+                 FROM message_attachments AS a JOIN conversations AS c ON c.id = a.conversation_id
+                 WHERE a.hash = ?1 AND c.binned IS NULL",
             )?;
             for hash in &gone {
                 for row in stmt.query_map([hash], |row| Ok((row.get(0)?, row.get(1)?)))? {

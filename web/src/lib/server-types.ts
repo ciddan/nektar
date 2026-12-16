@@ -977,4 +977,21 @@ counts: FileCounts,
  */
 size: number, };
 
+/**
+ * A chat in the bin, as the page lists it.
+ */
+export type BinnedChat = { id: string, title: string, created: number, updated: number, 
+/**
+ * its system prompt, as the list has it
+ */
+promptId: string | null, 
+/**
+ * when it went to the bin, in milliseconds
+ */
+binned: number, 
+/**
+ * the project it goes back to when restored: the one it was in, while that is still there
+ */
+projectId: string | null, };
+
 export const COMPACT_AT = 0.7
