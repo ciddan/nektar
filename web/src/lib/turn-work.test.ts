@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import type { Msg, Step } from './convs.svelte'
-import { phaseSaid, stepDetail, stepGoes, took, turnParts } from './turn-work'
+import { phaseSaid, stepDetail, stepGoes, took, turnFlow, turnParts } from './turn-work'
 
 const run = (code: string, state: 'run' | 'ok' | 'err' = 'ok'): Step => ({
   kind: 'run',
@@ -109,6 +109,72 @@ describe('a reply cut into its work and its answer', () => {
 
   test('a reply with no work has no rounds, only its answer', () => {
     expect(shape(reply({ content: 'Hello there!' }))).toEqual({ work: [], answer: 'Hello there!' })
+  })
+})
+
+/** The flow as the tests read it: each stretch's rounds (thought, steps' places), or the text. */
+function flow(msg: Msg, writing = false) {
+  return turnFlow(turnParts(msg, writing)).map((part) =>
+    part.kind === 'text'
+      ? part.text
+      : part.rounds.map((r) => ({ thought: r.thought, steps: r.steps.map((s) => s.at) })),
+  )
+}
+
+describe('a reply laid out as it was written, its work between its text', () => {
+  test('the steps and the next thought between two texts make one stretch', () => {
+    expect(flow(reply({ reasoning, content, steps, rounds }))).toEqual([
+      [{ thought: 'Read the metadata.', steps: [] }],
+      'Let me dig into the metadata.',
+      [
+        { thought: '', steps: [0, 1] },
+        { thought: 'Compare the graphs.', steps: [] },
+      ],
+      'Now the graphs:',
+      [
+        { thought: '', steps: [2] },
+        { thought: 'The masks missed.', steps: [] },
+      ],
+      'Found it: the masks.',
+    ])
+  })
+
+  test('a text stays where it was as the reply is written: what comes after goes under it', () => {
+    const base = { reasoning: 'Read the metadata.', rounds: [] }
+    const saying = reply({ ...base, content: 'Let me dig into the metadata.' })
+    const stepping = reply({ ...base, content: saying.content, steps: [run('meta()', 'run')] })
+    expect(flow(saying, true)).toEqual([
+      [{ thought: 'Read the metadata.', steps: [] }],
+      'Let me dig into the metadata.',
+    ])
+    expect(flow(stepping, true)).toEqual([
+      [{ thought: 'Read the metadata.', steps: [] }],
+      'Let me dig into the metadata.',
+      [{ thought: '', steps: [0] }],
+    ])
+  })
+
+  test('a round that said nothing: its thought and its steps are one', () => {
+    const quiet = reply({
+      reasoning: 'Read the metadata.\n\nThe masks missed.',
+      content: 'Found it.',
+      steps: [run('meta()')],
+      rounds: [{ reasoning: 'Read the metadata.'.length, content: 0, steps: 1 }],
+    })
+    expect(flow(quiet)).toEqual([
+      [
+        { thought: 'Read the metadata.', steps: [0] },
+        { thought: 'The masks missed.', steps: [] },
+      ],
+      'Found it.',
+    ])
+  })
+
+  test('a reply from before round ends were kept: all its work, then all its text', () => {
+    expect(flow(reply({ reasoning, content, steps }))).toEqual([
+      [{ thought: reasoning, steps: [0, 1, 2] }],
+      content,
+    ])
   })
 })
 

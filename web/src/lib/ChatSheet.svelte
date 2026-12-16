@@ -1,6 +1,6 @@
 <script lang="ts">
   // The open chat's settings on a phone, in a sheet from the top bar's button: the model, the
-  // system prompt, how full the context is, and export. The model and the prompt open their
+  // system prompt, how full the context is, how replies show their work, and export. The model and the prompt open their
   // lists in the sheet itself.
   import type { Snippet } from 'svelte'
   import { compactNow } from './chat.svelte'
@@ -12,7 +12,7 @@
   import ModelMenu from './ModelMenu.svelte'
   import PromptMenu from './PromptMenu.svelte'
   import { findPrompt, promptName, promptPreview } from './prompts.svelte'
-  import { settings } from './settings.svelte'
+  import { settings, WORK_VIEWS } from './settings.svelte'
   import Sheet from './Sheet.svelte'
   import { nf } from './util'
 
@@ -98,6 +98,18 @@
         <p class="stats">{@render stats()}</p>
       </div>
     {/if}
+
+    <h2 class="sect">Show the work</h2>
+    <div class="work-view">
+      <div class="seg" role="group" aria-label="Show the work">
+        {#each WORK_VIEWS as choice (choice.view)}
+          <button aria-pressed={settings.workView === choice.view} onclick={() => (settings.workView = choice.view)}
+            >{choice.label}</button
+          >
+        {/each}
+      </div>
+      <p class="muted">{WORK_VIEWS.find((c) => c.view === settings.workView)?.hint}. In every chat.</p>
+    </div>
 
     <h2 class="sect">Export</h2>
     <div class="exports">
@@ -224,6 +236,16 @@
   .stats :global(b) {
     color: var(--ink-soft);
     font-weight: 600;
+  }
+  .work-view {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 2px 12px 0;
+  }
+  .work-view p {
+    margin: 0;
+    font-size: 12.5px;
   }
   .exports {
     display: flex;

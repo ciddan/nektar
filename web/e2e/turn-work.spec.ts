@@ -173,3 +173,95 @@ test('a reply without steps keeps its reasoning block, and no panel', async ({ p
   await expect(reply.locator('details.thinking')).toHaveCount(1)
   await expect(reply.locator('details.work')).toHaveCount(0)
 })
+
+/** The reply's work and text as the page lays them out, in order: a stretch of work as what its
+ * head says, a text as itself. */
+function layout(reply: Locator) {
+  return reply
+    .locator(':scope > details.work, :scope > .md')
+    .evaluateAll((parts) =>
+      parts.map((part) =>
+        part.matches('details.work')
+          ? `[${part.querySelector('summary')?.textContent?.replace(/\s+/g, ' ').trim()}]`
+          : (part.textContent?.trim() ?? ''),
+      ),
+    )
+}
+
+test('chosen in the top bar, the work shows between the text, which stays where it was written', async ({
+  page,
+  app,
+  flm,
+}) => {
+  writeFileSync(state('image'), '')
+  await storeRequest(app, '/settings', 'PUT', { model: VISION_MODEL, advancedTools: true })
+  const crop = png(20, 10)
+  flm.runCall = {
+    language: 'bash',
+    code: `echo ${crop.toString('base64')} | base64 -d > out/crop.png\necho the crop went wrong >&2; exit 2`,
+  }
+  flm.viewCall = { path: '/work/out/crop.png' }
+  flm.thinkBeforeTools = 'Crop it first, then look.'
+  flm.sayBeforeTools = { run: 'Let me crop it.', view_image: 'Now let me look at it.' }
+  await page.goto(app)
+  await send(page, 'Hello')
+  await expect(lastReply(page).locator(':scope > .md')).toHaveText('Hello there!')
+  await page.getByTitle('How replies show their work').click()
+  await page.getByRole('menuitemradio', { name: /Between the text/ }).click()
+  // the menu closes on a choice, which it keeps
+  const chosen = page.getByRole('menuitemradio', { name: /Between the text/, includeHidden: true })
+  await expect(chosen).toHaveAttribute('aria-checked', 'true')
+  await send(page, 'Crop it.')
+
+  // while written: the text is never in a panel, and the newest stretch is open, saying what
+  // the model does now
+  const reply = lastReply(page)
+  const stretches = reply.locator(':scope > details.work.stretch')
+  await expect(reply.locator(':scope > .md').first()).toHaveText('Let me crop it.')
+  await expect(stretches.last()).toHaveAttribute('open', '')
+  await expect(stretches.last().locator('.work__head')).toContainText('Working')
+  await expect(reply.locator('.work__now')).toHaveCount(1)
+  await expect(reply.locator('.said')).toHaveCount(0)
+
+  // written: each text where it was, a closed stretch of work between each two, and the turn's
+  // counts under the answer
+  await expect(reply.locator(':scope > .md').last()).toHaveText('Hello there!')
+  await expect(stretches).toHaveCount(3)
+  for (const stretch of await stretches.all()) await expect(stretch).not.toHaveAttribute('open')
+  const expectLayout = async () => {
+    const shown = lastReply(page)
+    await expect
+      .poll(() => layout(shown))
+      .toEqual([
+        expect.stringMatching(/^\[\d+ characters of thought\]$/),
+        'Let me crop it.',
+        expect.stringMatching(/^\[1 step 1 failed \d+ characters of thought\]$/),
+        'Now let me look at it.',
+        expect.stringMatching(/^\[1 step \d+ characters of thought\]$/),
+        'Hello there!',
+      ])
+    const totals = shown.locator('.work-totals')
+    await expect(totals).toContainText(/Worked for \d+ s/)
+    await expect(totals).toContainText('2 rounds')
+    await expect(totals).toContainText('2 steps')
+    await expect(totals.locator('.failed')).toHaveText('1 failed')
+  }
+  await expectLayout()
+  // a stretch opens to its steps in place
+  await stretches.nth(1).locator('.work__head').click()
+  await expect(stretches.nth(1).locator('.why-line')).toHaveText('the crop went wrong')
+
+  // through a reload, as saved, with the choice kept (the chat is named for its first message)
+  await page.reload()
+  await openConversation(page, 'Hello')
+  await expectLayout()
+
+  // back to one panel: the answer alone under it
+  await page.getByTitle('How replies show their work').click()
+  await page.getByRole('menuitemradio', { name: /In one panel/ }).click()
+  const { work, answer } = parts(lastReply(page))
+  await expect(work).toHaveCount(1)
+  await expect(work).not.toHaveClass(/stretch/)
+  await expect(answer).toHaveText('Hello there!')
+  await expect(lastReply(page).locator('.work-totals')).toHaveCount(0)
+})

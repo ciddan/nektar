@@ -20,6 +20,7 @@
   import { settings } from './settings.svelte'
   import { fmt, nf } from './util'
   import { viewport } from './viewport.svelte'
+  import WorkViewMenu from './WorkViewMenu.svelte'
 
   let { ontogglenav }: { ontogglenav: () => void } = $props()
 
@@ -156,6 +157,7 @@
     {/if}
   {:else}
     {#if conv}
+      <WorkViewMenu />
       <ExportMenu {conv} />
       <span class="top__model">
         <button

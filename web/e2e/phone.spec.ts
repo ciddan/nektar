@@ -296,7 +296,10 @@ for (const viewport of [PHONE, SMALL_PHONE]) {
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(viewport.width)
     })
 
-    test('the sheet picks a model and a prompt, and exports', async ({ page, app }) => {
+    test('the sheet picks a model, a prompt and how the work shows, and exports', async ({
+      page,
+      app,
+    }) => {
       await openLongChat(page, app)
       const settings = page.getByRole('button', { name: 'Chat settings' })
       const sheet = page.getByRole('dialog', { name: 'Chat settings' })
@@ -327,6 +330,14 @@ for (const viewport of [PHONE, SMALL_PHONE]) {
         .toBe('planner')
       await settings.click()
       await expect(sheet.getByRole('button', { name: /Careful travel planner/ })).toBeVisible()
+
+      // how replies show their work, in every chat
+      const between = sheet.getByRole('button', { name: 'Between the text' })
+      await between.click()
+      await expect(between).toHaveAttribute('aria-pressed', 'true')
+      await expect
+        .poll(async () => (await (await storeRequest(app, '/settings')).json()).workView)
+        .toBe('between')
 
       // and export, as Markdown
       const download = page.waitForEvent('download')

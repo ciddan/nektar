@@ -5,6 +5,10 @@
   // open, follows its newest line in a box of its own height, and its foot says what the model
   // does now; once written it closes to its head, unless a step still goes on (a picture made in
   // the background). A map is drawn under the panel (AssistantMessage.svelte), with a line here.
+  //
+  // With the work drawn between the text (settings.workView), a panel holds one stretch of it,
+  // and the reply has one between each two texts: the one being written heads with the whole
+  // turn's time and counts, the others with what they hold.
   import { chat } from './chat.svelte'
   import type { Msg } from './convs.svelte'
   import { FollowEnd } from './follow-end.svelte'
@@ -27,18 +31,28 @@
   let {
     msg,
     work,
+    turn,
     streaming,
   }: {
     msg: Msg
+    /** the rounds the panel holds */
     work: WorkRound[]
-    /** the reply is being written */
+    /** all the turn's rounds, when the panel holds one stretch of them */
+    turn?: WorkRound[]
+    /** the panel is being written: the reply is, and this is its newest stretch */
     streaming: boolean
   } = $props()
 
   const steps = $derived(allSteps(work))
   const failed = $derived(steps.filter(({ step }) => stepGoes(step) === 'err').length)
-  const rounds = $derived(work.filter((r) => r.steps.length).length)
   const thought = $derived(thoughtLength(work))
+  /** the whole turn's counts, for the head */
+  const whole = $derived(turn ?? work)
+  const wholeSteps = $derived(allSteps(whole))
+  const wholeFailed = $derived(wholeSteps.filter(({ step }) => stepGoes(step) === 'err').length)
+  const rounds = $derived(whole.filter((r) => r.steps.length).length)
+  /** the head says what this stretch holds, not the turn */
+  const ownHead = $derived(!!turn && !streaming)
   /** a step goes on: the reply is written, or a picture is made in the background */
   const busy = $derived(streaming || steps.some(({ step }) => stepGoes(step) === 'going'))
   /** the step going on now, the newest, for the foot */
@@ -81,20 +95,32 @@
   const lastRound = $derived(work.length - 1)
 </script>
 
-<details class="work" class:busy {open} {ontoggle}>
+<details class="work" class:busy class:stretch={!!turn} {open} {ontoggle}>
   <summary class="work__head">
     {#if streaming}
       <span class="dots live"><i></i><i></i><i></i></span>
+    {:else if ownHead && !steps.length}
+      <Icon name="bulb" size="sm" />
     {:else}
       <Icon name="layers" size="sm" />
     {/if}
-    <span>
-      {streaming ? 'Working' : 'Worked'}{#if seconds !== null}{' for '}<b>{took(seconds)}</b>{/if}
-    </span>
-    {#if rounds > 1}<span>{rounds} rounds</span>{/if}
-    <span>{steps.length} {steps.length === 1 ? 'step' : 'steps'}</span>
-    {#if failed}<span class="failed">{failed} failed</span>{/if}
-    {#if thought && !streaming}<span>{nf(thought)} characters of thought</span>{/if}
+    {#if ownHead}
+      {#if steps.length}
+        <span>{steps.length} {steps.length === 1 ? 'step' : 'steps'}</span>
+        {#if failed}<span class="failed">{failed} failed</span>{/if}
+      {/if}
+      {#if thought}<span><b>{nf(thought)}</b> characters of thought</span>{/if}
+    {:else}
+      <span>
+        {streaming ? 'Working' : 'Worked'}{#if seconds !== null}{' for '}<b>{took(seconds)}</b>{/if}
+      </span>
+      {#if rounds > 1}<span>{rounds} rounds</span>{/if}
+      {#if wholeSteps.length}
+        <span>{wholeSteps.length} {wholeSteps.length === 1 ? 'step' : 'steps'}</span>
+      {/if}
+      {#if wholeFailed}<span class="failed">{wholeFailed} failed</span>{/if}
+      {#if thought && !streaming}<span>{nf(thought)} characters of thought</span>{/if}
+    {/if}
     <span class="pips" aria-hidden="true">
       {#each steps as { step, at } (at)}<i class="is-{stepGoes(step)}"></i>{/each}
     </span>
@@ -235,6 +261,20 @@
     }
   }
 
+  /* one stretch of the work, between two texts: lighter, and its box lower */
+  .work.stretch {
+    border-radius: 12px;
+  }
+  .work.stretch > .work__head {
+    padding: 7px 12px;
+    font-size: 12.5px;
+  }
+  .work.stretch .work__body {
+    max-height: min(18rem, 45vh);
+  }
+  .work.stretch .work__rounds {
+    padding: 10px 12px 12px;
+  }
   .work__body {
     max-height: min(26rem, 55vh);
     overflow-y: auto;
