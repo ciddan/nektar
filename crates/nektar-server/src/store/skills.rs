@@ -306,6 +306,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let old_files = Self::skill_file_hashes(&tx, id)?;
         tx.execute("DELETE FROM skills WHERE id = ?1", [id])?;
+        tx.execute("DELETE FROM aliases WHERE target = ?1", [id])?;
         Self::queue_unused_files(&tx, &old_files)?;
         tx.commit()?;
         self.remove_files(&mut db);

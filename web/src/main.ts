@@ -20,13 +20,20 @@ import { loadBin } from './lib/bin.svelte'
 import { loadPrompts } from './lib/prompts.svelte'
 import { loadSandbox } from './lib/sandbox.svelte'
 import { loadSettings, watchSettings } from './lib/settings.svelte'
+import { loadAliases } from './lib/shortcuts.svelte'
 import { loadSkills } from './lib/skills.svelte'
 
 const target = document.getElementById('app')!
 
 async function start() {
   try {
-    await Promise.all([loadSettings(), loadPrompts(), loadSkills(), refreshConversations()])
+    await Promise.all([
+      loadSettings(),
+      loadPrompts(),
+      loadSkills(),
+      loadAliases(),
+      refreshConversations(),
+    ])
     // after the settings, as it drops projects no longer there from the open ones
     void loadProjects()
     // for its count in the chat list

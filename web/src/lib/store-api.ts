@@ -206,6 +206,15 @@ export const putSkill = (skill: Skill) => write(skillPath(skill.id), 'PUT', skil
 
 export const removeSkill = (id: string) => write(skillPath(id), 'DELETE')
 
+/** Each shortcut typed after / in the message box, by the skill or + menu item it chooses. */
+export const getAliases = async (): Promise<Record<string, string>> =>
+  (await request('/store/aliases')).json()
+
+/** Gives a skill or + menu item its shortcut, or with null clears it: refused (409) when another
+ * has it. */
+export const putAlias = (target: string, alias: string | null) =>
+  write('/store/aliases/' + encodeURIComponent(target), 'PUT', { alias })
+
 /** Saves the skill an exported zip file holds as a new skill, and answers it as saved. */
 export async function importSkillZip(zip: Blob): Promise<Skill> {
   const response = await request('/store/skills', {

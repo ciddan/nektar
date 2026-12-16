@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
+  import AliasField from '../lib/AliasField.svelte'
   import { exportSkill } from '../lib/export'
   import Icon from '../lib/Icon.svelte'
   import SkillFiles from '../lib/SkillFiles.svelte'
@@ -21,6 +22,7 @@
     type Skill,
   } from '../lib/skills.svelte'
   import { typeFrom } from '../lib/json-doc'
+  import { forgetAlias } from '../lib/shortcuts.svelte'
   import { nf } from '../lib/util'
 
   let selectedId = $state(skills.items[0]?.id)
@@ -98,6 +100,7 @@
   function remove() {
     if (!pending) return
     deleteSkill(pending.id)
+    forgetAlias(pending.id)
     if (selectedId === pending.id) selectedId = skills.items[0]?.id
     deleteDialog.close()
   }
@@ -210,6 +213,13 @@
                 </label>
               </div>
             {/if}
+            {#key s.id}
+              <AliasField
+                target={s.id}
+                label="Shortcut"
+                hint="type it after / in the message box to choose this skill"
+              />
+            {/key}
             <SkillFiles skill={s} readonly={builtin} />
             {#if !s.name.trim() || !s.text.trim()}
               <p class="sub" style="margin:0">A skill needs a name and instructions before the model can use it.</p>

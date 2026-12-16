@@ -2,7 +2,8 @@
   // The message box under a conversation: the open chat's draft with what is attached to it, the
   // options beside it, and sending. While Nektar answers, a message is queued instead
   // (queue.svelte.ts), and the stop button beside it stops the reply. Files dropped anywhere on
-  // the page, or pasted into the box, are attached.
+  // the page, or pasted into the box, are attached. Typing `:` and a shortcode, or `/` and a
+  // shortcut, opens a picker above the caret (ComposerPickers.svelte).
   import { untrack, type Snippet } from 'svelte'
   import AttachChips from './AttachChips.svelte'
   import {
@@ -16,6 +17,7 @@
   } from './attachments.svelte'
   import { answeringHere, chat, stop, submit } from './chat.svelte'
   import { clickElsewhere } from './click-elsewhere'
+  import ComposerPickers from './ComposerPickers.svelte'
   import { chatLevel, chooseReasoning, store } from './convs.svelte'
   import { inApp, onDroppedFiles, pastedFiles, pastesFileAddresses } from './desktop'
   import { composer, draftKey, openDraft, saveDraftNow } from './drafts.svelte'
@@ -52,6 +54,7 @@
   let input: HTMLTextAreaElement | undefined = $state()
   let imagePicker: HTMLInputElement | undefined = $state()
   let docPicker: HTMLInputElement | undefined = $state()
+  let pickers: ComposerPickers | undefined = $state()
 
   // The box shows the open chat's draft.
   $effect(() => {
@@ -156,6 +159,8 @@
   }
 
   function onkeydown(e: KeyboardEvent) {
+    // an open picker's keys: Up, Down, Enter, Tab and Escape
+    if (pickers?.keydown(e)) return
     if (e.key === 'Enter' && !e.shiftKey && !touch) {
       e.preventDefault()
       press()
@@ -169,6 +174,29 @@
     input.style.height = 'auto'
     input.style.height = Math.min(input.scrollHeight, 200) + 'px'
   })
+
+  // ---- the + menu's choices, and the shortcuts that choose them
+
+  function toggleWeb() {
+    settings.web = !settings.web
+  }
+
+  /** The skill for the next message, or none when it was the one chosen. */
+  function toggleSkill(id: string) {
+    draft.skill = draft.skill === id ? null : id
+    input?.focus()
+  }
+
+  /** A skill or + menu item chosen by its shortcut (shortcuts.svelte.ts), as the menu does. */
+  function choose(target: string) {
+    if (target === 'menu:web') toggleWeb()
+    else if (target === 'menu:image') imagePicker?.click()
+    else if (target === 'menu:document') docPicker?.click()
+    else toggleSkill(target)
+  }
+
+  const isChosen = (target: string) =>
+    target === 'menu:web' ? settings.web : draft.skill === target
 
   // ---- attaching
 
@@ -244,7 +272,7 @@
             >
           </button>
           {#if engine.webOk}
-            <button onclick={() => (settings.web = !settings.web)}>
+            <button onclick={toggleWeb}>
               <Icon name="search" size="sm" />Web search<small>{settings.web ? 'On' : 'Off'}</small>
             </button>
           {/if}
@@ -261,10 +289,7 @@
                 <button
                   aria-pressed={draft.skill === skill.id}
                   title={skill.description}
-                  onclick={() => {
-                    draft.skill = draft.skill === skill.id ? null : skill.id
-                    input?.focus()
-                  }}
+                  onclick={() => toggleSkill(skill.id)}
                 >
                   <Icon name="spark2" size="sm" /><span class="pop__name">{skill.name}</span>
                   {#if draft.skill === skill.id}<Icon name="check" size="sm" />{/if}
@@ -282,6 +307,7 @@
         {onkeydown}
         {onpaste}
       ></textarea>
+      <ComposerPickers bind:this={pickers} box={input} text={draft.text} chosen={isChosen} onchoose={choose} />
       {#if answeringHere()}
         <button class="send stop" title="Stop" onclick={stop}><Icon name="stop" size="sm" /></button>
       {/if}

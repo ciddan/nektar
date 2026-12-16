@@ -70,3 +70,12 @@ https://github.com/erikdkennedy/figtree
 
 Copyright 2022 The Figtree Project Authors. Licensed under the SIL Open Font License,
 Version 1.1; the full text is in [licenses/OFL-1.1-Figtree.txt](licenses/OFL-1.1-Figtree.txt).
+
+## Emoji shortcodes and names (MIT; Unicode License v3)
+
+The emoji the message box's picker offers (`web/src/lib/emoji-data.ts`, written by
+`web/scripts/emoji-data.py`) are named by their shortcodes as GitHub's gemoji names them:
+https://github.com/github/gemoji (MIT License, Copyright (c) GitHub, Inc.; the MIT License's
+text is under Strata's above). Their names and order are Unicode's CLDR emoji data, under the
+Unicode License v3, Copyright © 1991-2026 Unicode, Inc.; the full text is in
+[licenses/Unicode-3.0.txt](licenses/Unicode-3.0.txt).
