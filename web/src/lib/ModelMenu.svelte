@@ -61,7 +61,7 @@
       {#if g.title}<div class="menu__group">{g.title}</div>{/if}
       {#each g.models as m (m.id)}
         <button class="menu__item" onclick={() => pick(m.id)}>
-          <span class="menu__icon">{modelName(m.id)[0] ?? '?'}</span>
+          <span class="menu__icon" data-runner={m.runner ?? 'flm'}>{modelName(m.id)[0] ?? '?'}</span>
           <span class="menu__text">
             <b>{modelName(m.id)}</b>
             <small>{details(m)}</small>
@@ -83,3 +83,16 @@
     {/if}
   </div>
 </div>
+
+<style>
+  /* each model's letter edged in its runner's colour, as the top bar's chip is (TopBar.svelte) */
+  .menu__icon[data-runner='flm'] {
+    border-color: color-mix(in srgb, var(--add) 55%, var(--line));
+  }
+  .menu__icon[data-runner='llama.cpp'] {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  }
+  .menu__icon[data-runner='remote'] {
+    border-color: color-mix(in srgb, var(--info) 55%, var(--line));
+  }
+</style>

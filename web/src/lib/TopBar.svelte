@@ -3,7 +3,7 @@
   import { clock, writingSeconds } from './turn-clock.svelte'
   import ChatSheet from './ChatSheet.svelte'
   import { clickElsewhere } from './click-elsewhere'
-  import { modelName } from './engine.svelte'
+  import { modelName, modelRunner } from './engine.svelte'
   import { contextUse, followContext } from './context.svelte'
   import ContextMeter from './ContextMeter.svelte'
   import ContextRing from './ContextRing.svelte'
@@ -15,6 +15,7 @@
   import Icon from './Icon.svelte'
   import { pathOfChat } from './projects.svelte'
   import ModelMenu from './ModelMenu.svelte'
+  import { shortModelName } from './model-short-name'
   import PromptPicker from './PromptPicker.svelte'
   import { route } from './router.svelte'
   import { settings } from './settings.svelte'
@@ -59,6 +60,14 @@
     stopped: { s: 'idle', text: 'Stopped' },
   }
   const pill = $derived(PILL[chat.phase])
+
+  /** what the model chip says: the model's family and size, coloured by the runner it is on */
+  const RUNNERS = { flm: 'the NPU (FastFlowLM)', 'llama.cpp': 'llama.cpp', remote: 'a remote API' }
+  const modelTitle = $derived.by(() => {
+    if (!settings.model) return 'Choose a model'
+    const runner = modelRunner(settings.model)
+    return modelName(settings.model) + (runner ? ', on ' + RUNNERS[runner] : '')
+  })
   followContext(() => conv)
   const use = $derived(conv && contextUse(conv))
 
@@ -161,17 +170,17 @@
       <ExportMenu {conv} />
       <span class="top__model">
         <button
-          class="chip"
+          class="chip model-chip"
+          data-runner={settings.model ? modelRunner(settings.model) : null}
           aria-label={'Model: ' + (settings.model ? modelName(settings.model) : 'Choose a model')}
           aria-expanded={menuOpen}
-          title={settings.model ? modelName(settings.model) : 'Choose a model'}
+          title={modelTitle}
           use:clickElsewhere={() => (menuOpen = false)}
           onclick={() => (menuOpen = !menuOpen)}
         >
-          <Icon name="chip" size="sm" /><span>{settings.model ? modelName(settings.model) : 'Choose a model'}</span><Icon
-            name="chev"
-            size="sm"
-          />
+          <Icon name="chip" size="sm" /><span
+            >{settings.model ? shortModelName(modelName(settings.model)) : 'Choose a model'}</span
+          ><Icon name="chev" size="sm" />
         </button>
         <ModelMenu open={menuOpen} top onpick={() => (menuOpen = false)} />
       </span>
@@ -275,6 +284,27 @@
   }
   .top :global(.prompt-picker .chip > span) {
     max-width: 15ch;
+  }
+  /* The model chip's icon and edge in its runner's colour: green the NPU's, orange llama.cpp's,
+     blue a remote API's. Its name stays in the bar's ink. */
+  .model-chip[data-runner] {
+    --runner: var(--ink-muted);
+    border-color: color-mix(in srgb, var(--runner) 45%, var(--line));
+  }
+  .model-chip[data-runner] > :global(svg:first-child) {
+    color: var(--runner);
+  }
+  .model-chip[data-runner='flm'] {
+    --runner: var(--add);
+  }
+  .model-chip[data-runner='llama.cpp'] {
+    --runner: var(--accent);
+  }
+  .model-chip[data-runner='remote'] {
+    --runner: var(--info);
+  }
+  .top :global(.model-chip > span) {
+    max-width: 18ch;
   }
   /* ModelMenu.svelte's menu */
   .top__model :global(.menu--top) {

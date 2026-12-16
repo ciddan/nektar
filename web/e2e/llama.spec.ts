@@ -48,8 +48,18 @@ test('switching runners mid-conversation goes to the other runner', async ({
   await expect(lastReply(page).locator('.md')).toHaveText('Hello from llama')
   expect(flm.requests).toHaveLength(0)
 
-  await page.getByRole('button', { name: 'Model: Gemma-4-26b-a4b' }).click()
+  // the chip says the model's family and size, marked as llama.cpp's
+  const chip = page.getByRole('button', { name: 'Model: Gemma-4-26b-a4b' })
+  await expect(chip).toHaveText('Gemma 4 26B')
+  await expect(chip).toHaveAttribute('data-runner', 'llama.cpp')
+  await expect(chip).toHaveAttribute('title', 'Gemma-4-26b-A4b, on llama.cpp')
+  await chip.click()
   await page.locator('.menu.open .menu__item', { hasText: 'Qwen3:0.6b' }).click()
+  // and then FastFlowLM's
+  await expect(page.getByRole('button', { name: 'Model: Qwen3:0.6b' })).toHaveAttribute(
+    'data-runner',
+    'flm',
+  )
   await send(page, 'second')
   await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
   expect(flm.requests.at(-1)?.model).toBe(TEXT_MODEL)

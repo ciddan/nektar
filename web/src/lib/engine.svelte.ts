@@ -25,6 +25,12 @@ export function modelName(id: string): string {
   return engine.models.find((m) => m.id === id)?.name ?? pretty(id)
 }
 
+/** The runner a listed model is on, which the top bar's chip shows by its colour. */
+export const modelRunner = (id: string): api.Runner | null => {
+  const model = engine.models.find((m) => m.id === id)
+  return model ? (model.runner ?? 'flm') : null
+}
+
 export const readsImages = () => !!chosen()?.input_modalities?.includes('image')
 
 let running: Promise<void> | null = null
