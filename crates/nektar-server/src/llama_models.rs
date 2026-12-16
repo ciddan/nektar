@@ -114,6 +114,11 @@ pub struct Facts {
     /// its chat template turns thinking on and off (`enable_thinking`)
     #[serde(default)]
     pub thinks: bool,
+    /// it holds its own multi-token-prediction head, which drafts for speculative decoding with
+    /// no draft model (`{arch}.nextn_predict_layers`, as Qwen 4's and GLM's do); none: not read
+    /// yet, in a model added before Nektar read it, and read when the models are next listed
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drafter: Option<bool>,
 }
 
 /// How a model runs, set in the Models view. Those a `model.json` leaves out are the defaults.
@@ -127,7 +132,8 @@ pub struct RunOptions {
     /// where it runs
     #[serde(default)]
     pub device: Device,
-    /// speculative decoding with its draft model
+    /// speculative decoding with its draft model, or with its own drafter when it has no draft
+    /// model
     #[serde(default)]
     pub speculative: bool,
     /// any other llama-server options, checked against its `--help`
@@ -211,6 +217,11 @@ impl Registration {
 
     pub fn size(&self) -> u64 {
         self.files.iter().map(|f| f.size).sum()
+    }
+
+    /// Whether its model file drafts for itself, with no draft model.
+    pub fn drafts_itself(&self) -> bool {
+        self.facts.drafter == Some(true)
     }
 
     /// The files that aren't there at their sizes.
@@ -298,8 +309,12 @@ impl LlamaModels {
             .filter_map(|entry| {
                 let folder = entry.file_name().into_string().ok()?;
                 let bytes = fs::read(entry.path().join(MODEL_FILE)).ok()?;
-                let model: Registration = serde_json::from_slice(&bytes).ok()?;
-                (model.id == folder).then_some(model)
+                let mut model: Registration = serde_json::from_slice(&bytes).ok()?;
+                if model.id != folder {
+                    return None;
+                }
+                read_drafter(&entry.path(), &mut model);
+                Some(model)
             })
             .collect();
         models.sort_by(|a, b| a.id.cmp(&b.id));
@@ -602,11 +617,14 @@ fn options_text(model: &Registration) -> String {
     if options.device == Device::Cpu {
         lines.push("device = none".to_owned());
     }
-    if options.speculative
-        && let Some(draft) = model.file(Role::Draft)
-    {
-        lines.push(format!("spec-type = {}", draft.spec_type()));
-        lines.push(format!("spec-draft-model = {}", draft.path.display()));
+    if options.speculative {
+        if let Some(draft) = model.file(Role::Draft) {
+            lines.push(format!("spec-type = {}", draft.spec_type()));
+            lines.push(format!("spec-draft-model = {}", draft.path.display()));
+        } else if model.drafts_itself() {
+            // its own head drafts: no second model to load
+            lines.push("spec-type = draft-mtp".to_owned());
+        }
     }
     lines.extend(
         options
@@ -633,9 +651,11 @@ pub fn check_options(model: &Registration, options: &RunOptions) -> Result<(), S
             }
         ));
     }
-    if options.speculative && model.file(Role::Draft).is_none() {
+    if options.speculative && model.file(Role::Draft).is_none() && !model.drafts_itself() {
         return Err(
-            "Speculative decoding needs a draft model, and this model has none.".to_owned(),
+            "Speculative decoding needs a draft model or a model that drafts for itself, \
+             and this model is neither."
+                .to_owned(),
         );
     }
     Ok(())
@@ -837,8 +857,27 @@ fn facts_of(header: &Header) -> Facts {
         thinks: header
             .str("tokenizer.chat_template")
             .is_some_and(|t| t.contains("enable_thinking")),
+        drafter: Some(arch_key("nextn_predict_layers").is_some_and(|n| n > 0)),
         architecture,
     }
+}
+
+/// Reads whether a model added before Nektar read it drafts for itself, from its model file's
+/// header, and keeps the answer in its `model.json`: once, as the header can take a while.
+fn read_drafter(folder: &Path, model: &mut Registration) {
+    if model.facts.drafter.is_some() {
+        return;
+    }
+    let Some(header) = model
+        .file(Role::Model)
+        .and_then(|f| gguf::read(&f.path).ok())
+    else {
+        return;
+    };
+    model.facts.drafter = facts_of(&header).drafter;
+    let json = serde_json::to_vec_pretty(&model).expect("a registration serializes");
+    // not kept: read again next time
+    let _ = write_atomically(&folder.join(MODEL_FILE), &json);
 }
 
 /// Writes a file whole or not at all: to a file beside it, then renamed over it.
@@ -1141,6 +1180,51 @@ mod tests {
     }
 
     #[test]
+    fn a_model_with_its_own_drafter_decodes_speculatively_without_a_draft_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = registry(dir.path());
+        let qwen = gguf(
+            dir.path(),
+            "Qwen4-35B-A3B-Q4_K_M.gguf",
+            &[
+                ("general.architecture", json!("qwen4moe")),
+                ("qwen4moe.context_length", json!(1_048_576)),
+                ("qwen4moe.nextn_predict_layers", json!(1)),
+            ],
+        );
+        let added = models
+            .add_local(&request("qwen4", qwen), |_| false)
+            .unwrap();
+        assert_eq!(added.facts.drafter, Some(true));
+        let options = RunOptions {
+            speculative: true,
+            ..added.options.clone()
+        };
+        models.set_options("qwen4", options).unwrap();
+        let presets = fs::read_to_string(models.presets()).unwrap();
+        assert!(
+            presets.ends_with("ctx-size = 16384\nspec-type = draft-mtp\n"),
+            "{presets}"
+        );
+
+        // a model with none, as Gemma's file is, says so
+        let plain = models
+            .add_local(&request("gemma", gemma(dir.path())), |_| false)
+            .unwrap();
+        assert_eq!(plain.facts.drafter, Some(false));
+
+        // a model added before Nektar read it is read when listed, and its answer kept
+        let file = dir.path().join("store/qwen4/model.json");
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        json["facts"].as_object_mut().unwrap().remove("drafter");
+        fs::write(&file, json.to_string()).unwrap();
+        assert!(models.get("qwen4").unwrap().drafts_itself());
+        let kept: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(kept["facts"]["drafter"], json!(true));
+    }
+
+    #[test]
     fn run_options_are_checked_against_the_model() {
         let dir = tempfile::tempdir().unwrap();
         let models = registry(dir.path());
@@ -1163,7 +1247,7 @@ mod tests {
                 .contains("between 512")
         );
         let refused = with(|o| o.speculative = true).unwrap_err();
-        assert!(refused.contains("has none"), "{refused}");
+        assert!(refused.contains("this model is neither"), "{refused}");
         let nobody = models.set_options("nobody", added.options.clone());
         assert!(
             matches!(nobody, Err(RegistryError::Missing(_))),

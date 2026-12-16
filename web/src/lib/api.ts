@@ -70,6 +70,8 @@ export interface LlamaFacts {
   experts_used?: number
   /** its chat template turns thinking on and off */
   thinks: boolean
+  /** it holds its own multi-token-prediction head, which drafts with no draft model */
+  drafter?: boolean
 }
 
 /** What a KV cache holds each number in: 16 bits, or quantized to 8 or 4. */

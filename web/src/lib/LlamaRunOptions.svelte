@@ -29,6 +29,8 @@
 
   const draft = $derived(model.files.find((f) => f.role === 'draft'))
   const draftName = $derived(draft?.path.split('/').pop() ?? '')
+  /** with no draft model, a model whose file holds its own drafter (MTP) */
+  const draftsItself = $derived(!draft && !!model.facts.drafter)
   const largest = $derived(model.facts.context_length ?? 1 << 20)
   const changed = $derived(fields.some((field) => form[field] !== model.options[field]))
 
@@ -101,11 +103,11 @@
         <option value="cpu">The CPU only</option>
       </select>
     </div>
-    {#if draft}
+    {#if draft || draftsItself}
       <label class="check speculative">
         <input type="checkbox" bind:checked={form.speculative} onchange={() => (saved = false)} />
         <span>
-          Speculative decoding with {draftName}
+          Speculative decoding {draftsItself ? 'with its own drafter (MTP)' : 'with ' + draftName}
           <small>Its guesses speed up writing code; prose gains little.</small>
         </span>
       </label>

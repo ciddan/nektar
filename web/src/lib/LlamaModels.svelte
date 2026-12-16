@@ -237,7 +237,7 @@
               {#if levelsOf(m.id)}<span class="badge badge--plain">{levelsOf(m.id)}</span>
               {:else if m.facts.thinks}<span class="badge badge--plain">Reasons</span>{/if}
               {#if m.facts.experts}<span class="badge badge--plain">MoE</span>{/if}
-              {#if has(m, 'draft')}
+              {#if has(m, 'draft') || m.facts.drafter}
                 <span class="badge badge--plain" title={m.options.speculative ? 'Speculative decoding is on' : 'Turn speculative decoding on in its run options'}>
                   {m.options.speculative ? 'Drafting' : 'Draft'}
                 </span>

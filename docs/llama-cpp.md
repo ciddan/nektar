@@ -111,7 +111,12 @@ Each model has **Run options** under its row:
   model's experts) or `--n-cpu-moe N` (those of N layers) in its extra arguments, until it has
   one of them;
 - speculative decoding with its draft model, off by default. With Gemma 4's MTP draft, a short
-  code reply came at 35 tokens a second here, against 15–18 without; prose gains little;
+  code reply came at 35 tokens a second here, against 15–18 without; prose gains little. A model
+  whose own file holds a multi-token-prediction head, as Qwen 4's does (its header's
+  `nextn_predict_layers`), has the switch with no draft model: its preset gets
+  `spec-type = draft-mtp` alone. How many tokens it drafts at a time is an extra argument, such
+  as `--spec-draft-n-max 3`. A model's head that was changed with the rest of it, as an
+  abliterated model's may be, drafts little that is kept: the row's stats say how much;
 - extra arguments: any other `llama-server` option, such as `--mlock`. Nektar checks them
   against what `llama-server --help` lists, as a preset with an option llama.cpp doesn't know
   stops the router, and refuses those it sets itself.

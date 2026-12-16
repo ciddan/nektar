@@ -216,7 +216,10 @@ fn refused(name: &str) -> Option<&'static str> {
         "--ctx-size" => "Set the context size above",
         "--cache-type-k" | "--cache-type-v" => "Set the KV cache above",
         "--device" => "Choose the GPU or the CPU above",
-        "--spec-type" | "--spec-draft-model" => "Turn speculative decoding on above",
+        "--spec-type" | "--spec-draft-model" => {
+            "Turn speculative decoding on above: it's there for a model with a draft model, or \
+             one that drafts for itself (MTP)"
+        }
         "--model" | "--mmproj" | "--hf-repo" | "--hf-file" | "--model-url" => {
             "Nektar gives llama-server the model's files"
         }
