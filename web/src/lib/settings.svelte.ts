@@ -97,6 +97,10 @@ export interface Settings {
   filesTile: TileSize
   /** the projects shown open in the conversation list, by id (projects.svelte.ts) */
   openProjects: string[]
+  /** the conversation list's Projects section folded to its heading (Sidebar.svelte) */
+  projectsFolded: boolean
+  /** the conversation list's Chats section, the chats in no project, folded to its heading */
+  chatsFolded: boolean
   /** how many days a deleted chat waits in the bin before it goes for good (bin.svelte.ts) */
   binDays: number
   /** the chats last viewed, by id, most recent first, for Ctrl+Tab and the quick-open box
@@ -193,6 +197,8 @@ const DEFAULTS: Settings = {
   filesView: 'list',
   filesTile: 'medium',
   openProjects: [],
+  projectsFolded: false,
+  chatsFolded: false,
   binDays: BIN_DAYS.default,
   recentChats: [],
   recentKept: RECENT_KEPT.default,
@@ -211,6 +217,8 @@ export async function loadSettings() {
     monitorTab: stored.monitorTab === 'profiling' ? 'profiling' : 'overview',
     modelsRunner: stored.modelsRunner === 'llama' ? 'llama' : 'flm',
     filesRail: stored.filesRail === true,
+    projectsFolded: stored.projectsFolded === true,
+    chatsFolded: stored.chatsFolded === true,
     filesOrder: stored.filesOrder === 'oldest' ? 'oldest' : 'newest',
     filesView: stored.filesView === 'gallery' ? 'gallery' : 'list',
     filesTile: TILE_SIZES.find((size) => size === stored.filesTile) ?? 'medium',

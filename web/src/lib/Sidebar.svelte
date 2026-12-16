@@ -121,33 +121,45 @@
     </label>
     {#if !searching}
       <div class="navlabel">
-        Projects
+        <button
+          class="navlabel__fold"
+          aria-expanded={!settings.projectsFolded}
+          onclick={() => (settings.projectsFolded = !settings.projectsFolded)}
+        >
+          <Icon name={settings.projectsFolded ? 'chev-r' : 'chev'} size="xs" />Projects
+          {#if settings.projectsFolded && topProjects.length}<span class="navlabel__count">{topProjects.length}</span>{/if}
+        </button>
         <button
           class="btn-icon navlabel__btn"
           title="New project"
           aria-label="New project"
-          onclick={() => (projects.naming = { parentId: null, chat: null })}
-          ><Icon name="plus" size="sm" /></button
+          onclick={() => {
+            // a new project is shown in its section
+            settings.projectsFolded = false
+            projects.naming = { parentId: null, chat: null }
+          }}><Icon name="plus" size="sm" /></button
         >
       </div>
       {#if projects.naming && !projects.naming.parentId}
         <ProjectNameField onmoved={showMoved} />
       {/if}
-      <div class="navprojects">
-        {#each topProjects as project (project.id)}
-          <ProjectRow
-            {project}
-            depth={1}
-            onmoved={showMoved}
-            onaskdelete={(p) => deleteDialog?.open(p)}
-          />
-        {/each}
-        <div
-          class="navprojects__end"
-          data-drop-end
-          class:on={drag.active && drag.kind === 'project' && drag.over === 'end'}
-        ></div>
-      </div>
+      {#if !settings.projectsFolded}
+        <div class="navprojects">
+          {#each topProjects as project (project.id)}
+            <ProjectRow
+              {project}
+              depth={1}
+              onmoved={showMoved}
+              onaskdelete={(p) => deleteDialog?.open(p)}
+            />
+          {/each}
+          <div
+            class="navprojects__end"
+            data-drop-end
+            class:on={drag.active && drag.kind === 'project' && drag.over === 'end'}
+          ></div>
+        </div>
+      {/if}
     {/if}
     <div
       class="navloose"
@@ -156,21 +168,31 @@
     >
       {#if !searching}
         <div class="navlabel navlabel--chats">
-          Chats
+          <button
+            class="navlabel__fold"
+            aria-expanded={!settings.chatsFolded}
+            onclick={() => (settings.chatsFolded = !settings.chatsFolded)}
+          >
+            <Icon name={settings.chatsFolded ? 'chev-r' : 'chev'} size="xs" />Chats
+            {#if settings.chatsFolded && loose.length}<span class="navlabel__count">{loose.length}</span>{/if}
+          </button>
           {#if drag.active && drag.kind === 'chat' && drag.over === 'loose' && drag.from}
             <span class="navloose__here">Take out of project</span>
           {/if}
         </div>
       {/if}
-      {#each loose as c, i (c.id)}
+      <!-- a search lists its finds even with the section folded -->
+      {#each searching || !settings.chatsFolded ? loose : [] as c, i (c.id)}
         {#if i === 0 || group(c.updated) !== group(loose[i - 1]!.updated)}
           <div class="navlabel navlabel--day">{group(c.updated)}</div>
         {/if}
         <ChatRow {c} onmoved={showMoved} showPath={searching} />
       {:else}
-        <div class="navlabel navlabel--day">
-          {searching ? 'No conversations' : list.length ? 'Every chat is in a project' : 'No conversations'}
-        </div>
+        {#if searching || !settings.chatsFolded}
+          <div class="navlabel navlabel--day">
+            {searching ? 'No conversations' : list.length ? 'Every chat is in a project' : 'No conversations'}
+          </div>
+        {/if}
       {/each}
     </div>
     {#if moved}
@@ -292,6 +314,29 @@
     font-weight: 600;
     color: var(--ink-muted);
     white-space: nowrap;
+  }
+  /* "Projects" and "Chats": each folds its section to the heading, the count of what it holds
+     beside it */
+  .navlabel__fold {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: -4px 0 -4px -6px;
+    padding: 4px 6px;
+    border: 0;
+    border-radius: 7px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  .navlabel__fold:hover {
+    background: var(--surface-2);
+    color: var(--ink-soft);
+  }
+  .navlabel__count {
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
   }
   /* the + beside "Projects" */
   .navlabel__btn {

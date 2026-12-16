@@ -54,6 +54,8 @@ API client, or a phone on your tailnet.
   their own tabs, so Ctrl and the key above Tab does the same everywhere. Ctrl+Shift+P or Ctrl+K
   (⌘ on a Mac) opens a box to find a chat by its title or its project. How many chats are kept
   is set in Settings → General (20 by default), and the order survives a reload.
+- **A tidier chat list**: Ctrl+B (⌘B on a Mac) shows or hides it, and its Projects and Chats
+  sections each fold to their heading, which then counts what they hold.
 - **Replies that outlast the page**: the server writes each reply, so it carries on when the
   window closes or the phone sleeps. A reply whose model goes round in circles, thinking or
   writing the same lines six times in a row, is stopped and says so.

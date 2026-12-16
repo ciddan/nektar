@@ -75,6 +75,14 @@
     document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus()
   }
 
+  /** Ctrl+B (⌘B on a Mac) shows or hides the conversation list, as in an editor. */
+  function toggleNavOnShortcut(event: KeyboardEvent) {
+    const modifier = event.ctrlKey || event.metaKey
+    if (!modifier || event.shiftKey || event.altKey || event.key.toLowerCase() !== 'b') return
+    event.preventDefault()
+    if (!event.repeat) toggleNav()
+  }
+
   onMount(() => {
     refresh()
     void loadServe() // the app may be starting flm serve
@@ -94,7 +102,10 @@
     void loadBin()
   }}
   onpagehide={flushWrites}
-  onkeydown={newChatOnShortcut}
+  onkeydown={(event) => {
+    void newChatOnShortcut(event)
+    toggleNavOnShortcut(event)
+  }}
   onkeydowncapture={(event) => {
     // on a phone, the drawer closes before the page's own Escape would stop a reply
     if (event.key !== 'Escape' || !viewport.narrow || !navOpen) return

@@ -264,6 +264,55 @@ test('folded projects stay folded after a reload', async ({ page, app }) => {
   await expect(projectRow(page, 'Garden')).toHaveAttribute('aria-expanded', 'false')
 })
 
+test('the Projects and Chats sections fold to their headings, and stay folded', async ({
+  page,
+  app,
+}) => {
+  await seed(app)
+  await openList(page, app)
+  const projectsFold = list(page).getByRole('button', { name: /^Projects/ })
+  const chatsFold = list(page).getByRole('button', { name: /^Chats/ })
+  await expect(projectRow(page, 'Garden')).toBeVisible()
+  await expect(chatRow(page, 'Alpha')).toBeVisible()
+
+  await projectsFold.click()
+  await expect(projectsFold).toHaveAttribute('aria-expanded', 'false')
+  await expect(projectsFold).toHaveText('Projects 1')
+  await expect(projectRow(page, 'Garden')).toHaveCount(0)
+  // the count is of the rows the section shows unfolded, the open page's new chat among them
+  const loose = await list(page).locator('.navloose .navsession').count()
+  await chatsFold.click()
+  await expect(chatsFold).toHaveText(`Chats ${loose}`)
+  await expect(chatRow(page, 'Alpha')).toHaveCount(0)
+  // a search still lists what it finds
+  await list(page).getByPlaceholder('Search conversations').fill('Beta')
+  await expect(chatRow(page, 'Beta')).toBeVisible()
+  await list(page).getByPlaceholder('Search conversations').fill('')
+
+  await openList(page, app)
+  await expect(projectRow(page, 'Garden')).toHaveCount(0)
+  await expect(chatRow(page, 'Alpha')).toHaveCount(0)
+  // a new project opens its section
+  await list(page).getByRole('button', { name: 'New project' }).click()
+  await expect(projectsFold).toHaveAttribute('aria-expanded', 'true')
+  await expect(projectRow(page, 'Garden')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await chatsFold.click()
+  await expect(chatRow(page, 'Alpha')).toBeVisible()
+})
+
+test('Ctrl+B shows and hides the chat list', async ({ page, app }) => {
+  await seed(app)
+  await page.goto(app)
+  await expect(list(page)).toBeHidden()
+  await page.keyboard.press('Control+b')
+  await expect(list(page)).toBeVisible()
+  // from the message box too
+  await page.locator('.composer textarea').focus()
+  await page.keyboard.press('Control+b')
+  await expect(list(page)).toBeHidden()
+})
+
 test("a project's + starts a chat in it, the main New chat outside any", async ({ page, app }) => {
   await chooseModel(app, TEXT_MODEL)
   await seed(app)
