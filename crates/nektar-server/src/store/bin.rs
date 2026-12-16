@@ -50,27 +50,42 @@ pub struct BinnedChat {
     pub project_id: Option<String>,
 }
 
-const IN_BIN: Error = Error::Missing("That conversation is in the bin.");
+pub(super) const IN_BIN: Error = Error::Missing("That conversation is in the bin.");
+/// A 409: a reply is being written in the chat.
+pub(super) fn answering() -> Error {
+    Error::Conflict("Nektar is answering in this conversation.".to_owned())
+}
 
 impl Store {
-    /// Puts a chat in the bin, at time `now`. Its queued messages are held: restored, they wait
-    /// for the user to resume them. A chat already there stays as it was.
-    pub fn bin_conversation(&self, id: &str, now: i64) -> Result<()> {
+    /// Puts a chat in the bin, at time `now`, unless `busy` says a turn is running in it. Its
+    /// queued messages are held: restored, they wait for the user to resume them. A chat already
+    /// there keeps the time it was binned.
+    ///
+    /// `busy` is asked with the store's write lock held: a turn begins (`Turns::begin`) before it
+    /// writes, and its first write waits for this lock and then refuses a binned chat
+    /// ([`Store::refuse_binned`]), so a chat is never binned with a turn starting in it.
+    pub fn bin_conversation(&self, id: &str, now: i64, busy: impl Fn(&str) -> bool) -> Result<()> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if !Self::has_conversation(&tx, id)? {
             return Err(Error::Missing("Conversation not found."));
+        }
+        if busy(id) {
+            return Err(answering());
         }
         Self::bin_in(&tx, id, now)?;
         tx.commit()?;
         Ok(())
     }
 
-    /// Puts a chat in the bin within `tx`, as [`Store::bin_conversation`] does.
+    /// Puts a chat in the bin within `tx`, as [`Store::bin_conversation`] does. One already there
+    /// keeps its time and the project it came from, and is in no project either way.
     pub(super) fn bin_in(tx: &Connection, id: &str, now: i64) -> Result<()> {
         tx.execute(
-            "UPDATE conversations SET binned = ?2, binned_from = project_id, project_id = NULL
-             WHERE id = ?1 AND binned IS NULL",
+            "UPDATE conversations SET binned = COALESCE(binned, ?2),
+                 binned_from = CASE WHEN binned IS NULL THEN project_id ELSE binned_from END,
+                 project_id = NULL
+             WHERE id = ?1",
             params![id, now],
         )?;
         tx.execute(
@@ -83,17 +98,19 @@ impl Store {
     /// Takes a chat out of the bin, back into the project it was in when that is still there,
     /// else into no project. A chat not in the bin stays as it is.
     pub fn restore_conversation(&self, id: &str) -> Result<()> {
-        let db = self.connect()?;
-        if !Self::has_conversation(&db, id)? {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !Self::has_conversation(&tx, id)? {
             return Err(Error::Missing("Conversation not found."));
         }
-        db.execute(
+        tx.execute(
             "UPDATE conversations
              SET project_id = (SELECT p.id FROM projects AS p WHERE p.id = binned_from),
                  binned = NULL, binned_from = NULL
              WHERE id = ?1 AND binned IS NOT NULL",
             [id],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -123,8 +140,23 @@ impl Store {
 
     /// Deletes for good the chats binned at or before `before`, all at once, but those `busy`
     /// says are in use. Answers the chats deleted, whose scratch folders, repositories and
-    /// packages the caller forgets. With `i64::MAX`, it empties the bin.
+    /// packages the caller forgets.
     pub fn purge_bin(&self, before: i64, busy: impl Fn(&str) -> bool) -> Result<Vec<String>> {
+        self.purge(None, before, busy)
+    }
+
+    /// Deletes for good those of the chats `ids` that are in the bin, as emptying it does: the
+    /// chats the user saw there, not one binned since from elsewhere.
+    pub fn empty_bin(&self, ids: &[String], busy: impl Fn(&str) -> bool) -> Result<Vec<String>> {
+        self.purge(Some(ids), i64::MAX, busy)
+    }
+
+    fn purge(
+        &self,
+        only: Option<&[String]>,
+        before: i64,
+        busy: impl Fn(&str) -> bool,
+    ) -> Result<Vec<String>> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let chats: Vec<String> = tx
@@ -132,7 +164,7 @@ impl Store {
             .query_map([before], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?
             .into_iter()
-            .filter(|chat| !busy(chat))
+            .filter(|chat| only.is_none_or(|ids| ids.contains(chat)) && !busy(chat))
             .collect();
         if chats.is_empty() {
             return Ok(chats);
@@ -154,8 +186,18 @@ impl Store {
         Self::not_binned(&self.connect()?, id)
     }
 
-    /// Refuses a change that would bring a binned chat back to the model: a turn started, or a
-    /// message queued, in it. A chat not saved yet isn't in the bin.
+    /// Refuses a chat in the bin, with the store's write lock held: a turn that has begun asks
+    /// this before it writes, so a bin started before it has finished, and one started after it
+    /// finds the turn running (see [`Store::bin_conversation`]).
+    pub fn refuse_binned(&self, id: &str) -> Result<()> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::not_binned(&tx, id)
+    }
+
+    /// Refuses a change that would bring a binned chat back to the model or change it: a turn
+    /// started, a message queued, written or deleted, a fork or a move. A chat not saved yet
+    /// isn't in the bin.
     pub(super) fn not_binned(db: &Connection, id: &str) -> Result<()> {
         let binned: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM conversations WHERE id = ?1 AND binned IS NOT NULL)",
@@ -188,6 +230,33 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_is_binned_or_written_in_by_a_turn_never_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store.save_conversation(chat("a"), false).unwrap();
+        // a turn has begun in it: the bin waits for nothing and refuses
+        assert!(matches!(
+            store.bin_conversation("a", 1, |chat| chat == "a"),
+            Err(Error::Conflict(_))
+        ));
+        assert!(store.bin().unwrap().is_empty());
+        store.refuse_binned("a").unwrap();
+        // binned first: the turn's first write refuses it, and so does every write after
+        store.bin_conversation("a", 1, |_| false).unwrap();
+        assert!(matches!(store.refuse_binned("a"), Err(Error::Missing(_))));
+        assert!(matches!(
+            store.save_message("a", message("q", None, "Hi", &[])),
+            Err(Error::Missing(_))
+        ));
+        assert!(matches!(
+            store.save_conversation(chat("a"), false),
+            Err(Error::Missing(_))
+        ));
+        // a chat not saved yet isn't in the bin
+        store.refuse_binned("new").unwrap();
+    }
+
+    #[test]
     fn a_binned_chat_leaves_the_list_and_its_project_and_comes_back_to_it() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
@@ -200,7 +269,7 @@ mod tests {
             .unwrap();
         store.save_conversation(chat("b"), false).unwrap();
 
-        store.bin_conversation("a", 5000).unwrap();
+        store.bin_conversation("a", 5000, |_| false).unwrap();
         let ids = |list: Vec<crate::store::Conversation>| -> Vec<String> {
             list.into_iter().map(|c| c.id).collect()
         };
@@ -213,7 +282,7 @@ mod tests {
         assert_eq!(bin[0].binned, 5000);
         assert_eq!(bin[0].project_id.as_deref(), Some("p"));
         // binned again, it keeps its first time
-        store.bin_conversation("a", 9000).unwrap();
+        store.bin_conversation("a", 9000, |_| false).unwrap();
         assert_eq!(store.bin().unwrap()[0].binned, 5000);
 
         store.restore_conversation("a").unwrap();
@@ -235,8 +304,8 @@ mod tests {
         let mut entry = chat("a");
         entry.project_id = Some("p".into());
         store.save_conversation(entry, false).unwrap();
-        store.bin_conversation("a", 1).unwrap();
-        store.delete_project("p", 2).unwrap();
+        store.bin_conversation("a", 1, |_| false).unwrap();
+        store.delete_project("p", 2, |_| false).unwrap();
         assert_eq!(store.bin().unwrap()[0].project_id, None);
         store.restore_conversation("a").unwrap();
         assert_eq!(store.conversation("a").unwrap().0.project_id, None);
@@ -249,9 +318,9 @@ mod tests {
         for id in ["old", "new", "busy", "kept"] {
             store.save_conversation(chat(id), false).unwrap();
         }
-        store.bin_conversation("old", 100).unwrap();
-        store.bin_conversation("busy", 100).unwrap();
-        store.bin_conversation("new", 300).unwrap();
+        store.bin_conversation("old", 100, |_| false).unwrap();
+        store.bin_conversation("busy", 100, |_| false).unwrap();
+        store.bin_conversation("new", 300, |_| false).unwrap();
         let gone = store.purge_bin(200, |chat| chat == "busy").unwrap();
         assert_eq!(gone, ["old"]);
         assert!(matches!(store.conversation("old"), Err(Error::Missing(_))));

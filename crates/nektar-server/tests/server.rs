@@ -13805,8 +13805,27 @@ async fn the_bin_empties_when_asked_and_by_itself_after_the_days_settings_give()
     binned.sort();
     assert_eq!(binned, ["a", "b"]);
 
-    // emptied: every chat in it goes for good, with its files and its code's folders
-    assert_eq!(status_of(&nektar, "DELETE", "/store/bin").await, 204);
+    // emptied: the chats the page saw there go for good, with their files and their code's
+    // folders; a chat binned since, or one not in the bin, stays
+    let emptied = call(
+        &nektar,
+        "POST",
+        "/store/bin/empty",
+        Some(json!({"ids": ["a"]})),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(emptied.status, 204, "{}", emptied.text());
+    assert_eq!(listed_ids(&nektar, "/store/bin").await, ["b"]);
+    let emptied = call(
+        &nektar,
+        "POST",
+        "/store/bin/empty",
+        Some(json!({"ids": ["b", "c"]})),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(emptied.status, 204, "{}", emptied.text());
     assert!(listed_ids(&nektar, "/store/bin").await.is_empty());
     assert_eq!(
         status_of(&nektar, "GET", &format!("/store/attachments/{a_file}")).await,
@@ -13854,4 +13873,191 @@ async fn the_bin_empties_when_asked_and_by_itself_after_the_days_settings_give()
     );
     nektar.server.pass_time(Duration::from_secs(23 * 60 * 60));
     assert_eq!(listed_ids(&nektar, "/store/bin").await, ["d"]);
+}
+
+#[tokio::test]
+async fn a_binned_chat_is_not_answered_forked_moved_or_written_in() {
+    let nektar = nektar().await;
+    for project in ["garden", "thesis"] {
+        let path = format!("/store/projects/{project}");
+        assert_eq!(
+            put_status(&nektar, &path, json!({"name": project})).await,
+            204
+        );
+    }
+    chat_with_files(&nektar, "c", Some("thesis"), "a word").await;
+    assert_eq!(
+        status_of(&nektar, "POST", "/store/conversations/c/bin").await,
+        204
+    );
+
+    // no turn of any kind: a question, or a summary to compact it
+    let asked = turn_request(
+        "c",
+        question("q2", Some("q1"), "Go on"),
+        "r2",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    let compact = summary_request("c", "compact", None);
+    for start in [asked, compact] {
+        let refused = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+        assert_eq!(refused.status, 404, "{}", refused.text());
+    }
+    assert!(nektar.flm.requests().is_empty());
+    let context = "/turns/context?conversation=c&model=qwen3:0.6b";
+    assert_eq!(status_of(&nektar, "GET", context).await, 404);
+
+    // no fork, no move, and no message written, changed or deleted
+    let fork =
+        json!({"into": "copy", "title": "Copy", "message": "q1", "leaf": "q1", "mode": "to"});
+    let forked = call(
+        &nektar,
+        "POST",
+        "/store/conversations/c/fork",
+        Some(fork),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(forked.status, 404, "{}", forked.text());
+    let moved = json!({"project": "garden"});
+    assert_eq!(
+        put_status(&nektar, "/store/conversations/c/project", moved).await,
+        404
+    );
+    let message = json!({"parent": "q1", "created": 3, "role": "user", "content": "More"});
+    assert_eq!(
+        put_status(&nektar, "/store/conversations/c/messages/q2", message).await,
+        404
+    );
+    let saved = json!({"title": "c", "created": 1, "updated": 2, "promptId": null,
+                       "projectId": "garden"});
+    assert_eq!(
+        put_status(&nektar, "/store/conversations/c", saved).await,
+        404
+    );
+    assert_eq!(
+        status_of(&nektar, "DELETE", "/store/conversations/c/messages/q1").await,
+        404
+    );
+    let copies = listed_ids(&nektar, "/store/conversations").await;
+    assert!(copies.is_empty(), "{copies:?}");
+
+    // its projects can still be deleted, and it goes back into none of them
+    for project in ["garden", "thesis"] {
+        let path = format!("/store/projects/{project}");
+        assert_eq!(status_of(&nektar, "DELETE", &path).await, 204);
+    }
+    assert_eq!(
+        status_of(&nektar, "POST", "/store/conversations/c/restore").await,
+        204
+    );
+    let chats = call(&nektar, "GET", "/store/conversations", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(chats[0]["id"], "c");
+    assert_eq!(chats[0]["projectId"], Value::Null);
+    assert_eq!(all_messages(&nektar, "c").await.len(), 1);
+}
+
+#[tokio::test]
+async fn files_deleted_from_the_files_page_stay_in_a_binned_chat() {
+    let nektar = nektar().await;
+    let (hash, _) = chat_with_files(&nektar, "kept", None, "kept words").await;
+    // the same file in a chat that is listed
+    let chat = json!({"title": "shown", "created": 1, "updated": 1, "promptId": null});
+    assert_eq!(
+        put_status(&nektar, "/store/conversations/shown", chat).await,
+        204
+    );
+    let message = json!({"parent": null, "created": 2, "role": "user", "content": "Look",
+                         "files": [{"name": "notes.txt", "mime": "text/plain", "size": 13,
+                                    "hash": hash}]});
+    assert_eq!(
+        put_status(&nektar, "/store/conversations/shown/messages/q1", message).await,
+        204
+    );
+    assert_eq!(
+        status_of(&nektar, "POST", "/store/conversations/kept/bin").await,
+        204
+    );
+
+    // deleted from the Files page: it leaves the chat that is listed, and only that one
+    let gone = json!({"hashes": [hash]});
+    let deleted = call(&nektar, "POST", "/store/files/delete", Some(gone), &PAGE).await;
+    assert_eq!(deleted.status, 204, "{}", deleted.text());
+    let shown = json!(all_messages(&nektar, "shown").await).to_string();
+    assert!(!shown.contains(&hash), "{shown}");
+    let file = format!("/store/attachments/{hash}");
+    assert_eq!(status_of(&nektar, "GET", &file).await, 200);
+
+    // restored, the chat has it still, and the Files page lists it again
+    assert_eq!(
+        status_of(&nektar, "POST", "/store/conversations/kept/restore").await,
+        204
+    );
+    let kept = json!(all_messages(&nektar, "kept").await).to_string();
+    assert!(kept.contains(&hash), "{kept}");
+    assert_eq!(status_of(&nektar, "GET", &file).await, 200);
+    let files = call(&nektar, "GET", "/store/files", None, &PAGE)
+        .await
+        .json();
+    assert!(
+        files["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["hash"] == hash.as_str()),
+        "{files}"
+    );
+}
+
+#[tokio::test]
+async fn a_picture_made_after_its_chat_was_binned_brings_no_note_and_no_look() {
+    let (nektar, comfy) = nektar_with_workflow().await;
+    comfy.state.lock().unwrap().hold = true;
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    nektar.flm.call_tool(
+        "generate_image",
+        json!({"skill": "Portraits", "file": "portrait.json"}),
+    );
+    whole_turn(
+        &nektar,
+        turn_request(
+            "chat",
+            question("q1", None, "A fox"),
+            "r1",
+            json!({"model": "qwen3.6-hauhau:35b-a3b", "web": false}),
+        ),
+    )
+    .await;
+    assert_eq!(jobs_in(&nektar, "chat").await.len(), 1);
+    // a picture being made is no turn: the chat goes to the bin meanwhile
+    assert_eq!(
+        status_of(&nektar, "POST", "/store/conversations/chat/bin").await,
+        204
+    );
+    let asked = nektar.flm.requests().len();
+
+    comfy.state.lock().unwrap().hold = false;
+    for _ in 0..200 {
+        if jobs_in(&nektar, "chat").await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(jobs_in(&nektar, "chat").await.is_empty());
+    // the model wasn't asked to look
+    assert_eq!(nektar.flm.requests().len(), asked);
+
+    // restored: the reply has its picture, and there is no note
+    assert_eq!(
+        status_of(&nektar, "POST", "/store/conversations/chat/restore").await,
+        204
+    );
+    let messages = all_messages(&nektar, "chat").await;
+    assert_eq!(messages.len(), 2, "{:#}", json!(messages));
+    assert_eq!(messages[1]["steps"][0]["state"], "ok");
+    assert!(messages.iter().all(|m| m["event"] != "picture"));
 }

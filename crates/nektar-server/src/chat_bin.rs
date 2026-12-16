@@ -8,14 +8,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
 use crate::App;
 use crate::num::millis;
 use crate::store::{BinDays, now_ms};
-use crate::store_routes::{answering, failure, result, saved};
+use serde::Deserialize;
+
+use crate::store_routes::{failure, json_body, parse, result, saved};
 
 /// How often the bin is looked at for chats whose days are up.
 const SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
@@ -92,15 +94,13 @@ pub async fn listed(State(app): State<Arc<App>>) -> Response {
 }
 
 /// `POST /store/conversations/{id}/bin`: puts a chat in the bin, unless a reply is being written
-/// in it.
+/// in it (a 409).
 pub async fn bin_chat(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
-    if let Some(conflict) = answering(&app, &id) {
-        return conflict;
-    }
     let now = app.clock.now_ms();
+    let busy = app.clone();
     saved(
         app.store
-            .run(move |store| store.bin_conversation(&id, now))
+            .run(move |store| store.bin_conversation(&id, now, |chat| busy.turns.running_in(chat)))
             .await,
     )
 }
@@ -115,12 +115,25 @@ pub async fn restore(State(app): State<Arc<App>>, Path(id): Path<String>) -> Res
     )
 }
 
-/// `DELETE /store/bin`: deletes every chat in the bin for good.
-pub async fn empty(State(app): State<Arc<App>>) -> Response {
+#[derive(Deserialize)]
+struct Emptied {
+    ids: Vec<String>,
+}
+
+/// `POST /store/bin/empty`: deletes for good the chats `{"ids": [..]}` the user saw in the bin
+/// and agreed to lose; one binned since stays.
+pub async fn empty(State(app): State<Arc<App>>, request: Request) -> Response {
+    let bytes = match json_body(request).await {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
     let busy = app.clone();
     match app
         .store
-        .run(move |store| store.purge_bin(i64::MAX, |chat| busy.turns.running_in(chat)))
+        .run(move |store| {
+            let Emptied { ids } = parse(&bytes)?;
+            store.empty_bin(&ids, |chat| busy.turns.running_in(chat))
+        })
         .await
     {
         Ok(chats) => {

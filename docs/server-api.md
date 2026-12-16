@@ -85,11 +85,11 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   transparency, made once, from the preview when there is one, and kept beside the previews; the
   picture itself when it is as small, or of a type Nektar doesn't resize. As `/preview`, it
   never changes and is cached for a year.
-  `POST /store/files/delete {"hashes": [...]}` deletes files from every message that names
-  them: their hashes leave `images`, `files` and an image step's `pictures`, and the message
+  `POST /store/files/delete {"hashes": [...]}` deletes files from every message of a listed
+  chat that names them (a chat in the bin keeps its own): their hashes leave `images`, `files` and an image step's `pictures`, and the message
   keeps a note of each in `deleted` (`{name, mime, picture}`), which the page shows where the
   file was and the model is told of in a line. Then the bytes, the preview and the thumbnail go,
-  unless a draft, a queued message or a skill still names them. It is refused with a 400, and
+  unless a draft, a queued message, a skill or a chat in the bin still names them. It is refused with a 400, and
   nothing changes, while a reply is being written in one of those chats.
 - `GET /store/projects` lists the chat list's projects in the user's order, each with its
   `id`, `name`, `parentId` (the project it is inside, or null at the top), `position`, `created`
@@ -114,11 +114,15 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   being answered is a 409). A chat in the bin keeps everything, its messages, draft and files,
   and its code's scratch folder, repositories and packages, but it is out of
   `GET /store/conversations` and its search, its project's `count`, the Files page, and the
-  queue: its queued messages are held, a turn or a message queued in it is refused, and
-  `GET /store/conversations/{id}` is a 404. `GET /store/bin` lists the chats in it, the latest
+  queue and the pending proposals of `GET /store/proposals`. Nothing acts on it: its queued
+  messages are held, and a turn of any kind (a compaction too), a message queued, saved or
+  deleted in it, a fork of it, a move to a project, a save of it and
+  `GET /turns/context?conversation=` are 404s, as is `GET /store/conversations/{id}`; a picture
+  made for it in the background still lands on its reply, but brings no note and no look. `GET /store/bin` lists the chats in it, the latest
   binned first, each with `id`, `title`, `created`, `updated`, `promptId`, `binned` (when, in
   milliseconds) and `projectId` (the project it goes back to, null when that is gone).
-  `DELETE /store/bin` empties it, and `DELETE /store/conversations/{id}` deletes one chat for
+  `POST /store/bin/empty {"ids": [...]}` deletes for good the chats it names that are in the bin
+  (those the page showed, so one binned since stays), and `DELETE /store/conversations/{id}` deletes one chat for
   good, from the bin or the list: with its draft and the files only it names, and its scratch
   folder, repositories and packages. The server also deletes for good, by itself, each chat that
   has been in the bin longer than the page's setting `binDays` (3 days unless set, from 1 to

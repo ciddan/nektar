@@ -22,10 +22,16 @@ export const bin = $state({
   loaded: false,
 })
 
+/** The latest reading of the bin: only its answer is shown, not one that comes back after. */
+let reading = 0
+
 /** Reads the bin again: those whose days are up are gone from it. */
 export async function loadBin() {
+  const mine = ++reading
   try {
-    bin.chats = await getBin()
+    const chats = await getBin()
+    if (mine !== reading) return
+    bin.chats = chats
     bin.loaded = true
   } catch {
     // it stays as it was; the next focus reads it again
@@ -87,7 +93,7 @@ export function emptyBin() {
     label: 'the bin',
     async run() {
       await Promise.all([afterWrites(PROJECTS_QUEUE), ...ids.map(whenSaved)])
-      await emptyOnServer()
+      await emptyOnServer(ids)
       await loadBin()
     },
   })

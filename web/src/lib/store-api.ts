@@ -27,7 +27,7 @@ const messagePath = (id: string, message: string) =>
   conversationPath(id) + '/messages/' + encodeURIComponent(message)
 const attachmentPath = (hash: string) => '/store/attachments/' + encodeURIComponent(hash)
 
-async function write(path: string, method: 'PUT' | 'PATCH' | 'DELETE', value?: unknown) {
+async function write(path: string, method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', value?: unknown) {
   const body = value === undefined ? undefined : JSON.stringify(value)
   await request(path, {
     method,
@@ -73,17 +73,22 @@ export async function binConversation(id: string) {
   await request(conversationPath(id) + '/bin', { method: 'POST' })
 }
 
-/** Takes a conversation out of the bin, back into its project if that is still there. */
+/** Takes a conversation out of the bin, back into its project if that is still there. One
+ * deleted for good meanwhile is gone: there is nothing to restore. */
 export async function restoreConversation(id: string) {
-  await request(conversationPath(id) + '/restore', { method: 'POST' })
+  try {
+    await request(conversationPath(id) + '/restore', { method: 'POST' })
+  } catch (e) {
+    if (!(e instanceof RequestError && e.status === 404)) throw e
+  }
 }
 
 /** The chats in the bin, the latest binned first; those whose days are up have gone. */
 export const getBin = async (): Promise<BinnedChat[]> => (await request('/store/bin')).json()
 
-/** Deletes every chat in the bin for good. */
-export async function emptyBin() {
-  await write('/store/bin', 'DELETE')
+/** Deletes for good the chats `ids` the bin showed; one binned since stays. */
+export async function emptyBin(ids: string[]) {
+  await write('/store/bin/empty', 'POST', { ids })
   await forgetKept()
 }
 

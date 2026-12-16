@@ -75,7 +75,15 @@ pub async fn start_next(app: &Arc<App>) -> Option<Next> {
             Err(why) => {
                 eprintln!("nektar: sending a queued message: {why}");
                 app.turns.forget(&turn);
-                let _ = app.store.run(move |store| store.remove_queued(&id)).await;
+                let chat = turn.conversation.clone();
+                // a message that can't be sent is dropped, but one in a binned chat waits there
+                let _ = app
+                    .store
+                    .run(move |store| {
+                        store.not_in_bin(&chat)?;
+                        store.remove_queued(&id)
+                    })
+                    .await;
             }
         }
     }

@@ -205,6 +205,7 @@ impl Store {
     /// time stays as it is: moving a chat doesn't make it the newest.
     pub fn move_conversation(&self, id: &str, project: Option<&str>) -> Result<()> {
         let db = self.connect()?;
+        Self::not_binned(&db, id)?;
         if let Some(project) = project {
             let known = db
                 .query_row(
@@ -228,6 +229,7 @@ impl Store {
     }
 
     /// The conversations in a project and in every project inside it.
+    #[cfg(test)]
     pub fn project_conversations(&self, id: &str) -> Result<Vec<String>> {
         let db = self.connect()?;
         Self::conversations_under(&db, id)
@@ -245,9 +247,15 @@ impl Store {
     }
 
     /// Deletes a project and every project inside it, all at once, and puts every conversation
-    /// in any of them in the bin at time `now`, where each remembers the project it was in.
-    /// Answers the conversations binned.
-    pub fn delete_project(&self, id: &str, now: i64) -> Result<Vec<String>> {
+    /// in any of them in the bin at time `now`, where each remembers the project it was in;
+    /// unless `busy` says a turn is running in one of them (asked with the write lock held, as
+    /// [`Store::bin_conversation`] does). Answers the conversations binned.
+    pub fn delete_project(
+        &self,
+        id: &str,
+        now: i64,
+        busy: impl Fn(&str) -> bool,
+    ) -> Result<Vec<String>> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut projects = subtree(&tx, id)?;
@@ -255,6 +263,11 @@ impl Store {
             return Err(Error::Missing("Project not found."));
         }
         let chats = Self::conversations_under(&tx, id)?;
+        if chats.iter().any(|chat| busy(chat)) {
+            return Err(super::bin::answering());
+        }
+        // a chat already in the bin that still names one of them (none should) loses the name
+        // too, keeping its time there, so no chat is left naming a project that's gone
         for chat in &chats {
             Self::bin_in(&tx, chat, now)?;
         }
@@ -405,7 +418,7 @@ mod tests {
             }
         }
 
-        let mut binned = store.delete_project("p", 10).unwrap();
+        let mut binned = store.delete_project("p", 10, |_| false).unwrap();
         binned.sort();
         assert_eq!(binned, ["in-1", "in-2"]);
         let listed: Vec<String> = store
@@ -429,11 +442,11 @@ mod tests {
 
         // an empty one goes as well; one not there is missing
         assert_eq!(
-            store.delete_project("empty", 10).unwrap(),
+            store.delete_project("empty", 10, |_| false).unwrap(),
             Vec::<String>::new()
         );
         assert!(matches!(
-            store.delete_project("empty", 10),
+            store.delete_project("empty", 10, |_| false),
             Err(Error::Missing(_))
         ));
         assert!(store.projects().unwrap().is_empty());
@@ -558,7 +571,7 @@ mod tests {
         under.sort();
         assert_eq!(under, ["l", "m"]);
 
-        let mut binned = store.delete_project("top", 10).unwrap();
+        let mut binned = store.delete_project("top", 10, |_| false).unwrap();
         binned.sort();
         assert_eq!(binned, ["l", "m", "t"]);
         assert_eq!(names(&store), ["Garden"]);

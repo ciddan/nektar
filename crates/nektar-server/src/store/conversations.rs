@@ -280,7 +280,9 @@ impl Store {
     /// Saves a conversation's title, prompt and times, and with `set_leaf` its shown branch: a
     /// rename leaves the branch as it is.
     pub fn save_conversation(&self, entry: Conversation, set_leaf: bool) -> Result<()> {
-        self.connect()?.execute(
+        let db = self.connect()?;
+        Self::not_binned(&db, &entry.id)?;
+        db.execute(
             "INSERT INTO conversations
                  (id, title, created, updated, prompt_id, leaf_id, reasoning, project_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?8, (SELECT id FROM projects WHERE id = ?9))
@@ -636,6 +638,7 @@ impl Store {
     /// Keeps a summary, of the messages before it, on message `message`.
     pub fn save_summary(&self, id: &str, message: &str, summary: &str) -> Result<()> {
         let db = self.connect()?;
+        Self::not_binned(&db, id)?;
         let count = db.execute(
             "UPDATE messages SET body = json_set(body, '$.summary', ?1)
              WHERE conversation_id = ?2 AND id = ?3",
@@ -690,6 +693,7 @@ impl Store {
         if !valid_message_id(&message.id) {
             return Err(Error::Invalid("Invalid message id."));
         }
+        Self::not_binned(tx, id)?;
         let images = attachments_of(&message.body)?;
         let now = now_ms();
         Self::touch(tx, id, now)?;
@@ -766,7 +770,9 @@ impl Store {
 
     /// Saves the reader's preference without rewriting the turn.
     pub fn save_reasoning_open(&self, id: &str, message: &str, open: bool) -> Result<()> {
-        let count = self.connect()?.execute(
+        let db = self.connect()?;
+        Self::not_binned(&db, id)?;
+        let count = db.execute(
             "UPDATE messages SET body = json_set(body, '$.thinkOpen', json(?1))
              WHERE conversation_id = ?2 AND id = ?3 AND role = 'assistant'",
             params![if open { "true" } else { "false" }, id, message],
@@ -783,6 +789,7 @@ impl Store {
     pub fn delete_message(&self, id: &str, message: &str) -> Result<()> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::not_binned(&tx, id)?;
         let (parent, body): (Option<String>, String) = tx
             .query_row(
                 "SELECT parent_id, body FROM messages WHERE conversation_id = ?1 AND id = ?2",
@@ -841,6 +848,7 @@ impl Store {
         }
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::not_binned(&tx, id)?;
         let source = tx
             .query_row(
                 "SELECT id, title, created, updated, prompt_id, leaf_id,

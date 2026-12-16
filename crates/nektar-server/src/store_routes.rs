@@ -52,7 +52,8 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         .route("/conversations/{id}/read", post(mark_read))
         .route("/conversations/{id}/bin", post(chat_bin::bin_chat))
         .route("/conversations/{id}/restore", post(chat_bin::restore))
-        .route("/bin", get(chat_bin::listed).delete(chat_bin::empty))
+        .route("/bin", get(chat_bin::listed))
+        .route("/bin/empty", post(chat_bin::empty))
         .route(
             "/conversations/{id}/messages/{message}",
             put(save_message)
@@ -125,7 +126,7 @@ pub fn failure(error: Error) -> Response {
 
 /// The 409 for a change to a conversation a reply is being written in: the turn moves its shown
 /// branch, and the messages it is made of stay as they are until it ends.
-pub fn answering(app: &App, conversation: &str) -> Option<Response> {
+fn answering(app: &App, conversation: &str) -> Option<Response> {
     app.turns.running_in(conversation).then(|| {
         reply(
             StatusCode::CONFLICT,
@@ -403,24 +404,11 @@ async fn order_projects(State(app): State<Arc<App>>, request: Request) -> Respon
 /// Deletes a project and the projects inside it, and puts all their conversations in the bin,
 /// unless a reply is being written in one of them.
 async fn delete_project(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
-    let chats = {
-        let id = id.clone();
-        app.store
-            .run(move |store| store.project_conversations(&id))
-            .await
-    };
-    match chats {
-        Ok(chats) => {
-            if let Some(conflict) = chats.iter().find_map(|chat| answering(&app, chat)) {
-                return conflict;
-            }
-        }
-        Err(error) => return failure(error),
-    }
     let now = app.clock.now_ms();
+    let busy = app.clone();
     match app
         .store
-        .run(move |store| store.delete_project(&id, now))
+        .run(move |store| store.delete_project(&id, now, |chat| busy.turns.running_in(chat)))
         .await
     {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),

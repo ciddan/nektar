@@ -304,10 +304,14 @@ async fn post_note(app: &Arc<App>, job: &Arc<Job>) -> bool {
     let (id, from) = (conversation.clone(), job.feed.reply.clone());
     let end = app
         .store
-        .run(move |store| store.branch_end_from(&id, &from))
+        .run(move |store| {
+            // with the runner held: a chat binned since doesn't hear of its pictures
+            store.refuse_binned(&id)?;
+            store.branch_end_from(&id, &from)
+        })
         .await;
     let Ok(Some(end)) = end else {
-        // the reply is gone, and the note with it
+        // the reply is gone, or its chat is in the bin, and the note with it
         app.turns.forget(&turn);
         finish(job, End::default());
         return true;
