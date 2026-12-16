@@ -13,6 +13,7 @@ import type { Source } from './markdown'
 import { forgetDraft } from './drafts.svelte'
 import { RequestError } from './http'
 import { findPrompt } from './prompts.svelte'
+import { without } from './recent-chats'
 import { settings } from './settings.svelte'
 import {
   binConversation,
@@ -447,12 +448,19 @@ export async function reloadConversations(ids: string[]) {
   if (store.cur === shown) store.cur = conv
 }
 
+/** Chats put in the bin or deleted leave the chats to switch to (chat-switch.svelte.ts). */
+function forgetViewed(ids: string[]) {
+  const kept = without(settings.recentChats, ids)
+  if (kept !== settings.recentChats) settings.recentChats = [...kept]
+}
+
 /** Puts a conversation in the bin, unless a reply is being written in it: it leaves the list at
  * once, and goes to the server after its writes still on the way, which it keeps. `then` runs
  * once the server has it. Answers whether it went. */
 export function binConv(id: string, then?: () => Promise<void>): boolean {
   if (store.answering?.id === id) return false
   gone.add(id)
+  forgetViewed([id])
   store.convs = store.convs.filter((c) => c.id !== id)
   if (store.cur?.id === id) newConv()
   queueWrite(queueKey(id), {
@@ -487,6 +495,7 @@ export function restoreConv(summary: ConvSummary, then?: () => Promise<void>) {
 export function deleteConv(id: string) {
   if (store.answering?.id === id) return
   gone.add(id)
+  forgetViewed([id])
   pending.delete(id)
   writing.delete(id)
   store.convs = store.convs.filter((c) => c.id !== id)
@@ -537,6 +546,7 @@ export function moveConversation(id: string, projectId: string | null) {
  * `remove`, once their writes still on the way are done: deleting a project bins its chats. */
 export function binConversations(ids: string[], remove: () => Promise<void>) {
   for (const id of ids) gone.add(id)
+  forgetViewed(ids)
   store.convs = store.convs.filter((c) => !ids.includes(c.id))
   if (store.cur && ids.includes(store.cur.id)) newConv()
   queueWrite(PROJECTS_QUEUE, {

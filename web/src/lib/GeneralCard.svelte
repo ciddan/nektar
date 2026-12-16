@@ -1,15 +1,23 @@
 <script lang="ts">
-  // Settings' "General": the theme, the hummingbird, how long deleted chats wait in the bin, the
-  // shortcuts of the message box's + menu, and in the desktop app the server it shows.
+  // Settings' "General": the theme, the hummingbird, how long deleted chats wait in the bin, how
+  // many recent chats Ctrl+Tab switches between, the shortcuts of the message box's + menu, and in
+  // the desktop app the server it shows.
   import AliasField from './AliasField.svelte'
   import { inApp } from './desktop'
   import ServerSetting from './ServerSetting.svelte'
-  import { BIN_DAYS, settings, within } from './settings.svelte'
+  import { BIN_DAYS, RECENT_KEPT, settings, within } from './settings.svelte'
   import { MENU_ITEMS } from './shortcuts.svelte'
 
   function setBinDays(input: HTMLInputElement) {
     settings.binDays = within(input.valueAsNumber, BIN_DAYS)
     input.value = String(settings.binDays)
+  }
+
+  function setRecentKept(input: HTMLInputElement) {
+    settings.recentKept = within(input.valueAsNumber, RECENT_KEPT)
+    input.value = String(settings.recentKept)
+    if (settings.recentChats.length > settings.recentKept)
+      settings.recentChats = settings.recentChats.slice(0, settings.recentKept)
   }
 </script>
 
@@ -41,6 +49,22 @@
       max={BIN_DAYS.most}
       value={settings.binDays}
       onchange={(e) => setBinDays(e.currentTarget)}
+    />
+  </div>
+  <div class="field">
+    <label for="recent-kept"
+      >Recent chats to switch between <small
+        >with Ctrl+Tab, {RECENT_KEPT.least} to {RECENT_KEPT.most}</small
+      ></label
+    >
+    <input
+      id="recent-kept"
+      class="input"
+      type="number"
+      min={RECENT_KEPT.least}
+      max={RECENT_KEPT.most}
+      value={settings.recentKept}
+      onchange={(e) => setRecentKept(e.currentTarget)}
     />
   </div>
   <fieldset class="shortcuts">

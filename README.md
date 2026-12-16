@@ -49,6 +49,11 @@ API client, or a phone on your tailnet.
   From the bin, at the foot of the chat list, a chat is restored to its project or deleted for
   good, and the bin is emptied; a chat left there goes for good by itself after 3 days, or the
   days set in Settings → General.
+- **Switching chats from the keyboard**: Ctrl+Tab goes back to the chat viewed before, and held
+  down lists the chats last viewed, as an editor's tab switcher does. Browsers keep Ctrl+Tab for
+  their own tabs, so Ctrl and the key above Tab does the same everywhere. Ctrl+Shift+P or Ctrl+K
+  (⌘ on a Mac) opens a box to find a chat by its title or its project. How many chats are kept
+  is set in Settings → General (20 by default), and the order survives a reload.
 - **Replies that outlast the page**: the server writes each reply, so it carries on when the
   window closes or the phone sleeps. A reply whose model goes round in circles, thinking or
   writing the same lines six times in a row, is stopped and says so.

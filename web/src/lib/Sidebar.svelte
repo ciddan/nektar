@@ -3,6 +3,7 @@
   import { bin } from './bin.svelte'
   import BinDialog from './BinDialog.svelte'
   import ChatRow from './ChatRow.svelte'
+  import { commandKey, quickOpen } from './chat-switch.svelte'
   import { group } from './chat-list'
   import {
     addConversation,
@@ -19,10 +20,18 @@
   import { projects, projectsIn, type MovedNotice } from './projects.svelte'
   import { go, startNewChat } from './router.svelte'
   import { settings } from './settings.svelte'
+  import { viewport } from './viewport.svelte'
 
   let { onclose }: { onclose: () => void } = $props()
 
   let query = $state('')
+  let searchBox = $state<HTMLInputElement>()
+
+  /** Searches the chats' messages for `text`, from the quick-open box's last row. */
+  export function search(text: string) {
+    query = text
+    searchBox?.focus()
+  }
 
   const list = $derived(shownConversations())
   /** while searching, every match in one list; else the chats in no project, under the projects */
@@ -100,7 +109,15 @@
     <button class="nav-new" title="Ctrl+Shift+O" onclick={startNew}><Icon name="plus-c" />New chat</button>
     <label class="navsearch">
       <Icon name="search" size="sm" />
-      <input placeholder="Search conversations" bind:value={query} />
+      <input placeholder="Search conversations" bind:value={query} bind:this={searchBox} />
+      {#if !query && !viewport.narrow}
+        <button
+          class="navsearch__keys"
+          title="Go to a chat by its title ({commandKey}+K)"
+          aria-label="Go to a chat by its title"
+          onclick={() => (quickOpen.open = true)}><kbd>{commandKey} K</kbd></button
+        >
+      {/if}
     </label>
     {#if !searching}
       <div class="navlabel">
@@ -201,6 +218,13 @@
 </aside>
 
 <style>
+  .navsearch__keys {
+    display: inline-flex;
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: pointer;
+  }
   .nav {
     display: flex;
     flex-direction: column;

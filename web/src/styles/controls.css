@@ -636,3 +636,20 @@
     opacity: 0.2;
   }
 }
+
+/* a key, in the hints of the chat switcher and the quick-open box */
+kbd {
+  display: inline-block;
+  min-width: 20px;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--ink-soft);
+  font: 600 11px/17px var(--font);
+  text-align: center;
+}
+kbd + kbd {
+  margin-left: 3px;
+}

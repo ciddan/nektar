@@ -99,6 +99,11 @@ export interface Settings {
   openProjects: string[]
   /** how many days a deleted chat waits in the bin before it goes for good (bin.svelte.ts) */
   binDays: number
+  /** the chats last viewed, by id, most recent first, for Ctrl+Tab and the quick-open box
+   * (chat-switch.svelte.ts) */
+  recentChats: string[]
+  /** how many chats `recentChats` keeps */
+  recentKept: number
 }
 
 /** the bounds of the code limits, as the server keeps them (CodeLimits in turns/tools/code.rs) */
@@ -132,6 +137,9 @@ export const DOCUMENT_PROPOSALS = { default: 50, least: 1, most: 500 }
 /** the bounds of the days a chat waits in the bin, as the server keeps them (BinDays in
  * store/bin.rs) */
 export const BIN_DAYS = { default: 3, least: 1, most: 30 }
+
+/** the bounds of how many recently viewed chats are kept for switching to (chat-switch.svelte.ts) */
+export const RECENT_KEPT = { default: 20, least: 5, most: 100 }
 
 /** A run's time as it's said: "5 minutes", "90 seconds" (sandbox::spoken on the server). */
 export function spokenTime(seconds: number) {
@@ -186,6 +194,8 @@ const DEFAULTS: Settings = {
   filesTile: 'medium',
   openProjects: [],
   binDays: BIN_DAYS.default,
+  recentChats: [],
+  recentKept: RECENT_KEPT.default,
 }
 
 export const settings: Settings = $state({ ...DEFAULTS })
@@ -232,7 +242,13 @@ export async function loadSettings() {
     documentFileMb: within(stored.documentFileMb, DOCUMENT_FILE_MB),
     documentProposals: within(stored.documentProposals, DOCUMENT_PROPOSALS),
     binDays: within(stored.binDays, BIN_DAYS),
+    recentKept: within(stored.recentKept, RECENT_KEPT),
   })
+  settings.recentChats = Array.isArray(stored.recentChats)
+    ? stored.recentChats
+        .filter((id): id is string => typeof id === 'string')
+        .slice(0, settings.recentKept)
+    : []
   document.documentElement.dataset.theme = settings.theme
 }
 
