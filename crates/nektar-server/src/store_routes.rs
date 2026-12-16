@@ -80,6 +80,8 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         .route("/skills", get(skills).post(import_skill))
         .route("/skills/{id}", put(save_skill).delete(delete_skill))
         .route("/skills/{id}/export", get(export_skill))
+        .route("/aliases", get(aliases))
+        .route("/aliases/{target}", put(save_alias))
         .route("/documents", get(documents).post(import_documents))
         .route(
             "/documents/{id}",
@@ -683,6 +685,27 @@ async fn save_skill(
 
 async fn delete_skill(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
     saved(app.store.run(move |store| store.delete_skill(&id)).await)
+}
+
+async fn aliases(State(app): State<Arc<App>>) -> Response {
+    result(app.store.run(Store::aliases).await)
+}
+
+/// A shortcut for a skill or a + menu item, as `{"alias": "web"}`; `null` or `""` clears it.
+#[derive(Deserialize)]
+struct AliasBody {
+    alias: Option<String>,
+}
+
+async fn save_alias(
+    State(app): State<Arc<App>>,
+    Path(target): Path<String>,
+    request: Request,
+) -> Response {
+    write(&app, request, move |store, body: AliasBody| {
+        store.set_alias(&target, body.alias.as_deref())
+    })
+    .await
 }
 
 /// A skill and its files as one zip file to save (store/skill_export.rs).

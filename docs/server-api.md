@@ -60,6 +60,12 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   ASCII). The layout, how file names are made safe in it, and what an import refuses (a 400
   that says why) are in [skills.md](skills.md#exporting-and-importing-a-skill). Exporting an
   unknown skill is a 404.
+- `GET /store/aliases` answers the message box's shortcuts as `{target: alias}`, each skill's
+  by its id and each + menu item's by its own (`menu:web`, `menu:image`, `menu:document`), only
+  those that have one. `PUT /store/aliases/{target}` with `{"alias": "us"}` sets one, in lower
+  case and without the `/`, and with `null` or `""` clears it; a shortcut another target has is
+  a 409, one that isn't one word a 400, and a target that is no skill or menu item a 404
+  ([skills.md](skills.md#shortcuts)).
 - `GET /store/files` is the Files page's list, a page at a time, of every file the chats'
   messages name, on every branch and fork: what the user attached (a picture once, with its
   original in `also` when one was kept), what a reply's code wrote, what ComfyUI made, and what

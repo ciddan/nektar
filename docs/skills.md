@@ -16,7 +16,7 @@ to use it.
 
 The reply says which skill it used, and whether the model or you chose it. To choose one
 yourself, which suits a small model that chooses poorly, pick it under "Skill for this message"
-in the message box's **+** menu; it applies to that message.
+in the message box's **+** menu, or type its [shortcut](#shortcuts); it applies to that message.
 
 A loaded skill stays with the conversation: later turns are sent the call that loaded it and
 its instructions, as they were then, before the reply that followed them. When the older
@@ -26,6 +26,32 @@ summary. The model needs to handle tool calls, as it does for web search.
 When you change a skill the conversation has loaded (its instructions, or its files), the next
 turn gives it to the model again, as if it had loaded it anew, saying it changed and to follow
 these instructions in place of the earlier ones. From then on its files are the new ones.
+
+## Shortcuts
+
+A skill can have a shortcut, set in its **Shortcut** field in the library: `us` for an upscaling
+skill. Typing `/` and the start of a shortcut or of a word of a skill's name in the message box
+lists the skills that match, above the caret: those a shortcut or word starts with the typed
+letters first, then those with them inside. Choosing one chooses the skill for the message, as
+the **+** menu does (choosing the chosen one again lets it go), and takes the `/us` out of the
+message.
+
+Some of the **+** menu's items have shortcuts too, which Settings → General changes or clears:
+`/web` turns web search on or off, `/image` attaches a picture (to a model that reads them) and
+`/doc` a document. The list shows only what the menu offers now; a check marks what is chosen.
+
+The list works as the emoji list does, which `:` and the start of a shortcode opens (`:sm`
+lists 😃 `:smiley:`, 😄 `:smile:`…; GitHub's names, in Unicode's order). Up and Down move
+through it, Enter or Tab chooses, Escape closes it for that word, a click chooses. Either opens
+only at a word of its own, at the start of a line or after a space: `12:30`, `http://`, `and/or`
+open nothing. Shortcodes are in lower case, so `:D` and `:P` stay as they are.
+
+A shortcut is one word of up to 32 letters, digits, `-` and `_`, starting with a letter or a
+digit, kept in lower case. No two skills or menu items have the same one: a shortcut another
+has is refused, saying whose it is. The server keeps the shortcuts apart from the skills
+(`/store/aliases`): they are yours, not the skill's, so a skill's export leaves its shortcut
+out, and an imported skill comes in without one. A skill that comes with Nektar can have one
+too, and a deleted skill's goes with it.
 
 ## Documents a skill describes
 
@@ -78,7 +104,7 @@ it: `image-prompts-skill.zip`. Edits still being saved go in first. The zip hold
 - `skill.json`: the skill's id, name, description (`description`), instructions
   (`instructions`) and last edit (`updated`, in milliseconds since 1970), the type of document
   it describes (`document_type`) and `"manual": true` when only you choose it, each only when
-  set, and each file's name,
+  set (not its [shortcut](#shortcuts), which is yours), and each file's name,
   where it is in the zip (`path`), description, type (`mime`), size in bytes and SHA-256 hash.
   `"format": "nektar-skill"` and `"version": 1` say what it is, so an import can read it.
 - `files/`: the files the skill carries, as they were added, in its order. They aren't

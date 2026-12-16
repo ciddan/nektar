@@ -59,6 +59,10 @@ API client, or a phone on your tailnet.
   what the model is sent (the reply's steps keep them), then the earlier messages are summarized.
   A click on the meter summarizes at any time. Settings turns the automatic compaction off, and
   then an answer that would overflow the context stops cleanly and says so.
+- **The message box**: `:` and the start of a shortcode lists emoji to put in its place
+  (`:sm` offers 😃 `:smiley:`, 😄 `:smile:`…); `/` and a shortcut chooses a skill or an item of
+  the + menu (`/web` turns web search on). Each skill's shortcut is set in the skill library,
+  the + menu's in Settings → General.
 - **Pictures and documents**: images for models that read them, and PDF, Word, OpenDocument,
   PowerPoint, HTML and text files read into the message.
 - **Web search**: the model searches and reads pages before it answers, through SearXNG or
