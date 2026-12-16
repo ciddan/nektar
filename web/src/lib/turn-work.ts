@@ -80,6 +80,40 @@ export function turnParts(msg: Msg, writing: boolean): TurnParts {
   return { work: work.filter((r) => r.thought || r.said || r.steps.length), answer }
 }
 
+/** A piece of a reply in the order it was written, for its work drawn between its text: a
+ * stretch of work (rounds of thoughts and steps, without text), or text. */
+export type FlowPart = { kind: 'work'; rounds: WorkRound[] } | { kind: 'text'; text: string }
+
+/**
+ * Lays a reply's rounds out as they were written, each text where it was: the thoughts and steps
+ * between two texts make one stretch of work. A text never moves as the reply goes on: what is
+ * written after it comes under it. The answer is the last text.
+ */
+export function turnFlow({ work, answer }: TurnParts): FlowPart[] {
+  const flow: FlowPart[] = []
+  let stretch: WorkRound[] = []
+  const endStretch = () => {
+    if (stretch.length) flow.push({ kind: 'work', rounds: stretch })
+    stretch = []
+  }
+  for (const round of work) {
+    if (round.thought) stretch.push({ thought: round.thought, said: '', steps: [] })
+    if (round.said) {
+      endStretch()
+      flow.push({ kind: 'text', text: round.said })
+    }
+    if (round.steps.length) {
+      // after the round's own thought, with no text between: the same round
+      const thought = stretch.at(-1)
+      if (round.thought && !round.said && thought) thought.steps = round.steps
+      else stretch.push({ thought: '', said: '', steps: round.steps })
+    }
+  }
+  endStretch()
+  if (answer) flow.push({ kind: 'text', text: answer })
+  return flow
+}
+
 /** How a step is, for the work's summary: going, done, failed or stopped. */
 export function stepGoes(step: Step): 'going' | 'ok' | 'err' | 'stopped' {
   const state: StepState = step.state

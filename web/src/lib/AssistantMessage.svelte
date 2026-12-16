@@ -19,7 +19,8 @@
   import MapStep from './MapStep.svelte'
   import ProposalCards from './documents/ProposalCards.svelte'
   import { storedPreview } from './stored-image'
-  import { phaseSaid, turnParts } from './turn-work'
+  import { settings } from './settings.svelte'
+  import { allSteps, phaseSaid, stepGoes, thoughtLength, took, turnFlow, turnParts } from './turn-work'
   import { byteSize, fmt, host, nf, webUrl } from './util'
   import WorkPanel from './WorkPanel.svelte'
 
@@ -58,6 +59,20 @@
       in a panel of its own (WorkPanel.svelte), and its answer under it */
   const parts = $derived(turnParts(msg, streaming))
   const hasWork = $derived(!!msg.steps?.length)
+  /** the work drawn between the text, each stretch where it was done, rather than in one panel
+      above the answer (settings.workView); while the reply is edited, in one panel */
+  const between = $derived(hasWork && settings.workView === 'between' && !editing)
+  const flow = $derived(between ? turnFlow(parts) : [])
+  /** the whole turn's counts, under the answer once written, when the work is between the text */
+  const totals = $derived.by(() => {
+    const steps = allSteps(parts.work)
+    return {
+      rounds: parts.work.filter((r) => r.steps.length).length,
+      steps: steps.length,
+      failed: steps.filter(({ step }) => stepGoes(step) === 'err').length,
+      thought: thoughtLength(parts.work),
+    }
+  })
   /** the changes to documents it proposed, for the user to settle under the answer */
   const proposed = $derived(
     (msg.steps ?? []).flatMap((step) =>
@@ -83,7 +98,28 @@
     </div>
   {/if}
 
-  {#if hasWork}
+  {#if between}
+    {#each flow as part, i (i)}
+      {@const newest = streaming && i === flow.length - 1}
+      {#if part.kind === 'work'}
+        <WorkPanel {msg} work={part.rounds} turn={parts.work} streaming={newest} />
+        {#each part.rounds as round, r (r)}
+          {#each round.steps as { step, at } (at)}
+            {#if step.kind === 'map'}
+              <MapStep {step} />
+            {/if}
+          {/each}
+        {/each}
+      {:else}
+        <Markdown text={part.text} sources={msg.sources} streaming={newest} />
+      {/if}
+    {/each}
+    {#if streaming && chat.phase === 'calling' && flow.at(-1)?.kind === 'text'}
+      <div class="status-line">
+        <span class="dots"><i></i><i></i><i></i></span>Writing the calls to its tools
+      </div>
+    {/if}
+  {:else if hasWork}
     <WorkPanel {msg} work={parts.work} {streaming} />
     {#each msg.steps ?? [] as step, i (i)}
       {#if step.kind === 'map'}
@@ -103,7 +139,7 @@
 
   {#if editing}
     <MessageEditor {msg} onclose={() => (editing = false)} />
-  {:else}
+  {:else if !between}
     <Markdown text={parts.answer} sources={msg.sources} {streaming} />
   {/if}
 
@@ -204,6 +240,17 @@
         {/each}
       </ol>
     </details>
+  {/if}
+
+  {#if between && !streaming}
+    <div class="work-totals">
+      <Icon name="layers" size="xs" />
+      <span>Worked{#if s?.took != null}{' for '}<b>{took(s.took)}</b>{/if}</span>
+      {#if totals.rounds > 1}<span>{totals.rounds} rounds</span>{/if}
+      <span>{totals.steps} {totals.steps === 1 ? 'step' : 'steps'}</span>
+      {#if totals.failed}<span class="failed">{totals.failed} failed</span>{/if}
+      {#if totals.thought}<span>{nf(totals.thought)} characters of thought</span>{/if}
+    </div>
   {/if}
 
   {#if !streaming && !editing}
@@ -498,6 +545,24 @@
   .msg-actions .btn-icon {
     width: 32px;
     height: 32px;
+  }
+  /* the turn's work in a line, under its answer, when the work is drawn between the text */
+  .work-totals {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 12px;
+    font-size: 12px;
+    color: var(--ink-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .work-totals b {
+    color: var(--ink-soft);
+    font-weight: 600;
+  }
+  .work-totals .failed {
+    color: var(--del);
+    font-weight: 600;
   }
   .msg-stats {
     display: flex;

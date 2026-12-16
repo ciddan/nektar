@@ -6,6 +6,15 @@ import type { Reasoning } from './server-types'
 import { getSettings, putSettings } from './store-api'
 import { queueWrite } from './store-writes.svelte'
 
+/** How a reply's work is drawn: in one panel, or between the text. */
+export type WorkView = 'panel' | 'between'
+
+/** The ways a reply's work can be drawn, as the chat's menus offer them. */
+export const WORK_VIEWS: { view: WorkView; label: string; hint: string }[] = [
+  { view: 'panel', label: 'In one panel', hint: 'The answer stands alone under it' },
+  { view: 'between', label: 'Between the text', hint: 'The text stays where it was written' },
+]
+
 export interface Settings {
   /** sampling temperature */
   temp: number
@@ -17,6 +26,9 @@ export interface Settings {
   model: string | null
   /** whether the Reasoning block starts open while the model is thinking */
   thinkOpenLive: boolean
+  /** how a reply's work (its thoughts and steps) is drawn, in every chat: in one panel above the
+   * answer, or between its text, each stretch where it was done (turn-work.ts) */
+  workView: WorkView
   /** web search on */
   web: boolean
   /** The last system prompt chosen, used by new chats. */
@@ -139,6 +151,7 @@ const DEFAULTS: Settings = {
   reasoning: 'default',
   model: null,
   thinkOpenLive: true,
+  workView: 'panel',
   web: false,
   promptId: null,
   theme: 'dark',
@@ -184,6 +197,7 @@ export async function loadSettings() {
     // from before there were levels: reasoning on was the model's default
     reasoning: reasoningFrom(stored.reasoning) ?? (reason === false ? 'none' : 'default'),
     theme: stored.theme === 'light' ? 'light' : 'dark',
+    workView: stored.workView === 'between' ? 'between' : 'panel',
     monitorTab: stored.monitorTab === 'profiling' ? 'profiling' : 'overview',
     modelsRunner: stored.modelsRunner === 'llama' ? 'llama' : 'flm',
     filesRail: stored.filesRail === true,
