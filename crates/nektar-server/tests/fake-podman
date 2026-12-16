@@ -123,9 +123,11 @@ case "${1:-}" in
     fi
     old_ifs="$IFS"
     IFS="$newline"
+    # no bytecode: the sandbox's package mounts are read-only, and here they are folders the
+    # Python of this machine would write __pycache__ in
     # shellcheck disable=SC2086
-    env $environment NEKTAR_WORK="$container/work" NEKTAR_TMP="$container/tmp" \
-      NEKTAR_KERNEL="$kernel_script" sh "$run_script" "$@"
+    env $environment PYTHONDONTWRITEBYTECODE=1 NEKTAR_WORK="$container/work" \
+      NEKTAR_TMP="$container/tmp" NEKTAR_KERNEL="$kernel_script" sh "$run_script" "$@"
     status=$?
     IFS="$old_ifs"
     exit $status
