@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import { chat } from './lib/chat.svelte'
+  import { noteViewed } from './lib/chat-switch.svelte'
+  import ChatSwitcher from './lib/ChatSwitcher.svelte'
   import { newConv, refreshConversations, store } from './lib/convs.svelte'
   import { loadBin } from './lib/bin.svelte'
   import { loadProjects } from './lib/projects.svelte'
@@ -11,6 +13,7 @@
   import { resumePull } from './lib/model-library.svelte'
   import Rail from './lib/Rail.svelte'
   import PreviewPanel from './lib/PreviewPanel.svelte'
+  import QuickOpen from './lib/QuickOpen.svelte'
   import { closePreview, preview } from './lib/preview.svelte'
   import { followAddress, route, showChatInAddress, startNewChat } from './lib/router.svelte'
   import { flushWrites, saveErrors } from './lib/store-writes.svelte'
@@ -31,6 +34,13 @@
 
   let navOpen = $state(false)
   const toggleNav = () => (navOpen = !navOpen)
+  let sidebar = $state<Sidebar>()
+
+  /** The quick-open box's last row: the sidebar searches the messages for what was typed. */
+  function searchMessages(text: string) {
+    navOpen = true
+    sidebar?.search(text)
+  }
 
   // At a phone's width the conversation list covers the page instead of pushing it aside, and
   // choosing a conversation or another view closes it
@@ -44,6 +54,8 @@
   // the address may name a conversation: a page opened again shows the one it showed
   followAddress()
   $effect(showChatInAddress)
+  // the chat shown goes first among those Ctrl+Tab switches to
+  $effect(noteViewed)
 
   // a page belongs to its conversation: another one closes the panel
   $effect(() => {
@@ -93,6 +105,8 @@
 <svelte:document onvisibilitychange={() => document.hidden && flushWrites()} />
 
 <Sprite />
+<ChatSwitcher />
+<QuickOpen onsearch={searchMessages} />
 
 <div
   class="app"
@@ -104,7 +118,7 @@
   data-mode="text"
 >
   <Rail />
-  <Sidebar onclose={toggleNav} />
+  <Sidebar onclose={toggleNav} bind:this={sidebar} />
   <main class="main">
     <TopBar ontogglenav={toggleNav} />
     {#if saveErrors.size || store.error}
