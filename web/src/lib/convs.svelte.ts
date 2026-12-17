@@ -135,6 +135,9 @@ export interface Msg {
   skills?: UsedSkill[]
   /** when its text was last edited, in milliseconds */
   edited?: number
+  /** On a reply, when the system prompt asks for them: what the user could send next, as the
+   * model suggested after the reply. The page shows them under the latest reply. */
+  suggestions?: string[]
   /** A note from Nektar, not the user: pictures made in the background are done ("picture"). The
    * model reads it; the page shows it as a line of its own. */
   event?: 'picture'

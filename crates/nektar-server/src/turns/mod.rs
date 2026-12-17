@@ -30,6 +30,7 @@ pub mod request;
 mod room;
 mod run;
 pub(crate) mod steps;
+mod suggest;
 mod summary;
 mod title;
 mod tools;
@@ -55,7 +56,7 @@ use tokio::sync::watch;
 use crate::App;
 use crate::json::reply;
 use crate::reasoning::{Effort, chat_level};
-use crate::store::{Conversation, Error, Message, Role, Skill, Store, now_ms};
+use crate::store::{Conversation, Error, Message, Prompt, Role, Skill, Store, now_ms};
 use crate::store_routes::{check_page, failure};
 pub use events::{End, Phase, TurnEvent};
 
@@ -379,6 +380,8 @@ struct Stored {
     /// the reply to write, as saved at the start
     reply: Option<Message>,
     prompt: String,
+    /// what steers the reply suggestions, when the prompt has the model suggest replies
+    suggest: Option<String>,
     skills: Vec<Skill>,
     chosen: Option<Skill>,
     /// Settings' "Running code" is on
@@ -520,6 +523,7 @@ async fn reply_setup(
         chosen: stored.chosen,
         settings,
         reasoning: stored.reasoning,
+        suggest: stored.suggest,
         summarize,
         sandboxed,
         image_runs: stored.image_runs,
@@ -589,7 +593,9 @@ fn stored_from(
     chat: &Chat,
     chosen: Option<String>,
 ) -> Result<Stored, Error> {
-    let prompt = prompt_text(store, chat.prompt_id.as_deref())?;
+    let prompt = prompt_of(store, chat.prompt_id.as_deref())?;
+    let suggest = prompt.as_ref().and_then(suggest::steering);
+    let prompt = prompt.map(|p| p.text).unwrap_or_default();
     let settings = store.settings()?;
     let reasoning = chat_level(chat.reasoning, &settings);
     // Settings' skills turned off: those that come with Nektar, which can't be deleted
@@ -629,6 +635,7 @@ fn stored_from(
         branch,
         reply,
         prompt,
+        suggest,
         skills,
         chosen,
         advanced,
@@ -869,11 +876,15 @@ async fn failed(app: &Arc<App>, turn: &Turn) {
 
 /// The text of the system prompt `id` names; empty for none, or one deleted since.
 fn prompt_text(store: &Store, id: Option<&str>) -> Result<String, Error> {
+    Ok(prompt_of(store, id)?.map(|p| p.text).unwrap_or_default())
+}
+
+/// The system prompt `id`, if there is one of that id.
+fn prompt_of(store: &Store, id: Option<&str>) -> Result<Option<Prompt>, Error> {
     let Some(id) = id else {
-        return Ok(String::new());
+        return Ok(None);
     };
-    let prompt = store.prompts()?.into_iter().find(|p| p.id == id);
-    Ok(prompt.map(|p| p.text).unwrap_or_default())
+    Ok(store.prompts()?.into_iter().find(|p| p.id == id))
 }
 
 #[derive(Deserialize)]

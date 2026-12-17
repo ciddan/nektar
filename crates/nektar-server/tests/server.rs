@@ -4695,7 +4695,8 @@ async fn store_settings_and_prompts_are_page_only_and_theme_is_in_html() {
     );
     assert_eq!(
         call(&nektar, "GET", prompts, None, &PAGE).await.json(),
-        json!([{"id": "p", "name": "Short", "text": "Be brief.", "updated": 5}])
+        // without suggested replies, unless it says
+        json!([{"id": "p", "name": "Short", "text": "Be brief.", "updated": 5, "suggest": false, "suggestPrompt": ""}])
     );
     assert_eq!(
         call(&nektar, "DELETE", prompt, None, &PAGE).await.status,
@@ -10220,6 +10221,95 @@ async fn a_first_reply_names_the_conversation_and_summaries_are_written_on_reque
         &PAGE,
     );
     assert_eq!(first.await.status, 400);
+}
+
+#[tokio::test]
+async fn a_prompt_that_asks_for_them_has_the_model_suggest_replies_after_each_reply() {
+    let nektar = nektar().await;
+    let prompt = json!({"name": "Suggesting", "text": "Be brief.", "updated": 5, "suggest": true});
+    call(&nektar, "PUT", "/store/prompts/s", Some(prompt), &PAGE).await;
+    let listed = call(&nektar, "GET", "/store/prompts", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(listed[0]["suggest"], true);
+    assert_eq!(listed[0]["suggestPrompt"], "");
+
+    let mut start = turn_request(
+        "chat",
+        question("q1", None, "Hi"),
+        "r1",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    start["conversation"]["promptId"] = json!("s");
+    let events = whole_turn(&nektar, start.clone()).await;
+    // after the reply's end and the title: the suggestions, one a line of the model's answer
+    let types: Vec<&str> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
+    assert_eq!(&types[types.len() - 3..], ["end", "title", "reply"]);
+    let suggestions = json!(["Hello there!"]);
+    assert_eq!(
+        events.last().unwrap()["fields"],
+        json!({"suggestions": suggestions})
+    );
+    assert_eq!(
+        saved_message(&nektar, "chat", "r1").await["suggestions"],
+        suggestions
+    );
+    // asked after the reply, the turn's request first, so the runner's cached prompt still
+    // matches: short
+    let asked = nektar.flm.last().unwrap();
+    let messages = asked["messages"].as_array().unwrap();
+    let requests = nektar.flm.requests();
+    let turn = requests
+        .iter()
+        .find(|r| r["messages"].as_array().unwrap().last().unwrap()["content"] == "Hi")
+        .unwrap();
+    let sent = turn["messages"].as_array().unwrap();
+    assert_eq!(&messages[..sent.len()], &sent[..]);
+    assert_eq!(
+        messages[sent.len()],
+        json!({"role": "assistant", "content": "Hello there!"})
+    );
+    let ask = messages[sent.len() + 1]["content"].as_str().unwrap();
+    assert!(ask.starts_with("Suggest 3 to 5 short messages"), "{ask}");
+    assert_eq!(asked["max_tokens"], 1024);
+
+    // steered by the prompt's own text, when it has one
+    let prompt = json!({"name": "Suggesting", "text": "Be brief.", "updated": 6, "suggest": true, "suggestPrompt": "Two, please."});
+    call(&nektar, "PUT", "/store/prompts/s", Some(prompt), &PAGE).await;
+    let mut again = turn_request(
+        "chat",
+        question("q2", Some("r1"), "More"),
+        "r2",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    again["conversation"]["promptId"] = json!("s");
+    let events = whole_turn(&nektar, again.clone()).await;
+    assert_eq!(events.last().unwrap()["fields"]["suggestions"], suggestions);
+    let asked = nektar.flm.last().unwrap();
+    let ask = asked["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(ask.starts_with("Two, please.\n\n"), "{ask}");
+
+    // none from a prompt that doesn't ask for them
+    let prompt = json!({"name": "Quiet", "text": "Be brief.", "updated": 7});
+    call(&nektar, "PUT", "/store/prompts/s", Some(prompt), &PAGE).await;
+    let mut quiet = turn_request(
+        "chat",
+        question("q3", Some("r2"), "Thanks"),
+        "r3",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    quiet["conversation"]["promptId"] = json!("s");
+    let events = whole_turn(&nektar, quiet).await;
+    assert_eq!(events.last().unwrap()["type"], "end");
+    assert!(
+        saved_message(&nektar, "chat", "r3")
+            .await
+            .get("suggestions")
+            .is_none()
+    );
 }
 
 /// qwen3:0.6b's context, in tokens, as the model list has it.

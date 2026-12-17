@@ -18,6 +18,7 @@
   import { reasoningSaid } from './reasoning'
   import MapStep from './MapStep.svelte'
   import ProposalCards from './documents/ProposalCards.svelte'
+  import ReplySuggestions from './ReplySuggestions.svelte'
   import { storedPreview } from './stored-image'
   import { settings } from './settings.svelte'
   import { allSteps, phaseSaid, stepGoes, thoughtLength, took, turnFlow, turnParts } from './turn-work'
@@ -292,6 +293,9 @@
         {#if s.ttft != null}<span>first token after <b>{fmt(s.ttft)} s</b></span>{/if}
         {#if s.reasoning}<span>{reasoningSaid(s.reasoning)}</span>{/if}
       </div>
+    {/if}
+    {#if last && msg.suggestions?.length && !answeringHere()}
+      <ReplySuggestions suggestions={msg.suggestions} />
     {/if}
   {/if}
 </div>

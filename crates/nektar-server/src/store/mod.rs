@@ -129,6 +129,12 @@ pub struct Prompt {
     pub name: String,
     pub text: String,
     pub updated: i64,
+    /// the model suggests what the user could send next, after each reply it finishes
+    #[serde(default)]
+    pub suggest: bool,
+    /// what steers those suggestions; empty: Nektar's own
+    #[serde(default, rename = "suggestPrompt")]
+    pub suggest_prompt: String,
 }
 
 pub fn now_ms() -> i64 {
@@ -157,8 +163,10 @@ impl Store {
 
     pub fn prompts(&self) -> Result<Vec<Prompt>> {
         let db = self.connect()?;
-        let mut stmt =
-            db.prepare("SELECT id, name, text, updated FROM prompts ORDER BY updated DESC, id")?;
+        let mut stmt = db.prepare(
+            "SELECT id, name, text, updated, suggest, suggest_prompt FROM prompts
+             ORDER BY updated DESC, id",
+        )?;
         Ok(stmt
             .query_map([], |row| {
                 Ok(Prompt {
@@ -166,6 +174,8 @@ impl Store {
                     name: row.get(1)?,
                     text: row.get(2)?,
                     updated: row.get(3)?,
+                    suggest: row.get(4)?,
+                    suggest_prompt: row.get(5)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)
@@ -173,9 +183,19 @@ impl Store {
 
     pub fn save_prompt(&self, prompt: Prompt) -> Result<()> {
         self.connect()?.execute(
-            "INSERT INTO prompts (id, name, text, updated) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(id) DO UPDATE SET name = excluded.name, text = excluded.text, updated = excluded.updated",
-            params![prompt.id, prompt.name, prompt.text, prompt.updated],
+            "INSERT INTO prompts (id, name, text, updated, suggest, suggest_prompt)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, text = excluded.text,
+                 updated = excluded.updated, suggest = excluded.suggest,
+                 suggest_prompt = excluded.suggest_prompt",
+            params![
+                prompt.id,
+                prompt.name,
+                prompt.text,
+                prompt.updated,
+                prompt.suggest,
+                prompt.suggest_prompt
+            ],
         )?;
         Ok(())
     }

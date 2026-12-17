@@ -162,3 +162,50 @@ test('a saved prompt is loaded with its conversation and shared across pages', a
   await chat(page, 'hello again')
   expect(flm.last.messages[0]).toEqual({ role: 'system', content: 'Answer in haiku.' })
 })
+
+test('a prompt that asks for them has suggested replies shown under the latest reply', async ({
+  page,
+  app,
+  flm,
+}) => {
+  await chooseModel(app, TEXT_MODEL)
+  await page.goto(`${app}/#settings/model`)
+  await page.getByRole('link', { name: 'Manage prompts…' }).click()
+  await addPrompt(page, 'Helpful', 'Be helpful.')
+  const steering = page.getByRole('textbox', { name: /What the suggestions should be/ })
+  await expect(steering).toBeHidden()
+  await page.getByRole('checkbox', { name: /Suggest replies/ }).check()
+  await expect(steering).toHaveAttribute('placeholder', /^Suggest 3 to 5 short messages/)
+  await steering.fill('Offer two.')
+  await expect
+    .poll(async () => (await (await storeRequest(app, '/prompts')).json())[0])
+    .toMatchObject({ suggest: true, suggestPrompt: 'Offer two.' })
+
+  flm.suggestions = ['1. Tell me more', '2. Show an example']
+  await rail(page).getByRole('button', { name: 'Chat' }).click()
+  await pick(page, 'Helpful')
+  await chat(page, 'Hi')
+  const suggested = page.getByRole('group', { name: 'Suggested replies' })
+  await expect(suggested.getByRole('button')).toHaveText(['Tell me more', 'Show an example'])
+  const ask = flm.suggestRequests[0].messages.at(-1)!.content as string
+  expect(ask.startsWith('Offer two.\n\n')).toBe(true)
+
+  // kept with the reply
+  await page.reload()
+  await openConversation(page, 'Hi')
+  await expect(suggested.getByRole('button')).toHaveCount(2)
+
+  // one chosen goes in the message box, after what is written there
+  const box = page.getByPlaceholder('Write a message...')
+  await box.fill('Please:')
+  await suggested.getByRole('button', { name: 'Show an example' }).click()
+  await expect(box).toHaveValue('Please:\nShow an example')
+  await expect(box).toBeFocused()
+
+  // only the latest reply has them
+  flm.suggestions = ['Thanks']
+  await page.keyboard.press('Enter')
+  await expect(lastReply(page).locator('.msg-stats')).toHaveCount(1)
+  await expect(suggested.getByRole('button')).toHaveText(['Thanks'])
+  await expect(page.locator('.suggestions')).toHaveCount(1)
+})

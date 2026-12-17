@@ -10,7 +10,8 @@
 // A request ending in a message containing "long one" is cut off (finish_reason "length"); one
 // asking for a summary of the conversation is answered with SUMMARY. A request for a
 // conversation's title goes in `titleRequests` instead, and gets `title`: nothing, unless a test
-// sets one.
+// sets one. A request for reply suggestions goes in `suggestRequests`, and gets `suggestions`, a
+// line each.
 // Every chat request is kept in `requests`; `disconnects` counts streams the client left early.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -175,6 +176,9 @@ export class FakeFlm {
   readonly titleRequests: ChatBody[] = []
   /** the answer to a request for a title */
   title = ''
+  readonly suggestRequests: ChatBody[] = []
+  /** the answer to a request for reply suggestions, a line each */
+  suggestions: string[] = []
   /** a skill to load: a request that offers use_skill and ends with the user's message gets a
    * call to it, as a model that chose the skill would make */
   skillCall: string | null = null
@@ -302,6 +306,12 @@ export class FakeFlm {
     const body = JSON.parse(raw) as ChatBody
     const asked = JSON.stringify(body.messages.at(-1)?.content ?? '')
     const naming = asked.includes('Write a title for this conversation')
+    // (turns/suggest.rs's FORMAT)
+    const suggesting = asked.includes('each on a line of its own')
+    if (suggesting) {
+      this.suggestRequests.push(body)
+      return this.stream(res, body, [this.suggestions.join('\n')], false, 'stop')
+    }
     ;(naming ? this.titleRequests : this.requests).push(body)
     this.loaded = body.model
     const slow = !naming && JSON.stringify(body.messages).includes('slow')

@@ -4,7 +4,8 @@
 //! chat.svelte.ts). Before each round the turn makes room in the context when the round wouldn't
 //! fit (room.rs), or ends there. The reply is saved as it grows, at most once a second and at each round's
 //! end, and at its end with its stats; each change is an event for the pages following
-//! (reply.rs). A conversation's first reply then has the model name it (title.rs).
+//! (reply.rs). A conversation's first reply then has the model name it (title.rs), and a prompt
+//! that asks for them has it suggest what the user could send next (suggest.rs).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -23,6 +24,7 @@ use super::room::{
     Measure, Rounds, answer_reserve, fits, guess_request, guess_sent_messages, low_mark,
 };
 use super::steps::{CompactStep, Compaction, State, Step};
+use super::suggest::{self, Suggesting};
 use super::summary::{self, Summarize};
 use super::title::{self, Naming};
 use super::tools::{Call, Picturing, Sandboxed, Tools, settled_notes};
@@ -43,16 +45,19 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         conversation,
         given,
         mut branch,
-        reply,
+        mut reply,
         skills,
         chosen,
         settings,
         reasoning,
+        suggest,
         summarize,
         sandboxed,
         image_runs,
     } = setup;
     let mut stop = turn.stop.subscribe();
+    // a reply going on suggests again once it's done
+    reply.body.remove("suggestions");
     turn.emit(TurnEvent::Start { reply: &reply });
     let mut reply = Reply::new(app.clone(), turn.clone(), conversation, reply);
 
@@ -137,7 +142,36 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
             turn.emit(TurnEvent::Title { title });
         }
     }
+    // then what the user could send next, when the prompt asks for that
+    if let Some(steering) = suggest.as_deref() {
+        let last = (&request.body, written.last.text.as_str());
+        suggest_after(&app, &mut stop, &reply, last, steering).await;
+    }
     // the log is closed by `watch_turn`, once it has said what runs next
+}
+
+/// Has the model suggest what the user could send next, after a reply that ended as it should
+/// and says something: `last` is the turn's last request and the text its round wrote.
+async fn suggest_after(
+    app: &Arc<App>,
+    stop: &mut watch::Receiver<bool>,
+    reply: &Reply,
+    last: (&Value, &str),
+    steering: &str,
+) {
+    let finished = reply.message.body.get("finish") == Some(&json!("stop"));
+    if !finished || reply.content().trim().is_empty() {
+        return;
+    }
+    let (request, answer) = last;
+    let suggesting = Suggesting {
+        conversation: &reply.conversation,
+        reply: &reply.message.id,
+        request,
+        answer,
+        steering,
+    };
+    suggest::suggest_replies(app, &reply.turn, stop, suggesting).await;
 }
 
 /// What a turn's first request is made of.
@@ -698,6 +732,9 @@ pub struct Setup {
     /// the level the conversation asks its model to reason at; the chat request clamps it to
     /// what the model can do
     pub reasoning: Effort,
+    /// what steers the reply suggestions, when the conversation's prompt has the model suggest
+    /// replies
+    pub suggest: Option<String>,
     pub summarize: Summarize,
     /// the sandbox the model may run code in
     pub sandboxed: Option<Sandboxed>,

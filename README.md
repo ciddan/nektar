@@ -38,6 +38,11 @@ API client, or a phone on your tailnet.
   panel. Earlier replies go back to the model as they were said, without their reasoning,
   whatever its chat template would keep; within a reply, its reasoning goes back with its tool
   calls.
+- **Reply suggestions**: a system prompt can have the model suggest what you could send next,
+  after each reply it finishes, shown under the latest reply; one chosen goes in the message
+  box. The prompt's own text can steer them, else Nektar's asks for 3 to 5. They are asked for
+  as the reply's request goes on, so the runner reads little more; a message waiting in the
+  queue, or one sent meanwhile, goes first.
 - **Conversations as trees**: edit a question or a reply, ask again and switch between the
   versions, delete one message, or fork a conversation at any message. Export as Markdown or
   JSON, and import the JSON again.

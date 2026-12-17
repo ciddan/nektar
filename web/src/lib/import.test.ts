@@ -9,7 +9,14 @@ vi.mock('./prompts.svelte', () => ({
   prompts: kept,
   addPrompt(name: string, text: string) {
     const id = `new-${kept.items.length}`
-    kept.items.unshift({ id, name: name.trim() || 'Imported prompt', text, updated: 0 })
+    kept.items.unshift({
+      id,
+      name: name.trim() || 'Imported prompt',
+      text,
+      updated: 0,
+      suggest: false,
+      suggestPrompt: '',
+    })
     return id
   },
 }))
@@ -151,7 +158,16 @@ describe('an exported conversation read back', () => {
   })
 
   test('takes the kept prompt with the same text, or makes one', async () => {
-    kept.items = [{ id: 'p1', name: 'Short', text: 'Be brief.\n', updated: 1 }]
+    kept.items = [
+      {
+        id: 'p1',
+        name: 'Short',
+        text: 'Be brief.\n',
+        updated: 1,
+        suggest: false,
+        suggestPrompt: '',
+      },
+    ]
     const messages = [{ role: 'user', content: 'Hi' }]
     const same = await importJson(
       exported({ messages, systemPrompt: { name: 'Other name', text: '  Be brief.' } }),

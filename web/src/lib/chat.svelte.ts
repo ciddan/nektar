@@ -230,7 +230,8 @@ function applyEvent(conv: Conv, a: Msg | null, event: TurnEvent) {
   switch (event.type) {
     case 'start':
       // from the start: what the page had of it may be part of what follows
-      for (const field of ['steps', 'sources', 'skills', 'error', 'stats'] as const) delete a[field]
+      for (const field of ['steps', 'sources', 'skills', 'error', 'stats', 'suggestions'] as const)
+        delete a[field]
       Object.assign(a, event.reply)
       break
     case 'reasoning':

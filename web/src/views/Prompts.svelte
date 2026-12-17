@@ -10,6 +10,7 @@
     promptName,
     promptPreview,
     prompts,
+    SUGGEST_STEERING,
     type Prompt,
   } from '../lib/prompts.svelte'
   import { nf } from '../lib/util'
@@ -96,6 +97,19 @@
               <textarea class="area" rows="12" placeholder="Give the model instructions for this chat…" value={p.text} oninput={(e) => editPrompt(p, 'text', e.currentTarget.value)}></textarea>
             </label>
             <p class="sub library-editor__count" title="Estimated at four characters per token">~{nf(tokens)} tokens</p>
+            <label class="check">
+              <input type="checkbox" checked={p.suggest} onchange={(e) => editPrompt(p, 'suggest', e.currentTarget.checked)} />
+              <span>
+                Suggest replies
+                <small>After each reply, the model suggests what you could send next, a moment more per reply.</small>
+              </span>
+            </label>
+            {#if p.suggest}
+              <label class="field">
+                <span>What the suggestions should be <small class="sub">(optional)</small></span>
+                <textarea class="area" rows="3" placeholder={SUGGEST_STEERING} value={p.suggestPrompt} oninput={(e) => editPrompt(p, 'suggestPrompt', e.currentTarget.value)}></textarea>
+              </label>
+            {/if}
           </section>
         {/if}
       </div>
@@ -118,3 +132,17 @@
     <button class="sbtn library-row__delete" onclick={remove}>Delete prompt</button>
   </div>
 </dialog>
+
+<style>
+  .check {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    font-size: 14px;
+  }
+  .check small {
+    display: block;
+    color: var(--ink-muted);
+    font-size: 12px;
+  }
+</style>
