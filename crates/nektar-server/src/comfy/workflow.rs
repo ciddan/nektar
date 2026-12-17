@@ -19,8 +19,8 @@
 use serde_json::{Map, Value, json};
 
 use super::lora::{
-    Loras, MAX_LORA_STRENGTH, Others, active_loras, check_installed, lora_entries, lora_names,
-    lora_tags, switch_loras, takes_loras,
+    Loras, MAX_LORA_STRENGTH, Others, active_loras, check_installed, closest, lora_entries,
+    lora_key, lora_names, lora_stem, lora_tags, switch_loras, takes_loras,
 };
 
 /// Most pictures one run may make, in a slot named `batch_size`.
@@ -710,10 +710,25 @@ fn check(name: &str, kind: &Kind, value: &Value) -> Result<Value, String> {
             Value::Bool(_) => Ok(value.clone()),
             _ => wrong("true or false"),
         },
-        Kind::Choice(names) => match value.as_str().and_then(|value| choice(names, value)) {
-            Some(choice) => Ok(json!(choice)),
-            None => wrong(&kind_text(kind)),
-        },
+        Kind::Choice(names) => {
+            let Some(value) = value.as_str() else {
+                return wrong(&kind_text(kind));
+            };
+            if let Some(choice) = choice(names, value) {
+                return Ok(json!(choice));
+            }
+            let same = same_file(names, value);
+            if same.len() > 1 {
+                return Err(format!(
+                    "The slot {name}: \"{}\" is the name of {} files: {}. Give the one meant \
+                     as it is written here.",
+                    value.trim(),
+                    same.len(),
+                    same.join(", ")
+                ));
+            }
+            refused_choice(name, names, value)
+        }
         Kind::Loras(loras) => switch_loras(name, loras, value),
         // the label is made the picture's name in ComfyUI before it is checked (turns/run.rs)
         Kind::Picture => match value.as_str() {
@@ -725,8 +740,9 @@ fn check(name: &str, kind: &Kind, value: &Value) -> Result<Value, String> {
     }
 }
 
-/// The name a value means: the name itself, or the one name it begins, as "4:3" is
-/// "4:3 (Classic Landscape)".
+/// The name a value means: the name itself, the one name it begins, as "4:3" is
+/// "4:3 (Classic Landscape)", or the one file it names without its folder and extension, as
+/// "jane_v1" is "characters/Jane_v1.safetensors".
 fn choice<'a>(names: &'a [String], value: &str) -> Option<&'a str> {
     let value = value.trim();
     if let Some(name) = names.iter().find(|n| *n == value) {
@@ -736,10 +752,52 @@ fn choice<'a>(names: &'a [String], value: &str) -> Option<&'a str> {
         .iter()
         .filter(|n| !value.is_empty() && n.starts_with(&format!("{value} ")))
         .collect();
-    match begun.as_slice() {
+    if let [only] = begun.as_slice() {
+        return Some(only);
+    }
+    match same_file(names, value).as_slice() {
         [only] => Some(only),
         _ => None,
     }
+}
+
+/// The files of a list of names that `value` names without their folder and extension, as
+/// a list of LoRAs or checkpoints has them; case doesn't count.
+fn same_file<'a>(names: &'a [String], value: &str) -> Vec<&'a str> {
+    let key = lora_key(value.trim());
+    if key.is_empty() {
+        return Vec::new();
+    }
+    names
+        .iter()
+        .filter(|name| is_model_file(name) && lora_key(name) == key)
+        .map(String::as_str)
+        .collect()
+}
+
+/// Whether a name of a list is a model's file, as a LoRA's or a checkpoint's.
+fn is_model_file(name: &str) -> bool {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    lora_stem(name).len() < base.len()
+}
+
+/// Why a list refuses `value`: the list, when it is short enough to give; else its closest
+/// names, which a model can choose from without the whole list.
+fn refused_choice(name: &str, names: &[String], value: &str) -> Result<Value, String> {
+    let kind = Kind::Choice(names.to_vec());
+    let takes = kind_text(&kind);
+    if names.join(", ").len() <= MAX_CHOICES_TEXT {
+        return Err(format!("The slot {name} takes {takes}."));
+    }
+    let near = closest(value, names, 5);
+    if near.is_empty() {
+        return Err(format!("The slot {name} takes {takes}."));
+    }
+    Err(format!(
+        "The slot {name} takes {takes}. The closest to \"{}\" are {}.",
+        value.trim(),
+        near.join(", ")
+    ))
 }
 
 /// Nektar's caps on the graph as it will run: the size of a picture on any node that has a
@@ -1257,6 +1315,66 @@ pub(super) mod tests {
         assert_eq!(choice(&names, "4:3"), Some("4:3"), "the name itself first");
         assert_eq!(choice(&names, "1:9"), None);
         assert_eq!(choice(&names, ""), None);
+    }
+
+    #[test]
+    fn a_file_of_a_list_is_taken_by_its_name_alone_and_a_long_list_names_the_closest() {
+        let mut loras: Vec<String> = [
+            "(none)",
+            "Flux 2 9B/characters/jane_klein9b_v1.safetensors",
+            "Flux 2 9B/characters/VG20Rebecca_SoloLoRA_F2K9v1.safetensors",
+            "ZiT/characters/VG20Rebecca_SoloLoRA_Zv1.safetensors",
+            "ZiT/characters/emily.safetensors",
+            "Krea2/emily.safetensors",
+        ]
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+        let kind = Kind::Choice(loras.clone());
+        // by its name without folder and extension, any case, or with its extension
+        for asked in [
+            "jane_klein9b_v1",
+            "JANE_KLEIN9B_V1",
+            "jane_klein9b_v1.safetensors",
+        ] {
+            assert_eq!(
+                check("lora_1", &kind, &json!(asked)),
+                Ok(json!("Flux 2 9B/characters/jane_klein9b_v1.safetensors")),
+                "{asked}"
+            );
+        }
+        // the whole name as before, and "(none)", which isn't a file
+        assert_eq!(
+            check("lora_1", &kind, &json!("(none)")),
+            Ok(json!("(none)"))
+        );
+        // a name two files have is refused with both
+        assert_eq!(
+            check("lora_1", &kind, &json!("emily")),
+            Err("The slot lora_1: \"emily\" is the name of 2 files: \
+                 ZiT/characters/emily.safetensors, Krea2/emily.safetensors. Give the one meant \
+                 as it is written here."
+                .to_owned())
+        );
+        // a name that isn't a file's isn't taken by the file's name: "none" isn't "(none)"
+        assert_eq!(choice(&loras, "none"), None);
+
+        // a list too long to give: the closest names instead
+        loras.extend((0..60).map(|n| format!("styles/style-number-{n}.safetensors")));
+        let kind = Kind::Choice(loras.clone());
+        let Err(why) = check("lora_1", &kind, &json!("rebecca")) else {
+            panic!("a name no file has is refused");
+        };
+        assert!(
+            why.starts_with(&format!(
+                "The slot lora_1 takes one of {} names ComfyUI has. The closest to \"rebecca\" \
+                 are ",
+                loras.len()
+            )),
+            "{why}"
+        );
+        assert!(why.contains("VG20Rebecca_SoloLoRA_F2K9v1"), "{why}");
+        assert!(!why.contains("style-number"), "{why}");
     }
 
     #[test]

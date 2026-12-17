@@ -180,7 +180,8 @@ seed (whole number, 0 to …)`, or why it can't run. The model is told the same.
 With such a workflow, the model gets a `generate_image` tool: the skill, the file, and a value
 for each slot it sets. Slots left out keep the workflow's values. Nektar checks each value
 against what ComfyUI's node takes (a choice can be given by its start, "4:3" for "4:3 (Classic
-Landscape)"), and against its own limits: at most 4 pictures a run, 4 megapixels where a node
+Landscape)", and a file of a list by its name alone, without folder or extension, "jane_v1" for
+"characters/jane_v1.safetensors"), and against its own limits: at most 4 pictures a run, 4 megapixels where a node
 has a width and a height in the file, 4,000 characters of text, and 10 minutes a run. An answer
 may run workflows 4 times by default: Settings → ComfyUI's "Workflow runs in one answer" sets it,
 up to 100, for a batch of pictures to upscale, say. A seed of -1 is a random one. A size another node works out, as a megapixel slot does,

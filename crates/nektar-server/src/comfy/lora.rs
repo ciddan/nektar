@@ -141,12 +141,12 @@ pub(super) fn lora_names(list: &Value) -> Vec<String> {
 }
 
 /// A LoRA's name as it can be compared: without its folder and extension, in lower case.
-fn lora_key(name: &str) -> String {
+pub(super) fn lora_key(name: &str) -> String {
     lora_stem(name).to_lowercase()
 }
 
 /// A LoRA's name without its folder and extension, as a stacker names it.
-fn lora_stem(name: &str) -> &str {
+pub(super) fn lora_stem(name: &str) -> &str {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
     [".safetensors", ".ckpt", ".pt", ".bin"]
         .iter()
@@ -454,7 +454,7 @@ fn likeness(asked: &[String], name: &str) -> f64 {
 }
 
 /// The `most` of `names` closest to `name`, the closest first.
-fn closest(name: &str, names: &[String], most: usize) -> Vec<String> {
+pub(super) fn closest(name: &str, names: &[String], most: usize) -> Vec<String> {
     let asked = asked_words(lora_stem(name));
     let mut scored: Vec<(f64, &String)> = names
         .iter()
