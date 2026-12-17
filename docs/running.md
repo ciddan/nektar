@@ -39,6 +39,26 @@ loopback port on each launch. Starting it a second time brings the existing wind
 Set `NEKTAR_PORT` when launching the desktop app if an API client such as Codex needs a fixed
 address. The headless server defaults to port 8790.
 
+### The API from another machine
+
+Nektar serves on loopback only, unless `--listen` names another address: `--listen 0.0.0.0`
+serves every interface, this machine's loopback included. Another machine then calls it at an
+address of this one, which `--allow-host` has to name, as it does a proxy's name:
+
+```bash
+nektar-server --listen 0.0.0.0 --allow-host 192.168.1.20
+```
+
+From there, other machines reach what any program may use: `/v1/` (chats and the models),
+`/health`, `/server`, `/profile` and `/gpu/free`. The page's own routes (the chats, Settings,
+the sandbox) still answer only this machine: a request for one from elsewhere is refused,
+whatever it sends. So the page itself doesn't work from another machine this way; for that, see
+[From a phone, over Tailscale](phone.md).
+
+Nothing asks those callers for a key: anyone who reaches the port, under an allowed name, can
+chat with the models and have the GPU freed. Use it on a network you trust, or behind a
+firewall that lets in only the machines that need it.
+
 Settings → General → Remote server opens the window on Nektar on another machine instead, and
 the app then starts no server or runners of its own; `NEKTAR_SERVER` names one for a launch. See
 [The desktop app on another machine's server](remote-server.md).
@@ -95,6 +115,7 @@ listed here and `NEKTAR_API_KEY` if `flm serve` requires a key.
 | `--start-llama` | off (on in the desktop app) | start llama.cpp's `llama-server` with Nektar's models, with the settings in the config file, and stop it on exit |
 | `--all-models` | off | list every catalog model, not only installed ones (choosing one makes FLM download it) |
 | `--data-dir DIR` | `$XDG_DATA_HOME/nektar` or `~/.local/share/nektar`; `.dev-data` in a debug build (`NEKTAR_DATA`) | the data folder: the database, pictures and llama.cpp's models |
-| `--port N` | `8790` (`NEKTAR_PORT`) | the loopback port, or `0` to choose a free port |
+| `--port N` | `8790` (`NEKTAR_PORT`) | the port, or `0` to choose a free port |
+| `--listen ADDR` | `127.0.0.1` (`NEKTAR_LISTEN`) | the address to serve on: another lets other machines use the API; see [The API from another machine](#the-api-from-another-machine) |
 | `--searx URL` | DuckDuckGo (`NEKTAR_SEARX`) | a SearXNG instance for the chat's web search; strongly recommended, as asking DuckDuckGo directly is a last resort ([Web search](web-search.md)) |
 | `--static DIR` | embedded in release builds, `web/dist/` in debug builds | serve the page from a different directory (`NEKTAR_STATIC`) |

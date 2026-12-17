@@ -11,6 +11,10 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   `/store/`, `/turns`, `/jobs` and `/queue`, a change sends a JSON body as well. Anything else
   gets a 403. The page sends the header on every request, so it reads server-sent events with
   `fetch`, not `EventSource`, which can't, and shows a stored picture from the bytes it fetched.
+- Nektar serves on loopback, unless `--listen` (`NEKTAR_LISTEN`) names another address. Then
+  other machines reach the routes any program may use (`/v1/`, `/health`, `/server`,
+  `/profile`, `/gpu/free`), under a name `--allow-host` gives; the routes for the page only
+  refuse them, as their caller isn't on this machine. They ask for no key.
 - `/health` is answered here once `flm serve` (or `llama-server`) answers, with the context size
   and the memory and CPU of the runner in use (from `/proc`), how busy the GPU is and the memory
   it holds, and which runners answer. The GPU is an NVIDIA card through NVML when there is one

@@ -66,7 +66,7 @@ mod xrt;
 mod zip;
 
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -81,6 +81,10 @@ pub use web::MapServices;
 pub struct Config {
     /// 0 takes a free port
     pub port: u16,
+    /// the address served on: loopback by default. Another lets other machines call the routes
+    /// any program may (`/v1/`, `/health`, ...), under a name `allowed_hosts` lists; the page's own
+    /// routes still answer only callers on this machine. `0.0.0.0` takes loopback too.
+    pub listen: IpAddr,
     /// FLM's address, `http://127.0.0.1:52625` by default
     pub flm_url: String,
     /// llama.cpp's `llama-server` started elsewhere, a router or a plain server; none: the one
@@ -172,11 +176,14 @@ pub struct Config {
 pub const DEFAULT_FLM_URL: &str = "http://127.0.0.1:52625";
 /// The port when nothing names another.
 pub const DEFAULT_PORT: u16 = 8790;
+/// The address served on when nothing names another: this machine only.
+pub const DEFAULT_LISTEN: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
 impl Config {
     /// The configuration the environment gives, with the defaults for the rest:
     ///
     /// - `NEKTAR_PORT` (8790), `NEKTAR_BACKEND` (FLM's address), `NEKTAR_API_KEY`
+    /// - `NEKTAR_LISTEN`, the address to serve on (127.0.0.1): `0.0.0.0` for every interface
     /// - `NEKTAR_LLAMA_URL`, llama.cpp's `llama-server` (none)
     /// - `NEKTAR_FLM_BIN` (`flm`), `FLM_CONFIG_PATH` and `FLM_MODEL_PATH`, as FLM reads them
     /// - `NEKTAR_DATA`, Nektar's data folder: the page's database, its pictures, and llama.cpp's
@@ -219,19 +226,18 @@ impl Config {
     /// Reads the same environment with a caller-specific default port.
     pub fn from_env_with_default_port(default_port: u16) -> Result<Self, String> {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-        let port = match var("NEKTAR_PORT") {
-            None => default_port,
-            Some(port) => port
-                .trim()
-                .parse()
-                .map_err(|_| format!("NEKTAR_PORT is not a port: {port:?}"))?,
-        };
-        let megabytes = |name: &str, default: u64| match var(name) {
-            None => Ok(default),
-            Some(mb) => mb
-                .trim()
-                .parse()
-                .map_err(|_| format!("{name} is not a number: {mb:?}")),
+        let port = parsed(
+            var("NEKTAR_PORT"),
+            default_port,
+            "NEKTAR_PORT is not a port",
+        )?;
+        let listen = parsed(
+            var("NEKTAR_LISTEN"),
+            DEFAULT_LISTEN,
+            "NEKTAR_LISTEN is not an IP address",
+        )?;
+        let megabytes = |name: &str, default: u64| {
+            parsed(var(name), default, &format!("{name} is not a number"))
         };
         let clone_mb = megabytes("NEKTAR_CLONE_MB", repos::CLONE_MB)?;
         let packages_mb = megabytes("NEKTAR_PACKAGES_MB", fetch::SET_MB)?;
@@ -262,6 +268,7 @@ impl Config {
             .join("nektar");
         Ok(Self {
             port,
+            listen,
             flm_url: var("NEKTAR_BACKEND").unwrap_or_else(|| DEFAULT_FLM_URL.to_owned()),
             llama_url: var("NEKTAR_LLAMA_URL"),
             model_lists,
@@ -390,6 +397,21 @@ fn on_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&folders)
         .map(|folder| folder.join(name))
         .find(|path| path.is_file())
+}
+
+/// An environment variable's value read as a `T`, or `default` when it's unset; `refusal` says
+/// what's wrong with one that doesn't read.
+fn parsed<T: std::str::FromStr>(
+    value: Option<String>,
+    default: T,
+    refusal: &str,
+) -> Result<T, String> {
+    value.map_or(Ok(default), |value| {
+        value
+            .trim()
+            .parse()
+            .map_err(|_| format!("{refusal}: {value:?}"))
+    })
 }
 
 /// An XDG base directory: the variable's, else HOME's `default`.
@@ -535,8 +557,14 @@ pub struct Running {
 }
 
 impl Running {
+    /// Where this machine reaches it: on loopback when it serves every interface.
     pub fn url(&self) -> String {
-        format!("http://{}", self.addr)
+        let ip = match self.addr.ip() {
+            IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+            ip => ip,
+        };
+        format!("http://{}", SocketAddr::new(ip, self.addr.port()))
     }
 
     /// Moves the bin's clock on by `time`, as if it had passed: for tests, which don't wait days
@@ -606,7 +634,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
         llama_serve.log_file(),
     )
     .map_err(io::Error::other)?;
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port)).await?;
+    let listener = TcpListener::bind((config.listen, config.port)).await?;
     let addr = listener.local_addr()?;
     let data_dir = config.data_dir.clone();
     let builtin_skills = config.builtin_skills;
@@ -754,6 +782,27 @@ fn random_hex(digits: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_listen_address_is_read_or_refused() {
+        let listen = |value: Option<&str>| {
+            parsed(value.map(str::to_owned), DEFAULT_LISTEN, "not an address")
+        };
+        assert_eq!(listen(None), Ok(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        assert_eq!(
+            listen(Some(" 0.0.0.0 ")),
+            Ok(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+        );
+        assert_eq!(listen(Some("::")), Ok(IpAddr::V6(Ipv6Addr::UNSPECIFIED)));
+        assert_eq!(
+            listen(Some("192.168.50.22")),
+            Ok(IpAddr::V4(Ipv4Addr::new(192, 168, 50, 22)))
+        );
+        assert_eq!(
+            listen(Some("lan")),
+            Err("not an address: \"lan\"".to_owned())
+        );
+    }
 
     #[test]
     fn a_debug_build_keeps_its_data_apart_from_the_installed_app_s() {

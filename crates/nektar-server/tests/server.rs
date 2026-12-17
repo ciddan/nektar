@@ -5,6 +5,7 @@
 )]
 
 use std::fs;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -83,6 +84,8 @@ struct Options {
     nvml: Option<String>,
     /// names besides this machine's own that nektar answers to
     allowed_hosts: Vec<String>,
+    /// the address served on; by default loopback
+    listen: Option<IpAddr>,
     /// DuckDuckGo's result pages; by default none, so no test asks the real one
     duckduckgo: Vec<String>,
     /// the podman command; by default none, so no test runs the real one
@@ -121,6 +124,7 @@ async fn nektar_with(options: Options) -> Nektar {
     };
     let config = Config {
         port: 0,
+        listen: options.listen.unwrap_or(nektar_server::DEFAULT_LISTEN),
         flm_url: options.flm_url.unwrap_or_else(|| flm.url()),
         llama_url: options.llama_url,
         model_lists: vec![list],
@@ -356,9 +360,20 @@ async fn call_raw(
     body: Option<&[u8]>,
     headers: &[(&str, &str)],
 ) -> Reply {
-    let mut stream = TcpStream::connect(nektar.server.addr).await.unwrap();
+    call_at(nektar.server.addr, method, path, body, headers).await
+}
+
+/// A request to `addr`, which may be another of the server's addresses than the one it gives.
+async fn call_at(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    body: Option<&[u8]>,
+    headers: &[(&str, &str)],
+) -> Reply {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
     stream
-        .write_all(&request_bytes(nektar.port(), method, path, body, headers))
+        .write_all(&request_bytes(addr.port(), method, path, body, headers))
         .await
         .unwrap();
     let mut raw = Vec::new();
@@ -1939,6 +1954,69 @@ async fn a_name_the_config_allows_reaches_the_page_and_the_api_as_a_proxy_forwar
     let plain = nektar_with(Options::default()).await;
     let reply = call(&plain, "GET", "/store/settings", None, &proxied).await;
     assert_eq!(reply.status, 403);
+}
+
+/// An address of this machine's other than loopback, which a test can call it at as another
+/// machine would; none where there's no route out. Nothing is sent: a UDP socket only picks the
+/// address it would send from.
+fn own_address() -> Option<IpAddr> {
+    let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect(("192.0.2.1", 9)).ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+}
+
+#[tokio::test]
+async fn served_on_every_interface_other_machines_reach_the_api_but_not_the_page_s_routes() {
+    let own = own_address();
+    let nektar = nektar_with(Options {
+        listen: Some(Ipv4Addr::UNSPECIFIED.into()),
+        allowed_hosts: own.iter().map(ToString::to_string).collect(),
+        ..Options::default()
+    })
+    .await;
+    // this machine still has all of it, on loopback, where the server says it is
+    let url = nektar.server.url();
+    assert!(url.starts_with("http://127.0.0.1:"), "{url}");
+    let reply = call(
+        &nektar,
+        "GET",
+        "/store/settings",
+        None,
+        &[("X-Nektar-UI", "1")],
+    )
+    .await;
+    assert_eq!(reply.status, 200);
+
+    let Some(ip) = own else {
+        eprintln!("no address but loopback: another machine's calls aren't tried");
+        return;
+    };
+    let at = SocketAddr::new(ip, nektar.port());
+    let host = at.to_string();
+    let reply = call_at(at, "GET", "/v1/models", None, &[("Host", &host)]).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    let reply = call_at(at, "GET", "/health", None, &[("Host", &host)]).await;
+    assert_ne!(reply.status, 403);
+    // the page's routes, under the allowed name and with the page's header: still not
+    for path in ["/store/settings", "/web/status"] {
+        let reply = call_at(
+            at,
+            "GET",
+            path,
+            None,
+            &[("Host", &host), ("X-Nektar-UI", "1")],
+        )
+        .await;
+        assert_eq!(reply.status, 403, "{path}");
+    }
+    // a name the config doesn't allow, as on loopback
+    let reply = call_at(at, "GET", "/v1/models", None, &[("Host", "evil.example")]).await;
+    assert_eq!(reply.status, 403);
+
+    // by default nothing answers there
+    let plain = nektar_with(Options::default()).await;
+    assert!(TcpStream::connect((ip, plain.port())).await.is_err());
 }
 
 #[tokio::test]

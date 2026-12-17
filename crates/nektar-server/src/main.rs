@@ -1,3 +1,4 @@
+use std::net::IpAddr;
 use std::path::PathBuf;
 
 use clap::Parser;
@@ -7,8 +8,8 @@ use nektar_server::{BUILTIN_MODEL_LIST, Config, default_models_dirs};
 /// given, llama.cpp's `llama-server`.
 ///
 /// Without a flag, each setting comes from the environment, as in the app: NEKTAR_PORT,
-/// NEKTAR_BACKEND, NEKTAR_LLAMA_URL, NEKTAR_FLM_BIN, NEKTAR_SEARX, NEKTAR_STATIC, NEKTAR_API_KEY,
-/// NEKTAR_DATA, NEKTAR_REMOTE_URL and NEKTAR_REMOTE_KEY, and FLM's own
+/// NEKTAR_LISTEN, NEKTAR_BACKEND, NEKTAR_LLAMA_URL, NEKTAR_FLM_BIN, NEKTAR_SEARX, NEKTAR_STATIC,
+/// NEKTAR_API_KEY, NEKTAR_DATA, NEKTAR_REMOTE_URL and NEKTAR_REMOTE_KEY, and FLM's own
 /// FLM_CONFIG_PATH and FLM_MODEL_PATH.
 #[derive(Parser)]
 #[command(version)]
@@ -22,6 +23,14 @@ struct Args {
     /// The port to serve on (default: 8790); 0 takes a free one, named in the startup line.
     #[arg(long)]
     port: Option<u16>,
+
+    /// The address to serve on (default: 127.0.0.1, this machine only). Another lets other
+    /// machines use the API (/v1/, /health, ...) under a name --allow-host gives, such as the
+    /// address itself; the page's own routes still answer only this machine. 0.0.0.0 serves every
+    /// interface, loopback included. Nothing asks callers from elsewhere for a key: use it on a
+    /// network you trust.
+    #[arg(long, value_name = "ADDR")]
+    listen: Option<IpAddr>,
 
     /// FastFlowLM's server, flm serve (default: http://127.0.0.1:52625).
     #[arg(long = "backend", visible_alias = "flm", value_name = "URL")]
@@ -96,6 +105,9 @@ async fn main() {
     });
     if let Some(port) = args.port {
         config.port = port;
+    }
+    if let Some(listen) = args.listen {
+        config.listen = listen;
     }
     if let Some(backend) = args.backend {
         config.flm_url = backend;
