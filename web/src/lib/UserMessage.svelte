@@ -55,7 +55,7 @@
             <span class="msgdoc" title={d.name}><Icon name="file" size="xs" />{d.name}{pages}</span>
           {/if}
         {/each}
-        {#each otherFiles as f (f.hash)}
+        {#each otherFiles as f, k (k)}
           {@render savable(f, '')}
         {/each}
       </div>

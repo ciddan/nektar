@@ -151,7 +151,7 @@
     <div class="outfiles">
       {#if pictures.length}
         <div class="outpics">
-          {#each pictures as f, k (f.hash)}
+          {#each pictures as f, k (k)}
             <button class="outpic" title="Show {f.name} larger" onclick={() => (enlarged = k)}
               ><img use:storedPreview={f.hash} alt={f.name} /></button
             >
@@ -159,7 +159,7 @@
         </div>
       {/if}
       <div class="outchips">
-        {#each msg.files as f (f.hash)}
+        {#each msg.files as f, k (k)}
           <button class="outchip" data-attachment={f.hash} title="Save {f.name} ({byteSize(f.size)})" onclick={() => saveOriginal(f)}
             ><Icon name="download" size="xs" /><span>{f.name}</span><small>{byteSize(f.size)}</small></button
           >

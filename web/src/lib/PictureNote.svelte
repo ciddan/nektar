@@ -54,7 +54,7 @@
   {#if why}<p class="note__why">{why}</p>{/if}
   {#if images.length}
     <div class="note__pictures">
-      {#each images as hash, k (hash)}
+      {#each images as hash, k (k)}
         <button title="Show the picture larger" onclick={() => onenlarge(images, k)}
           ><img use:storedImage={hash} alt="Made in the background" /></button
         >

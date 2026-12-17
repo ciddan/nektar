@@ -4,6 +4,7 @@ import {
   chooseModel,
   lastReply,
   openConversation,
+  png,
   savedConversations,
   savedMessages,
   seedConversations,
@@ -217,4 +218,51 @@ test('a name the user gives while the first reply is written stays', async ({ pa
   await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
   await expect(page.locator('.top__title')).toHaveText('My own name')
   expect(flm.titleRequests).toHaveLength(0)
+})
+
+test('a chat with two files of the same content opens, each shown', async ({ page, app }) => {
+  const store = (type: string, body: Uint8Array<ArrayBuffer>) =>
+    fetch(app + '/store/files', {
+      method: 'POST',
+      headers: { 'X-Nektar-UI': '1', 'Content-Type': type },
+      body,
+    }).then(async (r) => ((await r.json()) as { hash: string }).hash)
+  const picture = await store('image/png', new Uint8Array(png(8, 6)))
+  const same = await store('text/plain', new TextEncoder().encode('same\n'))
+  const file = (name: string, hash: string, mime: string) => ({ name, hash, mime, size: 0 })
+  await seedConversations(app, [
+    {
+      id: 'twins',
+      title: 'Twins',
+      created: 1,
+      messages: [
+        {
+          role: 'user',
+          content: 'Two notes of the same words',
+          files: [file('a.txt', same, 'text/plain'), file('b.txt', same, 'text/plain')],
+        },
+        {
+          role: 'assistant',
+          content: 'Two copies of one picture, and of one note.',
+          files: [
+            file('first.png', picture, 'image/png'),
+            file('second.png', picture, 'image/png'),
+            file('one.txt', same, 'text/plain'),
+            file('two.txt', same, 'text/plain'),
+          ],
+        },
+      ],
+    },
+  ])
+  await page.goto(app)
+  await openConversation(page, 'Twins')
+  const reply = lastReply(page)
+  await expect(reply.locator('.outchip span')).toHaveText([
+    'first.png',
+    'second.png',
+    'one.txt',
+    'two.txt',
+  ])
+  await expect(reply.locator('.outpic')).toHaveCount(2)
+  await expect(page.locator('.msg-user').first()).toContainText('b.txt')
 })
