@@ -10369,6 +10369,18 @@ async fn a_prompt_that_asks_for_them_has_the_model_suggest_replies_after_each_re
         .unwrap()
         .to_owned();
     assert!(ask.starts_with("Two, please.\n\n"), "{ask}");
+    // the next turn's request has nothing of the ask before it, nor of the suggestions: only
+    // the exchanges themselves
+    let next = nektar
+        .flm
+        .requests()
+        .into_iter()
+        .find(|r| r["messages"].as_array().unwrap().last().unwrap()["content"] == "More")
+        .unwrap();
+    let sent = serde_json::to_string(&next["messages"]).unwrap();
+    assert!(!sent.contains("Suggest 3 to 5"), "{sent}");
+    assert!(!sent.contains("each on a line of its own"), "{sent}");
+    assert_eq!(next["messages"].as_array().unwrap().len(), 4, "{sent}");
 
     // none from a prompt that doesn't ask for them
     let prompt = json!({"name": "Quiet", "text": "Be brief.", "updated": 7});
