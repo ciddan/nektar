@@ -252,10 +252,17 @@ impl Comfy {
 
     /// Where job `id` is now.
     pub async fn state(&self, base: &str, id: &str) -> Result<JobState, String> {
+        // between the queue and the history: ask again
+        Ok(self.place(base, id).await?.unwrap_or(JobState::Running))
+    }
+
+    /// Where job `id` is now, or `None` when ComfyUI has it neither queued, running nor in its
+    /// history: between the queue and the history, or taken off the queue.
+    async fn place(&self, base: &str, id: &str) -> Result<Option<JobState>, String> {
         let history = self.get(base, &format!("/history/{id}")).await?;
         // in the history once it has ended, done or failed
         if history.get(id).is_some() {
-            return Ok(JobState::Done);
+            return Ok(Some(JobState::Done));
         }
         let queue = self.get(base, "/queue").await?;
         let has = |list: &Value| {
@@ -263,16 +270,15 @@ impl Comfy {
                 .map(|jobs| jobs.iter().position(|job| job[1] == id))
         };
         if has(&queue["queue_running"]).flatten().is_some() {
-            return Ok(JobState::Running);
+            return Ok(Some(JobState::Running));
         }
         if let Some(Some(at)) = has(&queue["queue_pending"]) {
             let running = queue["queue_running"].as_array().map_or(0, Vec::len);
-            return Ok(JobState::Queued {
+            return Ok(Some(JobState::Queued {
                 ahead: at + running,
-            });
+            }));
         }
-        // between the queue and the history: ask again
-        Ok(JobState::Running)
+        Ok(None)
     }
 
     /// Waits for job `id` to end, telling `progress` where it is as that changes, for at most
@@ -354,16 +360,25 @@ impl Comfy {
         Ok(made)
     }
 
-    /// Stops job `id`: takes it off the queue if it waits, stops it if it runs. ComfyUI's own
-    /// answer doesn't matter: the job is let go either way.
+    /// Stops job `id`: takes it off the queue if it waits, stops it if it runs, and says so again
+    /// each poll while ComfyUI still has it, for as long as a question to it may take. A stop
+    /// can be lost: ComfyUI lists a job as running a moment before the job can be stopped, and
+    /// a job taken off the queue may have started meanwhile. ComfyUI's own answers don't
+    /// matter: the job is let go either way.
     pub async fn cancel(&self, base: &str, id: &str) {
-        let running = matches!(self.state(base, id).await, Ok(JobState::Running));
-        let (path, body) = if running {
-            ("/interrupt", json!({"prompt_id": id}))
-        } else {
-            ("/queue", json!({"delete": [id]}))
-        };
-        let _ = self.post(base, path, &body).await;
+        let start = Instant::now();
+        loop {
+            let (path, body) = match self.place(base, id).await {
+                Ok(Some(JobState::Running)) => ("/interrupt", json!({"prompt_id": id})),
+                Ok(Some(JobState::Queued { .. })) => ("/queue", json!({"delete": [id]})),
+                Ok(Some(JobState::Done) | None) | Err(_) => return,
+            };
+            let _ = self.post(base, path, &body).await;
+            if start.elapsed() > ASK_TIMEOUT {
+                return;
+            }
+            tokio::time::sleep(self.poll).await;
+        }
     }
 
     async fn post(
@@ -785,14 +800,49 @@ mod tests {
     #[tokio::test]
     async fn a_job_is_taken_off_the_queue_or_stopped() {
         let (fake, url) = Fake::start(false).await;
-        let comfy = fast();
-        // waiting: taken off the queue
-        comfy.cancel(&url, "job-1").await;
-        // running: stopped
-        comfy.cancel(&url, "job-1").await;
+        // waiting, it is taken off the queue; it started meanwhile, so it is stopped; then
+        // ComfyUI has it no more
+        fast().cancel(&url, "job-1").await;
         let state = fake.state.lock();
         assert_eq!(state.deleted, [json!({"delete": ["job-1"]})]);
         assert_eq!(state.interrupted, [json!({"prompt_id": "job-1"})]);
+    }
+
+    #[tokio::test]
+    async fn a_stop_comfyui_lost_is_sent_again() {
+        use axum::routing::{get, post};
+        // ComfyUI runs the job until it is told twice: the first stop came too soon
+        let stops = Arc::new(Mutex::new(0_usize));
+        let app = axum::Router::new()
+            .route(
+                "/history/{id}",
+                get(|axum::extract::State(stops): axum::extract::State<Arc<Mutex<usize>>>| async move {
+                    axum::Json(if *stops.lock() >= 2 {
+                        json!({"job-1": {"status": {"status_str": "error"}, "outputs": {}}})
+                    } else {
+                        json!({})
+                    })
+                }),
+            )
+            .route(
+                "/queue",
+                get(|| async {
+                    axum::Json(json!({"queue_running": [[1, "job-1", {}, {}, []]], "queue_pending": []}))
+                }),
+            )
+            .route(
+                "/interrupt",
+                post(|axum::extract::State(stops): axum::extract::State<Arc<Mutex<usize>>>| async move {
+                    *stops.lock() += 1;
+                }),
+            )
+            .with_state(stops.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        fast().cancel(&url, "job-1").await;
+        assert_eq!(*stops.lock(), 2);
     }
 
     #[tokio::test]

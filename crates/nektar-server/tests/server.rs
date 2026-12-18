@@ -1190,9 +1190,18 @@ impl FakeComfy {
                     } else {
                         json!([])
                     };
+                    // a job taken off the queue is no longer listed
+                    let taken_off = |id: &str| {
+                        state.deleted.iter().any(|body| {
+                            body["delete"].as_array().is_some_and(|ids| ids.iter().any(|d| d == id))
+                        })
+                    };
                     let pending: Vec<Value> = if state.hold {
                         (1..=state.prompts.len())
-                            .map(|n| json!([n, format!("job-{n}"), {}, {}, []]))
+                            .map(|n| format!("job-{n}"))
+                            .filter(|id| !taken_off(id))
+                            .enumerate()
+                            .map(|(n, id)| json!([n + 1, id, {}, {}, []]))
                             .collect()
                     } else {
                         Vec::new()
