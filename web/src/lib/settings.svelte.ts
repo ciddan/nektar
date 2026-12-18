@@ -65,6 +65,10 @@ export interface Settings {
   codeScratchMb: number
   /** how many times the model may run a ComfyUI workflow in one answer */
   imageRuns: number
+  /** how long a picture another app sent is kept after it was last sent or used, in minutes */
+  appPictureMinutes: number
+  /** the largest picture another app may send, in megabytes */
+  appPictureMegabytes: number
   /** how large a file the model downloads for its code may be, in MB */
   downloadMb: number
   /** how long a download may take, in seconds */
@@ -122,6 +126,10 @@ export const CODE_SCRATCH_MB = { default: 200, least: 10, most: 4096 }
 /** the bounds of the workflow runs of an answer, as the server keeps them (image_runs in
  * turns/tools/image.rs) */
 export const IMAGE_RUNS = { default: 4, least: 1, most: 100 }
+/** the bounds of what Nektar keeps of the pictures other apps send, as the server keeps them
+ * (Limits in app_pictures.rs) */
+export const APP_PICTURE_MINUTES = { default: 60, least: 5, most: 24 * 60 }
+export const APP_PICTURE_MB = { default: 16, least: 1, most: 64 }
 /** the bounds of the download limits, as the server keeps them (DownloadLimits in
  * turns/tools/download.rs) */
 export const DOWNLOAD_MB = { default: 50, least: 1, most: 1024 }
@@ -181,6 +189,8 @@ const DEFAULTS: Settings = {
   codeViews: CODE_VIEWS.default,
   codeScratchMb: CODE_SCRATCH_MB.default,
   imageRuns: IMAGE_RUNS.default,
+  appPictureMinutes: APP_PICTURE_MINUTES.default,
+  appPictureMegabytes: APP_PICTURE_MB.default,
   downloadMb: DOWNLOAD_MB.default,
   downloadTime: DOWNLOAD_TIME.default,
   downloads: DOWNLOADS.default,
@@ -240,6 +250,8 @@ export async function loadSettings() {
     codeViews: within(stored.codeViews, CODE_VIEWS),
     codeScratchMb: within(stored.codeScratchMb, CODE_SCRATCH_MB),
     imageRuns: within(stored.imageRuns, IMAGE_RUNS),
+    appPictureMinutes: within(stored.appPictureMinutes, APP_PICTURE_MINUTES),
+    appPictureMegabytes: within(stored.appPictureMegabytes, APP_PICTURE_MB),
     downloadMb: within(stored.downloadMb, DOWNLOAD_MB),
     downloadTime: within(stored.downloadTime, DOWNLOAD_TIME),
     downloads: within(stored.downloads, DOWNLOADS),

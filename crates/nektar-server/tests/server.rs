@@ -11266,7 +11266,7 @@ async fn an_app_learns_the_version_and_the_workflows_the_skills_carry() {
     let me = [("Authorization", auth.as_str())];
     let version = call(&nektar, "GET", "/apps", None, &me).await;
     assert_eq!(version.status, 200);
-    assert_eq!(version.json(), json!({"version": 2, "app": "Loom"}));
+    assert_eq!(version.json(), json!({"version": 3, "app": "Loom"}));
 
     let listed = call(&nektar, "GET", "/apps/workflows", None, &me).await;
     assert_eq!(listed.status, 200);
@@ -11432,7 +11432,7 @@ async fn an_app_s_key_is_asked_for_by_apps_always_and_by_the_api_from_elsewhere(
     let auth = bearer(&nektar, "Loom", &[]).await;
     let key = [("Authorization", auth.as_str())];
     let version = call(&nektar, "GET", "/apps", None, &key).await;
-    assert_eq!(version.json(), json!({"version": 2, "app": "Loom"}));
+    assert_eq!(version.json(), json!({"version": 3, "app": "Loom"}));
     let refused = call(
         &nektar,
         "GET",
@@ -11553,6 +11553,179 @@ async fn an_app_sees_and_runs_only_the_skills_offered_to_it_and_follows_only_its
     )
     .await;
     assert_eq!(stopped.status, 204);
+}
+
+#[tokio::test]
+async fn an_app_lists_the_loras_comfyui_has_with_their_trigger_words() {
+    let (nektar, comfy) = nektar_with_workflow().await;
+    let auth = bearer(&nektar, "Loom", &[]).await;
+    let me = [("Authorization", auth.as_str())];
+    // without LoraManager, why
+    let refused = call(&nektar, "GET", "/apps/loras", None, &me).await;
+    assert_eq!(refused.status, 502, "{}", refused.text());
+    assert!(
+        refused.text().contains("LoraManager didn't answer"),
+        "{}",
+        refused.text()
+    );
+
+    let mut loras = lora_manager_list();
+    loras[2]["exclude"] = json!(true);
+    comfy.state.lock().unwrap().loras = Some(loras);
+    let listed = call(&nektar, "GET", "/apps/loras", None, &me).await;
+    assert_eq!(listed.status, 200, "{}", listed.text());
+    let listed = listed.json();
+    let names: Vec<&str> = listed["loras"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|lora| lora["name"].as_str().unwrap())
+        .collect();
+    // the one the user excludes is left out
+    assert!(!names.contains(&"ZIMAGE_jenny_zit"), "{names:?}");
+    assert_eq!(
+        listed["loras"][0],
+        json!({"name": "FieldHush_SoloLoRA_Kr2v1", "title": "FieldHush SoloLoRA",
+               "base_model": "Krea 2", "folder": "krea 2/style",
+               "trigger_words": ["FieldHush style"], "tags": ["illustration", "style"],
+               "usage_tips": ""})
+    );
+}
+
+/// A nektar whose Portraits skill carries a workflow with a picture slot, `image`, offered to the
+/// app Loom: the nektar, the stand-in ComfyUI, and Loom's Authorization header.
+async fn nektar_with_picture_slot() -> (Nektar, FakeComfy, String) {
+    let mut graph = small_workflow();
+    graph["10"] = json!({"class_type": "LoadImage", "_meta": {"title": "@image"},
+                         "inputs": {"image": "example.png"}});
+    let (nektar, comfy) = nektar_with_workflow_of(graph).await;
+    let auth = bearer(&nektar, "Loom", &["portraits"]).await;
+    (nektar, comfy, auth)
+}
+
+/// Sends `bytes` to `/apps/pictures` as the app whose Authorization header `auth` is.
+async fn send_picture(nektar: &Nektar, auth: &str, bytes: &[u8]) -> Reply {
+    let headers = [("Authorization", auth), ("Content-Type", "image/png")];
+    call_raw(nektar, "POST", "/apps/pictures", Some(bytes), &headers).await
+}
+
+#[tokio::test]
+async fn an_app_sends_a_picture_and_a_run_gives_it_to_a_picture_slot() {
+    let (nektar, comfy, auth) = nektar_with_picture_slot().await;
+    let me = [("Authorization", auth.as_str())];
+    let listed = call(&nektar, "GET", "/apps/workflows", None, &me)
+        .await
+        .json();
+    let slot = &listed["workflows"][0]["slots"][1];
+    assert_eq!(slot["name"], "image");
+    assert!(
+        slot["takes"]
+            .as_str()
+            .unwrap()
+            .contains("POST /apps/pictures"),
+        "{slot}"
+    );
+
+    let png = png_picture();
+    let sent = send_picture(&nektar, &auth, &png).await;
+    assert_eq!(sent.status, 200, "{}", sent.text());
+    let sent = sent.json();
+    let id = sent["picture"].as_str().unwrap().to_owned();
+    assert_eq!(id.len(), 64);
+    assert!(sent["expires"].as_i64().unwrap() > 0);
+
+    let asked = json!({"skill": "Portraits", "file": "portrait.json",
+                       "slots": {"prompt": "a dog", "image": id}});
+    let started = call(&nektar, "POST", "/apps/runs", Some(asked), &me).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    assert_eq!(started.json()["slots"]["image"], json!(id));
+    {
+        let state = comfy.state.lock().unwrap();
+        assert_eq!(state.uploads.len(), 1);
+        assert_eq!(state.uploads[0].2, png);
+        let name = format!("nektar/{}.png", &id[..16]);
+        assert_eq!(
+            state.prompts[0]["prompt"]["10"]["inputs"]["image"],
+            json!(name)
+        );
+    }
+
+    // left out, its node is bypassed
+    let asked = json!({"skill": "Portraits", "file": "portrait.json", "slots": {}});
+    let started = call(&nektar, "POST", "/apps/runs", Some(asked), &me).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let state = comfy.state.lock().unwrap();
+    assert!(state.prompts[1]["prompt"].get("10").is_none());
+    assert_eq!(state.uploads.len(), 1);
+}
+
+#[tokio::test]
+async fn a_picture_an_app_sends_is_checked_and_found_only_by_that_app() {
+    let (nektar, _comfy, auth) = nektar_with_picture_slot().await;
+    let me = [("Authorization", auth.as_str())];
+    let not_one = send_picture(&nektar, &auth, b"GIF89a not a png").await;
+    assert_eq!(not_one.status, 400);
+    assert!(
+        not_one.text().contains("isn't a PNG, JPEG or WebP"),
+        "{}",
+        not_one.text()
+    );
+    let empty = send_picture(&nektar, &auth, b"").await;
+    assert_eq!(empty.status, 400);
+
+    // an id Nektar doesn't have, or another app's picture
+    let run = |id: String, headers: Vec<(&'static str, String)>| {
+        let nektar = &nektar;
+        async move {
+            let headers: Vec<(&str, &str)> =
+                headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let asked = json!({"skill": "Portraits", "file": "portrait.json",
+                               "slots": {"image": id}});
+            call(nektar, "POST", "/apps/runs", Some(asked), &headers).await
+        }
+    };
+    let unknown = run("0".repeat(64), vec![("Authorization", auth.clone())]).await;
+    assert_eq!(unknown.status, 400);
+    assert!(
+        unknown.text().contains("Nektar has no picture")
+            && unknown.text().contains("Send it to /apps/pictures again"),
+        "{}",
+        unknown.text()
+    );
+    let id = send_picture(&nektar, &auth, &png_picture()).await.json()["picture"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let other = bearer(&nektar, "Other", &["portraits"]).await;
+    let theirs = run(id.clone(), vec![("Authorization", other)]).await;
+    assert_eq!(theirs.status, 400, "{}", theirs.text());
+    assert!(theirs.text().contains("Nektar has no picture"));
+    assert_eq!(
+        run(id, me.iter().map(|(k, v)| (*k, (*v).to_owned())).collect())
+            .await
+            .status,
+        200
+    );
+
+    // the largest picture is a setting
+    let saved = call(
+        &nektar,
+        "PUT",
+        "/store/settings",
+        Some(json!({"appPictureMegabytes": 1})),
+        &PAGE,
+    )
+    .await;
+    assert!(saved.status < 300, "{}", saved.text());
+    let mut large = png_picture();
+    large.resize(1024 * 1024 + 1, 0);
+    let refused = send_picture(&nektar, &auth, &large).await;
+    assert_eq!(refused.status, 413);
+    assert!(
+        refused.text().contains("larger than 1 MB"),
+        "{}",
+        refused.text()
+    );
 }
 
 #[tokio::test]

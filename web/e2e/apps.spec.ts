@@ -29,7 +29,7 @@ test('an app is made in Settings, its key shown once, and a skill offered to it'
 
   // the key opens /apps, and names its app
   const asked = await fetch(`${app}/apps`, { headers: { Authorization: `Bearer ${key}` } })
-  expect(await asked.json()).toEqual({ version: 2, app: 'Loom' })
+  expect(await asked.json()).toEqual({ version: 3, app: 'Loom' })
   const refused = await fetch(`${app}/apps`)
   expect(refused.status).toBe(401)
 
@@ -61,4 +61,26 @@ test('an app is made in Settings, its key shown once, and a skill offered to it'
   expect((await fetch(`${app}/apps`, { headers: { Authorization: `Bearer ${key}` } })).status).toBe(
     401,
   )
+})
+
+test('the pictures apps send are kept as long, and as large, as Settings say', async ({
+  page,
+  app,
+}) => {
+  await page.goto(`${app}/#settings/apps`)
+  const drawer = page.getByRole('dialog', { name: 'Apps' })
+  const kept = drawer.getByLabel(/Kept for/)
+  await expect(kept).toHaveValue('60')
+  await kept.fill('2')
+  await kept.press('Tab')
+  // within its bounds
+  await expect(kept).toHaveValue('5')
+  await drawer.getByLabel(/Largest picture/).fill('32')
+  await drawer.getByLabel(/Largest picture/).press('Tab')
+  await expect
+    .poll(async () => {
+      const saved = await (await storeRequest(app, '/settings')).json()
+      return [saved.appPictureMinutes, saved.appPictureMegabytes]
+    })
+    .toEqual([5, 32])
 })

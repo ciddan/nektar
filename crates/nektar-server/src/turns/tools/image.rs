@@ -622,13 +622,14 @@ async fn fill_workflow(
 }
 
 /// A skill's workflow filled in with the values an app gives its slots (see [`crate::apps`]), as
-/// [`fill_workflow`] fills one for the model. An app gives no pictures: a slot that takes one is
-/// left out, and its node bypassed.
+/// [`fill_workflow`] fills one for the model. A picture slot takes a picture `caller` sent to
+/// `/apps/pictures`, by its id (see [`crate::app_pictures`]); one left out is bypassed.
 pub(crate) async fn fill_for_app(
     app: &Arc<App>,
     base: &str,
     carried: &UsedFile,
     values: &serde_json::Map<String, Value>,
+    caller: &str,
 ) -> Result<comfy::Filled, String> {
     let bytes = file_bytes(app, carried).await?;
     let workflow = Workflow::read(&bytes)?;
@@ -637,14 +638,48 @@ pub(crate) async fn fill_for_app(
         app.comfy.forget(base);
         (info, kinds) = slot_kinds(app, base, &workflow, carried, values).await?;
     }
-    let pictures = workflow.picture_slots(&kinds);
-    if let Some(given) = pictures.iter().find(|slot| values.contains_key(**slot)) {
-        return Err(format!(
-            "The slot {given} takes a picture, which an app can't give yet: leave it out."
-        ));
+    // each picture the app gives a slot, by the id it was sent as, put in ComfyUI's input folder
+    // first; each it doesn't, bypassed
+    let mut values = values.clone();
+    let mut ids = Vec::new();
+    let mut left = Vec::new();
+    let limits = crate::app_pictures::Limits::now(app).await;
+    for slot in workflow.picture_slots(&kinds) {
+        let given = values
+            .get(slot)
+            .filter(|v| !v.is_null() && v.as_str() != Some(""));
+        let Some(given) = given else {
+            values.remove(slot);
+            left.push(slot);
+            continue;
+        };
+        let Some(id) = given.as_str().map(|id| id.trim().to_owned()) else {
+            return Err(format!(
+                "The slot {slot} takes a picture by the id POST /apps/pictures answered for it."
+            ));
+        };
+        let Some(picture) = app.app_pictures.take(caller, &id, limits.keep).await else {
+            return Err(format!(
+                "The slot {slot}: Nektar has no picture {id}. Send it to /apps/pictures again: a \
+                 picture is kept {} minutes after it was last sent or used.",
+                limits.keep.as_secs() / 60
+            ));
+        };
+        let extension = crate::app_pictures::extension(picture.mime);
+        let name = format!("{}.{extension}", &id[..16.min(id.len())]);
+        let uploaded = app
+            .comfy
+            .upload(base, &name, picture.mime, picture.bytes)
+            .await?;
+        values.insert(slot.to_owned(), json!(uploaded));
+        ids.push((slot.to_owned(), id));
     }
-    let mut filled = workflow.fill(&kinds, values)?;
-    workflow.leave_out(&mut filled.graph, &pictures, &info)?;
+    let mut filled = workflow.fill(&kinds, &values)?;
+    workflow.leave_out(&mut filled.graph, &left, &info)?;
+    // the values set name a picture as the app gave it, not as ComfyUI does
+    for (slot, id) in ids {
+        filled.set.insert(slot, json!(id));
+    }
     Ok(filled)
 }
 

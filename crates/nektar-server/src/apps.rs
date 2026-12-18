@@ -5,12 +5,17 @@
 //! follows only its own runs. They are written down in `docs/apps.md`, and a change an app would
 //! notice raises [`VERSION`].
 //!
-//! - `GET /apps`: `{"version": 2, "app": "<its name>"}`.
+//! - `GET /apps`: `{"version": 3, "app": "<its name>"}`.
 //! - `GET /apps/workflows`: the workflows of the skills offered to the app, with their slots and
 //!   what each takes as ComfyUI says; a workflow that can't run, with why.
+//! - `GET /apps/loras`: the LoRAs LoraManager knows, those the user excludes left out, each with
+//!   its title, base model, folder, trigger words, tags and usage tips.
+//! - `POST /apps/pictures`: a picture's bytes, kept for a picture slot to take by the id it
+//!   answers (see [`crate::app_pictures`]).
 //! - `POST /apps/runs {"skill", "file", "slots"}`: fills the workflow and queues it in ComfyUI.
-//!   `skill` is a skill's name or id. Answers `{"run", "slots"}`: the run's id, and the values
-//!   set, the seeds Nektar picked among them.
+//!   `skill` is a skill's name or id; a picture slot takes the id of a picture the app sent.
+//!   Answers `{"run", "slots"}`: the run's id, and the values set, the seeds Nektar picked among
+//!   them.
 //! - `GET /apps/runs/{run}/events`: server-sent events, from where the run is now until it ends:
 //!   `{"state": "queued", "ahead"}`, `{"state": "running", "node", "steps"}`, `{"preview"}` (a
 //!   data URL), and last `{"state": "done", "pictures"}`, `{"state": "failed", "error"}` or
@@ -27,7 +32,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::{Body, Bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -37,6 +42,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
 use crate::App;
+use crate::app_pictures::Limits;
 use crate::comfy::{self, JobState, Kind, Workflow};
 use crate::guards::CallerApp;
 use crate::json::{error, reply};
@@ -45,7 +51,7 @@ use crate::turns::request::UsedSkill;
 use crate::turns::tools::image::{IMAGE_LIMIT, fill_for_app, next_progress, previews_from};
 
 /// The version of the routes here: raised when one changes in a way an app would notice.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// How long a run is kept after it ends, for its pictures to be fetched.
 pub const KEPT: Duration = Duration::from_secs(10 * 60);
 /// The largest request to start a run.
@@ -55,6 +61,8 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
     Router::new()
         .route("/", get(version))
         .route("/workflows", get(workflows))
+        .route("/loras", get(loras))
+        .route("/pictures", post(put_picture))
         .route("/runs", post(start))
         .route("/runs/{run}/events", get(events))
         .route("/runs/{run}/pictures/{n}", get(picture))
@@ -224,13 +232,20 @@ fn slots(bytes: &[u8], info: Result<&Value, &str>) -> Result<Value, String> {
     let slots = workflow.slots.iter().enumerate().map(|(n, slot)| {
         let mut entry = json!({"name": slot.name, "default": slot.default});
         if let Some(kind) = kinds.as_ref().and_then(|kinds| kinds.get(n)) {
-            entry["takes"] = json!(comfy::kind_text(kind));
+            entry["takes"] = json!(match kind {
+                Kind::Picture => PICTURE_TAKES.to_owned(),
+                kind => comfy::kind_text(kind),
+            });
             entry["kind"] = kind_json(kind);
         }
         entry
     });
     Ok(Value::Array(slots.collect()))
 }
+
+/// What a picture slot takes from an app, in words.
+const PICTURE_TAKES: &str = "a picture, by the id POST /apps/pictures answered for it; left out, \
+    its node is bypassed";
 
 /// What a slot takes, for a program: its kind, and its bounds or choices.
 fn kind_json(kind: &Kind) -> Value {
@@ -245,15 +260,84 @@ fn kind_json(kind: &Kind) -> Value {
     }
 }
 
+/// `GET /apps/loras`.
+async fn loras(State(app): State<Arc<App>>) -> Response {
+    let Some(base) = app.comfy_address() else {
+        return error(
+            StatusCode::CONFLICT,
+            "ComfyUI's address isn't set in Nektar's Settings.",
+        );
+    };
+    let loras = match app.comfy.loras(&base).await {
+        Ok(loras) => loras,
+        Err(why) => return error(StatusCode::BAD_GATEWAY, why),
+    };
+    let listed: Vec<Value> = loras
+        .iter()
+        .filter(|lora| !lora.excluded)
+        .map(|lora| {
+            json!({"name": lora.name, "title": lora.title, "base_model": lora.base_model,
+                   "folder": lora.folder, "trigger_words": lora.trigger_words,
+                   "tags": lora.tags, "usage_tips": lora.usage_tips})
+        })
+        .collect();
+    reply(StatusCode::OK, json!({"loras": listed}))
+}
+
+/// `POST /apps/pictures`: keeps the picture the body is, and answers its id and when it goes,
+/// unless it is used or sent again first.
+async fn put_picture(
+    State(app): State<Arc<App>>,
+    Extension(caller): Extension<CallerApp>,
+    headers: axum::http::HeaderMap,
+    body: Body,
+) -> Response {
+    let limits = Limits::now(&app).await;
+    let too_large = || {
+        error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!(
+                "The picture is larger than {} MB, the most Nektar takes (Settings → Apps).",
+                limits.most_bytes / (1024 * 1024)
+            ),
+        )
+    };
+    let said = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+    if said.is_some_and(|length| length > limits.most_bytes) {
+        return too_large();
+    }
+    let most = usize::try_from(limits.most_bytes).unwrap_or(usize::MAX);
+    let Ok(bytes) = to_bytes(body, most).await else {
+        return too_large();
+    };
+    if bytes.is_empty() {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "Send the picture's bytes as the body.",
+        );
+    }
+    match app.app_pictures.keep(&caller.id, bytes.to_vec()).await {
+        Ok(id) => {
+            let keep = i64::try_from(limits.keep.as_millis()).unwrap_or(i64::MAX);
+            let expires = app.clock.now_ms().saturating_add(keep);
+            reply(StatusCode::OK, json!({"picture": id, "expires": expires}))
+        }
+        Err(why) => error(StatusCode::BAD_REQUEST, why),
+    }
+}
+
 /// `POST /apps/runs`.
 async fn start(
     State(app): State<Arc<App>>,
     Extension(caller): Extension<CallerApp>,
-    body: Bytes,
+    body: Body,
 ) -> Response {
-    if body.len() > MAX_BODY {
+    let Ok(body) = to_bytes(body, MAX_BODY).await else {
         return error(StatusCode::PAYLOAD_TOO_LARGE, "request too large");
-    }
+    };
     let Ok(Value::Object(asked)) = serde_json::from_slice::<Value>(&body) else {
         return error(
             StatusCode::BAD_REQUEST,
@@ -293,7 +377,7 @@ async fn start(
             format!("The skill \"{}\" carries no file \"{file}\".", used.name),
         );
     };
-    let filled = match fill_for_app(&app, &base, carried, &values).await {
+    let filled = match fill_for_app(&app, &base, carried, &values, &caller.id).await {
         Ok(filled) => filled,
         Err(why) => return error(StatusCode::BAD_REQUEST, why),
     };

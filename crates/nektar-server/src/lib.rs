@@ -9,6 +9,7 @@
 //! It listens on loopback only. Adapted from colibri's `ui/server.py`
 //! (<https://github.com/JustVugg/colibri>, Apache-2.0), by way of nektar's Python server.
 
+mod app_pictures;
 mod apps;
 mod catalog;
 mod chat;
@@ -461,6 +462,8 @@ pub struct App {
     jobs: turns::jobs::Jobs,
     /// workflows other apps run (see [`apps`])
     app_runs: apps::Runs,
+    /// pictures other apps give those workflows
+    app_pictures: app_pictures::AppPictures,
     /// where the chat's model runs code
     sandbox: Arc<sandbox::Sandbox>,
     /// the git repositories cloned for that code, each conversation's
@@ -699,6 +702,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
         turns: turns::Turns::default(),
         jobs: turns::jobs::Jobs::default(),
         app_runs: apps::Runs::default(),
+        app_pictures: app_pictures::AppPictures::new(config.data_dir.join("app-pictures")),
         sandbox: Arc::new(sandbox::Sandbox::new(
             config.podman.clone(),
             config.data_dir.join("sandbox"),
@@ -749,10 +753,12 @@ fn packages(config: &Config) -> packages::Packages {
 }
 
 /// Starts flm serve and llama-server, if nektar is to, and clears away the sandbox's
-/// containers and the clones and installs half made that a run before this one left, and the
-/// chats whose days in the bin are up: each in its own time, while the server answers.
+/// containers and the clones and installs half made that a run before this one left, the chats
+/// whose days in the bin are up, and the pictures apps gave that were kept long enough: each in
+/// its own time, while the server answers.
 fn start_at_launch(app: &Arc<App>) {
     chat_bin::watch(app);
+    app_pictures::watch(app);
     let starting = app.clone();
     tokio::spawn(async move { starting.flm_serve.start_at_launch(&starting.library).await });
     let starting = app.clone();
