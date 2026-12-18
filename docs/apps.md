@@ -35,11 +35,12 @@ isn't there, 409 when ComfyUI's address isn't set, 502 when ComfyUI refuses the 
 
 ## The version
 
-`GET /apps` answers `{"version": 3, "app": "Loom"}`: the version, and the name of the app whose
+`GET /apps` answers `{"version": 4, "app": "Loom"}`: the version, and the name of the app whose
 key the request brought, which also tells an app its key works. An app checks it before anything
 else, and says which version it needs when it gets another.
 
-Version 3 (December 2026) adds the LoRA list and pictures an app sends for a workflow's picture
+Version 4 (December 2026) gives each workflow the base models its LoRAs are for. Version 3
+(December 2026) adds the LoRA list and pictures an app sends for a workflow's picture
 slot. Version 2 asked every request for an app's key, and showed an app only the skills offered
 to it. Version 1 asked for none.
 
@@ -60,7 +61,8 @@ does. A skill that is both is the app's alone.
   ```json
   {"comfyui": true, "workflows": [
     {"skill": "Krea 2 pictures", "skill_id": "...", "manual": false, "file": "krea2.json",
-     "slots": [{"name": "prompt", "default": "", "takes": "text", "kind": {"type": "text"}}]}
+     "slots": [{"name": "prompt", "default": "", "takes": "text", "kind": {"type": "text"}}],
+     "base_models": ["Krea 2"]}
   ]}
   ```
 
@@ -69,6 +71,11 @@ does. A skill that is both is the app's alone.
   `{"type": "picture"}`, and `takes` says the same in words. Without ComfyUI (`"comfyui":
   false`), the slots have their names and defaults only. A workflow that can't run has an
   `error` in place of its slots.
+
+  `base_models` are those its LoRAs are for, as `find_loras` tells them (see
+  [LoRAs](skills.md#loras)): the file description's "Base model:" lines, else the base models
+  of the LoRAs its slots of LoRAs name, as LoraManager knows them. It's empty when Nektar can't
+  tell; an app then has nothing to tell its LoRAs apart by.
 
 - `POST /apps/runs {"skill", "file", "slots"}`: `skill` is the skill's name (case aside) or id,
   `file` the workflow's name in it, and `slots` the values to set; a slot left out keeps the

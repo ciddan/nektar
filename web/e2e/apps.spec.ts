@@ -29,7 +29,7 @@ test('an app is made in Settings, its key shown once, and a skill offered to it'
 
   // the key opens /apps, and names its app
   const asked = await fetch(`${app}/apps`, { headers: { Authorization: `Bearer ${key}` } })
-  expect(await asked.json()).toEqual({ version: 3, app: 'Loom' })
+  expect(await asked.json()).toEqual({ version: 4, app: 'Loom' })
   const refused = await fetch(`${app}/apps`)
   expect(refused.status).toBe(401)
 

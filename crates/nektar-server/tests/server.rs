@@ -11275,7 +11275,7 @@ async fn an_app_learns_the_version_and_the_workflows_the_skills_carry() {
     let me = [("Authorization", auth.as_str())];
     let version = call(&nektar, "GET", "/apps", None, &me).await;
     assert_eq!(version.status, 200);
-    assert_eq!(version.json(), json!({"version": 3, "app": "Loom"}));
+    assert_eq!(version.json(), json!({"version": 4, "app": "Loom"}));
 
     let listed = call(&nektar, "GET", "/apps/workflows", None, &me).await;
     assert_eq!(listed.status, 200);
@@ -11286,7 +11286,40 @@ async fn an_app_learns_the_version_and_the_workflows_the_skills_carry() {
             "file": "portrait.json",
             "slots": [{"name": "prompt", "default": "a cat", "takes": "text",
                        "kind": {"type": "text"}}],
+            "base_models": [],
         }]})
+    );
+}
+
+#[tokio::test]
+async fn an_app_learns_the_base_models_a_workflow_s_loras_are_for() {
+    // from the LoRAs its list names, as LoraManager knows them
+    let (nektar, comfy) =
+        nektar_with_workflow_of(lora_workflow(&["FieldHush_SoloLoRA_Kr2v1"])).await;
+    comfy.state.lock().unwrap().loras = Some(lora_manager_list());
+    let auth = bearer(&nektar, "Loom", &["portraits"]).await;
+    let me = [("Authorization", auth.as_str())];
+    let listed = call(&nektar, "GET", "/apps/workflows", None, &me)
+        .await
+        .json();
+    assert_eq!(
+        listed["workflows"][0]["base_models"],
+        json!(["Krea 2"]),
+        "{listed}"
+    );
+
+    // from its description, which wins, with no list of LoRAs at all and no LoraManager
+    let described = "The portrait workflow.\nBase model: ZImageTurbo";
+    let (nektar, _comfy) = nektar_with_workflow_described(small_workflow(), described).await;
+    let auth = bearer(&nektar, "Loom", &["portraits"]).await;
+    let me = [("Authorization", auth.as_str())];
+    let listed = call(&nektar, "GET", "/apps/workflows", None, &me)
+        .await
+        .json();
+    assert_eq!(
+        listed["workflows"][0]["base_models"],
+        json!(["ZImageTurbo"]),
+        "{listed}"
     );
 }
 
@@ -11441,7 +11474,7 @@ async fn an_app_s_key_is_asked_for_by_apps_always_and_by_the_api_from_elsewhere(
     let auth = bearer(&nektar, "Loom", &[]).await;
     let key = [("Authorization", auth.as_str())];
     let version = call(&nektar, "GET", "/apps", None, &key).await;
-    assert_eq!(version.json(), json!({"version": 3, "app": "Loom"}));
+    assert_eq!(version.json(), json!({"version": 4, "app": "Loom"}));
     let refused = call(
         &nektar,
         "GET",

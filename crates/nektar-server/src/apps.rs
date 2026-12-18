@@ -5,9 +5,10 @@
 //! follows only its own runs. They are written down in `docs/apps.md`, and a change an app would
 //! notice raises [`VERSION`].
 //!
-//! - `GET /apps`: `{"version": 3, "app": "<its name>"}`.
+//! - `GET /apps`: `{"version": 4, "app": "<its name>"}`.
 //! - `GET /apps/workflows`: the workflows of the skills offered to the app, with their slots and
-//!   what each takes as ComfyUI says; a workflow that can't run, with why.
+//!   what each takes as ComfyUI says, and the base models their LoRAs are for, as `find_loras`
+//!   tells them; a workflow that can't run, with why.
 //! - `GET /apps/loras`: the LoRAs LoraManager knows, those the user excludes left out, each with
 //!   its title, base model, folder, trigger words, tags and usage tips.
 //! - `POST /apps/pictures`: a picture's bytes, kept for a picture slot to take by the id it
@@ -51,7 +52,7 @@ use crate::turns::request::UsedSkill;
 use crate::turns::tools::image::{IMAGE_LIMIT, fill_for_app, next_progress, previews_from};
 
 /// The version of the routes here: raised when one changes in a way an app would notice.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 /// How long a run is kept after it ends, for its pictures to be fetched.
 pub const KEPT: Duration = Duration::from_secs(10 * 60);
 /// The largest request to start a run.
@@ -193,6 +194,12 @@ async fn workflows(
         Some(base) => app.comfy.object_info(base).await,
         None => Err("ComfyUI's address isn't set in Settings".to_owned()),
     };
+    // LoraManager's list, for the base models of the LoRAs a workflow's lists name
+    let library = match &base {
+        Some(base) if info.is_ok() => app.comfy.loras(base).await.ok(),
+        _ => None,
+    };
+    let library = library.as_deref().map_or(&[][..], Vec::as_slice);
     let mut listed = Vec::new();
     for skill in &skills {
         for file in &skill.files {
@@ -209,7 +216,11 @@ async fn workflows(
             let mut entry = json!({"skill": skill.name, "skill_id": skill.id,
                                    "manual": skill.manual, "file": file.name});
             match recognized.and_then(|_| slots(&bytes, info)) {
-                Ok(slots) => entry["slots"] = slots,
+                Ok(slots) => {
+                    entry["slots"] = slots;
+                    let bases = base_models(&bytes, info, &file.description, library);
+                    entry["base_models"] = json!(bases);
+                }
                 Err(why) => entry["error"] = json!(why),
             }
             listed.push(entry);
@@ -241,6 +252,26 @@ fn slots(bytes: &[u8], info: Result<&Value, &str>) -> Result<Value, String> {
         entry
     });
     Ok(Value::Array(slots.collect()))
+}
+
+/// The base models a workflow's LoRAs are for: its description's "Base model:" lines, else
+/// those of the LoRAs its slots of LoRAs name, as LoraManager's `library` knows them. None when
+/// it says none and has no such slot, or ComfyUI's nodes aren't known.
+fn base_models(
+    bytes: &[u8],
+    info: Result<&Value, &str>,
+    description: &str,
+    library: &[comfy::LoraInfo],
+) -> Vec<String> {
+    let nominated = info
+        .ok()
+        .and_then(|info| {
+            let workflow = Workflow::read(bytes).ok()?;
+            let kinds = workflow.kinds(info).ok()?;
+            workflow.nominated_loras(&kinds)
+        })
+        .unwrap_or_default();
+    comfy::base_models(description, &nominated, library)
 }
 
 /// What a picture slot takes from an app, in words.
