@@ -17,8 +17,9 @@
 //!   set, the model has no settings any more. Answers as `GET`.
 //!
 //! The runners name the fields alike, except llama-server, whose `repeat_penalty` is the others'
-//! `repetition_penalty`. A remote API that refuses one is asked again without it (see
-//! [`crate::remote`]).
+//! `repetition_penalty`. A request may give the penalty by either name: it goes on by the name
+//! its runner reads, and is the request's own, so the model's isn't added beside it. A remote API
+//! that refuses one is asked again without it (see [`crate::remote`]).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -83,12 +84,16 @@ impl Sampling {
     }
 
     /// Puts the settings into a chat request for `runner`'s model, in the names it reads, where
-    /// the request doesn't set them itself.
+    /// the request doesn't set them itself. A penalty the request gives by the other name is
+    /// renamed first.
     pub fn fill(&self, request: &mut Map<String, Value>, runner: Runner) {
-        let penalty = match runner {
-            Runner::Llama => "repeat_penalty",
-            Runner::Flm | Runner::Remote => "repetition_penalty",
+        let (penalty, other) = match runner {
+            Runner::Llama => ("repeat_penalty", "repetition_penalty"),
+            Runner::Flm | Runner::Remote => ("repetition_penalty", "repeat_penalty"),
         };
+        if let Some(asked) = request.remove(other) {
+            request.entry(penalty).or_insert(asked);
+        }
         let fields = [
             ("temperature", self.temperature.map(Value::from)),
             ("top_k", self.top_k.map(Value::from)),
@@ -223,6 +228,31 @@ mod tests {
         let mut request = Map::new();
         gemma().fill(&mut request, Runner::Remote);
         assert_eq!(request["repetition_penalty"], 1.1);
+    }
+
+    #[test]
+    fn a_request_s_penalty_by_either_name_is_its_own_in_the_runner_s_name() {
+        // the other runners' name, to llama-server: renamed, and the model's isn't added
+        let mut request = Map::new();
+        request.insert("repetition_penalty".into(), json!(1.3));
+        gemma().fill(&mut request, Runner::Llama);
+        assert_eq!(request["repeat_penalty"], 1.3);
+        assert!(!request.contains_key("repetition_penalty"));
+        // llama-server's name, to FLM or an API: the same the other way
+        for runner in [Runner::Flm, Runner::Remote] {
+            let mut request = Map::new();
+            request.insert("repeat_penalty".into(), json!(1.3));
+            gemma().fill(&mut request, runner);
+            assert_eq!(request["repetition_penalty"], 1.3);
+            assert!(!request.contains_key("repeat_penalty"));
+        }
+        // both: the runner's own name wins
+        let mut request = Map::new();
+        request.insert("repeat_penalty".into(), json!(1.2));
+        request.insert("repetition_penalty".into(), json!(1.3));
+        gemma().fill(&mut request, Runner::Llama);
+        assert_eq!(request["repeat_penalty"], 1.2);
+        assert!(!request.contains_key("repetition_penalty"));
     }
 
     #[test]
