@@ -13,12 +13,14 @@
     SUGGEST_STEERING,
     type Prompt,
   } from '../lib/prompts.svelte'
+  import { PROMPT_SLOTS, insertSlot, slotText, unknownSlots } from '../lib/prompt-slots'
   import { nf } from '../lib/util'
 
   let selectedId = $state(findPrompt(store.cur?.promptId)?.id ?? prompts.items[0]?.id)
   let query = $state('')
   let pending = $state<Prompt | null>(null)
   let nameInput = $state<HTMLInputElement>()
+  let promptBox = $state<HTMLTextAreaElement>()
   let deleteDialog: HTMLDialogElement
 
   const selected = $derived(findPrompt(selectedId))
@@ -29,6 +31,19 @@
     )
   })
   const tokens = $derived(Math.ceil((selected?.text.trim().length ?? 0) / 4))
+  /** names in braces that aren't slots, which go to the model as written */
+  const unknown = $derived(unknownSlots(selected?.text ?? ''))
+
+  /** Puts slot `name` where the caret is in the prompt, or in place of what is selected. */
+  async function addSlot(p: Prompt, name: string) {
+    const box = promptBox
+    const [start, end] = box ? [box.selectionStart, box.selectionEnd] : [p.text.length, p.text.length]
+    const { text, caret } = insertSlot(p.text, start, end, name)
+    editPrompt(p, 'text', text)
+    await tick()
+    box?.focus()
+    box?.setSelectionRange(caret, caret)
+  }
 
   async function add(copy?: Prompt) {
     selectedId = createPrompt(copy)
@@ -94,8 +109,20 @@
             </label>
             <label class="field">
               <span>System prompt</span>
-              <textarea class="area" rows="12" placeholder="Give the model instructions for this chat…" value={p.text} oninput={(e) => editPrompt(p, 'text', e.currentTarget.value)}></textarea>
+              <textarea class="area" rows="12" placeholder="Give the model instructions for this chat…" value={p.text} bind:this={promptBox} oninput={(e) => editPrompt(p, 'text', e.currentTarget.value)}></textarea>
             </label>
+            <div class="slots" role="group" aria-label="Slots">
+              <span class="sub" title="Filled in as each reply starts">Insert</span>
+              {#each PROMPT_SLOTS as slot (slot.name)}
+                <button class="slot" title={slot.says} onclick={() => addSlot(p, slot.name)}>{slotText(slot.name)}</button>
+              {/each}
+            </div>
+            {#if unknown.length}
+              <p class="notice slots__unknown" role="status">
+                {unknown.map(slotText).join(', ')}
+                {unknown.length === 1 ? "isn't a slot, so it's" : "aren't slots, so they're"} sent as written.
+              </p>
+            {/if}
             <p class="sub library-editor__count" title="Estimated at four characters per token">~{nf(tokens)} tokens</p>
             <label class="check">
               <input type="checkbox" checked={p.suggest} onchange={(e) => editPrompt(p, 'suggest', e.currentTarget.checked)} />
@@ -134,6 +161,33 @@
 </dialog>
 
 <style>
+  .slots {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .slots .sub {
+    margin-right: 2px;
+    font-size: 12px;
+  }
+  .slot {
+    padding: 2px 8px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--surface);
+    color: var(--ink-soft);
+    font: 12px var(--mono);
+    cursor: pointer;
+  }
+  .slot:hover {
+    background: var(--surface-2);
+    color: var(--ink);
+  }
+  .slots__unknown {
+    margin: 0;
+    font-size: 13px;
+  }
   .check {
     display: flex;
     gap: 10px;

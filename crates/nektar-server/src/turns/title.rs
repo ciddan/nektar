@@ -20,6 +20,8 @@ pub(super) struct Naming<'a> {
     /// its title when the question was sent: a name the user gives meanwhile stays
     pub(super) given: &'a str,
     pub(super) model: &'a str,
+    /// the conversation's system prompt, as the turn sent it: its slots filled in
+    pub(super) prompt: &'a str,
     pub(super) question: &'a Message,
     pub(super) reply: &'a Message,
 }
@@ -36,20 +38,16 @@ pub(super) async fn name_conversation(
         conversation,
         given,
         model,
+        prompt,
         question,
         reply,
     } = naming;
     let id = conversation.to_owned();
-    let (count, prompt, named) = app
+    let (count, named) = app
         .store
         .run(move |store| {
             let (entry, _) = store.conversation(&id)?;
-            let prompt = match entry.prompt_id {
-                Some(prompt) => store.prompts()?.into_iter().find(|p| p.id == prompt),
-                None => None,
-            };
-            let named = entry.title;
-            Ok::<_, crate::store::Error>((store.message_count(&id)?, prompt.map(|p| p.text), named))
+            Ok::<_, crate::store::Error>((store.message_count(&id)?, entry.title))
         })
         .await
         .ok()?;
@@ -61,11 +59,7 @@ pub(super) async fn name_conversation(
         api_message(reply, false, &InPaths::new(), &Sizes::new(), false),
         json!({"role": "user", "content": TITLE}),
     ];
-    let system = system_text(
-        &prompt.unwrap_or_default(),
-        std::slice::from_ref(question),
-        0,
-    );
+    let system = system_text(prompt, std::slice::from_ref(question), 0);
     let body = json!({
         "model": model,
         "messages": with_system_prompt(messages, &system),

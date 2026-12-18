@@ -132,13 +132,12 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
             conversation: &reply.conversation,
             given: &given,
             model: &summarize.model,
+            prompt: &summarize.prompt,
             question: &branch[0],
             reply: &reply.message,
         };
-        if let Some(title) = title::name_conversation(&app, &mut stop, named)
-            .await
-            .as_deref()
-        {
+        let title = title::name_conversation(&app, &mut stop, named).await;
+        if let Some(title) = title.as_deref() {
             turn.emit(TurnEvent::Title { title });
         }
     }

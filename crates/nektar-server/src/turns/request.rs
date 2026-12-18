@@ -1772,16 +1772,21 @@ pub fn today() -> String {
         "November",
         "December",
     ];
+    let tm = local_time();
+    let day = DAYS[tm.tm_wday.clamp(0, 6) as usize];
+    let month = MONTHS[tm.tm_mon.clamp(0, 11) as usize];
+    format!("{day}, {month} {}, {}", tm.tm_mday, tm.tm_year + 1900)
+}
+
+/// Now, in this machine's time zone.
+pub fn local_time() -> libc::tm {
     // SAFETY: localtime_r writes the broken-down time into `tm`, which it is given.
-    let tm = unsafe {
+    unsafe {
         let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&now, &mut tm);
         tm
-    };
-    let day = DAYS[tm.tm_wday.clamp(0, 6) as usize];
-    let month = MONTHS[tm.tm_mon.clamp(0, 11) as usize];
-    format!("{day}, {month} {}, {}", tm.tm_mday, tm.tm_year + 1900)
+    }
 }
 
 /// A skill as the reply records it.

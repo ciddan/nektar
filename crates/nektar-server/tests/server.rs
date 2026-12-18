@@ -10572,6 +10572,64 @@ async fn a_prompt_that_asks_for_them_has_the_model_suggest_replies_after_each_re
     );
 }
 
+#[tokio::test]
+async fn a_prompt_s_slots_are_filled_in_for_each_turn_and_its_title() {
+    let nektar = nektar().await;
+    let put = |path: &'static str, body: Value| call(&nektar, "PUT", path, Some(body), &PAGE);
+    put("/store/projects/garden", json!({"name": "Garden"})).await;
+    put(
+        "/store/projects/beds",
+        json!({"name": "Beds", "parent": "garden"}),
+    )
+    .await;
+    let text = "{{current_date_iso}}|{{ model }}|{{chat_title}}|{{project}}|{{user}}|{{tools}}";
+    let prompt = json!({"name": "Slots", "text": text, "updated": 5});
+    put("/store/prompts/slots", prompt).await;
+
+    let mut start = turn_request(
+        "chat",
+        question("q1", None, "Hi"),
+        "r1",
+        json!({"model": "qwen3:0.6b", "web": true}),
+    );
+    start["conversation"]["promptId"] = json!("slots");
+    start["conversation"]["projectId"] = json!("beds");
+    whole_turn(&nektar, start).await;
+    let requests = nektar.flm.requests();
+    let turn = requests
+        .iter()
+        .find(|r| r["messages"].as_array().unwrap().last().unwrap()["content"] == "Hi")
+        .unwrap();
+    // the prompt, then what the tools say
+    let sent = turn["messages"][0]["content"].as_str().unwrap();
+    let (system, _) = sent.split_once("\n\n").unwrap();
+    let parts: Vec<&str> = system.split('|').collect();
+    // the date as 2026-12-18
+    let date: Vec<&str> = parts[0].split('-').collect();
+    let lengths: Vec<usize> = date.iter().map(|d| d.len()).collect();
+    assert_eq!(lengths, [4, 2, 2], "{system}");
+    assert!(
+        parts[0].chars().all(|c| c.is_ascii_digit() || c == '-'),
+        "{system}"
+    );
+    // a slot of another name is sent as written; the tools are what Settings give a turn
+    assert_eq!(
+        &parts[1..5],
+        ["qwen3:0.6b", "Turns", "Garden / Beds", "{{user}}"],
+        "{system}"
+    );
+    assert_eq!(parts[5], "web search", "{system}");
+    // the title is asked for with the prompt as the turn sent it
+    let named = nektar.flm.last().unwrap();
+    assert!(
+        named["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("Write a title")
+    );
+    assert_eq!(named["messages"][0]["content"], system);
+}
+
 /// qwen3:0.6b's context, in tokens, as the model list has it.
 async fn qwen_context(nektar: &Nektar) -> u64 {
     let models = call(nektar, "GET", "/v1/models", None, &[]).await.json();

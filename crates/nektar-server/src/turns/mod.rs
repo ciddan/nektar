@@ -29,6 +29,7 @@ mod reply;
 pub mod request;
 mod room;
 mod run;
+mod slots;
 pub(crate) mod steps;
 mod suggest;
 mod summary;
@@ -59,6 +60,7 @@ use crate::reasoning::{Effort, chat_level};
 use crate::store::{Conversation, Error, Message, Prompt, Role, Skill, Store, now_ms};
 use crate::store_routes::{check_page, failure};
 pub use events::{End, Phase, TurnEvent};
+use slots::Slots;
 
 /// How long a finished turn's events are kept for a page to catch up with.
 const KEPT_FOR: Duration = Duration::from_secs(10 * 60);
@@ -379,7 +381,12 @@ struct Stored {
     branch: Vec<Message>,
     /// the reply to write, as saved at the start
     reply: Option<Message>,
+    /// the conversation's system prompt, as written: its slots are filled in for the turn
+    /// ([`filled_prompt`])
     prompt: String,
+    /// the conversation's title, and the project it is in, for the prompt's slots
+    title: String,
+    project: Option<String>,
     /// what steers the reply suggestions, when the prompt has the model suggest replies
     suggest: Option<String>,
     skills: Vec<Skill>,
@@ -455,7 +462,7 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
         None => {
             let (pictures, size) = model_facts(&app, &settings.model).await;
             let summarize = summary::Summarize {
-                prompt: stored.prompt,
+                prompt: filled_prompt(&app, &stored, &settings),
                 model: settings.model.clone(),
                 size,
                 pictures,
@@ -498,7 +505,7 @@ async fn reply_setup(
 ) -> run::Setup {
     let (pictures, size) = model_facts(app, &settings.model).await;
     let summarize = summary::Summarize {
-        prompt: stored.prompt,
+        prompt: filled_prompt(app, &stored, &settings),
         model: settings.model.clone(),
         size,
         pictures,
@@ -572,6 +579,7 @@ fn stored_for(
 /// What a turn takes of its conversation as the store or the page has it: its prompt and its
 /// reasoning level.
 pub(super) struct Chat {
+    id: String,
     prompt_id: Option<String>,
     reasoning: Option<Effort>,
 }
@@ -579,6 +587,7 @@ pub(super) struct Chat {
 impl Chat {
     pub(super) fn of(conversation: &Conversation) -> Self {
         Chat {
+            id: conversation.id.clone(),
             prompt_id: conversation.prompt_id.clone(),
             reasoning: conversation.reasoning,
         }
@@ -596,6 +605,7 @@ fn stored_from(
     let prompt = prompt_of(store, chat.prompt_id.as_deref())?;
     let suggest = prompt.as_ref().and_then(suggest::steering);
     let prompt = prompt.map(|p| p.text).unwrap_or_default();
+    let (title, project) = store.conversation_place(&chat.id)?;
     let settings = store.settings()?;
     let reasoning = chat_level(chat.reasoning, &settings);
     // Settings' skills turned off: those that come with Nektar, which can't be deleted
@@ -635,6 +645,8 @@ fn stored_from(
         branch,
         reply,
         prompt,
+        title,
+        project,
         suggest,
         skills,
         chosen,
@@ -877,6 +889,26 @@ async fn failed(app: &Arc<App>, turn: &Turn) {
 /// The text of the system prompt `id` names; empty for none, or one deleted since.
 fn prompt_text(store: &Store, id: Option<&str>) -> Result<String, Error> {
     Ok(prompt_of(store, id)?.map(|p| p.text).unwrap_or_default())
+}
+
+/// The conversation's system prompt with its slots filled in for a turn written by
+/// `settings.model` (slots.rs). The tools it names are those Settings give a turn, whatever this
+/// one offers, so that the prompt, and the runner's cache of it, stay as they are from turn to
+/// turn.
+fn filled_prompt(app: &App, stored: &Stored, settings: &TurnSettings) -> String {
+    if !stored.prompt.contains("{{") {
+        return stored.prompt.clone();
+    }
+    let slots = Slots {
+        model: settings.model.clone(),
+        chat_title: stored.title.clone(),
+        project: stored.project.clone(),
+        web: settings.web,
+        code: stored.advanced && app.sandbox.installed(),
+        pictures: app.comfy_address().is_some(),
+        ..Slots::now()
+    };
+    slots::fill(&stored.prompt, &slots)
 }
 
 /// The system prompt `id`, if there is one of that id.

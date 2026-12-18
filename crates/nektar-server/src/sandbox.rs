@@ -599,6 +599,11 @@ impl Sandbox {
             .is_ok_and(|status| status.success())
     }
 
+    /// Whether Podman is installed, so that code can run once the image is built.
+    pub fn installed(&self) -> bool {
+        self.podman.is_some()
+    }
+
     /// Whether code can run: Podman installed and the image built.
     pub async fn ready(&self) -> bool {
         self.podman.is_some() && self.image_exists().await

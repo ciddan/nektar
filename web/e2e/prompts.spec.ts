@@ -209,3 +209,43 @@ test('a prompt that asks for them has suggested replies shown under the latest r
   await expect(suggested.getByRole('button')).toHaveText(['Thanks'])
   await expect(page.locator('.suggestions')).toHaveCount(1)
 })
+
+test('slots go in where the caret is, and are filled in when the prompt is sent', async ({
+  page,
+  app,
+  flm,
+}) => {
+  await chooseModel(app, TEXT_MODEL)
+  await page.goto(`${app}/#settings/model`)
+  await page.getByRole('link', { name: 'Manage prompts…' }).click()
+  await addPrompt(page, 'Dated', 'Today is . Model: ')
+  const text = page.getByRole('textbox', { name: 'System prompt' })
+  const slots = page.getByRole('group', { name: 'Slots' })
+  await text.focus()
+  await text.press('End')
+  await slots.getByRole('button', { name: '{{model}}' }).click()
+  await expect(text).toBeFocused()
+  // the caret before the full stop
+  for (let k = 0; k < '. Model: {{model}}'.length; k++) await text.press('ArrowLeft')
+  await slots.getByRole('button', { name: '{{current_date}}' }).click()
+  await expect(text).toHaveValue('Today is {{current_date}}. Model: {{model}}')
+  await expect(slots.getByRole('button', { name: '{{timezone}}' })).toHaveAttribute(
+    'title',
+    /time zone/,
+  )
+
+  // a name that isn't a slot goes as written, as the editor says
+  await text.press('End')
+  await text.pressSequentially(' {{user}}')
+  await expect(page.getByRole('status').filter({ hasText: 'sent as written' })).toHaveText(
+    "{{user}} isn't a slot, so it's sent as written.",
+  )
+
+  await rail(page).getByRole('button', { name: 'Chat' }).click()
+  await pick(page, 'Dated')
+  await chat(page, 'What day is it?')
+  const system = flm.last.messages[0].content as string
+  expect(system).toMatch(
+    new RegExp(`^Today is \\w+day, \\w+ \\d{1,2}, \\d{4}\\. Model: ${TEXT_MODEL} \\{\\{user\\}\\}`),
+  )
+})

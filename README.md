@@ -38,6 +38,11 @@ API client, or a phone on your tailnet.
   panel. Earlier replies go back to the model as they were said, without their reasoning,
   whatever its chat template would keep; within a reply, its reasoning goes back with its tool
   calls.
+- **Slots in system prompts**: `{{current_date}}`, `{{current_date_iso}}`, `{{timezone}}`,
+  `{{workspace}}`, `{{tools}}`, `{{model}}`, `{{project}}` and `{{chat_title}}` are filled in
+  as each reply starts; the prompt editor inserts them and says which names aren't slots. There
+  is no slot for the time: it would change the start of every request, and the runner would
+  read the whole chat again at each reply.
 - **Reply suggestions**: a system prompt can have the model suggest what you could send next,
   after each reply it finishes, shown under the latest reply; one chosen goes in the message
   box. The prompt's own text can steer them, else Nektar's asks for 3 to 5. They are asked for

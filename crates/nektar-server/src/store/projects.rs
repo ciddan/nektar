@@ -94,6 +94,40 @@ fn first_place(db: &Connection) -> Result<i64> {
 }
 
 impl Store {
+    /// A conversation's title and the project it is in, as its path from the top ("Work /
+    /// Research"); none outside a project. An empty title for a conversation that isn't there.
+    pub fn conversation_place(&self, id: &str) -> Result<(String, Option<String>)> {
+        let db = self.connect()?;
+        let row = db
+            .query_row(
+                "SELECT title, project_id FROM conversations WHERE id = ?1",
+                [id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+            )
+            .optional()?;
+        let Some((title, mut next)) = row else {
+            return Ok((String::new(), None));
+        };
+        let mut names = Vec::new();
+        while let Some(project) = next.take() {
+            let row = db
+                .query_row(
+                    "SELECT name, parent_id FROM projects WHERE id = ?1",
+                    [&project],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+                )
+                .optional()?;
+            let Some((name, parent)) = row else { break };
+            names.push(name);
+            // (a loop the store never makes ends all the same)
+            if names.len() < 64 {
+                next = parent;
+            }
+        }
+        names.reverse();
+        Ok((title, (!names.is_empty()).then(|| names.join(" / "))))
+    }
+
     /// Every project, in the user's order, with how many conversations each holds directly.
     pub fn projects(&self) -> Result<Vec<Project>> {
         let db = self.connect()?;
