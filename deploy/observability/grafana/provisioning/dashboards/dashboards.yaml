@@ -1,5 +1,5 @@
-# Dashboards are the JSON files in this folder, shown in Grafana's "Nektar" folder. None yet:
-# the Nektar and Loom dashboard waits for both servers' metric names.
+# Dashboards are the JSON files in this folder, shown in Grafana's "Nektar" folder:
+# nektar-loom.json, the Nektar and Loom dashboard.
 apiVersion: 1
 
 providers:

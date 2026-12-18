@@ -115,10 +115,11 @@ The data sources are provisioned in `grafana/provisioning/datasources/`:
 - **Log → trace:** a log line's `trace_id` field has a **View trace** link to Tempo.
 - **Log levels** come from OTel's `severity_number`.
 - **Service graph:** Tempo's metrics-generator writes `traces_service_graph_*` and
-  `traces_spanmetrics_*` into VictoriaMetrics, so Tempo's Service Graph tab draws
-  Loom → Nektar → its upstreams.
+  `traces_spanmetrics_*` into VictoriaMetrics, so Tempo's Service Graph tab draws Loom →
+  Nektar, and "user" → Nektar for Nektar's own page. llama.cpp and ComfyUI send no spans, so
+  they aren't on it.
 - **Metrics → traces** can't use exemplars, since VictoriaMetrics doesn't store them. The
-  dashboard's panels will link to Tempo's search for the same time window instead.
+  dashboard's panels link to Tempo's search for the same time window instead (below).
 
 VictoriaMetrics is set to name OTLP metrics the Prometheus way
 (`-opentelemetry.usePrometheusNaming`): `nektar.turn.duration` in seconds arrives as
@@ -128,4 +129,37 @@ such as `service_name` and `host_name`.
 ## Dashboards
 
 `grafana/provisioning/dashboards/` holds the dashboards as JSON, shown in Grafana's Nektar folder.
-It's empty for now: the Nektar and Loom dashboard waits for both servers' metric names.
+Grafana reads the folder again every minute. The dashboards can't be saved from Grafana: change
+the JSON.
+
+**Nektar and Loom** (`nektar-loom.json`) reads the names listed in the plan's Progress section
+and in Nektar's `docs/observability.md`. Its filters at the top:
+
+- **Service**, **Model** and **App** filter the panels that carry that label. The model and the
+  app filter only Nektar's panels; the logs follow only the service.
+- **Trace filter** is a TraceQL span filter for the Slowest traces table. The metric panels'
+  links set it.
+
+The rows:
+
+- **Overview:** Nektar's requests by route, turns per minute (both servers), the error rate,
+  time to the first token, turn duration, tokens per second and per minute, Loom's queue, its
+  job wait, its jobs and preemptions, Nektar's queued messages and Loom's calls to Nektar.
+- **Models:** loads by reason, load time, the loaded model, and GPU hand-overs with their time.
+- **Pictures:** Nektar's picture runs, ComfyUI's queue wait and run time by workflow, Loom's
+  pictures, failures, and Loom's LoRA picks.
+- **Tools and sandbox:** tool calls and time by tool, sandbox runs and time, limits hit.
+- **Traces:** the slowest traces in the time range that match the trace filter, and the service
+  graph.
+- **Logs:** warnings and errors, then every line, newest first. A line's **View trace** opens
+  its trace.
+
+**Metric → trace.** Click a point or a bar to pin its tooltip. It has two links:
+
+- **Slowest traces for this** opens this dashboard's Slowest traces table, slowest first, for
+  the same time range and filters, with the trace filter set to what the panel shows (a route,
+  a model, a workflow, a tool, a priority).
+- **Search these traces in Explore** opens the same search in Explore, in a new tab.
+
+Quantiles (p50, p95) need two samples of a histogram in their window. The first run after a
+server starts doesn't show in them, though it shows in the counts.
