@@ -17,7 +17,9 @@
 //! - `GET /slots?model=`: a loaded model's two slots, the second with the prompt
 //!   [`FakeLlama::set_cached`] gave it; `POST /slots/{id}?action=save|restore` `{"model",
 //!   "filename"}` write that count to the file in [`FakeLlama::keep_slots_in`]'s folder and read
-//!   it back, and are refused without one, as llama.cpp does without `--slot-save-path`
+//!   it back, and are refused without one, as llama.cpp does without `--slot-save-path`. With
+//!   [`FakeLlama::cache_prompts`], a chat request's prompt becomes the model's cached one, as
+//!   many tokens as its messages have characters
 
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -177,6 +179,8 @@ struct Recorded {
     slot_dir: Option<PathBuf>,
     /// each loaded model's cached prompt, in tokens
     cached: HashMap<String, u64>,
+    /// whether a chat request's prompt becomes its model's cached one
+    cache_prompts: bool,
     /// the slot actions asked for: `{"action", "slot", "model", "filename"}`
     slot_actions: Vec<Value>,
     /// whether a load is written to stderr, as llama.cpp's router logs it
@@ -222,6 +226,7 @@ impl FakeLlama {
             input_counted: Vec::new(),
             slot_dir: None,
             cached: HashMap::new(),
+            cache_prompts: false,
             slot_actions: Vec::new(),
             log_loads: false,
             template_caps: HashMap::new(),
@@ -364,6 +369,12 @@ impl FakeLlama {
     /// How long a streamed reply pauses before each piece.
     pub fn set_reply_pause(&self, pause: Duration) {
         self.state.lock().unwrap().reply_pause = pause;
+    }
+
+    /// From now on, a chat request's prompt becomes its model's cached one: as many tokens as
+    /// its messages have characters.
+    pub fn cache_prompts(&self) {
+        self.state.lock().unwrap().cache_prompts = true;
     }
 
     /// The preset file `GET /models?reload=1` reads again.
@@ -741,6 +752,10 @@ async fn chat(State(state): State<Shared>, body: Bytes) -> Response {
                 state.status.insert(model.clone(), Status::Loaded);
             }
             Some(_) => return refuse("model is not loaded"),
+        }
+        if state.cache_prompts {
+            let tokens = request["messages"].to_string().len() as u64;
+            state.cached.insert(model.clone(), tokens);
         }
     }
     let thinks = request.pointer("/chat_template_kwargs/enable_thinking") != Some(&json!(false));

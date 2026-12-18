@@ -717,7 +717,12 @@ hand_over: boolean,
 /**
  * handing it over, the chat's prompt cache waits on disk meanwhile (see [`crate::runner`])
  */
-keep_cache: boolean, };
+keep_cache: boolean, 
+/**
+ * the cache kept is the chat's among this many of the model's latest requests: the newest
+ * nearly as long as the longest
+ */
+keep_cache_from: number, };
 
 /**
  * llama-server as nektar sees it, for Settings. Only the desktop app, or the server with

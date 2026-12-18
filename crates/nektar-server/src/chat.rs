@@ -41,7 +41,7 @@ use futures_util::stream::{self, BoxStream};
 use futures_util::{Stream, StreamExt};
 use serde_json::{Map, Value, json};
 
-use crate::flm::{Outcome, TurnFacts, UsageSniffer, translate, turn_record};
+use crate::flm::{Measured, Outcome, TurnFacts, UsageSniffer, translate, turn_record};
 use crate::gpu::GpuShare;
 use crate::guards::{has_page_header, is_from_page, not_from_page, own_auth, session_auth};
 use crate::prompt_parts::{self, Prompt, Uncounted};
@@ -370,6 +370,9 @@ impl Call {
             };
             body = with_reasoning(&self.app, self.runner, model, asked, &body).await;
         }
+        if self.runner == Runner::Llama {
+            turn.sent = Some((self.path.clone(), body.clone()));
+        }
         let mut refused = 0;
         loop {
             let sent = upstream
@@ -602,6 +605,9 @@ struct Turn {
     /// what its prompt is made of, the credential to count it with, and with pictures, the
     /// request without them (see [`prompt_parts::without_pictures`])
     prompt: Option<(Prompt, Option<String>, Option<Value>)>,
+    /// a llama.cpp request as it went, by its path: once answered, noted for a hand-over to
+    /// keep its prompt cache (see [`crate::runner::Runners::note_request`])
+    sent: Option<(String, Bytes)>,
 }
 
 impl Turn {
@@ -626,6 +632,7 @@ impl Turn {
             ended: false,
             aside,
             prompt: None,
+            sent: None,
         }
     }
 
@@ -638,6 +645,9 @@ impl Turn {
             return;
         }
         let measured = self.usage.finish();
+        if outcome == Outcome::Completed {
+            self.note_sent(&measured);
+        }
         let facts = TurnFacts {
             model: &self.model,
             runner: self.runner,
@@ -671,6 +681,28 @@ impl Turn {
             _ => None,
         };
         self.app.activity.end(outcome, record, uncounted);
+    }
+}
+
+impl Turn {
+    /// Notes the request as it went to llama-server, with its prompt's length.
+    fn note_sent(&mut self, measured: &Measured) {
+        let (Some((path, body)), Some(model)) = (self.sent.take(), self.model.as_str()) else {
+            return;
+        };
+        let count = |map: &Option<Map<String, Value>>, key: &str| {
+            map.as_ref().and_then(|m| m.get(key)?.as_u64())
+        };
+        let prompt_tokens = count(&measured.usage, "prompt_tokens").or_else(|| {
+            Some(count(&measured.timings, "cache_n")? + count(&measured.timings, "prompt_n")?)
+        });
+        let (Some(prompt_tokens), Ok(body)) = (prompt_tokens, serde_json::from_slice(&body)) else {
+            return;
+        };
+        let keep = self.app.llama_serve.settings().keep_cache_from as usize;
+        self.app
+            .runners
+            .note_request(model, prompt_tokens, &path, body, keep);
     }
 }
 

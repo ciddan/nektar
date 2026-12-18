@@ -6,6 +6,9 @@
   import { IMAGE_RUNS, settings, within } from './settings.svelte'
   import { textOrNull } from './util'
 
+  /** How many latest requests the kept prompt cache is chosen from: the server's default and bounds. */
+  const KEEP_FROM = { default: 16, least: 1, most: 64 }
+
   const router = $derived(llamaServe.status)
   const handOver = $derived(router?.settings.hand_over ?? false)
 
@@ -89,5 +92,29 @@
           : 'For handing the GPU over: side by side, the model keeps its cache on the card.'}</small
       >
     </div>
+    {#if handOver && router.settings.keep_cache}
+      <div class="field">
+        <label for="keep-cache-from">Kept from the latest <small>chat requests</small></label>
+        <input
+          id="keep-cache-from"
+          class="input"
+          type="number"
+          min={KEEP_FROM.least}
+          max={KEEP_FROM.most}
+          value={router.settings.keep_cache_from}
+          disabled={llamaServe.busy}
+          onchange={(e) => {
+            const n = within(e.currentTarget.valueAsNumber, KEEP_FROM)
+            e.currentTarget.value = String(n)
+            void saveLlamaServe({ keep_cache_from: n })
+          }}
+        />
+        <small class="sub"
+          >The chat's follow-up requests push its prompt out of llama-server's slots, so before keeping
+          it Nektar asks again, for one token, the newest of these nearly as long as the longest. More reaches past a
+          burst of short requests.</small
+        >
+      </div>
+    {/if}
   </div>
 {/if}

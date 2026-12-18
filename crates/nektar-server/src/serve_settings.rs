@@ -49,7 +49,7 @@ const MAX_CTX_LEN: u32 = 1 << 20;
 const TABLE: &str = "flm_serve";
 const KEYS: [&str; 5] = ["start", "model", "ctx_len", "power_mode", "extra_args"];
 const LLAMA_TABLE: &str = "llama_server";
-const LLAMA_KEYS: [&str; 9] = [
+const LLAMA_KEYS: [&str; 10] = [
     "start",
     "command",
     "models_dir",
@@ -59,6 +59,7 @@ const LLAMA_KEYS: [&str; 9] = [
     "comfyui",
     "hand_over",
     "keep_cache",
+    "keep_cache_from",
 ];
 const REMOTE_TABLE: &str = "remote_api";
 const REMOTE_KEYS: [&str; 5] = ["url", "name", "models", "context", "pictures"];
@@ -66,6 +67,10 @@ const REMOTE_KEYS: [&str; 5] = ["url", "name", "models", "context", "pictures"];
 const REMOTE_KEY_FILE: &str = "remote-api-key";
 /// The longest idle time, in minutes: a week.
 const MAX_IDLE_MINUTES: u32 = 7 * 24 * 60;
+/// How many recent chat requests the prompt cache kept at a hand-over is chosen from, at first,
+/// and at most.
+pub const KEEP_CACHE_FROM: u32 = 16;
+const MAX_KEEP_CACHE_FROM: u32 = 64;
 
 /// The settings nektar starts `flm serve` with.
 #[derive(Clone, Debug, PartialEq, Serialize, ts_rs::TS)]
@@ -226,6 +231,9 @@ pub struct LlamaSettings {
     pub hand_over: bool,
     /// handing it over, the chat's prompt cache waits on disk meanwhile (see [`crate::runner`])
     pub keep_cache: bool,
+    /// the cache kept is the chat's among this many of the model's latest requests: the newest
+    /// nearly as long as the longest
+    pub keep_cache_from: u32,
 }
 
 impl Default for LlamaSettings {
@@ -240,6 +248,7 @@ impl Default for LlamaSettings {
             comfyui: None,
             hand_over: false,
             keep_cache: true,
+            keep_cache_from: KEEP_CACHE_FROM,
         }
     }
 }
@@ -261,6 +270,7 @@ impl LlamaSettings {
             comfyui: fields.text("comfyui")?,
             hand_over: fields.flag("hand_over", false)?,
             keep_cache: fields.flag("keep_cache", true)?,
+            keep_cache_from: fields.number("keep_cache_from")?.unwrap_or(KEEP_CACHE_FROM),
         };
         settings.check()?;
         Ok(settings)
@@ -287,6 +297,11 @@ impl LlamaSettings {
             if !matches!(parsed.scheme(), "http" | "https") {
                 return Err(format!("{url:?} is not an http:// or https:// address"));
             }
+        }
+        if !(1..=MAX_KEEP_CACHE_FROM).contains(&self.keep_cache_from) {
+            return Err(format!(
+                "The prompt cache must be chosen from between 1 and {MAX_KEEP_CACHE_FROM} requests."
+            ));
         }
         if self.hand_over && self.comfyui.is_none() {
             return Err("Handing the GPU over needs ComfyUI's address.".into());
@@ -358,6 +373,7 @@ pub fn read_llama(path: &Path) -> Result<LlamaSettings, String> {
             comfyui: fields.text("comfyui")?,
             hand_over: fields.flag("hand_over", false)?,
             keep_cache: fields.flag("keep_cache", true)?,
+            keep_cache_from: fields.number("keep_cache_from")?.unwrap_or(KEEP_CACHE_FROM),
         })
     })?
     .unwrap_or_default();
@@ -388,6 +404,11 @@ pub fn write_llama(path: &Path, settings: &LlamaSettings) -> Result<(), String> 
             ("hand_over", settings.hand_over.then(|| value(true))),
             // kept unless it says not to
             ("keep_cache", (!settings.keep_cache).then(|| value(false))),
+            (
+                "keep_cache_from",
+                (settings.keep_cache_from != KEEP_CACHE_FROM)
+                    .then(|| value(i64::from(settings.keep_cache_from))),
+            ),
         ],
     )
 }
@@ -879,6 +900,7 @@ mod tests {
             comfyui: Some("http://127.0.0.1:8188".into()),
             hand_over: true,
             keep_cache: false,
+            keep_cache_from: 3,
         }
     }
 
@@ -902,6 +924,12 @@ mod tests {
         assert_eq!(external.url.as_deref(), Some("http://127.0.0.1:18080"));
         std::fs::write(&path, "[llama_server]\nidle_minutes = 0\n").unwrap();
         assert!(read_llama(&path).unwrap_err().contains("idle time"));
+        std::fs::write(&path, "[llama_server]\nkeep_cache_from = 0\n").unwrap();
+        assert!(
+            read_llama(&path)
+                .unwrap_err()
+                .contains("between 1 and 64 requests")
+        );
     }
 
     #[test]
@@ -913,7 +941,7 @@ mod tests {
                         "models_dir": "/data/llama models", "idle_minutes": 30,
                         "extra_args": "-ngl 99 --flash-attn on",
                         "comfyui": "http://127.0.0.1:8188", "hand_over": true,
-                        "keep_cache": false})
+                        "keep_cache": false, "keep_cache_from": 3})
             ),
             Ok(llama_settings())
         );
@@ -937,6 +965,7 @@ mod tests {
                 .contains("full path")
         );
         assert!(from(json!({"idle_minutes": 0})).is_err());
+        assert!(from(json!({"keep_cache_from": 65})).is_err());
         assert!(from(json!({"url": "ftp://x"})).is_err());
         for refused in [
             "--port 9",

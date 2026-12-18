@@ -22,7 +22,7 @@
 //! file is used once, and dropped when the model's options change, when it goes, or when the
 //! router starts again.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -126,6 +126,16 @@ pub struct Runners {
     log_file: Option<PathBuf>,
     /// the slot kept there at the last hand-over, until the model loads again
     kept: Mutex<Option<KeptSlot>>,
+    /// each llama.cpp model's latest chat requests, newest last: a hand-over keeps the longest
+    recent: Mutex<HashMap<String, VecDeque<RecentRequest>>>,
+}
+
+/// A chat request a llama.cpp model answered, as it went to llama-server.
+#[derive(Clone)]
+struct RecentRequest {
+    prompt_tokens: u64,
+    path: String,
+    body: Value,
 }
 
 impl Runners {
@@ -146,6 +156,7 @@ impl Runners {
             slot_dir,
             log_file,
             kept: Mutex::new(None),
+            recent: Mutex::default(),
         };
         // one from before is of a model nektar no longer knows it had
         runners.forget_slot(None);
@@ -301,9 +312,41 @@ impl Runners {
         self.unload_llama(None).await
     }
 
-    /// Drops the prompt cache kept at a hand-over: `model`'s, or any. Its options changed, or it
-    /// went, or the router starts again, so it may no longer fit.
+    /// Drops the prompt cache kept at a hand-over, and the chat requests a hand-over would keep:
+    /// `model`'s, or any. Its options changed, or it went, or the router starts again, so it may
+    /// no longer fit.
     pub fn forget_slot(&self, model: Option<&str>) {
+        match model {
+            Some(model) => drop(self.recent.lock().remove(model)),
+            None => self.recent.lock().clear(),
+        }
+        self.drop_kept(model);
+    }
+
+    /// Notes a chat request `model` answered, as it went to llama-server, and how long its
+    /// prompt was: of the `keep` latest, a hand-over keeps the longest's cache.
+    pub fn note_request(
+        &self,
+        model: &str,
+        prompt_tokens: u64,
+        path: &str,
+        body: Value,
+        keep: usize,
+    ) {
+        let mut recent = self.recent.lock();
+        let requests = recent.entry(model.to_owned()).or_default();
+        requests.push_back(RecentRequest {
+            prompt_tokens,
+            path: path.to_owned(),
+            body,
+        });
+        while requests.len() > keep.max(1) {
+            requests.pop_front();
+        }
+    }
+
+    /// Drops the slot kept at a hand-over: `model`'s, or any.
+    fn drop_kept(&self, model: Option<&str>) {
         let mut kept = self.kept.lock();
         let theirs = kept
             .as_ref()
@@ -319,11 +362,42 @@ impl Runners {
 
     /// Writes the slot that holds `model`'s chat to the slot folder: the one with the longest
     /// prompt. A router that can't, or a model with nothing cached, keeps nothing.
+    ///
+    /// The chat's prompt is seldom in a slot by then: with a unified KV cache, llama-server moves
+    /// an idle slot's prompt to its prompt cache in RAM when the next request starts, such as a
+    /// chat's follow-up questions after its reply, and that cache goes with the model. So the
+    /// longest of the model's latest requests is asked again first, for one token: llama-server
+    /// takes its prompt back from RAM into a slot, which is then the one with the longest prompt.
     async fn keep_slot(&self, model: &str) {
-        self.forget_slot(None);
+        self.drop_kept(None);
         let (Some(upstream), Some(_)) = (&self.llama, &self.slot_dir) else {
             return;
         };
+        if let Some(request) = self.longest_recent(model) {
+            let mut body = request.body;
+            for key in [
+                "stream",
+                "stream_options",
+                "max_completion_tokens",
+                "n_predict",
+            ] {
+                body.as_object_mut().map(|b| b.remove(key));
+            }
+            body["max_tokens"] = json!(1);
+            let why = match upstream
+                .post_json(&request.path, &body, SLOT_TIMEOUT, None)
+                .await
+            {
+                Ok((status, _)) if status.is_success() => None,
+                Ok((status, answer)) => {
+                    Some(error_message(&answer).unwrap_or_else(|| format!("HTTP {status}")))
+                }
+                Err(why) => Some(why),
+            };
+            if let Some(why) = why {
+                eprintln!("nektar: couldn't bring {model}'s latest prompt back to keep it: {why}");
+            }
+        }
         let query = reqwest::Url::parse_with_params("http://router/slots", [("model", model)])
             .ok()
             .and_then(|url| url.query().map(str::to_owned))
@@ -362,6 +436,20 @@ impl Runners {
         }
     }
 
+    /// The chat's request among `model`'s latest: the newest of those nearly as long as the
+    /// longest. A chat whose history was cut to fit comes back shorter than it was, and its
+    /// newest request is the one its next will start like; its follow-ups are much shorter.
+    fn longest_recent(&self, model: &str) -> Option<RecentRequest> {
+        let recent = self.recent.lock();
+        let requests = recent.get(model)?;
+        let longest = requests.iter().map(|r| r.prompt_tokens).max()?;
+        requests
+            .iter()
+            .rev()
+            .find(|r| r.prompt_tokens * 4 >= longest * 3)
+            .cloned()
+    }
+
     /// Reads the slot kept at a hand-over back in, once `model` has loaded again; drops one
     /// kept of another model. Either way the file is used once.
     async fn restore_slot(&self, model: &str) {
@@ -385,7 +473,7 @@ impl Runners {
                 Err(why) => eprintln!("nektar: couldn't read {model}'s prompt cache back: {why}"),
             }
         }
-        self.forget_slot(None);
+        self.drop_kept(None);
     }
 
     /// Frees `model` from the router's memory when it has it there, as before its registration
@@ -837,6 +925,8 @@ mod tests {
         assert_eq!(preset_context("[a]\nmodel = x"), None);
     }
 
+    const CHAT: &str = "/v1/chat/completions";
+
     /// Runners for the stand-in router, keeping slots in `dir`, with gemma loaded and a long
     /// prompt in its cache.
     async fn runners_keeping_slots(dir: &std::path::Path) -> (Runners, fake_flm::FakeLlama) {
@@ -916,6 +1006,56 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(llama.slot_actions().len(), 2, "two saves, no restore");
+    }
+
+    /// With a unified KV cache, llama-server moves the chat's prompt out of its slot when its
+    /// follow-up requests start, so the slot left with the longest prompt is seldom the chat's.
+    #[tokio::test]
+    async fn a_hand_over_brings_the_longest_latest_prompt_back_before_keeping_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (runners, llama) = runners_keeping_slots(dir.path()).await;
+        llama.cache_prompts();
+        let request = |text: &str| {
+            json!({"model": "gemma-4-26b-a4b", "stream": true, "max_tokens": 512,
+                   "stream_options": {"include_usage": true},
+                   "messages": [{"role": "user", "content": text}]})
+        };
+        let note = |tokens, text: &str| {
+            runners.note_request("gemma-4-26b-a4b", tokens, CHAT, request(text), 5);
+        };
+        note(20_000, "an old turn");
+        note(13_000, "a turn before its history was cut");
+        note(11_000, "the turn");
+        note(700, "follow-up questions");
+        note(5_000, "a summary");
+        note(1_800, "who is on stage");
+        // another model's longer prompt counts only for it
+        runners.note_request("qwen3-4b", 50_000, CHAT, request("elsewhere"), 5);
+        // what the follow-ups left in the slots
+        llama.set_cached("gemma-4-26b-a4b", 1_800);
+
+        runners.free_llama(true).await.unwrap();
+        let asked = llama.requests().pop().unwrap();
+        assert_eq!(
+            asked["messages"][0]["content"], "the turn",
+            "the old turn is too old, and the one before the cut is older"
+        );
+        assert_eq!(asked["max_tokens"], 1);
+        assert!(asked.get("stream").is_none() && asked.get("stream_options").is_none());
+        // the slot saved is the one it went to, with the turn's prompt
+        let saved = std::fs::read_to_string(dir.path().join(KEPT_SLOT)).unwrap();
+        let turn_tokens = request("the turn")["messages"].to_string().len();
+        assert_eq!(saved, turn_tokens.to_string());
+
+        // a model whose options change forgets its requests: nothing to ask again
+        runners
+            .load_llama("gemma-4-26b-a4b", Vec::new)
+            .await
+            .unwrap();
+        runners.forget_slot(Some("gemma-4-26b-a4b"));
+        let before = llama.requests().len();
+        runners.free_llama(true).await.unwrap();
+        assert_eq!(llama.requests().len(), before);
     }
 
     #[tokio::test]

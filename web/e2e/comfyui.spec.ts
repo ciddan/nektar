@@ -106,8 +106,19 @@ test('the ComfyUI card shares the GPU side by side, or hands it over to ComfyUI'
   await expect(keepCache).toContainText("waits on disk in Nektar's data folder")
   await keepCache.getByRole('button', { name: 'Off' }).click()
   await expect.poll(config).toContain('keep_cache = false')
+  await expect(card.getByLabel('Kept from the latest')).toBeHidden()
   await keepCache.getByRole('button', { name: 'On' }).click()
   await expect.poll(config).not.toContain('keep_cache')
+
+  // chosen from the latest requests: written only when it isn't the default
+  const keepFrom = card.getByLabel('Kept from the latest')
+  await expect(keepFrom).toHaveValue('16')
+  await keepFrom.fill('3')
+  await keepFrom.blur()
+  await expect.poll(config).toContain('keep_cache_from = 3')
+  await keepFrom.fill('16')
+  await keepFrom.blur()
+  await expect.poll(config).not.toContain('keep_cache_from')
 
   // without the address, side by side again
   await card.getByLabel('Address').fill('')
