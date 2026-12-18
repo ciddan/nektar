@@ -8,7 +8,9 @@ work waits for it to finish, then asks ComfyUI to free its models. Side by side,
 once and frees nothing.
 
 Nektar's address is NEKTAR_URL, by default http://127.0.0.1:8790. When Nektar doesn't answer,
-the workflow runs at once: then it holds nothing on the GPU.
+the workflow runs at once: then it holds nothing on the GPU. A ComfyUI that reaches Nektar from
+another machine, or through a name its proxy serves, sends an app's key (Settings → Apps in
+Nektar) as NEKTAR_KEY; on Nektar's own machine it needs none.
 
 Install: link this folder into ComfyUI's custom_nodes, and start ComfyUI again.
 """
@@ -22,6 +24,7 @@ import urllib.request
 import execution
 
 NEKTAR_URL = os.environ.get("NEKTAR_URL", "http://127.0.0.1:8790").rstrip("/")
+NEKTAR_KEY = os.environ.get("NEKTAR_KEY", "").strip()
 # a reply in progress may take minutes to end
 WAIT_SECONDS = 600
 
@@ -33,7 +36,10 @@ log = logging.getLogger("nektar_gpu")
 
 def free_gpu():
     """Asks Nektar for the GPU, and waits until it has freed it."""
-    request = urllib.request.Request(f"{NEKTAR_URL}/gpu/free", data=b"", method="POST")
+    headers = {"Authorization": f"Bearer {NEKTAR_KEY}"} if NEKTAR_KEY else {}
+    request = urllib.request.Request(
+        f"{NEKTAR_URL}/gpu/free", data=b"", method="POST", headers=headers
+    )
     try:
         with urllib.request.urlopen(request, timeout=WAIT_SECONDS) as reply:
             reply.read()

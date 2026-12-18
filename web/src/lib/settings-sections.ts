@@ -2,6 +2,7 @@
 // set to, that opens its card in a drawer. A section is there when its card has something to
 // show, as each card itself decides.
 import { inApp } from './desktop'
+import { clientApps } from './client-apps.svelte'
 import { chosen, modelName } from './engine.svelte'
 import { flmServe } from './flm-serve.svelte'
 import { hasLlamaCard, llamaServe, llamaText } from './llama-serve.svelte'
@@ -183,6 +184,21 @@ function comfyui(): Section | null {
   }
 }
 
+function apps(): Section | null {
+  const list = clientApps.list
+  if (!list) return null
+  const count = list.length
+  return {
+    id: 'apps',
+    group: 'Access',
+    title: 'Apps',
+    text: count
+      ? `${count} ${count === 1 ? 'app' : 'apps'}: ${list.map((a) => a.name).join(', ')}`
+      : 'None yet',
+    detail: 'Keys for programs such as Loom, and for the API from another machine',
+  }
+}
+
 /** The sections there are now, in the overview's order. */
 export function settingsSections(): Section[] {
   return [
@@ -195,5 +211,6 @@ export function settingsSections(): Section[] {
     flm(),
     llama(),
     comfyui(),
+    apps(),
   ].filter((section) => section !== null)
 }

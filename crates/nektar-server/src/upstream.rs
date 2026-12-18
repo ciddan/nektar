@@ -129,8 +129,8 @@ impl Upstream {
         format!("{} not reachable on {}: {error}", self.name, self.authority)
     }
 
-    /// Passes a request on: its own headers, less those of the connection and the page's Origin
-    /// and cookies; `auth` adds the API key. An outside service gets only the body's type and
+    /// Passes a request on: its own headers, less those of the connection, the page's Origin
+    /// and cookies, and the guard's mark of an app; `auth` adds the API key. An outside service gets only the body's type and
     /// its own key.
     pub async fn send(
         &self,
@@ -146,7 +146,10 @@ impl Upstream {
             let passed = match self.outside {
                 Some(_) => OUTSIDE_HEADERS.contains(&name_str),
                 None => {
-                    !HOP_BY_HOP.contains(&name_str) && name_str != "origin" && name_str != "cookie"
+                    !HOP_BY_HOP.contains(&name_str)
+                        && name_str != "origin"
+                        && name_str != "cookie"
+                        && name_str != crate::guards::APP_MARK
                 }
             };
             if passed {

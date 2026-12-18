@@ -80,7 +80,14 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         .route("/skills", get(skills).post(import_skill))
         .route("/skills/{id}", put(save_skill).delete(delete_skill))
         .route("/skills/{id}/export", get(export_skill))
+        .route("/skills/{id}/apps", put(save_skill_apps))
         .route("/aliases", get(aliases))
+        .route("/apps", get(client_apps).post(add_client_app))
+        .route(
+            "/apps/{id}",
+            put(rename_client_app).delete(delete_client_app),
+        )
+        .route("/apps/{id}/key", post(renew_client_key))
         .route("/aliases/{target}", put(save_alias))
         .route("/documents", get(documents).post(import_documents))
         .route(
@@ -706,6 +713,70 @@ async fn save_alias(
         store.set_alias(&target, body.alias.as_deref())
     })
     .await
+}
+
+/// The apps a skill is offered to, by id, as `{"apps": [...]}`: these and no others.
+#[derive(Deserialize)]
+struct SkillAppsBody {
+    apps: Vec<String>,
+}
+
+async fn save_skill_apps(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    write(&app, request, move |store, body: SkillAppsBody| {
+        store.set_skill_apps(&id, &body.apps)
+    })
+    .await
+}
+
+async fn client_apps(State(app): State<Arc<App>>) -> Response {
+    result(app.store.run(Store::apps).await)
+}
+
+/// An app's name, as `{"name": "Loom"}`.
+#[derive(Deserialize)]
+struct AppNameBody {
+    name: String,
+}
+
+/// An app with its key, the one time the key is sent: `{"app": {...}, "key": "nk_..."}`.
+fn with_key(made: Result<(crate::store::ClientApp, String), Error>) -> Response {
+    result(made.map(|(app, key)| json!({"app": app, "key": key})))
+}
+
+async fn add_client_app(State(app): State<Arc<App>>, request: Request) -> Response {
+    let bytes = match json_body(request).await {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
+    with_key(
+        app.store
+            .run(move |store| store.add_app(&parse::<AppNameBody>(&bytes)?.name))
+            .await,
+    )
+}
+
+async fn rename_client_app(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    write(&app, request, move |store, body: AppNameBody| {
+        store.rename_app(&id, &body.name)
+    })
+    .await
+}
+
+/// A new key for an app; the old one stops working.
+async fn renew_client_key(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    with_key(app.store.run(move |store| store.renew_app_key(&id)).await)
+}
+
+async fn delete_client_app(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    saved(app.store.run(move |store| store.delete_app(&id)).await)
 }
 
 /// A skill and its files as one zip file to save (store/skill_export.rs).

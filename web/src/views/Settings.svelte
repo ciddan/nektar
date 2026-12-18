@@ -2,6 +2,8 @@
   // Settings: an overview of its sections, a tile each with how it stands, and the machine's
   // figures. A tile opens its section's card in a drawer, at `#settings/<id>`.
   import { onMount } from 'svelte'
+  import AppsCard from '../lib/AppsCard.svelte'
+  import { loadApps } from '../lib/client-apps.svelte'
   import ComfyCard from '../lib/ComfyCard.svelte'
   import DocumentsCard from '../lib/DocumentsCard.svelte'
   import { engine, refresh } from '../lib/engine.svelte'
@@ -56,6 +58,7 @@
     void loadRemote()
     void loadSampling()
     void loadWebProviders()
+    void loadApps()
     void loadSandbox().then(buildIfWanted)
     return stopFollowing
   })
@@ -146,6 +149,8 @@
         <LlamaServeCard />
       {:else if open.id === 'comfyui'}
         <ComfyCard />
+      {:else if open.id === 'apps'}
+        <AppsCard />
       {/if}
     </SettingsDrawer>
   {/if}

@@ -176,8 +176,10 @@ pub async fn ask(server: &Url) -> Result<Option<String>, String> {
         .build()
         .map_err(|e| format!("Nektar can't make requests: {}", chain(&e)))?;
     let url = server.join("/server").map_err(|e| e.to_string())?;
+    // as the page it opens asks: the page needs no app key, through a proxy too
     let reply = client
         .get(url)
+        .header("X-Nektar-UI", "1")
         .send()
         .await
         .map_err(|e| format!("{server} doesn't answer: {}", chain(&e)))?;

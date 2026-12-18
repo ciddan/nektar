@@ -9,8 +9,14 @@
 //! - A request that changes something and names an Origin must come from one of those names.
 //!   Another site can send a POST without a CORS preflight; its Origin gives it away.
 //!
+//! Callers from elsewhere (another machine, or a proxy here forwarding from one under an
+//! `--allow-host` name), and every caller of `/apps`, bring an app's key (store/apps.rs) as
+//! `Authorization: Bearer nk_...`. The page is the exception: it needs none. A key goes no
+//! further than this check.
+//!
 //! When FLM needs an API key (`NEKTAR_API_KEY`), the page never sees it: the page gets a session
-//! cookie, and requests carrying it get the key added on their way to FLM.
+//! cookie, and requests carrying it get the key added on their way to FLM. So do the requests
+//! of an app whose key was taken.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -26,6 +32,17 @@ use crate::json::reply;
 
 pub const LOOPBACK: [&str; 3] = ["127.0.0.1", "localhost", "::1"];
 pub const SESSION_COOKIE: &str = "nektar_session";
+
+/// Marks a request whose app key this guard took, for [`session_auth`]. Removed from every request
+/// that comes in, so only the guard sets it; never passed on (upstream.rs).
+pub const APP_MARK: &str = "x-nektar-app";
+
+/// The app whose key a request brought, as a request extension, for the routes under `/apps`.
+#[derive(Clone, Debug)]
+pub struct CallerApp {
+    pub id: String,
+    pub name: String,
+}
 
 /// Paths answered here or by FLM: the API, behind the Host and Origin checks.
 const API_PATHS: [&str; 7] = [
@@ -119,16 +136,20 @@ fn origin_is_own(allowed: &[String], headers: &HeaderMap) -> bool {
     }
 }
 
-/// Answers a preflight, and refuses API requests from other names or other sites.
+/// Answers a preflight, and refuses API requests from other names or other sites, and those
+/// without the app's key that must bring one.
 pub async fn check_api_caller(
     State(app): State<Arc<App>>,
-    request: Request,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    mut request: Request,
     next: Next,
 ) -> Response {
     if request.method() == Method::OPTIONS {
         return (StatusCode::NO_CONTENT, [(header::CONTENT_LENGTH, "0")]).into_response();
     }
-    let path = request.uri().path();
+    request.headers_mut().remove(APP_MARK);
+    let path = request.uri().path().to_owned();
+    let path = path.as_str();
     let is_api = API_PATHS.iter().any(|p| path.starts_with(p)) || path == "/v1/responses";
     if is_api {
         let headers = request.headers();
@@ -148,8 +169,90 @@ pub async fn check_api_caller(
                 format!("Origin {origin:?} not allowed: only nektar's own page may call it");
             return reply(StatusCode::FORBIDDEN, json!({"error": message}));
         }
+        if let Err(refusal) = check_app_key(&app, peer, path, &mut request).await {
+            return refusal;
+        }
     }
     next.run(request).await
+}
+
+/// Whether a request to `path` must bring an app's key: any under `/apps`, and from elsewhere
+/// any but the page's.
+fn needs_app_key(app: &App, peer: SocketAddr, path: &str, headers: &HeaderMap) -> bool {
+    if path.starts_with("/apps") {
+        return true;
+    }
+    let from_here =
+        peer_is_local(peer) && place(&app.config.allowed_hosts, headers) == Place::Local;
+    let from_page = has_page_header(headers) && is_from_page(app, headers, peer);
+    !from_here && !from_page
+}
+
+/// The app key a request brings: `Authorization: Bearer nk_...`, or `X-Api-Key: nk_...`.
+fn brought_key(headers: &HeaderMap) -> Option<&str> {
+    let bearer = header_str(headers, header::AUTHORIZATION)
+        .and_then(|value| value.trim().strip_prefix("Bearer "))
+        .map(str::trim);
+    bearer
+        .or_else(|| headers.get("x-api-key").and_then(|v| v.to_str().ok()))
+        .filter(|key| key.starts_with(crate::store::KEY_PREFIX))
+}
+
+/// Takes the app key a request brings: refuses one no app has, and a request that must bring one
+/// and doesn't. A key taken goes no further: [`APP_MARK`] stands for it, and the app rides on
+/// the request as a [`CallerApp`].
+async fn check_app_key(
+    app: &Arc<App>,
+    peer: SocketAddr,
+    path: &str,
+    request: &mut Request,
+) -> Result<(), Response> {
+    let needed = needs_app_key(app, peer, path, request.headers());
+    let Some(key) = brought_key(request.headers()).map(str::to_owned) else {
+        if !needed {
+            return Ok(());
+        }
+        let none_yet = app
+            .store
+            .run(|store| store.apps().map(|apps| apps.is_empty()))
+            .await
+            .unwrap_or(false);
+        let message = if none_yet {
+            "Nektar asks for an app's key here, and has no apps yet: make one in Nektar's \
+             Settings → Apps, and send its key as Authorization: Bearer nk_..."
+        } else {
+            "Nektar asks for an app's key here: send it as Authorization: Bearer nk_... \
+             (Nektar's Settings → Apps makes one)."
+        };
+        return Err(unauthorized(message));
+    };
+    let found = app.store.run(move |store| store.app_of_key(&key)).await;
+    let Ok(Some(found)) = found else {
+        return Err(unauthorized(
+            "That key is no app's in Nektar: it may have been made anew. See Nektar's \
+             Settings → Apps.",
+        ));
+    };
+    let headers = request.headers_mut();
+    headers.remove(header::AUTHORIZATION);
+    headers.remove("x-api-key");
+    if let Ok(mark) = found.id.parse() {
+        headers.insert(APP_MARK, mark);
+    }
+    request.extensions_mut().insert(CallerApp {
+        id: found.id,
+        name: found.name,
+    });
+    Ok(())
+}
+
+fn unauthorized(message: &str) -> Response {
+    let mut response = crate::json::error(StatusCode::UNAUTHORIZED, message);
+    response.headers_mut().insert(
+        header::WWW_AUTHENTICATE,
+        axum::http::HeaderValue::from_static("Bearer"),
+    );
+    response
 }
 
 /// A request from nektar's own page: the caller is on this machine (a browser here, or a
@@ -226,10 +329,14 @@ pub fn not_from_page() -> Response {
     )
 }
 
-/// The Authorization header for FLM, from the page's session cookie: only for a caller on this
-/// machine, under a name nektar answers to, from an origin under that name that matches its
+/// The Authorization header for FLM, for an app whose key the guard took, or from the page's
+/// session cookie: only for a caller on this machine, under a name nektar answers to, from an origin under that name that matches its
 /// Host. A request that brings its own credentials keeps them.
 pub fn session_auth(app: &App, headers: &HeaderMap, peer: SocketAddr) -> Option<String> {
+    // an app whose key the guard took
+    if headers.contains_key(APP_MARK) {
+        return own_auth(app);
+    }
     if app.config.api_key.is_empty()
         || headers.contains_key(header::AUTHORIZATION)
         || headers.contains_key("x-api-key")

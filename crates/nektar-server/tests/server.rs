@@ -84,6 +84,8 @@ struct Options {
     nvml: Option<String>,
     /// names besides this machine's own that nektar answers to
     allowed_hosts: Vec<String>,
+    /// the key FLM asks for (NEKTAR_API_KEY); by default none
+    flm_key: Option<&'static str>,
     /// the address served on; by default loopback
     listen: Option<IpAddr>,
     /// DuckDuckGo's result pages; by default none, so no test asks the real one
@@ -133,7 +135,7 @@ async fn nektar_with(options: Options) -> Nektar {
         flm_paths,
         ctx: options.ctx,
         all_models: options.all_models,
-        api_key: String::new(),
+        api_key: options.flm_key.unwrap_or_default().to_owned(),
         static_dir: Some(
             options
                 .static_dir
@@ -1994,10 +1996,17 @@ async fn served_on_every_interface_other_machines_reach_the_api_but_not_the_page
     };
     let at = SocketAddr::new(ip, nektar.port());
     let host = at.to_string();
+    // from another machine, with an app's key only
     let reply = call_at(at, "GET", "/v1/models", None, &[("Host", &host)]).await;
-    assert_eq!(reply.status, 200, "{}", reply.text());
+    assert_eq!(reply.status, 401, "{}", reply.text());
     let reply = call_at(at, "GET", "/health", None, &[("Host", &host)]).await;
-    assert_ne!(reply.status, 403);
+    assert_eq!(reply.status, 401);
+    let auth = bearer(&nektar, "Phone", &[]).await;
+    let keyed = [("Host", host.as_str()), ("Authorization", auth.as_str())];
+    let reply = call_at(at, "GET", "/v1/models", None, &keyed).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    let reply = call_at(at, "GET", "/health", None, &keyed).await;
+    assert_ne!(reply.status, 401);
     // the page's routes, under the allowed name and with the page's header: still not
     for path in ["/store/settings", "/web/status"] {
         let reply = call_at(
@@ -2031,9 +2040,15 @@ async fn the_page_is_remote_under_a_name_the_config_allows_and_local_under_this_
     let own_name = format!("localhost:{}", nektar.port());
     let own = [("Host", own_name.as_str())];
 
-    // what the desktop app asks before it opens a window on a server elsewhere
-    let reply = call(&nektar, "GET", "/server", None, &proxied).await;
+    // what the desktop app asks before it opens a window on a server elsewhere, as the page
+    let as_page = [("Host", "nektar.example.dev"), ("X-Nektar-UI", "1")];
+    let reply = call(&nektar, "GET", "/server", None, &as_page).await;
     assert_eq!(reply.status, 200, "{}", reply.text());
+    // through the proxy, anything else needs an app's key
+    assert_eq!(
+        call(&nektar, "GET", "/server", None, &proxied).await.status,
+        401
+    );
     assert_eq!(reply.json()["place"], "remote");
     assert!(reply.json()["hostname"].is_string());
     for headers in [&own[..], &[]] {
@@ -2176,6 +2191,38 @@ async fn codex_going_away_stops_flm() {
 const PULL_MODEL: &str = "qwen3.6-oga-hipep:27b";
 const REMOVE_MODEL: &str = "qwen3:0.6b";
 const PAGE: [(&str, &str); 1] = [("X-Nektar-UI", "1")];
+
+/// Makes an app in Settings, offers it these skills, and gives its key as an Authorization
+/// header's value: `Bearer nk_...`.
+async fn bearer(nektar: &Nektar, name: &str, skills: &[&str]) -> String {
+    let made = call(
+        nektar,
+        "POST",
+        "/store/apps",
+        Some(json!({"name": name})),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(made.status, 200, "{}", made.text());
+    let made = made.json();
+    let id = made["app"]["id"].as_str().unwrap().to_owned();
+    for skill in skills {
+        // what's offered already stays: the page sends the whole list
+        let listed = call(nektar, "GET", "/store/apps", None, &PAGE).await.json();
+        let mut apps: Vec<Value> = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|app| app["skills"].as_array().unwrap().contains(&json!(skill)))
+            .map(|app| app["id"].clone())
+            .collect();
+        apps.push(json!(id));
+        let path = format!("/store/skills/{skill}/apps");
+        let offered = call(nektar, "PUT", &path, Some(json!({"apps": apps})), &PAGE).await;
+        assert_eq!(offered.status, 204, "{}", offered.text());
+    }
+    format!("Bearer {}", made["key"].as_str().unwrap())
+}
 
 async fn nektar_with_cli() -> Nektar {
     nektar_with(Options {
@@ -11215,12 +11262,13 @@ async fn nektar_with_workflow_described(graph: Value, description: &str) -> (Nek
 #[tokio::test]
 async fn an_app_learns_the_version_and_the_workflows_the_skills_carry() {
     let (nektar, _comfy) = nektar_with_workflow_of(small_workflow()).await;
-    // no page header: any program may ask
-    let version = call(&nektar, "GET", "/apps", None, &[]).await;
+    let auth = bearer(&nektar, "Loom", &["portraits"]).await;
+    let me = [("Authorization", auth.as_str())];
+    let version = call(&nektar, "GET", "/apps", None, &me).await;
     assert_eq!(version.status, 200);
-    assert_eq!(version.json(), json!({"version": 1}));
+    assert_eq!(version.json(), json!({"version": 2, "app": "Loom"}));
 
-    let listed = call(&nektar, "GET", "/apps/workflows", None, &[]).await;
+    let listed = call(&nektar, "GET", "/apps/workflows", None, &me).await;
     assert_eq!(listed.status, 200);
     assert_eq!(
         listed.json(),
@@ -11236,10 +11284,12 @@ async fn an_app_learns_the_version_and_the_workflows_the_skills_carry() {
 #[tokio::test]
 async fn an_app_runs_a_skill_s_workflow_follows_it_and_fetches_its_pictures() {
     let (nektar, comfy) = nektar_with_workflow_of(small_workflow()).await;
+    let auth = bearer(&nektar, "Loom", &["portraits"]).await;
+    let me = [("Authorization", auth.as_str())];
     comfy.state.lock().unwrap().progress = true;
     let asked =
         json!({"skill": "portraits", "file": "Portrait.json", "slots": {"prompt": "a dog"}});
-    let started = call(&nektar, "POST", "/apps/runs", Some(asked), &[]).await;
+    let started = call(&nektar, "POST", "/apps/runs", Some(asked), &me).await;
     assert_eq!(started.status, 200, "{}", started.text());
     let started = started.json();
     assert_eq!(started["slots"], json!({"prompt": "a dog"}));
@@ -11254,7 +11304,7 @@ async fn an_app_runs_a_skill_s_workflow_follows_it_and_fetches_its_pictures() {
         "GET",
         &format!("/apps/runs/{run}/events"),
         None,
-        &[],
+        &me,
     )
     .await;
     assert_eq!(events.header("content-type"), Some("text/event-stream"));
@@ -11266,16 +11316,16 @@ async fn an_app_runs_a_skill_s_workflow_follows_it_and_fetches_its_pictures() {
             {"name": "nektar_00001_.png", "mime": "image/png", "size": png_picture().len(),
              "url": url}]})
     );
-    let picture = call(&nektar, "GET", &url, None, &[]).await;
+    let picture = call(&nektar, "GET", &url, None, &me).await;
     assert_eq!(picture.status, 200);
     assert_eq!(picture.header("content-type"), Some("image/png"));
     assert_eq!(picture.body, png_picture());
     // and again, until the run is dropped; a picture it didn't make isn't there
-    assert_eq!(call(&nektar, "GET", &url, None, &[]).await.status, 200);
+    assert_eq!(call(&nektar, "GET", &url, None, &me).await.status, 200);
     let none = format!("/apps/runs/{run}/pictures/1");
-    assert_eq!(call(&nektar, "GET", &none, None, &[]).await.status, 404);
+    assert_eq!(call(&nektar, "GET", &none, None, &me).await.status, 404);
     assert_eq!(
-        call(&nektar, "GET", "/apps/runs/nope/events", None, &[])
+        call(&nektar, "GET", "/apps/runs/nope/events", None, &me)
             .await
             .status,
         404
@@ -11285,10 +11335,12 @@ async fn an_app_runs_a_skill_s_workflow_follows_it_and_fetches_its_pictures() {
 #[tokio::test]
 async fn a_run_an_app_asks_for_is_checked_as_the_model_s_and_refused_with_why() {
     let (nektar, comfy) = nektar_with_workflow_of(small_workflow()).await;
+    let auth = bearer(&nektar, "Loom", &["portraits"]).await;
+    let me = [("Authorization", auth.as_str())];
     let refused = |asked: Value| {
-        let nektar = &nektar;
+        let (nektar, me) = (&nektar, &me);
         async move {
-            let reply = call(nektar, "POST", "/apps/runs", Some(asked), &[]).await;
+            let reply = call(nektar, "POST", "/apps/runs", Some(asked), me).await;
             (reply.status, reply.json()["error"]["message"].clone())
         }
     };
@@ -11318,9 +11370,11 @@ async fn a_run_an_app_asks_for_is_checked_as_the_model_s_and_refused_with_why() 
 #[tokio::test]
 async fn an_app_stops_a_run_comfyui_still_has_queued() {
     let (nektar, comfy) = nektar_with_workflow_of(small_workflow()).await;
+    let auth = bearer(&nektar, "Loom", &["portraits"]).await;
+    let me = [("Authorization", auth.as_str())];
     comfy.state.lock().unwrap().hold = true;
     let asked = json!({"skill": "Portraits", "file": "portrait.json"});
-    let run = call(&nektar, "POST", "/apps/runs", Some(asked), &[])
+    let run = call(&nektar, "POST", "/apps/runs", Some(asked), &me)
         .await
         .json()["run"]
         .as_str()
@@ -11331,7 +11385,7 @@ async fn an_app_stops_a_run_comfyui_still_has_queued() {
         "POST",
         &format!("/apps/runs/{run}/stop"),
         None,
-        &[],
+        &me,
     )
     .await;
     assert_eq!(stopped.status, 204);
@@ -11340,7 +11394,7 @@ async fn an_app_stops_a_run_comfyui_still_has_queued() {
         "GET",
         &format!("/apps/runs/{run}/events"),
         None,
-        &[],
+        &me,
     )
     .await;
     assert_eq!(
@@ -11352,6 +11406,188 @@ async fn an_app_stops_a_run_comfyui_still_has_queued() {
         comfy.state.lock().unwrap().deleted,
         vec![json!({"delete": ["job-1"]})]
     );
+}
+
+#[tokio::test]
+async fn an_app_s_key_is_asked_for_by_apps_always_and_by_the_api_from_elsewhere() {
+    let nektar = nektar_with(Options {
+        allowed_hosts: vec!["nektar.example.dev".to_owned()],
+        ..Options::default()
+    })
+    .await;
+    // on this machine, the API as before; /apps not without a key
+    assert_eq!(
+        call(&nektar, "GET", "/v1/models", None, &[]).await.status,
+        200
+    );
+    let refused = call(&nektar, "GET", "/apps", None, &[]).await;
+    assert_eq!(refused.status, 401);
+    assert_eq!(refused.header("www-authenticate"), Some("Bearer"));
+    let why = refused.json()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(why.contains("has no apps yet"), "{why}");
+
+    let auth = bearer(&nektar, "Loom", &[]).await;
+    let key = [("Authorization", auth.as_str())];
+    let version = call(&nektar, "GET", "/apps", None, &key).await;
+    assert_eq!(version.json(), json!({"version": 2, "app": "Loom"}));
+    let refused = call(
+        &nektar,
+        "GET",
+        "/apps",
+        None,
+        &[("Authorization", "Bearer nk_nope")],
+    )
+    .await;
+    assert_eq!(refused.status, 401);
+    let why = refused.json()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(why.contains("no app's"), "{why}");
+    // the key may come as X-Api-Key too
+    let key_header = auth.trim_start_matches("Bearer ");
+    let reply = call(&nektar, "GET", "/apps", None, &[("X-Api-Key", key_header)]).await;
+    assert_eq!(reply.status, 200);
+
+    // through a proxy here, from elsewhere: the key, but not for the page
+    let proxied = [("Host", "nektar.example.dev")];
+    assert_eq!(
+        call(&nektar, "GET", "/v1/models", None, &proxied)
+            .await
+            .status,
+        401
+    );
+    let keyed = [
+        ("Host", "nektar.example.dev"),
+        ("Authorization", auth.as_str()),
+    ];
+    assert_eq!(
+        call(&nektar, "GET", "/v1/models", None, &keyed)
+            .await
+            .status,
+        200
+    );
+    let as_page = [("Host", "nektar.example.dev"), ("X-Nektar-UI", "1")];
+    assert_eq!(
+        call(&nektar, "GET", "/v1/models", None, &as_page)
+            .await
+            .status,
+        200
+    );
+    // the page's header alone doesn't open /apps
+    assert_eq!(call(&nektar, "GET", "/apps", None, &PAGE).await.status, 401);
+
+    // a key made anew: the old one is refused, the new one taken
+    let apps = call(&nektar, "GET", "/store/apps", None, &PAGE)
+        .await
+        .json();
+    let id = apps[0]["id"].as_str().unwrap();
+    let renewed = call(
+        &nektar,
+        "POST",
+        &format!("/store/apps/{id}/key"),
+        Some(json!({})),
+        &PAGE,
+    )
+    .await
+    .json();
+    let new = format!("Bearer {}", renewed["key"].as_str().unwrap());
+    assert_eq!(call(&nektar, "GET", "/apps", None, &key).await.status, 401);
+    let new_key = [("Authorization", new.as_str())];
+    assert_eq!(
+        call(&nektar, "GET", "/apps", None, &new_key).await.status,
+        200
+    );
+    // the page lists the app by name and the key's last four characters, never the key
+    let listed = call(&nektar, "GET", "/store/apps", None, &PAGE).await;
+    assert!(!listed.text().contains(new.trim_start_matches("Bearer ")));
+    assert_eq!(listed.json()[0]["keyHint"], json!(&new[new.len() - 4..]));
+    // and only the page manages them
+    assert_eq!(
+        call(&nektar, "GET", "/store/apps", None, &key).await.status,
+        403
+    );
+}
+
+#[tokio::test]
+async fn an_app_sees_and_runs_only_the_skills_offered_to_it_and_follows_only_its_runs() {
+    let (nektar, comfy) = nektar_with_workflow_of(small_workflow()).await;
+    comfy.state.lock().unwrap().hold = true;
+    let loom = bearer(&nektar, "Loom", &["portraits"]).await;
+    let other = bearer(&nektar, "Other", &[]).await;
+    let (loom, other) = (
+        [("Authorization", loom.as_str())],
+        [("Authorization", other.as_str())],
+    );
+
+    let listed = call(&nektar, "GET", "/apps/workflows", None, &other).await;
+    assert_eq!(listed.json()["workflows"], json!([]));
+    let asked = json!({"skill": "Portraits", "file": "portrait.json"});
+    let refused = call(&nektar, "POST", "/apps/runs", Some(asked.clone()), &other).await;
+    assert_eq!(refused.status, 404);
+    assert!(comfy.state.lock().unwrap().prompts.is_empty());
+
+    let run = call(&nektar, "POST", "/apps/runs", Some(asked), &loom)
+        .await
+        .json()["run"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (method, path) in [
+        ("GET", format!("/apps/runs/{run}/events")),
+        ("GET", format!("/apps/runs/{run}/pictures/0")),
+        ("POST", format!("/apps/runs/{run}/stop")),
+    ] {
+        let reply = call(&nektar, method, &path, None, &other).await;
+        assert_eq!(reply.status, 404, "{path}");
+    }
+    let stopped = call(
+        &nektar,
+        "POST",
+        &format!("/apps/runs/{run}/stop"),
+        None,
+        &loom,
+    )
+    .await;
+    assert_eq!(stopped.status, 204);
+}
+
+#[tokio::test]
+async fn an_app_s_key_goes_no_further_than_nektar() {
+    let nektar = nektar_with(Options {
+        flm_key: Some("flm-secret"),
+        ..Options::default()
+    })
+    .await;
+    let auth = bearer(&nektar, "Loom", &[]).await;
+    let reply = call(
+        &nektar,
+        "POST",
+        "/v1/chat/completions",
+        Some(chat_body("hi")),
+        &[("Authorization", auth.as_str())],
+    )
+    .await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    // FLM gets its own key in the app's place, as the page's requests do
+    assert_eq!(
+        nektar.flm.authorizations(),
+        [Some("Bearer flm-secret".to_owned())]
+    );
+    // a request with a mark of its own gets nothing for it
+    let marked = call(
+        &nektar,
+        "POST",
+        "/v1/chat/completions",
+        Some(chat_body("hi")),
+        &[("X-Nektar-App", "1")],
+    )
+    .await;
+    assert_eq!(marked.status, 200, "{}", marked.text());
+    assert_eq!(nektar.flm.authorizations()[1], None);
 }
 
 #[tokio::test]

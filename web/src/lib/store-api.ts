@@ -215,6 +215,57 @@ export const getAliases = async (): Promise<Record<string, string>> =>
 export const putAlias = (target: string, alias: string | null) =>
   write('/store/aliases/' + encodeURIComponent(target), 'PUT', { alias })
 
+/** Another app, such as Loom, as Settings lists it: never its key, only the key's last four
+ * characters (store/apps.rs). */
+export interface ClientApp {
+  id: string
+  name: string
+  keyHint: string
+  created: number
+  /** when a request last brought its key (ms), to the minute; null: never */
+  lastUsed: number | null
+  /** the ids of the skills offered to it */
+  skills: string[]
+}
+
+/** An app with its key: the one time the key is sent. */
+export interface ClientAppKey {
+  app: ClientApp
+  key: string
+}
+
+const appPath = (id: string) => '/store/apps/' + encodeURIComponent(id)
+
+export const getApps = async (): Promise<ClientApp[]> => (await request('/store/apps')).json()
+
+/** Makes an app: refused (409) when another has its name. */
+export async function addApp(name: string): Promise<ClientAppKey> {
+  const response = await request('/store/apps', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  })
+  return response.json()
+}
+
+export const renameApp = (id: string, name: string) => write(appPath(id), 'PUT', { name })
+
+/** A new key for an app; the old one stops working. */
+export async function renewAppKey(id: string): Promise<ClientAppKey> {
+  const response = await request(appPath(id) + '/key', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  })
+  return response.json()
+}
+
+export const removeApp = (id: string) => write(appPath(id), 'DELETE')
+
+/** Offers a skill to these apps, by id, and to no others. */
+export const putSkillApps = (skill: string, apps: string[]) =>
+  write(skillPath(skill) + '/apps', 'PUT', { apps })
+
 /** Saves the skill an exported zip file holds as a new skill, and answers it as saved. */
 export async function importSkillZip(zip: Blob): Promise<Skill> {
   const response = await request('/store/skills', {

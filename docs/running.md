@@ -50,14 +50,18 @@ nektar-server --listen 0.0.0.0 --allow-host 192.168.1.20
 ```
 
 From there, other machines reach what any program may use: `/v1/` (chats and the models),
-`/health`, `/server`, `/profile` and `/gpu/free`. The page's own routes (the chats, Settings,
-the sandbox) still answer only this machine: a request for one from elsewhere is refused,
-whatever it sends. So the page itself doesn't work from another machine this way; for that, see
-[From a phone, over Tailscale](phone.md).
+`/health`, `/server`, `/profile`, `/gpu/free` and `/apps`. The page's own routes (the chats,
+Settings, the sandbox) still answer only this machine: a request for one from elsewhere is
+refused, whatever it sends. So the page itself doesn't work from another machine this way; for
+that, see [From a phone, over Tailscale](phone.md).
 
-Nothing asks those callers for a key: anyone who reaches the port, under an allowed name, can
-chat with the models and have the GPU freed. Use it on a network you trust, or behind a
-firewall that lets in only the machines that need it.
+Each of those callers brings an app's key, `Authorization: Bearer nk_...`: Settings → Apps makes
+one per program, and shows it once. So does a call that comes through a reverse proxy here under
+an `--allow-host` name, such as Caddy's for a phone. Without one, or with a key no app has, the
+answer is 401. Nektar's own page needs none, through a proxy too, and a program on this machine
+needs none for any route but `/apps` (see [Routes for other apps](apps.md)). A key goes no
+further than Nektar: a runner never sees it, and gets Nektar's own key for FLM when FLM needs
+one.
 
 Settings → General → Remote server opens the window on Nektar on another machine instead, and
 the app then starts no server or runners of its own; `NEKTAR_SERVER` names one for a launch. See

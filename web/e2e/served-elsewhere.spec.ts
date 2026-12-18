@@ -47,9 +47,12 @@ test('under a name a proxy forwards, the bird is blue and the page names its mac
   try {
     await page.goto(elsewhere)
     await expect(page.locator('html')).toHaveAttribute('data-place', 'remote')
-    // from the page, as the browser knows the name
+    // from the page, as the browser knows the name, with the page's header: without it, a
+    // request that comes through the proxy's name needs an app's key
     const { hostname } = await page.evaluate(() =>
-      fetch('/server').then((r) => r.json() as Promise<{ hostname: string }>),
+      fetch('/server', { headers: { 'X-Nektar-UI': '1' } }).then(
+        (r) => r.json() as Promise<{ hostname: string }>,
+      ),
     )
     await expect(page).toHaveTitle(`Nektar — ${hostname}`)
     await expect(page.locator('link[rel=icon]')).toHaveAttribute('href', '/icon-remote-192.png')

@@ -122,6 +122,8 @@ struct Shared {
 
 struct Recorded {
     requests: Vec<Value>,
+    /// each chat request's Authorization header, if it had one
+    authorizations: Vec<Option<String>>,
     disconnects: u32,
     loaded: Option<String>,
     npu_active: u64,
@@ -136,6 +138,7 @@ impl Default for Recorded {
     fn default() -> Self {
         Self {
             requests: Vec::new(),
+            authorizations: Vec::new(),
             disconnects: 0,
             loaded: None,
             npu_active: 0,
@@ -193,6 +196,11 @@ impl FakeFlm {
     /// The chat requests received, in order.
     pub fn requests(&self) -> Vec<Value> {
         self.shared.state.lock().unwrap().requests.clone()
+    }
+
+    /// Each chat request's Authorization header, in order: `None` where it had none.
+    pub fn authorizations(&self) -> Vec<Option<String>> {
+        self.shared.state.lock().unwrap().authorizations.clone()
     }
 
     pub fn last(&self) -> Option<Value> {
@@ -260,7 +268,11 @@ async fn npu_status(State(shared): State<Arc<Shared>>) -> axum::Json<Value> {
     axum::Json(json!({"active_requests": active}))
 }
 
-async fn chat(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
+async fn chat(
+    State(shared): State<Arc<Shared>>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> Response {
     let Ok(request) = serde_json::from_slice::<Value>(&body) else {
         return (
             StatusCode::BAD_REQUEST,
@@ -272,6 +284,11 @@ async fn chat(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
     let (delay, call, counting) = {
         let mut state = shared.state.lock().unwrap();
         state.requests.push(request.clone());
+        let authorization = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        state.authorizations.push(authorization);
         state.loaded = model.as_str().map(str::to_owned);
         let offered = |name: &str| {
             request["tools"]

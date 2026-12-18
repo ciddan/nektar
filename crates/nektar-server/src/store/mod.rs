@@ -5,10 +5,12 @@
 //! one from all of them), drafts.rs, queue.rs (messages waiting to be sent), skills.rs, and
 //! skill_export.rs and skill_import.rs (a skill as a zip file, and back), documents.rs (the
 //! documents the user keeps for the model to read), document_export.rs (a type's documents
-//! as a zip file, and back), bin.rs (deleted chats, until they go for good) and aliases.rs
-//! (the shortcuts typed after / in the message box).
+//! as a zip file, and back), bin.rs (deleted chats, until they go for good), aliases.rs
+//! (the shortcuts typed after / in the message box) and apps.rs (other apps, their keys, and
+//! the skills offered to them).
 
 mod aliases;
+mod apps;
 mod attachments;
 mod bin;
 mod builtin_skills;
@@ -35,6 +37,7 @@ use serde_json::{Map, Value};
 
 use crate::num::millis;
 
+pub use self::apps::{ClientApp, KEY_PREFIX};
 pub use self::attachments::plain_mime;
 pub use self::bin::BinDays;
 /// for the page's types (page_types.rs)

@@ -23,6 +23,7 @@
   } from '../lib/skills.svelte'
   import { typeFrom } from '../lib/json-doc'
   import { forgetAlias } from '../lib/shortcuts.svelte'
+  import { appsOfSkill, clientApps, loadApps, offerSkill } from '../lib/client-apps.svelte'
   import { nf } from '../lib/util'
 
   let selectedId = $state(skills.items[0]?.id)
@@ -60,6 +61,11 @@
   }
 
   const reason = (error: unknown) => (error instanceof Error ? error.message : '')
+
+  // the apps a skill may be offered to (Settings, Apps)
+  $effect(() => {
+    void loadApps()
+  })
 
   /** why the type of document typed for the skill isn't taken, while it isn't */
   let typeProblem = $state<string | null>(null)
@@ -220,6 +226,26 @@
                 hint="type it after / in the message box to choose this skill"
               />
             {/key}
+            {#if clientApps.list?.length}
+              <fieldset class="offered">
+                <legend>
+                  Offered to apps
+                  <small>they see and run its workflows; "Only when I choose it" keeps it from the chat's model</small>
+                </legend>
+                {#each clientApps.list as app (app.id)}
+                  <label class="check">
+                    <input
+                      type="checkbox"
+                      checked={appsOfSkill(s.id).some((a) => a.id === app.id)}
+                      disabled={clientApps.busy}
+                      onchange={(e) => offerSkill(s.id, app.id, e.currentTarget.checked)}
+                    />
+                    <span>{app.name}</span>
+                  </label>
+                {/each}
+                {#if clientApps.error}<p class="problem" role="alert">{clientApps.error}</p>{/if}
+              </fieldset>
+            {/if}
             <SkillFiles skill={s} readonly={builtin} />
             {#if !s.name.trim() || !s.text.trim()}
               <p class="sub" style="margin:0">A skill needs a name and instructions before the model can use it.</p>
@@ -282,6 +308,27 @@
     gap: 8px;
   }
   .skill-documents .problem {
+    margin: 0;
+  }
+  /* the apps a skill is offered to */
+  .offered {
+    display: grid;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .offered legend {
+    padding: 0;
+    margin-bottom: 4px;
+    font-weight: 600;
+  }
+  .offered legend small {
+    display: block;
+    font-weight: 400;
+    color: var(--ink-muted);
+  }
+  .offered .problem {
     margin: 0;
   }
 </style>

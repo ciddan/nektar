@@ -14,7 +14,21 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
 - Nektar serves on loopback, unless `--listen` (`NEKTAR_LISTEN`) names another address. Then
   other machines reach the routes any program may use (`/v1/`, `/health`, `/server`,
   `/profile`, `/gpu/free`, `/apps`), under a name `--allow-host` gives; the routes for the page only
-  refuse them, as their caller isn't on this machine. They ask for no key.
+  refuse them, as their caller isn't on this machine.
+- Who brings an app's key (`Authorization: Bearer nk_...` or `X-Api-Key`; Settings → Apps makes
+  them, store/apps.rs keeps their hashes), on the routes any program may use:
+
+  | Request | Key |
+  |---|---|
+  | the page's own (from it, with its header), here or through a proxy here | none |
+  | under `/apps` | an app's, always |
+  | any other, from this machine under a loopback name | none |
+  | any other, from elsewhere: another machine, or a proxy here under an `--allow-host` name | an app's |
+
+  A missing or wrong key gets 401 with `WWW-Authenticate: Bearer`. A key taken is removed from
+  the request, so no runner sees it; the request gets FLM's key as the page's do
+  (`guards.rs`). Under `/apps` the app rides on the request, which shows it only the skills
+  offered to it.
 - `/health` is answered here once `flm serve` (or `llama-server`) answers, with the context size
   and the memory and CPU of the runner in use (from `/proc`), how busy the GPU is and the memory
   it holds, and which runners answer. The GPU is an NVIDIA card through NVML when there is one

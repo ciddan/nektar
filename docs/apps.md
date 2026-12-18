@@ -5,19 +5,42 @@ Nektar keeps a few routes steady for other programs, such as
 `/apps` described here. Their version goes up when one of them changes in a way an app would
 notice, and Nektar's tests pin each of them.
 
-Like `/v1/`, they answer any program on this machine, and other machines too when Nektar
-serves on another address (`--listen`; see
-[The API from another machine](running.md#the-api-from-another-machine)). They need no page
-header, but a caller from another machine must use a name `--allow-host` gives.
+## Keys
+
+Every request under `/apps` brings an app's key, from this machine too:
+
+```
+Authorization: Bearer nk_...
+```
+
+(`X-Api-Key: nk_...` will do as well.) Settings → Apps in Nektar makes an app and its key, and
+shows the key once: Nektar keeps only its hash, so a lost key is made anew, which stops the old
+one. A missing or wrong key gets 401, with `WWW-Authenticate: Bearer`.
+
+An app sees and runs only the skills offered to it: a skill is offered to apps in the skill
+library ("Offered to apps"). Another skill is, for that app, not there. A run belongs to the app
+that started it: another app's key gets 404 for its events, pictures and stop.
+
+The same key opens the rest of Nektar's API (`/v1/`, `/health`, ...) from another machine, where
+those ask for one too; see
+[The API from another machine](running.md#the-api-from-another-machine). On this machine they
+ask for none. The key goes no further than Nektar: it's taken off the request before it reaches
+a runner.
+
+From another machine, a caller also uses a name `--allow-host` gives, as for any API route.
 
 A refusal is `{"error": {"message": "..."}}` with an HTTP status that fits: 400 for a request
-that can't be run as asked, 404 for a skill, file or run that isn't there, 409 when ComfyUI's
-address isn't set, 502 when ComfyUI refuses the workflow.
+that can't be run as asked, 401 for a missing or wrong key, 404 for a skill, file or run that
+isn't there, 409 when ComfyUI's address isn't set, 502 when ComfyUI refuses the workflow.
 
 ## The version
 
-`GET /apps` answers `{"version": 1}`. An app checks it before anything else, and says which
-version it needs when it gets another.
+`GET /apps` answers `{"version": 2, "app": "Loom"}`: the version, and the name of the app whose
+key the request brought, which also tells an app its key works. An app checks it before anything
+else, and says which version it needs when it gets another.
+
+Version 2 (December 2026) asks every request for an app's key, and shows an app only the skills
+offered to it. Version 1 asked for none.
 
 ## Workflows
 
@@ -27,10 +50,11 @@ against what ComfyUI's node takes and its own limits, picks a seed for a seed of
 the workflow. LoRAs are taken by name, as the model gives them; so is a file of a list, without
 its folder and extension.
 
-An app may run the workflows of any skill. A skill marked for the user to choose only (`manual`)
-is never offered to the model, which keeps an app's own workflows out of the chats.
+An app runs the workflows of the skills offered to it. Offering a skill to an app doesn't keep it
+from the chat's model: marking it for the user to choose only (`manual`, "Only when I choose it")
+does. A skill that is both is the app's alone.
 
-- `GET /apps/workflows`: each skill's workflows:
+- `GET /apps/workflows`: the workflows of the skills offered to the app:
 
   ```json
   {"comfyui": true, "workflows": [

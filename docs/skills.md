@@ -53,6 +53,15 @@ has is refused, saying whose it is. The server keeps the shortcuts apart from th
 out, and an imported skill comes in without one. A skill that comes with Nektar can have one
 too, and a deleted skill's goes with it.
 
+## Offered to apps
+
+Other programs, such as Loom, run a skill's ComfyUI workflows through Nektar
+([Routes for other apps](apps.md)), each with a key made in Settings → Apps. An app sees and runs
+only the skills offered to it: tick it under **Offered to apps** in the skill's editor, which
+lists the apps there are. That doesn't keep the skill from the chat's model; **Only when I choose
+it** does, and a skill with both is the app's alone. Which apps a skill is offered to is yours,
+like its shortcut: its export leaves them out.
+
 ## Documents a skill describes
 
 A skill can describe one type of [document](documents.md), in its **Documents it describes**
@@ -104,7 +113,8 @@ it: `image-prompts-skill.zip`. Edits still being saved go in first. The zip hold
 - `skill.json`: the skill's id, name, description (`description`), instructions
   (`instructions`) and last edit (`updated`, in milliseconds since 1970), the type of document
   it describes (`document_type`) and `"manual": true` when only you choose it, each only when
-  set (not its [shortcut](#shortcuts), which is yours), and each file's name,
+  set (not its [shortcut](#shortcuts), nor the apps it's offered to, which are yours), and
+  each file's name,
   where it is in the zip (`path`), description, type (`mime`), size in bytes and SHA-256 hash.
   `"format": "nektar-skill"` and `"version": 1` say what it is, so an import can read it.
 - `files/`: the files the skill carries, as they were added, in its order. They aren't

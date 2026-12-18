@@ -27,8 +27,8 @@ struct Args {
     /// The address to serve on (default: 127.0.0.1, this machine only). Another lets other
     /// machines use the API (/v1/, /health, ...) under a name --allow-host gives, such as the
     /// address itself; the page's own routes still answer only this machine. 0.0.0.0 serves every
-    /// interface, loopback included. Nothing asks callers from elsewhere for a key: use it on a
-    /// network you trust.
+    /// interface, loopback included. Callers from elsewhere bring an app's key (Settings → Apps)
+    /// as Authorization: Bearer nk_...
     #[arg(long, value_name = "ADDR")]
     listen: Option<IpAddr>,
 

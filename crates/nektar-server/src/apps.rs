@@ -1,12 +1,13 @@
 //! Routes for other apps, such as Loom: what they may rely on, and runs of a skill's ComfyUI
 //! workflow, filled in with the values an app gives its slots, as the chat's `generate_image`
-//! fills one for the model, and checked the same way. Like `/v1/`, they answer any program, other
-//! machines too with `--listen`, behind the Host and Origin checks ([`crate::guards`]). They are
-//! written down in `docs/apps.md`, and a change an app would notice raises [`VERSION`].
+//! fills one for the model, and checked the same way. Every request brings an app's key, from
+//! this machine too ([`crate::guards`]); an app sees and runs only the skills offered to it, and
+//! follows only its own runs. They are written down in `docs/apps.md`, and a change an app would
+//! notice raises [`VERSION`].
 //!
-//! - `GET /apps`: `{"version": 1}`.
-//! - `GET /apps/workflows`: each skill's workflows, with their slots and what each takes as
-//!   ComfyUI says; a workflow that can't run, with why.
+//! - `GET /apps`: `{"version": 2, "app": "<its name>"}`.
+//! - `GET /apps/workflows`: the workflows of the skills offered to the app, with their slots and
+//!   what each takes as ComfyUI says; a workflow that can't run, with why.
 //! - `POST /apps/runs {"skill", "file", "slots"}`: fills the workflow and queues it in ComfyUI.
 //!   `skill` is a skill's name or id. Answers `{"run", "slots"}`: the run's id, and the values
 //!   set, the seeds Nektar picked among them.
@@ -27,7 +28,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::{Path, State};
+use axum::extract::{Extension, Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -37,13 +38,14 @@ use tokio::sync::watch;
 
 use crate::App;
 use crate::comfy::{self, JobState, Kind, Workflow};
+use crate::guards::CallerApp;
 use crate::json::{error, reply};
 use crate::store::Skill;
 use crate::turns::request::UsedSkill;
 use crate::turns::tools::image::{IMAGE_LIMIT, fill_for_app, next_progress, previews_from};
 
 /// The version of the routes here: raised when one changes in a way an app would notice.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// How long a run is kept after it ends, for its pictures to be fetched.
 pub const KEPT: Duration = Duration::from_secs(10 * 60);
 /// The largest request to start a run.
@@ -67,13 +69,20 @@ pub struct Runs {
 }
 
 impl Runs {
-    fn get(&self, id: &str) -> Option<Arc<Run>> {
-        self.runs.lock().get(id).cloned()
+    /// A run, if `caller` started it: another app's is not there for it.
+    fn get(&self, id: &str, caller: &CallerApp) -> Option<Arc<Run>> {
+        self.runs
+            .lock()
+            .get(id)
+            .filter(|run| run.app == caller.id)
+            .cloned()
     }
 }
 
-/// A run: how it goes, the stop its follower waits for, and the pictures it made.
+/// A run: the app that started it, how it goes, the stop its follower waits for, and the
+/// pictures it made.
 struct Run {
+    app: String,
     news: watch::Sender<News>,
     stop: watch::Sender<bool>,
     pictures: Mutex<Vec<Picture>>,
@@ -133,15 +142,43 @@ impl News {
     }
 }
 
-async fn version() -> Response {
-    reply(StatusCode::OK, json!({"version": VERSION}))
+async fn version(Extension(caller): Extension<CallerApp>) -> Response {
+    reply(
+        StatusCode::OK,
+        json!({"version": VERSION, "app": caller.name}),
+    )
+}
+
+/// The skills offered to `caller`.
+async fn offered_skills(app: &App, caller: &CallerApp) -> Result<Vec<Skill>, Response> {
+    let id = caller.id.clone();
+    let found = app
+        .store
+        .run(move |store| {
+            let offered = store
+                .apps()?
+                .into_iter()
+                .find(|app| app.id == id)
+                .map(|app| app.skills)
+                .unwrap_or_default();
+            let skills = store.all_skills()?;
+            Ok(skills
+                .into_iter()
+                .filter(|skill| offered.contains(&skill.id))
+                .collect())
+        })
+        .await;
+    found.map_err(|why| error(StatusCode::INTERNAL_SERVER_ERROR, why.to_string()))
 }
 
 /// `GET /apps/workflows`.
-async fn workflows(State(app): State<Arc<App>>) -> Response {
-    let skills = match app.store.run(|store| store.all_skills()).await {
+async fn workflows(
+    State(app): State<Arc<App>>,
+    Extension(caller): Extension<CallerApp>,
+) -> Response {
+    let skills = match offered_skills(&app, &caller).await {
         Ok(skills) => skills,
-        Err(why) => return error(StatusCode::INTERNAL_SERVER_ERROR, why.to_string()),
+        Err(refusal) => return refusal,
     };
     let base = app.comfy_address();
     let info = match &base {
@@ -209,7 +246,11 @@ fn kind_json(kind: &Kind) -> Value {
 }
 
 /// `POST /apps/runs`.
-async fn start(State(app): State<Arc<App>>, body: Bytes) -> Response {
+async fn start(
+    State(app): State<Arc<App>>,
+    Extension(caller): Extension<CallerApp>,
+    body: Bytes,
+) -> Response {
     if body.len() > MAX_BODY {
         return error(StatusCode::PAYLOAD_TOO_LARGE, "request too large");
     }
@@ -234,9 +275,10 @@ async fn start(State(app): State<Arc<App>>, body: Bytes) -> Response {
             "ComfyUI's address isn't set in Nektar's Settings.",
         );
     };
-    let skills = match app.store.run(|store| store.all_skills()).await {
+    // a skill not offered to the app is, for it, not there
+    let skills = match offered_skills(&app, &caller).await {
         Ok(skills) => skills,
-        Err(why) => return error(StatusCode::INTERNAL_SERVER_ERROR, why.to_string()),
+        Err(refusal) => return refusal,
     };
     let Some(skill) = find_skill(&skills, skill) else {
         return error(
@@ -265,6 +307,7 @@ async fn start(State(app): State<Arc<App>>, body: Bytes) -> Response {
         Err(why) => return error(StatusCode::BAD_GATEWAY, why),
     };
     let run = Arc::new(Run {
+        app: caller.id.clone(),
         news: watch::Sender::new(News::default()),
         stop: watch::Sender::new(false),
         pictures: Mutex::new(Vec::new()),
@@ -400,8 +443,12 @@ async fn stopped(stop: &mut watch::Receiver<bool>) {
 }
 
 /// `GET /apps/runs/{run}/events`: where the run is now, then each change, until it ends.
-async fn events(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
-    let Some(run) = app.app_runs.get(&id) else {
+async fn events(
+    State(app): State<Arc<App>>,
+    Extension(caller): Extension<CallerApp>,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(run) = app.app_runs.get(&id, &caller) else {
         return error(StatusCode::NOT_FOUND, "No such run.");
     };
     let follower = Follower {
@@ -456,8 +503,12 @@ fn sse(data: &Value) -> String {
 }
 
 /// `GET /apps/runs/{run}/pictures/{n}`.
-async fn picture(State(app): State<Arc<App>>, Path((id, n)): Path<(String, usize)>) -> Response {
-    let Some(run) = app.app_runs.get(&id) else {
+async fn picture(
+    State(app): State<Arc<App>>,
+    Extension(caller): Extension<CallerApp>,
+    Path((id, n)): Path<(String, usize)>,
+) -> Response {
+    let Some(run) = app.app_runs.get(&id, &caller) else {
         return error(StatusCode::NOT_FOUND, "No such run.");
     };
     let pictures = run.pictures.lock();
@@ -472,8 +523,12 @@ async fn picture(State(app): State<Arc<App>>, Path((id, n)): Path<(String, usize
 }
 
 /// `POST /apps/runs/{run}/stop`.
-async fn stop(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
-    match app.app_runs.get(&id) {
+async fn stop(
+    State(app): State<Arc<App>>,
+    Extension(caller): Extension<CallerApp>,
+    Path(id): Path<String>,
+) -> Response {
+    match app.app_runs.get(&id, &caller) {
         Some(run) => {
             run.stop.send_replace(true);
             StatusCode::NO_CONTENT.into_response()
