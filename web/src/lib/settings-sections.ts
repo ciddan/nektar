@@ -3,6 +3,7 @@
 // show, as each card itself decides.
 import { inApp } from './desktop'
 import { clientApps } from './client-apps.svelte'
+import { diskUse } from './disk-use.svelte'
 import { chosen, modelName } from './engine.svelte'
 import { flmServe } from './flm-serve.svelte'
 import { hasLlamaCard, llamaServe, llamaText } from './llama-serve.svelte'
@@ -13,7 +14,7 @@ import { serveStateText } from './runners'
 import { sandbox, sandboxState } from './sandbox.svelte'
 import type { ServeState } from './server-types'
 import { settings, spokenTime } from './settings.svelte'
-import { nf, pretty } from './util'
+import { byteSize, nf, pretty } from './util'
 import { webProviders, webSearchText } from './web-providers.svelte'
 
 /** how a section stands: working, off or not set up, or needing a look */
@@ -61,6 +62,27 @@ function chatModel(): Section {
     health: settings.model ? undefined : 'problem',
     text: settings.model ? modelName(settings.model) : 'No model chosen',
     detail: `Reasoning ${levelName(settings.reasoning, chosen()?.reasoning)} · auto-compaction ${onOff(settings.autoCompact)}`,
+  }
+}
+
+function diskUseSection(): Section {
+  const shown = diskUse.shown
+  if (!shown)
+    return {
+      id: 'disk-use',
+      group: 'Chat',
+      title: 'Disk use',
+      health: diskUse.error ? 'problem' : undefined,
+      text: diskUse.error ? "Couldn't be measured" : 'Measuring…',
+      detail: '',
+    }
+  const count = shown.chats.length
+  return {
+    id: 'disk-use',
+    group: 'Chat',
+    title: 'Disk use',
+    text: `${byteSize(shown.total)} in all`,
+    detail: `${nf(count)} ${count === 1 ? 'chat' : 'chats'} · models ${byteSize(shown.parts.models)}`,
   }
 }
 
@@ -204,6 +226,7 @@ export function settingsSections(): Section[] {
   return [
     general(),
     chatModel(),
+    diskUseSection(),
     webSearch(),
     advancedTools(),
     documentsSection(),

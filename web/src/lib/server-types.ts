@@ -999,4 +999,79 @@ binned: number,
  */
 projectId: string | null, };
 
+/**
+ * What Nektar keeps on disk, by kind, in bytes.
+ */
+export type DiskParts = { 
+/**
+ * llama.cpp's models, in the data folder or wherever they are kept
+ */
+models: number, 
+/**
+ * the files chats, documents and skills name: attached, downloaded or written by code
+ */
+files: number, 
+/**
+ * the repositories cloned for the chats' code
+ */
+repos: number, 
+/**
+ * the packages installed for it, their download cache, and its scratch folders
+ */
+code: number, 
+/**
+ * the store's database, and the copies made before its migrations
+ */
+database: number, 
+/**
+ * the rest: pictures' previews, the sandbox's runs, the prompt cache kept for ComfyUI
+ */
+other: number, };
+
+/**
+ * One chat's share, in bytes.
+ */
+export type ChatDiskUse = { id: string, title: string, 
+/**
+ * in the bin, waiting to go for good
+ */
+binned: boolean, 
+/**
+ * the text of its messages, of every branch, its draft and its queued messages
+ */
+messages: number, 
+/**
+ * the files its messages name, each once: one named in another chat too counts in both
+ */
+files: number, 
+/**
+ * its cloned repositories
+ */
+repos: number, 
+/**
+ * its installed packages and its scratch folder
+ */
+code: number, total: number, };
+
+/**
+ * What Settings' "Disk use" shows: `GET /store/disk-use`.
+ */
+export type DiskUse = { 
+/**
+ * when the folders were measured, in milliseconds
+ */
+measured: number, 
+/**
+ * Nektar's data folder
+ */
+folder: string, 
+/**
+ * all of it, each file once
+ */
+total: number, parts: DiskParts, 
+/**
+ * every chat, the bin's too, the largest first
+ */
+chats: Array<ChatDiskUse>, };
+
 export const COMPACT_AT = 0.7

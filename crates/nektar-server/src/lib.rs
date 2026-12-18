@@ -17,6 +17,7 @@ mod chat_bin;
 mod comfy;
 mod commands;
 mod config_only;
+mod disk_use;
 mod fetch;
 pub(crate) mod fetch_proxy;
 mod flm;
@@ -459,6 +460,8 @@ pub struct App {
     geocoded: tokio::sync::Mutex<Option<std::time::Instant>>,
     /// the time, as the bin reads it
     clock: chat_bin::Clock,
+    /// the data folder's sizes as last measured, for Settings' "Disk use"
+    disk_use: disk_use::Measured,
 }
 
 impl App {
@@ -695,6 +698,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
         scratch: scratch::Scratch::new(config.data_dir.join("scratch")),
         geocoded: tokio::sync::Mutex::new(None),
         clock: chat_bin::Clock::default(),
+        disk_use: disk_use::Measured::default(),
         port: addr.port(),
         config,
     });

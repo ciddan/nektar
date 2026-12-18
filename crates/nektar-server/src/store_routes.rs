@@ -102,6 +102,7 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         .route("/proposals/{id}/approve", post(approve_proposal))
         .route("/proposals/{id}/reject", post(reject_proposal))
         .route("/settings", get(settings).put(save_settings))
+        .route("/disk-use", get(disk_use))
         .layer(middleware::from_fn_with_state(app, check_page))
 }
 
@@ -1002,6 +1003,34 @@ async fn import_documents(State(app): State<Arc<App>>, request: Request) -> Resp
         app.store
             .run(move |store| store.import_documents(&zip, document_limits(store)?))
             .await,
+    )
+}
+
+/// `?again=true`: measures the folders anew, else they're as last measured, unless that's
+/// longer ago than [`crate::disk_use::FRESH_FOR`].
+#[derive(Deserialize)]
+struct DiskUseQuery {
+    #[serde(default)]
+    again: bool,
+}
+
+/// Settings' "Disk use": how much Nektar keeps, by kind, and each chat.
+async fn disk_use(State(app): State<Arc<App>>, Query(query): Query<DiskUseQuery>) -> Response {
+    let data = app.config.data_dir.clone();
+    let (measured, folders) = app
+        .disk_use
+        .folders(
+            data.clone(),
+            app.config.llama_store.clone(),
+            crate::store::now_ms(),
+            query.again,
+        )
+        .await;
+    result(
+        app.store
+            .run(Store::chats_stored)
+            .await
+            .map(|stored| crate::disk_use::disk_use(&data, measured, &folders, stored)),
     )
 }
 

@@ -5,6 +5,8 @@
   import AppsCard from '../lib/AppsCard.svelte'
   import { loadApps } from '../lib/client-apps.svelte'
   import ComfyCard from '../lib/ComfyCard.svelte'
+  import DiskUseCard from '../lib/DiskUseCard.svelte'
+  import { loadDiskUse } from '../lib/disk-use.svelte'
   import DocumentsCard from '../lib/DocumentsCard.svelte'
   import { engine, refresh } from '../lib/engine.svelte'
   import FlmServeCard from '../lib/FlmServeCard.svelte'
@@ -59,6 +61,7 @@
     void loadSampling()
     void loadWebProviders()
     void loadApps()
+    void loadDiskUse()
     void loadSandbox().then(buildIfWanted)
     return stopFollowing
   })
@@ -135,6 +138,8 @@
         <GeneralCard />
       {:else if open.id === 'model'}
         <ModelCard />
+      {:else if open.id === 'disk-use'}
+        <DiskUseCard />
       {:else if open.id === 'web-search'}
         <WebSearchCard />
       {:else if open.id === 'advanced-tools'}

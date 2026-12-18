@@ -31,7 +31,7 @@ use crate::turns::steps::{
     Step, ViewStep, WebKind, WebStep,
 };
 use crate::turns::{End, Kind, Phase, TurnEvent};
-use crate::{flm_serve, hf, llama_serve, pulls, reasoning, remote, sandbox};
+use crate::{disk_use, flm_serve, hf, llama_serve, pulls, reasoning, remote, sandbox};
 
 const HEADER: &str = "\
 // Written by the server's tests from its own types (crates/nektar-server/src/page_types.rs).
@@ -106,6 +106,9 @@ fn declarations() -> String {
         declaration::<FileCounts>(config),
         declaration::<FilesPage>(config),
         declaration::<BinnedChat>(config),
+        declaration::<disk_use::Parts>(config),
+        declaration::<disk_use::ChatUse>(config),
+        declaration::<disk_use::DiskUse>(config),
         // and the share of the context at which a turn compacts first, for the meter's mark
         format!("export const COMPACT_AT = {COMPACT_AT}"),
     ];

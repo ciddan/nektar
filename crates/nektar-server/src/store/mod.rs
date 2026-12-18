@@ -6,8 +6,8 @@
 //! skill_export.rs and skill_import.rs (a skill as a zip file, and back), documents.rs (the
 //! documents the user keeps for the model to read), document_export.rs (a type's documents
 //! as a zip file, and back), bin.rs (deleted chats, until they go for good), aliases.rs
-//! (the shortcuts typed after / in the message box) and apps.rs (other apps, their keys, and
-//! the skills offered to them).
+//! (the shortcuts typed after / in the message box), apps.rs (other apps, their keys, and
+//! the skills offered to them) and disk.rs (what each chat keeps, for Settings' "Disk use").
 
 mod aliases;
 mod apps;
@@ -15,6 +15,7 @@ mod attachments;
 mod bin;
 mod builtin_skills;
 mod conversations;
+mod disk;
 mod document_export;
 mod documents;
 mod drafts;
@@ -44,6 +45,7 @@ pub use self::bin::BinDays;
 #[cfg(test)]
 pub use self::bin::BinnedChat;
 pub use self::conversations::{Conversation, Message, Role, branch};
+pub use self::disk::ChatStored;
 pub use self::documents::{
     Anchored, Document, DocumentEdit, DocumentFile, DocumentLimits, DocumentSummary,
 };

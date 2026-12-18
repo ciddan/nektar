@@ -14,7 +14,7 @@ import type {
   StoredDocument,
 } from './doc-store.svelte'
 import type { Settings } from './settings.svelte'
-import type { BinnedChat, FileFilter, FilesPage } from './server-types'
+import type { BinnedChat, DiskUse, FileFilter, FilesPage } from './server-types'
 
 const conversationPath = (id: string) => '/store/conversations/' + encodeURIComponent(id)
 const promptPath = (id: string) => '/store/prompts/' + encodeURIComponent(id)
@@ -363,6 +363,11 @@ export const getSettings = async (): Promise<Partial<Settings>> =>
   (await request('/store/settings')).json()
 
 export const putSettings = (settings: Settings) => write('/store/settings', 'PUT', settings)
+
+/** How much Nektar keeps on disk, and each chat: the folders as the server last measured them,
+ * unless `again` asks it to measure them now. */
+export const getDiskUse = async (again = false): Promise<DiskUse> =>
+  (await request('/store/disk-use' + (again ? '?again=true' : ''))).json()
 
 export async function uploadPicture(picture: Blob): Promise<string> {
   const response = await request('/store/attachments', {

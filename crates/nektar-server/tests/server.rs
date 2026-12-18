@@ -5272,6 +5272,120 @@ async fn the_files_page_reads_the_files_a_page_at_a_time() {
 }
 
 #[tokio::test]
+async fn disk_use_shows_each_chat_and_each_kind_and_measures_the_folders_again_when_asked() {
+    let nektar = nektar().await;
+    let data = nektar.dir.path().join("data");
+    let blob = vec![9u8; 40_000];
+    let hash = upload_file(&nektar, "application/octet-stream", &blob).await;
+    for (chat, title) in [("big", "Big"), ("small", "Small")] {
+        let path = format!("/store/conversations/{chat}");
+        let meta = json!({"title": title, "created": 1, "updated": 1});
+        let saved = call(&nektar, "PUT", &path, Some(meta), &PAGE).await;
+        assert_eq!(saved.status, 204, "{}", saved.text());
+        let mut question = json!({"id": "q1", "parent": null, "created": 1, "role": "user",
+                                  "content": "Hello there"});
+        if chat == "big" {
+            question["files"] = json!([{"name": "blob.bin", "mime": "application/octet-stream",
+                        "size": blob.len(), "hash": hash}]);
+        }
+        let at = format!("{path}/messages/q1");
+        let saved = call(&nektar, "PUT", &at, Some(question), &PAGE).await;
+        assert_eq!(saved.status, 204, "{}", saved.text());
+    }
+    // the big chat's cloned repository
+    fs::create_dir_all(data.join("repos/big/tools")).unwrap();
+    fs::write(data.join("repos/big/tools/README.md"), vec![1u8; 100_000]).unwrap();
+    // llama.cpp's models
+    fs::create_dir_all(nektar.dir.path().join("llama-store")).unwrap();
+    fs::write(
+        nektar.dir.path().join("llama-store/tiny.gguf"),
+        vec![2u8; 8000],
+    )
+    .unwrap();
+
+    // only the page reads it
+    assert_eq!(
+        call(&nektar, "GET", "/store/disk-use", None, &[])
+            .await
+            .status,
+        403
+    );
+    let shown = call(&nektar, "GET", "/store/disk-use", None, &PAGE).await;
+    assert_eq!(shown.status, 200, "{}", shown.text());
+    let shown = shown.json();
+    assert_eq!(shown["folder"], data.display().to_string());
+    let parts = &shown["parts"];
+    let part = |name: &str| parts[name].as_u64().unwrap();
+    assert!(part("files") >= 40_000, "{parts}");
+    assert!(part("repos") >= 100_000, "{parts}");
+    assert!(part("models") >= 8000, "{parts}");
+    assert!(part("database") > 0, "{parts}");
+    let sum: u64 = ["models", "files", "repos", "code", "database", "other"]
+        .iter()
+        .map(|name| part(name))
+        .sum();
+    assert_eq!(shown["total"].as_u64().unwrap(), sum);
+    let chats = shown["chats"].as_array().unwrap();
+    let ids: Vec<&str> = chats.iter().map(|c| c["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["big", "small"]);
+    let big = &chats[0];
+    assert_eq!(big["title"], "Big");
+    assert_eq!(big["binned"], false);
+    assert_eq!(big["files"], 40_000);
+    assert!(big["repos"].as_u64().unwrap() >= 100_000, "{big}");
+    assert!(big["messages"].as_u64().unwrap() >= "Hello there".len() as u64);
+    assert_eq!(chats[1]["files"], 0);
+    assert_eq!(chats[1]["repos"], 0);
+    let measured = shown["measured"].as_i64().unwrap();
+
+    // scratch files written since: not seen until measured again
+    fs::create_dir_all(data.join("scratch/small")).unwrap();
+    fs::write(data.join("scratch/small/crop.png"), vec![3u8; 50_000]).unwrap();
+    let kept = call(&nektar, "GET", "/store/disk-use", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(kept["measured"].as_i64().unwrap(), measured);
+    let small = |shown: &Value| {
+        shown["chats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "small")
+            .unwrap()["code"]
+            .as_u64()
+            .unwrap()
+    };
+    assert_eq!(small(&kept), 0);
+    let again = call(&nektar, "GET", "/store/disk-use?again=true", None, &PAGE)
+        .await
+        .json();
+    assert!(small(&again) >= 50_000, "{again}");
+    assert!(again["parts"]["code"].as_u64().unwrap() >= 50_000);
+
+    // a chat in the bin is still listed, marked as binned
+    let binned = call(
+        &nektar,
+        "POST",
+        "/store/conversations/small/bin",
+        None,
+        &PAGE,
+    )
+    .await;
+    assert!(binned.status < 300, "{}", binned.text());
+    let shown = call(&nektar, "GET", "/store/disk-use", None, &PAGE)
+        .await
+        .json();
+    let small_chat = shown["chats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "small")
+        .cloned()
+        .unwrap();
+    assert_eq!(small_chat["binned"], true);
+}
+
+#[tokio::test]
 async fn store_conversation_search_edit_delete_and_fork() {
     let nektar = nektar().await;
     let path = "/store/conversations/chat";
