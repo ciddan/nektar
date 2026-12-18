@@ -23,7 +23,21 @@
 //! models = ["openai/gpt-4.1"]        # the models to offer; absent: all that can chat
 //! context = 131072                   # the context of a model its list says nothing of
 //! pictures = true                    # whether such a model reads pictures
+//!
+//! [telemetry]
+//! enabled = true                     # send traces, logs and metrics; absent: nothing is sent
+//! address = "http://192.168.50.10"   # the stores' machine on the LAN: Tempo at :4318,
+//!                                    # VictoriaMetrics at :8428, VictoriaLogs at :9428
+//! traces_url = "http://nuc:4318/v1/traces"  # any of the three in full, in place of the above
+//! span_queue = 2048                  # spans waiting to go, at most; more are dropped
+//! log_queue = 2048                   # log records waiting to go, at most
+//! export_timeout_s = 5               # how long one export may take before it's dropped
+//! metric_interval_s = 30             # how often metrics go
+//! sampling_percent = 100             # the share of new traces kept
 //! ```
+//!
+//! The telemetry settings are read once, at start (see `telemetry.rs`): the page shows them, and
+//! a change takes a restart.
 //!
 //! The remote API's key isn't in the file, which is easily shared, but in `remote-api-key`
 //! beside it, which only its owner can read.
@@ -61,6 +75,7 @@ const LLAMA_KEYS: [&str; 10] = [
     "keep_cache",
     "keep_cache_from",
 ];
+const TELEMETRY_TABLE: &str = "telemetry";
 const REMOTE_TABLE: &str = "remote_api";
 const REMOTE_KEYS: [&str; 5] = ["url", "name", "models", "context", "pictures"];
 /// The remote API's key file, beside the config file.
@@ -497,6 +512,187 @@ pub fn write_remote(path: &Path, settings: &RemoteSettings) -> Result<(), String
             ("pictures", settings.pictures.then(|| value(true))),
         ],
     )
+}
+
+/// Where telemetry goes, and how much of it waits: `[telemetry]`, read at start.
+#[derive(Clone, Debug, PartialEq, Serialize, ts_rs::TS)]
+pub struct TelemetrySettings {
+    /// send traces, logs and metrics
+    pub enabled: bool,
+    /// the stores' machine on the LAN, `http://192.168.50.10`: each store at its usual port there
+    pub address: Option<String>,
+    /// Tempo's OTLP traces, in full; none: from the address
+    pub traces_url: Option<String>,
+    /// VictoriaMetrics' OTLP metrics, in full; none: from the address
+    pub metrics_url: Option<String>,
+    /// VictoriaLogs' OTLP logs, in full; none: from the address
+    pub logs_url: Option<String>,
+    /// spans waiting to be sent, at most: more are dropped
+    pub span_queue: u32,
+    /// log records waiting to be sent, at most: more are dropped
+    pub log_queue: u32,
+    /// how long one export may take, in seconds, before it's given up
+    pub export_timeout_s: u32,
+    /// how often the metrics are sent, in seconds
+    pub metric_interval_s: u32,
+    /// the share of new traces kept, in percent; a trace begun elsewhere keeps its caller's choice
+    pub sampling_percent: u32,
+}
+
+/// A setting's default and bounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bounded {
+    pub default: u32,
+    pub min: u32,
+    pub max: u32,
+}
+
+/// The caps on telemetry: their defaults and bounds.
+pub const SPAN_QUEUE: Bounded = Bounded {
+    default: 2048,
+    min: 256,
+    max: 65_536,
+};
+pub const LOG_QUEUE: Bounded = SPAN_QUEUE;
+pub const EXPORT_TIMEOUT_S: Bounded = Bounded {
+    default: 5,
+    min: 1,
+    max: 30,
+};
+pub const METRIC_INTERVAL_S: Bounded = Bounded {
+    default: 30,
+    min: 10,
+    max: 300,
+};
+pub const SAMPLING_PERCENT: Bounded = Bounded {
+    default: 100,
+    min: 1,
+    max: 100,
+};
+
+/// The stores' usual ports and OTLP paths: Tempo's traces, VictoriaMetrics' metrics and
+/// VictoriaLogs' logs.
+pub const TRACES_AT: (u16, &str) = (4318, "/v1/traces");
+pub const METRICS_AT: (u16, &str) = (8428, "/opentelemetry/v1/metrics");
+pub const LOGS_AT: (u16, &str) = (9428, "/insert/opentelemetry/v1/logs");
+
+impl Default for TelemetrySettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            address: None,
+            traces_url: None,
+            metrics_url: None,
+            logs_url: None,
+            span_queue: SPAN_QUEUE.default,
+            log_queue: LOG_QUEUE.default,
+            export_timeout_s: EXPORT_TIMEOUT_S.default,
+            metric_interval_s: METRIC_INTERVAL_S.default,
+            sampling_percent: SAMPLING_PERCENT.default,
+        }
+    }
+}
+
+impl TelemetrySettings {
+    /// Whether the settings make sense; if not, why not.
+    pub fn check(&self) -> Result<(), String> {
+        for url in [
+            &self.address,
+            &self.traces_url,
+            &self.metrics_url,
+            &self.logs_url,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let parsed = url::Url::parse(url).map_err(|e| format!("{url:?} is not a URL: {e}"))?;
+            if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+                return Err(format!("{url:?} is not an http:// or https:// address"));
+            }
+        }
+        for (name, value, bounds) in [
+            ("span_queue", self.span_queue, SPAN_QUEUE),
+            ("log_queue", self.log_queue, LOG_QUEUE),
+            ("export_timeout_s", self.export_timeout_s, EXPORT_TIMEOUT_S),
+            (
+                "metric_interval_s",
+                self.metric_interval_s,
+                METRIC_INTERVAL_S,
+            ),
+            ("sampling_percent", self.sampling_percent, SAMPLING_PERCENT),
+        ] {
+            if !(bounds.min..=bounds.max).contains(&value) {
+                return Err(format!(
+                    "{name} must be between {} and {}.",
+                    bounds.min, bounds.max
+                ));
+            }
+        }
+        if self.enabled
+            && self.address.is_none()
+            && [&self.traces_url, &self.metrics_url, &self.logs_url]
+                .iter()
+                .any(|url| url.is_none())
+        {
+            return Err(
+                "Sending telemetry needs the stores' address, or all three of their URLs.".into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Where traces go: the URL given, else Tempo's at the address.
+    pub fn traces(&self) -> Option<String> {
+        self.at(self.traces_url.as_ref(), TRACES_AT)
+    }
+
+    /// Where metrics go: the URL given, else VictoriaMetrics' at the address.
+    pub fn metrics(&self) -> Option<String> {
+        self.at(self.metrics_url.as_ref(), METRICS_AT)
+    }
+
+    /// Where logs go: the URL given, else VictoriaLogs' at the address.
+    pub fn logs(&self) -> Option<String> {
+        self.at(self.logs_url.as_ref(), LOGS_AT)
+    }
+
+    fn at(&self, given: Option<&String>, (port, path): (u16, &str)) -> Option<String> {
+        if let Some(url) = given {
+            return Some(url.clone());
+        }
+        let mut url = url::Url::parse(self.address.as_ref()?).ok()?;
+        url.set_port(Some(port)).ok()?;
+        url.set_path(path);
+        Some(url.to_string())
+    }
+}
+
+/// The telemetry settings in the config file at `path`; the defaults (off) while there are none.
+pub fn read_telemetry(path: &Path) -> Result<TelemetrySettings, String> {
+    let settings = read_table(path, TELEMETRY_TABLE, |fields| {
+        let number = |key: &str, bounds: Bounded| {
+            fields
+                .number(key)
+                .map(|value| value.unwrap_or(bounds.default))
+        };
+        Ok(TelemetrySettings {
+            enabled: fields.flag("enabled", false)?,
+            address: fields.text("address")?,
+            traces_url: fields.text("traces_url")?,
+            metrics_url: fields.text("metrics_url")?,
+            logs_url: fields.text("logs_url")?,
+            span_queue: number("span_queue", SPAN_QUEUE)?,
+            log_queue: number("log_queue", LOG_QUEUE)?,
+            export_timeout_s: number("export_timeout_s", EXPORT_TIMEOUT_S)?,
+            metric_interval_s: number("metric_interval_s", METRIC_INTERVAL_S)?,
+            sampling_percent: number("sampling_percent", SAMPLING_PERCENT)?,
+        })
+    })?
+    .unwrap_or_default();
+    settings
+        .check()
+        .map_err(|why| format!("{}: {TELEMETRY_TABLE}: {why}", path.display()))?;
+    Ok(settings)
 }
 
 /// The remote API's key file, beside the config file at `config`.
@@ -983,6 +1179,82 @@ mod tests {
                 "{refused}: {why}"
             );
         }
+    }
+
+    #[test]
+    fn telemetry_is_off_until_the_file_turns_it_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        assert_eq!(read_telemetry(&path).unwrap(), TelemetrySettings::default());
+        assert!(!read_telemetry(&path).unwrap().enabled);
+
+        std::fs::write(
+            &path,
+            "[telemetry]\nenabled = true\naddress = \"http://192.168.50.10\"\n\
+             logs_url = \"http://logs.lan:9999/insert/opentelemetry/v1/logs\"\n\
+             span_queue = 512\nsampling_percent = 25\n",
+        )
+        .unwrap();
+        let settings = read_telemetry(&path).unwrap();
+        assert!(settings.enabled);
+        assert_eq!(settings.span_queue, 512);
+        assert_eq!(settings.log_queue, 2048);
+        assert_eq!(settings.export_timeout_s, 5);
+        assert_eq!(settings.metric_interval_s, 30);
+        assert_eq!(settings.sampling_percent, 25);
+        assert_eq!(
+            settings.traces().as_deref(),
+            Some("http://192.168.50.10:4318/v1/traces")
+        );
+        assert_eq!(
+            settings.metrics().as_deref(),
+            Some("http://192.168.50.10:8428/opentelemetry/v1/metrics")
+        );
+        assert_eq!(
+            settings.logs().as_deref(),
+            Some("http://logs.lan:9999/insert/opentelemetry/v1/logs")
+        );
+    }
+
+    #[test]
+    fn telemetry_s_caps_keep_to_their_bounds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for (line, why) in [
+            (
+                "span_queue = 255",
+                "span_queue must be between 256 and 65536",
+            ),
+            (
+                "log_queue = 65537",
+                "log_queue must be between 256 and 65536",
+            ),
+            (
+                "export_timeout_s = 0",
+                "export_timeout_s must be between 1 and 30",
+            ),
+            (
+                "metric_interval_s = 301",
+                "metric_interval_s must be between 10 and 300",
+            ),
+            (
+                "sampling_percent = 0",
+                "sampling_percent must be between 1 and 100",
+            ),
+            ("address = \"nuc\"", "is not a URL"),
+            ("address = \"ftp://nuc\"", "not an http"),
+            ("enabled = true", "needs the stores' address"),
+        ] {
+            std::fs::write(&path, format!("[telemetry]\n{line}\n")).unwrap();
+            let error = read_telemetry(&path).unwrap_err();
+            assert!(error.contains(why), "{line}: {error}");
+        }
+        std::fs::write(
+            &path,
+            "[telemetry]\nspan_queue = 65536\nexport_timeout_s = 30\nsampling_percent = 1\n",
+        )
+        .unwrap();
+        assert!(read_telemetry(&path).is_ok());
     }
 
     #[test]

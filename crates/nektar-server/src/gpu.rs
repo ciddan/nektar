@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 use tokio::time::sleep;
 
+use crate::telemetry::http::SendTraced;
+
 /// A reply's share of the GPU, held while it streams.
 pub type GpuShare = OwnedRwLockReadGuard<()>;
 
@@ -78,7 +80,7 @@ impl Gpu {
             .header("content-type", "application/json")
             .body(json!({"unload_models": true, "free_memory": true}).to_string())
             .timeout(ASK_TIMEOUT)
-            .send()
+            .send_traced()
             .await;
         if asked.is_err() {
             return;
@@ -90,8 +92,8 @@ impl Gpu {
                 _ => return,
             }
         }
-        eprintln!(
-            "nektar: ComfyUI still holds GPU memory after {} s; loading anyway",
+        tracing::warn!(
+            "ComfyUI still holds GPU memory after {} s; loading anyway",
             FREE_TIMEOUT.as_secs()
         );
     }
@@ -112,7 +114,7 @@ impl Gpu {
             .client
             .get(format!("{}{path}", comfy.trim_end_matches('/')))
             .timeout(ASK_TIMEOUT)
-            .send()
+            .send_traced()
             .await
             .ok()?;
         serde_json::from_slice(&reply.bytes().await.ok()?).ok()

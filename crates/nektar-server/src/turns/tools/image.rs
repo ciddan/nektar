@@ -123,7 +123,7 @@ pub(super) async fn generate_image(
     let following = match app.comfy.follow(base, &reply.message.id).await {
         Ok(following) => Some(following),
         Err(why) => {
-            eprintln!("nektar: following the picture's progress: {why}");
+            tracing::warn!("following the picture's progress: {why}");
             None
         }
     };
@@ -381,8 +381,8 @@ async fn keep_pictures(app: &Arc<App>, made: Vec<comfy::Made>) -> Kept {
         let hash = match stored {
             Ok(hash) => hash,
             Err(error) => {
-                eprintln!(
-                    "nektar: keeping {}, from ComfyUI: {error}",
+                tracing::warn!(target: crate::telemetry::LOCAL,
+                    "keeping {}, from ComfyUI: {error}",
                     picture.filename
                 );
                 continue;

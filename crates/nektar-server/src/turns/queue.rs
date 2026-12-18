@@ -61,7 +61,7 @@ pub async fn start_next(app: &Arc<App>) -> Option<Next> {
             Ok(Some(item)) => item,
             Ok(None) => return None,
             Err(error) => {
-                eprintln!("nektar: reading the queued messages: {error}");
+                tracing::warn!("reading the queued messages: {error}");
                 return None;
             }
         };
@@ -73,7 +73,7 @@ pub async fn start_next(app: &Arc<App>) -> Option<Next> {
         match send(app, &turn, item).await {
             Ok(next) => return Some(next),
             Err(why) => {
-                eprintln!("nektar: sending a queued message: {why}");
+                tracing::warn!("sending a queued message: {why}");
                 app.turns.forget(&turn);
                 let chat = turn.conversation.clone();
                 // a message that can't be sent is dropped, but one in a binned chat waits there
@@ -154,7 +154,7 @@ pub async fn hold_if_cut_short(app: &Arc<App>, turn: &Turn) {
         })
         .await;
     if let Err(error) = held {
-        eprintln!("nektar: holding a queue: {error}");
+        tracing::warn!("holding a queue: {error}");
     }
 }
 

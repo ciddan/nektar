@@ -339,7 +339,7 @@ fn record(blocked: &Mutex<Blocked>, Refused { target, why }: &Refused) {
     };
     if count <= MAX_SHOWN as u64 {
         let target: String = target.chars().take(MAX_NAME + 6).collect();
-        eprintln!("nektar: the fetch proxy refused {target:?}: {why}");
+        tracing::warn!(target: crate::telemetry::LOCAL, "the fetch proxy refused {target:?}: {why}");
     }
 }
 

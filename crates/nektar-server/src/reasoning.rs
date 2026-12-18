@@ -628,7 +628,7 @@ impl LlamaCaps {
             serde_json::to_vec_pretty(&*found).expect("caps serialize")
         };
         if let Err(error) = std::fs::write(&self.path, text) {
-            eprintln!("nektar: keeping the models' reasoning levels: {error}");
+            tracing::warn!("keeping the models' reasoning levels: {error}");
         }
     }
 }

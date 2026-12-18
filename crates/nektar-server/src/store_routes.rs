@@ -124,7 +124,7 @@ pub fn failure(error: Error) -> Response {
         Error::Missing(message) => (StatusCode::NOT_FOUND, message),
         Error::Conflict(message) => return reply(StatusCode::CONFLICT, json!({"error": message})),
         Error::Internal(error) => {
-            eprintln!("nektar: store: {error}");
+            tracing::warn!("store: {error}");
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "The data store could not complete the request.",
@@ -282,18 +282,18 @@ async fn fork(State(app): State<Arc<App>>, Path(id): Path<String>, request: Requ
         let copied = tokio::task::spawn_blocking(move || repos.repos.copy(&from, &to)).await;
         if let Ok(Err(error)) = copied {
             // the fork's replies are told to clone them again
-            eprintln!("nektar: could not give the fork its repositories: {error}");
+            tracing::warn!("could not give the fork its repositories: {error}");
         }
         let (packages, from, to) = (app.clone(), id.clone(), copy.id.clone());
         let copied = tokio::task::spawn_blocking(move || packages.packages.copy(&from, &to)).await;
         if let Ok(Err(error)) = copied {
             // and to install them again
-            eprintln!("nektar: could not give the fork its packages: {error}");
+            tracing::warn!("could not give the fork its packages: {error}");
         }
         let (scratch, from, to) = (app.clone(), id.clone(), copy.id.clone());
         let copied = tokio::task::spawn_blocking(move || scratch.scratch.copy(&from, &to)).await;
         if let Ok(Err(error)) = copied {
-            eprintln!("nektar: could not give the fork its scratch folder: {error}");
+            tracing::warn!("could not give the fork its scratch folder: {error}");
         }
     }
     result(forked.map(Detail::from))

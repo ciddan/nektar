@@ -62,6 +62,7 @@ mod store_images;
 mod store_routes;
 mod supervisor;
 mod system;
+pub mod telemetry;
 mod turns;
 mod upstream;
 mod web;
@@ -616,7 +617,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
         config.data_dir.join("llama-slots"),
     );
     let remote = remote::Remote::from_config(&config).unwrap_or_else(|why| {
-        eprintln!("nektar: no remote API: {why}");
+        tracing::warn!("no remote API: {why}");
         None
     });
     let runners = runner::Runners::new(
@@ -640,11 +641,11 @@ pub async fn start(config: Config) -> io::Result<Running> {
             })?
             .with_builtin_skills(builtin_skills);
         let search_choices = store.search_choices().unwrap_or_else(|error| {
-            eprintln!("nektar: could not read the web search settings: {error}");
+            tracing::warn!("could not read the web search settings: {error}");
             store::SearchChoices::default()
         });
         let sampling = store.sampling().unwrap_or_else(|error| {
-            eprintln!("nektar: could not read the models' sampling settings: {error}");
+            tracing::warn!("could not read the models' sampling settings: {error}");
             sampling::ByModel::default()
         });
         Ok::<_, io::Error>((store, search_choices, sampling))
@@ -711,7 +712,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
         && !app.llama_models.presets_current()
         && let Err(why) = app.llama_models.write_presets()
     {
-        eprintln!("nektar: {why}");
+        tracing::warn!("{why}");
     }
     Ok(Running { addr, app, task })
 }

@@ -507,8 +507,8 @@ async fn keep_written(
         let hash = match stored {
             Ok(hash) => hash,
             Err(error) => {
-                eprintln!(
-                    "nektar: keeping {}, written in the sandbox: {error}",
+                tracing::warn!(target: crate::telemetry::LOCAL,
+                    "keeping {}, written in the sandbox: {error}",
                     file.name
                 );
                 continue;

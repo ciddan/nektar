@@ -100,17 +100,17 @@ impl Store {
         )?;
         // nor a picture ComfyUI was making for one in the background
         if let Err(error) = Self::fail_background_pictures(&db) {
-            eprintln!("nektar: could not mark pictures made at the last stop failed: {error}");
+            tracing::warn!("could not mark pictures made at the last stop failed: {error}");
         }
         // nor a queued message sent without the user there to see it go
         if let Err(error) = Self::hold_all_queued(&db) {
-            eprintln!("nektar: could not hold the queued messages: {error}");
+            tracing::warn!("could not hold the queued messages: {error}");
         }
         if let Err(error) = Self::drop_old_drafts(&db) {
-            eprintln!("nektar: could not drop old drafts: {error}");
+            tracing::warn!("could not drop old drafts: {error}");
         }
         if let Err(error) = store.queue_abandoned_files(&mut db) {
-            eprintln!("nektar: could not look for abandoned attachments: {error}");
+            tracing::warn!("could not look for abandoned attachments: {error}");
         }
         store.remove_files(&mut db);
         Ok(store)

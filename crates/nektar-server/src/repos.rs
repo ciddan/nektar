@@ -536,7 +536,7 @@ impl Repos {
         if let Err(error) = std::fs::remove_dir_all(&folder)
             && error.kind() != io::ErrorKind::NotFound
         {
-            eprintln!("nektar: could not remove {}: {error}", folder.display());
+            tracing::warn!(target: crate::telemetry::LOCAL, "could not remove {}: {error}", folder.display());
         }
     }
 
@@ -833,8 +833,8 @@ fn sweep(folder: &Path) {
         if entry.file_name().to_string_lossy().starts_with(CLONING)
             && let Err(error) = std::fs::remove_dir_all(entry.path())
         {
-            eprintln!(
-                "nektar: could not remove {}: {error}",
+            tracing::warn!(target: crate::telemetry::LOCAL,
+                "could not remove {}: {error}",
                 entry.path().display()
             );
         }
@@ -912,7 +912,7 @@ impl Drop for Staging {
         if let Err(error) = std::fs::remove_dir_all(&self.0)
             && error.kind() != io::ErrorKind::NotFound
         {
-            eprintln!("nektar: could not remove {}: {error}", self.0.display());
+            tracing::warn!(target: crate::telemetry::LOCAL, "could not remove {}: {error}", self.0.display());
         }
     }
 }

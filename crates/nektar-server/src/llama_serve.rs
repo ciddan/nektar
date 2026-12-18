@@ -290,7 +290,7 @@ impl LlamaServe {
         }
         let _busy = self.busy.lock().await;
         if let Err(StartError::Failed(why)) = self.start(models).await {
-            eprintln!("nektar: {why}");
+            tracing::warn!("{why}");
         }
     }
 

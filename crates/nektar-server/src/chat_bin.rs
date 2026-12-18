@@ -70,7 +70,7 @@ pub async fn sweep(app: &Arc<App>) {
         .await;
     match swept {
         Ok(chats) => forget(app, chats).await,
-        Err(error) => eprintln!("nektar: emptying the bin: {error}"),
+        Err(error) => tracing::warn!("emptying the bin: {error}"),
     }
 }
 

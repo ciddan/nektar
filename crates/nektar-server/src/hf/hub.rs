@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use super::files::TreeEntry;
 use crate::pulls::ModelError;
+use crate::telemetry::http::SendTraced;
 
 /// How long reading a repository's file list may take.
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -86,7 +87,7 @@ impl Hub {
         let response = self
             .get(url)
             .timeout(LIST_TIMEOUT)
-            .send()
+            .send_traced()
             .await
             .map_err(|e| HubError::Failed(format!("Couldn't reach Hugging Face: {e}")))?;
         if !response.status().is_success() {

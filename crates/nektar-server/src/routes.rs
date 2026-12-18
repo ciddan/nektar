@@ -54,6 +54,8 @@ pub fn router(app: Arc<App>) -> Router {
         ))
         // Each route sets its own limit.
         .layer(DefaultBodyLimit::disable())
+        // around the rest: a request's span holds the guard's work too
+        .layer(middleware::from_fn(crate::telemetry::http::trace_requests))
         .with_state(app)
 }
 
@@ -67,6 +69,7 @@ fn page_only(app: Arc<App>) -> Router<Arc<App>> {
         )
         .route("/web/{*rest}", get(web_search))
         .route("/sandbox", get(sandbox_status))
+        .route("/telemetry", get(telemetry_status))
         .route("/sandbox/build", post(build_sandbox))
         .route("/flm/models", get(models::library))
         .route(
@@ -100,6 +103,12 @@ fn page_only(app: Arc<App>) -> Router<Arc<App>> {
 }
 
 type Caller = ConnectInfo<SocketAddr>;
+
+/// `GET /telemetry`: telemetry as the server started with it, and whether the config file says
+/// otherwise now.
+async fn telemetry_status() -> Response {
+    reply(StatusCode::OK, json!(crate::telemetry::status()))
+}
 
 /// Passes the request as it is to the runner of the model its body names (FLM's, when it names
 /// none), and its reply back.

@@ -99,8 +99,12 @@ struct Args {
 #[tokio::main]
 async fn main() {
     let args = Args::parse();
-    let mut config = Config::from_env().unwrap_or_else(|error| {
-        eprintln!("nektar: {error}");
+    let config = Config::from_env();
+    // logging, and telemetry if the config file turns it on
+    let telemetry =
+        nektar_server::telemetry::init(config.as_ref().ok().and_then(|c| c.config_file.as_deref()));
+    let mut config = config.unwrap_or_else(|error| {
+        tracing::error!("{error}");
         std::process::exit(2);
     });
     if let Some(port) = args.port {
@@ -163,10 +167,11 @@ async fn main() {
     let mut server = match nektar_server::start(config).await {
         Ok(server) => server,
         Err(error) => {
-            eprintln!("nektar: could not start: {error}");
+            tracing::error!("could not start: {error}");
             std::process::exit(1);
         }
     };
+    // on stdout, as ever: the address is read from it (web/e2e/backend.ts)
     println!(
         "nektar: {}  (flm serve: {flm_url}{llama}{remote}; catalog: {})",
         server.url(),
@@ -176,13 +181,14 @@ async fn main() {
     tokio::select! {
         result = server.wait() => {
             if let Err(error) = result {
-                eprintln!("nektar: {error}");
+                tracing::error!("{error}");
                 server.shutdown().await;
                 std::process::exit(1);
             }
         }
         () = stop_requested() => server.shutdown().await,
     }
+    telemetry.shutdown().await;
 }
 
 /// Ctrl-C, or SIGTERM from whoever started the server.

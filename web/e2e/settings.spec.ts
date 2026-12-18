@@ -149,3 +149,20 @@ test('a tile says how its section stands, and opens it in a drawer that Escape a
   await expect(webSearch).toHaveCount(0)
   await expect(page).toHaveURL(/#settings$/)
 })
+
+test("telemetry is shown as the config file set it, and is off until it's turned on there", async ({
+  page,
+  app,
+}) => {
+  await page.goto(`${app}/#settings`)
+  const tile = page.getByRole('button', { name: 'Telemetry', exact: true })
+  await expect(tile).toContainText('Off')
+  await expect(tile).toHaveAccessibleDescription(/Set in the config file/)
+  await tile.click()
+  const drawer = page.getByRole('dialog', { name: 'Telemetry' })
+  await expect(drawer.getByText(/config\.toml/)).toBeVisible()
+  await expect(drawer.locator('.kv')).toContainText(/Spans waiting, at most\s*2,048/)
+  await expect(drawer.locator('.kv')).toContainText(/Traces kept\s*100%/)
+  // nothing to change here: it's the file's
+  await expect(drawer.locator('input, select, textarea, [role="switch"]')).toHaveCount(0)
+})

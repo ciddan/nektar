@@ -14950,3 +14950,252 @@ async fn a_picture_made_after_its_chat_was_binned_brings_no_note_and_no_look() {
     assert_eq!(messages[1]["steps"][0]["state"], "ok");
     assert!(messages.iter().all(|m| m["event"] != "picture"));
 }
+
+// ------------------------------------------------------------------ telemetry
+// Telemetry is the process's: each of these tests runs in a process of its own, so the others
+// run as they always do, with none.
+
+/// Telemetry going to in-memory exporters.
+struct Exported {
+    spans: opentelemetry_sdk::trace::InMemorySpanExporter,
+    metrics: opentelemetry_sdk::metrics::InMemoryMetricExporter,
+    logs: opentelemetry_sdk::logs::InMemoryLogExporter,
+    telemetry: nektar_server::telemetry::Telemetry,
+}
+
+impl Exported {
+    /// The spans finished so far, once what is waiting is exported.
+    fn spans(&self) -> Vec<opentelemetry_sdk::trace::SpanData> {
+        self.telemetry.flush();
+        self.spans.get_finished_spans().unwrap()
+    }
+
+    /// The names of the metrics recorded so far, once what is waiting is exported.
+    fn metric_names(&self) -> Vec<String> {
+        self.telemetry.flush();
+        let mut names: Vec<String> = self
+            .metrics
+            .get_finished_metrics()
+            .unwrap()
+            .iter()
+            .flat_map(|resource| resource.scope_metrics())
+            .flat_map(|scope| scope.metrics())
+            .map(|metric| metric.name().to_owned())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+}
+
+/// Set in the process a telemetry test runs in by itself.
+const OWN_PROCESS: &str = "NEKTAR_TELEMETRY_TEST";
+
+/// In a process of the test's own, telemetry on, going to in-memory exporters. In the process
+/// of all the tests, runs the test `name` in one of its own, and answers none: the test returns.
+fn telemetry_for(name: &str) -> Option<Exported> {
+    if std::env::var_os(OWN_PROCESS).is_none() {
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture", "--test-threads=1"])
+            .env(OWN_PROCESS, "1")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&ran.stdout);
+        let err = String::from_utf8_lossy(&ran.stderr);
+        assert!(
+            ran.status.success() && out.contains("1 passed"),
+            "{name}, in its own process:\n{out}\n{err}"
+        );
+        return None;
+    }
+    let spans = opentelemetry_sdk::trace::InMemorySpanExporter::default();
+    let metrics = opentelemetry_sdk::metrics::InMemoryMetricExporter::default();
+    let logs = opentelemetry_sdk::logs::InMemoryLogExporter::default();
+    let settings = nektar_server::telemetry::TelemetrySettings {
+        enabled: true,
+        address: Some("http://127.0.0.1:9".to_owned()),
+        ..Default::default()
+    };
+    let telemetry = nektar_server::telemetry::install_for_tests(
+        &settings,
+        nektar_server::telemetry::Exporters {
+            spans: spans.clone(),
+            metrics: metrics.clone(),
+            logs: logs.clone(),
+        },
+    );
+    assert!(nektar_server::telemetry::is_on());
+    Some(Exported {
+        spans,
+        metrics,
+        logs,
+        telemetry,
+    })
+}
+
+/// The trace a caller of the tests' own starts: its id and its span's.
+const CALLER_TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
+const CALLER_SPAN: &str = "00f067aa0ba902b7";
+
+fn caller_traceparent() -> String {
+    format!("00-{CALLER_TRACE}-{CALLER_SPAN}-01")
+}
+
+/// A `traceparent`'s trace and span ids.
+fn ids_of(traceparent: &str) -> (String, String) {
+    let parts: Vec<&str> = traceparent.split('-').collect();
+    (parts[1].to_owned(), parts[2].to_owned())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_joins_its_caller_s_trace_and_carries_it_on_to_the_model() {
+    let Some(exported) =
+        telemetry_for("a_request_joins_its_caller_s_trace_and_carries_it_on_to_the_model")
+    else {
+        return;
+    };
+    let nektar = nektar().await;
+    let traceparent = caller_traceparent();
+    let reply = call(
+        &nektar,
+        "POST",
+        "/v1/chat/completions",
+        Some(json!({"model": "qwen3:0.6b", "messages": [{"role": "user", "content": "Hi"}]})),
+        &[("traceparent", traceparent.as_str())],
+    )
+    .await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+
+    let spans = exported.spans();
+    let request = spans
+        .iter()
+        .find(|span| span.name == "POST /v1/chat/completions")
+        .unwrap_or_else(|| panic!("no request span: {spans:#?}"));
+    assert_eq!(request.span_context.trace_id().to_string(), CALLER_TRACE);
+    assert_eq!(request.parent_span_id.to_string(), CALLER_SPAN);
+    assert_eq!(request.span_kind, opentelemetry::trace::SpanKind::Server);
+    let attribute = |span: &opentelemetry_sdk::trace::SpanData, key: &str| {
+        span.attributes
+            .iter()
+            .find(|kv| kv.key.as_str() == key)
+            .map(|kv| kv.value.to_string())
+    };
+    assert_eq!(
+        attribute(request, "http.route").as_deref(),
+        Some("/v1/chat/completions")
+    );
+    assert_eq!(
+        attribute(request, "http.response.status_code").as_deref(),
+        Some("200")
+    );
+
+    // the model's call is the request's, in the same trace, and FLM got its traceparent
+    let model_call = spans
+        .iter()
+        .find(|span| span.span_kind == opentelemetry::trace::SpanKind::Client)
+        .unwrap_or_else(|| panic!("no client span: {spans:#?}"));
+    assert_eq!(model_call.span_context.trace_id().to_string(), CALLER_TRACE);
+    assert_eq!(
+        attribute(model_call, "server.address").as_deref(),
+        Some("127.0.0.1")
+    );
+    let sent = nektar.flm.traceparents().pop().flatten().unwrap();
+    let (trace, parent) = ids_of(&sent);
+    assert_eq!(trace, CALLER_TRACE);
+    assert_eq!(parent, model_call.span_context.span_id().to_string());
+    assert!(spans.iter().any(
+        |span| span.span_context.span_id() == model_call.parent_span_id
+            && span.span_context.trace_id() == request.span_context.trace_id()
+    ));
+
+    // a nested router's route is named in full
+    let listed = call(&nektar, "GET", "/store/conversations", None, &PAGE).await;
+    assert_eq!(listed.status, 200);
+    let spans = exported.spans();
+    assert!(
+        spans
+            .iter()
+            .any(|span| span.name == "GET /store/conversations"),
+        "{:?}",
+        spans.iter().map(|span| &span.name).collect::<Vec<_>>()
+    );
+    assert!(
+        exported
+            .metric_names()
+            .contains(&"http.server.request.duration".to_owned())
+    );
+    drop(exported.logs);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_telemetry_off_nothing_is_installed_and_nothing_added() {
+    if std::env::var_os(OWN_PROCESS).is_none() {
+        // run alone, as the others: so this test sees the process as the server's main does
+        let name = "with_telemetry_off_nothing_is_installed_and_nothing_added";
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture", "--test-threads=1"])
+            .env(OWN_PROCESS, "1")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&ran.stdout);
+        assert!(
+            ran.status.success() && out.contains("1 passed"),
+            "{out}\n{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        return;
+    }
+    let nektar = nektar().await;
+    // as main does: the config file has no [telemetry]
+    let telemetry = nektar_server::telemetry::init(Some(&nektar.dir.path().join("config.toml")));
+    assert!(!nektar_server::telemetry::is_on());
+    // no OpenTelemetry layer: a span has no trace
+    use tracing_opentelemetry::OpenTelemetrySpanExt;
+    let span = tracing::info_span!("a span");
+    assert!(
+        !opentelemetry::trace::TraceContextExt::span(&span.context())
+            .span_context()
+            .is_valid()
+    );
+
+    // the caller's traceparent goes on as it came, as before: nektar adds none of its own
+    let traceparent = caller_traceparent();
+    let reply = call(
+        &nektar,
+        "POST",
+        "/v1/chat/completions",
+        Some(json!({"model": "qwen3:0.6b", "messages": [{"role": "user", "content": "Hi"}]})),
+        &[("traceparent", traceparent.as_str())],
+    )
+    .await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    assert_eq!(
+        nektar.flm.traceparents().pop().flatten().as_deref(),
+        Some(traceparent.as_str())
+    );
+    call(
+        &nektar,
+        "POST",
+        "/v1/chat/completions",
+        Some(json!({"model": "qwen3:0.6b", "messages": [{"role": "user", "content": "Hi"}]})),
+        &[],
+    )
+    .await;
+    assert_eq!(nektar.flm.traceparents().pop(), Some(None));
+
+    let shown = call(&nektar, "GET", "/telemetry", None, &PAGE).await.json();
+    assert_eq!(shown["sending"], false);
+    assert_eq!(shown["settings"]["enabled"], false);
+    assert_eq!(shown["settings"]["span_queue"], 2048);
+    assert_eq!(shown["changed"], false);
+    // a change in the file waits for a restart
+    fs::write(
+        nektar.dir.path().join("config.toml"),
+        "[telemetry]\nenabled = true\naddress = \"http://192.168.50.10\"\n",
+    )
+    .unwrap();
+    let shown = call(&nektar, "GET", "/telemetry", None, &PAGE).await.json();
+    assert_eq!(shown["sending"], false);
+    assert_eq!(shown["changed"], true);
+    telemetry.shutdown().await;
+}

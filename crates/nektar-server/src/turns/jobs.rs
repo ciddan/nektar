@@ -149,7 +149,7 @@ impl Job {
             })
             .await;
         if let Err(error) = saved {
-            eprintln!("nektar: saving a picture's step: {error}");
+            tracing::warn!("saving a picture's step: {error}");
         }
     }
 
@@ -344,7 +344,7 @@ async fn post_note(app: &Arc<App>, job: &Arc<Job>) -> bool {
         match posted {
             Ok(_) => finish(job, End::note(&note)),
             Err(error) => {
-                eprintln!("nektar: saving the note of a picture made: {error}");
+                tracing::warn!("saving the note of a picture made: {error}");
                 finish(job, End::default());
             }
         }
@@ -364,7 +364,7 @@ async fn post_note(app: &Arc<App>, job: &Arc<Job>) -> bool {
     let stored = match stored {
         Ok(stored) => stored,
         Err(error) => {
-            eprintln!("nektar: starting the look at a picture made: {error}");
+            tracing::warn!("starting the look at a picture made: {error}");
             app.turns.forget(&turn);
             finish(job, End::default());
             return true;

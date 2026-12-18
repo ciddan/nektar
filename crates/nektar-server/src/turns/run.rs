@@ -282,7 +282,7 @@ async fn tell_settled(app: &Arc<App>, messages: &mut [Message]) {
     {
         Ok(settled) => settled,
         Err(error) => {
-            eprintln!("nektar: the proposals couldn't be read: {error}");
+            tracing::warn!("the proposals couldn't be read: {error}");
             return;
         }
     };

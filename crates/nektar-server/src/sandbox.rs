@@ -491,8 +491,8 @@ fn set_label(path: &Path, label: &[u8]) {
         )
     };
     if set != 0 {
-        eprintln!(
-            "nektar: could not label {} for the sandbox: {}",
+        tracing::warn!(target: crate::telemetry::LOCAL,
+            "could not label {} for the sandbox: {}",
             path.display(),
             io::Error::last_os_error()
         );
@@ -541,7 +541,7 @@ impl Drop for TurnFolder {
         if let Err(error) = std::fs::remove_dir_all(&self.path)
             && error.kind() != io::ErrorKind::NotFound
         {
-            eprintln!("nektar: could not remove {}: {error}", self.path.display());
+            tracing::warn!(target: crate::telemetry::LOCAL, "could not remove {}: {error}", self.path.display());
         }
     }
 }
@@ -617,7 +617,7 @@ impl Sandbox {
         }
         let failed = self.build.lock().failed.is_some();
         if !failed && self.build().is_ok() {
-            eprintln!("nektar: building the sandbox's image {IMAGE}, which isn't there");
+            tracing::info!("building the sandbox's image {IMAGE}, which isn't there");
         }
         false
     }
@@ -744,7 +744,7 @@ impl Sandbox {
         })
         .await;
         if let Ok(Err(error)) = removed {
-            eprintln!("nektar: could not remove the sandbox's folders: {error}");
+            tracing::warn!("could not remove the sandbox's folders: {error}");
         }
         self.remove_containers().await;
     }
@@ -756,7 +756,7 @@ impl Sandbox {
             .await
             .is_err()
         {
-            eprintln!("nektar: the sandbox's containers weren't all removed in 10 seconds");
+            tracing::warn!("the sandbox's containers weren't all removed in 10 seconds");
         }
     }
 

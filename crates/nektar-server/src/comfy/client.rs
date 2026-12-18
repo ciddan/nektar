@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 
 use super::lora::LoraInfo;
 use super::workflow::UPLOAD_FOLDER;
+use crate::telemetry::http::SendTraced;
 
 /// How long ComfyUI's `/object_info` is kept before it is asked again.
 const INFO_KEPT: Duration = Duration::from_secs(10 * 60);
@@ -164,7 +165,7 @@ impl Comfy {
             .client
             .get(address)
             .timeout(ASK_TIMEOUT)
-            .send()
+            .send_traced()
             .await
             .and_then(reqwest::Response::error_for_status)
             .map_err(|e| didnt(e.without_url().to_string()))?;
@@ -228,7 +229,7 @@ impl Comfy {
             .post(url(base, "/upload/image"))
             .multipart(form)
             .timeout(ASK_TIMEOUT)
-            .send()
+            .send_traced()
             .await
             .map_err(unreachable)?;
         let ok = response.status().is_success();
@@ -339,7 +340,7 @@ impl Comfy {
                     .client
                     .get(view)
                     .timeout(ASK_TIMEOUT)
-                    .send()
+                    .send_traced()
                     .await
                     .and_then(reqwest::Response::error_for_status)
                     .map_err(unreachable)?;
@@ -392,7 +393,7 @@ impl Comfy {
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body.to_string())
             .timeout(ASK_TIMEOUT)
-            .send()
+            .send_traced()
             .await
     }
 
@@ -401,7 +402,7 @@ impl Comfy {
             .client
             .get(url(base, path))
             .timeout(ASK_TIMEOUT)
-            .send()
+            .send_traced()
             .await
             .and_then(reqwest::Response::error_for_status)
             .map_err(unreachable)?;

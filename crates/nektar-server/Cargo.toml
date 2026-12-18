@@ -9,7 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "matched-path"] }
 base64 = "0.23.1"
 bytes = "1.12.2"
 clap = { version = "4.6.10", features = ["derive", "env"] }
@@ -36,9 +36,22 @@ url = "2.5.9"
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 ts-rs = { version = "12", default-features = false, features = ["serde-json-impl", "serde-compat"] }
+# logs, and telemetry to the stores on the LAN (src/telemetry): OTLP over HTTP only, through the
+# reqwest above
+async-trait = "0.1.92"
+opentelemetry = { version = "0.33.1", default-features = false, features = ["trace", "metrics", "logs"] }
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace", "metrics", "logs"] }
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["http-proto", "trace", "metrics", "logs"] }
+opentelemetry-http = { version = "0.33.1", default-features = false }
+opentelemetry-appender-tracing = { version = "0.33.1", default-features = false }
+tracing = "0.1.44"
+tracing-opentelemetry = { version = "0.34.0", default-features = false }
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["std", "fmt", "registry"] }
 
 [dev-dependencies]
 fake-flm = { path = "../fake-flm" }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time"] }
 # the stand-in ComfyUI's websocket
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "ws", "multipart"] }
+# the tests' in-memory exporters
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace", "metrics", "logs", "testing"] }

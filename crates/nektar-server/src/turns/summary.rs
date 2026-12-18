@@ -151,7 +151,7 @@ pub(super) async fn keep_summary(
         .run(move |store| store.save_summary(&conversation, &id, &text))
         .await;
     if let Err(error) = saved {
-        eprintln!("nektar: saving a summary: {error}");
+        tracing::warn!("saving a summary: {error}");
     }
     turn.emit(TurnEvent::Summary {
         message: &message.id,

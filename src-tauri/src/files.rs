@@ -6,6 +6,7 @@
 //! paste the page asks the app for the clipboard's. Either way the app offers the page the
 //! files by number, and the page takes each one's contents through Tauri's IPC. The page can
 //! read no other file.
+use nektar_server::telemetry::LOCAL;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -89,7 +90,7 @@ pub fn dropped(window: &WebviewWindow, offered: &Offered, paths: Vec<PathBuf>) {
     let detail = serde_json::to_string(&files).expect("offered files are JSON");
     let script = format!("dispatchEvent(new CustomEvent('nektar:files', {{ detail: {detail} }}))");
     if let Err(e) = window.eval(script) {
-        eprintln!("nektar: couldn't hand the dropped files to the page: {e}");
+        tracing::warn!(target: LOCAL, "couldn't hand the dropped files to the page: {e}");
     }
 }
 

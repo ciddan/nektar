@@ -835,6 +835,80 @@ name?: string,
 models?: Array<string>, };
 
 /**
+ * Where telemetry goes, and how much of it waits: `[telemetry]`, read at start.
+ */
+export type TelemetrySettings = { 
+/**
+ * send traces, logs and metrics
+ */
+enabled: boolean, 
+/**
+ * the stores' machine on the LAN, `http://192.168.50.10`: each store at its usual port there
+ */
+address: string | null, 
+/**
+ * Tempo's OTLP traces, in full; none: from the address
+ */
+traces_url: string | null, 
+/**
+ * VictoriaMetrics' OTLP metrics, in full; none: from the address
+ */
+metrics_url: string | null, 
+/**
+ * VictoriaLogs' OTLP logs, in full; none: from the address
+ */
+logs_url: string | null, 
+/**
+ * spans waiting to be sent, at most: more are dropped
+ */
+span_queue: number, 
+/**
+ * log records waiting to be sent, at most: more are dropped
+ */
+log_queue: number, 
+/**
+ * how long one export may take, in seconds, before it's given up
+ */
+export_timeout_s: number, 
+/**
+ * how often the metrics are sent, in seconds
+ */
+metric_interval_s: number, 
+/**
+ * the share of new traces kept, in percent; a trace begun elsewhere keeps its caller's choice
+ */
+sampling_percent: number, };
+
+/**
+ * Telemetry as the server started with it, for Settings: shown, not changed there.
+ */
+export type TelemetryStatus = { 
+/**
+ * the settings applied at start
+ */
+settings: TelemetrySettings, 
+/**
+ * where each signal goes, as the settings have it
+ */
+traces: string | null, metrics: string | null, logs: string | null, 
+/**
+ * whether telemetry goes out now
+ */
+sending: boolean, 
+/**
+ * why the config file's settings couldn't be used; then nothing goes out
+ */
+error: string | null, 
+/**
+ * the config file, where they are changed
+ */
+file: string | null, 
+/**
+ * the file says otherwise now: a restart applies it
+ */
+changed: boolean, };
+
+/**
  * What Settings shows of the sandbox.
  */
 export type SandboxStatus = { podman: boolean, 

@@ -124,6 +124,8 @@ struct Recorded {
     requests: Vec<Value>,
     /// each chat request's Authorization header, if it had one
     authorizations: Vec<Option<String>>,
+    /// each chat request's traceparent header, if it had one
+    traceparents: Vec<Option<String>>,
     disconnects: u32,
     loaded: Option<String>,
     npu_active: u64,
@@ -134,11 +136,27 @@ struct Recorded {
     counting: bool,
 }
 
+impl Recorded {
+    /// The headers of a chat request the tests look at.
+    fn record_headers(&mut self, headers: &axum::http::HeaderMap) {
+        let header = |name: &str| {
+            headers
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        self.authorizations
+            .push(header(header::AUTHORIZATION.as_str()));
+        self.traceparents.push(header("traceparent"));
+    }
+}
+
 impl Default for Recorded {
     fn default() -> Self {
         Self {
             requests: Vec::new(),
             authorizations: Vec::new(),
+            traceparents: Vec::new(),
             disconnects: 0,
             loaded: None,
             npu_active: 0,
@@ -201,6 +219,11 @@ impl FakeFlm {
     /// Each chat request's Authorization header, in order: `None` where it had none.
     pub fn authorizations(&self) -> Vec<Option<String>> {
         self.shared.state.lock().unwrap().authorizations.clone()
+    }
+
+    /// Each chat request's `traceparent` header, in order: `None` where it had none.
+    pub fn traceparents(&self) -> Vec<Option<String>> {
+        self.shared.state.lock().unwrap().traceparents.clone()
     }
 
     pub fn last(&self) -> Option<Value> {
@@ -284,11 +307,7 @@ async fn chat(
     let (delay, call, counting) = {
         let mut state = shared.state.lock().unwrap();
         state.requests.push(request.clone());
-        let authorization = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
-        state.authorizations.push(authorization);
+        state.record_headers(&headers);
         state.loaded = model.as_str().map(str::to_owned);
         let offered = |name: &str| {
             request["tools"]

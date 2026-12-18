@@ -91,8 +91,8 @@ pub fn read_ahead(paths: &[PathBuf]) -> Duration {
         let asked =
             unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_WILLNEED) };
         if asked != 0 {
-            eprintln!(
-                "nektar: couldn't ask for {} to be read ahead: {}",
+            tracing::warn!(target: crate::telemetry::LOCAL,
+                "couldn't ask for {} to be read ahead: {}",
                 path.display(),
                 std::io::Error::from_raw_os_error(asked)
             );

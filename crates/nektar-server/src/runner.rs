@@ -247,7 +247,7 @@ impl Runners {
                     && self.llama.is_some()
                     && let Err(why) = self.unload_llama(None).await
                 {
-                    eprintln!("nektar: couldn't free llama.cpp's model: {why}");
+                    tracing::warn!("couldn't free llama.cpp's model: {why}");
                 }
                 // after a restart without a model, flm serve takes a moment to answer
                 app.flm_serve.wait_ready(FLM_START_TIMEOUT).await;
@@ -261,7 +261,7 @@ impl Runners {
                 if app.flm_serve.holds_model() == Some(true)
                     && let Err(why) = app.flm_serve.empty(&app.library).await
                 {
-                    eprintln!("nektar: couldn't free flm serve's model: {why:?}");
+                    tracing::warn!("couldn't free flm serve's model: {why:?}");
                 }
                 *active = Some(Runner::Llama);
                 match model {
@@ -395,7 +395,7 @@ impl Runners {
                 Err(why) => Some(why),
             };
             if let Some(why) = why {
-                eprintln!("nektar: couldn't bring {model}'s latest prompt back to keep it: {why}");
+                tracing::warn!("couldn't bring {model}'s latest prompt back to keep it: {why}");
             }
         }
         let query = reqwest::Url::parse_with_params("http://router/slots", [("model", model)])
@@ -416,8 +416,8 @@ impl Runners {
         let path = format!("/slots/{slot}?action=save");
         match upstream.post_json(&path, &asked, SLOT_TIMEOUT, None).await {
             Ok((status, answer)) if status.is_success() => {
-                eprintln!(
-                    "nektar: kept {} tokens of {model}'s prompt cache for after ComfyUI ({} MB in \
+                tracing::info!(
+                    "kept {} tokens of {model}'s prompt cache for after ComfyUI ({} MB in \
                      {:.1} s)",
                     answer["n_saved"],
                     answer["n_written"].as_u64().unwrap_or(0) >> 20,
@@ -428,11 +428,11 @@ impl Runners {
                     slot,
                 });
             }
-            Ok((status, answer)) => eprintln!(
-                "nektar: couldn't keep {model}'s prompt cache: {}",
+            Ok((status, answer)) => tracing::warn!(
+                "couldn't keep {model}'s prompt cache: {}",
                 error_message(&answer).unwrap_or_else(|| format!("HTTP {status}"))
             ),
-            Err(why) => eprintln!("nektar: couldn't keep {model}'s prompt cache: {why}"),
+            Err(why) => tracing::warn!("couldn't keep {model}'s prompt cache: {why}"),
         }
     }
 
@@ -461,16 +461,16 @@ impl Runners {
             let asked = json!({"model": model, "filename": KEPT_SLOT});
             let path = format!("/slots/{}?action=restore", kept.slot);
             match upstream.post_json(&path, &asked, SLOT_TIMEOUT, None).await {
-                Ok((status, answer)) if status.is_success() => eprintln!(
-                    "nektar: read {} tokens of {model}'s prompt cache back in {:.1} s",
+                Ok((status, answer)) if status.is_success() => tracing::info!(
+                    "read {} tokens of {model}'s prompt cache back in {:.1} s",
                     answer["n_restored"],
                     answer["timings"]["restore_ms"].as_f64().unwrap_or(0.0) / 1000.0
                 ),
-                Ok((status, answer)) => eprintln!(
-                    "nektar: couldn't read {model}'s prompt cache back: {}",
+                Ok((status, answer)) => tracing::warn!(
+                    "couldn't read {model}'s prompt cache back: {}",
                     error_message(&answer).unwrap_or_else(|| format!("HTTP {status}"))
                 ),
-                Err(why) => eprintln!("nektar: couldn't read {model}'s prompt cache back: {why}"),
+                Err(why) => tracing::warn!("couldn't read {model}'s prompt cache back: {why}"),
             }
         }
         self.drop_kept(None);
@@ -731,8 +731,8 @@ async fn log_load(
         Some(_) => ", the rest still being asked for".to_owned(),
         None => String::new(),
     };
-    eprintln!(
-        "nektar: loaded {model} in {load_s:.1} s, with {} of its files in memory{ahead}",
+    tracing::info!(
+        "loaded {model} in {load_s:.1} s, with {} of its files in memory{ahead}",
         page_cache::describe(cached)
     );
 }

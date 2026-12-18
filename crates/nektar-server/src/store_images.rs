@@ -84,7 +84,7 @@ pub async fn expand(
                 _ => StatusCode::BAD_REQUEST,
             };
             let message = if status == StatusCode::INTERNAL_SERVER_ERROR {
-                eprintln!("nektar: reading chat pictures: {error}");
+                tracing::warn!("reading chat pictures: {error}");
                 "The data store could not read the chat pictures.".to_owned()
             } else {
                 error.to_string()

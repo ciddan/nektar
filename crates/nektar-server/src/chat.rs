@@ -467,8 +467,8 @@ fn without_refused_field(app: &App, model: &Value, body: &Bytes, answer: &Bytes)
     let answer: Value = serde_json::from_slice(answer).ok()?;
     let mut request: Map<String, Value> = serde_json::from_slice(body).ok()?;
     let field = remote.refusal(model, &request, &answer)?;
-    eprintln!(
-        "nektar: {} refused {field} for {model}; asking without it",
+    tracing::warn!(
+        "{} refused {field} for {model}; asking without it",
         remote.name()
     );
     request.remove(&field);
