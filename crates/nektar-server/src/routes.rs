@@ -46,6 +46,7 @@ pub fn router(app: Arc<App>) -> Router {
         .nest("/turns", crate::turns::router(app.clone()))
         .nest("/jobs", crate::turns::jobs::router(app.clone()))
         .nest("/queue", crate::turns::queue::router(app.clone()))
+        .nest("/apps", crate::apps::router(app.clone()))
         .fallback(static_page)
         .layer(middleware::from_fn_with_state(
             app.clone(),

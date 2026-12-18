@@ -9,6 +9,7 @@
 //! It listens on loopback only. Adapted from colibri's `ui/server.py`
 //! (<https://github.com/JustVugg/colibri>, Apache-2.0), by way of nektar's Python server.
 
+mod apps;
 mod catalog;
 mod chat;
 mod chat_bin;
@@ -458,6 +459,8 @@ pub struct App {
     turns: turns::Turns,
     /// pictures ComfyUI makes in the background, for a turn that is over
     jobs: turns::jobs::Jobs,
+    /// workflows other apps run (see [`apps`])
+    app_runs: apps::Runs,
     /// where the chat's model runs code
     sandbox: Arc<sandbox::Sandbox>,
     /// the git repositories cloned for that code, each conversation's
@@ -695,6 +698,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
         store,
         turns: turns::Turns::default(),
         jobs: turns::jobs::Jobs::default(),
+        app_runs: apps::Runs::default(),
         sandbox: Arc::new(sandbox::Sandbox::new(
             config.podman.clone(),
             config.data_dir.join("sandbox"),
@@ -773,7 +777,7 @@ fn new_session_token() -> String {
 /// `digits` random hex digits, for ids and tokens. The session token is one, and it is what
 /// tells the page from any other caller: `rand::random` draws from a generator made for
 /// secrets, seeded by the system, and whatever replaces it here must be one too.
-fn random_hex(digits: usize) -> String {
+pub(crate) fn random_hex(digits: usize) -> String {
     (0..digits)
         .map(|_| char::from_digit(u32::from(rand::random::<u8>() & 15), 16).expect("a hex digit"))
         .collect()

@@ -1,0 +1,483 @@
+//! Routes for other apps, such as Loom: what they may rely on, and runs of a skill's ComfyUI
+//! workflow, filled in with the values an app gives its slots, as the chat's `generate_image`
+//! fills one for the model, and checked the same way. Like `/v1/`, they answer any program, other
+//! machines too with `--listen`, behind the Host and Origin checks ([`crate::guards`]). They are
+//! written down in `docs/apps.md`, and a change an app would notice raises [`VERSION`].
+//!
+//! - `GET /apps`: `{"version": 1}`.
+//! - `GET /apps/workflows`: each skill's workflows, with their slots and what each takes as
+//!   ComfyUI says; a workflow that can't run, with why.
+//! - `POST /apps/runs {"skill", "file", "slots"}`: fills the workflow and queues it in ComfyUI.
+//!   `skill` is a skill's name or id. Answers `{"run", "slots"}`: the run's id, and the values
+//!   set, the seeds Nektar picked among them.
+//! - `GET /apps/runs/{run}/events`: server-sent events, from where the run is now until it ends:
+//!   `{"state": "queued", "ahead"}`, `{"state": "running", "node", "steps"}`, `{"preview"}` (a
+//!   data URL), and last `{"state": "done", "pictures"}`, `{"state": "failed", "error"}` or
+//!   `{"state": "stopped"}`.
+//! - `GET /apps/runs/{run}/pictures/{n}`: the run's `n`th picture.
+//! - `POST /apps/runs/{run}/stop`: takes it off ComfyUI's queue, or interrupts it.
+//!
+//! A run is kept for [`KEPT`] after it ends, its pictures with it, in memory: the app fetches
+//! them, and Nektar's chats don't see them.
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::extract::{Path, State};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use parking_lot::Mutex;
+use serde_json::{Map, Value, json};
+use tokio::sync::watch;
+
+use crate::App;
+use crate::comfy::{self, JobState, Kind, Workflow};
+use crate::json::{error, reply};
+use crate::store::Skill;
+use crate::turns::request::UsedSkill;
+use crate::turns::tools::image::{IMAGE_LIMIT, fill_for_app, next_progress, previews_from};
+
+/// The version of the routes here: raised when one changes in a way an app would notice.
+pub const VERSION: u32 = 1;
+/// How long a run is kept after it ends, for its pictures to be fetched.
+pub const KEPT: Duration = Duration::from_secs(10 * 60);
+/// The largest request to start a run.
+const MAX_BODY: usize = 1 << 20;
+
+pub fn router(app: Arc<App>) -> Router<Arc<App>> {
+    Router::new()
+        .route("/", get(version))
+        .route("/workflows", get(workflows))
+        .route("/runs", post(start))
+        .route("/runs/{run}/events", get(events))
+        .route("/runs/{run}/pictures/{n}", get(picture))
+        .route("/runs/{run}/stop", post(stop))
+        .with_state(app)
+}
+
+/// The runs apps started, by id.
+#[derive(Default)]
+pub struct Runs {
+    runs: Mutex<HashMap<String, Arc<Run>>>,
+}
+
+impl Runs {
+    fn get(&self, id: &str) -> Option<Arc<Run>> {
+        self.runs.lock().get(id).cloned()
+    }
+}
+
+/// A run: how it goes, the stop its follower waits for, and the pictures it made.
+struct Run {
+    news: watch::Sender<News>,
+    stop: watch::Sender<bool>,
+    pictures: Mutex<Vec<Picture>>,
+}
+
+struct Picture {
+    mime: &'static str,
+    bytes: Bytes,
+}
+
+/// How a run goes, as its events tell it.
+#[derive(Clone, Default)]
+struct News {
+    state: RunState,
+    /// jobs ahead of it in ComfyUI's queue
+    ahead: Option<usize>,
+    /// the node it is on, by its title
+    node: Option<String>,
+    /// the node's steps done, of so many
+    steps: Option<[u64; 2]>,
+    /// the latest preview, as a data URL, and how many there have been
+    preview: Option<Arc<str>>,
+    previews: u64,
+    error: Option<String>,
+    pictures: Vec<Value>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum RunState {
+    #[default]
+    Queued,
+    Running,
+    Done,
+    Failed,
+    Stopped,
+}
+
+impl News {
+    fn is_over(&self) -> bool {
+        matches!(
+            self.state,
+            RunState::Done | RunState::Failed | RunState::Stopped
+        )
+    }
+
+    /// The event that says where the run is.
+    fn event(&self) -> Value {
+        match self.state {
+            RunState::Queued => json!({"state": "queued", "ahead": self.ahead}),
+            RunState::Running => {
+                json!({"state": "running", "node": self.node, "steps": self.steps})
+            }
+            RunState::Done => json!({"state": "done", "pictures": self.pictures}),
+            RunState::Failed => json!({"state": "failed", "error": self.error}),
+            RunState::Stopped => json!({"state": "stopped"}),
+        }
+    }
+}
+
+async fn version() -> Response {
+    reply(StatusCode::OK, json!({"version": VERSION}))
+}
+
+/// `GET /apps/workflows`.
+async fn workflows(State(app): State<Arc<App>>) -> Response {
+    let skills = match app.store.run(|store| store.all_skills()).await {
+        Ok(skills) => skills,
+        Err(why) => return error(StatusCode::INTERNAL_SERVER_ERROR, why.to_string()),
+    };
+    let base = app.comfy_address();
+    let info = match &base {
+        Some(base) => app.comfy.object_info(base).await,
+        None => Err("ComfyUI's address isn't set in Settings".to_owned()),
+    };
+    let mut listed = Vec::new();
+    for skill in &skills {
+        for file in &skill.files {
+            let Some(path) = app.store.attachment_path(&file.hash) else {
+                continue;
+            };
+            let Ok(bytes) = tokio::fs::read(&path).await else {
+                continue;
+            };
+            let info = info.as_deref().map_err(String::as_str);
+            let Some(recognized) = comfy::recognize(&bytes, info) else {
+                continue;
+            };
+            let mut entry = json!({"skill": skill.name, "skill_id": skill.id,
+                                   "manual": skill.manual, "file": file.name});
+            match recognized.and_then(|_| slots(&bytes, info)) {
+                Ok(slots) => entry["slots"] = slots,
+                Err(why) => entry["error"] = json!(why),
+            }
+            listed.push(entry);
+        }
+    }
+    reply(
+        StatusCode::OK,
+        json!({"comfyui": info.is_ok(), "workflows": listed}),
+    )
+}
+
+/// A workflow's slots: each one's name and the value the file has, and what it takes when
+/// ComfyUI's nodes are known.
+fn slots(bytes: &[u8], info: Result<&Value, &str>) -> Result<Value, String> {
+    let workflow = Workflow::read(bytes)?;
+    let kinds = match info {
+        Ok(info) => Some(workflow.kinds(info)?),
+        Err(_) => None,
+    };
+    let slots = workflow.slots.iter().enumerate().map(|(n, slot)| {
+        let mut entry = json!({"name": slot.name, "default": slot.default});
+        if let Some(kind) = kinds.as_ref().and_then(|kinds| kinds.get(n)) {
+            entry["takes"] = json!(comfy::kind_text(kind));
+            entry["kind"] = kind_json(kind);
+        }
+        entry
+    });
+    Ok(Value::Array(slots.collect()))
+}
+
+/// What a slot takes, for a program: its kind, and its bounds or choices.
+fn kind_json(kind: &Kind) -> Value {
+    match kind {
+        Kind::Whole { min, max } => json!({"type": "whole", "min": min, "max": max}),
+        Kind::Number { min, max } => json!({"type": "number", "min": min, "max": max}),
+        Kind::Text => json!({"type": "text"}),
+        Kind::YesNo => json!({"type": "yes_no"}),
+        Kind::Choice(names) => json!({"type": "choice", "choices": names}),
+        Kind::Loras(_) => json!({"type": "loras"}),
+        Kind::Picture => json!({"type": "picture"}),
+    }
+}
+
+/// `POST /apps/runs`.
+async fn start(State(app): State<Arc<App>>, body: Bytes) -> Response {
+    if body.len() > MAX_BODY {
+        return error(StatusCode::PAYLOAD_TOO_LARGE, "request too large");
+    }
+    let Ok(Value::Object(asked)) = serde_json::from_slice::<Value>(&body) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "Send {\"skill\", \"file\", \"slots\"} as JSON.",
+        );
+    };
+    let text = |key: &str| asked.get(key).and_then(Value::as_str).map(str::trim);
+    let (Some(skill), Some(file)) = (text("skill"), text("file")) else {
+        return error(StatusCode::BAD_REQUEST, "Name the skill and its file.");
+    };
+    let values = match asked.get("slots") {
+        Some(Value::Object(values)) => values.clone(),
+        None | Some(Value::Null) => Map::new(),
+        Some(_) => return error(StatusCode::BAD_REQUEST, "slots is an object of values."),
+    };
+    let Some(base) = app.comfy_address() else {
+        return error(
+            StatusCode::CONFLICT,
+            "ComfyUI's address isn't set in Nektar's Settings.",
+        );
+    };
+    let skills = match app.store.run(|store| store.all_skills()).await {
+        Ok(skills) => skills,
+        Err(why) => return error(StatusCode::INTERNAL_SERVER_ERROR, why.to_string()),
+    };
+    let Some(skill) = find_skill(&skills, skill) else {
+        return error(
+            StatusCode::NOT_FOUND,
+            format!("There is no skill \"{skill}\"."),
+        );
+    };
+    let used = UsedSkill::of(skill, &HashMap::new());
+    let Some(carried) = used.file(file) else {
+        return error(
+            StatusCode::NOT_FOUND,
+            format!("The skill \"{}\" carries no file \"{file}\".", used.name),
+        );
+    };
+    let filled = match fill_for_app(&app, &base, carried, &values).await {
+        Ok(filled) => filled,
+        Err(why) => return error(StatusCode::BAD_REQUEST, why),
+    };
+
+    let id = crate::random_hex(16);
+    let client_id = format!("nektar-app-{id}");
+    // what ComfyUI says of the run as it goes: without it, only whether it is queued or done
+    let following = app.comfy.follow(&base, &client_id).await.ok();
+    let prompt = match app.comfy.submit(&base, &filled.graph, &client_id).await {
+        Ok(prompt) => prompt,
+        Err(why) => return error(StatusCode::BAD_GATEWAY, why),
+    };
+    let run = Arc::new(Run {
+        news: watch::Sender::new(News::default()),
+        stop: watch::Sender::new(false),
+        pictures: Mutex::new(Vec::new()),
+    });
+    app.app_runs.runs.lock().insert(id.clone(), run.clone());
+    let queued = Queued {
+        base,
+        prompt,
+        following,
+        graph: filled.graph,
+    };
+    tokio::spawn(follow(app.clone(), id.clone(), run, queued));
+    reply(StatusCode::OK, json!({"run": id, "slots": filled.set}))
+}
+
+/// A skill by its id, or by its name, case aside.
+fn find_skill<'a>(skills: &'a [Skill], asked: &str) -> Option<&'a Skill> {
+    let name = asked.to_lowercase();
+    skills
+        .iter()
+        .find(|skill| skill.id == asked)
+        .or_else(|| skills.iter().find(|s| s.name.trim().to_lowercase() == name))
+}
+
+/// A run ComfyUI was given: where, its job's id there, what its websocket says of it, and the
+/// graph as it was filled in.
+struct Queued {
+    base: String,
+    prompt: String,
+    following: Option<comfy::Following>,
+    graph: Map<String, Value>,
+}
+
+/// Follows a run until it ends, or is stopped, telling its events; then keeps it for [`KEPT`].
+async fn follow(app: Arc<App>, id: String, run: Arc<Run>, queued: Queued) {
+    let Queued {
+        base,
+        prompt,
+        mut following,
+        graph,
+    } = queued;
+    let previews = previews_from(&graph);
+    let (tx, mut states) = tokio::sync::mpsc::unbounded_channel();
+    let waiting = app.comfy.wait(&base, &prompt, IMAGE_LIMIT, move |state| {
+        let _ = tx.send(state.clone());
+    });
+    tokio::pin!(waiting);
+    let mut stop = run.stop.subscribe();
+    let made = loop {
+        tokio::select! {
+            made = &mut waiting => break Some(made),
+            Some(state) = states.recv() => run.news.send_modify(|news| match state {
+                // (the websocket said it is running: a poll from before can't say otherwise)
+                JobState::Queued { .. } if news.node.is_some() => {}
+                JobState::Queued { ahead } => {
+                    news.state = RunState::Queued;
+                    news.ahead = Some(ahead);
+                }
+                _ => {
+                    news.state = RunState::Running;
+                    news.ahead = None;
+                }
+            }),
+            Some((job, progress)) = next_progress(&mut following) => {
+                if job != prompt {
+                    continue;
+                }
+                run.news.send_modify(|news| match progress {
+                    comfy::Progress::Preview(preview) => {
+                        if preview.from == previews {
+                            let url = format!("data:{};base64,{}", preview.mime, preview.data);
+                            news.preview = Some(url.into());
+                            news.previews += 1;
+                        }
+                    }
+                    comfy::Progress::Node(node) => {
+                        news.state = RunState::Running;
+                        news.ahead = None;
+                        news.node = Some(comfy::node_name(&graph, &node));
+                        news.steps = None;
+                    }
+                    comfy::Progress::Steps { done, of } => {
+                        news.state = RunState::Running;
+                        news.steps = Some([done, of]);
+                    }
+                });
+            }
+            () = stopped(&mut stop) => {
+                app.comfy.cancel(&base, &prompt).await;
+                break None;
+            }
+        }
+    };
+    drop(following);
+    match made {
+        None => run.news.send_modify(|news| news.state = RunState::Stopped),
+        Some(Err(why)) => run.news.send_modify(|news| {
+            news.state = RunState::Failed;
+            news.error = Some(why);
+        }),
+        Some(Ok(made)) => {
+            let mut listed = Vec::new();
+            {
+                let mut pictures = run.pictures.lock();
+                for (n, picture) in made.into_iter().enumerate() {
+                    let mime = crate::sandbox::mime_for(&picture.filename);
+                    listed.push(json!({
+                        "name": picture.filename, "mime": mime, "size": picture.bytes.len(),
+                        "url": format!("/apps/runs/{id}/pictures/{n}"),
+                    }));
+                    pictures.push(Picture {
+                        mime,
+                        bytes: Bytes::from(picture.bytes),
+                    });
+                }
+            }
+            run.news.send_modify(|news| {
+                news.state = RunState::Done;
+                news.pictures = listed;
+            });
+        }
+    }
+    run.news.send_modify(|news| news.preview = None);
+    tokio::time::sleep(KEPT).await;
+    app.app_runs.runs.lock().remove(&id);
+}
+
+/// Once the run is to stop.
+async fn stopped(stop: &mut watch::Receiver<bool>) {
+    if stop.wait_for(|stop| *stop).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// `GET /apps/runs/{run}/events`: where the run is now, then each change, until it ends.
+async fn events(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    let Some(run) = app.app_runs.get(&id) else {
+        return error(StatusCode::NOT_FOUND, "No such run.");
+    };
+    let follower = Follower {
+        news: run.news.subscribe(),
+        previews: 0,
+        first: true,
+        over: false,
+    };
+    let stream = futures_util::stream::unfold(follower, |mut follower| async move {
+        if follower.over {
+            return None;
+        }
+        if !follower.first && follower.news.changed().await.is_err() {
+            return None;
+        }
+        follower.first = false;
+        let news = follower.news.borrow_and_update().clone();
+        let mut chunk = String::new();
+        if news.previews != follower.previews {
+            follower.previews = news.previews;
+            if let Some(preview) = &news.preview {
+                chunk += &sse(&json!({"preview": &**preview}));
+            }
+        }
+        chunk += &sse(&news.event());
+        follower.over = news.is_over();
+        Some((Ok::<_, Infallible>(Bytes::from(chunk)), follower))
+    });
+    let mut response = Response::new(Body::from_stream(stream));
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("text/event-stream"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-cache"),
+    );
+    response
+}
+
+/// A reader of a run's events: what it has been told.
+struct Follower {
+    news: watch::Receiver<News>,
+    previews: u64,
+    first: bool,
+    over: bool,
+}
+
+fn sse(data: &Value) -> String {
+    format!("data: {data}\n\n")
+}
+
+/// `GET /apps/runs/{run}/pictures/{n}`.
+async fn picture(State(app): State<Arc<App>>, Path((id, n)): Path<(String, usize)>) -> Response {
+    let Some(run) = app.app_runs.get(&id) else {
+        return error(StatusCode::NOT_FOUND, "No such run.");
+    };
+    let pictures = run.pictures.lock();
+    let Some(picture) = pictures.get(n) else {
+        return error(StatusCode::NOT_FOUND, "No such picture.");
+    };
+    (
+        [(header::CONTENT_TYPE, picture.mime)],
+        picture.bytes.clone(),
+    )
+        .into_response()
+}
+
+/// `POST /apps/runs/{run}/stop`.
+async fn stop(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    match app.app_runs.get(&id) {
+        Some(run) => {
+            run.stop.send_replace(true);
+            StatusCode::NO_CONTENT.into_response()
+        }
+        None => error(StatusCode::NOT_FOUND, "No such run."),
+    }
+}

@@ -137,6 +137,7 @@ To install the desktop app, build its RPM or AppImage with `pnpm --dir web tauri
 | [The desktop app on another machine's server](docs/remote-server.md) | Settings' remote server: a laptop's window on the desktop's chats and models |
 | [ComfyUI on the same GPU](docs/comfyui.md) | sharing a card with image generation |
 | [The server's routes](docs/server-api.md) | how it adapts the runners' APIs for the page |
+| [Routes for other apps](docs/apps.md) | the version, and runs of a skill's ComfyUI workflow, for apps such as Loom |
 | [Development](docs/development.md) | hot reload, the stand-in runners, and the tests |
 
 ## Development

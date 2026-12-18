@@ -9,7 +9,7 @@
 mod code;
 mod documents;
 mod download;
-mod image;
+pub(crate) mod image;
 mod install;
 mod loras;
 mod map;

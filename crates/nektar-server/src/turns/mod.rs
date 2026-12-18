@@ -33,7 +33,7 @@ pub(crate) mod steps;
 mod suggest;
 mod summary;
 mod title;
-mod tools;
+pub(crate) mod tools;
 
 use std::convert::Infallible;
 use std::sync::Arc;

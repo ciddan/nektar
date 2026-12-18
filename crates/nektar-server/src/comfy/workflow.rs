@@ -597,7 +597,8 @@ pub(super) fn kind_of(spec: &Value) -> Option<Kind> {
     }
 }
 
-fn kind_text(kind: &Kind) -> String {
+/// What a slot of `kind` takes, as the model and the skill editor are told.
+pub fn kind_text(kind: &Kind) -> String {
     let range = |min: String, max: String| match (min.is_empty(), max.is_empty()) {
         (false, false) => format!(", {min} to {max}"),
         (false, true) => format!(", at least {min}"),

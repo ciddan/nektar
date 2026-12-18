@@ -11210,6 +11210,150 @@ async fn nektar_with_workflow_described(graph: Value, description: &str) -> (Nek
     (nektar, comfy)
 }
 
+// ------------------------------------------------------------------ the routes for other apps
+
+#[tokio::test]
+async fn an_app_learns_the_version_and_the_workflows_the_skills_carry() {
+    let (nektar, _comfy) = nektar_with_workflow_of(small_workflow()).await;
+    // no page header: any program may ask
+    let version = call(&nektar, "GET", "/apps", None, &[]).await;
+    assert_eq!(version.status, 200);
+    assert_eq!(version.json(), json!({"version": 1}));
+
+    let listed = call(&nektar, "GET", "/apps/workflows", None, &[]).await;
+    assert_eq!(listed.status, 200);
+    assert_eq!(
+        listed.json(),
+        json!({"comfyui": true, "workflows": [{
+            "skill": "Portraits", "skill_id": "portraits", "manual": false,
+            "file": "portrait.json",
+            "slots": [{"name": "prompt", "default": "a cat", "takes": "text",
+                       "kind": {"type": "text"}}],
+        }]})
+    );
+}
+
+#[tokio::test]
+async fn an_app_runs_a_skill_s_workflow_follows_it_and_fetches_its_pictures() {
+    let (nektar, comfy) = nektar_with_workflow_of(small_workflow()).await;
+    comfy.state.lock().unwrap().progress = true;
+    let asked =
+        json!({"skill": "portraits", "file": "Portrait.json", "slots": {"prompt": "a dog"}});
+    let started = call(&nektar, "POST", "/apps/runs", Some(asked), &[]).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let started = started.json();
+    assert_eq!(started["slots"], json!({"prompt": "a dog"}));
+    let run = started["run"].as_str().unwrap().to_owned();
+    // ComfyUI got the workflow with the app's value in its slot
+    let sent = comfy.state.lock().unwrap().prompts[0].clone();
+    assert_eq!(sent["prompt"]["6"]["inputs"]["text"], "a dog");
+
+    // the events end once the run does, with its pictures
+    let events = call(
+        &nektar,
+        "GET",
+        &format!("/apps/runs/{run}/events"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(events.header("content-type"), Some("text/event-stream"));
+    let events = sse_events(&events);
+    let url = format!("/apps/runs/{run}/pictures/0");
+    assert_eq!(
+        events.last().unwrap(),
+        &json!({"state": "done", "pictures": [
+            {"name": "nektar_00001_.png", "mime": "image/png", "size": png_picture().len(),
+             "url": url}]})
+    );
+    let picture = call(&nektar, "GET", &url, None, &[]).await;
+    assert_eq!(picture.status, 200);
+    assert_eq!(picture.header("content-type"), Some("image/png"));
+    assert_eq!(picture.body, png_picture());
+    // and again, until the run is dropped; a picture it didn't make isn't there
+    assert_eq!(call(&nektar, "GET", &url, None, &[]).await.status, 200);
+    let none = format!("/apps/runs/{run}/pictures/1");
+    assert_eq!(call(&nektar, "GET", &none, None, &[]).await.status, 404);
+    assert_eq!(
+        call(&nektar, "GET", "/apps/runs/nope/events", None, &[])
+            .await
+            .status,
+        404
+    );
+}
+
+#[tokio::test]
+async fn a_run_an_app_asks_for_is_checked_as_the_model_s_and_refused_with_why() {
+    let (nektar, comfy) = nektar_with_workflow_of(small_workflow()).await;
+    let refused = |asked: Value| {
+        let nektar = &nektar;
+        async move {
+            let reply = call(nektar, "POST", "/apps/runs", Some(asked), &[]).await;
+            (reply.status, reply.json()["error"]["message"].clone())
+        }
+    };
+    assert_eq!(
+        refused(json!({"skill": "Portraits", "file": "portrait.json", "slots": {"prompt": 5}}))
+            .await,
+        (400, json!("The slot prompt takes text."))
+    );
+    assert_eq!(
+        refused(json!({"skill": "Landscapes", "file": "portrait.json"})).await,
+        (404, json!("There is no skill \"Landscapes\"."))
+    );
+    assert_eq!(
+        refused(json!({"skill": "Portraits", "file": "landscape.json"})).await,
+        (
+            404,
+            json!("The skill \"Portraits\" carries no file \"landscape.json\".")
+        )
+    );
+    assert_eq!(
+        refused(json!({"file": "portrait.json"})).await,
+        (400, json!("Name the skill and its file."))
+    );
+    assert!(comfy.state.lock().unwrap().prompts.is_empty());
+}
+
+#[tokio::test]
+async fn an_app_stops_a_run_comfyui_still_has_queued() {
+    let (nektar, comfy) = nektar_with_workflow_of(small_workflow()).await;
+    comfy.state.lock().unwrap().hold = true;
+    let asked = json!({"skill": "Portraits", "file": "portrait.json"});
+    let run = call(&nektar, "POST", "/apps/runs", Some(asked), &[])
+        .await
+        .json()["run"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let stopped = call(
+        &nektar,
+        "POST",
+        &format!("/apps/runs/{run}/stop"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(stopped.status, 204);
+    let events = call(
+        &nektar,
+        "GET",
+        &format!("/apps/runs/{run}/events"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(
+        sse_events(&events).last().unwrap(),
+        &json!({"state": "stopped"})
+    );
+    // taken off ComfyUI's queue
+    assert_eq!(
+        comfy.state.lock().unwrap().deleted,
+        vec![json!({"delete": ["job-1"]})]
+    );
+}
+
 #[tokio::test]
 async fn the_model_hands_a_workflow_the_user_s_picture_which_comfyui_is_sent() {
     let mut graph = small_workflow();

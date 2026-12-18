@@ -16,4 +16,4 @@ pub use self::lora::{
     wanted_loras,
 };
 pub use self::progress::{Following, KJ_PREVIEW_NODE, PreviewFrom, Progress};
-pub use self::workflow::{Filled, Kind, Workflow, node_name, recognize};
+pub use self::workflow::{Filled, Kind, Workflow, kind_text, node_name, recognize};

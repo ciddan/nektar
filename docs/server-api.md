@@ -13,7 +13,7 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   `fetch`, not `EventSource`, which can't, and shows a stored picture from the bytes it fetched.
 - Nektar serves on loopback, unless `--listen` (`NEKTAR_LISTEN`) names another address. Then
   other machines reach the routes any program may use (`/v1/`, `/health`, `/server`,
-  `/profile`, `/gpu/free`), under a name `--allow-host` gives; the routes for the page only
+  `/profile`, `/gpu/free`, `/apps`), under a name `--allow-host` gives; the routes for the page only
   refuse them, as their caller isn't on this machine. They ask for no key.
 - `/health` is answered here once `flm serve` (or `llama-server`) answers, with the context size
   and the memory and CPU of the runner in use (from `/proc`), how busy the GPU is and the memory
@@ -36,7 +36,8 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   A turn the server writes takes the model's own temperature in place of the page's one, which
   is for the models without their own. A setting a model doesn't have isn't sent, and its
   runner's default holds: llama-server's, FLM's for that model, or the API's. llama-server gets
-  the penalty as `repeat_penalty`. `GET /models/sampling` lists them by model, and
+  the penalty as `repeat_penalty`. A request may name its penalty either way: it goes on under
+  the runner's name, as the request's own. `GET /models/sampling` lists them by model, and
   `POST /models/sampling {"model", ...}` sets one model's, a field left out or null being
   unset; they're the page's only, and kept in the store.
 - A streamed chat for a llama.cpp model the router hasn't loaded begins with a
@@ -44,6 +45,8 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   `load_s` once the model is in memory, so the page can show the load. A load that fails then
   arrives as an event with an `error`. Stopping a reply closes the
   connection to FLM, which stops it.
+- `/apps` and the routes under it are for other apps: their version, and runs of a skill's
+  ComfyUI workflow, followed as server-sent events. They're written down in [apps.md](apps.md).
 - `/api/ps` (the loaded model) is passed through; FLM's other `/api/` routes are not reachable.
 - `/llama/models`, `/llama/files`, `/llama/models/add`, `/llama/models/remove`,
   `/llama/models/options`, `/llama/hf` and `/llama/pull` are the Models view's llama.cpp

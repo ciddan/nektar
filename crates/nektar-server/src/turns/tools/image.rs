@@ -32,7 +32,7 @@ use crate::turns::{Phase, TurnSettings};
 pub const IMAGE_RUNS: usize = 4;
 pub const MOST_IMAGE_RUNS: usize = 100;
 /// How long one workflow run may take.
-const IMAGE_LIMIT: Duration = Duration::from_secs(10 * 60);
+pub(crate) const IMAGE_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 /// The workflow runs Settings gives one answer, kept within bounds; the default where it has
 /// none.
@@ -470,7 +470,7 @@ async fn run_job(app: Arc<App>, job: Arc<Job>, mut comfy: Queued, mut step: Imag
 
 /// Where the previews of a job of `graph` are taken from: KJNodes' Model Preview Override where
 /// the workflow has it, which stops ComfyUI's own while it samples; else ComfyUI.
-fn previews_from(graph: &serde_json::Map<String, Value>) -> comfy::PreviewFrom {
+pub(crate) fn previews_from(graph: &serde_json::Map<String, Value>) -> comfy::PreviewFrom {
     if graph
         .values()
         .any(|node| node["class_type"] == comfy::KJ_PREVIEW_NODE)
@@ -482,7 +482,7 @@ fn previews_from(graph: &serde_json::Map<String, Value>) -> comfy::PreviewFrom {
 }
 
 /// What ComfyUI's websocket says next, if it is open; never, once it has closed.
-async fn next_progress(
+pub(crate) async fn next_progress(
     following: &mut Option<comfy::Following>,
 ) -> Option<(String, comfy::Progress)> {
     if let Some(open) = following {
@@ -621,9 +621,36 @@ async fn fill_workflow(
     Ok(filled)
 }
 
+/// A skill's workflow filled in with the values an app gives its slots (see [`crate::apps`]), as
+/// [`fill_workflow`] fills one for the model. An app gives no pictures: a slot that takes one is
+/// left out, and its node bypassed.
+pub(crate) async fn fill_for_app(
+    app: &Arc<App>,
+    base: &str,
+    carried: &UsedFile,
+    values: &serde_json::Map<String, Value>,
+) -> Result<comfy::Filled, String> {
+    let bytes = file_bytes(app, carried).await?;
+    let workflow = Workflow::read(&bytes)?;
+    let (mut info, mut kinds) = slot_kinds(app, base, &workflow, carried, values).await?;
+    if !workflow.takes_loras(&kinds, values) {
+        app.comfy.forget(base);
+        (info, kinds) = slot_kinds(app, base, &workflow, carried, values).await?;
+    }
+    let pictures = workflow.picture_slots(&kinds);
+    if let Some(given) = pictures.iter().find(|slot| values.contains_key(**slot)) {
+        return Err(format!(
+            "The slot {given} takes a picture, which an app can't give yet: leave it out."
+        ));
+    }
+    let mut filled = workflow.fill(&kinds, values)?;
+    workflow.leave_out(&mut filled.graph, &pictures, &info)?;
+    Ok(filled)
+}
+
 /// What ComfyUI says each of a workflow's slots takes, and what its nodes take. A slot of LoRAs
 /// given a value may take others than its own: which, LoraManager says.
-async fn slot_kinds(
+pub(crate) async fn slot_kinds(
     app: &Arc<App>,
     base: &str,
     workflow: &Workflow,
