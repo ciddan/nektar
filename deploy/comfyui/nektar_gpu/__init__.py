@@ -12,6 +12,9 @@ the workflow runs at once: then it holds nothing on the GPU. A ComfyUI that reac
 another machine, or through a name its proxy serves, sends an app's key (Settings → Apps in
 Nektar) as NEKTAR_KEY; on Nektar's own machine it needs none.
 
+With each ask go the prompt's id, and the trace Nektar started the prompt in when it sent one
+(extra_data's nektar_traceparent): the hand-over then shows in that trace in Nektar's telemetry.
+
 Install: link this folder into ComfyUI's custom_nodes, and start ComfyUI again.
 """
 
@@ -34,9 +37,13 @@ NODE_CLASS_MAPPINGS = {}
 log = logging.getLogger("nektar_gpu")
 
 
-def free_gpu():
+def free_gpu(prompt_id=None, traceparent=None):
     """Asks Nektar for the GPU, and waits until it has freed it."""
     headers = {"Authorization": f"Bearer {NEKTAR_KEY}"} if NEKTAR_KEY else {}
+    if isinstance(prompt_id, str) and prompt_id:
+        headers["X-Nektar-Prompt"] = prompt_id[:64]
+    if isinstance(traceparent, str) and traceparent:
+        headers["traceparent"] = traceparent[:128]
     request = urllib.request.Request(
         f"{NEKTAR_URL}/gpu/free", data=b"", method="POST", headers=headers
     )
@@ -54,9 +61,18 @@ def free_gpu():
 _execute_async = execution.PromptExecutor.execute_async
 
 
+def asked(args, kwargs):
+    """The prompt's id and its traceparent, from execute_async's (prompt, prompt_id, extra_data)."""
+    prompt_id = kwargs.get("prompt_id", args[1] if len(args) > 1 else None)
+    extra_data = kwargs.get("extra_data", args[2] if len(args) > 2 else None)
+    traceparent = extra_data.get("nektar_traceparent") if isinstance(extra_data, dict) else None
+    return prompt_id, traceparent
+
+
 async def execute_async(self, *args, **kwargs):
+    prompt_id, traceparent = asked(args, kwargs)
     # the wait blocks, so it waits beside the worker's event loop
-    await asyncio.to_thread(free_gpu)
+    await asyncio.to_thread(free_gpu, prompt_id, traceparent)
     return await _execute_async(self, *args, **kwargs)
 
 

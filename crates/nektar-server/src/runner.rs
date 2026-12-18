@@ -31,11 +31,13 @@ use axum::http::StatusCode;
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 use tokio::time::sleep;
+use tracing::Instrument;
 
 use crate::App;
 use crate::load_log;
 use crate::page_cache;
 use crate::remote::Remote;
+use crate::telemetry::metrics;
 use crate::upstream::Upstream;
 
 /// How long the router's model list may take.
@@ -245,7 +247,7 @@ impl Runners {
             Runner::Flm => {
                 if *active != Some(Runner::Flm)
                     && self.llama.is_some()
-                    && let Err(why) = self.unload_llama(None).await
+                    && let Err(why) = self.unload_llama(None, "switch").await
                 {
                     tracing::warn!("couldn't free llama.cpp's model: {why}");
                 }
@@ -258,8 +260,13 @@ impl Runners {
             Runner::Llama => {
                 // after a restart, llama-server takes a moment to answer
                 app.llama_serve.wait_ready().await;
+                let unload = tracing::info_span!(
+                    "model unload",
+                    nektar.runner = Runner::Flm.id(),
+                    nektar.reason = "switch",
+                );
                 if app.flm_serve.holds_model() == Some(true)
-                    && let Err(why) = app.flm_serve.empty(&app.library).await
+                    && let Err(why) = app.flm_serve.empty(&app.library).instrument(unload).await
                 {
                     tracing::warn!("couldn't free flm serve's model: {why:?}");
                 }
@@ -309,7 +316,7 @@ impl Runners {
             _ if !keep_cache => self.forget_slot(None),
             _ => {}
         }
-        self.unload_llama(None).await
+        self.unload_llama(None, "gpu handover").await
     }
 
     /// Drops the prompt cache kept at a hand-over, and the chat requests a hand-over would keep:
@@ -493,7 +500,7 @@ impl Runners {
         });
         self.forget_slot(Some(model));
         if held {
-            self.unload_llama(None).await
+            self.unload_llama(None, "removed").await
         } else {
             Ok(())
         }
@@ -547,7 +554,7 @@ impl Runners {
             .raw_llama_models()
             .await
             .map_err(|why| upstream.unreachable_message(why))?;
-        let Some(mut state) = models
+        let Some(state) = models
             .iter()
             .find(|m| m["id"] == model)
             .and_then(load_state)
@@ -557,12 +564,47 @@ impl Runners {
         if state == LoadState::Loaded {
             return Ok(0.0);
         }
+        // asked for by a request; one llama-server put to sleep when idle is woken
+        let reason = if state == LoadState::Sleeping {
+            "woken"
+        } else {
+            "asked"
+        };
+        let runner = Runner::Llama.id();
+        let span = tracing::info_span!(
+            "model load",
+            gen_ai.request.model = model,
+            nektar.runner = runner,
+            nektar.reason = reason,
+        );
+        let loaded = self
+            .load_now(model, state, files)
+            .instrument(span.clone())
+            .await;
+        match &loaded {
+            Ok(load_s) => {
+                metrics::model_load(model, runner, reason, Duration::from_secs_f64(*load_s));
+                metrics::model_loaded(model, runner, true);
+            }
+            Err(_) => crate::telemetry::fail(&span, "the model didn't load"),
+        }
+        loaded
+    }
+
+    /// Loads `model`, in `state` now and not loaded: see [`Runners::load_llama`].
+    async fn load_now(
+        &self,
+        model: &str,
+        mut state: LoadState,
+        files: impl FnOnce() -> Vec<PathBuf>,
+    ) -> Result<f64, String> {
+        let upstream = self.llama.as_ref().ok_or("no llama-server")?;
         if state == LoadState::Sleeping {
             // it wakes by itself on a request, but untimed: it's stopped and loaded instead
-            self.unload_llama(None).await?;
+            self.unload_llama(None, "woken").await?;
             state = LoadState::Unloaded;
         }
-        self.unload_llama(Some(model)).await?;
+        self.unload_llama(Some(model), "switch").await?;
 
         // what of its files the page cache still holds, for the log, and the rest read ahead
         let files = files();
@@ -661,7 +703,8 @@ impl Runners {
     }
 
     /// Unloads every model the router has in memory but `keep`, and waits until they're gone.
-    async fn unload_llama(&self, keep: Option<&str>) -> Result<(), String> {
+    /// `reason`, for telemetry: why (switch, gpu handover, removed, woken).
+    async fn unload_llama(&self, keep: Option<&str>, reason: &str) -> Result<(), String> {
         let upstream = self.llama.as_ref().ok_or("no llama-server")?;
         let in_memory = |models: &[Value]| -> Vec<String> {
             models
@@ -679,30 +722,46 @@ impl Runners {
         };
         let models = self.raw_llama_models().await?;
         let mut loaded: HashSet<String> = in_memory(&models).into_iter().collect();
+        if loaded.is_empty() {
+            return Ok(());
+        }
+        let runner = Runner::Llama.id();
+        let span = tracing::info_span!(
+            "model unload",
+            nektar.runner = runner,
+            nektar.reason = reason,
+            nektar.models = loaded.len(),
+        );
         for model in &loaded {
-            upstream
-                .post_json(
-                    "/models/unload",
-                    &json!({"model": model}),
-                    LIST_TIMEOUT,
-                    None,
-                )
-                .await?;
+            metrics::model_loaded(model, runner, false);
         }
-        let started = Instant::now();
-        while !loaded.is_empty() {
-            if started.elapsed() > UNLOAD_TIMEOUT {
-                return Err(format!(
-                    "llama-server still has {} in memory",
-                    loaded.into_iter().collect::<Vec<_>>().join(", ")
-                ));
+        let unloading = async {
+            for model in &loaded {
+                upstream
+                    .post_json(
+                        "/models/unload",
+                        &json!({"model": model}),
+                        LIST_TIMEOUT,
+                        None,
+                    )
+                    .await?;
             }
-            sleep(POLL).await;
-            loaded = in_memory(&self.raw_llama_models().await?)
-                .into_iter()
-                .collect();
-        }
-        Ok(())
+            let started = Instant::now();
+            while !loaded.is_empty() {
+                if started.elapsed() > UNLOAD_TIMEOUT {
+                    return Err(format!(
+                        "llama-server still has {} in memory",
+                        loaded.into_iter().collect::<Vec<_>>().join(", ")
+                    ));
+                }
+                sleep(POLL).await;
+                loaded = in_memory(&self.raw_llama_models().await?)
+                    .into_iter()
+                    .collect();
+            }
+            Ok(())
+        };
+        unloading.instrument(span).await
     }
 }
 
@@ -969,7 +1028,7 @@ mod tests {
         assert_eq!(llama.cached("gemma-4-26b-a4b"), 56_038);
         // used once
         assert!(!file.exists());
-        runners.unload_llama(None).await.unwrap();
+        runners.unload_llama(None, "switch").await.unwrap();
         runners
             .load_llama("gemma-4-26b-a4b", Vec::new)
             .await
@@ -989,7 +1048,7 @@ mod tests {
         assert!(!file.exists(), "dropped");
 
         // kept again, then the model's options change while ComfyUI works
-        runners.unload_llama(None).await.unwrap();
+        runners.unload_llama(None, "switch").await.unwrap();
         runners
             .load_llama("gemma-4-26b-a4b", Vec::new)
             .await

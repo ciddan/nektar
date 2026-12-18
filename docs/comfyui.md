@@ -39,7 +39,9 @@ It finds Nektar at `http://127.0.0.1:8790`, or at `NEKTAR_URL` in ComfyUI's envi
 ComfyUI on another machine, or one that reaches Nektar through a name its proxy serves, needs an
 app's key (Settings → Apps) as `NEKTAR_KEY`; on Nektar's own machine it needs none. When
 Nektar doesn't answer, the workflow runs at once. Side by side, Nektar answers it at once and
-frees nothing, so the extension can stay installed either way.
+frees nothing, so the extension can stay installed either way. With Nektar's telemetry on, it
+sends back the trace the prompt came in, so the hand-over shows in it (see
+[Telemetry](observability.md#traces)).
 
 With ComfyUI's address set, a skill can carry a workflow for the model to make pictures with:
 see [Skills](skills.md#pictures-with-comfyui).

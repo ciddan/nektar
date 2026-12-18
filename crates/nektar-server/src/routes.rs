@@ -2,7 +2,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
@@ -13,6 +13,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
+use tracing::Instrument;
 
 use crate::chat::chat;
 use crate::flm::{context_tokens, filter_models};
@@ -160,13 +161,32 @@ async fn proxy(
 /// settings say to hand it over, waits for the replies from llama.cpp in flight to end, then
 /// frees its model; a chat that comes later waits for ComfyUI's work to finish (see
 /// [`crate::gpu`]). Side by side, it frees nothing.
-async fn free_gpu(State(app): State<Arc<App>>) -> Response {
+///
+/// The extension names the prompt it runs in `X-Nektar-Prompt`, for the request's span, and
+/// sends the prompt's `traceparent` when Nektar gave it one.
+async fn free_gpu(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     if app.hands_over_to().is_none() {
         return reply(StatusCode::OK, json!({"freed": false}));
     }
-    let _all = app.gpu.take().await;
-    let keep_cache = app.llama_serve.settings().keep_cache;
-    match app.runners.free_llama(keep_cache).await {
+    let prompt = headers.get("x-nektar-prompt").and_then(|v| v.to_str().ok());
+    let prompt = prompt.filter(|p| p.len() <= 64).unwrap_or_default();
+    let span = tracing::info_span!("gpu handover", comfy.prompt_id = prompt);
+    let handover = async {
+        let started = Instant::now();
+        let all = app
+            .gpu
+            .take()
+            .instrument(tracing::info_span!("wait for replies"))
+            .await;
+        let waited = started.elapsed();
+        let keep_cache = app.llama_serve.settings().keep_cache;
+        let freed = app.runners.free_llama(keep_cache);
+        let freed = freed.instrument(tracing::info_span!("free model")).await;
+        crate::telemetry::metrics::gpu_handover(waited, started.elapsed());
+        drop(all);
+        freed
+    };
+    match handover.instrument(span).await {
         Ok(()) => reply(StatusCode::OK, json!({"freed": true})),
         Err(why) => json::error(StatusCode::BAD_GATEWAY, why),
     }

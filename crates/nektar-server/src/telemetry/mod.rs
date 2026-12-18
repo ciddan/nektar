@@ -11,9 +11,9 @@
 //! minute (`export.rs`). When telemetry is off, none of that is installed.
 //!
 //! What goes out never carries content: no prompts, replies, tool arguments or results, titles,
-//! file names or page text. Chats, turns and runs go by their ids, a page fetched by its host.
-//! A log line that would name content is written with the [`LOCAL`] target, which keeps it to
-//! stderr.
+//! a chat's file names or page text. Chats, turns and runs go by their ids, a page fetched by its
+//! host. A log line that would name content is written with the [`LOCAL`] target, which keeps it
+//! to stderr. docs/observability.md lists the spans, metrics and their attributes.
 //!
 //! The settings are read once, at start: the page shows them (`GET /telemetry`), and a change
 //! takes a restart.
@@ -21,6 +21,7 @@
 mod export;
 pub mod http;
 pub mod metrics;
+pub mod queued;
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -62,6 +63,21 @@ static APPLIED: OnceLock<Applied> = OnceLock::new();
 /// Whether telemetry goes out, as set at start.
 pub fn is_on() -> bool {
     ON.load(Ordering::Relaxed)
+}
+
+/// The settings applied at start: the defaults, before then or when the file's couldn't be used.
+fn applied_settings() -> TelemetrySettings {
+    APPLIED
+        .get()
+        .filter(|applied| applied.error.is_none())
+        .map(|applied| applied.settings.clone())
+        .unwrap_or_default()
+}
+
+/// Marks `span` as failed, with why: no content, only what kind of failure.
+pub fn fail(span: &tracing::Span, why: &'static str) {
+    use tracing_opentelemetry::OpenTelemetrySpanExt;
+    span.set_status(opentelemetry::trace::Status::error(why));
 }
 
 #[derive(Clone, Debug)]

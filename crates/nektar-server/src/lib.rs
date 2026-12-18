@@ -503,11 +503,16 @@ impl App {
             return None;
         }
         let comfy = self.hands_over_to()?;
-        let share = self.gpu.share(&comfy).await;
-        if self.runners.will_load(runner, model).await {
-            self.gpu.free_comfy(&comfy).await;
-        }
-        Some(share)
+        // waits for ComfyUI's work, if it has the GPU, and has it free its models for a load
+        let span = tracing::info_span!("take back the GPU");
+        let taken = async {
+            let share = self.gpu.share(&comfy).await;
+            if self.runners.will_load(runner, model).await {
+                self.gpu.free_comfy(&comfy).await;
+            }
+            share
+        };
+        Some(tracing::Instrument::instrument(taken, span).await)
     }
 
     /// Whether ComfyUI has the GPU now, so a reply from llama.cpp would wait for it.

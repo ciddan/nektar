@@ -40,6 +40,7 @@ use futures_util::future::ready;
 use futures_util::stream::{self, BoxStream};
 use futures_util::{Stream, StreamExt};
 use serde_json::{Map, Value, json};
+use tracing::Instrument;
 
 use crate::flm::{Measured, Outcome, TurnFacts, UsageSniffer, translate, turn_record};
 use crate::gpu::GpuShare;
@@ -49,6 +50,7 @@ use crate::pulls::ModelError;
 use crate::reasoning::{self, Effort};
 use crate::removal::Admission;
 use crate::runner::Runner;
+use crate::telemetry::metrics;
 use crate::upstream::relay;
 use crate::{App, json, store_images};
 
@@ -211,7 +213,10 @@ pub async fn chat(
         }
     }
     let (runner, model) = (call.runner, call.model.clone());
-    let (load_s, share) = match app.prepare(runner, model.as_str()).await {
+    let prepared = app
+        .prepare(runner, model.as_str())
+        .instrument(call.span.clone());
+    let (load_s, share) = match prepared.await {
         Ok(prepared) => prepared,
         Err(why) => return json::error(StatusCode::BAD_GATEWAY, why),
     };
@@ -248,6 +253,8 @@ struct Call {
     /// Nektar's own `reasoning_room`: the room a turn's round has, which llama.cpp's thinking
     /// is held to
     room: Option<reasoning::Room>,
+    /// the model call's span, from the model's load to the reply's end
+    span: tracing::Span,
 }
 
 /// The runner's answer, read for usage as it streams.
@@ -307,6 +314,7 @@ impl Call {
         let without_pictures = (runner == Runner::Llama && prompt.pictures() > 0)
             .then(|| prompt_parts::without_pictures(&request));
         let body = Bytes::from(serde_json::to_vec(&request).expect("a JSON object serializes"));
+        let span = model_call_span(model.as_str(), runner);
         Ok(Call {
             app: app.clone(),
             model,
@@ -322,6 +330,7 @@ impl Call {
             without_pictures,
             reasoning,
             room,
+            span,
         })
     }
 
@@ -360,6 +369,7 @@ impl Call {
             load_s,
             self.aside,
         );
+        turn.span = self.span.clone();
         turn.prompt = Some((self.prompt, self.auth.clone(), self.without_pictures));
         let upstream = self.app.upstream_for(self.runner);
         let mut body = self.body;
@@ -383,6 +393,7 @@ impl Call {
                     body.clone(),
                     self.auth.clone(),
                 )
+                .instrument(self.span.clone())
                 .await;
             let reply = match sent {
                 Ok(reply) => reply,
@@ -483,25 +494,32 @@ fn without_refused_field(app: &App, model: &Value, body: &Bytes, answer: &Bytes)
 fn events(call: Call, start: Start) -> ChatStream {
     let model = call.model.clone();
     let runner = call.runner;
+    let span = call.span.clone();
     let first = match start {
         Start::Ready => None,
         Start::Loading => Some(Load::Loading),
         Start::Waiting => Some(Load::Waiting),
     };
-    let rest = stream::once(async move {
-        let app = call.app.clone();
-        let share = app.share_gpu(runner, model.as_str()).await;
-        // once ComfyUI is done, the load, if there is one
-        let loads = start == Start::Waiting && app.runners.will_load(runner, model.as_str()).await;
-        let reply = stream::once(async move {
-            match app.runners.prepare(&app, runner, model.as_str()).await {
-                Ok(load_s) => reply_after_load(call, start != Start::Ready, load_s, share).await,
-                Err(why) => failed(why),
-            }
-        })
-        .flatten();
-        stream::iter(loads.then_some(Ok(ChatEvent::Load(Load::Loading)))).chain(reply)
-    })
+    let rest = stream::once(
+        async move {
+            let app = call.app.clone();
+            let share = app.share_gpu(runner, model.as_str()).await;
+            // once ComfyUI is done, the load, if there is one
+            let loads =
+                start == Start::Waiting && app.runners.will_load(runner, model.as_str()).await;
+            let reply = stream::once(async move {
+                match app.runners.prepare(&app, runner, model.as_str()).await {
+                    Ok(load_s) => {
+                        reply_after_load(call, start != Start::Ready, load_s, share).await
+                    }
+                    Err(why) => failed(why),
+                }
+            })
+            .flatten();
+            stream::iter(loads.then_some(Ok(ChatEvent::Load(Load::Loading)))).chain(reply)
+        }
+        .instrument(span),
+    )
     .flatten();
     stream::iter(first.map(|load| Ok(ChatEvent::Load(load))))
         .chain(rest)
@@ -577,6 +595,25 @@ fn load_event(load: Load, model: &Value) -> Value {
     }
 }
 
+/// A model call's span, under the one it's made in: an app's request, or a turn's round. It holds
+/// the model's load, if there is one, and ends with the reply.
+fn model_call_span(model: Option<&str>, runner: Runner) -> tracing::Span {
+    let model = model.unwrap_or_default();
+    tracing::info_span!(
+        "model call",
+        otel.name = format!("chat {model}").as_str(),
+        otel.kind = "client",
+        gen_ai.operation.name = "chat",
+        gen_ai.request.model = model,
+        nektar.runner = runner.id(),
+        nektar.load_s = tracing::field::Empty,
+        nektar.first_token_s = tracing::field::Empty,
+        gen_ai.usage.input_tokens = tracing::field::Empty,
+        gen_ai.usage.output_tokens = tracing::field::Empty,
+        nektar.outcome = tracing::field::Empty,
+    )
+}
+
 fn sse(data: &Value) -> Bytes {
     Bytes::from(format!("data: {data}\n\n"))
 }
@@ -608,6 +645,8 @@ struct Turn {
     /// a llama.cpp request as it went, by its path: once answered, noted for a hand-over to
     /// keep its prompt cache (see [`crate::runner::Runners::note_request`])
     sent: Option<(String, Bytes)>,
+    /// the model call's span, which ends with the reply
+    span: tracing::Span,
 }
 
 impl Turn {
@@ -633,6 +672,7 @@ impl Turn {
             aside,
             prompt: None,
             sent: None,
+            span: tracing::Span::none(),
         }
     }
 
@@ -648,6 +688,7 @@ impl Turn {
         if outcome == Outcome::Completed {
             self.note_sent(&measured);
         }
+        self.trace(&measured, outcome);
         let facts = TurnFacts {
             model: &self.model,
             runner: self.runner,
@@ -685,6 +726,36 @@ impl Turn {
 }
 
 impl Turn {
+    /// Tells telemetry what the call took and how it ended: its span, and the tokens in and out.
+    fn trace(&self, measured: &Measured, outcome: Outcome) {
+        let tokens = |key: &str| measured.usage.as_ref().and_then(|u| u.get(key)?.as_u64());
+        let (input, output) = (tokens("prompt_tokens"), tokens("completion_tokens"));
+        let span = &self.span;
+        if let Some(input) = input {
+            span.record("gen_ai.usage.input_tokens", input);
+        }
+        if let Some(output) = output {
+            span.record("gen_ai.usage.output_tokens", output);
+        }
+        if let Some(first) = measured.first_token {
+            let first = first.saturating_duration_since(self.started).as_secs_f64();
+            span.record("nektar.first_token_s", first);
+        }
+        span.record("nektar.load_s", self.load_s);
+        let outcome = match outcome {
+            Outcome::Completed => "done",
+            Outcome::Failed => "failed",
+            Outcome::Cancelled => "stopped",
+        };
+        span.record("nektar.outcome", outcome);
+        if outcome == "failed" {
+            crate::telemetry::fail(span, "the model call failed");
+        }
+        if let Some(model) = self.model.as_str() {
+            metrics::tokens(model, self.runner.id(), input, output);
+        }
+    }
+
     /// Notes the request as it went to llama-server, with its prompt's length.
     fn note_sent(&mut self, measured: &Measured) {
         let (Some((path, body)), Some(model)) = (self.sent.take(), self.model.as_str()) else {

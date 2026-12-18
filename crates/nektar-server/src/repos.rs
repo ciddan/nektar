@@ -579,6 +579,39 @@ impl Repos {
         at: &At,
         most_mb: u64,
     ) -> Result<Cloned, String> {
+        // its host only: the rest of its address may say what the chat is about
+        let host = reqwest::Url::parse(&source.url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .unwrap_or_default();
+        let span = tracing::info_span!(
+            "clone",
+            server.address = host.as_str(),
+            nektar.size = tracing::field::Empty,
+            nektar.outcome = tracing::field::Empty,
+        );
+        let cloned = self.clone_now(conversation, source, at, most_mb);
+        let cloned = tracing::Instrument::instrument(cloned, span.clone()).await;
+        match &cloned {
+            Ok(cloned) => {
+                span.record("nektar.size", cloned.size);
+                span.record("nektar.outcome", "ok");
+            }
+            Err(_) => {
+                span.record("nektar.outcome", "failed");
+                crate::telemetry::fail(&span, "the clone failed");
+            }
+        }
+        cloned
+    }
+
+    async fn clone_now(
+        &self,
+        conversation: &str,
+        source: &Source,
+        at: &At,
+        most_mb: u64,
+    ) -> Result<Cloned, String> {
         let most = most_mb << 20;
         let folder = self
             .folder(conversation)

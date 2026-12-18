@@ -372,7 +372,7 @@ async fn post_note(app: &Arc<App>, job: &Arc<Job>) -> bool {
     };
     let settings = job.settings.clone();
     let setup = reply_setup(app, &turn, String::new(), stored, answer.clone(), settings).await;
-    let work = tokio::spawn(run::run(app.clone(), turn.clone(), setup));
+    let work = tokio::spawn(run::run(app.clone(), turn.clone(), setup, None));
     tokio::spawn(watch_turn(app.clone(), turn.clone(), work));
     finish(job, End::look(&note, &answer, &turn.id));
     true

@@ -76,6 +76,20 @@ pub(super) async fn write_summary(
     summarize: &Summarize,
     size: u64,
 ) -> Result<String, Stopped> {
+    let span = tracing::info_span!("summarize", nektar.messages = cut);
+    let summary = summarized(app, turn, stop, branch, cut, summarize, size);
+    tracing::Instrument::instrument(summary, span).await
+}
+
+async fn summarized(
+    app: &Arc<App>,
+    turn: &Turn,
+    stop: &mut watch::Receiver<bool>,
+    branch: &[Message],
+    cut: usize,
+    summarize: &Summarize,
+    size: u64,
+) -> Result<String, Stopped> {
     turn.phase(Phase::Summarizing);
     let from = sent_from(&branch[..cut]);
     let system = system_text(&summarize.prompt, branch, from);

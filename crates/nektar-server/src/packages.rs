@@ -212,6 +212,35 @@ impl Packages {
         rebuilt: &Rebuilt,
         room: Room,
     ) -> Result<Installed, Failed> {
+        let span = tracing::info_span!(
+            "install packages",
+            nektar.installer = rebuilt.installer.as_str(),
+            nektar.packages = tracing::field::Empty,
+            nektar.size = tracing::field::Empty,
+            nektar.outcome = tracing::field::Empty,
+        );
+        let installed = self.install_now(conversation, rebuilt, room);
+        let installed = tracing::Instrument::instrument(installed, span.clone()).await;
+        match &installed {
+            Ok(installed) => {
+                span.record("nektar.packages", installed.count);
+                span.record("nektar.size", installed.size);
+                span.record("nektar.outcome", "ok");
+            }
+            Err(_) => {
+                span.record("nektar.outcome", "failed");
+                crate::telemetry::fail(&span, "the install failed");
+            }
+        }
+        installed
+    }
+
+    async fn install_now(
+        &self,
+        conversation: &str,
+        rebuilt: &Rebuilt,
+        room: Room,
+    ) -> Result<Installed, Failed> {
         let folder = self
             .folder(conversation)
             .ok_or("The conversation can't keep packages.".to_owned())?;

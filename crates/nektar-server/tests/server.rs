@@ -15074,12 +15074,6 @@ async fn a_request_joins_its_caller_s_trace_and_carries_it_on_to_the_model() {
     assert_eq!(request.span_context.trace_id().to_string(), CALLER_TRACE);
     assert_eq!(request.parent_span_id.to_string(), CALLER_SPAN);
     assert_eq!(request.span_kind, opentelemetry::trace::SpanKind::Server);
-    let attribute = |span: &opentelemetry_sdk::trace::SpanData, key: &str| {
-        span.attributes
-            .iter()
-            .find(|kv| kv.key.as_str() == key)
-            .map(|kv| kv.value.to_string())
-    };
     assert_eq!(
         attribute(request, "http.route").as_deref(),
         Some("/v1/chat/completions")
@@ -15089,24 +15083,44 @@ async fn a_request_joins_its_caller_s_trace_and_carries_it_on_to_the_model() {
         Some("200")
     );
 
-    // the model's call is the request's, in the same trace, and FLM got its traceparent
-    let model_call = spans
-        .iter()
-        .find(|span| span.span_kind == opentelemetry::trace::SpanKind::Client)
-        .unwrap_or_else(|| panic!("no client span: {spans:#?}"));
-    assert_eq!(model_call.span_context.trace_id().to_string(), CALLER_TRACE);
+    // the model's call is the request's, with the tokens it read and wrote; the call to FLM is
+    // the model call's, in the same trace, and FLM got its traceparent
+    let model_call = named(&spans, "chat qwen3:0.6b");
+    assert_eq!(model_call.parent_span_id, request.span_context.span_id());
     assert_eq!(
-        attribute(model_call, "server.address").as_deref(),
+        attribute(model_call, "gen_ai.request.model").as_deref(),
+        Some("qwen3:0.6b")
+    );
+    assert_eq!(
+        attribute(model_call, "nektar.runner").as_deref(),
+        Some("flm")
+    );
+    assert_eq!(
+        attribute(model_call, "nektar.outcome").as_deref(),
+        Some("done")
+    );
+    assert!(attribute(model_call, "gen_ai.usage.output_tokens").is_some());
+    let sent_to_flm = named(&spans, "POST");
+    assert_eq!(
+        sent_to_flm.span_kind,
+        opentelemetry::trace::SpanKind::Client
+    );
+    assert_eq!(
+        sent_to_flm.span_context.trace_id().to_string(),
+        CALLER_TRACE
+    );
+    assert_eq!(
+        sent_to_flm.parent_span_id,
+        model_call.span_context.span_id()
+    );
+    assert_eq!(
+        attribute(sent_to_flm, "server.address").as_deref(),
         Some("127.0.0.1")
     );
     let sent = nektar.flm.traceparents().pop().flatten().unwrap();
     let (trace, parent) = ids_of(&sent);
     assert_eq!(trace, CALLER_TRACE);
-    assert_eq!(parent, model_call.span_context.span_id().to_string());
-    assert!(spans.iter().any(
-        |span| span.span_context.span_id() == model_call.parent_span_id
-            && span.span_context.trace_id() == request.span_context.trace_id()
-    ));
+    assert_eq!(parent, sent_to_flm.span_context.span_id().to_string());
 
     // a nested router's route is named in full
     let listed = call(&nektar, "GET", "/store/conversations", None, &PAGE).await;
@@ -15119,12 +15133,175 @@ async fn a_request_joins_its_caller_s_trace_and_carries_it_on_to_the_model() {
         "{:?}",
         spans.iter().map(|span| &span.name).collect::<Vec<_>>()
     );
-    assert!(
-        exported
-            .metric_names()
-            .contains(&"http.server.request.duration".to_owned())
-    );
+    let metrics = exported.metric_names();
+    for metric in ["http.server.request.duration", "nektar.tokens"] {
+        assert!(metrics.contains(&metric.to_owned()), "{metrics:?}");
+    }
     drop(exported.logs);
+}
+
+/// A span's attribute, as text.
+fn attribute(span: &opentelemetry_sdk::trace::SpanData, key: &str) -> Option<String> {
+    span.attributes
+        .iter()
+        .find(|kv| kv.key.as_str() == key)
+        .map(|kv| kv.value.to_string())
+}
+
+/// The span named `name`: the first, if there are several.
+fn named<'a>(
+    spans: &'a [opentelemetry_sdk::trace::SpanData],
+    name: &str,
+) -> &'a opentelemetry_sdk::trace::SpanData {
+    spans
+        .iter()
+        .find(|span| span.name == name)
+        .unwrap_or_else(|| {
+            let names: Vec<&str> = spans.iter().map(|span| span.name.as_ref()).collect();
+            panic!("no span {name}: {names:?}")
+        })
+}
+
+/// Whether `child`'s parent is `parent`.
+fn is_child(
+    child: &opentelemetry_sdk::trace::SpanData,
+    parent: &opentelemetry_sdk::trace::SpanData,
+) -> bool {
+    child.parent_span_id == parent.span_context.span_id()
+        && child.span_context.trace_id() == parent.span_context.trace_id()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_s_spans_hang_from_the_request_that_started_it() {
+    let Some(exported) = telemetry_for("a_turn_s_spans_hang_from_the_request_that_started_it")
+    else {
+        return;
+    };
+    let nektar = nektar().await;
+    let traceparent = caller_traceparent();
+    let start = turn_request(
+        "chat",
+        question("q1", None, "Hi"),
+        "r1",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    let headers = [PAGE[0], ("traceparent", traceparent.as_str())];
+    let started = call(&nektar, "POST", "/turns", Some(start), &headers).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let turn = started.json()["turn"].as_str().unwrap().to_owned();
+    followed(&nektar, &turn).await;
+    all_quiet(&nektar).await;
+
+    let spans = exported.spans();
+    let request = named(&spans, "POST /turns");
+    assert_eq!(request.span_context.trace_id().to_string(), CALLER_TRACE);
+    // the turn runs on after the request has answered, its span the request's still
+    let chat_turn = named(&spans, "chat turn");
+    assert!(is_child(chat_turn, request));
+    assert_eq!(attribute(chat_turn, "nektar.turn.id"), Some(turn));
+    assert_eq!(
+        attribute(chat_turn, "nektar.chat.id").as_deref(),
+        Some("chat")
+    );
+    assert_eq!(
+        attribute(chat_turn, "nektar.turn.kind").as_deref(),
+        Some("send")
+    );
+    assert_eq!(
+        attribute(chat_turn, "nektar.runner").as_deref(),
+        Some("flm")
+    );
+    assert_eq!(
+        attribute(chat_turn, "nektar.outcome").as_deref(),
+        Some("done")
+    );
+    assert_eq!(attribute(chat_turn, "nektar.rounds").as_deref(), Some("1"));
+    // its round, and in it the model's call; then the call that names the chat
+    let round = named(&spans, "round");
+    assert!(is_child(round, chat_turn));
+    let model_calls: Vec<_> = spans
+        .iter()
+        .filter(|span| span.name == "chat qwen3:0.6b")
+        .collect();
+    assert!(model_calls.iter().any(|call| is_child(call, round)));
+    assert!(model_calls.iter().any(|call| is_child(call, chat_turn)));
+    // nothing the chat says is in a span
+    for span in &spans {
+        for kv in &span.attributes {
+            assert!(!kv.value.to_string().contains("Hi"), "{span:?}");
+        }
+    }
+    let metrics = exported.metric_names();
+    for metric in [
+        "nektar.turn.duration",
+        "nektar.turn.time_to_first_token",
+        "nektar.tokens",
+    ] {
+        assert!(metrics.contains(&metric.to_owned()), "{metrics:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_s_picture_run_is_traced_under_the_request_that_started_it() {
+    let Some(exported) =
+        telemetry_for("an_app_s_picture_run_is_traced_under_the_request_that_started_it")
+    else {
+        return;
+    };
+    let (nektar, comfy) = nektar_with_workflow_of(small_workflow()).await;
+    let auth = bearer(&nektar, "Loom", &["portraits"]).await;
+    let traceparent = caller_traceparent();
+    let me = [
+        ("Authorization", auth.as_str()),
+        ("traceparent", traceparent.as_str()),
+    ];
+    comfy.state.lock().unwrap().progress = true;
+    let asked =
+        json!({"skill": "portraits", "file": "Portrait.json", "slots": {"prompt": "a dog"}});
+    let started = call(&nektar, "POST", "/apps/runs", Some(asked), &me).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let run = started.json()["run"].as_str().unwrap().to_owned();
+    let events = call(
+        &nektar,
+        "GET",
+        &format!("/apps/runs/{run}/events"),
+        None,
+        &me,
+    )
+    .await;
+    assert_eq!(sse_events(&events).last().unwrap()["state"], "done");
+
+    let spans = exported.spans();
+    let request = named(&spans, "POST /apps/runs");
+    assert_eq!(attribute(request, "nektar.app").as_deref(), Some("Loom"));
+    let picture_run = named(&spans, "picture run");
+    assert!(is_child(picture_run, request));
+    assert_eq!(attribute(picture_run, "nektar.run.id"), Some(run));
+    assert_eq!(
+        attribute(picture_run, "nektar.app").as_deref(),
+        Some("Loom")
+    );
+    assert_eq!(
+        attribute(picture_run, "nektar.workflow").as_deref(),
+        Some("portrait.json")
+    );
+    assert_eq!(
+        attribute(picture_run, "nektar.outcome").as_deref(),
+        Some("done")
+    );
+    for stage in ["prepare", "queued", "collect pictures"] {
+        assert!(is_child(named(&spans, stage), picture_run), "{stage}");
+    }
+    // ComfyUI is given the run's trace, for the GPU's hand-over to join it
+    let sent = comfy.state.lock().unwrap().prompts[0].clone();
+    let given = sent["extra_data"]["nektar_traceparent"].as_str().unwrap();
+    assert_eq!(ids_of(given).0, CALLER_TRACE);
+    // (the stand-in ComfyUI has it done before it says it runs: no wait in its queue is known)
+    let metrics = exported.metric_names();
+    assert!(
+        metrics.contains(&"nektar.picture_run.duration".to_owned()),
+        "{metrics:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -15198,4 +15375,64 @@ async fn with_telemetry_off_nothing_is_installed_and_nothing_added() {
     assert_eq!(shown["sending"], false);
     assert_eq!(shown["changed"], true);
     telemetry.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_message_s_turn_is_a_trace_of_its_own_linked_to_the_request_that_queued_it() {
+    let Some(exported) = telemetry_for(
+        "a_queued_message_s_turn_is_a_trace_of_its_own_linked_to_the_request_that_queued_it",
+    ) else {
+        return;
+    };
+    let nektar = nektar().await;
+    nektar.flm.set_delay(Duration::from_millis(5));
+    let turn = start_turn(&nektar, "chat", "q1", "r1").await;
+    let asked = json!({
+        "conversation": {"id": "chat", "title": "Queue", "created": 1, "updated": 1, "promptId": null},
+        "message": {
+            "id": "n1", "after": "r1", "content": "Queued n1", "skill": null,
+            "settings": {"model": "qwen3:0.6b"},
+        },
+    });
+    let traceparent = caller_traceparent();
+    let headers = [PAGE[0], ("traceparent", traceparent.as_str())];
+    let queued = call(&nektar, "POST", "/queue", Some(asked), &headers).await;
+    assert_eq!(queued.status, 200, "{}", queued.text());
+    let events = followed(&nektar, &turn).await;
+    let next = next_of(&events).expect("the queued message runs next");
+    let next = next["turn"].as_str().unwrap().to_owned();
+    followed(&nektar, &next).await;
+    all_quiet(&nektar).await;
+
+    let spans = exported.spans();
+    let queuing = named(&spans, "POST /queue");
+    assert_eq!(queuing.span_context.trace_id().to_string(), CALLER_TRACE);
+    let sent = spans
+        .iter()
+        .find(|span| {
+            span.name == "chat turn"
+                && attribute(span, "nektar.turn.id").as_deref() == Some(next.as_str())
+        })
+        .expect("the queued message's turn");
+    // a trace of its own, as the request that queued it had answered long before
+    assert_eq!(
+        sent.parent_span_id,
+        opentelemetry::trace::SpanId::INVALID,
+        "{sent:?}"
+    );
+    assert_ne!(
+        sent.span_context.trace_id(),
+        queuing.span_context.trace_id()
+    );
+    let links: Vec<_> = sent
+        .links
+        .iter()
+        .map(|link| link.span_context.clone())
+        .collect();
+    assert_eq!(links, vec![queuing.span_context.clone()]);
+    assert!(
+        exported
+            .metric_names()
+            .contains(&"nektar.turn.queue.length".to_owned())
+    );
 }

@@ -307,6 +307,14 @@ impl Store {
         )?)
     }
 
+    /// How many messages wait in all the queues, held or not.
+    pub fn queue_length(&self) -> Result<u64> {
+        let count: i64 = self
+            .connect()?
+            .query_row("SELECT COUNT(*) FROM queued", [], |row| row.get(0))?;
+        Ok(count.unsigned_abs())
+    }
+
     /// Holds every queue, as the store opens: nothing is sent after a restart until the user
     /// says so.
     pub(super) fn hold_all_queued(db: &Connection) -> Result<()> {

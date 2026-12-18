@@ -34,6 +34,7 @@ use crate::App;
 use crate::json::reply;
 use crate::store::{Conversation, Message, Queued};
 use crate::store_routes::{check_page, failure, json_body, parse};
+use crate::telemetry::{metrics, queued};
 
 pub fn router(app: Arc<App>) -> Router<Arc<App>> {
     Router::new()
@@ -94,6 +95,7 @@ async fn send(app: &Arc<App>, turn: &Arc<Turn>, item: Queued) -> Result<Next, St
     let settings: TurnSettings =
         serde_json::from_value(item.settings).map_err(|e| format!("its settings: {e}"))?;
     settings.check()?;
+    let link = queued::take(&item.id);
     let (id, reply_id, skill) = (item.id, turn.reply.clone(), item.skill);
     let stored = app
         .store
@@ -119,7 +121,8 @@ async fn send(app: &Arc<App>, turn: &Arc<Turn>, item: Queued) -> Result<Next, St
         .await;
     let (given, stored, question, answer) = stored.map_err(|e| e.to_string())?;
     let setup = reply_setup(app, turn, given, stored, answer.clone(), settings).await;
-    let work = tokio::spawn(run::run(app.clone(), turn.clone(), setup));
+    let work = tokio::spawn(run::run(app.clone(), turn.clone(), setup, Some(link)));
+    count_queued(app).await;
     tokio::spawn(watch_turn(app.clone(), turn.clone(), work));
     Ok(Next {
         turn: turn.id.clone(),
@@ -127,6 +130,17 @@ async fn send(app: &Arc<App>, turn: &Arc<Turn>, item: Queued) -> Result<Next, St
         question,
         reply: answer,
     })
+}
+
+/// Tells telemetry how many messages wait in the queues now.
+async fn count_queued(app: &Arc<App>) {
+    if !crate::telemetry::is_on() {
+        return;
+    }
+    match app.store.run(|store| store.queue_length()).await {
+        Ok(length) => metrics::turn_queue(length),
+        Err(error) => tracing::warn!("counting the queued messages: {error}"),
+    }
 }
 
 /// Holds the queue that follows a reply the user stopped, or that ended in an error or early:
@@ -201,6 +215,8 @@ async fn enqueue(State(app): State<Arc<App>>, request: Request) -> Response {
         .await;
     match saved {
         Ok(saved) => {
+            queued::remember(&saved.id);
+            count_queued(&app).await;
             go_on(&app);
             reply(StatusCode::OK, json!(saved))
         }
@@ -225,8 +241,12 @@ async fn listed(State(app): State<Arc<App>>, Query(which): Query<Which>) -> Resp
 }
 
 async fn remove(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    queued::take(&id);
     match app.store.run(move |store| store.remove_queued(&id)).await {
-        Ok(item) => reply(StatusCode::OK, json!(item)),
+        Ok(item) => {
+            count_queued(&app).await;
+            reply(StatusCode::OK, json!(item))
+        }
         Err(error) => failure(error),
     }
 }
@@ -290,7 +310,10 @@ async fn clear(State(app): State<Arc<App>>, request: Request) -> Response {
         .run(move |store| store.clear_queue(&conversation, after.as_deref()))
         .await;
     match cleared {
-        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Ok(_) => {
+            count_queued(&app).await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(error) => failure(error),
     }
 }

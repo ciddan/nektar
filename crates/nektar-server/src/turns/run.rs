@@ -7,11 +7,16 @@
 //! (reply.rs). A conversation's first reply then has the model name it (title.rs), and a prompt
 //! that asks for them has it suggest what the user could send next (suggest.rs).
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
 
+use opentelemetry::trace::SpanContext;
 use serde_json::{Value, json};
 use tokio::sync::watch;
+use tracing::Instrument;
+use tracing::field::Empty;
+use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use super::answer::{Answer, Said, Stopped};
 use super::context::{COMPACT_AT, cut_for, tokens_used};
@@ -34,12 +39,47 @@ use crate::chat::{Load, Own};
 use crate::reasoning::{self, Effort};
 use crate::runner::Runner;
 use crate::store::{Message, Role, Skill};
+use crate::telemetry::metrics;
 
 /// Sent after a reply that was cut off, to have it go on.
 const CONTINUE: &str = "Your last reply was cut off. Continue it from exactly where it stopped, \
     without repeating anything.";
 
-pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
+/// A turn's work, in its span: a child of the span it starts in, the request's that asked for it.
+/// A turn sent from the queue, `queued`, begins a trace of its own instead, linked to the
+/// request that queued its message when that is known.
+pub fn run(
+    app: Arc<App>,
+    turn: Arc<Turn>,
+    setup: Setup,
+    queued: Option<Option<SpanContext>>,
+) -> impl Future<Output = ()> + Send + 'static {
+    let parent = match queued {
+        Some(_) => None,
+        None => tracing::Span::current().id(),
+    };
+    let kind = json!(setup.kind);
+    let span = tracing::info_span!(
+        parent: parent,
+        "turn",
+        otel.name = "chat turn",
+        nektar.chat.id = turn.conversation.as_str(),
+        nektar.turn.id = turn.id.as_str(),
+        nektar.turn.kind = kind.as_str().unwrap_or_default(),
+        gen_ai.request.model = setup.settings.model.as_str(),
+        nektar.reasoning = setup.reasoning.name(),
+        nektar.runner = Empty,
+        nektar.rounds = Empty,
+        nektar.finish = Empty,
+        nektar.outcome = Empty,
+    );
+    if let Some(Some(link)) = queued {
+        span.add_link(link);
+    }
+    write(app, turn, setup).instrument(span)
+}
+
+async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     let Setup {
         kind,
         conversation,
@@ -122,7 +162,7 @@ pub async fn run(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     );
     let outcome = rounds.await;
     let reasoning = reasoning_used(&app, &settings.model, reasoning, room.last, &reply).await;
-    finish(&mut reply, outcome, &written, request.from, reasoning).await;
+    finish(&mut reply, outcome, &written, &request, reasoning).await;
     turn.finish(End::reply(&reply.message));
 
     // a first reply names the conversation, unless the user already has
@@ -457,7 +497,9 @@ async fn make_room(
     // down to the low mark, so that the runner's prompt cache isn't broken again next round
     let low = low_mark(size, max);
     let enough = |body: &Value| measure.of(body) <= low;
+    let span = tracing::info_span!("make room", nektar.cleared = Empty);
     let cleared = room.rounds.clear(&mut request.body, request.start, enough);
+    span.record("nektar.cleared", cleared);
     if cleared > 0 {
         let step = CompactStep {
             how: Compaction::Cleared,
@@ -483,7 +525,8 @@ async fn make_room(
     };
     let at = reply.add_step(Step::Compact(&step));
     let turn = reply.turn.clone();
-    let summary = summary::write_summary(app, &turn, stop, branch, cut, room.summarize, size).await;
+    let summary = summary::write_summary(app, &turn, stop, branch, cut, room.summarize, size);
+    let summary = summary.instrument(span).await;
     reply.phase(Phase::Reading);
     match summary {
         Ok(summary) => {
@@ -602,7 +645,10 @@ async fn write_rounds(
         }
         let guessed = guess_request(&request.body);
         let (body, split) = (&request.body, &request.split);
-        written.last = stream_round(app, body, split, reply, &mut written.clock, stop).await?;
+        tracing::Span::current().record("nektar.rounds", round + 1);
+        let span = tracing::info_span!("round", nektar.round = round);
+        let streamed = stream_round(app, body, split, reply, &mut written.clock, stop);
+        written.last = streamed.instrument(span).await?;
         if let Some(usage) = &written.last.usage {
             *written.out_total.get_or_insert(0) += usage["completion_tokens"].as_u64().unwrap_or(0);
             if let Some(prompt) = usage["prompt_tokens"].as_u64() {
@@ -643,7 +689,7 @@ async fn write_rounds(
         push_message(body, said);
         room.rounds.begin();
         for (i, call) in live.iter().enumerate() {
-            let result = tools.call(app, call, reply, stop).await?;
+            let result = traced_call(tools, app, call, reply, stop).await?;
             let id = call_id(call, round, i);
             let answer =
                 json!({"role": "tool", "tool_call_id": id, "name": call.name, "content": result});
@@ -684,12 +730,12 @@ async fn reasoning_used(
     reasoning::stats(asked, used, &caps, thinking, cut)
 }
 
-/// Ends the reply: how it finished, its stats, and a last save.
+/// Ends the reply: how it finished, its stats, and a last save; then tells telemetry.
 async fn finish(
     reply: &mut Reply,
     outcome: Result<Ended, Stopped>,
     written: &Written,
-    from: usize,
+    request: &Request,
     reasoning: Option<Value>,
 ) {
     let finish = match outcome {
@@ -705,12 +751,91 @@ async fn finish(
     };
     let finish = finish.unwrap_or_else(|| "incomplete".into());
     reply.message.body.insert("finish".into(), json!(finish));
-    let mut stats = stats(&written.last, &written.clock, written.out_total, from);
+    let mut stats = stats(
+        &written.last,
+        &written.clock,
+        written.out_total,
+        request.from,
+    );
     if let Some(reasoning) = reasoning {
         stats["reasoning"] = reasoning;
     }
     reply.message.body.insert("stats".into(), stats);
     reply.save().await;
+    let model = request.body["model"].as_str().unwrap_or_default();
+    let runner = reply.app.runners.runner_for(Some(model)).await;
+    trace_turn(model, runner, &reply.message.body);
+}
+
+/// Tells telemetry how the turn went, from the reply's finish and stats: its span, and the
+/// turns' metrics.
+fn trace_turn(model: &str, runner: Runner, reply: &serde_json::Map<String, Value>) {
+    let span = tracing::Span::current();
+    let finish = reply.get("finish").and_then(Value::as_str).unwrap_or("");
+    let outcome = match finish {
+        "aborted" => "stopped",
+        "error" => "failed",
+        _ => "done",
+    };
+    span.record("nektar.runner", runner.id());
+    span.record("nektar.finish", finish);
+    span.record("nektar.outcome", outcome);
+    if outcome == "failed" {
+        crate::telemetry::fail(&span, "the reply failed");
+    }
+    let stats = reply.get("stats");
+    let stat = |key: &str| stats.and_then(|s| s[key].as_f64());
+    let took = stat("took").map_or(
+        std::time::Duration::ZERO,
+        std::time::Duration::from_secs_f64,
+    );
+    metrics::turn(model, runner.id(), outcome, took, stat("ttft"), stat("tps"));
+}
+
+/// A tool call answered, in its span: the tool's name and how it ended, and for one that opens a
+/// page, the page's host.
+async fn traced_call(
+    tools: &mut Tools,
+    app: &Arc<App>,
+    call: &Call,
+    reply: &mut Reply,
+    stop: &mut watch::Receiver<bool>,
+) -> Result<String, Stopped> {
+    let span = tracing::info_span!(
+        "tool call",
+        otel.name = format!("execute_tool {}", call.name).as_str(),
+        gen_ai.operation.name = "execute_tool",
+        gen_ai.tool.name = call.name.as_str(),
+        server.address = Empty,
+        nektar.outcome = Empty,
+    );
+    if let Some(host) = host_of(&call.args) {
+        span.record("server.address", host.as_str());
+    }
+    let started = Instant::now();
+    let result = tools
+        .call(app, call, reply, stop)
+        .instrument(span.clone())
+        .await;
+    let outcome = match &result {
+        Ok(_) => "ok",
+        Err(Stopped::ByUser) => "stopped",
+        Err(Stopped::Failed(_)) => "failed",
+    };
+    span.record("nektar.outcome", outcome);
+    if outcome == "failed" {
+        crate::telemetry::fail(&span, "the tool call failed");
+    }
+    metrics::tool(&call.name, outcome, started.elapsed());
+    result
+}
+
+/// The host of the page a tool call's arguments name, if they name one: `url`, as `open` and
+/// `download` have it. Only the host: the rest may say what the chat is about.
+fn host_of(args: &str) -> Option<String> {
+    let args: Value = serde_json::from_str(args).ok()?;
+    let url = reqwest::Url::parse(args.get("url")?.as_str()?).ok()?;
+    url.host_str().map(str::to_owned)
 }
 
 /// What a reply starts from.
