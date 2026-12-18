@@ -63,6 +63,12 @@ export interface Settings {
   /** how large the code's scratch folder (/work/scratch) may be, in MB: it is in the sandbox's
    * memory */
   codeScratchMb: number
+  /** how large a git repository cloned for the code may be on disk, its history included, in MB */
+  cloneMb: number
+  /** how large a chat's set of installed packages may be, each language's, in MB */
+  packagesMb: number
+  /** how large the packages' download cache, which every chat shares, may be, in MB */
+  packageCacheMb: number
   /** how many times the model may run a ComfyUI workflow in one answer */
   imageRuns: number
   /** how long a picture another app sent is kept after it was last sent or used, in minutes */
@@ -123,6 +129,9 @@ export const CODE_SWAP = { default: 1, least: 0, most: 32 }
 export const CODE_FILES = { default: 100, least: 1, most: 1000 }
 export const CODE_VIEWS = { default: 50, least: 1, most: 500 }
 export const CODE_SCRATCH_MB = { default: 200, least: 10, most: 4096 }
+export const CLONE_MB = { default: 200, least: 1, most: 4096 }
+export const PACKAGES_MB = { default: 2048, least: 1, most: 16_384 }
+export const PACKAGE_CACHE_MB = { default: 20_480, least: 512, most: 204_800 }
 /** the bounds of the workflow runs of an answer, as the server keeps them (image_runs in
  * turns/tools/image.rs) */
 export const IMAGE_RUNS = { default: 4, least: 1, most: 100 }
@@ -188,6 +197,9 @@ const DEFAULTS: Settings = {
   codeFiles: CODE_FILES.default,
   codeViews: CODE_VIEWS.default,
   codeScratchMb: CODE_SCRATCH_MB.default,
+  cloneMb: CLONE_MB.default,
+  packagesMb: PACKAGES_MB.default,
+  packageCacheMb: PACKAGE_CACHE_MB.default,
   imageRuns: IMAGE_RUNS.default,
   appPictureMinutes: APP_PICTURE_MINUTES.default,
   appPictureMegabytes: APP_PICTURE_MB.default,
@@ -249,6 +261,9 @@ export async function loadSettings() {
     codeFiles: within(stored.codeFiles, CODE_FILES),
     codeViews: within(stored.codeViews, CODE_VIEWS),
     codeScratchMb: within(stored.codeScratchMb, CODE_SCRATCH_MB),
+    cloneMb: within(stored.cloneMb, CLONE_MB),
+    packagesMb: within(stored.packagesMb, PACKAGES_MB),
+    packageCacheMb: within(stored.packageCacheMb, PACKAGE_CACHE_MB),
     imageRuns: within(stored.imageRuns, IMAGE_RUNS),
     appPictureMinutes: within(stored.appPictureMinutes, APP_PICTURE_MINUTES),
     appPictureMegabytes: within(stored.appPictureMegabytes, APP_PICTURE_MB),

@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::Call;
 use super::download::DownloadLimits;
 use crate::App;
+use crate::fetch;
 use crate::sandbox::{self, GivenDocument, Language, TurnFolder};
 use crate::turns::reply::Reply;
 use crate::turns::request::{
@@ -41,6 +42,13 @@ pub struct CodeLimits {
     pub views: usize,
     /// the scratch folder's size, in MB: in the sandbox's memory, as /work/out is
     pub scratch_mb: usize,
+    /// the most a git repository cloned for the code may take on disk, its history and its
+    /// files, in MB (clone_repo)
+    pub clone_mb: u64,
+    /// the most a chat's set of packages may take, each language's, in MB (install_packages)
+    pub packages_mb: u64,
+    /// the most the packages' download cache, which every chat shares, may take, in MB
+    pub package_cache_mb: u64,
     pub downloads: DownloadLimits,
 }
 
@@ -66,6 +74,14 @@ impl CodeLimits {
     pub const SCRATCH_MB: usize = 200;
     pub const LEAST_SCRATCH_MB: usize = 10;
     pub const MOST_SCRATCH_MB: usize = 4096;
+    pub const CLONE_MB: u64 = 200;
+    pub const MOST_CLONE_MB: u64 = 4096;
+    pub const PACKAGES_MB: u64 = 2048;
+    pub const LEAST_PACKAGES_MB: u64 = 1;
+    pub const MOST_PACKAGES_MB: u64 = 16_384;
+    pub const PACKAGE_CACHE_MB: u64 = 20_480;
+    pub const LEAST_PACKAGE_CACHE_MB: u64 = 512;
+    pub const MOST_PACKAGE_CACHE_MB: u64 = 204_800;
 
     /// The limits Settings has, each kept within its bounds; the defaults where it has none.
     pub fn from_settings(settings: &serde_json::Map<String, Value>) -> Self {
@@ -85,7 +101,22 @@ impl CodeLimits {
             scratch_mb: number("codeScratchMb").map_or(Self::SCRATCH_MB, |n| {
                 n.clamp(Self::LEAST_SCRATCH_MB, Self::MOST_SCRATCH_MB)
             }),
+            clone_mb: whole("cloneMb").map_or(Self::CLONE_MB, |n| n.clamp(1, Self::MOST_CLONE_MB)),
+            packages_mb: whole("packagesMb").map_or(Self::PACKAGES_MB, |n| {
+                n.clamp(Self::LEAST_PACKAGES_MB, Self::MOST_PACKAGES_MB)
+            }),
+            package_cache_mb: whole("packageCacheMb").map_or(Self::PACKAGE_CACHE_MB, |n| {
+                n.clamp(Self::LEAST_PACKAGE_CACHE_MB, Self::MOST_PACKAGE_CACHE_MB)
+            }),
             downloads: DownloadLimits::from_settings(settings),
+        }
+    }
+
+    /// What an install of packages may take.
+    pub fn packages(self) -> fetch::Room {
+        fetch::Room {
+            set: self.packages_mb << 20,
+            cache: self.package_cache_mb << 20,
         }
     }
 
@@ -112,6 +143,9 @@ impl Default for CodeLimits {
             files: Self::FILES,
             views: Self::VIEWS,
             scratch_mb: Self::SCRATCH_MB,
+            clone_mb: Self::CLONE_MB,
+            packages_mb: Self::PACKAGES_MB,
+            package_cache_mb: Self::PACKAGE_CACHE_MB,
             downloads: DownloadLimits::default(),
         }
     }
@@ -740,7 +774,8 @@ mod tests {
         assert_eq!(
             limits(serde_json::json!(
                 {"codeRuns": 12, "codeOutput": 20_000, "codeTime": 90, "codeMemory": 4,
-                 "codeFiles": 250, "codeViews": 80, "codeScratchMb": 500, "codeSwap": 3}
+                 "codeFiles": 250, "codeViews": 80, "codeScratchMb": 500, "codeSwap": 3,
+                 "cloneMb": 1000, "packagesMb": 512, "packageCacheMb": 4096}
             )),
             CodeLimits {
                 runs: 12,
@@ -751,13 +786,17 @@ mod tests {
                 files: 250,
                 views: 80,
                 scratch_mb: 500,
+                clone_mb: 1000,
+                packages_mb: 512,
+                package_cache_mb: 4096,
                 ..CodeLimits::default()
             }
         );
         assert_eq!(
             limits(serde_json::json!(
                 {"codeRuns": 0, "codeOutput": 5, "codeTime": 0, "codeMemory": 0, "codeFiles": 0,
-                 "codeViews": 0, "codeScratchMb": 0, "codeSwap": 0}
+                 "codeViews": 0, "codeScratchMb": 0, "codeSwap": 0, "cloneMb": 0,
+                 "packagesMb": 0, "packageCacheMb": 0}
             )),
             CodeLimits {
                 runs: 1,
@@ -768,6 +807,9 @@ mod tests {
                 files: 1,
                 views: 1,
                 scratch_mb: CodeLimits::LEAST_SCRATCH_MB,
+                clone_mb: 1,
+                packages_mb: CodeLimits::LEAST_PACKAGES_MB,
+                package_cache_mb: CodeLimits::LEAST_PACKAGE_CACHE_MB,
                 ..CodeLimits::default()
             }
         );
@@ -775,7 +817,8 @@ mod tests {
             limits(serde_json::json!({
                 "codeRuns": 1_000_000, "codeOutput": 1_000_000,
                 "codeTime": 1_000_000, "codeMemory": 1_000_000, "codeFiles": 1_000_000,
-                "codeViews": 1_000_000, "codeScratchMb": 1_000_000, "codeSwap": 1_000_000
+                "codeViews": 1_000_000, "codeScratchMb": 1_000_000, "codeSwap": 1_000_000,
+                "cloneMb": 1_000_000, "packagesMb": 1_000_000, "packageCacheMb": 1_000_000
             })),
             CodeLimits {
                 runs: CodeLimits::MOST_RUNS,
@@ -786,6 +829,9 @@ mod tests {
                 files: CodeLimits::MOST_FILES,
                 views: CodeLimits::MOST_VIEWS,
                 scratch_mb: CodeLimits::MOST_SCRATCH_MB,
+                clone_mb: CodeLimits::MOST_CLONE_MB,
+                packages_mb: CodeLimits::MOST_PACKAGES_MB,
+                package_cache_mb: CodeLimits::MOST_PACKAGE_CACHE_MB,
                 ..CodeLimits::default()
             }
         );

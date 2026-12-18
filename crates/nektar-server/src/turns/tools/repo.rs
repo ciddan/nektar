@@ -85,16 +85,14 @@ pub(super) async fn clone_repo(
                     place
                 }
             };
-            step.reference = match &place {
-                At::Default => None,
-                At::Named(name) | At::Commit(name) => Some(name.clone()),
-            };
+            step.reference = place.name().map(str::to_owned);
             reply.set_step(at, Step::Clone(&step));
+            let most_mb = coding.sandboxed.limits.clone_mb;
             app.repos
-                .clone(&reply.conversation, &source, &place)
+                .clone(&reply.conversation, &source, &place, most_mb)
                 .await
                 .inspect_err(|why| {
-                    if app.repos.is_too_large(why) {
+                    if repos::is_too_large(why) {
                         next = too_large(page.as_ref(), offered);
                     }
                 })
@@ -201,10 +199,7 @@ fn clones_left(used: usize) -> String {
 fn page_found(page: &RepoPage, file: &str, path: &str, found: bool, place: &At) -> String {
     let what = if page.file { "file" } else { "folder" };
     if !found {
-        let at = match place {
-            At::Default => "its default branch".to_owned(),
-            At::Named(name) | At::Commit(name) => name.clone(),
-        };
+        let at = place.name().unwrap_or("its default branch");
         return format!(
             "\n\nThe {what} {file} the address named isn't in it at {at}: look for it in its top \
              level above."

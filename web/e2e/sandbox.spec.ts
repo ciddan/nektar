@@ -384,6 +384,58 @@ test("the user's own git hosts are kept, one a line", async ({ page, app }) => {
   ])
 })
 
+test('how large a repository the model clones may be is kept within bounds', async ({
+  page,
+  app,
+}) => {
+  await page.goto(app + '/#settings/advanced-tools')
+  const size = page.locator('#advanced-tools').getByLabel('Repository a clone may be')
+  await expect(size).toHaveValue('200')
+
+  await size.fill('100000')
+  await size.blur()
+  await expect(size).toHaveValue('4096')
+  await size.fill('0')
+  await size.blur()
+  await expect(size).toHaveValue('1')
+  await size.fill('750')
+  await size.blur()
+  await expect
+    .poll(async () => (await (await storeRequest(app, '/settings')).json()).cloneMb)
+    .toBe(750)
+  await page.reload()
+  await expect(size).toHaveValue('750')
+})
+
+test("how large a chat's packages and the download cache may be are kept within bounds", async ({
+  page,
+  app,
+}) => {
+  await page.goto(app + '/#settings/advanced-tools')
+  const card = page.locator('#advanced-tools')
+  const set = card.getByLabel('Packages a chat may have')
+  const cache = card.getByLabel('Download cache')
+  await expect(set).toHaveValue('2048')
+  await expect(cache).toHaveValue('20480')
+
+  await set.fill('100000')
+  await set.blur()
+  await expect(set).toHaveValue('16384')
+  await cache.fill('10')
+  await cache.blur()
+  await expect(cache).toHaveValue('512')
+  await set.fill('300')
+  await set.blur()
+  const stored = async () => {
+    const { packagesMb, packageCacheMb } = await (await storeRequest(app, '/settings')).json()
+    return { packagesMb, packageCacheMb }
+  }
+  await expect.poll(stored).toEqual({ packagesMb: 300, packageCacheMb: 512 })
+  await page.reload()
+  await expect(set).toHaveValue('300')
+  await expect(cache).toHaveValue('512')
+})
+
 test('how often code runs in an answer, how much of its output the model reads, and how long and how much memory a run may take, and how many files an answer keeps, are kept within bounds', async ({
   page,
   app,

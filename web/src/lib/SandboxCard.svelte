@@ -6,6 +6,7 @@
   import { buildSandbox, codeOn, loadSandbox, sandbox, sandboxState, turnAdvancedTools } from './sandbox.svelte'
   import { hostsFrom, whyNoMatch } from './git-hosts'
   import {
+    CLONE_MB,
     CODE_FILES,
     CODE_MEMORY,
     CODE_OUTPUT,
@@ -17,6 +18,8 @@
     DOWNLOAD_MB,
     DOWNLOAD_TIME,
     DOWNLOADS,
+    PACKAGE_CACHE_MB,
+    PACKAGES_MB,
     settings,
     within,
   } from './settings.svelte'
@@ -292,6 +295,61 @@
       on your network is reachable otherwise.
     </small>
   </div>
+  <div class="grid2">
+    <div class="field">
+      <label for="clone-mb">Repository a clone may be <small>MB on disk, history included, up to {CLONE_MB.most}</small></label>
+      <input
+        id="clone-mb"
+        class="input"
+        type="number"
+        min={CLONE_MB.least}
+        max={CLONE_MB.most}
+        value={settings.cloneMb}
+        onchange={(e) => {
+          settings.cloneMb = within(e.currentTarget.valueAsNumber, CLONE_MB)
+          e.currentTarget.value = String(settings.cloneMb)
+        }}
+      />
+    </div>
+  </div>
+  <small class="sub">A larger repository isn't cloned. One that is stays with its chat until the chat is deleted.</small>
+
+  <div class="grid2">
+    <div class="field">
+      <label for="packages-mb">Packages a chat may have <small>MB each language, up to {PACKAGES_MB.most}</small></label>
+      <input
+        id="packages-mb"
+        class="input"
+        type="number"
+        min={PACKAGES_MB.least}
+        max={PACKAGES_MB.most}
+        value={settings.packagesMb}
+        onchange={(e) => {
+          settings.packagesMb = within(e.currentTarget.valueAsNumber, PACKAGES_MB)
+          e.currentTarget.value = String(settings.packagesMb)
+        }}
+      />
+    </div>
+    <div class="field">
+      <label for="package-cache-mb">Download cache <small>MB, every chat's, {PACKAGE_CACHE_MB.least} to {PACKAGE_CACHE_MB.most}</small></label>
+      <input
+        id="package-cache-mb"
+        class="input"
+        type="number"
+        min={PACKAGE_CACHE_MB.least}
+        max={PACKAGE_CACHE_MB.most}
+        value={settings.packageCacheMb}
+        onchange={(e) => {
+          settings.packageCacheMb = within(e.currentTarget.valueAsNumber, PACKAGE_CACHE_MB)
+          e.currentTarget.value = String(settings.packageCacheMb)
+        }}
+      />
+    </div>
+  </div>
+  <small class="sub">
+    The model can have Nektar install npm, JSR and PyPI packages for its code. An install that would take more is
+    stopped. What the registries send is kept in one cache for the next install, and the oldest go once it's full.
+  </small>
 </div>
 
 <style>

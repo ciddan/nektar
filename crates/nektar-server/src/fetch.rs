@@ -37,10 +37,15 @@ use crate::sandbox::{CONTEXT, folder_size};
 pub const FETCH_IMAGE: &str = "localhost/nektar-fetch:4";
 /// How long an install may take.
 pub const TIME_LIMIT: Duration = Duration::from_secs(300);
-/// The most a set of packages may take, in MB, unless NEKTAR_PACKAGES_MB says otherwise.
-pub const SET_MB: u64 = 2048;
-/// The most the download cache may take, in MB, unless NEKTAR_PACKAGE_CACHE_MB says otherwise.
-pub const CACHE_MB: u64 = 20 * 1024;
+/// How much an install may take, in bytes: Settings' "Packages a chat may have" and "Download
+/// cache", under Running code (`CodeLimits` in turns/tools/code.rs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Room {
+    /// the set of packages it installs
+    pub set: u64,
+    /// the download cache every install shares, which the oldest leave when it's full
+    pub cache: u64,
+}
 /// How often an install's size is checked while it runs.
 const CHECK_EVERY: Duration = Duration::from_millis(250);
 /// How often the download cache is measured while an install runs: it has more to walk than
@@ -204,8 +209,6 @@ pub struct Fetcher {
     label: String,
     /// the download cache: a folder for each package manager's
     cache: PathBuf,
-    /// the most the cache may take, in bytes
-    cache_most: u64,
     registries: Registries,
     /// the hosts the container's proxy lets through: the registries'
     allowed: Vec<Allowed>,
@@ -239,14 +242,12 @@ impl Fetcher {
         podman: Option<PathBuf>,
         label: String,
         cache: PathBuf,
-        cache_mb: u64,
         registries: Registries,
     ) -> Self {
         Fetcher {
             podman,
             label,
             cache,
-            cache_most: cache_mb << 20,
             allowed: fetch_proxy::allowed(&registries),
             registries,
             ca: None,
@@ -330,17 +331,18 @@ impl Fetcher {
     }
 
     /// Installs the packages of `project` with `installer` into `out`, an empty folder: at most
-    /// `most` bytes of them. `hashes`: every Python requirement has its hash, and is installed
-    /// only with it. Answers how the installer ended, or why it didn't: it couldn't start, it
-    /// went past `most`, or it ran out of time.
+    /// `room.set` bytes of them, the download cache kept to `room.cache`. `hashes`: every Python
+    /// requirement has its hash, and is installed only with it. Answers how the installer
+    /// ended, or why it didn't: it couldn't start, it went past its room, or it ran out of time.
     pub async fn fetch(
         &self,
         installer: Installer,
         project: &Path,
         out: &Path,
-        most: u64,
+        room: Room,
         hashes: bool,
     ) -> Result<Fetched, String> {
+        let (most, cache_most) = (room.set, room.cache);
         std::fs::create_dir_all(&self.cache)
             .map_err(|e| format!("Couldn't make the download cache: {e}"))?;
         let name = format!(
@@ -352,10 +354,10 @@ impl Fetcher {
         // the cache within its size before this install adds to it: what the others take
         let in_use = installer.caches();
         let mut others = {
-            let (cache, most) = (self.cache.clone(), self.cache_most);
+            let cache = self.cache.clone();
             tokio::task::spawn_blocking(move || {
-                prune(&cache, most, &[]);
-                prune(&cache, most, in_use)
+                prune(&cache, cache_most, &[]);
+                prune(&cache, cache_most, in_use)
             })
             .await
             .unwrap_or_default()
@@ -385,7 +387,7 @@ impl Fetcher {
             podman: self.podman.clone(),
             name: name.clone(),
             cache: self.cache.clone(),
-            cache_most: self.cache_most,
+            cache_most,
         };
         let stdout = tokio::spawn(read_end(child.stdout.take().expect("piped"), MAX_OUTPUT));
         let stderr = tokio::spawn(read_end(child.stderr.take().expect("piped"), MAX_OUTPUT));
@@ -406,7 +408,7 @@ impl Fetcher {
                 stop = Some(too_large(most));
             } else if cache_checked.elapsed() > CACHE_CHECK_EVERY {
                 cache_checked = Instant::now();
-                match self.cache_room(in_use, others).await {
+                match self.cache_room(in_use, others, cache_most).await {
                     Ok(left) => others = left,
                     Err(why) => stop = Some(why),
                 }
@@ -495,14 +497,15 @@ impl Fetcher {
     }
 
     /// Whether the download cache still has room while an install writes to its folders
-    /// `in_use`, the others taking `others`: when it hasn't, the others are pruned for it.
-    /// Answers what the others take then, or why the install has to stop.
+    /// `in_use`, the others taking `others`, in its `most` bytes: when it hasn't, the others
+    /// are pruned for it. Answers what the others take then, or why the install has to stop.
     async fn cache_room(
         &self,
         in_use: &'static [&'static str],
         others: u64,
+        most: u64,
     ) -> Result<u64, String> {
-        let (cache, most) = (self.cache.clone(), self.cache_most);
+        let cache = self.cache.clone();
         tokio::task::spawn_blocking(move || {
             let used: u64 = in_use.iter().map(|f| folder_size(&cache.join(f))).sum();
             if others + used <= most {
@@ -688,6 +691,14 @@ pub(crate) mod tests {
 
     use super::*;
 
+    /// Room for a set of `set` bytes, with a cache of 20 GB.
+    fn room(set: u64) -> Room {
+        Room {
+            set,
+            cache: 20 << 30,
+        }
+    }
+
     /// The stand-in registry (tests/registry), on 127.0.0.1, over https: stopped when dropped.
     pub(crate) struct Registry {
         child: std::process::Child,
@@ -790,7 +801,6 @@ pub(crate) mod tests {
                 Some(podman),
                 "nektar-sandbox=test".into(),
                 dir.path().join("cache"),
-                CACHE_MB,
                 registry.registries(),
             )
             .trusting(Some(registry.ca()))
@@ -851,7 +861,7 @@ pub(crate) mod tests {
         let (project, out) = fake.project("app", &[("package.json", GREET)]);
         let fetched = fake
             .fetcher
-            .fetch(Installer::Npm, &project, &out, 50 << 20, false)
+            .fetch(Installer::Npm, &project, &out, room(50 << 20), false)
             .await
             .unwrap();
         assert!(fetched.installed(), "{fetched:?}");
@@ -920,7 +930,7 @@ pub(crate) mod tests {
         let (project, out) = fake.project("py", &[("requirements.txt", "nektar-hello==1.0\n")]);
         let fetched = fake
             .fetcher
-            .fetch(Installer::Uv, &project, &out, 50 << 20, false)
+            .fetch(Installer::Uv, &project, &out, room(50 << 20), false)
             .await
             .unwrap();
         assert!(fetched.installed(), "{fetched:?}");
@@ -929,7 +939,7 @@ pub(crate) mod tests {
         let (project, out) = fake.project("sdist", &[("requirements.txt", "nektar-sdist-only\n")]);
         let fetched = fake
             .fetcher
-            .fetch(Installer::Uv, &project, &out, 50 << 20, false)
+            .fetch(Installer::Uv, &project, &out, room(50 << 20), false)
             .await
             .unwrap();
         assert!(!fetched.installed());
@@ -952,7 +962,7 @@ pub(crate) mod tests {
         let (project, out) = fake.project("jsr", &[("package.json", named)]);
         let fetched = fake
             .fetcher
-            .fetch(Installer::Npm, &project, &out, 50 << 20, false)
+            .fetch(Installer::Npm, &project, &out, room(50 << 20), false)
             .await
             .unwrap();
         assert!(fetched.installed(), "{fetched:?}");
@@ -999,7 +1009,7 @@ pub(crate) mod tests {
             let (project, out) = fake.project(installer.as_str(), &[(file, text)]);
             let fetched = fake
                 .fetcher
-                .fetch(installer, &project, &out, 50 << 20, false)
+                .fetch(installer, &project, &out, room(50 << 20), false)
                 .await
                 .unwrap();
             assert!(!fetched.installed(), "{installer:?}: {fetched:?}");
@@ -1029,7 +1039,7 @@ pub(crate) mod tests {
         let (project, out) = fake.project("big", &[("package.json", big)]);
         let refused = fake
             .fetcher
-            .fetch(Installer::Npm, &project, &out, 1 << 20, false)
+            .fetch(Installer::Npm, &project, &out, room(1 << 20), false)
             .await
             .unwrap_err();
         assert_eq!(
@@ -1044,7 +1054,7 @@ pub(crate) mod tests {
         let started = Instant::now();
         let refused = fake
             .fetcher
-            .fetch(Installer::Npm, &project, &out, 1 << 20, false)
+            .fetch(Installer::Npm, &project, &out, room(1 << 20), false)
             .await
             .unwrap_err();
         assert!(refused.contains("took more than 1 seconds"), "{refused}");
@@ -1061,7 +1071,7 @@ pub(crate) mod tests {
         let (project, out) = fake.project("stopped", &[("package.json", GREET)]);
         let install = fake
             .fetcher
-            .fetch(Installer::Npm, &project, &out, 1 << 20, false);
+            .fetch(Installer::Npm, &project, &out, room(1 << 20), false);
         let given_up = tokio::time::timeout(Duration::from_millis(500), install).await;
         assert!(given_up.is_err());
         assert_eq!(removed(&fake.log()), 2);
@@ -1074,7 +1084,6 @@ pub(crate) mod tests {
             None,
             "nektar-sandbox=test".into(),
             dir.path().join("cache"),
-            CACHE_MB,
             Registries::default(),
         );
         let error = none.ready().await.unwrap_err();
@@ -1097,7 +1106,6 @@ pub(crate) mod tests {
             Some("podman".into()),
             "nektar-sandbox=real-fetch-test".into(),
             dir.join("cache"),
-            CACHE_MB,
             registry.registries_at("localhost"),
         )
         .trusting(Some(registry.ca()))
@@ -1155,7 +1163,7 @@ pub(crate) mod tests {
             let out = dir.path().join(format!("{}-out", installer.as_str()));
             fs::create_dir_all(&out).unwrap();
             let fetched = fetcher
-                .fetch(installer, &project, &out, 100 << 20, false)
+                .fetch(installer, &project, &out, room(100 << 20), false)
                 .await
                 .unwrap();
             assert!(fetched.installed(), "{installer:?}: {}", fetched.output);
@@ -1195,7 +1203,7 @@ pub(crate) mod tests {
             let out = dir.path().join(format!("jsr-{}-out", installer.as_str()));
             fs::create_dir_all(&out).unwrap();
             let fetched = fetcher
-                .fetch(installer, &project, &out, 100 << 20, false)
+                .fetch(installer, &project, &out, room(100 << 20), false)
                 .await
                 .unwrap();
             assert!(fetched.installed(), "{installer:?}: {}", fetched.output);
@@ -1254,7 +1262,7 @@ pub(crate) mod tests {
             fs::create_dir_all(&out).unwrap();
             let started = Instant::now();
             let fetched = fetcher
-                .fetch(installer, &project, &out, 100 << 20, false)
+                .fetch(installer, &project, &out, room(100 << 20), false)
                 .await
                 .unwrap();
             println!(
@@ -1308,7 +1316,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_limit_is_said_as_it_was_set() {
-        assert_eq!(limit_text(SET_MB << 20), "2 GB");
+        assert_eq!(limit_text(2048 << 20), "2 GB");
         assert_eq!(limit_text(1 << 20), "1 MB");
         assert_eq!(limit_text(1500 << 20), "1500 MB");
     }
@@ -1348,7 +1356,6 @@ pub(crate) mod tests {
             None,
             "nektar-sandbox=test".into(),
             dir.path().to_owned(),
-            1,
             Registries::default(),
         );
         let blob = |folder: &str, size: usize| {
@@ -1358,11 +1365,14 @@ pub(crate) mod tests {
         blob("uv", 600 << 10);
         blob("npm", 500 << 10);
         // npm's grows into uv's room: uv's goes
-        assert_eq!(fetcher.cache_room(&["npm"], 600 << 10).await, Ok(0));
+        assert_eq!(
+            fetcher.cache_room(&["npm"], 600 << 10, 1 << 20).await,
+            Ok(0)
+        );
         assert!(!dir.path().join("uv").exists());
         // and past the whole cache: the install stops
         blob("npm", 2 << 20);
-        let full = fetcher.cache_room(&["npm"], 0).await.unwrap_err();
+        let full = fetcher.cache_room(&["npm"], 0, 1 << 20).await.unwrap_err();
         assert!(
             full.starts_with("The download cache took more than 1 MB"),
             "{full}"

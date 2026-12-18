@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::fetch::{Fetcher, Installer, Registries, blocked_note};
+use crate::fetch::{Fetcher, Installer, Registries, Room, blocked_note};
 use crate::fetch_proxy::Blocked;
 use crate::manifests::{Language, Origins, Rebuilt};
 use crate::sandbox::folder_size;
@@ -59,8 +59,6 @@ pub struct Mounts {
 pub struct Packages {
     /// a folder for each conversation that has any
     root: PathBuf,
-    /// the most a set may take, in bytes
-    most: u64,
     fetcher: Fetcher,
     registries: Registries,
 }
@@ -98,18 +96,12 @@ impl From<String> for Failed {
 }
 
 impl Packages {
-    pub fn new(root: PathBuf, most_mb: u64, fetcher: Fetcher, registries: Registries) -> Self {
+    pub fn new(root: PathBuf, fetcher: Fetcher, registries: Registries) -> Self {
         Packages {
             root,
-            most: most_mb << 20,
             fetcher,
             registries,
         }
-    }
-
-    /// The most a set may take, in bytes.
-    pub fn most(&self) -> u64 {
-        self.most
     }
 
     /// Where the registries keep their packages, which a lockfile is checked against.
@@ -212,12 +204,13 @@ impl Packages {
         }
     }
 
-    /// Installs the project `rebuilt` for the conversation: its language's set, in place of
-    /// the one it had, if any. That stays if this install fails.
+    /// Installs the project `rebuilt` for the conversation, within `room` (Settings): its
+    /// language's set, in place of the one it had, if any. That stays if this install fails.
     pub async fn install(
         &self,
         conversation: &str,
         rebuilt: &Rebuilt,
+        room: Room,
     ) -> Result<Installed, Failed> {
         let folder = self
             .folder(conversation)
@@ -244,7 +237,7 @@ impl Packages {
         self.fetcher.ready().await?;
         let fetched = self
             .fetcher
-            .fetch(rebuilt.installer, &project, &out, self.most, rebuilt.hashes)
+            .fetch(rebuilt.installer, &project, &out, room, rebuilt.hashes)
             .await?;
         if !fetched.installed() {
             let exit = fetched.exit.map_or_else(
@@ -574,16 +567,21 @@ mod tests {
     use super::*;
     use crate::fetch::tests::Registry;
 
+    /// 2 GB a set, with a 1 GB cache.
+    const ROOM: Room = Room {
+        set: 2048 << 20,
+        cache: 1024 << 20,
+    };
+
     fn packages(root: &Path) -> Packages {
         let registries = Registries::default();
         let fetcher = Fetcher::new(
             None,
             "nektar-sandbox=test".into(),
             root.join("cache"),
-            100,
             registries.clone(),
         );
-        Packages::new(root.join("packages"), 2048, fetcher, registries)
+        Packages::new(root.join("packages"), fetcher, registries)
     }
 
     fn write(path: &Path, text: &str) {
@@ -765,11 +763,10 @@ mod tests {
             Some("podman".into()),
             "nektar-sandbox=real-install-test".into(),
             dir.join("cache"),
-            1024,
             registry.registries(),
         )
         .trusting(Some(registry.ca()));
-        Packages::new(dir.join("packages"), 2048, fetcher, registry.registries())
+        Packages::new(dir.join("packages"), fetcher, registry.registries())
     }
 
     /// The real images under the machine's own Podman, both built (deploy/sandbox), installing
@@ -807,7 +804,7 @@ mod tests {
         ] {
             let asked: Vec<String> = asked.into_iter().map(str::to_owned).collect();
             let rebuilt = crate::manifests::from_packages(language, &asked).unwrap();
-            let installed = packages.install("real", &rebuilt).await.unwrap();
+            let installed = packages.install("real", &rebuilt, ROOM).await.unwrap();
             println!("{language:?}: {installed:?}");
             assert!(installed.count > 0);
         }
@@ -886,7 +883,7 @@ mod tests {
             crate::manifests::Lock::Kept("uv.lock".into()),
             "{rebuilt:?}"
         );
-        let installed = packages.install("real", &rebuilt).await.unwrap();
+        let installed = packages.install("real", &rebuilt, ROOM).await.unwrap();
         assert_eq!(
             installed.versions,
             [("nektar-hello".to_owned(), "1.0".to_owned())]
@@ -900,7 +897,7 @@ mod tests {
         write(&dir.path().join("packages/a/python/x.py"), "x");
         let rebuilt =
             crate::manifests::from_packages(Language::Python, &["numpy".to_owned()]).unwrap();
-        let failed = packages.install("a", &rebuilt).await.unwrap_err();
+        let failed = packages.install("a", &rebuilt, ROOM).await.unwrap_err();
         assert!(failed.why.contains("Podman"), "{failed:?}");
         assert!(dir.path().join("packages/a/python/x.py").is_file());
         assert!(!dir.path().join("packages/a/.installing-python").exists());

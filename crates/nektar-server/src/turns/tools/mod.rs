@@ -122,10 +122,6 @@ pub(super) struct Tools {
     views: usize,
     /// those it looked at in this round
     viewed: Vec<Viewed>,
-    /// the most a repository cloned may take, in MB, as the clone tool says
-    most_mb: u64,
-    /// the most a set of packages may take, in bytes, as the install tool says
-    most_packages: u64,
     /// the user's documents, when there are any to read
     documents: Option<Documents>,
     /// the skills only the user chooses: not offered to the model, but known as loaded
@@ -218,8 +214,6 @@ impl Tools {
             sees,
             views: 0,
             viewed: Vec::new(),
-            most_mb: app.repos.most_mb(),
-            most_packages: app.packages.most(),
             documents: None,
             manual,
             described,
@@ -439,8 +433,11 @@ impl Tools {
                 &coding.sandboxed.inventory,
                 coding.sandboxed.limits,
             ));
-            tools.push(clone_tool(self.most_mb, &coding.sandboxed.git_hosts));
-            tools.push(install_tool(self.most_packages));
+            tools.push(clone_tool(
+                coding.sandboxed.limits.clone_mb,
+                &coding.sandboxed.git_hosts,
+            ));
+            tools.push(install_tool(coding.sandboxed.limits.packages().set));
             tools.push(download_tool(coding.sandboxed.limits.downloads, offered));
             if self.sees {
                 tools.push(view::view_tool(coding.sandboxed.limits.views));

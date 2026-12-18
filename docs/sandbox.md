@@ -196,7 +196,8 @@ What it clones is kept to little:
   that doesn't exist. A URL with a user name or password in it is refused.
 - The last commit only (`--depth 1`), with no submodules, no LFS files and no redirects elsewhere.
   Symbolic links are checked out as plain files, so none points at this machine's files.
-- At most 200 MB on disk, history included, and two minutes. `NEKTAR_CLONE_MB` sets another size.
+- At most 200 MB on disk, history included, and two minutes. Settings → Running code's "Repository
+  a clone may be" sets another size, from 1 MB to 4096 MB.
   A clone that gets less than 1 kB a second for 110 seconds gives up, even if the server that
   started it has stopped; one left half made is removed when the server starts again.
 - Three clones an answer that reach the network. A call refused before that doesn't count.
@@ -280,12 +281,13 @@ folder, and its later runs find them read-only:
   newer numpy wins over the image's; their commands are in `/work/python-packages/bin`.
 
 Installing a language's packages again replaces its set, which the answer's later runs find (see
-[Within an answer](#within-an-answer)). A set may take 2 GB
-(`NEKTAR_PACKAGES_MB`), and an install that would pass that stops and says so. Each install has
+[Within an answer](#within-an-answer)). A set may take 2 GB (Settings →
+Running code's "Packages a chat may have", from 1 MB to 16 GB), and an install that would pass
+that stops and says so. Each install has
 five minutes, 2 GB of memory and 4 CPUs. Three installs an answer. The registries' downloads are
 kept for the next install in one cache for every chat, in `package-cache` in the data folder: it
 holds public packages only, and the oldest go once it passes 20 GB
-(`NEKTAR_PACKAGE_CACHE_MB`). As with repositories, a fork gets the conversation's sets as hard
+(Settings → Running code's "Download cache", from 512 MB to 200 GB). As with repositories, a fork gets the conversation's sets as hard
 links, deleting the conversation for good deletes them, an imported one has none (the model is told to
 install them again), and a set left half made is removed when the server starts.
 

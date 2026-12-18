@@ -92,8 +92,6 @@ struct Options {
     duckduckgo: Vec<String>,
     /// the podman command; by default none, so no test runs the real one
     podman: Option<PathBuf>,
-    /// the most a repository cloned for the sandbox may take, in MB; by default the usual
-    clone_mb: Option<u64>,
     /// a CA certificate those clones trust: the stand-in git host's
     git_ca: Option<PathBuf>,
     /// the registries packages are installed from; by default nowhere, so no test asks the
@@ -101,8 +99,6 @@ struct Options {
     registries: Option<nektar_server::Registries>,
     /// a CA certificate the package managers trust: the stand-in registry's
     registry_ca: Option<PathBuf>,
-    /// the most a set of packages may take, in MB; by default the usual
-    packages_mb: Option<u64>,
     /// names the pages and files the model fetches are at, past the public-address check: the
     /// stand-in web servers
     web_resolve: Vec<(String, std::net::SocketAddr)>,
@@ -161,10 +157,7 @@ async fn nektar_with(options: Options) -> Nektar {
         remote_key: options.remote_key,
         data_dir: dir.path().join("data"),
         podman: options.podman,
-        clone_mb: options.clone_mb.unwrap_or(200),
         git_ca: options.git_ca,
-        packages_mb: options.packages_mb.unwrap_or(2048),
-        package_cache_mb: 20 * 1024,
         registries: options
             .registries
             .unwrap_or_else(|| nektar_server::Registries {
@@ -6150,18 +6143,17 @@ async fn a_file_s_address_is_cloned_at_its_commit_or_its_branch_even_with_a_slas
 }
 
 /// A server with the stand-in podman, its image built, Settings' "Running code" on,
-/// and clones trusting the stand-in git host, of at most `clone_mb`, from GitHub, GitLab and
-/// the user's `own` hosts.
+/// and clones trusting the stand-in git host, of at most `clone_mb` (Settings), from GitHub,
+/// GitLab and the user's `own` hosts.
 async fn cloning(dir: &Path, host: &GitHost, clone_mb: u64, own: &[&str]) -> Nektar {
     let nektar = nektar_with(Options {
         podman: Some(fake_podman(dir)),
         git_ca: Some(host.ca.clone()),
-        clone_mb: Some(clone_mb),
         ..Options::default()
     })
     .await;
     fs::write(dir.join("podman/image"), "").unwrap();
-    let on = json!({"advancedTools": true, "gitHosts": own});
+    let on = json!({"advancedTools": true, "gitHosts": own, "cloneMb": clone_mb});
     let saved = call(&nektar, "PUT", "/store/settings", Some(on), &PAGE).await;
     assert_eq!(saved.status, 204, "{}", saved.text());
     nektar
@@ -7811,6 +7803,9 @@ async fn only_public_https_repositories_on_the_allowed_hosts_and_within_the_limi
     let reply = finished_reply(&nektar, "chat", "r1").await;
     let steps = reply["steps"].as_array().unwrap();
     let told = tool_answers(&nektar);
+    // Settings' size is the one the tool tells the model
+    let tools = last_with_tools(&nektar)["tools"].to_string();
+    assert!(tools.contains("at most 1 MB."), "{tools}");
     assert_eq!(steps.len(), 7, "{steps:?}");
     assert!(steps.iter().all(|s| s["state"] == "err"), "{steps:?}");
     let why: Vec<&str> = steps.iter().map(|s| s["err"].as_str().unwrap()).collect();
@@ -8077,18 +8072,17 @@ fn mounts_of(run: &str) -> Vec<(&str, &str)> {
 }
 
 /// A server with the stand-in podman, its image built, Settings' "Running code" on,
-/// and packages installed from the stand-in `registry`, at most `packages_mb` a set.
+/// and packages installed from the stand-in `registry`, at most `packages_mb` a set (Settings).
 async fn installing(dir: &Path, registry: &Registry, packages_mb: u64) -> Nektar {
     let nektar = nektar_with(Options {
         podman: Some(fake_podman(dir)),
         registries: Some(registry.registries()),
         registry_ca: Some(registry.ca()),
-        packages_mb: Some(packages_mb),
         ..Options::default()
     })
     .await;
     fs::write(dir.join("podman/image"), "").unwrap();
-    let on = json!({"advancedTools": true});
+    let on = json!({"advancedTools": true, "packagesMb": packages_mb});
     let saved = call(&nektar, "PUT", "/store/settings", Some(on), &PAGE).await;
     assert_eq!(saved.status, 204, "{}", saved.text());
     nektar
@@ -8390,6 +8384,12 @@ async fn an_install_that_can_t_be_made_says_why_and_keeps_the_set_it_had() {
     }
     let reply = ask(&nektar, "chat", None, "Install them.", "r1").await;
     let told = tool_answers(&nektar);
+    // Settings' size is the one the tool tells the model
+    let tools = last_with_tools(&nektar)["tools"].to_string();
+    assert!(
+        tools.contains("At most 1 MB of packages a language."),
+        "{tools}"
+    );
     assert_eq!(
         told[..5],
         [

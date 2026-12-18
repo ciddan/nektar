@@ -25,9 +25,6 @@ use url::{Host, Url};
 
 use crate::sandbox::{folder_size, link_tree, read_at_most};
 
-/// The most a repository may take on disk, its history and its files, in MB, unless
-/// NEKTAR_CLONE_MB says otherwise.
-pub const CLONE_MB: u64 = 200;
 /// How long a clone may take.
 pub const TIME_LIMIT: Duration = Duration::from_secs(120);
 /// How long listing a repository's branches and tags may take.
@@ -62,8 +59,6 @@ const CLONING: &str = ".cloning-";
 pub struct Repos {
     /// a folder for each conversation that has any
     root: PathBuf,
-    /// the most a repository may take, in bytes
-    most: u64,
     /// a CA certificate the clones from the user's own hosts trust, in place of the system's:
     /// a server there may have one of its own, and the tests' does
     ca: Option<PathBuf>,
@@ -417,6 +412,16 @@ pub enum At {
     Commit(String),
 }
 
+impl At {
+    /// The branch, tag or commit, or none for the default branch.
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            At::Default => None,
+            At::Named(name) | At::Commit(name) => Some(name),
+        }
+    }
+}
+
 /// Whether `reference` is a commit's whole hash, SHA-1's or SHA-256's.
 pub fn is_commit(reference: &str) -> bool {
     matches!(reference.len(), 40 | 64) && reference.bytes().all(|b| b.is_ascii_hexdigit())
@@ -438,17 +443,8 @@ pub fn check_ref(reference: &str) -> Result<(), String> {
 }
 
 impl Repos {
-    pub fn new(root: PathBuf, most_mb: u64, ca: Option<PathBuf>) -> Self {
-        Repos {
-            root,
-            most: most_mb << 20,
-            ca,
-        }
-    }
-
-    /// The most a repository may take, in MB.
-    pub fn most_mb(&self) -> u64 {
-        self.most >> 20
+    pub fn new(root: PathBuf, ca: Option<PathBuf>) -> Self {
+        Repos { root, ca }
     }
 
     /// A conversation's folder, or none for an id that can't be one.
@@ -574,14 +570,16 @@ impl Repos {
     }
 
     /// Clones `source` `at` its default branch, a branch or tag, or a commit, into the
-    /// conversation's folder: in place of the one cloned from the same URL before, if any. That
-    /// stays if this clone fails.
+    /// conversation's folder, if it takes at most `most_mb` on disk (Settings): in place of the
+    /// one cloned from the same URL before, if any. That stays if this clone fails.
     pub async fn clone(
         &self,
         conversation: &str,
         source: &Source,
         at: &At,
+        most_mb: u64,
     ) -> Result<Cloned, String> {
+        let most = most_mb << 20;
         let folder = self
             .folder(conversation)
             .ok_or("The conversation can't keep repositories.")?;
@@ -601,10 +599,10 @@ impl Repos {
             .map_err(|e| format!("Couldn't make a folder for the repository: {e}"))?
         };
         let staging = Staging(folder.join(format!("{CLONING}{name}")));
-        self.fetch_into(&staging.0, source, at, &home).await?;
+        self.fetch_into(&staging.0, source, at, &home, most).await?;
         let size = size_of(&staging.0).await;
-        if size > self.most {
-            return Err(self.too_large());
+        if size > most {
+            return Err(too_large(most_mb));
         }
 
         let mut command = self.git(&home);
@@ -642,13 +640,14 @@ impl Repos {
     }
 
     /// Fetches `source` `at` its default branch, a branch or tag, or a commit, into `staging`,
-    /// within the time and size a clone may take.
+    /// within the time a clone may take and `most` bytes.
     async fn fetch_into(
         &self,
         staging: &Path,
         source: &Source,
         at: &At,
         home: &Path,
+        most: u64,
     ) -> Result<(), String> {
         let started = Instant::now();
         if let At::Commit(commit) = at {
@@ -676,13 +675,13 @@ impl Repos {
                 "origin",
                 commit,
             ]);
-            self.watched(fetch, staging, started).await?;
+            self.watched(fetch, staging, started, most).await?;
             let mut checkout = self.git(home);
             checkout
                 .arg("-C")
                 .arg(staging)
                 .args(["checkout", "--quiet", "--detach", "FETCH_HEAD"]);
-            self.watched(checkout, staging, started).await?;
+            self.watched(checkout, staging, started, most).await?;
         } else {
             let mut command = self.git_for(source, home);
             command
@@ -700,18 +699,19 @@ impl Repos {
                 .arg("--")
                 .arg(&source.url)
                 .arg(staging);
-            self.watched(command, staging, started).await?;
+            self.watched(command, staging, started, most).await?;
         }
         Ok(())
     }
 
     /// Runs git, for a clone being made in `staging`: stopped, and the clone given up, when it
-    /// passes the time a clone may take since it `started`, or the size it may be.
+    /// passes the time a clone may take since it `started`, or `most` bytes.
     async fn watched(
         &self,
         mut command: Command,
         staging: &Path,
         started: Instant,
+        most: u64,
     ) -> Result<(), String> {
         command.stderr(Stdio::piped());
         let mut child = command
@@ -732,8 +732,8 @@ impl Repos {
                     TIME_LIMIT.as_secs()
                 ));
             }
-            if size_of(staging).await > self.most {
-                return Err(self.too_large());
+            if size_of(staging).await > most {
+                return Err(too_large(most >> 20));
             }
         };
         // it ended, and its helpers with it
@@ -756,18 +756,6 @@ impl Repos {
                 .arg(format!("http.sslCAInfo={}", ca.display()));
         }
         command
-    }
-
-    /// Whether `why` a clone failed is that the repository is too large.
-    pub fn is_too_large(&self, why: &str) -> bool {
-        why == self.too_large()
-    }
-
-    fn too_large(&self) -> String {
-        format!(
-            "The repository is larger than {} MB, the most that can be cloned.",
-            self.most_mb()
-        )
     }
 
     /// Git, kept from anything of this machine's or this user's that would reach further than
@@ -795,6 +783,20 @@ impl Repos {
         }
         command
     }
+}
+
+/// How [`too_large`] begins.
+const TOO_LARGE: &str = "The repository is larger than";
+
+/// Why a clone failed when the repository takes more than `most_mb` on disk, the most Settings
+/// lets one take.
+fn too_large(most_mb: u64) -> String {
+    format!("{TOO_LARGE} {most_mb} MB, the most that can be cloned.")
+}
+
+/// Whether `why` a clone failed is that the repository is too large.
+pub fn is_too_large(why: &str) -> bool {
+    why.starts_with(TOO_LARGE)
 }
 
 /// The folder in `folder` a clone of `url` goes to: the one cloned from it before, else one of
@@ -1167,7 +1169,7 @@ mod tests {
     #[test]
     fn clones_left_half_made_are_swept_and_a_fork_gets_links_to_the_repositories() {
         let dir = tempfile::tempdir().unwrap();
-        let repos = Repos::new(dir.path().to_owned(), 1, None);
+        let repos = Repos::new(dir.path().to_owned(), None);
         let chat = dir.path().join("chat");
         std::fs::create_dir_all(chat.join("tools/src")).unwrap();
         std::fs::write(chat.join("tools/src/main.py"), "print(1)").unwrap();
@@ -1191,7 +1193,7 @@ mod tests {
     fn a_repository_a_fork_couldn_t_be_given_whole_is_left_out() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let repos = Repos::new(dir.path().to_owned(), 1, None);
+        let repos = Repos::new(dir.path().to_owned(), None);
         let chat = dir.path().join("chat");
         std::fs::create_dir_all(chat.join("tools/locked")).unwrap();
         std::fs::write(chat.join("tools/README.md"), "Tools.").unwrap();

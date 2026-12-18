@@ -148,16 +148,9 @@ pub struct Config {
     pub data_dir: PathBuf,
     /// the podman command, which runs the sandbox; none: not installed
     pub podman: Option<PathBuf>,
-    /// the most a git repository cloned for the sandbox may take, in MB
-    pub clone_mb: u64,
     /// a CA certificate those clones trust in place of the system's, when they are from a git
     /// host of the user's own (Settings): a server's own there, or the tests'
     pub git_ca: Option<PathBuf>,
-    /// the most a conversation's set of packages for the sandbox may take, each language's, in
-    /// MB
-    pub packages_mb: u64,
-    /// the most the packages' download cache may take, in MB
-    pub package_cache_mb: u64,
     /// the registries packages are installed from: the public ones, or the tests' stand-ins
     pub registries: fetch::Registries,
     /// a CA certificate the package managers trust besides the public ones: a mirror's, or the
@@ -209,10 +202,9 @@ impl Config {
     /// - `NEKTAR_REMOTE_URL` and `NEKTAR_REMOTE_KEY`, an OpenAI-compatible API elsewhere and its
     ///   key, in place of those the config file and Settings name
     /// - `NEKTAR_PODMAN`, the podman command the sandbox runs in (`podman` on PATH; empty: none)
-    /// - `NEKTAR_CLONE_MB`, the most a git repository cloned for the sandbox may take (200), and
-    ///   `NEKTAR_GIT_CA`, a CA certificate the clones from the user's own git hosts trust (none)
-    /// - `NEKTAR_PACKAGES_MB`, the most a set of packages installed for the sandbox may take
-    ///   (2048), and `NEKTAR_PACKAGE_CACHE_MB`, their download cache (20480)
+    /// - `NEKTAR_GIT_CA`, a CA certificate the clones from the user's own git hosts trust (none);
+    ///   Settings' "Repository a clone may be" sets how large a clone may be, and "Packages a chat
+    ///   may have" and "Download cache" how much installed packages may take
     /// - `NEKTAR_NPM_REGISTRY`, `NEKTAR_JSR_URL`, `NEKTAR_JSR_NPM_REGISTRY` and
     ///   `NEKTAR_PYPI_INDEX`, the registries those packages come from, for the tests (npm's,
     ///   JSR's, JSR's for npm and PyPI's), and `NEKTAR_REGISTRY_CA`,
@@ -238,12 +230,6 @@ impl Config {
             DEFAULT_LISTEN,
             "NEKTAR_LISTEN is not an IP address",
         )?;
-        let megabytes = |name: &str, default: u64| {
-            parsed(var(name), default, &format!("{name} is not a number"))
-        };
-        let clone_mb = megabytes("NEKTAR_CLONE_MB", repos::CLONE_MB)?;
-        let packages_mb = megabytes("NEKTAR_PACKAGES_MB", fetch::SET_MB)?;
-        let package_cache_mb = megabytes("NEKTAR_PACKAGE_CACHE_MB", fetch::CACHE_MB)?;
         let public = fetch::Registries::default();
         let registries = fetch::Registries {
             npm: var("NEKTAR_NPM_REGISTRY").unwrap_or(public.npm),
@@ -316,10 +302,7 @@ impl Config {
                 Ok(path) => Some(PathBuf::from(path)),
                 Err(_) => on_path("podman"),
             },
-            clone_mb,
             git_ca: var("NEKTAR_GIT_CA").map(PathBuf::from),
-            packages_mb,
-            package_cache_mb,
             registries,
             registry_ca: var("NEKTAR_REGISTRY_CA").map(PathBuf::from),
             builtin_skills: var("NEKTAR_BUILTIN_SKILLS").is_none_or(|on| on.trim() != "0"),
@@ -707,11 +690,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
             config.podman.clone(),
             config.data_dir.join("sandbox"),
         )),
-        repos: repos::Repos::new(
-            config.data_dir.join("repos"),
-            config.clone_mb,
-            config.git_ca.clone(),
-        ),
+        repos: repos::Repos::new(config.data_dir.join("repos"), config.git_ca.clone()),
         packages: packages(&config),
         scratch: scratch::Scratch::new(config.data_dir.join("scratch")),
         geocoded: tokio::sync::Mutex::new(None),
@@ -740,13 +719,11 @@ fn packages(config: &Config) -> packages::Packages {
         config.podman.clone(),
         sandbox::label_for(&config.data_dir.join("sandbox")),
         config.data_dir.join("package-cache"),
-        config.package_cache_mb,
         config.registries.clone(),
     )
     .trusting(config.registry_ca.clone());
     packages::Packages::new(
         config.data_dir.join("packages"),
-        config.packages_mb,
         fetcher,
         config.registries.clone(),
     )

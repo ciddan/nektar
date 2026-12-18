@@ -173,7 +173,12 @@ async fn install(
             .collect()
     });
     step.lock = lock_text(&rebuilt.lock);
-    match app.packages.install(&reply.conversation, rebuilt).await {
+    let room = coding.sandboxed.limits.packages();
+    match app
+        .packages
+        .install(&reply.conversation, rebuilt, room)
+        .await
+    {
         Ok(installed) => {
             // the runs after it are given it
             coding.packages_given = false;
