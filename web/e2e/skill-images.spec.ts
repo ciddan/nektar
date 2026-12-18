@@ -103,8 +103,14 @@ async function fakeComfy() {
         comfy.deleted.push(JSON.parse(body))
         res.end('{}')
       } else if (url === '/queue') {
+        // a job deleted leaves the queue, as in ComfyUI
+        const deleted = new Set(
+          comfy.deleted.flatMap((d) => (d as { delete?: string[] }).delete ?? []),
+        )
         const pending = comfy.hold
-          ? comfy.prompts.map((_, k) => [k, `job-${k + 1}`, {}, {}, []])
+          ? comfy.prompts
+              .map((_, k) => [k, `job-${k + 1}`, {}, {}, []])
+              .filter(([, id]) => !deleted.has(id as string))
           : []
         res.end(JSON.stringify({ queue_running: [], queue_pending: pending }))
       } else if (url.startsWith('/history/')) {
