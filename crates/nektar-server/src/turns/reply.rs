@@ -21,6 +21,8 @@ pub(super) struct Reply {
     pub(super) conversation: String,
     pub(super) message: Message,
     pub(super) saved: Instant,
+    /// the speech session the reply's text is read into, when it's read aloud
+    pub(super) speech: Option<crate::speech::Feed>,
 }
 
 impl Reply {
@@ -30,6 +32,7 @@ impl Reply {
         turn: Arc<Turn>,
         conversation: String,
         message: Message,
+        speech: Option<crate::speech::Feed>,
     ) -> Self {
         Reply {
             app,
@@ -37,6 +40,7 @@ impl Reply {
             conversation,
             message,
             saved: Instant::now(),
+            speech,
         }
     }
 
@@ -58,6 +62,9 @@ impl Reply {
 
     pub(super) fn add_content(&mut self, text: &str) {
         self.message.content.push_str(text);
+        if let Some(speech) = self.speech.as_mut() {
+            speech.say(text);
+        }
         self.turn.emit(TurnEvent::Content { text });
     }
 

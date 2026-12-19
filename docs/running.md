@@ -27,8 +27,9 @@ section's Restart button applies it now. The output of the `flm serve` Nektar st
 ## The headless server
 
 For browser or API use, start `nektar-server` and open `http://127.0.0.1:8790`. It starts
-`flm serve` only with `--start-flm` (and llama.cpp's `llama-server` only with `--start-llama`);
-otherwise, start `flm serve <model tag>` in its own terminal.
+`flm serve` only with `--start-flm` (llama.cpp's `llama-server` only with `--start-llama`, and
+Kokoro, for [speech](speech.md), only with `--start-kokoro`); otherwise, start
+`flm serve <model tag>` in its own terminal.
 
 ```bash
 cargo run --release -p nektar-server
@@ -115,6 +116,7 @@ listed here and `NEKTAR_API_KEY` if `flm serve` requires a key.
 |---|---|---|
 | `--backend URL` (or `--flm`) | `http://127.0.0.1:52625` (`NEKTAR_BACKEND`) | where `flm serve` listens |
 | `--llama-url URL` | none (`NEKTAR_LLAMA_URL`) | a llama.cpp `llama-server` started elsewhere, which Nektar uses as it is; see [llama.cpp beside FastFlowLM](llama-cpp.md) |
+| `--kokoro-url URL` | none (`NEKTAR_KOKORO_URL`) | a Kokoro server started elsewhere, which Nektar speaks through as it is; see [Speech](speech.md) |
 | `--allow-host NAME` | none (`NEKTAR_ALLOW_HOSTS`, comma separated) | a name besides this machine's own that Nektar answers to, a reverse proxy's on this machine (repeatable); see [From a phone, over Tailscale](phone.md) |
 | `--remote-url URL` | none (`NEKTAR_REMOTE_URL`) | an OpenAI-compatible API elsewhere, in place of the one Settings names; its key comes from `NEKTAR_REMOTE_KEY`. See [A remote API](remote-api.md) |
 | `--model-list PATH` | FLM's built-in catalog, then `$FLM_CONFIG_PATH` | FLM catalogs, to know which models are installed (repeatable) |
@@ -123,6 +125,7 @@ listed here and `NEKTAR_API_KEY` if `flm serve` requires a key.
 | `--ctx N` | the model's catalog default | the `--ctx-len` flm serve was started with, to show it |
 | `--start-flm` | off (on in the desktop app) | start `flm serve` when it isn't running, with the settings in the config file, and stop it on exit |
 | `--start-llama` | off (on in the desktop app) | start llama.cpp's `llama-server` with Nektar's models, with the settings in the config file, and stop it on exit |
+| `--start-kokoro` | off (on in the desktop app) | start Kokoro with the command and settings in the config file, when there is a command, and stop it on exit; see [Speech](speech.md) |
 | `--all-models` | off | list every catalog model, not only installed ones (choosing one makes FLM download it) |
 | `--data-dir DIR` | `$XDG_DATA_HOME/nektar` or `~/.local/share/nektar`; `.dev-data` in a debug build (`NEKTAR_DATA`) | the data folder: the database, pictures and llama.cpp's models |
 | `--port N` | `8790` (`NEKTAR_PORT`) | the port, or `0` to choose a free port |

@@ -157,6 +157,8 @@ export interface ConvSummary {
   promptId: string | null
   /** how much its model reasons; none kept: the default for new chats in Settings */
   reasoning?: Reasoning | null
+  /** its replies are read aloud as they're written (speech-player.svelte.ts) */
+  speak?: boolean | null
   /** the project it is in (projects.svelte.ts), if any */
   projectId?: string | null
   /** in the server's list: whether it has a draft (drafts.svelte.ts) */
@@ -248,6 +250,7 @@ export const summaryOf = ({
   updated,
   promptId,
   reasoning,
+  speak,
   projectId,
 }: Conv): ConvSummary => ({
   id,
@@ -256,6 +259,7 @@ export const summaryOf = ({
   updated,
   promptId,
   reasoning: reasoning ?? null,
+  speak: speak ?? false,
   projectId: projectId ?? null,
 })
 
@@ -403,6 +407,18 @@ export function chooseReasoning(level: Reasoning) {
   const conv = store.cur
   if (!conv) return
   conv.reasoning = level
+  // a new conversation is saved with its first turn
+  if (conv.messages.length && !store.loading) saveSummary(conv)
+}
+
+/** Whether the open chat's replies are read aloud as they're written. */
+export const chatSpeaks = (): boolean => store.cur?.speak ?? false
+
+/** Has the open chat's replies read aloud, or not. */
+export function chooseSpeak(on: boolean) {
+  const conv = store.cur
+  if (!conv) return
+  conv.speak = on
   // a new conversation is saved with its first turn
   if (conv.messages.length && !store.loading) saveSummary(conv)
 }
@@ -706,6 +722,7 @@ export function forkConversation(conv: Conv, m: Msg, mode: 'to' | 'from', summar
     updated: now,
     promptId: conv.promptId,
     reasoning: conv.reasoning ?? null,
+    speak: conv.speak ?? false,
     // beside its original, as the server puts it
     projectId: conv.projectId ?? null,
     messages: kept,

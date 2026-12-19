@@ -93,6 +93,16 @@ pub enum TurnEvent<'a> {
     Landed {
         look: bool,
     },
+    /// the reply is read aloud as it's written: its audio is at `GET /v1/audio/speech/{id}`;
+    /// or, with `error`, why it isn't
+    Speech {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        id: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        error: Option<&'a str>,
+    },
     /// the turn's work is done; a job's note is in the conversation, or there is none
     End(End<'a>),
     /// after the end: a queued message was sent, `question`, and turn `turn` writes its reply,

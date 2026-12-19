@@ -50,7 +50,7 @@ turn?: string, };
 /**
  * One event of a turn.
  */
-export type TurnEvent = { "type": "start", reply: Msg, } | { "type": "content", text: string, } | { "type": "reasoning", text: string, } | { "type": "reply", fields: Partial<Msg>, } | { "type": "phase", phase: TurnPhase, } | { "type": "title", title: string, } | { "type": "summary", message: string, summary: string, } | { "type": "preview", step: number, src: string, } | { "type": "step", reply: string, at: number, step: Step, files: StoredFile[], } | { "type": "landed", look: boolean, } | { "type": "end" } & TurnEnd | { "type": "next", turn: string, conversation: string, question: Msg, reply: Msg, };
+export type TurnEvent = { "type": "start", reply: Msg, } | { "type": "content", text: string, } | { "type": "reasoning", text: string, } | { "type": "reply", fields: Partial<Msg>, } | { "type": "phase", phase: TurnPhase, } | { "type": "title", title: string, } | { "type": "summary", message: string, summary: string, } | { "type": "preview", step: number, src: string, } | { "type": "step", reply: string, at: number, step: Step, files: StoredFile[], } | { "type": "landed", look: boolean, } | { "type": "speech", id?: string, error?: string, } | { "type": "end" } & TurnEnd | { "type": "next", turn: string, conversation: string, question: Msg, reply: Msg, };
 
 /**
  * How far a step is.
@@ -754,6 +754,93 @@ config_file: string | null,
  * where the output of a llama-server nektar starts goes
  */
 log: string, models_dir: string, default_models_dir: string, 
+/**
+ * the program the command names
+ */
+command?: string, 
+/**
+ * why there is none
+ */
+command_error?: string, 
+/**
+ * where it stands: `external` for one started elsewhere
+ */
+state?: ServeState, 
+/**
+ * it runs with the saved settings
+ */
+applied?: boolean, 
+/**
+ * why the one nektar started ended
+ */
+error?: string | null, };
+
+/**
+ * The settings nektar starts Kokoro with, and speaks with.
+ */
+export type KokoroServeSettings = { 
+/**
+ * start Kokoro with nektar
+ */
+start: boolean, 
+/**
+ * its command line, as a shell would split it, with `{port}` and `{threads}` filled in;
+ * none: nektar starts none
+ */
+command: string | null, 
+/**
+ * a Kokoro started elsewhere, which nektar uses and leaves alone; read at start
+ */
+url: string | null, 
+/**
+ * the CPU threads it may use: `OMP_NUM_THREADS` in its environment, and `{threads}`
+ */
+threads: number, 
+/**
+ * the voice when a request names none; none: nektar's default
+ */
+voice: string | null, 
+/**
+ * the speed when a request gives none: 1 is Kokoro's own pace
+ */
+speed: number, 
+/**
+ * how many seconds of a text's audio Kokoro makes ahead of the listener, at most
+ */
+ahead_seconds: number, 
+/**
+ * the longest text `/v1/audio/speech` takes, in characters
+ */
+max_chars: number, };
+
+/**
+ * Kokoro as nektar sees it, for Settings.
+ */
+export type KokoroServeStatus = { 
+/**
+ * nektar runs Kokoro
+ */
+available: boolean, 
+/**
+ * why it doesn't, when it doesn't and none was started elsewhere
+ */
+reason?: string, 
+/**
+ * where nektar reaches it
+ */
+url: string | null, settings: KokoroServeSettings, 
+/**
+ * why the config file couldn't be read
+ */
+settings_error: string | null, 
+/**
+ * the config file, which alone sets the command
+ */
+config_file: string | null, 
+/**
+ * where the output of a Kokoro nektar starts goes
+ */
+log: string, 
 /**
  * the program the command names
  */

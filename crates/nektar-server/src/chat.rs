@@ -21,6 +21,11 @@
 //! [`crate::sampling`]). A model of the remote API that refuses a field it can do without, such
 //! as `temperature`, is asked again without it (see [`crate::remote`]).
 //!
+//! A streamed request with `"speak": {}` (or a voice and a speed) has its reply spoken as it's
+//! written: before its first piece, `{"object": "nektar.speech", "id": "sp_…", "format": "pcm",
+//! "sample_rate": 24000}` says where its audio is ([`crate::speech::begin`]), or with an `error`
+//! why there is none, and the text goes on either way.
+//!
 //! Stopping a reply needs nothing special: when its reader goes away, the server drops the reply
 //! it was sending, which drops the runner's reply, which closes its connection, and it stops.
 
@@ -44,7 +49,9 @@ use tracing::Instrument;
 
 use crate::flm::{Measured, Outcome, TurnFacts, UsageSniffer, translate, turn_record};
 use crate::gpu::GpuShare;
-use crate::guards::{has_page_header, is_from_page, not_from_page, own_auth, session_auth};
+use crate::guards::{
+    CallerApp, has_page_header, is_from_page, not_from_page, own_auth, session_auth,
+};
 use crate::prompt_parts::{self, Prompt, Uncounted};
 use crate::pulls::ModelError;
 use crate::reasoning::{self, Effort};
@@ -52,7 +59,7 @@ use crate::removal::Admission;
 use crate::runner::Runner;
 use crate::telemetry::metrics;
 use crate::upstream::relay;
-use crate::{App, json, store_images};
+use crate::{App, json, speech, store_images};
 
 /// A chat request with pictures and documents in it.
 const MAX_CHAT_BODY: usize = 64 << 20;
@@ -64,6 +71,8 @@ static NEXT_TURN: AtomicU64 = AtomicU64::new(1);
 
 /// The `object` of the events that tell an HTTP caller about a model's load.
 const LOAD_EVENT: &str = "nektar.load";
+/// The `object` of the event that tells an HTTP caller where a spoken reply's audio is.
+const SPEECH_EVENT: &str = "nektar.speech";
 /// How many fields a request to the remote API may go without: a model's sampling settings may
 /// be several an API doesn't take.
 const MAX_REFUSED: usize = 6;
@@ -190,6 +199,24 @@ pub async fn chat(
         };
     }
     let streamed = request.get("stream") == Some(&Value::Bool(true));
+    // Nektar's own: the reply spoken as it's written; never the runner's
+    let speak = match request.remove("speak") {
+        None | Some(Value::Null) => None,
+        Some(_) if !streamed => {
+            return json::error(
+                StatusCode::BAD_REQUEST,
+                "speak needs \"stream\": true: the stream says where the reply's audio is.",
+            );
+        }
+        Some(speak) => match speech::read_speak(&speak, &app.kokoro_serve.settings()) {
+            Ok(voice) => Some(voice),
+            Err(why) => return json::error(StatusCode::BAD_REQUEST, why),
+        },
+    };
+    let caller = parts
+        .extensions
+        .get::<CallerApp>()
+        .map(|caller| caller.id.clone());
     let ask = Ask {
         request,
         path: parts
@@ -205,6 +232,12 @@ pub async fn chat(
         Ok(call) => call,
         Err(refusal) => return json::error(refusal.status, refusal.message),
     };
+    if let Some(voice) = speak {
+        let start = call.start().await;
+        let model = call.model.clone();
+        let opened = speech::begin(&app, voice, caller);
+        return event_stream(spoken(events(call, start), opened), model);
+    }
     if streamed {
         let start = call.start().await;
         if start != Start::Ready {
@@ -555,6 +588,59 @@ async fn reply_after_load(
         }
         Err(why) => failed(why),
     }
+}
+
+/// A streamed reply spoken as it's written: before its first piece, after any word of a load,
+/// where its audio is (or why there is none), and its text read into its session as it passes.
+fn spoken(events: ChatStream, opened: Result<(String, speech::Feed), String>) -> ChatStream {
+    let (told, feed) = match opened {
+        Ok((id, feed)) => (
+            json!({
+                "object": SPEECH_EVENT, "id": id, "format": "pcm",
+                "sample_rate": speech::SAMPLE_RATE,
+            }),
+            Some(feed),
+        ),
+        Err(why) => (
+            json!({"object": SPEECH_EVENT, "error": {"message": why}}),
+            None,
+        ),
+    };
+    stream::unfold(
+        (events, Some(told), feed),
+        |(mut events, mut told, mut feed)| async move {
+            match events.next().await {
+                Some(Ok(ChatEvent::Piece(piece))) => {
+                    if let Some(feed) = feed.as_mut() {
+                        feed.read(&piece);
+                    }
+                    // the speech object goes before the first piece, whole: nothing's split yet
+                    let out: Vec<Result<ChatEvent, Broken>> = told
+                        .take()
+                        .map(|told| Ok(ChatEvent::Piece(sse(&told))))
+                        .into_iter()
+                        .chain([Ok(ChatEvent::Piece(piece))])
+                        .collect();
+                    Some((stream::iter(out), (events, told, feed)))
+                }
+                Some(other) => {
+                    if other.is_err() {
+                        // a failed reply ends its speech, as dropped
+                        feed = None;
+                    }
+                    Some((stream::iter(vec![other]), (events, told, feed)))
+                }
+                None => {
+                    if let Some(feed) = feed.take() {
+                        feed.end();
+                    }
+                    None
+                }
+            }
+        },
+    )
+    .flatten()
+    .boxed()
 }
 
 /// A reply that fails, and says why.

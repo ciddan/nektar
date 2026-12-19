@@ -23,6 +23,11 @@ const QUICK: [f64; 14] = [
 const LONG: [f64; 14] = [
     0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 20.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0,
 ];
+/// Bucket bounds for speech's real-time factor: the time to make a piece of audio over the time
+/// it plays.
+const FACTOR: [f64; 12] = [
+    0.02, 0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.75, 1.0, 1.5, 2.0,
+];
 /// Bucket bounds for tokens a second.
 const RATE: [f64; 12] = [
     1.0, 2.5, 5.0, 10.0, 15.0, 20.0, 30.0, 50.0, 75.0, 100.0, 200.0, 500.0,
@@ -44,6 +49,9 @@ struct Instruments {
     sandbox_runs: Histogram<f64>,
     sandbox_limits: Counter<u64>,
     turn_queue: Gauge<u64>,
+    speech_synthesis: Histogram<f64>,
+    speech_factor: Histogram<f64>,
+    speech_first_audio: Histogram<f64>,
 }
 
 static INSTRUMENTS: OnceLock<Instruments> = OnceLock::new();
@@ -140,6 +148,24 @@ impl Instruments {
                 .u64_gauge(names::TURN_QUEUE_LENGTH)
                 .with_description("Messages queued to be sent, in every chat")
                 .build(),
+            speech_synthesis: seconds(
+                meter,
+                names::SPEECH_SYNTHESIS_DURATION,
+                "Kokoro making a piece of speech",
+                &QUICK,
+            ),
+            speech_factor: meter
+                .f64_histogram(names::SPEECH_REAL_TIME_FACTOR)
+                .with_unit("1")
+                .with_description("A piece of speech's making time over its playing time")
+                .with_boundaries(FACTOR.to_vec())
+                .build(),
+            speech_first_audio: seconds(
+                meter,
+                names::SPEECH_FIRST_AUDIO,
+                "A text's request to its first audio",
+                &QUICK,
+            ),
         }
     }
 }
@@ -162,6 +188,9 @@ pub mod names {
     pub const SANDBOX_RUN_DURATION: &str = "nektar.sandbox.run.duration";
     pub const SANDBOX_LIMITS_HIT: &str = "nektar.sandbox.limits_hit";
     pub const TURN_QUEUE_LENGTH: &str = "nektar.turn.queue.length";
+    pub const SPEECH_SYNTHESIS_DURATION: &str = "nektar.speech.synthesis.duration";
+    pub const SPEECH_REAL_TIME_FACTOR: &str = "nektar.speech.real_time_factor";
+    pub const SPEECH_FIRST_AUDIO: &str = "nektar.speech.time_to_first_audio";
 }
 
 /// A request answered: its route (`/v1/chat/completions`), method, status, and the app that
@@ -298,4 +327,22 @@ pub fn sandbox_run(language: &str, outcome: &str, limit: Option<&str>, took: Dur
 pub fn turn_queue(length: u64) {
     let Some(m) = instruments() else { return };
     m.turn_queue.record(length, &[]);
+}
+
+/// Kokoro made a piece of speech, or failed to: `outcome` is done or failed; `audio`, how long
+/// it plays, when it was made.
+pub fn speech_synthesis(outcome: &str, took: Duration, audio: Option<Duration>) {
+    let Some(m) = instruments() else { return };
+    m.speech_synthesis
+        .record(took.as_secs_f64(), &[kv("nektar.outcome", outcome)]);
+    if let Some(audio) = audio.filter(|audio| !audio.is_zero()) {
+        m.speech_factor
+            .record(took.as_secs_f64() / audio.as_secs_f64(), &[]);
+    }
+}
+
+/// A text's first audio was ready this long after it was asked for.
+pub fn speech_first_audio(took: Duration) {
+    let Some(m) = instruments() else { return };
+    m.speech_first_audio.record(took.as_secs_f64(), &[]);
 }

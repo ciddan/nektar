@@ -5,7 +5,7 @@
 //! follows only its own runs. They are written down in `docs/apps.md`, and a change an app would
 //! notice raises [`VERSION`].
 //!
-//! - `GET /apps`: `{"version": 4, "app": "<its name>"}`.
+//! - `GET /apps`: `{"version": 5, "app": "<its name>"}`.
 //! - `GET /apps/workflows`: the workflows of the skills offered to the app, with their slots and
 //!   what each takes as ComfyUI says, and the base models their LoRAs are for, as `find_loras`
 //!   tells them; a workflow that can't run, with why.
@@ -55,7 +55,7 @@ use crate::turns::request::UsedSkill;
 use crate::turns::tools::image::{IMAGE_LIMIT, fill_for_app, next_progress, previews_from};
 
 /// The version of the routes here: raised when one changes in a way an app would notice.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 /// How long a run is kept after it ends, for its pictures to be fetched.
 pub const KEPT: Duration = Duration::from_secs(10 * 60);
 /// The largest request to start a run.

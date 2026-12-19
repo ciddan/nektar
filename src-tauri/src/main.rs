@@ -41,12 +41,13 @@ struct Server(Mutex<Option<Running>>);
 struct Telemetered(Mutex<Option<Telemetry>>);
 
 fn main() {
-    // The app starts flm serve when it isn't running, and llama.cpp's llama-server (as the
-    // user's settings say), and stops them on exit if it started them. It takes a free port
+    // The app starts flm serve when it isn't running, and llama.cpp's llama-server and Kokoro
+    // (as the user's settings say), and stops them on exit if it started them. It takes a free port
     // unless NEKTAR_PORT names one.
     let config = Config::from_env_with_default_port(0).map(|config| Config {
         start_flm: true,
         start_llama: true,
+        start_kokoro: true,
         ..config
     });
     // on the runtime the server will run on: telemetry's exports run there

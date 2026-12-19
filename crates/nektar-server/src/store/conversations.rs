@@ -21,6 +21,9 @@ pub struct Conversation {
     /// how much its model reasons; none: as Settings' default (`reasoning`) says
     #[serde(default)]
     pub reasoning: Option<Effort>,
+    /// its replies are read aloud as they're written; none: as the page last had it, or off
+    #[serde(default)]
+    pub speak: Option<bool>,
     /// the project it is in, if any: kept when it is first saved (a project that isn't there,
     /// deleted meanwhile, is none), and changed only by [`Store::move_conversation`], so a rename
     /// from a page that doesn't send it leaves it
@@ -91,6 +94,7 @@ fn conversation(row: &Row<'_>) -> rusqlite::Result<Conversation> {
             .as_deref()
             .and_then(Effort::named),
         project_id: row.get(10)?,
+        speak: row.get::<_, Option<bool>>(11)?,
     })
 }
 
@@ -208,7 +212,7 @@ impl Store {
             "SELECT id, title, created, updated, prompt_id, leaf_id,
                  EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = c.id), unread,
                  (SELECT COUNT(*) FROM queued AS q WHERE q.conversation_id = c.id), reasoning,
-                 project_id
+                 project_id, speak
              FROM conversations AS c
              WHERE c.binned IS NULL
                AND (?1 IS NULL OR c.title LIKE ?1 ESCAPE '!'
@@ -236,7 +240,7 @@ impl Store {
                  EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = conversations.id),
                  unread,
                  (SELECT COUNT(*) FROM queued AS q WHERE q.conversation_id = conversations.id),
-                 reasoning, project_id
+                 reasoning, project_id, speak
                  FROM conversations WHERE id = ?1",
                 [id],
                 conversation,
@@ -284,12 +288,13 @@ impl Store {
         Self::not_binned(&db, &entry.id)?;
         db.execute(
             "INSERT INTO conversations
-                 (id, title, created, updated, prompt_id, leaf_id, reasoning, project_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?8, (SELECT id FROM projects WHERE id = ?9))
+                 (id, title, created, updated, prompt_id, leaf_id, reasoning, project_id, speak)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?8, (SELECT id FROM projects WHERE id = ?9), ?10)
              ON CONFLICT(id) DO UPDATE SET title = excluded.title,
                  updated = MAX(conversations.updated, excluded.updated), prompt_id = excluded.prompt_id,
                  leaf_id = CASE WHEN ?7 THEN excluded.leaf_id ELSE conversations.leaf_id END,
-                 reasoning = COALESCE(excluded.reasoning, conversations.reasoning)",
+                 reasoning = COALESCE(excluded.reasoning, conversations.reasoning),
+                 speak = COALESCE(excluded.speak, conversations.speak)",
             params![
                 entry.id,
                 entry.title,
@@ -299,7 +304,8 @@ impl Store {
                 entry.leaf,
                 set_leaf,
                 entry.reasoning.map(Effort::name),
-                entry.project_id
+                entry.project_id,
+                entry.speak
             ],
         )?;
         Ok(())
@@ -324,10 +330,11 @@ impl Store {
             }
             db.execute(
                 "INSERT INTO conversations
-                     (id, title, created, updated, prompt_id, reasoning, project_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT id FROM projects WHERE id = ?7))
+                     (id, title, created, updated, prompt_id, reasoning, project_id, speak)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT id FROM projects WHERE id = ?7), ?8)
                  ON CONFLICT(id) DO UPDATE SET prompt_id = excluded.prompt_id,
-                     reasoning = COALESCE(excluded.reasoning, conversations.reasoning)",
+                     reasoning = COALESCE(excluded.reasoning, conversations.reasoning),
+                     speak = COALESCE(excluded.speak, conversations.speak)",
                 params![
                     entry.id,
                     entry.title,
@@ -335,7 +342,8 @@ impl Store {
                     entry.updated,
                     entry.prompt_id,
                     entry.reasoning.map(Effort::name),
-                    entry.project_id
+                    entry.project_id,
+                    entry.speak
                 ],
             )?;
         }
@@ -351,15 +359,35 @@ impl Store {
         Ok(branch(&mut messages, Some(&question_id)))
     }
 
-    /// Keeps the conversation's prompt and reasoning level as the page has them when a turn
-    /// starts in it. A page that sends no level leaves the one kept.
+    /// Whether the conversation's replies are read aloud, as it's kept.
+    pub fn speaks(&self, id: &str) -> Result<bool> {
+        let speak: Option<Option<bool>> = self
+            .connect()?
+            .query_row(
+                "SELECT speak FROM conversations WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(speak.flatten().unwrap_or(false))
+    }
+
+    /// Keeps the conversation's prompt, reasoning level and reading aloud as the page has them
+    /// when a turn starts in it. A page that sends no level, or nothing of reading aloud, leaves
+    /// the one kept.
     fn set_prompt(&self, entry: &Conversation) -> Result<()> {
         let db = self.connect()?;
         Self::not_binned(&db, &entry.id)?;
         let count = db.execute(
-            "UPDATE conversations SET prompt_id = ?1, reasoning = COALESCE(?3, reasoning)
+            "UPDATE conversations SET prompt_id = ?1, reasoning = COALESCE(?3, reasoning),
+                 speak = COALESCE(?4, speak)
              WHERE id = ?2",
-            params![entry.prompt_id, entry.id, entry.reasoning.map(Effort::name)],
+            params![
+                entry.prompt_id,
+                entry.id,
+                entry.reasoning.map(Effort::name),
+                entry.speak
+            ],
         )?;
         if count == 0 {
             return Err(Error::Missing("Conversation not found."));
@@ -855,7 +883,7 @@ impl Store {
                  EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = conversations.id),
                  unread,
                  (SELECT COUNT(*) FROM queued AS q WHERE q.conversation_id = conversations.id),
-                 reasoning, project_id
+                 reasoning, project_id, speak
                  FROM conversations WHERE id = ?1",
                 [id],
                 conversation,
@@ -893,6 +921,7 @@ impl Store {
             updated: now,
             prompt_id: source.prompt_id,
             reasoning: source.reasoning,
+            speak: source.speak,
             // beside its original
             project_id: source.project_id,
             leaf: kept.last().map(|m| m.id.clone()),
@@ -902,8 +931,8 @@ impl Store {
         };
         tx.execute(
             "INSERT INTO conversations
-                 (id, title, created, updated, prompt_id, leaf_id, reasoning, project_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                 (id, title, created, updated, prompt_id, leaf_id, reasoning, project_id, speak)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 copy.id,
                 copy.title,
@@ -912,7 +941,8 @@ impl Store {
                 copy.prompt_id,
                 copy.leaf,
                 copy.reasoning.map(Effort::name),
-                copy.project_id
+                copy.project_id,
+                copy.speak
             ],
         )?;
         for message in &kept {
@@ -1019,6 +1049,7 @@ pub(super) mod tests {
             updated: 1,
             prompt_id: None,
             reasoning: None,
+            speak: None,
             project_id: None,
             leaf: None,
             draft: false,

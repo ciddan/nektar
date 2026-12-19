@@ -9,16 +9,19 @@
 //!
 //! A message containing "slow" streams 200 pieces [`FakeFlm::set_delay`] apart, so a test can
 //! stop it midway; [`FakeFlm::disconnects`] counts streams the client left early. One containing
-//! "in circles" thinks the same line over and over, at the same pace, as a model in a loop.
+//! "in circles" thinks the same line over and over, at the same pace, as a model in a loop. One
+//! containing "recite" answers [`RECITAL`] a word at a time, at that pace too with "slow".
 //!
 //! The usage chunk counts 42 prompt tokens, unless [`FakeFlm::count_prompts`] has it count them
 //! as a tokenizer would ([`prompt_count`]).
 
 mod hf;
+mod kokoro;
 mod llama;
 mod openai;
 
 pub use hf::{FakeHf, HF_COMMIT};
+pub use kokoro::{AUDIO_PER_CHAR, FakeKokoro, KOKORO_VOICES};
 pub use llama::{FakeLlama, LLAMA_HELP, LLAMA_MODELS, llama_usage, presets_from, timings};
 pub use openai::{FakeOpenAi, OPENAI_KEY, OPENAI_MODELS, OPENAI_REPLY};
 
@@ -355,7 +358,7 @@ async fn chat(
     let events = match call {
         Some((name, args)) => call_events(&request, &model, (&name, &args), usage),
         None if circles => circle_events(&model),
-        None => reply_events(&request, &model, slow, usage),
+        None => reply_events(&request, &model, &said, usage),
     };
     let pace = if slow || circles {
         delay
@@ -442,8 +445,14 @@ fn circle_events(model: &Value) -> Vec<String> {
     events
 }
 
+/// What a reply to "recite" says, a word at a time: six sentences of Markdown.
+pub const RECITAL: &str = "The mill stood where the river bent, and nobody spoke of it. **Rain** \
+    had followed them from the coast. Mara stopped at the bridge and listened for a while. \
+    Somewhere upstream, a dog was barking at nothing at all. The wheel turned slowly in the dark \
+    water below them. Then the lamp in the upper window went out.";
+
 /// The SSE events of a streamed reply.
-fn reply_events(request: &Value, model: &Value, slow: bool, usage: Value) -> Vec<String> {
+fn reply_events(request: &Value, model: &Value, said: &str, usage: Value) -> Vec<String> {
     let chunk = |delta: Value, finish: Value| {
         json!({"id": "c1", "object": "chat.completion.chunk", "model": model,
                "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
@@ -455,7 +464,9 @@ fn reply_events(request: &Value, model: &Value, slow: bool, usage: Value) -> Vec
             Value::Null,
         ));
     }
-    let words: Vec<&str> = if slow {
+    let words: Vec<&str> = if said.contains("recite") {
+        RECITAL.split_inclusive(' ').collect()
+    } else if said.contains("slow") {
         vec!["x"; 200]
     } else {
         vec!["Hello", " there", "!"]

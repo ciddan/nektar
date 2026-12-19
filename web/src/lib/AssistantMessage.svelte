@@ -21,6 +21,9 @@
   import ReplySuggestions from './ReplySuggestions.svelte'
   import { storedPreview } from './stored-image'
   import { settings } from './settings.svelte'
+  import { speechSetUp } from './kokoro-serve.svelte'
+  import SpeakButton from './SpeakButton.svelte'
+  import { speaking } from './speech-player.svelte'
   import { allSteps, phaseSaid, stepGoes, thoughtLength, took, turnFlow, turnParts } from './turn-work'
   import { byteSize, fmt, host, nf, webUrl } from './util'
   import WorkPanel from './WorkPanel.svelte'
@@ -254,10 +257,14 @@
     </div>
   {/if}
 
+  {#if streaming && speaking.message === msg.id}
+    <div class="msg-actions"><SpeakButton id={msg.id} text={msg.content} /></div>
+  {/if}
   {#if !streaming && !editing}
     <div class="msg-actions">
       <BranchSwitch {msg} {siblings} />
       <CopyButton text={parts.answer || msg.content} title="Copy reply" />
+      {#if speechSetUp()}<SpeakButton id={msg.id} text={parts.answer || msg.content} />{/if}
       {#if last}
         <button
           class="btn-icon"

@@ -6,6 +6,7 @@ import { clientApps } from './client-apps.svelte'
 import { diskUse } from './disk-use.svelte'
 import { chosen, modelName } from './engine.svelte'
 import { flmServe } from './flm-serve.svelte'
+import { DEFAULT_VOICE, kokoroServe, kokoroText } from './kokoro-serve.svelte'
 import { hasLlamaCard, llamaServe, llamaText } from './llama-serve.svelte'
 import { isRemote } from './mascot/palette'
 import { levelName } from './reasoning'
@@ -185,6 +186,26 @@ function llama(): Section | null {
   }
 }
 
+function speech(): Section | null {
+  const kokoro = kokoroServe.status
+  if (!kokoro) return null
+  const voice = `${kokoro.settings.voice ?? DEFAULT_VOICE} at ${kokoro.settings.speed}×`
+  let detail = `Kokoro at ${kokoro.url ?? 'its address'} · ${voice}`
+  if (kokoro.available)
+    detail = kokoro.settings.command
+      ? `${kokoro.settings.start ? 'Starts with Nektar' : "Doesn't start with Nektar"} · ${voice}`
+      : 'Reads replies aloud with Kokoro, on the CPU'
+  if (!kokoro.available && !kokoro.url) detail = 'Reads replies aloud with Kokoro, on the CPU'
+  return {
+    id: 'speech',
+    group: 'Runners',
+    title: 'Speech',
+    health: kokoroServe.busy ? 'off' : serveHealth(kokoro.state),
+    text: kokoro.available || kokoro.url ? kokoroText() : 'Off',
+    detail,
+  }
+}
+
 function comfyui(): Section | null {
   const router = llamaServe.status
   if (!router) return null
@@ -251,6 +272,7 @@ export function settingsSections(): Section[] {
     remoteApiSection(),
     flm(),
     llama(),
+    speech(),
     comfyui(),
     apps(),
     telemetrySection(),

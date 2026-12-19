@@ -8,7 +8,7 @@ use nektar_server::{BUILTIN_MODEL_LIST, Config, default_models_dirs};
 /// given, llama.cpp's `llama-server`.
 ///
 /// Without a flag, each setting comes from the environment, as in the app: NEKTAR_PORT,
-/// NEKTAR_LISTEN, NEKTAR_BACKEND, NEKTAR_LLAMA_URL, NEKTAR_FLM_BIN, NEKTAR_SEARX, NEKTAR_STATIC,
+/// NEKTAR_LISTEN, NEKTAR_BACKEND, NEKTAR_LLAMA_URL, NEKTAR_KOKORO_URL, NEKTAR_FLM_BIN, NEKTAR_SEARX, NEKTAR_STATIC,
 /// NEKTAR_API_KEY, NEKTAR_DATA, NEKTAR_REMOTE_URL and NEKTAR_REMOTE_KEY, and FLM's own
 /// FLM_CONFIG_PATH and FLM_MODEL_PATH.
 #[derive(Parser)]
@@ -41,6 +41,12 @@ struct Args {
     /// [llama_server] url in nektar's config file, else the one --start-llama starts, else none).
     #[arg(long = "llama-url", value_name = "URL")]
     llama_url: Option<String>,
+
+    /// Kokoro's server for speech, started elsewhere: Kokoro-FastAPI or Kokoros, whose
+    /// /v1/audio/speech Nektar's own speaks through (default: [kokoro_server] url in nektar's
+    /// config file, else the one --start-kokoro starts, else none).
+    #[arg(long = "kokoro-url", value_name = "URL")]
+    kokoro_url: Option<String>,
 
     /// An OpenAI-compatible API elsewhere, such as https://api.openai.com/v1 or a vLLM server's
     /// http://host:8000/v1, whose models are listed beside the others. Its key comes from
@@ -91,6 +97,11 @@ struct Args {
     #[arg(long)]
     start_llama: bool,
 
+    /// Start Kokoro, the speech model's server, with the command line in nektar's config file
+    /// ([kokoro_server] command), and stop it on exit. The desktop app does this.
+    #[arg(long)]
+    start_kokoro: bool,
+
     /// Serve the page from this directory (default: web/dist in debug, embedded in release).
     #[arg(long = "static", value_name = "DIR")]
     static_dir: Option<PathBuf>,
@@ -118,6 +129,9 @@ async fn main() {
     }
     if args.llama_url.is_some() {
         config.llama_url = args.llama_url;
+    }
+    if args.kokoro_url.is_some() {
+        config.kokoro_url = args.kokoro_url;
     }
     if args.remote_url.is_some() {
         config.remote_url = args.remote_url;
@@ -149,6 +163,7 @@ async fn main() {
     config.all_models = args.all_models;
     config.start_flm = args.start_flm;
     config.start_llama = args.start_llama;
+    config.start_kokoro = args.start_kokoro;
 
     let flm_url = config.flm_url.clone();
     let llama = config

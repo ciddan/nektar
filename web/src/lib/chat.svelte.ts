@@ -37,6 +37,7 @@ import type { TurnPhase } from './server-types'
 import { settings } from './settings.svelte'
 import { findSkill } from './skills.svelte'
 import { composer } from './drafts.svelte'
+import { playSession, speaking, unlock } from './speech-player.svelte'
 
 export type Phase =
   | 'idle'
@@ -250,6 +251,14 @@ function applyEvent(conv: Conv, a: Msg | null, event: TurnEvent) {
     case 'preview':
       chat.preview = { reply: a.id, step: event.step, src: event.src }
       break
+    case 'speech':
+      // a page that opens the chat later finds the audio played already, or gone: quietly
+      if (event.id) void playSession(a.id, event.id)
+      else if (event.error) {
+        speaking.error = event.error
+        speaking.errorFor = a.id
+      }
+      break
     case 'end':
       if (event.reply) Object.assign(a, event.reply)
       break
@@ -352,6 +361,8 @@ export const afterSaves = () =>
  */
 async function replyTurn(kind: 'send' | 'again' | 'continue') {
   const cur = store.cur!
+  // the page may play audio from the click or key that sent it
+  if (cur.speak) unlock()
   const ctl = begin(true)
   // the reply goes on in this conversation when another is opened
   store.answering = cur
