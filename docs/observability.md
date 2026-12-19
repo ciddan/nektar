@@ -77,6 +77,7 @@ What Nektar does in a request, or starts from one, has spans under it:
 | `take back the GPU`: a llama.cpp reply waiting for ComfyUI's work and its models freed | |
 | `picture run`: an app's run of a workflow, which runs on after its request; with `prepare`, `queued`, `running` and `collect pictures` | `nektar.run.id`, `nektar.app`, `nektar.workflow`, `comfy.prompt_id`, `nektar.outcome` |
 | `gpu handover`: ComfyUI's `POST /gpu/free`; with `wait for replies` and `free model` | `comfy.prompt_id` |
+| `speech <voice>`: Kokoro making one piece of a text; never the text | `nektar.voice`, `nektar.characters`, `nektar.audio_s`, `nektar.outcome` |
 | `sandbox run` | `nektar.language`, `nektar.fresh`, `process.exit.code`, `nektar.limit` (`time`, `memory`, `room`), `nektar.outcome` |
 | `clone`, `install packages` | `server.address` (the host only), `nektar.installer`, `nektar.packages`, `nektar.size`, `nektar.outcome` |
 | `GET`, `POST`, ...: Nektar's own call to a runner, ComfyUI, Hugging Face, a search engine or a page | `server.address` (the host only), `http.response.status_code` |
@@ -111,6 +112,9 @@ No metric is labelled by an id: chats, turns and runs are named in traces and lo
 | `nektar.gpu.handover.duration` | histogram, s | |
 | `nektar.picture_run.queue_wait` | histogram, s | `nektar.app`, `nektar.workflow` |
 | `nektar.picture_run.duration` | histogram, s | `nektar.app`, `nektar.workflow`, `nektar.outcome` |
+| `nektar.speech.synthesis.duration` | histogram, s | `nektar.outcome` (`done`, `failed`) |
+| `nektar.speech.real_time_factor` | histogram, 1 | |
+| `nektar.speech.time_to_first_audio` | histogram, s | |
 | `nektar.sandbox.run.duration` | histogram, s | `nektar.language`, `nektar.outcome` (`ok`, `error`, `stopped`, `failed`) |
 | `nektar.sandbox.limits_hit` | counter | `nektar.language`, `nektar.limit` |
 | `nektar.turn.queue.length` | gauge | |

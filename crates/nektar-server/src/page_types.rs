@@ -19,7 +19,9 @@ use ts_rs::{Config, TS};
 use crate::flm::Scheduler;
 use crate::routes::{Answering, Health, SystemUse};
 use crate::runner::Runner;
-use crate::serve_settings::{LlamaSettings, RemoteSettings, ServeSettings, TelemetrySettings};
+use crate::serve_settings::{
+    KokoroSettings, LlamaSettings, RemoteSettings, ServeSettings, TelemetrySettings,
+};
 use crate::store::{
     BinnedChat, FileChat, FileCounts, FileFilter, FileOrigin, FilesPage, KeptFile, Role,
 };
@@ -31,7 +33,10 @@ use crate::turns::steps::{
     Step, ViewStep, WebKind, WebStep,
 };
 use crate::turns::{End, Kind, Phase, TurnEvent};
-use crate::{disk_use, flm_serve, hf, llama_serve, pulls, reasoning, remote, sandbox, telemetry};
+use crate::{
+    disk_use, flm_serve, hf, kokoro_serve, llama_serve, pulls, reasoning, remote, sandbox,
+    telemetry,
+};
 
 const HEADER: &str = "\
 // Written by the server's tests from its own types (crates/nektar-server/src/page_types.rs).
@@ -91,6 +96,8 @@ fn declarations() -> String {
         declaration::<flm_serve::Status>(config),
         declaration::<LlamaSettings>(config),
         declaration::<llama_serve::Status>(config),
+        declaration::<KokoroSettings>(config),
+        declaration::<kokoro_serve::Status>(config),
         declaration::<RemoteSettings>(config),
         declaration::<remote::Status>(config),
         declaration::<TelemetrySettings>(config),

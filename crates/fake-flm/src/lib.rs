@@ -15,10 +15,12 @@
 //! as a tokenizer would ([`prompt_count`]).
 
 mod hf;
+mod kokoro;
 mod llama;
 mod openai;
 
 pub use hf::{FakeHf, HF_COMMIT};
+pub use kokoro::{AUDIO_PER_CHAR, FakeKokoro, KOKORO_VOICES};
 pub use llama::{FakeLlama, LLAMA_HELP, LLAMA_MODELS, llama_usage, presets_from, timings};
 pub use openai::{FakeOpenAi, OPENAI_KEY, OPENAI_MODELS, OPENAI_REPLY};
 

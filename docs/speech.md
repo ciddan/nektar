@@ -1,0 +1,138 @@
+# Speech
+
+Nektar reads text aloud with [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M), a small
+text-to-speech model that runs on the CPU, so the GPU stays the chat model's. Nektar doesn't
+install Kokoro: it runs a Kokoro server you have, or uses one started elsewhere, and speaks
+through it at `POST /v1/audio/speech`, in OpenAI's shape.
+
+Nektar's server of choice is [**Kokoro-FastAPI**](https://github.com/remsky/Kokoro-FastAPI), in
+its CPU image (`ghcr.io/remsky/kokoro-fastapi-cpu`). It runs PyTorch, which takes
+`OMP_NUM_THREADS`. [**Kokoros**](https://github.com/lucasjinreal/Kokoros), in Rust with ONNX
+Runtime, works too, but its streamed audio pauses where its pieces of about ten words join, and
+it was 12–14% slower (December 2026).
+
+What 2 threads cost, on the workstation (Ryzen 7 9800X3D) with Gemma 4 writing on the GPU and
+Kokoro-FastAPI reading without a break: Gemma wrote 11.5% slower (58.1 to 51.4 tokens a second),
+Kokoro made audio in 0.28 of its playing time, and a sentence's first audio came after about
+1.7 s.
+
+## Running Kokoro
+
+Nektar starts Kokoro in the desktop app, or with `--start-kokoro`, from the command in the
+config file (`~/.config/nektar/config.toml`), and stops it when it quits:
+
+```toml
+[kokoro_server]
+command = "podman run --rm --init --replace --name nektar-kokoro -p 127.0.0.1:{port}:8880 --cpus {threads} -e OMP_NUM_THREADS={threads} ghcr.io/remsky/kokoro-fastapi-cpu:v0.10.0"
+```
+
+`--init` puts a small init process in front of the server, which passes on the signal Nektar stops
+it with: a server running as a container's first process may ignore it (Kokoros does), and the
+container would outlive Nektar. `--replace` takes the place of one left from an earlier run.
+`-e OMP_NUM_THREADS={threads}` holds PyTorch to the thread count, and `--cpus {threads}` caps the
+CPU time the container gets. Neither pins it to particular cores: rootless podman can't
+(`--cpuset-cpus` needs the cpuset controller, which systemd doesn't hand to users), and a
+`taskset` in front of `podman run` doesn't reach the container.
+
+Kokoros, if you'd rather, pinned to two cores:
+
+```toml
+[kokoro_server]
+command = "taskset -c 0-1 /home/me/src/Kokoros/target/release/koko openai --ip 127.0.0.1 --port {port}"
+```
+
+It ignores `OMP_NUM_THREADS` and starts as many threads as it likes, so only pinning caps it: in
+its image, held by `--cpus` alone, its threads wait on each other, and a sentence's first audio
+took twice as long on a laptop.
+
+Nektar fills in `{port}` (a free port on 127.0.0.1, which the command must name) and
+`{threads}` (Settings' thread count), and also sets `OMP_NUM_THREADS` and `MKL_NUM_THREADS` to the
+thread count for the command. As with llama-server's, only the config file sets the command:
+Settings can't choose a program to run. Kokoro's output goes to `kokoro.log` in Nektar's state
+folder (`~/.local/state/nektar/`).
+
+Nektar waits for Kokoro to list its voices before it sends it text: a first request after Nektar
+starts waits for Kokoro to start, for up to two minutes. A first run of a container image
+downloads it first, which can take longer, so pull it beforehand (`podman pull ...`).
+
+A Kokoro started elsewhere (a container of its own, another machine) is used as it is, and
+Nektar never starts or stops it:
+
+```toml
+[kokoro_server]
+url = "http://127.0.0.1:8880"
+```
+
+or `--kokoro-url` / `NEKTAR_KOKORO_URL`, which wins over the config file. Without a command or
+a URL, speech is off, and `/v1/audio/speech` answers 503.
+
+## Settings → Speech
+
+Whether Kokoro starts with Nektar, and **Start** or **Restart**; the default voice, with a sample
+to hear it; and three numbers, each saved in `[kokoro_server]`:
+
+| Setting | Key | Default | Range | What it does |
+|---|---|---|---|---|
+| Voice | `voice` | `af_nicole` | | the voice for a request that names none; a blend works too |
+| Speed | `speed` | 1.2 | 0.25–4 | the speed for a request that gives none; 1 is Kokoro's own pace |
+| CPU threads | `threads` | 2 | 1–64 | `{threads}` in the command, and `OMP_NUM_THREADS`; a change restarts Kokoro |
+| Made ahead | `ahead_seconds` | 10 | 2–600 | how much audio, in seconds, Kokoro makes ahead of the listener at most |
+| Longest text | `max_chars` | 20000 | 100–1000000 | the most characters a request may send |
+
+Voices are Kokoro's: `af_nicole`, `af_heart`, `am_michael`, `bm_george` and the rest (the first letter is the
+accent, `a` American and `b` British; the second is `f` or `m`). Blends are written as the server
+takes them: `af_bella(2)+af_sky(1)` for Kokoro-FastAPI, `af_sarah.4+af_nicole.6` for Kokoros.
+
+## The routes
+
+### `POST /v1/audio/speech`
+
+```json
+{"model": "kokoro", "input": "Rain had followed them from the coast.", "voice": "bm_george",
+ "speed": 1.0, "response_format": "pcm"}
+```
+
+- `input`: the text, Markdown or plain, at most `max_chars` characters. Required.
+- `voice`: a voice or a blend, Settings' when left out.
+- `speed`: 0.25 to 4, Settings' when left out.
+- `response_format`: `pcm` (the default) or `wav`. Others get 400.
+- `model` is ignored: there is one.
+
+The answer streams as it's made. `pcm` is raw 16-bit little-endian mono at 24 kHz
+(`Content-Type: audio/pcm`, `X-Sample-Rate: 24000`). `wav` is the same audio behind a WAV header
+whose sizes say "unknown" (`0xFFFFFFFF`), as a stream's must: browsers, mpv and ffplay play it as
+it comes.
+
+Nektar reads the text as a person would read it aloud: headings, list items and paragraphs as
+sentences; emphasis, links and inline code as their words; code blocks, math, tables' rules and
+pictures not at all. It cuts the text into pieces of a sentence or two (a long sentence at a
+comma) and has Kokoro make them in order, so the first audio comes after the first piece, not
+the whole text. The first piece is kept short: when the first sentence has a comma after at
+least four words, it ends there.
+
+Kokoro makes one piece at a time across everything being said, so two listeners can't double its
+share of the CPU: their texts take turns, a piece each. It keeps at most `ahead_seconds` of audio
+ahead of the listener, counting from when the first audio went out, as if they played it as it
+came: a long text isn't made all at once while it's only being listened to. Hanging up stops it.
+
+A refusal comes before any audio, as `{"error": {"message": "..."}}`: 400 for a request that
+can't be said (no `input`, too long, nothing to say once code and markup are left out, another
+format), 503 when Kokoro is off or doesn't start, and 502 when it refuses the first piece (an
+unknown voice, with Kokoro's own words). Kokoros refuses no voice: given one it doesn't have, it
+speaks in another. A piece that fails after the audio has begun ends the
+response early.
+
+### `GET /v1/audio/voices`
+
+Kokoro's voices, and the one a request without `voice` gets:
+
+```json
+{"voices": [{"id": "af_heart", "default": false}, {"id": "af_nicole", "default": true}],
+ "default": "af_nicole"}
+```
+
+OpenAI has no such route. `/v1/models` lists chat models only.
+
+Both routes are under `/v1/`, so they take an app's key from another machine, as the rest of
+the API does ([The API from another machine](running.md#the-api-from-another-machine)), and
+none on this one.

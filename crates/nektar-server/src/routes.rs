@@ -35,6 +35,12 @@ pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .route("/v1/chat/completions", post(chat).fallback(proxy))
         .route("/v1/models", get(models).fallback(proxy))
+        // Kokoro's, not a text runner's: before the catch-all
+        .route(
+            "/v1/audio/speech",
+            post(crate::speech::speak).layer(DefaultBodyLimit::max(crate::speech::MAX_BODY)),
+        )
+        .route("/v1/audio/voices", get(crate::speech::voices))
         .route("/v1/responses", post(responses).fallback(proxy))
         .route("/v1/{*rest}", any(proxy))
         .route("/api/ps", get(proxy)) // the model FLM has loaded
@@ -87,6 +93,12 @@ fn page_only(app: Arc<App>) -> Router<Arc<App>> {
         )
         .route("/remote", get(crate::remote::status))
         .route("/remote/settings", post(crate::remote::save))
+        .route("/kokoro/serve", get(crate::speech::serve_status))
+        .route(
+            "/kokoro/serve/settings",
+            post(crate::speech::save_serve_settings),
+        )
+        .route("/kokoro/serve/restart", post(crate::speech::restart_serve))
         .route("/llama/serve", get(llama::serve_status))
         .route("/llama/serve/settings", post(llama::save_serve_settings))
         .route("/llama/serve/restart", post(llama::restart_serve))

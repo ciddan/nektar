@@ -24,6 +24,17 @@
 //! context = 131072                   # the context of a model its list says nothing of
 //! pictures = true                    # whether such a model reads pictures
 //!
+//! [kokoro_server]
+//! start = true                       # start Kokoro with nektar
+//! command = "koko openai --ip 127.0.0.1 --port {port}"  # its command line; {port} and
+//!                                    # {threads} are filled in; absent: nektar starts none
+//! url = "http://127.0.0.1:8880"      # a Kokoro started elsewhere, which nektar leaves alone
+//! threads = 2                        # the CPU threads it may use (OMP_NUM_THREADS, {threads})
+//! voice = "af_nicole"                # the voice when a request names none
+//! speed = 1.2                        # the speed when a request gives none, 0.25 to 4
+//! ahead_seconds = 10                 # audio made ahead of the listener, at most
+//! max_chars = 20000                  # the longest text /v1/audio/speech takes
+//!
 //! [telemetry]
 //! enabled = true                     # send traces, logs and metrics; absent: nothing is sent
 //! address = "http://192.168.50.10"   # the stores' machine on the LAN: Tempo at :4318,
@@ -44,8 +55,8 @@
 //!
 //! Saving rewrites only the one table, so the file's other tables and comments stay.
 //!
-//! The llama-server command, and the extra arguments that could have a runner start programs or
-//! write somewhere, are set in the file alone: what the page saves leaves them as they are
+//! The llama-server and Kokoro commands, and the extra arguments that could have a runner start
+//! programs or write somewhere, are set in the file alone: what the page saves leaves them as they are
 //! (`config_only.rs`).
 
 use std::fs;
@@ -74,6 +85,17 @@ const LLAMA_KEYS: [&str; 10] = [
     "hand_over",
     "keep_cache",
     "keep_cache_from",
+];
+const KOKORO_TABLE: &str = "kokoro_server";
+const KOKORO_KEYS: [&str; 8] = [
+    "start",
+    "command",
+    "url",
+    "threads",
+    "voice",
+    "speed",
+    "ahead_seconds",
+    "max_chars",
 ];
 const TELEMETRY_TABLE: &str = "telemetry";
 const REMOTE_TABLE: &str = "remote_api";
@@ -424,6 +446,239 @@ pub fn write_llama(path: &Path, settings: &LlamaSettings) -> Result<(), String> 
                 (settings.keep_cache_from != KEEP_CACHE_FROM)
                     .then(|| value(i64::from(settings.keep_cache_from))),
             ),
+        ],
+    )
+}
+
+/// The voice when neither a request nor the settings name one (chosen 19 December 2026, from
+/// Phase 0's samples).
+pub const KOKORO_VOICE: &str = "af_nicole";
+/// The speed when neither a request nor the settings give one, chosen with the voice.
+pub const SPEECH_SPEED: f64 = 1.2;
+/// The speeds OpenAI's API takes, and Kokoro.
+pub const SPEEDS: std::ops::RangeInclusive<f64> = 0.25..=4.0;
+/// The CPU threads Kokoro may use: 2 by default, which cost Gemma about 11% of its writing
+/// speed on the workstation while Kokoro read without a break (Phase 0, December 2026).
+pub const KOKORO_THREADS: Bounded = Bounded {
+    default: 2,
+    min: 1,
+    max: 64,
+};
+/// How many seconds of a text's audio Kokoro makes ahead of the listener, at most.
+pub const SPEECH_AHEAD: Bounded = Bounded {
+    default: 10,
+    min: 2,
+    max: 600,
+};
+/// The longest text `/v1/audio/speech` takes, in characters.
+pub const SPEECH_MAX_CHARS: Bounded = Bounded {
+    default: 20_000,
+    min: 100,
+    max: 1_000_000,
+};
+
+/// The settings nektar starts Kokoro with, and speaks with.
+#[derive(Clone, Debug, PartialEq, Serialize, ts_rs::TS)]
+#[ts(rename = "KokoroServeSettings")]
+pub struct KokoroSettings {
+    /// start Kokoro with nektar
+    pub start: bool,
+    /// its command line, as a shell would split it, with `{port}` and `{threads}` filled in;
+    /// none: nektar starts none
+    pub command: Option<String>,
+    /// a Kokoro started elsewhere, which nektar uses and leaves alone; read at start
+    pub url: Option<String>,
+    /// the CPU threads it may use: `OMP_NUM_THREADS` in its environment, and `{threads}`
+    pub threads: u32,
+    /// the voice when a request names none; none: nektar's default
+    pub voice: Option<String>,
+    /// the speed when a request gives none: 1 is Kokoro's own pace
+    pub speed: f64,
+    /// how many seconds of a text's audio Kokoro makes ahead of the listener, at most
+    pub ahead_seconds: u32,
+    /// the longest text `/v1/audio/speech` takes, in characters
+    pub max_chars: u32,
+}
+
+impl Default for KokoroSettings {
+    fn default() -> Self {
+        Self {
+            start: true,
+            command: None,
+            url: None,
+            threads: KOKORO_THREADS.default,
+            voice: None,
+            speed: SPEECH_SPEED,
+            ahead_seconds: SPEECH_AHEAD.default,
+            max_chars: SPEECH_MAX_CHARS.default,
+        }
+    }
+}
+
+impl KokoroSettings {
+    /// The settings the page sent, checked, as [`ServeSettings::from_json`] reads them.
+    pub fn from_json(json: &Value) -> Result<Self, String> {
+        let fields = JsonFields::of(json)?;
+        let settings = Self {
+            start: fields.flag("start", true)?,
+            command: fields.text("command")?,
+            url: fields.text("url")?,
+            threads: fields.number("threads")?.unwrap_or(KOKORO_THREADS.default),
+            voice: fields.text("voice")?,
+            speed: fields.decimal("speed")?.unwrap_or(SPEECH_SPEED),
+            ahead_seconds: fields
+                .number("ahead_seconds")?
+                .unwrap_or(SPEECH_AHEAD.default),
+            max_chars: fields
+                .number("max_chars")?
+                .unwrap_or(SPEECH_MAX_CHARS.default),
+        };
+        settings.check()?;
+        Ok(settings)
+    }
+
+    /// Whether the settings make sense; if not, why not.
+    pub fn check(&self) -> Result<(), String> {
+        if let Some(url) = &self.url {
+            let parsed = url::Url::parse(url).map_err(|e| format!("{url:?} is not a URL: {e}"))?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return Err(format!("{url:?} is not an http:// or https:// address"));
+            }
+        }
+        for (value, bounds, what) in [
+            (self.threads, KOKORO_THREADS, "Kokoro's threads"),
+            (self.ahead_seconds, SPEECH_AHEAD, "The audio made ahead"),
+            (self.max_chars, SPEECH_MAX_CHARS, "The longest text"),
+        ] {
+            if !(bounds.min..=bounds.max).contains(&value) {
+                return Err(format!(
+                    "{what} must be between {} and {}.",
+                    bounds.min, bounds.max
+                ));
+            }
+        }
+        if !SPEEDS.contains(&self.speed) {
+            return Err(format!(
+                "The speed must be between {} and {}.",
+                SPEEDS.start(),
+                SPEEDS.end()
+            ));
+        }
+        if let Some(voice) = &self.voice {
+            check_voice(voice)?;
+        }
+        self.command_words()?;
+        Ok(())
+    }
+
+    /// The voice when a request names none.
+    pub fn voice(&self) -> &str {
+        self.voice.as_deref().unwrap_or(KOKORO_VOICE)
+    }
+
+    /// The command line's words, as a shell would split it; empty when there is none.
+    fn command_words(&self) -> Result<Vec<String>, String> {
+        let Some(command) = &self.command else {
+            return Ok(Vec::new());
+        };
+        let words = shell_words::split(command)
+            .map_err(|_| "Kokoro's command has an unclosed quote.".to_owned())?;
+        if words.is_empty() {
+            return Err("Kokoro's command is empty.".into());
+        }
+        if !words.iter().any(|word| word.contains("{port}")) {
+            return Err(
+                "Kokoro's command must say where it answers with {port}: Nektar picks the port."
+                    .into(),
+            );
+        }
+        Ok(words)
+    }
+
+    /// The program and its arguments, with the port and the thread count filled in; None when
+    /// there is no command.
+    pub fn command_line(&self, port: u16) -> Option<(String, Vec<String>)> {
+        let words = self.command_words().ok()?;
+        let mut words = words.into_iter().map(|word| {
+            word.replace("{port}", &port.to_string())
+                .replace("{threads}", &self.threads.to_string())
+        });
+        let program = words.next()?;
+        Some((program, words.collect()))
+    }
+
+    /// The program the command runs, as written.
+    pub fn program(&self) -> Option<String> {
+        self.command_words().ok()?.into_iter().next()
+    }
+}
+
+/// Whether `voice` could name a voice or a blend of them, in either server's way of writing
+/// one: `af_heart`, `af_bella(2)+af_sky(1)`, `af_sarah.4+af_nicole.6`.
+pub fn check_voice(voice: &str) -> Result<(), String> {
+    let fits = !voice.is_empty()
+        && voice.len() <= 200
+        && voice
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+' | '(' | ')' | '.'));
+    if fits {
+        Ok(())
+    } else {
+        Err(format!(
+            "{voice:?} isn't a voice: letters, digits and _ - + ( ) . only, as in af_heart or \
+             af_bella(2)+af_sky(1)."
+        ))
+    }
+}
+
+/// Kokoro's settings in the config file at `path`; the defaults while there are none.
+pub fn read_kokoro(path: &Path) -> Result<KokoroSettings, String> {
+    let settings = read_table(path, KOKORO_TABLE, |fields| {
+        Ok(KokoroSettings {
+            start: fields.flag("start", true)?,
+            command: fields.text("command")?,
+            url: fields.text("url")?,
+            threads: fields.number("threads")?.unwrap_or(KOKORO_THREADS.default),
+            voice: fields.text("voice")?,
+            speed: fields.decimal("speed")?.unwrap_or(SPEECH_SPEED),
+            ahead_seconds: fields
+                .number("ahead_seconds")?
+                .unwrap_or(SPEECH_AHEAD.default),
+            max_chars: fields
+                .number("max_chars")?
+                .unwrap_or(SPEECH_MAX_CHARS.default),
+        })
+    })?
+    .unwrap_or_default();
+    settings
+        .check()
+        .map_err(|why| format!("{}: {why}", path.display()))?;
+    Ok(settings)
+}
+
+/// Saves Kokoro's settings in the config file at `path`, leaving the rest as it is.
+pub fn write_kokoro(path: &Path, settings: &KokoroSettings) -> Result<(), String> {
+    let number = |n: u32, bounds: Bounded| (n != bounds.default).then(|| value(i64::from(n)));
+    write_table(
+        path,
+        KOKORO_TABLE,
+        &KOKORO_KEYS,
+        vec![
+            // started unless it says not to
+            ("start", (!settings.start).then(|| value(false))),
+            ("command", settings.command.as_deref().map(value)),
+            ("url", settings.url.as_deref().map(value)),
+            ("threads", number(settings.threads, KOKORO_THREADS)),
+            ("voice", settings.voice.as_deref().map(value)),
+            (
+                "speed",
+                (settings.speed != SPEECH_SPEED).then(|| value(settings.speed)),
+            ),
+            (
+                "ahead_seconds",
+                number(settings.ahead_seconds, SPEECH_AHEAD),
+            ),
+            ("max_chars", number(settings.max_chars, SPEECH_MAX_CHARS)),
         ],
     )
 }
@@ -808,6 +1063,16 @@ impl<'a> JsonFields<'a> {
                 .ok_or_else(|| format!("{key} must be a whole number")),
         }
     }
+
+    fn decimal(&self, key: &str) -> Result<Option<f64>, String> {
+        match self.0.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(number) => number
+                .as_f64()
+                .map(Some)
+                .ok_or_else(|| format!("{key} must be a number")),
+        }
+    }
 }
 
 /// A list's items trimmed, without empty ones or one twice.
@@ -872,6 +1137,18 @@ impl TomlFields<'_> {
                 .and_then(|n| u32::try_from(n).ok())
                 .map(Some)
                 .ok_or_else(|| self.wrong(key, "a whole number")),
+        }
+    }
+
+    /// A number, written with a decimal point or without (`speed = 1` is 1.0).
+    fn decimal(&self, key: &str) -> Result<Option<f64>, String> {
+        match self.table.get(key) {
+            None => Ok(None),
+            Some(item) => item
+                .as_float()
+                .or_else(|| item.as_integer().map(|n| n as f64))
+                .map(Some)
+                .ok_or_else(|| self.wrong(key, "a number")),
         }
     }
 }
@@ -951,6 +1228,75 @@ fn read_document(path: &Path) -> Result<Option<DocumentMut>, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn kokoro_s_settings_go_to_their_table_and_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "# mine\n[llama_server]\nstart = false\n").unwrap();
+        assert_eq!(read_kokoro(&path).unwrap(), KokoroSettings::default());
+        let settings = KokoroSettings {
+            start: false,
+            command: Some("koko openai --ip 127.0.0.1 --port {port}".into()),
+            url: None,
+            threads: 3,
+            voice: Some("am_michael(2)+bm_george(1)".into()),
+            speed: 0.9,
+            ahead_seconds: 10,
+            max_chars: 5000,
+        };
+        write_kokoro(&path, &settings).unwrap();
+        assert_eq!(read_kokoro(&path).unwrap(), settings);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("speed = 0.9"), "{text}");
+        assert!(
+            text.starts_with("# mine\n[llama_server]\nstart = false\n"),
+            "{text}"
+        );
+        // defaults aren't written
+        assert!(!text.contains("ahead"), "{text}");
+        write_kokoro(&path, &KokoroSettings::default()).unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("speed"));
+        // a speed written without a decimal point is read all the same
+        fs::write(&path, "[kokoro_server]\nspeed = 2\n").unwrap();
+        assert!((read_kokoro(&path).unwrap().speed - 2.0).abs() < f64::EPSILON);
+        assert_eq!(
+            settings.command_line(4321),
+            Some((
+                "koko".to_owned(),
+                ["openai", "--ip", "127.0.0.1", "--port", "4321"]
+                    .map(str::to_owned)
+                    .into()
+            ))
+        );
+    }
+
+    #[test]
+    fn kokoro_s_settings_are_checked() {
+        let bad = [
+            json!({"threads": 0}),
+            json!({"ahead_seconds": 1}),
+            json!({"speed": 0.1}),
+            json!({"speed": 4.5}),
+            json!({"speed": "fast"}),
+            json!({"max_chars": 10}),
+            json!({"url": "ftp://x"}),
+            json!({"voice": "af heart; rm"}),
+            json!({"command": "koko openai --port 8880"}),
+            json!({"command": "koko 'open"}),
+        ];
+        for json in bad {
+            assert!(KokoroSettings::from_json(&json).is_err(), "{json}");
+        }
+        let good = KokoroSettings::from_json(&json!({
+            "command": "podman run --rm -p 127.0.0.1:{port}:8880 -e OMP_NUM_THREADS kokoro",
+            "voice": "af_sarah.4+af_nicole.6",
+        }))
+        .unwrap();
+        assert_eq!(good.voice(), "af_sarah.4+af_nicole.6");
+        assert_eq!(KokoroSettings::default().voice(), KOKORO_VOICE);
+        assert!((good.speed - SPEECH_SPEED).abs() < f64::EPSILON);
+    }
 
     fn settings() -> ServeSettings {
         ServeSettings {

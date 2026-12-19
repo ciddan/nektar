@@ -5,6 +5,8 @@ import { followEvents, getJson, postJson, request, type Follower } from './http'
 import type {
   ContextUse,
   Health,
+  KokoroServeSettings,
+  KokoroServeStatus,
   LlamaPull,
   LlamaServeSettings,
   LlamaServeStatus,
@@ -25,6 +27,8 @@ import type {
  * back to the page. */
 export type {
   Health,
+  KokoroServeSettings,
+  KokoroServeStatus,
   LlamaPull,
   LlamaServeSettings,
   LlamaServeStatus,
@@ -380,6 +384,31 @@ export const saveLlamaServeSettings = (settings: LlamaServeSettings) =>
   postJson<LlamaServeStatus>('/llama/serve/settings', settings)
 
 export const restartLlamaServe = () => postJson<LlamaServeStatus>('/llama/serve/restart', {})
+
+export const kokoroServeStatus = () => getJson<KokoroServeStatus>('/kokoro/serve')
+
+export const saveKokoroServeSettings = (settings: KokoroServeSettings) =>
+  postJson<KokoroServeStatus>('/kokoro/serve/settings', settings)
+
+export const restartKokoroServe = () => postJson<KokoroServeStatus>('/kokoro/serve/restart', {})
+
+/** Kokoro's voices, and the one a request without a voice gets. */
+export interface Voices {
+  voices: { id: string; default: boolean }[]
+  default: string
+}
+
+export const speechVoices = () => getJson<Voices>('/v1/audio/voices')
+
+/** `text` said in `voice` at `speed`, as a WAV file. */
+export const speak = async (text: string, voice: string, speed: number): Promise<Blob> =>
+  (
+    await request('/v1/audio/speech', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ input: text, voice, speed, response_format: 'wav' }),
+    })
+  ).blob()
 
 export const remoteStatus = () => getJson<RemoteStatus>('/remote')
 

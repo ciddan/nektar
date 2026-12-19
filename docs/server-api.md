@@ -71,6 +71,10 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   don't take the command, or an extra argument that could run a program or name a place to
   write: those are the config file's ([llama-cpp.md](llama-cpp.md#what-only-the-config-file-sets)),
   and a restart reads it again.
+- `/kokoro/serve`, `/kokoro/serve/settings` and `/kokoro/serve/restart` are Settings → Speech's,
+  for the page only, like `/llama/serve`'s; the settings don't take the command. The speech
+  itself, `/v1/audio/speech` and `/v1/audio/voices`, is Nektar's own, not a runner's: see
+  [Speech](speech.md).
 - `/remote` and `/remote/settings` are the Remote API card's, for the page only: the settings,
   whether there is a key (never the key), and whether the API answers.
 - `GET /store/skills/{id}/export` answers a skill and its files as a zip file

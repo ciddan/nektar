@@ -14,6 +14,8 @@
   import GeneralCard from '../lib/GeneralCard.svelte'
   import Icon from '../lib/Icon.svelte'
   import LlamaServeCard from '../lib/LlamaServeCard.svelte'
+  import KokoroServeCard from '../lib/KokoroServeCard.svelte'
+  import { loadKokoroServe } from '../lib/kokoro-serve.svelte'
   import { loadLlamaServe } from '../lib/llama-serve.svelte'
   import ModelCard from '../lib/ModelCard.svelte'
   import RemoteApiCard from '../lib/RemoteApiCard.svelte'
@@ -59,6 +61,7 @@
   onMount(() => {
     void loadServe()
     void loadLlamaServe()
+    void loadKokoroServe()
     void loadRemote()
     void loadSampling()
     void loadWebProviders()
@@ -155,6 +158,8 @@
         <FlmServeCard />
       {:else if open.id === 'llama-serve'}
         <LlamaServeCard />
+      {:else if open.id === 'speech'}
+        <KokoroServeCard />
       {:else if open.id === 'comfyui'}
         <ComfyCard />
       {:else if open.id === 'apps'}

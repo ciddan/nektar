@@ -1,7 +1,8 @@
 # Routes for other apps
 
 Nektar keeps a few routes steady for other programs, such as
-[Loom](https://github.com/ciddan/loom-game-engine): besides `/v1/` for text, the ones under
+[Loom](https://github.com/ciddan/loom-game-engine): besides `/v1/` for text and
+`/v1/audio/speech` and `/v1/audio/voices` for speech ([Speech](speech.md)), the ones under
 `/apps` described here. Their version goes up when one of them changes in a way an app would
 notice, and Nektar's tests pin each of them.
 
@@ -35,11 +36,12 @@ isn't there, 409 when ComfyUI's address isn't set, 502 when ComfyUI refuses the 
 
 ## The version
 
-`GET /apps` answers `{"version": 4, "app": "Loom"}`: the version, and the name of the app whose
+`GET /apps` answers `{"version": 5, "app": "Loom"}`: the version, and the name of the app whose
 key the request brought, which also tells an app its key works. An app checks it before anything
 else, and says which version it needs when it gets another.
 
-Version 4 (December 2026) gives each workflow the base models its LoRAs are for. Version 3
+Version 5 (December 2026) adds speech: `POST /v1/audio/speech` and `GET /v1/audio/voices`,
+described in [Speech](speech.md). Version 4 (December 2026) gives each workflow the base models its LoRAs are for. Version 3
 (December 2026) adds the LoRA list and pictures an app sends for a workflow's picture
 slot. Version 2 asked every request for an app's key, and showed an app only the skills offered
 to it. Version 1 asked for none.

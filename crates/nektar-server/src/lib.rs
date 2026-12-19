@@ -27,6 +27,7 @@ mod gpu;
 mod guards;
 mod hf;
 mod json;
+mod kokoro_serve;
 mod library;
 mod llama;
 mod llama_models;
@@ -57,6 +58,7 @@ mod sampling;
 mod sandbox;
 mod scratch;
 mod serve_settings;
+mod speech;
 mod store;
 mod store_images;
 mod store_routes;
@@ -94,6 +96,9 @@ pub struct Config {
     /// llama.cpp's `llama-server` started elsewhere, a router or a plain server; none: the one
     /// nektar starts, or the one the config file names, or FLM only
     pub llama_url: Option<String>,
+    /// Kokoro, the speech model's server, started elsewhere; none: the one nektar starts, if
+    /// any
+    pub kokoro_url: Option<String>,
     /// FLM catalogs (`model_list.json`); a later one overrides an earlier one
     pub model_lists: Vec<PathBuf>,
     /// where FLM keeps model folders
@@ -118,6 +123,8 @@ pub struct Config {
     pub start_flm: bool,
     /// start llama.cpp's `llama-server`, as the settings say (the desktop app does)
     pub start_llama: bool,
+    /// start Kokoro, as the settings say (the desktop app does)
+    pub start_kokoro: bool,
     /// nektar's config file, with the settings flm serve starts with; none: the settings last
     /// only while nektar runs
     pub config_file: Option<PathBuf>,
@@ -125,6 +132,8 @@ pub struct Config {
     pub flm_log: PathBuf,
     /// where the output of a llama-server nektar starts goes
     pub llama_log: PathBuf,
+    /// where the output of a Kokoro nektar starts goes
+    pub kokoro_log: PathBuf,
     /// nektar's registry of llama.cpp's models, a folder per model, when the settings name no
     /// other
     pub llama_store: PathBuf,
@@ -182,6 +191,8 @@ impl Config {
     /// - `NEKTAR_PORT` (8790), `NEKTAR_BACKEND` (FLM's address), `NEKTAR_API_KEY`
     /// - `NEKTAR_LISTEN`, the address to serve on (127.0.0.1): `0.0.0.0` for every interface
     /// - `NEKTAR_LLAMA_URL`, llama.cpp's `llama-server` (none)
+    /// - `NEKTAR_KOKORO_URL`, Kokoro's server, for speech (none); the log of one nektar starts
+    ///   goes to `$XDG_STATE_HOME/nektar/kokoro.log`
     /// - `NEKTAR_FLM_BIN` (`flm`), `FLM_CONFIG_PATH` and `FLM_MODEL_PATH`, as FLM reads them
     /// - `NEKTAR_DATA`, Nektar's data folder: the page's database, its pictures, and llama.cpp's
     ///   models. The installed app's is `$XDG_DATA_HOME/nektar`; a debug build's is `.dev-data` in
@@ -261,6 +272,7 @@ impl Config {
             listen,
             flm_url: var("NEKTAR_BACKEND").unwrap_or_else(|| DEFAULT_FLM_URL.to_owned()),
             llama_url: var("NEKTAR_LLAMA_URL"),
+            kokoro_url: var("NEKTAR_KOKORO_URL"),
             model_lists,
             models_dirs,
             flm_bin: var("NEKTAR_FLM_BIN").unwrap_or_else(|| "flm".to_owned()),
@@ -276,11 +288,13 @@ impl Config {
             ),
             start_flm: false,
             start_llama: false,
+            start_kokoro: false,
             config_file: var("NEKTAR_CONFIG").map(PathBuf::from).or_else(|| {
                 xdg_dir("XDG_CONFIG_HOME", ".config").map(|dir| dir.join("nektar/config.toml"))
             }),
             flm_log: state_dir.join("flm-serve.log"),
             llama_log: state_dir.join("llama-server.log"),
+            kokoro_log: state_dir.join("kokoro.log"),
             llama_store: var("NEKTAR_LLAMA_MODELS").map_or(models_dir, PathBuf::from),
             llama_presets: state_dir.join("llama-models.ini"),
             drm_dir: var("NEKTAR_DRM_DIR").map_or_else(|| "/sys/class/drm".into(), PathBuf::from),
@@ -432,6 +446,10 @@ pub struct App {
     hf_pulls: hf::HfPulls,
     flm_serve: flm_serve::FlmServe,
     llama_serve: llama_serve::LlamaServe,
+    /// Kokoro, which speaks
+    kokoro_serve: kokoro_serve::KokoroServe,
+    /// the texts being spoken, one piece at a time
+    speech: speech::Speech,
     /// llama.cpp's models, as nektar registered them
     llama_models: llama_models::LlamaModels,
     /// the reasoning levels found of llama.cpp's models
@@ -587,6 +605,7 @@ impl Running {
             self.app.hf_pulls.wait_idle(Duration::from_secs(5)),
             self.app.flm_serve.stop(),
             self.app.llama_serve.stop(),
+            self.app.kokoro_serve.stop(),
             // the answers going on end here: their containers go with them
             self.app.sandbox.shut_down(),
         );
@@ -599,6 +618,7 @@ impl Drop for Running {
         self.app.hf_pulls.close();
         self.app.flm_serve.stop_now();
         self.app.llama_serve.stop_now();
+        self.app.kokoro_serve.stop_now();
         self.task.abort();
     }
 }
@@ -688,6 +708,13 @@ pub async fn start(config: Config) -> io::Result<Running> {
         ),
         llama_caps: reasoning::LlamaCaps::new(&config.data_dir),
         llama_serve,
+        kokoro_serve: kokoro_serve::KokoroServe::new(
+            config.start_kokoro,
+            config.kokoro_url.clone(),
+            config.config_file.clone(),
+            config.kokoro_log.clone(),
+        ),
+        speech: speech::Speech::default(),
         flm_usage: system::FlmUsage::default(),
         session_token: new_session_token(),
         store,
@@ -761,6 +788,8 @@ fn start_at_launch(app: &Arc<App>) {
             .start_at_launch(&starting.llama_models)
             .await;
     });
+    let starting = app.clone();
+    tokio::spawn(async move { starting.kokoro_serve.start_at_launch().await });
 }
 
 fn new_session_token() -> String {
