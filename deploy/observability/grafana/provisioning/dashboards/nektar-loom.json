@@ -1761,7 +1761,7 @@
             "uid": "victoria-metrics"
           },
           "expr": "sum(increase(nektar_picture_run_duration_seconds_count{service_name=~\"$service\", nektar_app=~\"$app\", nektar_outcome!=\"done\"}[$__range])) or vector(0)",
-          "legendFormat": "Nektar runs",
+          "legendFormat": "Nektar runs failed",
           "instant": true,
           "range": false
         },
@@ -1772,7 +1772,7 @@
             "uid": "victoria-metrics"
           },
           "expr": "sum(increase(loom_pictures_total{service_name=~\"$service\", outcome!=\"done\"}[$__range])) or vector(0)",
-          "legendFormat": "Loom pictures",
+          "legendFormat": "Loom pictures failed",
           "instant": true,
           "range": false
         }
