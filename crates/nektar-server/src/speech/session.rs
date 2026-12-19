@@ -226,9 +226,13 @@ impl Feed {
         let Ok(event) = serde_json::from_slice::<Value>(data) else {
             return;
         };
-        let Some(content) = event["choices"][0]["delta"]["content"].as_str() else {
-            return;
-        };
+        if let Some(content) = event["choices"][0]["delta"]["content"].as_str() {
+            self.say(content);
+        }
+    }
+
+    /// Reads more of the reply's text, as the model wrote it.
+    pub fn say(&mut self, content: &str) {
         let said = self.without_thinking(content);
         if said.is_empty() {
             return;

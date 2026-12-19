@@ -78,14 +78,14 @@ What Nektar does in a request, or starts from one, has spans under it:
 | `picture run`: an app's run of a workflow, which runs on after its request; with `prepare`, `queued`, `running` and `collect pictures` | `nektar.run.id`, `nektar.app`, `nektar.workflow`, `comfy.prompt_id`, `nektar.outcome` |
 | `gpu handover`: ComfyUI's `POST /gpu/free`; with `wait for replies` and `free model` | `comfy.prompt_id` |
 | `speech <voice>`: Kokoro making one piece of a text; never the text | `nektar.voice`, `nektar.characters`, `nektar.audio_s`, `nektar.outcome` |
-| `speech session`: a chat reply spoken as it's written, which goes on after its request has answered; the pieces' spans are under it | `nektar.voice`, `nektar.sentences`, `nektar.characters`, `nektar.audio_s`, `nektar.outcome` (`done`, `stopped`, `failed`) |
+| `speech session`: a chat reply, or a turn's in a chat that reads aloud, spoken as it's written, which goes on after its request has answered; the pieces' spans are under it | `nektar.voice`, `nektar.sentences`, `nektar.characters`, `nektar.audio_s`, `nektar.outcome` (`done`, `stopped`, `failed`) |
 | `sandbox run` | `nektar.language`, `nektar.fresh`, `process.exit.code`, `nektar.limit` (`time`, `memory`, `room`), `nektar.outcome` |
 | `clone`, `install packages` | `server.address` (the host only), `nektar.installer`, `nektar.packages`, `nektar.size`, `nektar.outcome` |
 | `GET`, `POST`, ...: Nektar's own call to a runner, ComfyUI, Hugging Face, a search engine or a page | `server.address` (the host only), `http.response.status_code` |
 
 A message sent from the chat's queue runs after the request that queued it has answered: its
 turn begins a trace of its own, linked to that request's span. So does a spoken reply's
-`speech session`, linked to the chat request's span.
+`speech session`, linked to the span of the chat request or turn whose reply it reads.
 
 Nektar's calls to addresses on this machine or its network (loopback, private and Tailscale
 addresses, `localhost`) carry a `traceparent` header, so a runner that traces joins the trace.

@@ -83,6 +83,22 @@ Voices are Kokoro's: `af_nicole`, `af_heart`, `am_michael`, `bm_george` and the 
 accent, `a` American and `b` British; the second is `f` or `m`). Blends are written as the server
 takes them: `af_bella(2)+af_sky(1)` for Kokoro-FastAPI, `af_sarah.4+af_nicole.6` for Kokoros.
 
+## Reading aloud in Nektar's page
+
+Where speech is set up, Kokoro started by Nektar or elsewhere, each reply has a speaker button
+beside its copy button. It reads the reply's answer aloud in Settings' voice and speed, without
+its reasoning or work, through `POST /v1/audio/speech`; clicking it again stops it, and hangs up
+Kokoro. One reply is read at a time: reading another stops the one before.
+
+**Read replies aloud** in the message box's + menu reads a chat's replies as they're written, as
+`speak` does below. It's kept with the chat, so the chat's queued messages are read too, and a
+page that opens the chat later finds it on. A reply's speaker button stops its reading. When
+Kokoro has stopped, the reply says why under it and is written as without it.
+
+The page plays the audio as it comes: raw PCM, put into Web Audio parts back to back, reading no
+more while ten seconds wait to be played. A page that opens a reply's audio when another page
+already has gets nothing: it's heard where the reply was sent from.
+
 ## The routes
 
 ### `POST /v1/audio/speech`
@@ -166,6 +182,10 @@ next request needn't wait for the voice.
   reply's start is dropped (404).
 - Hanging up the audio stops Kokoro, as for `POST /v1/audio/speech`.
 - A piece Kokoro fails ends the audio early.
+
+A turn in Nektar's page is read the same way when its chat reads aloud: the turn's events say
+`{"type": "speech", "id": "sp_..."}` after its start, or `{"type": "speech", "error": "..."}`,
+and the page plays the session. The page's session has no app's key: it's any keyless caller's.
 
 ### `GET /v1/audio/voices`
 

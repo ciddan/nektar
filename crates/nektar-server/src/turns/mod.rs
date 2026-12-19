@@ -408,6 +408,8 @@ struct Stored {
     /// the level the conversation asks its model to reason at, before it's clamped to what the
     /// model can do
     reasoning: Effort,
+    /// the conversation's replies are read aloud as they're written
+    speak: bool,
 }
 
 /// Starts a turn: what it begins with is saved, and the reply (or the summary) is written by a
@@ -534,6 +536,13 @@ async fn reply_setup(
         summarize,
         sandboxed,
         image_runs: stored.image_runs,
+        speak: stored.speak.then(|| {
+            let kokoro = app.kokoro_serve.settings();
+            crate::speech::Voice {
+                name: kokoro.voice().to_owned(),
+                speed: kokoro.speed,
+            }
+        }),
     }
 }
 
@@ -576,12 +585,14 @@ fn stored_for(
     stored_from(store, branch, reply, &chat, chosen)
 }
 
-/// What a turn takes of its conversation as the store or the page has it: its prompt and its
-/// reasoning level.
+/// What a turn takes of its conversation as the store or the page has it: its prompt, its
+/// reasoning level, and whether its replies are read aloud.
 pub(super) struct Chat {
     id: String,
     prompt_id: Option<String>,
     reasoning: Option<Effort>,
+    /// none: as the store has it
+    speak: Option<bool>,
 }
 
 impl Chat {
@@ -590,6 +601,7 @@ impl Chat {
             id: conversation.id.clone(),
             prompt_id: conversation.prompt_id.clone(),
             reasoning: conversation.reasoning,
+            speak: conversation.speak,
         }
     }
 }
@@ -608,6 +620,10 @@ fn stored_from(
     let (title, project) = store.conversation_place(&chat.id)?;
     let settings = store.settings()?;
     let reasoning = chat_level(chat.reasoning, &settings);
+    let speak = match chat.speak {
+        Some(speak) => speak,
+        None => store.speaks(&chat.id)?,
+    };
     // Settings' skills turned off: those that come with Nektar, which can't be deleted
     let off: Vec<&str> = settings
         .get("skillsOff")
@@ -657,6 +673,7 @@ fn stored_from(
         code_limits,
         image_runs,
         reasoning,
+        speak,
     })
 }
 

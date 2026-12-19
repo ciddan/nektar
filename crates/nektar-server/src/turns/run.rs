@@ -94,38 +94,16 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         summarize,
         sandboxed,
         image_runs,
+        speak,
     } = setup;
     let mut stop = turn.stop.subscribe();
     // a reply going on suggests again once it's done
     reply.body.remove("suggestions");
     turn.emit(TurnEvent::Start { reply: &reply });
-    let mut reply = Reply::new(app.clone(), turn.clone(), conversation, reply);
+    let speech = speak.and_then(|voice| read_aloud(&app, &turn, voice));
+    let mut reply = Reply::new(app.clone(), turn.clone(), conversation, reply, speech);
 
-    // Too full a context leaves the reply no room: the older messages are summarized first,
-    // unless Settings turned that off.
-    if let Some(size) = summarize.size.filter(|_| summarize.auto) {
-        let end = branch.len();
-        let used = tokens_used(&branch, end, &summarize.prompt, summarize.pictures) as f64;
-        let cut = (used > COMPACT_AT * size as f64)
-            .then(|| cut_for(&branch, end, size, false, summarize.pictures))
-            .flatten();
-        if let Some(cut) = cut {
-            let summary =
-                summary::write_summary(&app, &turn, &mut stop, &branch, cut, &summarize, size);
-            match summary.await {
-                Ok(summary) => {
-                    let message = &mut branch[cut];
-                    summary::keep_summary(&app, &turn, &reply.conversation, message, &summary)
-                        .await;
-                }
-                Err(Stopped::ByUser) => {}
-                Err(Stopped::Failed(why)) => reply.set(
-                    "error",
-                    json!(format!("Couldn't summarize the earlier messages: {why}")),
-                ),
-            }
-        }
-    }
+    compact_first(&app, &turn, &mut stop, &mut branch, &summarize, &mut reply).await;
 
     let asked = Asked {
         kind,
@@ -737,6 +715,11 @@ async fn finish(
     request: &Request,
     reasoning: Option<Value>,
 ) {
+    // a reply written whole is read to its end; one stopped or failed, no further
+    match (&outcome, reply.speech.take()) {
+        (Ok(_), Some(speech)) => speech.end(),
+        (_, speech) => drop(speech),
+    }
     let finish = match outcome {
         Ok(Ended::Done) => written.last.finish.clone(),
         // the page says what to do: summarize, or start a new chat
@@ -864,6 +847,68 @@ pub struct Setup {
     pub sandboxed: Option<Sandboxed>,
     /// Settings' "Workflow runs in one answer"
     pub image_runs: usize,
+    /// the voice the reply is read aloud in, as it's written, when its conversation asks
+    pub speak: Option<crate::speech::Voice>,
+}
+
+/// Too full a context leaves the reply no room: the older messages are summarized first, unless
+/// Settings turned that off.
+async fn compact_first(
+    app: &Arc<App>,
+    turn: &Turn,
+    stop: &mut watch::Receiver<bool>,
+    branch: &mut [Message],
+    summarize: &summary::Summarize,
+    reply: &mut Reply,
+) {
+    let Some(size) = summarize.size.filter(|_| summarize.auto) else {
+        return;
+    };
+    let end = branch.len();
+    let used = tokens_used(branch, end, &summarize.prompt, summarize.pictures) as f64;
+    let cut = (used > COMPACT_AT * size as f64)
+        .then(|| cut_for(branch, end, size, false, summarize.pictures))
+        .flatten();
+    let Some(cut) = cut else {
+        return;
+    };
+    match summary::write_summary(app, turn, stop, branch, cut, summarize, size).await {
+        Ok(summary) => {
+            let message = &mut branch[cut];
+            summary::keep_summary(app, turn, &reply.conversation, message, &summary).await;
+        }
+        Err(Stopped::ByUser) => {}
+        Err(Stopped::Failed(why)) => reply.set(
+            "error",
+            json!(format!("Couldn't summarize the earlier messages: {why}")),
+        ),
+    }
+}
+
+/// Opens the speech session the reply is read into as it's written, and tells the page where its
+/// audio is; or, when Kokoro is off or has stopped, why there is none.
+fn read_aloud(
+    app: &Arc<App>,
+    turn: &Turn,
+    voice: crate::speech::Voice,
+) -> Option<crate::speech::Feed> {
+    // a page's own session: it has no app's key
+    match crate::speech::begin(app, voice, None) {
+        Ok((id, feed)) => {
+            turn.emit(TurnEvent::Speech {
+                id: Some(&id),
+                error: None,
+            });
+            Some(feed)
+        }
+        Err(why) => {
+            turn.emit(TurnEvent::Speech {
+                id: None,
+                error: Some(&why),
+            });
+            None
+        }
+    }
 }
 
 /// What one round of the reply streamed.

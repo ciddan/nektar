@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
+  import { loadKokoroServe } from './lib/kokoro-serve.svelte'
   import { chat } from './lib/chat.svelte'
   import { noteViewed } from './lib/chat-switch.svelte'
   import ChatSwitcher from './lib/ChatSwitcher.svelte'
@@ -86,6 +87,7 @@
   onMount(() => {
     refresh()
     void loadServe() // the app may be starting flm serve
+    void loadKokoroServe() // whether replies can be read aloud
     void resumePull()
     // every 8 s, but not while a reply streams: FLM serves one request at a time
     const timer = setInterval(() => {

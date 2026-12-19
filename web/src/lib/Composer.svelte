@@ -18,7 +18,7 @@
   import { answeringHere, chat, stop, submit } from './chat.svelte'
   import { clickElsewhere } from './click-elsewhere'
   import ComposerPickers from './ComposerPickers.svelte'
-  import { chatLevel, chooseReasoning, store } from './convs.svelte'
+  import { chatLevel, chatSpeaks, chooseReasoning, chooseSpeak, store } from './convs.svelte'
   import { inApp, onDroppedFiles, pastedFiles, pastesFileAddresses } from './desktop'
   import { composer, draftKey, openDraft, saveDraftNow } from './drafts.svelte'
   import { NO_RUNNER, chosen, engine, readsImages, refresh } from './engine.svelte'
@@ -28,7 +28,9 @@
   import { levelChoices } from './reasoning'
   import ReasoningPicker from './ReasoningPicker.svelte'
   import { enqueue } from './queue.svelte'
+  import { speechSetUp } from './kokoro-serve.svelte'
   import { codeOn } from './sandbox.svelte'
+  import { stopSpeaking, unlock } from './speech-player.svelte'
   import { settings } from './settings.svelte'
   import { findSkill, usableSkills } from './skills.svelte'
 
@@ -181,6 +183,15 @@
     settings.web = !settings.web
   }
 
+  /** Has this chat's replies read aloud as they're written, or not. The click lets the page play
+   * audio later, when a reply comes. */
+  function toggleSpeak() {
+    const on = !chatSpeaks()
+    if (on) unlock()
+    else stopSpeaking()
+    chooseSpeak(on)
+  }
+
   /** The skill for the next message, or none when it was the one chosen. */
   function toggleSkill(id: string) {
     draft.skill = draft.skill === id ? null : id
@@ -274,6 +285,11 @@
           {#if engine.webOk}
             <button onclick={toggleWeb}>
               <Icon name="search" size="sm" />Web search<small>{settings.web ? 'On' : 'Off'}</small>
+            </button>
+          {/if}
+          {#if speechSetUp()}
+            <button onclick={toggleSpeak}>
+              <Icon name="speaker" size="sm" />Read replies aloud<small>{chatSpeaks() ? 'On' : 'Off'}</small>
             </button>
           {/if}
           {#if levelChoices(chosen()?.reasoning).length || chosen()?.reasoning?.kind === 'always'}

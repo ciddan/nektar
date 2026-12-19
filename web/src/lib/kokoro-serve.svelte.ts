@@ -27,6 +27,14 @@ export function kokoroText(): string {
 export const kokoroAnswers = (): boolean =>
   kokoroServe.status?.state === 'running' || kokoroServe.status?.state === 'external'
 
+/** Whether Nektar can read aloud: Kokoro is set up, started elsewhere or with a command to start
+ * it. One that has stopped says why when asked. */
+export const speechSetUp = (): boolean => {
+  const kokoro = kokoroServe.status
+  if (!kokoro) return false
+  return kokoro.state === 'external' || (kokoro.available && !!kokoro.settings.command)
+}
+
 /** The voice when neither a request nor the settings name one, as the server has it. */
 export const DEFAULT_VOICE = 'af_nicole'
 

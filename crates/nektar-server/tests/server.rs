@@ -16124,3 +16124,94 @@ async fn hanging_up_a_reply_s_audio_stops_its_making() {
     assert!(made < RECITAL_PIECES.len(), "{made}");
     nektar.server.shutdown().await;
 }
+
+// ---- speech: a chat whose replies are read aloud
+
+/// Starts a turn in `conversation`, whose entry has `fields` besides its own, and follows it.
+async fn spoken_turn(nektar: &Nektar, conversation: &str, fields: Value, q: &str) -> Vec<Value> {
+    let mut start = turn_request(
+        conversation,
+        question(q, None, "Please recite."),
+        &format!("r{q}"),
+        json!({"model": "qwen3:0.6b"}),
+    );
+    start["conversation"]
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    let started = call(nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let turn = started.json()["turn"].as_str().unwrap().to_owned();
+    followed(nektar, &turn).await
+}
+
+#[tokio::test]
+async fn a_chat_that_reads_aloud_speaks_each_reply() {
+    let (nektar, kokoro) = nektar_with_kokoro("").await;
+    let events = spoken_turn(&nektar, "aloud", json!({"speak": true}), "q1").await;
+    let at = |kind: &str| events.iter().position(|e| e["type"] == kind);
+    let speech = &events[at("speech").expect("a speech event")];
+    assert!(
+        at("start") < at("speech") && at("speech") < at("content"),
+        "{events:?}"
+    );
+    let id = speech["id"].as_str().unwrap();
+    let audio = call(
+        &nektar,
+        "GET",
+        &format!("/v1/audio/speech/{id}"),
+        None,
+        &PAGE,
+    )
+    .await;
+    assert_eq!(audio.status, 200, "{}", audio.text());
+    let said: usize = RECITAL_PIECES
+        .iter()
+        .map(|p| audio_bytes(p.chars().count()))
+        .sum();
+    assert_eq!(audio.body.len(), said);
+    assert_eq!(kokoro.inputs(), RECITAL_PIECES);
+
+    // kept with the chat: a turn whose page says nothing of it speaks too
+    let listed = call(&nektar, "GET", "/store/conversations", None, &PAGE)
+        .await
+        .json();
+    let aloud = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "aloud")
+        .unwrap();
+    assert_eq!(aloud["speak"], true);
+    let events = spoken_turn(&nektar, "aloud", json!({}), "q2").await;
+    assert!(
+        events
+            .iter()
+            .any(|e| e["type"] == "speech" && e["id"].is_string())
+    );
+
+    // turned off, and in another chat: no speech
+    let events = spoken_turn(&nektar, "aloud", json!({"speak": false}), "q3").await;
+    assert!(!events.iter().any(|e| e["type"] == "speech"), "{events:?}");
+    let events = spoken_turn(&nektar, "quiet", json!({}), "q4").await;
+    assert!(!events.iter().any(|e| e["type"] == "speech"), "{events:?}");
+    nektar.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn without_kokoro_a_chat_that_reads_aloud_says_why_and_writes_on() {
+    let plain = crate::nektar().await;
+    let events = spoken_turn(&plain, "aloud", json!({"speak": true}), "q1").await;
+    let speech = events
+        .iter()
+        .find(|e| e["type"] == "speech")
+        .expect("a speech event");
+    assert!(speech.get("id").is_none(), "{speech}");
+    assert!(
+        speech["error"].as_str().unwrap().contains("Speech is off"),
+        "{speech}"
+    );
+    let reply = finished_reply(&plain, "aloud", "rq1").await;
+    assert_eq!(reply["content"], fake_flm::RECITAL);
+    plain.server.shutdown().await;
+}
