@@ -96,8 +96,9 @@ Kokoro. One reply is read at a time: reading another stops the one before.
 page that opens the chat later finds it on. A reply's speaker button stops its reading. When
 Kokoro has stopped, the reply says why under it and is written as without it.
 
-The page plays the audio as it comes: raw PCM, put into Web Audio parts back to back, reading no
-more while ten seconds wait to be played. A page that opens a reply's audio when another page
+The page plays the audio as it comes: raw PCM, put into Web Audio parts back to back. It reads
+the stream as fast as it comes and leaves the pacing to the server's **Made ahead**: a page that
+isn't shown has its timers slowed, so a player that waited on one could run out of audio. A page that opens a reply's audio when another page
 already has gets nothing: it's heard where the reply was sent from.
 
 ## The routes

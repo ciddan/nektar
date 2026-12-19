@@ -3,16 +3,15 @@
 // (the speaker button), or `GET /v1/audio/speech/{id}` for a reply read as it's written (a chat
 // that reads aloud). Each part is scheduled where the last one ends, so the audio has no gaps.
 //
-// The server makes the audio just ahead of the listener; the player reads no more while it holds
-// HOLD_S seconds not played yet. Stopping hangs up, which stops Kokoro too. One thing plays at a
-// time: playing another reply stops the one before.
+// The server makes the audio just ahead of the listener (Settings → Speech's "Made ahead"), so the
+// player reads the stream as it comes and queues all of it: no timer stands between it and its
+// audio, as timers of a page that isn't shown are slowed. Stopping hangs up, which stops Kokoro
+// too. One thing plays at a time: playing another reply stops the one before.
 import * as api from './api'
 import { RequestError } from './http'
 import { readPcm } from './pcm'
 
 const SAMPLE_RATE = 24_000
-/** The most audio, in seconds, held before it plays. */
-const HOLD_S = 10
 /** How far ahead the first part is put, so it starts whole. */
 const LEAD_S = 0.05
 
@@ -95,9 +94,9 @@ async function play(
         once: true,
       })
       speaking.waiting = false
-      await until(() => at - audio.currentTime < HOLD_S, controller.signal)
     }
-    await until(() => audio.currentTime >= at, controller.signal)
+    const last = sources.at(-1)
+    if (last) await ended(last, controller.signal)
   } catch (e) {
     if (controller.signal.aborted) return
     const gone = e instanceof RequestError && e.status === 404
@@ -114,7 +113,10 @@ async function play(
   }
 }
 
-/** Waits until `ready` says so, looking every quarter second, or until `signal` aborts. */
-async function until(ready: () => boolean, signal: AbortSignal) {
-  while (!ready() && !signal.aborted) await new Promise((done) => setTimeout(done, 250))
+/** Waits until `source` has played, or `signal` aborts. */
+function ended(source: AudioBufferSourceNode, signal: AbortSignal): Promise<void> {
+  return new Promise((done) => {
+    source.addEventListener('ended', () => done(), { once: true })
+    signal.addEventListener('abort', () => done(), { once: true })
+  })
 }
