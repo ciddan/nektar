@@ -27,21 +27,62 @@
     {#if status.changed}
       <p class="serve-problem">The file says otherwise now: restart Nektar to apply it.</p>
     {/if}
-    <div class="kv">
+    <dl class="settings">
       {#if status.sending}
-        <div><span>Traces</span><b>{status.traces}</b></div>
-        <div><span>Metrics</span><b>{status.metrics}</b></div>
-        <div><span>Logs</span><b>{status.logs}</b></div>
+        <dt>Traces</dt>
+        <dd><code>{status.traces}</code></dd>
+        <dt>Metrics</dt>
+        <dd><code>{status.metrics}</code></dd>
+        <dt>Logs</dt>
+        <dd><code>{status.logs}</code></dd>
       {/if}
-      <div><span>Spans waiting, at most</span><b>{nf(settings.span_queue)}</b></div>
-      <div><span>Log records waiting, at most</span><b>{nf(settings.log_queue)}</b></div>
-      <div><span>An export's time, at most</span><b>{settings.export_timeout_s} s</b></div>
-      <div><span>Metrics sent every</span><b>{settings.metric_interval_s} s</b></div>
-      <div><span>Traces kept</span><b>{settings.sampling_percent}%</b></div>
-    </div>
+      <dt>Spans waiting, at most</dt>
+      <dd>{nf(settings.span_queue)}</dd>
+      <dt>Log records waiting, at most</dt>
+      <dd>{nf(settings.log_queue)}</dd>
+      <dt>An export's time, at most</dt>
+      <dd>{settings.export_timeout_s} s</dd>
+      <dt>Metrics sent every</dt>
+      <dd>{settings.metric_interval_s} s</dd>
+      <dt>Traces kept</dt>
+      <dd>{settings.sampling_percent}%</dd>
+    </dl>
     <small class="sub">
       When the stores can't be reached, what would go is dropped rather than waited for. See
       docs/observability.md for what is sent, and how to run the stores.
     </small>
   {/if}
 </div>
+
+<style>
+  /* the settings as label and value, one pair a line; the URLs may wrap anywhere */
+  .settings {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 8px 20px;
+    margin: 0;
+    font-size: 13px;
+  }
+  dt {
+    color: var(--ink-muted);
+  }
+  dd {
+    margin: 0;
+    color: var(--ink);
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  dd code {
+    font-size: 12px;
+    font-weight: 400;
+  }
+  @media (max-width: 520px) {
+    .settings {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 2px;
+    }
+    dd + dt {
+      margin-top: 8px;
+    }
+  }
+</style>

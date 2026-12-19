@@ -161,8 +161,8 @@ test("telemetry is shown as the config file set it, and is off until it's turned
   await tile.click()
   const drawer = page.getByRole('dialog', { name: 'Telemetry' })
   await expect(drawer.getByText(/config\.toml/)).toBeVisible()
-  await expect(drawer.locator('.kv')).toContainText(/Spans waiting, at most\s*2,048/)
-  await expect(drawer.locator('.kv')).toContainText(/Traces kept\s*100%/)
+  await expect(drawer.locator('dl.settings')).toContainText(/Spans waiting, at most\s*2,048/)
+  await expect(drawer.locator('dl.settings')).toContainText(/Traces kept\s*100%/)
   // nothing to change here: it's the file's
   await expect(drawer.locator('input, select, textarea, [role="switch"]')).toHaveCount(0)
 })
