@@ -221,9 +221,15 @@ impl KokoroServe {
         let started = self.supervisor.state();
         let answers = started.is_none() && answers(&target.addresses).await;
         let mut state = ServeState::of(started, error.is_some(), answers);
-        // its port answers before it does
+        // its port answers before it does: it runs once its voice list answers, asked here too,
+        // so Settings sees it run without waiting for something to be spoken
         if state == ServeState::Running && !self.answered.load(Ordering::Relaxed) {
-            state = ServeState::Starting;
+            let url = self.url().unwrap_or_default();
+            if self.voices_answer(&url).await {
+                self.answered.store(true, Ordering::Relaxed);
+            } else {
+                state = ServeState::Starting;
+            }
         }
         status.state = Some(state);
         status.applied = Some(applied.unwrap_or(false));

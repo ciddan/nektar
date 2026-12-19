@@ -23,7 +23,7 @@ config file (`~/.config/nektar/config.toml`), and stops it when it quits:
 
 ```toml
 [kokoro_server]
-command = "podman run --rm --init --replace --name nektar-kokoro -p 127.0.0.1:{port}:8880 --cpus {threads} -e OMP_NUM_THREADS={threads} ghcr.io/remsky/kokoro-fastapi-cpu:v0.10.0"
+command = "podman run --rm --init --replace --name nektar-kokoro -p 127.0.0.1:{port}:8880 --cpus {threads} -e OMP_NUM_THREADS={threads} -e ENABLE_WEB_PLAYER=false ghcr.io/remsky/kokoro-fastapi-cpu:v0.10.0"
 ```
 
 `--init` puts a small init process in front of the server, which passes on the signal Nektar stops
@@ -32,7 +32,8 @@ container would outlive Nektar. `--replace` takes the place of one left from an 
 `-e OMP_NUM_THREADS={threads}` holds PyTorch to the thread count, and `--cpus {threads}` caps the
 CPU time the container gets. Neither pins it to particular cores: rootless podman can't
 (`--cpuset-cpus` needs the cpuset controller, which systemd doesn't hand to users), and a
-`taskset` in front of `podman run` doesn't reach the container.
+`taskset` in front of `podman run` doesn't reach the container. `-e ENABLE_WEB_PLAYER=false`
+leaves out Kokoro-FastAPI's own web player at `/web/`, which Nektar doesn't use.
 
 Kokoros, if you'd rather, pinned to two cores:
 

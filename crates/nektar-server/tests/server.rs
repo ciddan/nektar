@@ -15752,6 +15752,41 @@ async fn kokoro_makes_one_piece_at_a_time_in_turn() {
 }
 
 #[tokio::test]
+async fn kokoro_runs_once_its_voices_answer_without_being_asked_to_speak() {
+    let config: &'static str = Box::leak(
+        format!(
+            "[kokoro_server]\ncommand = \"{} --port {{port}} --ready-after 1\"\n",
+            fake_kokoro().display()
+        )
+        .into_boxed_str(),
+    );
+    let nektar = nektar_with(Options {
+        config_file: Some(config),
+        start_kokoro: true,
+        ..Options::default()
+    })
+    .await;
+    let mut seen = Vec::new();
+    for _ in 0..100 {
+        let status = call(&nektar, "GET", "/kokoro/serve", None, &PAGE)
+            .await
+            .json();
+        let state = status["state"].as_str().unwrap_or_default().to_owned();
+        if seen.last() != Some(&state) {
+            seen.push(state.clone());
+        }
+        if state == "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // its port answers at once, its voices a second later
+    assert_eq!(seen.last().map(String::as_str), Some("running"), "{seen:?}");
+    assert!(seen.contains(&"starting".to_owned()), "{seen:?}");
+    nektar.server.shutdown().await;
+}
+
+#[tokio::test]
 async fn nektar_starts_kokoro_with_its_command() {
     let config: &'static str = Box::leak(
         format!(
