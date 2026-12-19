@@ -122,6 +122,8 @@ const SERVER_MARGIN: Duration = Duration::from_secs(3);
 const PODMAN_FAILED: i32 = 125;
 /// nektar-run's exit code when it had no room to write the code (nektar-run)
 const NO_ROOM: i32 = 3;
+/// How a run that had no room for its code begins its answer.
+const NO_ROOM_SAID: &str = "The sandbox had no room for the code:";
 /// How long an answer's container may wait for its next run: past it the next run starts a new
 /// one, and the model is told. So an answer whose model thinks for long, or one a server that
 /// stopped left, doesn't hold its memory for long. The container stops itself a minute later
@@ -491,8 +493,8 @@ fn set_label(path: &Path, label: &[u8]) {
         )
     };
     if set != 0 {
-        eprintln!(
-            "nektar: could not label {} for the sandbox: {}",
+        tracing::warn!(target: crate::telemetry::LOCAL,
+            "could not label {} for the sandbox: {}",
             path.display(),
             io::Error::last_os_error()
         );
@@ -541,7 +543,7 @@ impl Drop for TurnFolder {
         if let Err(error) = std::fs::remove_dir_all(&self.path)
             && error.kind() != io::ErrorKind::NotFound
         {
-            eprintln!("nektar: could not remove {}: {error}", self.path.display());
+            tracing::warn!(target: crate::telemetry::LOCAL, "could not remove {}: {error}", self.path.display());
         }
     }
 }
@@ -622,7 +624,7 @@ impl Sandbox {
         }
         let failed = self.build.lock().failed.is_some();
         if !failed && self.build().is_ok() {
-            eprintln!("nektar: building the sandbox's image {IMAGE}, which isn't there");
+            tracing::info!("building the sandbox's image {IMAGE}, which isn't there");
         }
         false
     }
@@ -749,7 +751,7 @@ impl Sandbox {
         })
         .await;
         if let Ok(Err(error)) = removed {
-            eprintln!("nektar: could not remove the sandbox's folders: {error}");
+            tracing::warn!("could not remove the sandbox's folders: {error}");
         }
         self.remove_containers().await;
     }
@@ -761,7 +763,7 @@ impl Sandbox {
             .await
             .is_err()
         {
-            eprintln!("nektar: the sandbox's containers weren't all removed in 10 seconds");
+            tracing::warn!("the sandbox's containers weren't all removed in 10 seconds");
         }
     }
 
@@ -849,11 +851,56 @@ impl Sandbox {
     /// Runs `code` in the answer's container, with the turn's folder: started by the answer's
     /// first run, and again after one the server stopped. When `fresh`, in a new container,
     /// which has only the out folder's files of what the answer's earlier runs left.
+    pub async fn run_with(
+        &self,
+        folder: &TurnFolder,
+        language: Language,
+        code: &str,
+        fresh: bool,
+    ) -> Result<Run, String> {
+        let span = tracing::info_span!(
+            "sandbox run",
+            nektar.language = language.as_str(),
+            nektar.fresh = fresh,
+            process.exit.code = tracing::field::Empty,
+            nektar.limit = tracing::field::Empty,
+            nektar.outcome = tracing::field::Empty,
+        );
+        let started = Instant::now();
+        let ran = self.run_in(folder, language, code, fresh);
+        let ran = tracing::Instrument::instrument(ran, span.clone()).await;
+        // the limit it met, if it met one: its time, its memory (killed, exit 137), or its room
+        let (outcome, limit) = match &ran {
+            Ok(run) if run.timed_out => ("stopped", Some("time")),
+            Ok(run) if run.exit == Some(137) => ("stopped", Some("memory")),
+            Ok(run) if run.exit == Some(0) => ("ok", None),
+            Ok(_) => ("error", None),
+            Err(why) if why.starts_with(NO_ROOM_SAID) => ("stopped", Some("room")),
+            Err(_) => ("failed", None),
+        };
+        if let Ok(Run {
+            exit: Some(exit), ..
+        }) = &ran
+        {
+            span.record("process.exit.code", exit);
+        }
+        if let Some(limit) = limit {
+            span.record("nektar.limit", limit);
+        }
+        span.record("nektar.outcome", outcome);
+        if outcome == "failed" {
+            crate::telemetry::fail(&span, "the sandbox couldn't run the code");
+        }
+        let took = started.elapsed();
+        crate::telemetry::metrics::sandbox_run(language.as_str(), outcome, limit, took);
+        ran
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one straight line: the run, the container started again when it must be, and what came back"
     )]
-    pub async fn run_with(
+    async fn run_in(
         &self,
         folder: &TurnFolder,
         language: Language,
@@ -940,8 +987,8 @@ impl Sandbox {
                     // the container is as it was: the model can make room, or start afresh
                     let errors = String::from_utf8_lossy(&errors).trim().to_owned();
                     return Err(format!(
-                        "The sandbox had no room for the code: {errors}. Run with fresh: true to \
-                         start a new sandbox, with the files kept in /work/out."
+                        "{NO_ROOM_SAID} {errors}. Run with fresh: true to start a new sandbox, \
+                         with the files kept in /work/out."
                     ));
                 }
                 // the container is gone, or didn't run it: a new one for the next run, and for

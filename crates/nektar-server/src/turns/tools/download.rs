@@ -276,7 +276,7 @@ async fn keep(
             .await
     };
     if let Err(error) = stored {
-        eprintln!("nektar: keeping {name}, downloaded from {url}: {error}");
+        tracing::warn!(target: crate::telemetry::LOCAL, "keeping {name}, downloaded from {url}: {error}");
         return Err("the file couldn't be kept".to_owned());
     }
     let path = app

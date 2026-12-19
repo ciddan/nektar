@@ -165,7 +165,7 @@ pub async fn add(State(app): State<Arc<App>>, body: Bytes) -> Response {
     match added {
         Ok(Ok(model)) => {
             if let Err(why) = apply_presets(&app).await {
-                eprintln!("nektar: {why}");
+                tracing::warn!("{why}");
             }
             reply(StatusCode::OK, json!({"model": model}))
         }
@@ -205,7 +205,7 @@ pub async fn remove(State(app): State<Arc<App>>, body: Bytes) -> Response {
         Ok(model) => {
             drop(_reservation);
             if let Err(why) = apply_presets(&app).await {
-                eprintln!("nektar: {why}");
+                tracing::warn!("{why}");
             }
             reply(StatusCode::OK, json!({"model": model}))
         }
@@ -412,7 +412,7 @@ pub async fn save_serve_settings(State(app): State<Arc<App>>, body: Bytes) -> Re
     // the router's own options are read only at start; why it couldn't start shows in the
     // status
     if changed && let Err(StartError::Failed(why)) = llama_serve::reload(&app, false).await {
-        eprintln!("nektar: {why}");
+        tracing::warn!("{why}");
     }
     reply(StatusCode::OK, json!(app.llama_serve.status().await))
 }
@@ -423,7 +423,7 @@ fn follow_models_dir(app: &App) {
     if models_dir != app.llama_models.store() {
         app.llama_models.set_store(models_dir);
         if let Err(why) = app.llama_models.write_presets() {
-            eprintln!("nektar: {why}");
+            tracing::warn!("{why}");
         }
     }
 }

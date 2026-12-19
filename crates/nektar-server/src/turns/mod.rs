@@ -457,7 +457,7 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
     let work = match stored.reply.clone() {
         Some(answer) => {
             let setup = reply_setup(&app, &turn, given, stored, answer, settings).await;
-            tokio::spawn(run::run(app.clone(), turn.clone(), setup))
+            tokio::spawn(run::run(app.clone(), turn.clone(), setup, None))
         }
         None => {
             let (pictures, size) = model_facts(&app, &settings.model).await;

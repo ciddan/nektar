@@ -138,7 +138,7 @@ impl Reply {
             })
             .await;
         if let Err(error) = saved {
-            eprintln!("nektar: saving the reply being written: {error}");
+            tracing::warn!("saving the reply being written: {error}");
         }
     }
 

@@ -1,0 +1,129 @@
+# Grafana with VictoriaMetrics (metrics), VictoriaLogs (logs) and Tempo (traces), for
+# nektar-server's and Loom's telemetry. Both servers push OTLP over HTTP straight to the stores;
+# there is no collector. See README.md for running it, the ports and the .env keys.
+#
+# Every published port is bound to LAN_ADDR, never to every address, and compose refuses to
+# start without it. All data lives under DATA_DIR.
+
+name: observability
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  # Makes the data folders, owned by the users Grafana (472) and Tempo (10001) run as, and exits.
+  init:
+    image: busybox:1.37.0
+    command:
+      - sh
+      - -c
+      - >-
+        mkdir -p /data/grafana /data/victoria-metrics /data/victoria-logs /data/tempo &&
+        chown -R 472:0 /data/grafana &&
+        chown -R 10001:10001 /data/tempo
+    volumes:
+      - ${DATA_DIR:?set DATA_DIR in .env}:/data:z
+    network_mode: none
+    logging: *logging
+
+  victoria-metrics:
+    image: victoriametrics/victoria-metrics:v1.158.0
+    restart: unless-stopped
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    command:
+      - -storageDataPath=/storage
+      - -retentionPeriod=${METRICS_RETENTION:-30d}
+      # VictoriaMetrics can't cap its size, only stop taking data when the disk is nearly full
+      - -storage.minFreeDiskSpaceBytes=${METRICS_MIN_FREE_DISK:-5GiB}
+      # caches get this share of the container's memory limit
+      - -memory.allowedPercent=50
+      # OTLP metric names as Prometheus would name them: nektar_turn_duration_seconds_bucket
+      - -opentelemetry.usePrometheusNaming
+      - -httpListenAddr=:8428
+      - -loggerLevel=WARN
+    volumes:
+      - ${DATA_DIR}/victoria-metrics:/storage:z
+    ports:
+      # OTLP in at /opentelemetry/v1/metrics; its own UI at /vmui
+      - ${LAN_ADDR:?set LAN_ADDR in .env}:${METRICS_PORT:-8428}:8428
+    mem_limit: 384m
+    logging: *logging
+
+  victoria-logs:
+    image: victoriametrics/victoria-logs:v1.56.0
+    restart: unless-stopped
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    command:
+      - -storageDataPath=/storage
+      - -retentionPeriod=${LOGS_RETENTION:-30d}
+      # drops the oldest days first once the logs take this much
+      - -retention.maxDiskSpaceUsageBytes=${LOGS_MAX_DISK:-20GiB}
+      - -memory.allowedPercent=50
+      - -httpListenAddr=:9428
+      - -loggerLevel=WARN
+    volumes:
+      - ${DATA_DIR}/victoria-logs:/storage:z
+    ports:
+      # OTLP in at /insert/opentelemetry/v1/logs; its own UI at /select/vmui
+      - ${LAN_ADDR}:${LOGS_PORT:-9428}:9428
+    mem_limit: 384m
+    logging: *logging
+
+  tempo:
+    image: grafana/tempo:3.1.2
+    restart: unless-stopped
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      victoria-metrics:
+        condition: service_started
+    command:
+      - -config.file=/etc/tempo.yaml
+    volumes:
+      - ./tempo.yaml:/etc/tempo.yaml:ro,z
+      - ${DATA_DIR}/tempo:/var/tempo:z
+    ports:
+      # OTLP in at /v1/traces. Grafana reads Tempo on the compose network, so its query port
+      # (3200) isn't published.
+      - ${LAN_ADDR}:${TRACES_PORT:-4318}:4318
+    mem_limit: 512m
+    logging: *logging
+
+  grafana:
+    image: grafana/grafana:13.3.3
+    restart: unless-stopped
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    environment:
+      # Used only when Grafana makes its database, on the first start. Change it later in
+      # Grafana (or with grafana cli admin reset-admin-password).
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://${LAN_ADDR}:${GRAFANA_PORT:-3000}/}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      # VictoriaLogs' data source, installed into DATA_DIR/grafana/plugins on the first start
+      GF_PLUGINS_PREINSTALL_SYNC: victoriametrics-logs-datasource@0.36.1
+      GF_LOG_LEVEL: warn
+      # Go collects harder near this, well before the container's limit
+      GOMEMLIMIT: 400MiB
+    volumes:
+      # only these two, so the image's empty alerting/ and plugins/ folders stay
+      - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro,z
+      - ./grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro,z
+      - ${DATA_DIR}/grafana:/var/lib/grafana:z
+    ports:
+      - ${LAN_ADDR}:${GRAFANA_PORT:-3000}:3000
+    mem_limit: 512m
+    logging: *logging

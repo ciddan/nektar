@@ -14,6 +14,7 @@ import { serveStateText } from './runners'
 import { sandbox, sandboxState } from './sandbox.svelte'
 import type { ServeState } from './server-types'
 import { settings, spokenTime } from './settings.svelte'
+import { telemetry, telemetryText } from './telemetry.svelte'
 import { byteSize, nf, pretty } from './util'
 import { webProviders, webSearchText } from './web-providers.svelte'
 
@@ -221,6 +222,23 @@ function apps(): Section | null {
   }
 }
 
+function telemetrySection(): Section | null {
+  const status = telemetry.status
+  if (!status) return null
+  let health: Health = status.sending ? 'ok' : 'off'
+  if (status.error) health = 'problem'
+  return {
+    id: 'telemetry',
+    group: 'Server',
+    title: 'Telemetry',
+    health,
+    text: telemetryText(status),
+    detail: status.changed
+      ? 'Changed in the config file: restart to apply'
+      : 'Set in the config file',
+  }
+}
+
 /** The sections there are now, in the overview's order. */
 export function settingsSections(): Section[] {
   return [
@@ -235,5 +253,6 @@ export function settingsSections(): Section[] {
     llama(),
     comfyui(),
     apps(),
+    telemetrySection(),
   ].filter((section) => section !== null)
 }

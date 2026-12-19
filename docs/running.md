@@ -69,6 +69,12 @@ the app then starts no server or runners of its own; `NEKTAR_SERVER` names one f
 
 To install the desktop app, build its packages (see [Packages](packages.md)).
 
+## Telemetry
+
+Either binary can send traces, metrics and logs to stores on your network, once a `[telemetry]`
+table in the config file turns it on: see [Telemetry](observability.md). Settings → Server →
+Telemetry shows what it was started with.
+
 ## Where the data lives
 
 The desktop app and local browsers share chats, prompts, skills, page preferences and each

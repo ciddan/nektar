@@ -182,7 +182,7 @@ impl FlmServe {
         }
         let _busy = self.busy.lock().await;
         if let Err(StartError::Failed(why)) = self.start(library).await {
-            eprintln!("nektar: {why}");
+            tracing::warn!("{why}");
         }
     }
 

@@ -542,7 +542,7 @@ async fn keep_picture(app: &Arc<App>, url: &str) -> Option<String> {
         .web
         .download(url, &folder, PICTURE_BYTES, PICTURE_TIME)
         .await
-        .inspect_err(|error| eprintln!("nektar: a map card's picture, {url}: {error:?}"))
+        .inspect_err(|error| tracing::warn!(target: crate::telemetry::LOCAL, "a map card's picture, {url}: {error:?}"))
         .ok()?;
     let mime = file_type(&downloaded.content_type, "", &downloaded.head);
     if !PICTURE_TYPES.contains(&mime) {
@@ -559,7 +559,7 @@ async fn keep_picture(app: &Arc<App>, url: &str) -> Option<String> {
     match kept {
         Ok(()) => Some(hash),
         Err(error) => {
-            eprintln!("nektar: keeping a map card's picture, {url}: {error}");
+            tracing::warn!(target: crate::telemetry::LOCAL, "keeping a map card's picture, {url}: {error}");
             None
         }
     }

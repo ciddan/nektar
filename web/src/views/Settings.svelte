@@ -25,6 +25,8 @@
   import { buildIfWanted, loadSandbox, stopFollowing } from '../lib/sandbox.svelte'
   import { settingsSections } from '../lib/settings-sections'
   import SettingsDrawer from '../lib/SettingsDrawer.svelte'
+  import TelemetryCard from '../lib/TelemetryCard.svelte'
+  import { loadTelemetry } from '../lib/telemetry.svelte'
   import { fmt, nf } from '../lib/util'
   import { loadWebProviders } from '../lib/web-providers.svelte'
   import WebSearchCard from '../lib/WebSearchCard.svelte'
@@ -62,6 +64,7 @@
     void loadWebProviders()
     void loadApps()
     void loadDiskUse()
+    void loadTelemetry()
     void loadSandbox().then(buildIfWanted)
     return stopFollowing
   })
@@ -156,6 +159,8 @@
         <ComfyCard />
       {:else if open.id === 'apps'}
         <AppsCard />
+      {:else if open.id === 'telemetry'}
+        <TelemetryCard />
       {/if}
     </SettingsDrawer>
   {/if}

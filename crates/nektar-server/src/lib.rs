@@ -62,6 +62,7 @@ mod store_images;
 mod store_routes;
 mod supervisor;
 mod system;
+pub mod telemetry;
 mod turns;
 mod upstream;
 mod web;
@@ -502,11 +503,16 @@ impl App {
             return None;
         }
         let comfy = self.hands_over_to()?;
-        let share = self.gpu.share(&comfy).await;
-        if self.runners.will_load(runner, model).await {
-            self.gpu.free_comfy(&comfy).await;
-        }
-        Some(share)
+        // waits for ComfyUI's work, if it has the GPU, and has it free its models for a load
+        let span = tracing::info_span!("take back the GPU");
+        let taken = async {
+            let share = self.gpu.share(&comfy).await;
+            if self.runners.will_load(runner, model).await {
+                self.gpu.free_comfy(&comfy).await;
+            }
+            share
+        };
+        Some(tracing::Instrument::instrument(taken, span).await)
     }
 
     /// Whether ComfyUI has the GPU now, so a reply from llama.cpp would wait for it.
@@ -616,7 +622,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
         config.data_dir.join("llama-slots"),
     );
     let remote = remote::Remote::from_config(&config).unwrap_or_else(|why| {
-        eprintln!("nektar: no remote API: {why}");
+        tracing::warn!("no remote API: {why}");
         None
     });
     let runners = runner::Runners::new(
@@ -640,11 +646,11 @@ pub async fn start(config: Config) -> io::Result<Running> {
             })?
             .with_builtin_skills(builtin_skills);
         let search_choices = store.search_choices().unwrap_or_else(|error| {
-            eprintln!("nektar: could not read the web search settings: {error}");
+            tracing::warn!("could not read the web search settings: {error}");
             store::SearchChoices::default()
         });
         let sampling = store.sampling().unwrap_or_else(|error| {
-            eprintln!("nektar: could not read the models' sampling settings: {error}");
+            tracing::warn!("could not read the models' sampling settings: {error}");
             sampling::ByModel::default()
         });
         Ok::<_, io::Error>((store, search_choices, sampling))
@@ -711,7 +717,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
         && !app.llama_models.presets_current()
         && let Err(why) = app.llama_models.write_presets()
     {
-        eprintln!("nektar: {why}");
+        tracing::warn!("{why}");
     }
     Ok(Running { addr, app, task })
 }

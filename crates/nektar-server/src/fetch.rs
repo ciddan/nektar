@@ -613,7 +613,9 @@ fn prune(cache: &Path, most: u64, kept: &[&str]) -> u64 {
         match std::fs::remove_dir_all(&path) {
             Ok(()) => total -= size,
             Err(error) if error.kind() == io::ErrorKind::NotFound => total -= size,
-            Err(error) => eprintln!("nektar: could not remove {}: {error}", path.display()),
+            Err(error) => {
+                tracing::warn!(target: crate::telemetry::LOCAL, "could not remove {}: {error}", path.display())
+            }
         }
     }
     total

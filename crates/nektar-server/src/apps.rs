@@ -30,7 +30,7 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
@@ -41,6 +41,8 @@ use axum::routing::{get, post};
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
+use tracing::Instrument;
+use tracing::field::Empty;
 
 use crate::App;
 use crate::app_pictures::Limits;
@@ -48,6 +50,7 @@ use crate::comfy::{self, JobState, Kind, Workflow};
 use crate::guards::CallerApp;
 use crate::json::{error, reply};
 use crate::store::Skill;
+use crate::telemetry::metrics;
 use crate::turns::request::UsedSkill;
 use crate::turns::tools::image::{IMAGE_LIMIT, fill_for_app, next_progress, previews_from};
 
@@ -408,19 +411,32 @@ async fn start(
             format!("The skill \"{}\" carries no file \"{file}\".", used.name),
         );
     };
-    let filled = match fill_for_app(&app, &base, carried, &values, &caller.id).await {
-        Ok(filled) => filled,
-        Err(why) => return error(StatusCode::BAD_REQUEST, why),
-    };
-
     let id = crate::random_hex(16);
-    let client_id = format!("nektar-app-{id}");
-    // what ComfyUI says of the run as it goes: without it, only whether it is queued or done
-    let following = app.comfy.follow(&base, &client_id).await.ok();
-    let prompt = match app.comfy.submit(&base, &filled.graph, &client_id).await {
-        Ok(prompt) => prompt,
-        Err(why) => return error(StatusCode::BAD_GATEWAY, why),
+    // the run's span: under the request's, though it lasts past it
+    let span = tracing::info_span!(
+        "picture run",
+        nektar.run.id = id.as_str(),
+        nektar.app = caller.name.as_str(),
+        nektar.workflow = carried.name.as_str(),
+        comfy.prompt_id = Empty,
+        nektar.outcome = Empty,
+    );
+    let traced = Traced {
+        span: span.clone(),
+        app: caller.name.clone(),
+        workflow: carried.name.clone(),
+        started: Instant::now(),
     };
+    let prepared = prepare(&app, &base, carried, &values, &caller.id, &id);
+    let prepared = prepared.instrument(tracing::info_span!(parent: &span, "prepare"));
+    let (filled, following, prompt) = match prepared.await {
+        Ok(prepared) => prepared,
+        Err(refusal) => {
+            span.record("nektar.outcome", "refused");
+            return refusal;
+        }
+    };
+    span.record("comfy.prompt_id", prompt.as_str());
     let run = Arc::new(Run {
         app: caller.id.clone(),
         news: watch::Sender::new(News::default()),
@@ -434,8 +450,79 @@ async fn start(
         following,
         graph: filled.graph,
     };
-    tokio::spawn(follow(app.clone(), id.clone(), run, queued));
+    let following = follow(app.clone(), id.clone(), run, queued, traced).instrument(span);
+    tokio::spawn({
+        let (app, id) = (app.clone(), id.clone());
+        async move {
+            following.await;
+            tokio::time::sleep(KEPT).await;
+            app.app_runs.runs.lock().remove(&id);
+        }
+    });
     reply(StatusCode::OK, json!({"run": id, "slots": filled.set}))
+}
+
+/// A run's workflow filled in and given to ComfyUI: the graph and the values set, what ComfyUI
+/// says of the run as it goes, and its job's id there.
+async fn prepare(
+    app: &Arc<App>,
+    base: &str,
+    carried: &crate::turns::request::UsedFile,
+    values: &Map<String, Value>,
+    caller: &str,
+    id: &str,
+) -> Result<(comfy::Filled, Option<comfy::Following>, String), Response> {
+    let filled = fill_for_app(app, base, carried, values, caller)
+        .await
+        .map_err(|why| error(StatusCode::BAD_REQUEST, why))?;
+    let client_id = format!("nektar-app-{id}");
+    // what ComfyUI says of the run as it goes: without it, only whether it is queued or done
+    let following = app.comfy.follow(base, &client_id).await.ok();
+    let prompt = app
+        .comfy
+        .submit(base, &filled.graph, &client_id)
+        .await
+        .map_err(|why| error(StatusCode::BAD_GATEWAY, why))?;
+    Ok((filled, following, prompt))
+}
+
+/// What telemetry is told of a run: its span, and its metrics' labels.
+struct Traced {
+    span: tracing::Span,
+    app: String,
+    workflow: String,
+    started: Instant,
+}
+
+/// A run's time in ComfyUI's queue, then its time running, each a span of its own under the
+/// run's; and when it began to run, as ComfyUI first said so.
+struct Stages {
+    queued: Option<tracing::Span>,
+    running: Option<tracing::Span>,
+    began: Arc<std::sync::OnceLock<Instant>>,
+}
+
+impl Stages {
+    fn new() -> Self {
+        Stages {
+            queued: Some(tracing::info_span!("queued")),
+            running: None,
+            began: Arc::default(),
+        }
+    }
+
+    /// The run is running: its wait in the queue ends.
+    fn running(&mut self) {
+        let _ = self.began.set(Instant::now());
+        if self.queued.take().is_some() {
+            self.running = Some(tracing::info_span!("running"));
+        }
+    }
+
+    /// How long the run waited in ComfyUI's queue, once it ran.
+    fn queue_wait(&self, started: Instant) -> Option<Duration> {
+        Some(self.began.get()?.saturating_duration_since(started))
+    }
 }
 
 /// A skill by its id, or by its name, case aside.
@@ -456,8 +543,9 @@ struct Queued {
     graph: Map<String, Value>,
 }
 
-/// Follows a run until it ends, or is stopped, telling its events; then keeps it for [`KEPT`].
-async fn follow(app: Arc<App>, id: String, run: Arc<Run>, queued: Queued) {
+/// Follows a run until it ends, or is stopped, telling its events. (It is kept for [`KEPT`]
+/// after.)
+async fn follow(app: Arc<App>, id: String, run: Arc<Run>, queued: Queued, traced: Traced) {
     let Queued {
         base,
         prompt,
@@ -465,13 +553,21 @@ async fn follow(app: Arc<App>, id: String, run: Arc<Run>, queued: Queued) {
         graph,
     } = queued;
     let previews = previews_from(&graph);
+    let mut stages = Stages::new();
     let (tx, mut states) = tokio::sync::mpsc::unbounded_channel();
+    let began = stages.began.clone();
     let waiting = app.comfy.wait(&base, &prompt, IMAGE_LIMIT, move |state| {
+        if !matches!(state, JobState::Queued { .. }) {
+            let _ = began.set(Instant::now());
+        }
         let _ = tx.send(state.clone());
     });
     tokio::pin!(waiting);
     let mut stop = run.stop.subscribe();
     let made = loop {
+        if run.news.borrow().state == RunState::Running {
+            stages.running();
+        }
         tokio::select! {
             made = &mut waiting => break Some(made),
             Some(state) = states.recv() => run.news.send_modify(|news| match state {
@@ -517,6 +613,7 @@ async fn follow(app: Arc<App>, id: String, run: Arc<Run>, queued: Queued) {
         }
     };
     drop(following);
+    trace_run(&traced, stages, made.as_ref());
     match made {
         None => run.news.send_modify(|news| news.state = RunState::Stopped),
         Some(Err(why)) => run.news.send_modify(|news| {
@@ -546,8 +643,24 @@ async fn follow(app: Arc<App>, id: String, run: Arc<Run>, queued: Queued) {
         }
     }
     run.news.send_modify(|news| news.preview = None);
-    tokio::time::sleep(KEPT).await;
-    app.app_runs.runs.lock().remove(&id);
+}
+
+/// Tells telemetry how a run ended: `made`, as `follow` has it.
+fn trace_run<T>(traced: &Traced, stages: Stages, made: Option<&Result<T, String>>) {
+    let outcome = match made {
+        None => "stopped",
+        Some(Err(_)) => "failed",
+        Some(Ok(_)) => "done",
+    };
+    let span = &traced.span;
+    span.record("nektar.outcome", outcome);
+    if outcome == "failed" {
+        crate::telemetry::fail(span, "the run failed");
+    }
+    let queue_wait = stages.queue_wait(traced.started);
+    drop(stages);
+    let (app, workflow) = (&traced.app, &traced.workflow);
+    metrics::picture_run(app, workflow, outcome, queue_wait, traced.started.elapsed());
 }
 
 /// Once the run is to stop.

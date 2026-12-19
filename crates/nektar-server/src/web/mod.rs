@@ -50,8 +50,10 @@ use url::Url;
 
 use self::guard::{PublicResolver, check_literal_address, check_public_url};
 use self::page_text::PageText;
+
 pub use self::page_text::{Link, markdown_link};
 use crate::store::SearchChoices;
+use crate::telemetry::http::SendTraced;
 
 /// Who asks the search engines: as it always has. They get nothing from Nektar but its users'
 /// searches, so their answer to this is left alone (see docs/web-search.md).
@@ -363,7 +365,7 @@ impl WebSearch {
             .client
             .get(format!("{}/config", self.searx))
             .timeout(Duration::from_secs(5))
-            .send()
+            .send_traced()
             .await
             .ok()?
             .error_for_status()
@@ -408,7 +410,7 @@ impl WebSearch {
             .client
             .get(format!("{}/healthz", self.searx))
             .timeout(Duration::from_secs(3))
-            .send()
+            .send_traced()
             .await;
         health.is_ok_and(|r| r.status() == StatusCode::OK)
     }
@@ -483,7 +485,7 @@ impl WebSearch {
             .client
             .get(url)
             .timeout(Duration::from_secs(15))
-            .send()
+            .send_traced()
             .await
             .map_err(WebError::failed)?
             .bytes()
@@ -627,7 +629,7 @@ impl WebSearch {
             .header("Content-Type", "application/x-www-form-urlencoded")
             .body(form)
             .timeout(Duration::from_secs(15))
-            .send()
+            .send_traced()
             .await
             .map_err(WebError::failed)?;
         let status = response.status();
@@ -663,7 +665,7 @@ impl WebSearch {
             .get(url)
             .header("Accept", accept)
             .timeout(time)
-            .send()
+            .send_traced()
             .await
             .map_err(|error| failed(&error, time))?;
         let status = response.status();

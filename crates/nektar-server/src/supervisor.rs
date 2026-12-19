@@ -292,8 +292,8 @@ impl<S: Send + 'static> Supervisor<S> {
             .await
             .is_err()
         {
-            eprintln!(
-                "nektar: {} didn't stop within {STOP_TIMEOUT:?}, so it was killed",
+            tracing::warn!(
+                "{} didn't stop within {STOP_TIMEOUT:?}, so it was killed",
                 self.name
             );
             signal_group(group, libc::SIGKILL);

@@ -235,7 +235,7 @@ impl Tools {
         let (types, limits) = match found {
             Ok(found) => found,
             Err(error) => {
-                eprintln!("nektar: the documents couldn't be read: {error}");
+                tracing::warn!("the documents couldn't be read: {error}");
                 return;
             }
         };
@@ -763,7 +763,7 @@ async fn lora_notes(
     let anchors = match app.store.run(|store| store.anchored("lora:")).await {
         Ok(anchors) => anchors,
         Err(error) => {
-            eprintln!("nektar: the documents' anchors couldn't be read: {error}");
+            tracing::warn!("the documents' anchors couldn't be read: {error}");
             return Vec::new();
         }
     };

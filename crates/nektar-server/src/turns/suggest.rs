@@ -93,7 +93,7 @@ pub(super) async fn suggest_replies(
             turn.emit(TurnEvent::Reply { fields });
         }
         Ok(None) => {}
-        Err(error) => eprintln!("nektar: saving the reply suggestions: {error}"),
+        Err(error) => tracing::warn!("saving the reply suggestions: {error}"),
     }
 }
 

@@ -116,7 +116,7 @@ impl Store {
                     && let Err(error) = fs::remove_file(self.attachments.join(&hash))
                     && error.kind() != io::ErrorKind::NotFound
                 {
-                    eprintln!("nektar: could not remove attachment {hash}: {error}");
+                    tracing::warn!("could not remove attachment {hash}: {error}");
                     continue;
                 }
                 // its preview and thumbnail, if it had them: made again if the picture comes back
@@ -130,7 +130,7 @@ impl Store {
             Ok(())
         };
         if let Err(error) = remove() {
-            eprintln!("nektar: could not clean up attachment files: {error}");
+            tracing::warn!("could not clean up attachment files: {error}");
         }
     }
 
@@ -274,7 +274,7 @@ impl Store {
                 if let Err(error) =
                     fs::write(&partial, &smaller).and_then(|()| fs::rename(&partial, &path))
                 {
-                    eprintln!("nektar: could not keep the preview of {hash}: {error}");
+                    tracing::warn!("could not keep the preview of {hash}: {error}");
                     let _ = fs::remove_file(&partial);
                 }
                 Ok((mime.to_owned(), smaller))
@@ -282,7 +282,7 @@ impl Store {
             Ok(None) => Ok((mime, bytes)),
             // a picture Nektar can't read is shown as it is, for the browser to try
             Err(error) => {
-                eprintln!("nektar: no preview of {hash}: {error}");
+                tracing::warn!("no preview of {hash}: {error}");
                 Ok((mime, bytes))
             }
         }
@@ -309,14 +309,14 @@ impl Store {
                 if let Err(error) =
                     fs::write(&partial, &smaller).and_then(|()| fs::rename(&partial, &path))
                 {
-                    eprintln!("nektar: could not keep the thumbnail of {hash}: {error}");
+                    tracing::warn!("could not keep the thumbnail of {hash}: {error}");
                     let _ = fs::remove_file(&partial);
                 }
                 Ok((mime.to_owned(), smaller))
             }
             Ok(None) => Ok((mime, bytes)),
             Err(error) => {
-                eprintln!("nektar: no thumbnail of {hash}: {error}");
+                tracing::warn!("no thumbnail of {hash}: {error}");
                 Ok((mime, bytes))
             }
         }

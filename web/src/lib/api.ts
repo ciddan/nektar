@@ -16,6 +16,7 @@ import type {
   SandboxStatus,
   ServeSettings,
   ServeStatus,
+  TelemetryStatus,
 } from './server-types'
 
 /** What the server says of itself and of what it runs, in the server's own types
@@ -381,6 +382,9 @@ export const saveLlamaServeSettings = (settings: LlamaServeSettings) =>
 export const restartLlamaServe = () => postJson<LlamaServeStatus>('/llama/serve/restart', {})
 
 export const remoteStatus = () => getJson<RemoteStatus>('/remote')
+
+/** Telemetry as the server started with it: set in its config file, shown here. */
+export const telemetryStatus = () => getJson<TelemetryStatus>('/telemetry')
 
 /** Saves the settings; `key` left out keeps the saved key, null or '' takes it away. */
 export const saveRemoteSettings = (settings: RemoteSettings & { key?: string | null }) =>

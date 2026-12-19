@@ -28,6 +28,7 @@ use super::files::{TreeEntry, repo_name};
 use super::hub::Hub;
 use crate::llama_models::{Role, Source};
 use crate::pulls::{ModelError, is_active_snapshot};
+use crate::telemetry::http::SendTraced;
 use crate::{App, random_hex};
 
 /// How many times a file's download continues after a broken connection.
@@ -524,7 +525,7 @@ impl Download {
             request = request.header(reqwest::header::RANGE, format!("bytes={have}-"));
         }
         let mut response = request
-            .send()
+            .send_traced()
             .await
             .map_err(|e| Retry::Again(e.to_string()))?;
         let status = response.status();
@@ -621,7 +622,7 @@ impl Download {
         .map_err(|_| "Installing the model failed.".to_owned())?
         .map_err(|why| why.to_string())?;
         if let Err(why) = crate::llama::apply_presets(&self.app).await {
-            eprintln!("nektar: {why}");
+            tracing::warn!("{why}");
         }
         Ok(())
     }

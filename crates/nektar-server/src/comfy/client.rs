@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 
 use super::lora::LoraInfo;
 use super::workflow::UPLOAD_FOLDER;
+use crate::telemetry::http::SendTraced;
 
 /// How long ComfyUI's `/object_info` is kept before it is asked again.
 const INFO_KEPT: Duration = Duration::from_secs(10 * 60);
@@ -164,7 +165,7 @@ impl Comfy {
             .client
             .get(address)
             .timeout(ASK_TIMEOUT)
-            .send()
+            .send_traced()
             .await
             .and_then(reqwest::Response::error_for_status)
             .map_err(|e| didnt(e.without_url().to_string()))?;
@@ -185,12 +186,13 @@ impl Comfy {
         graph: &Map<String, Value>,
         client_id: &str,
     ) -> Result<String, String> {
+        let mut prompt = json!({"prompt": graph, "client_id": client_id});
+        // for the GPU's hand-over to join the trace the prompt is in (deploy/comfyui/nektar_gpu)
+        if let Some(traceparent) = crate::telemetry::http::traceparent() {
+            prompt["extra_data"] = json!({"nektar_traceparent": traceparent});
+        }
         let response = self
-            .post(
-                base,
-                "/prompt",
-                &json!({"prompt": graph, "client_id": client_id}),
-            )
+            .post(base, "/prompt", &prompt)
             .await
             .map_err(unreachable)?;
         let ok = response.status().is_success();
@@ -228,7 +230,7 @@ impl Comfy {
             .post(url(base, "/upload/image"))
             .multipart(form)
             .timeout(ASK_TIMEOUT)
-            .send()
+            .send_traced()
             .await
             .map_err(unreachable)?;
         let ok = response.status().is_success();
@@ -259,12 +261,13 @@ impl Comfy {
     /// Where job `id` is now, or `None` when ComfyUI has it neither queued, running nor in its
     /// history: between the queue and the history, or taken off the queue.
     async fn place(&self, base: &str, id: &str) -> Result<Option<JobState>, String> {
-        let history = self.get(base, &format!("/history/{id}")).await?;
+        // asked each poll: too often to be worth a span each time
+        let history = self.read(base, &format!("/history/{id}"), false).await?;
         // in the history once it has ended, done or failed
         if history.get(id).is_some() {
             return Ok(Some(JobState::Done));
         }
-        let queue = self.get(base, "/queue").await?;
+        let queue = self.read(base, "/queue", false).await?;
         let has = |list: &Value| {
             list.as_array()
                 .map(|jobs| jobs.iter().position(|job| job[1] == id))
@@ -295,7 +298,8 @@ impl Comfy {
         loop {
             let state = self.state(base, id).await?;
             if state == JobState::Done {
-                return self.pictures(base, id).await;
+                let span = tracing::info_span!("collect pictures");
+                return tracing::Instrument::instrument(self.pictures(base, id), span).await;
             }
             if last.as_ref() != Some(&state) {
                 progress(&state);
@@ -339,7 +343,7 @@ impl Comfy {
                     .client
                     .get(view)
                     .timeout(ASK_TIMEOUT)
-                    .send()
+                    .send_traced()
                     .await
                     .and_then(reqwest::Response::error_for_status)
                     .map_err(unreachable)?;
@@ -392,17 +396,23 @@ impl Comfy {
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body.to_string())
             .timeout(ASK_TIMEOUT)
-            .send()
+            .send_traced()
             .await
     }
 
     async fn get(&self, base: &str, path: &str) -> Result<Value, String> {
-        let response = self
-            .client
-            .get(url(base, path))
-            .timeout(ASK_TIMEOUT)
-            .send()
-            .await
+        self.read(base, path, true).await
+    }
+
+    /// The JSON at `path`; with `traced`, the call has its span and carries the trace on.
+    async fn read(&self, base: &str, path: &str, traced: bool) -> Result<Value, String> {
+        let request = self.client.get(url(base, path)).timeout(ASK_TIMEOUT);
+        let sent = if traced {
+            request.send_traced().await
+        } else {
+            request.send().await
+        };
+        let response = sent
             .and_then(reqwest::Response::error_for_status)
             .map_err(unreachable)?;
         let bytes = response.bytes().await.map_err(unreachable)?;

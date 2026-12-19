@@ -21,6 +21,7 @@ use reqwest::Url;
 use serde_json::Value;
 
 use crate::json;
+use crate::telemetry::http::SendTraced;
 
 /// The caller's headers an outside service gets.
 const OUTSIDE_HEADERS: [&str; 2] = ["content-type", "accept"];
@@ -167,7 +168,7 @@ impl Upstream {
         } else {
             request.body(body)
         };
-        request.send().await.map_err(|e| describe(&e))
+        request.send_traced().await.map_err(|e| describe(&e))
     }
 
     /// GETs a path: its status and its JSON (null for an empty body).
@@ -205,7 +206,7 @@ impl Upstream {
         if let Some(auth) = auth {
             request = request.header(header::AUTHORIZATION, auth);
         }
-        let response = request.send().await.map_err(|e| describe(&e))?;
+        let response = request.send_traced().await.map_err(|e| describe(&e))?;
         let status = response.status();
         let body = response.bytes().await.map_err(|e| describe(&e))?;
         if body.is_empty() {

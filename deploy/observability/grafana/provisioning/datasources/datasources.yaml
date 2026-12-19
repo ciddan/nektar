@@ -1,0 +1,76 @@
+# The three stores, linked: a span opens its trace's logs in VictoriaLogs, and a log line's
+# trace_id opens the trace in Tempo. The uids are fixed so the links and the dashboards can name
+# them.
+apiVersion: 1
+
+datasources:
+  - name: VictoriaMetrics
+    uid: victoria-metrics
+    # VictoriaMetrics answers Prometheus' query API (and MetricsQL, a superset of PromQL)
+    type: prometheus
+    access: proxy
+    url: http://victoria-metrics:8428
+    isDefault: true
+    editable: false
+    jsonData:
+      prometheusType: Prometheus
+      timeInterval: 30s
+      httpMethod: POST
+
+  - name: VictoriaLogs
+    uid: victoria-logs
+    type: victoriametrics-logs-datasource
+    access: proxy
+    url: http://victoria-logs:9428
+    editable: false
+    jsonData:
+      # A log line's level from OTel's severity number (its ranges are fixed by the spec, where
+      # the severity text's spelling varies by SDK). The first rule that matches wins.
+      logLevelRules:
+        - { field: severity_number, operator: greaterThan, value: 20, level: critical }
+        - { field: severity_number, operator: greaterThan, value: 16, level: error }
+        - { field: severity_number, operator: greaterThan, value: 12, level: warning }
+        - { field: severity_number, operator: greaterThan, value: 8, level: info }
+        - { field: severity_number, operator: greaterThan, value: 4, level: debug }
+        - { field: severity_number, operator: greaterThan, value: 0, level: trace }
+      # log → trace: a log line's trace_id field links to the trace in Tempo
+      derivedFields:
+        - name: trace_id
+          matcherType: label
+          matcherRegex: trace_id
+          # $$ keeps Grafana from reading ${...} as an environment variable
+          url: "$${__value.raw}"
+          urlDisplayLabel: View trace
+          datasourceUid: tempo
+
+  - name: Tempo
+    uid: tempo
+    type: tempo
+    access: proxy
+    url: http://tempo:3200
+    editable: false
+    jsonData:
+      # trace → logs: "Logs for this trace" (and for a span) opens VictoriaLogs with every log
+      # line of the trace, from all services, a minute either side of the span. A custom query,
+      # since without one Grafana also filters on service_name, Loki's spelling of service.name,
+      # which VictoriaLogs doesn't have.
+      tracesToLogsV2:
+        datasourceUid: victoria-logs
+        customQuery: true
+        query: 'trace_id:="$${__trace.traceId}"'
+        spanStartTimeShift: -1m
+        spanEndTimeShift: 1m
+      # the service graph, from Tempo's metrics-generator, read back from VictoriaMetrics
+      serviceMap:
+        datasourceUid: victoria-metrics
+      nodeGraph:
+        enabled: true
+      search:
+        hide: false
+      traceQuery:
+        timeShiftEnabled: true
+        spanStartTimeShift: -30m
+        spanEndTimeShift: 30m
+      streamingEnabled:
+        search: true
+        query: true

@@ -52,7 +52,7 @@ impl Scratch {
         if let Err(error) = std::fs::remove_dir_all(&folder)
             && error.kind() != io::ErrorKind::NotFound
         {
-            eprintln!("nektar: could not remove {}: {error}", folder.display());
+            tracing::warn!(target: crate::telemetry::LOCAL, "could not remove {}: {error}", folder.display());
         }
     }
 }

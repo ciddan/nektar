@@ -15,6 +15,7 @@ mod remote;
 
 use std::io;
 
+use nektar_server::telemetry::{self, LOCAL, Telemetry};
 use nektar_server::{Config, Running};
 use parking_lot::Mutex;
 use tauri::ipc::CapabilityBuilder;
@@ -36,6 +37,9 @@ const IDENTIFIER: &str = "io.github.ciddan.nektar";
 /// The server, kept until the app quits.
 struct Server(Mutex<Option<Running>>);
 
+/// Logging, and telemetry if the config file turns it on, until the app quits.
+struct Telemetered(Mutex<Option<Telemetry>>);
+
 fn main() {
     // The app starts flm serve when it isn't running, and llama.cpp's llama-server (as the
     // user's settings say), and stops them on exit if it started them. It takes a free port
@@ -45,6 +49,10 @@ fn main() {
         start_llama: true,
         ..config
     });
+    // on the runtime the server will run on: telemetry's exports run there
+    let config_file = config.as_ref().ok().and_then(|c| c.config_file.clone());
+    let telemetry =
+        tauri::async_runtime::block_on(async move { telemetry::init(config_file.as_deref()) });
     // A second launch brings the existing window forward before starting another server.
     let app = tauri::Builder::default()
         .plugin(
@@ -63,6 +71,7 @@ fn main() {
                 .build(),
         )
         .manage(files::Offered::default())
+        .manage(Telemetered(Mutex::new(Some(telemetry))))
         .invoke_handler(tauri::generate_handler![
             files::take_file,
             files::pasted_files,
@@ -91,6 +100,13 @@ fn main() {
             let server = app.try_state::<Server>().and_then(|s| s.0.lock().take());
             if let Some(server) = server {
                 tauri::async_runtime::block_on(server.shutdown());
+            }
+            // what telemetry has waiting goes, for as long as an export may take
+            let telemetry = app
+                .try_state::<Telemetered>()
+                .and_then(|t| t.0.lock().take());
+            if let Some(telemetry) = telemetry {
+                tauri::async_runtime::block_on(telemetry.shutdown());
             }
         }
     });
@@ -160,7 +176,7 @@ const QUIT: &str = "Quit";
 
 /// The server elsewhere doesn't answer: try again, use this computer's server this time, or quit.
 fn cannot_reach(app: AppHandle, server: Url, why: String, local: Result<Config, String>) {
-    eprintln!("nektar: {why}");
+    tracing::warn!(target: LOCAL, "{why}");
     let host = server.host_str().unwrap_or_default().to_owned();
     let message = format!(
         "{why}\n\nNektar can try again, or use this computer's own server and models for now."
@@ -188,7 +204,7 @@ fn cannot_reach(app: AppHandle, server: Url, why: String, local: Result<Config, 
 
 /// The setting that names a server elsewhere can't be used: use this computer's, or quit.
 fn offer_local(app: AppHandle, why: String, local: Result<Config, String>) {
-    eprintln!("nektar: {why}");
+    tracing::warn!(target: LOCAL, "{why}");
     let dialog = app.dialog().clone();
     dialog
         .message(why)
@@ -228,7 +244,7 @@ async fn start_server(config: Result<Config, String>) -> Result<Running, String>
 
 /// Says why the app can't start, and quits once that's read.
 fn cannot_start(app: &AppHandle, message: String) {
-    eprintln!("nektar: {message}");
+    tracing::error!(target: LOCAL, "{message}");
     let quit = app.clone();
     app.dialog()
         .message(message)
@@ -320,7 +336,7 @@ fn open_outside(app: &AppHandle, url: &Url) {
         return;
     }
     if let Err(e) = app.opener().open_url(url.as_str(), None::<&str>) {
-        eprintln!("nektar: couldn't open {url}: {e}");
+        tracing::warn!(target: LOCAL, "couldn't open {url}: {e}");
     }
 }
 

@@ -173,7 +173,18 @@ pub async fn check_api_caller(
             return refusal;
         }
     }
-    next.run(request).await
+    let caller = request
+        .extensions()
+        .get::<CallerApp>()
+        .map(|app| app.name.clone());
+    let mut response = next.run(request).await;
+    // for the request's span and its metrics
+    if let Some(name) = caller {
+        response
+            .extensions_mut()
+            .insert(crate::telemetry::http::AppName(name));
+    }
+    response
 }
 
 /// Whether a request to `path` must bring an app's key: any under `/apps`, and from elsewhere
