@@ -40,6 +40,7 @@ pub fn router(app: Arc<App>) -> Router {
             "/v1/audio/speech",
             post(crate::speech::speak).layer(DefaultBodyLimit::max(crate::speech::MAX_BODY)),
         )
+        .route("/v1/audio/speech/{id}", get(crate::speech::listen))
         .route("/v1/audio/voices", get(crate::speech::voices))
         .route("/v1/responses", post(responses).fallback(proxy))
         .route("/v1/{*rest}", any(proxy))

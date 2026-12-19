@@ -4,9 +4,11 @@
 //! goes out as one long response, raw 16-bit mono PCM at 24 kHz (or a WAV file of it), written
 //! as each piece is made.
 //!
+//! A chat reply can be spoken as it's written, in a session of its own ([`session`]).
+//!
 //! Kokoro keeps just ahead of the listener: a text's next piece is made only while the audio
-//! made so far plays for less than `ahead_seconds` (Settings) past the time since its first
-//! audio went out, as if the listener plays it as it comes. The connection can't set the pace
+//! made so far plays for less than `ahead_seconds` (Settings) past the time since the listener
+//! got its first audio, as if it plays it as it comes. The connection can't set the pace
 //! itself: a receiving computer's buffers can hold many minutes of audio unread. Hanging up stops
 //! it, the piece being made too. (A player that pauses without hanging up isn't seen: its audio
 //! is made at the pace it would have played.)
@@ -16,8 +18,11 @@
 //! its listener doesn't hold a turn.
 
 mod routes;
+mod session;
 pub mod text;
 
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
@@ -26,7 +31,8 @@ use tokio::sync::{Semaphore, mpsc};
 use tokio::time::sleep;
 use tracing::Instrument;
 
-pub use routes::{restart_serve, save_serve_settings, serve_status, speak, voices};
+pub use routes::{listen, restart_serve, save_serve_settings, serve_status, speak, voices};
+pub use session::{Feed, Sessions, begin, read_speak};
 
 use crate::telemetry;
 
@@ -57,6 +63,8 @@ pub struct Speech {
     /// one piece made at a time; tokio's semaphore serves the waiting in turn
     turn: Semaphore,
     client: reqwest::Client,
+    /// the chat replies spoken whose audio isn't open yet
+    pub sessions: Sessions,
 }
 
 impl Default for Speech {
@@ -64,6 +72,7 @@ impl Default for Speech {
         Self {
             turn: Semaphore::new(1),
             client: reqwest::Client::new(),
+            sessions: Sessions::default(),
         }
     }
 }
@@ -176,72 +185,132 @@ fn playing_time(audio: &Bytes) -> Duration {
     Duration::from_secs_f64(audio.len() as f64 / f64::from(BYTES_PER_SECOND))
 }
 
-/// Makes `pieces` into audio for `out`, in order: each once the audio made so far plays for
-/// less than `ahead` past the time since the first went out, and `out` has room for it; then
-/// once it's Kokoro's turn. Ends when all are made; when one fails, whose error goes out last;
-/// or when the listener hangs up, with the piece being made.
+/// When the listener got its first audio: the clock Kokoro keeps ahead of.
+#[derive(Default)]
+pub struct Pace {
+    started: OnceLock<Instant>,
+}
+
+impl Pace {
+    /// The listener has its first audio: it plays from now.
+    pub fn start(&self) {
+        let _ = self.started.set(Instant::now());
+    }
+
+    /// How much the listener has played, as if it plays the audio as it comes; none before its
+    /// first audio.
+    fn played(&self) -> Option<Duration> {
+        self.started.get().map(Instant::elapsed)
+    }
+}
+
+/// How often a text whose listener hasn't started looks again.
+const UNSTARTED_POLL: Duration = Duration::from_millis(250);
+
+/// What a text's making came to, for its span.
+#[derive(Default, Debug)]
+pub struct Made {
+    pub pieces: usize,
+    pub characters: usize,
+    pub audio: Duration,
+    /// done, stopped (the listener hung up, or the text was stopped) or failed
+    pub outcome: &'static str,
+}
+
+/// Makes the pieces from `pieces` into audio for `out`, in order, as they come: each once the
+/// audio made so far plays for less than `ahead` past what the listener has played (all of it
+/// before its first audio), and `out` has room for it; then once it's Kokoro's turn. Ends when
+/// the pieces end; when one fails, whose error goes out last; when the listener hangs up, with
+/// the piece being made; or when `stop` is set, before the next piece.
+#[allow(clippy::too_many_arguments)]
 pub async fn make(
     speech: &Speech,
     url: String,
-    pieces: Vec<String>,
+    mut pieces: mpsc::UnboundedReceiver<String>,
     voice: Voice,
     ahead: Duration,
     out: mpsc::Sender<Result<Bytes, String>>,
+    pace: &Pace,
+    stop: &AtomicBool,
     parent: tracing::Span,
-) {
+) -> Made {
     let asked = Instant::now();
-    let mut first_out: Option<Instant> = None;
-    let mut made_audio = Duration::ZERO;
-    for piece in pieces {
+    let mut made = Made {
+        outcome: "stopped",
+        ..Made::default()
+    };
+    loop {
+        let piece = tokio::select! {
+            piece = pieces.recv() => piece,
+            () = out.closed() => return made,
+        };
+        let Some(piece) = piece else {
+            // the text ended, whole or stopped
+            if !stop.load(Ordering::Relaxed) {
+                made.outcome = "done";
+            }
+            return made;
+        };
         // a text whose listener has enough doesn't wait for a turn
-        if let Some(since) = first_out {
-            let lead = made_audio.saturating_sub(since.elapsed());
-            if lead > ahead {
-                tokio::select! {
-                    () = sleep(lead - ahead) => {}
-                    () = out.closed() => return,
-                }
+        loop {
+            let lead = made.audio.saturating_sub(pace.played().unwrap_or_default());
+            if lead <= ahead {
+                break;
+            }
+            let wait = if pace.played().is_some() {
+                lead - ahead
+            } else {
+                UNSTARTED_POLL
+            };
+            tokio::select! {
+                () = sleep(wait) => {}
+                () = out.closed() => return made,
             }
         }
         let Ok(room) = out.reserve().await else {
-            return;
+            return made;
         };
         let turn = tokio::select! {
             turn = speech.turn.acquire() => turn,
-            () = out.closed() => return,
+            () = out.closed() => return made,
         };
         let Ok(_turn) = turn else {
-            return;
+            return made;
         };
+        if stop.load(Ordering::Relaxed) {
+            return made;
+        }
+        let characters = piece.chars().count();
         let span = tracing::info_span!(
             parent: &parent,
             "speech",
             otel.name = format!("speech {}", voice.name).as_str(),
             otel.kind = "client",
             nektar.voice = voice.name.as_str(),
-            nektar.characters = piece.chars().count(),
+            nektar.characters = characters,
             nektar.audio_s = tracing::field::Empty,
             nektar.outcome = tracing::field::Empty,
         );
         let since = Instant::now();
-        let made = tokio::select! {
-            made = speech.synthesize(&url, &piece, &voice).instrument(span.clone()) => made,
+        let audio = tokio::select! {
+            audio = speech.synthesize(&url, &piece, &voice).instrument(span.clone()) => audio,
             () = out.closed() => {
                 span.record("nektar.outcome", "stopped");
-                return;
+                return made;
             }
         };
-        match made {
+        match audio {
             Ok(audio) => {
                 let plays = playing_time(&audio);
                 span.record("nektar.audio_s", plays.as_secs_f64());
                 span.record("nektar.outcome", "done");
                 telemetry::metrics::speech_synthesis("done", since.elapsed(), Some(plays));
-                if first_out.is_none() {
+                if made.pieces == 0 {
                     telemetry::metrics::speech_first_audio(asked.elapsed());
-                    first_out = Some(Instant::now());
                 }
-                made_audio += plays;
+                made.pieces += 1;
+                made.characters += characters;
+                made.audio += plays;
                 room.send(Ok(audio));
             }
             Err(why) => {
@@ -249,7 +318,8 @@ pub async fn make(
                 telemetry::fail(&span, "kokoro");
                 telemetry::metrics::speech_synthesis("failed", since.elapsed(), None);
                 room.send(Err(why));
-                return;
+                made.outcome = "failed";
+                return made;
             }
         }
     }

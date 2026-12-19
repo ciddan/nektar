@@ -112,8 +112,9 @@ least four words, it ends there.
 
 Kokoro makes one piece at a time across everything being said, so two listeners can't double its
 share of the CPU: their texts take turns, a piece each. It keeps at most `ahead_seconds` of audio
-ahead of the listener, counting from when the first audio went out, as if they played it as it
-came: a long text isn't made all at once while it's only being listened to. Hanging up stops it.
+ahead of the listener, counting from when the listener got its first audio, as if they played it
+as it came: a long text isn't made all at once while it's only being listened to. Hanging up
+stops it.
 
 A refusal comes before any audio, as `{"error": {"message": "..."}}`: 400 for a request that
 can't be said (no `input`, too long, nothing to say once code and markup are left out, another
@@ -121,6 +122,50 @@ format), 503 when Kokoro is off or doesn't start, and 502 when it refuses the fi
 unknown voice, with Kokoro's own words). Kokoros refuses no voice: given one it doesn't have, it
 speaks in another. A piece that fails after the audio has begun ends the
 response early.
+
+### A chat reply, spoken as it's written
+
+A streamed `POST /v1/chat/completions` with Nektar's own `speak` has its reply read aloud while
+it's written, without the client sending its text back:
+
+```json
+{"model": "...", "messages": [...], "stream": true,
+ "speak": {"voice": "bm_george", "speed": 1.0}}
+```
+
+`speak` is `{}` for Settings' voice and speed, or names either. It needs `"stream": true`
+(else 400), and never reaches the model's runner. Before the reply's first piece, after any
+`nektar.load` events, the stream says where the audio is:
+
+```
+data: {"object": "nektar.speech", "id": "sp_...", "format": "pcm", "sample_rate": 24000}
+```
+
+or, when Kokoro is off or has stopped, why there is none, and the text goes on as without
+`speak`:
+
+```
+data: {"object": "nektar.speech", "error": {"message": "Speech is off: ..."}}
+```
+
+Nektar reads the reply's text from its own events as they pass: `content` only, not reasoning
+(the runner's field for it, or `<think>` in the content) or tool calls. It cuts and cleans it as
+it does `input`, so Kokoro has the first piece as soon as the reply has written it.
+
+`GET /v1/audio/speech/{id}` plays it, raw PCM as above, or a WAV file with
+`?response_format=wav`. The reply doesn't wait for its audio: its stream ends when its text ends,
+and the audio goes on. So the reply holds the GPU no longer than without `speak`, and a client's
+next request needn't wait for the voice.
+
+- A reply that fails or is stopped ends its speech: what was made stays playable, and nothing
+  more is made.
+- The audio is the app's that asked for it: another app's key, or none, gets 404. It's listened
+  to once; a second `GET` gets 404.
+- Kokoro works ahead of the listener as for `POST /v1/audio/speech`. Before the audio is opened,
+  it makes up to `ahead_seconds` of it and waits. Audio not opened within two minutes of the
+  reply's start is dropped (404).
+- Hanging up the audio stops Kokoro, as for `POST /v1/audio/speech`.
+- A piece Kokoro fails ends the audio early.
 
 ### `GET /v1/audio/voices`
 
@@ -133,6 +178,6 @@ Kokoro's voices, and the one a request without `voice` gets:
 
 OpenAI has no such route. `/v1/models` lists chat models only.
 
-Both routes are under `/v1/`, so they take an app's key from another machine, as the rest of
+The routes are under `/v1/`, so they take an app's key from another machine, as the rest of
 the API does ([The API from another machine](running.md#the-api-from-another-machine)), and
 none on this one.

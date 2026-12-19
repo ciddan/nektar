@@ -2,7 +2,8 @@
 
 Nektar keeps a few routes steady for other programs, such as
 [Loom](https://github.com/ciddan/loom-game-engine): besides `/v1/` for text and
-`/v1/audio/speech` and `/v1/audio/voices` for speech ([Speech](speech.md)), the ones under
+`/v1/audio/speech`, `/v1/audio/speech/{id}`, `/v1/audio/voices` and `speak` on a chat request
+for speech ([Speech](speech.md)), the ones under
 `/apps` described here. Their version goes up when one of them changes in a way an app would
 notice, and Nektar's tests pin each of them.
 
@@ -40,8 +41,9 @@ isn't there, 409 when ComfyUI's address isn't set, 502 when ComfyUI refuses the 
 key the request brought, which also tells an app its key works. An app checks it before anything
 else, and says which version it needs when it gets another.
 
-Version 5 (December 2026) adds speech: `POST /v1/audio/speech` and `GET /v1/audio/voices`,
-described in [Speech](speech.md). Version 4 (December 2026) gives each workflow the base models its LoRAs are for. Version 3
+Version 5 (December 2026) adds speech: `POST /v1/audio/speech`, `GET /v1/audio/voices`, and a
+chat reply spoken as it's written (`speak`, then `GET /v1/audio/speech/{id}`), described in
+[Speech](speech.md). Version 4 (December 2026) gives each workflow the base models its LoRAs are for. Version 3
 (December 2026) adds the LoRA list and pictures an app sends for a workflow's picture
 slot. Version 2 asked every request for an app's key, and showed an app only the skills offered
 to it. Version 1 asked for none.

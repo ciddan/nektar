@@ -343,6 +343,20 @@ impl KokoroServe {
         }
     }
 
+    /// Why speech can't be had now, without waiting: off, or a Kokoro nektar runs that has
+    /// stopped. None while it runs, starts, or is started elsewhere.
+    pub fn unavailable(&self) -> Option<String> {
+        match &self.mode {
+            Mode::External(_) => None,
+            Mode::Off(why) => Some(format!("Speech is off: {why}")),
+            Mode::Managed(_) => {
+                let starting =
+                    self.launching.load(Ordering::Relaxed) || self.busy.try_lock().is_err();
+                (!starting && self.supervisor.state().is_none()).then(|| self.trouble())
+            }
+        }
+    }
+
     async fn voices_answer(&self, url: &str) -> bool {
         let asked = self
             .client

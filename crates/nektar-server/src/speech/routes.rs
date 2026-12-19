@@ -1,10 +1,15 @@
-//! Speech's routes: `POST /v1/audio/speech` and `GET /v1/audio/voices` for any client, and
+//! Speech's routes: `POST /v1/audio/speech`, `GET /v1/audio/speech/{id}` and
+//! `GET /v1/audio/voices` for any client, and
 //! Settings' `/kokoro/serve` for the page.
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
+use axum::Extension;
 use axum::body::{Body, Bytes};
-use axum::extract::State;
+use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::Response;
 use futures_util::{StreamExt, stream};
@@ -12,9 +17,10 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::text::Cutter;
-use super::{SAMPLE_RATE, Voice, make, wav_head};
+use super::{Pace, SAMPLE_RATE, Voice, make, wav_head};
 use crate::App;
 use crate::config_only;
+use crate::guards::CallerApp;
 use crate::json::{error, reply};
 use crate::serve_settings::{KokoroSettings, SPEEDS, check_voice};
 use crate::supervisor::StartError;
@@ -108,26 +114,95 @@ pub async fn speak(State(app): State<Arc<App>>, body: Bytes) -> Response {
         Ok(url) => url,
         Err(why) => return error(StatusCode::SERVICE_UNAVAILABLE, why),
     };
+    let (text, cut) = mpsc::unbounded_channel();
+    for piece in pieces {
+        let _ = text.send(piece);
+    }
+    drop(text);
     // a piece waiting while the last goes out: the pace is make's to keep
     let (out, mut made) = mpsc::channel(1);
-    let ahead = std::time::Duration::from_secs(u64::from(settings.ahead_seconds));
+    let ahead = Duration::from_secs(u64::from(settings.ahead_seconds));
+    let pace = Arc::new(Pace::default());
     let making = app.clone();
     let voice = asked.voice.clone();
     let parent = tracing::Span::current();
+    let paced = pace.clone();
     tokio::spawn(async move {
-        make(&making.speech, url, pieces, voice, ahead, out, parent).await;
+        let never = AtomicBool::new(false);
+        make(
+            &making.speech,
+            url,
+            cut,
+            voice,
+            ahead,
+            out,
+            &paced,
+            &never,
+            parent,
+        )
+        .await;
     });
     let first = match made.recv().await {
         Some(Ok(audio)) => audio,
         Some(Err(why)) => return error(StatusCode::BAD_GATEWAY, why),
         None => return error(StatusCode::BAD_GATEWAY, "Kokoro made no audio."),
     };
-    let head = (asked.format == Format::Wav).then(wav_head);
-    let start = stream::iter(head.into_iter().chain(chunks(first)).map(Ok));
-    let rest = stream::unfold(Some(made), |made| async move {
-        let mut made = made?;
+    pace.start();
+    audio_response(asked.format, Some(first), made, pace)
+}
+
+/// `GET /v1/audio/speech/{id}`: a spoken chat reply's audio, as it's made; `?response_format=wav`
+/// for a WAV file. A session is the app's that asked for it, and is listened to once.
+pub async fn listen(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    caller: Option<Extension<CallerApp>>,
+) -> Response {
+    let format = match query.get("response_format").map(String::as_str) {
+        None | Some("pcm") => Format::Pcm,
+        Some("wav") => Format::Wav,
+        Some(other) => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                format!("Nektar's speech comes as pcm or wav, not {other}."),
+            );
+        }
+    };
+    let caller = caller.map(|Extension(caller)| caller.id);
+    let Some(session) = app.speech.sessions.open(&id, caller.as_deref()) else {
+        return error(
+            StatusCode::NOT_FOUND,
+            format!(
+                "No speech session {id} to open: it was never begun, it's being listened to, or \
+                 it waited more than two minutes."
+            ),
+        );
+    };
+    audio_response(format, None, session.audio, session.pace)
+}
+
+/// Audio as it's made, from `made` after `first`: the listener's clock starts with its first
+/// audio. A failure breaks the response off.
+fn audio_response(
+    format: Format,
+    first: Option<Bytes>,
+    made: mpsc::Receiver<Result<Bytes, String>>,
+    pace: Arc<Pace>,
+) -> Response {
+    let head = (format == Format::Wav).then(wav_head);
+    let start = stream::iter(
+        head.into_iter()
+            .chain(first.into_iter().flat_map(chunks))
+            .map(Ok),
+    );
+    let rest = stream::unfold(Some((made, pace)), |state| async move {
+        let (mut made, pace) = state?;
         match made.recv().await {
-            Some(Ok(audio)) => Some((Ok(audio), Some(made))),
+            Some(Ok(audio)) => {
+                pace.start();
+                Some((Ok(audio), Some((made, pace))))
+            }
             Some(Err(why)) => {
                 tracing::warn!("speech broke off: {why}");
                 Some((Err(std::io::Error::other(why)), None))
@@ -135,7 +210,7 @@ pub async fn speak(State(app): State<Arc<App>>, body: Bytes) -> Response {
             None => None,
         }
     });
-    let content_type = match asked.format {
+    let content_type = match format {
         Format::Pcm => "audio/pcm",
         Format::Wav => "audio/wav",
     };

@@ -15850,3 +15850,277 @@ async fn nektar_starts_kokoro_with_its_command() {
     assert_eq!(reply.status, 200, "{}", reply.text());
     nektar.server.shutdown().await;
 }
+
+// ---- speech: a chat reply spoken as it's written
+
+/// The pieces Kokoro is given for [`fake_flm::RECITAL`].
+const RECITAL_PIECES: [&str; 6] = [
+    "The mill stood where the river bent,",
+    "and nobody spoke of it. Rain had followed them from the coast.",
+    "Mara stopped at the bridge and listened for a while.",
+    "Somewhere upstream, a dog was barking at nothing at all.",
+    "The wheel turned slowly in the dark water below them.",
+    "Then the lamp in the upper window went out.",
+];
+
+/// The `nektar.speech` object of a streamed reply's events.
+fn speech_object(events: &[Value]) -> Value {
+    let found: Vec<&Value> = events
+        .iter()
+        .filter(|event| event["object"] == "nektar.speech")
+        .collect();
+    assert_eq!(found.len(), 1, "{events:?}");
+    found[0].clone()
+}
+
+#[tokio::test]
+async fn a_spoken_reply_says_where_its_audio_is() {
+    let (nektar, kokoro) = nektar_with_kokoro("").await;
+    let asked = with(chat_body("Please recite."), json!({"speak": {}}));
+    let reply = call(&nektar, "POST", "/v1/chat/completions", Some(asked), &[]).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    let events = sse_events(&reply);
+    let speech = speech_object(&events);
+    let id = speech["id"].as_str().unwrap().to_owned();
+    assert!(id.starts_with("sp_") && id.len() > 30, "{speech}");
+    assert_eq!(
+        (&speech["format"], &speech["sample_rate"]),
+        (&json!("pcm"), &json!(24000))
+    );
+    // before the reply's first piece, and the text goes on
+    assert_eq!(events[0]["object"], "nektar.speech", "{events:?}");
+    assert_eq!(content_of(&reply), fake_flm::RECITAL);
+    assert!(nektar.flm.last().unwrap().get("speak").is_none());
+
+    let audio = call(&nektar, "GET", &format!("/v1/audio/speech/{id}"), None, &[]).await;
+    assert_eq!(audio.status, 200, "{}", audio.text());
+    assert_eq!(audio.header("content-type"), Some("audio/pcm"));
+    let said: usize = RECITAL_PIECES
+        .iter()
+        .map(|p| audio_bytes(p.chars().count()))
+        .sum();
+    assert_eq!(audio.body.len(), said);
+    assert_eq!(kokoro.inputs(), RECITAL_PIECES);
+    let spoken = kokoro.requests();
+    assert_eq!(
+        (&spoken[0]["voice"], &spoken[0]["speed"]),
+        (&json!("af_nicole"), &json!(1.2))
+    );
+
+    // listened to once
+    let again = call(&nektar, "GET", &format!("/v1/audio/speech/{id}"), None, &[]).await;
+    assert_eq!(again.status, 404);
+
+    // a voice and a speed of its own, as a WAV file
+    let asked = with(
+        chat_body("Please recite again."),
+        json!({"speak": {"voice": "bm_george", "speed": 0.9}}),
+    );
+    let reply = call(&nektar, "POST", "/v1/chat/completions", Some(asked), &[]).await;
+    let id = speech_object(&sse_events(&reply))["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let path = format!("/v1/audio/speech/{id}?response_format=wav");
+    let audio = call(&nektar, "GET", &path, None, &[]).await;
+    assert_eq!(audio.header("content-type"), Some("audio/wav"));
+    assert_eq!(audio.body.len(), 44 + said);
+    let last = kokoro.requests().last().unwrap().clone();
+    assert_eq!(
+        (&last["voice"], &last["speed"]),
+        (&json!("bm_george"), &json!(0.9))
+    );
+    nektar.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_reply_s_audio_is_the_app_s_that_asked_for_it() {
+    let (nektar, _kokoro) = nektar_with_kokoro("").await;
+    let loom = bearer(&nektar, "Loom", &[]).await;
+    let other = bearer(&nektar, "Other", &[]).await;
+    let asked = with(chat_body("Please recite."), json!({"speak": {}}));
+    let reply = call(
+        &nektar,
+        "POST",
+        "/v1/chat/completions",
+        Some(asked),
+        &[("Authorization", loom.as_str())],
+    )
+    .await;
+    let id = speech_object(&sse_events(&reply))["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let path = format!("/v1/audio/speech/{id}");
+    for caller in [&[("Authorization", other.as_str())][..], &[]] {
+        assert_eq!(call(&nektar, "GET", &path, None, caller).await.status, 404);
+    }
+    let mine = call(
+        &nektar,
+        "GET",
+        &path,
+        None,
+        &[("Authorization", loom.as_str())],
+    )
+    .await;
+    assert_eq!(mine.status, 200, "{}", mine.text());
+    assert!(!mine.body.is_empty());
+    nektar.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn without_kokoro_a_spoken_reply_says_why_and_goes_on() {
+    let plain = crate::nektar().await;
+    let asked = with(
+        chat_body("Please recite."),
+        json!({"speak": {"voice": "bm_george"}}),
+    );
+    let reply = call(&plain, "POST", "/v1/chat/completions", Some(asked), &[]).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    let events = sse_events(&reply);
+    let speech = speech_object(&events);
+    assert!(speech.get("id").is_none(), "{speech}");
+    let why = speech["error"]["message"].as_str().unwrap();
+    assert!(why.contains("Speech is off"), "{why}");
+    assert_eq!(content_of(&reply), fake_flm::RECITAL);
+
+    // speak needs a stream, and makes sense
+    for (body, says) in [
+        (
+            with(chat_body("Hi."), json!({"speak": {}, "stream": false})),
+            "stream",
+        ),
+        (
+            with(chat_body("Hi."), json!({"speak": {"speed": 9}})),
+            "speed",
+        ),
+        (with(chat_body("Hi."), json!({"speak": "yes"})), "object"),
+    ] {
+        let reply = call(&plain, "POST", "/v1/chat/completions", Some(body), &[]).await;
+        assert_eq!(reply.status, 400, "{}", reply.text());
+        assert!(reply.text().contains(says), "{}", reply.text());
+    }
+    // a reply that isn't spoken says nothing of speech
+    let reply = call(
+        &plain,
+        "POST",
+        "/v1/chat/completions",
+        Some(chat_body("Hi.")),
+        &[],
+    )
+    .await;
+    assert!(!reply.text().contains("nektar.speech"));
+    let unknown = call(&plain, "GET", "/v1/audio/speech/sp_nothing", None, &[]).await;
+    assert_eq!(unknown.status, 404);
+    plain.server.shutdown().await;
+}
+
+/// Sends a streamed chat request on a connection of its own, and reads it until its text says
+/// `until`: what it read, and the connection, open.
+async fn chat_until(nektar: &Nektar, body: Value, until: &str) -> (String, TcpStream) {
+    let body = body.to_string();
+    let mut stream = TcpStream::connect(nektar.server.addr).await.unwrap();
+    let request = request_bytes(
+        nektar.port(),
+        "POST",
+        "/v1/chat/completions",
+        Some(body.as_bytes()),
+        &[],
+    );
+    stream.write_all(&request).await.unwrap();
+    let mut read = Vec::new();
+    let mut text = String::new();
+    while !text.contains(until) {
+        let mut buffer = [0u8; 4096];
+        let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut buffer))
+            .await
+            .expect("the reply came on")
+            .unwrap();
+        assert!(n > 0, "the reply ended before {until:?}");
+        read.extend_from_slice(&buffer[..n]);
+        // the words, without the events' JSON around them
+        text = String::from_utf8_lossy(&read)
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+            .filter_map(|event| {
+                event["choices"][0]["delta"]["content"]
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .collect();
+    }
+    (String::from_utf8_lossy(&read).into_owned(), stream)
+}
+
+#[tokio::test]
+async fn a_stopped_reply_ends_its_speech() {
+    let (nektar, kokoro) = nektar_with_kokoro("").await;
+    nektar.flm.set_delay(Duration::from_millis(60));
+    let asked = with(chat_body("Please recite, slowly."), json!({"speak": {}}));
+    let (read, stream) = chat_until(&nektar, asked, "coast.").await;
+    let id = read
+        .split("\"id\":\"")
+        .find_map(|rest| rest.split('"').next().filter(|id| id.starts_with("sp_")))
+        .expect("the speech object came first")
+        .to_owned();
+    // the reader stops the reply
+    drop(stream);
+    assert!(nektar.flm.stream_ended(Duration::from_secs(5)).await);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // what was made stays playable, and nothing more is made
+    let audio = call(&nektar, "GET", &format!("/v1/audio/speech/{id}"), None, &[]).await;
+    assert_eq!(audio.status, 200, "{}", audio.text());
+    let inputs = kokoro.inputs();
+    assert!(
+        !inputs.is_empty() && inputs.len() <= 2,
+        "{inputs:?} made of a reply stopped after its second sentence"
+    );
+    let said: usize = inputs.iter().map(|p| audio_bytes(p.chars().count())).sum();
+    assert_eq!(audio.body.len(), said);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(kokoro.inputs(), inputs);
+    nektar.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn hanging_up_a_reply_s_audio_stops_its_making() {
+    let (nektar, kokoro) = nektar_with_kokoro("ahead_seconds = 2").await;
+    kokoro.set_delay(Duration::from_millis(300));
+    let asked = with(chat_body("Please recite."), json!({"speak": {}}));
+    let reply = call(&nektar, "POST", "/v1/chat/completions", Some(asked), &[]).await;
+    let id = speech_object(&sse_events(&reply))["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // the reply has ended; its audio is opened, and left
+    let mut stream = TcpStream::connect(nektar.server.addr).await.unwrap();
+    let request = request_bytes(
+        nektar.port(),
+        "GET",
+        &format!("/v1/audio/speech/{id}"),
+        None,
+        &[],
+    );
+    stream.write_all(&request).await.unwrap();
+    let mut head = [0u8; 12];
+    stream.read_exact(&mut head).await.unwrap();
+    assert!(
+        head.starts_with(b"HTTP/1.1 200"),
+        "{}",
+        String::from_utf8_lossy(&head)
+    );
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    drop(stream);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let made = kokoro.requests().len();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(
+        kokoro.requests().len(),
+        made,
+        "Kokoro went on after the listener left"
+    );
+    assert!(made < RECITAL_PIECES.len(), "{made}");
+    nektar.server.shutdown().await;
+}
