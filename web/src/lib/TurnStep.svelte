@@ -1,6 +1,7 @@
 <script lang="ts">
   // One step of a reply: what the model did on the way to its answer, as a line that says how it
-  // went (a run, a picture made, a page read, a file downloaded). WorkPanel.svelte lists them.
+  // went (a run, a picture made, a page read, a file downloaded, pictures searched for).
+  // WorkPanel.svelte lists them.
   import { chat } from './chat.svelte'
   import { documentsView } from './doc-store.svelte'
   import { go } from './router.svelte'
@@ -145,6 +146,18 @@
       {:else}{step.mime}, {byteSize(step.size ?? 0)}{/if}
     </small>
   </div>
+{:else if step.kind === 'imagesearch'}
+  <!-- a search for pictures: the grid of those found is under the reply's work -->
+  <div class="wstep is-{step.state}">
+    <Icon name="image" size="sm" />
+    <span>Searches pictures of <b>{step.q}</b></span>
+    <small>
+      {#if step.state === 'run'}<span class="dots"><i></i><i></i><i></i></span>
+      {:else if step.state === 'err'}{step.err}
+      {:else if step.state === 'stopped'}stopped by you
+      {:else}{nf(step.pictures.length)} {step.pictures.length === 1 ? 'picture' : 'pictures'}{/if}
+    </small>
+  </div>
 {:else if step.kind === 'compact'}
   <!-- room made in the context between rounds: cleared results stay in the steps above -->
   <div class="wstep is-{step.state}">
@@ -173,7 +186,7 @@
 {:else if step.kind === 'view'}
   <!-- a picture in the sandbox the model looked at, for itself: not one of the reply's
        pictures, so it shows here alone, small, and larger on a click -->
-  <div class="wstep view is-{step.state}" title="{step.path}: shown to the model alone">
+  <div class="wstep view is-{step.state}" title="{step.picture ? step.title || step.picture : step.path}: shown to the model alone">
     {#if step.hash}
       {@const hash = step.hash}
       <button class="viewed" title="Show what the model saw" onclick={() => (viewed = hash)}
@@ -190,7 +203,7 @@
           : step.state === 'stopped'
             ? 'Stopped looking at'
             : 'Looked at'}
-      <b>{fileName(step.path) || 'a picture'}</b>
+      <b>{step.picture ? step.title || `picture ${step.picture}` : fileName(step.path) || 'a picture'}</b>
     </span>
     <small>
       {#if step.state === 'run'}<span class="dots"><i></i><i></i><i></i></span>

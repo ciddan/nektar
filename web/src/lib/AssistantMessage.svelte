@@ -16,6 +16,7 @@
   import { openPreview } from './preview.svelte'
   import Reasoning from './Reasoning.svelte'
   import { reasoningSaid } from './reasoning'
+  import ImageSearchStep from './ImageSearchStep.svelte'
   import MapStep from './MapStep.svelte'
   import ProposalCards from './documents/ProposalCards.svelte'
   import ReplySuggestions from './ReplySuggestions.svelte'
@@ -111,6 +112,8 @@
           {#each round.steps as { step, at } (at)}
             {#if step.kind === 'map'}
               <MapStep {step} />
+            {:else if step.kind === 'imagesearch'}
+              <ImageSearchStep {step} />
             {/if}
           {/each}
         {/each}
@@ -128,6 +131,8 @@
     {#each msg.steps ?? [] as step, i (i)}
       {#if step.kind === 'map'}
         <MapStep {step} />
+      {:else if step.kind === 'imagesearch'}
+        <ImageSearchStep {step} />
       {/if}
     {/each}
   {:else if streaming && chat.phase === 'calling'}

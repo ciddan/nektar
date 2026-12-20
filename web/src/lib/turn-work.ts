@@ -186,6 +186,7 @@ export function stepDetail(step: Step): string {
     case 'download':
       return step.url
     case 'search':
+    case 'imagesearch':
       return step.q
     case 'open':
       return step.url

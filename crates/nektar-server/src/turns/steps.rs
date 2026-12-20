@@ -22,6 +22,8 @@ pub enum Step<'a> {
     Image(&'a ImageStep),
     View(&'a ViewStep),
     Map(&'a MapStep),
+    /// a search for pictures, shown as a grid
+    ImageSearch(&'a ImageSearchStep),
     Compact(&'a CompactStep),
     /// a search or a page opened: it says which itself
     #[serde(untagged)]
@@ -248,6 +250,43 @@ pub struct MapStep {
     pub zoom: Option<f64>,
 }
 
+/// A search for pictures: what was searched for, and the pictures found whose thumbnails were
+/// kept, which the page shows as a grid. Opening the chat again shows the same grid, from the
+/// store, with no new requests.
+#[derive(Serialize, TS)]
+#[ts(optional_fields)]
+pub struct ImageSearchStep {
+    /// what was searched for
+    pub q: String,
+    pub state: State,
+    /// why nothing was found
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub err: Option<String>,
+    /// those found, in the engines' order
+    pub pictures: Vec<FoundPicture>,
+}
+
+/// A picture an image search found, with its thumbnail kept in the store.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
+pub struct FoundPicture {
+    /// how the model names it, to look at it: the first characters of its thumbnail's hash
+    pub id: String,
+    pub title: String,
+    /// the page it's on
+    pub page: String,
+    /// the picture itself, at its own size
+    pub image: String,
+    /// its width and height in pixels, when the engine said
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<[u32; 2]>,
+    /// the engine that found it
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+    /// its thumbnail, as the store keeps it
+    pub thumb: String,
+}
+
 /// A place on a map, and what its card says of it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(optional_fields)]
@@ -416,8 +455,15 @@ pub struct ReadStep {
 #[derive(Serialize, TS)]
 #[ts(optional_fields)]
 pub struct ViewStep {
-    /// where it is in the sandbox: as the model gave it, and in full once it is found
+    /// where it is in the sandbox: as the model gave it, and in full once it is found; empty
+    /// for a picture an image search found
     pub path: String,
+    /// the id of a picture an image search found, when it's one of those
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
+    /// that picture's title
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub state: State,
     /// why it couldn't be shown
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -6,11 +6,12 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::download::{file_type, name_from};
+use super::image_search::{ImageSearching, Next, search_images};
 use super::{Call, Offered};
 use crate::App;
 use crate::turns::reply::Reply;
 use crate::turns::request::{DOWNLOAD_TOOL, size_text};
-use crate::turns::steps::{PageLink, State, Step, WebKind, WebStep};
+use crate::turns::steps::{ImageSearchStep, PageLink, State, Step, WebKind, WebStep};
 use crate::web::{Page, Read, ReadLimits, WebError};
 
 /// How many times one answer may search or open pages.
@@ -44,6 +45,8 @@ pub(super) async fn web_tool(
     offered: Offered,
     // the rounds of searches and pages left after this one
     left: usize,
+    // Settings' image search, and what the model may do with what it finds
+    images: (ImageSearching, Next),
 ) -> String {
     let args: Value = serde_json::from_str(if call.args.is_empty() {
         "{}"
@@ -56,6 +59,12 @@ pub(super) async fn web_tool(
         .as_str()
         .or_else(|| args["q"].as_str())
         .unwrap_or("");
+    if !opens && args["kind"] == "images" {
+        let answer = image_search(app, q, reply, offered, images).await;
+        return format!(
+            "{answer}\n\n{left} of {WEB_ROUNDS} rounds of searches and pages left in this answer."
+        );
+    }
     let url = args["url"].as_str().unwrap_or("");
     let mut step = WebStep {
         kind: if opens {
@@ -98,6 +107,48 @@ pub(super) async fn web_tool(
     reply.set("sources", json!(sources));
     reply.set_step(at, Step::Web(&step));
     format!("{answer}\n\n{left} of {WEB_ROUNDS} rounds of searches and pages left in this answer.")
+}
+
+/// Searches for pictures, with a step in the reply for it, when SearXNG answers: answers what
+/// the model is given.
+async fn image_search(
+    app: &Arc<App>,
+    q: &str,
+    reply: &mut Reply,
+    offered: Offered,
+    (searching, next): (ImageSearching, Next),
+) -> String {
+    let mut step = ImageSearchStep {
+        q: q.to_owned(),
+        state: State::Run,
+        err: None,
+        pictures: Vec::new(),
+    };
+    let at = reply.add_step(Step::ImageSearch(&step));
+    let result = if offered.images {
+        search_images(app, q, &mut step, searching, next).await
+    } else {
+        Err(
+            "searching for pictures needs SearXNG, which this chat's search doesn't have: \
+             search pages instead"
+                .to_owned(),
+        )
+    };
+    let answer = match result {
+        Ok(text) => {
+            step.state = State::Ok;
+            text
+        }
+        Err(why) => {
+            let answer = format!("Error: {why}");
+            step.state = State::Err;
+            step.err = Some(why);
+            answer
+        }
+    };
+    reply.set_step(at, Step::ImageSearch(&step));
+    reply.save().await;
+    answer
 }
 
 /// A source's number among the reply's, by its address: the one it has, or the next.
@@ -297,7 +348,11 @@ mod tests {
 
     #[test]
     fn a_file_or_a_cut_text_names_download_file_only_when_code_runs() {
-        let code = |code| Offered { web: true, code };
+        let code = |code| Offered {
+            web: true,
+            code,
+            images: false,
+        };
         let url = "https://example.com/a.zip";
         assert_eq!(
             not_text(url, "application/zip", Some(2_300_000), code(true)),

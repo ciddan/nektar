@@ -109,6 +109,67 @@ pub const DUCKDUCKGO: &str = "duckduckgo";
 /// How Settings names one of SearXNG's engines: this, then the engine's name.
 pub const SEARXNG_ENGINE: &str = "searxng/";
 
+/// The image engines Settings lists, of those SearXNG loads, in the order it lists them: each
+/// its name in SearXNG, its group in Settings, and Nektar's own default where it differs from
+/// SearXNG's. Icon sets, memes and GIFs, regional search engines and small metasearch sites are
+/// left out; an image engine SearXNG has on that isn't here is listed under "Other", so one a
+/// search asks is never hidden. A list of names, not a limit: not a setting.
+const IMAGE_ENGINES: [(&str, &str, Option<bool>); 12] = [
+    ("bing images", "Image search", None),
+    ("brave.images", "Image search", None),
+    ("google cse images", "Image search", None),
+    ("google images", "Image search", None),
+    // DuckDuckGo has put a bot check on this machine's address once: asked only when turned on
+    ("duckduckgo images", "Image search", Some(false)),
+    ("qwant images", "Image search", None),
+    ("yandex images", "Image search", None),
+    ("wikicommons.images", "Free to reuse", None),
+    ("openverse", "Free to reuse", None),
+    ("flickr", "Free to reuse", None),
+    ("public domain image archive", "Free to reuse", None),
+    ("pinterest", "Social", None),
+];
+
+/// The group Settings lists an image engine SearXNG has on, and Nektar doesn't name, under.
+const OTHER_IMAGE_ENGINES: &str = "Other";
+
+/// Whether an image engine is asked when Settings hasn't turned it: Nektar's default for it, else
+/// SearXNG's.
+fn image_default(name: &str, searx_on: bool) -> bool {
+    IMAGE_ENGINES
+        .iter()
+        .find(|(listed, _, _)| *listed == name)
+        .and_then(|(_, _, default)| *default)
+        .unwrap_or(searx_on)
+}
+
+/// What an image search lets through: SearXNG's `safesearch`, 0 to 2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SafeSearch {
+    Off,
+    Moderate,
+    Strict,
+}
+
+impl SafeSearch {
+    /// Settings' word for it; moderate for none, or one it doesn't know.
+    pub fn from_setting(value: Option<&str>) -> Self {
+        match value {
+            Some("off") => Self::Off,
+            Some("strict") => Self::Strict,
+            _ => Self::Moderate,
+        }
+    }
+
+    fn level(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::Moderate => 1,
+            Self::Strict => 2,
+        }
+    }
+}
+
 /// Where a search goes.
 enum Provider {
     /// SearXNG, asking these engines; None: those it chooses itself
@@ -299,14 +360,15 @@ impl WebSearch {
             .collect()
     }
 
-    /// For Settings: SearXNG and its engines, DuckDuckGo, which is turned off, which a search
-    /// goes to now, and what the last one got.
+    /// For Settings: SearXNG and its engines, general and image, DuckDuckGo, which is turned off,
+    /// which a search goes to now, and what the last one got.
     pub async fn providers(&self) -> Value {
         let choices = self.choices.lock().clone();
         let searx = if self.searx.is_empty() {
             Value::Null
         } else {
-            let engines = self.searx_engines().await;
+            let config = self.searx_config().await;
+            let engines = config.as_ref().map(|c| engines_of(c, "general"));
             let listed: Vec<Value> = engines
                 .iter()
                 .flatten()
@@ -315,7 +377,16 @@ impl WebSearch {
                     json!({"name": name, "on": on, "default": default})
                 })
                 .collect();
-            json!({"address": self.searx, "answers": engines.is_some(), "engines": listed})
+            let images = config
+                .as_ref()
+                .map(|c| image_engines_listed(&engines_of(c, "images"), &choices))
+                .unwrap_or_default();
+            json!({
+                "address": self.searx,
+                "answers": config.is_some(),
+                "engines": listed,
+                "imageEngines": images,
+            })
         };
         let using = match self.provider().await {
             Provider::Searx(_) => json!("searxng"),
@@ -358,6 +429,11 @@ impl WebSearch {
     /// SearXNG's engines for a general search, by name, each with whether SearXNG has it on
     /// itself; None when it doesn't answer. Engines it doesn't load (`inactive`) aren't listed.
     async fn searx_engines(&self) -> Option<Vec<(String, bool)>> {
+        Some(engines_of(&self.searx_config().await?, "general"))
+    }
+
+    /// SearXNG's `/config`: its engines among the rest. None when it doesn't answer.
+    async fn searx_config(&self) -> Option<Value> {
         if self.searx.is_empty() {
             return None;
         }
@@ -373,22 +449,7 @@ impl WebSearch {
             .bytes()
             .await
             .ok()?;
-        let config: Value = serde_json::from_slice(&body).ok()?;
-        let mut engines: Vec<(String, bool)> = config["engines"]
-            .as_array()?
-            .iter()
-            .filter(|engine| {
-                let categories = engine["categories"].as_array();
-                categories.is_some_and(|c| c.iter().any(|c| c == "general"))
-            })
-            .filter_map(|engine| {
-                let name = engine["name"].as_str()?.to_owned();
-                Some((name, engine["enabled"] == true))
-            })
-            .collect();
-        engines.sort();
-        engines.dedup_by(|a, b| a.0 == b.0);
-        Some(engines)
+        serde_json::from_slice(&body).ok()
     }
 
     fn remember(&self, provider: &str, engines: BTreeMap<String, usize>, unresponsive: Vec<Value>) {
@@ -443,6 +504,79 @@ impl WebSearch {
         Ok(found)
     }
 
+    /// Whether pictures can be searched for: SearXNG is set and answers. DuckDuckGo, the
+    /// fallback, searches pages alone.
+    pub async fn searches_images(&self) -> bool {
+        self.searx_answers().await
+    }
+
+    /// Up to `n` (1 to [`MOST_IMAGE_RESULTS`]) pictures for a query, from SearXNG's image engines
+    /// that are on (Nektar's defaults, then Settings'), with `safe` search: each with its title,
+    /// the page it's on, the picture's own address, its thumbnail's, its size when known, its
+    /// format and the engine that found it.
+    pub async fn search_images(
+        &self,
+        query: &str,
+        n: usize,
+        safe: SafeSearch,
+    ) -> Result<Value, WebError> {
+        let query: String = query.trim().chars().take(400).collect();
+        if query.is_empty() {
+            return Err(WebError::BadRequest("an empty query".into()));
+        }
+        let n = n.clamp(1, MOST_IMAGE_RESULTS);
+        let key = (format!("images/{}/{}", safe.level(), cache_key(&query)), n);
+        if let Some(found) = self.cached(&key) {
+            return Ok(found);
+        }
+        let config = self.searx_config().await.ok_or_else(|| {
+            WebError::Failed("searching for pictures needs SearXNG, and it doesn't answer".into())
+        })?;
+        let choices = self.choices.lock().clone();
+        let engines: Vec<String> = engines_of(&config, "images")
+            .into_iter()
+            .filter(|(name, searx_on)| is_on(&choices, name, image_default(name, *searx_on)))
+            .map(|(name, _)| name)
+            .collect();
+        if engines.is_empty() {
+            return Err(WebError::Failed(
+                "no image search engine is turned on in Settings".into(),
+            ));
+        }
+        let mut url = Url::parse(&format!("{}/search", self.searx)).map_err(WebError::failed)?;
+        // the engines named always: Nektar's defaults aren't SearXNG's
+        url.query_pairs_mut()
+            .append_pair("q", &query)
+            .append_pair("categories", "images")
+            .append_pair("format", "json")
+            .append_pair("language", "all")
+            .append_pair("safesearch", &safe.level().to_string())
+            .append_pair("engines", &engines.join(","));
+        let data = self.searx_json(url).await?;
+        let (by_engine, unresponsive) = tally(&data);
+        self.remember("searxng", by_engine, unresponsive);
+        let results = image_rows(&data, n);
+        let found = json!({"q": query, "results": results});
+        if !results.is_empty() {
+            self.keep(key, found.clone());
+        }
+        Ok(found)
+    }
+
+    /// SearXNG's answer to a search, as JSON.
+    async fn searx_json(&self, url: Url) -> Result<Value, WebError> {
+        self.client
+            .get(url)
+            .timeout(Duration::from_secs(15))
+            .send_traced()
+            .await
+            .map_err(WebError::failed)?
+            .bytes()
+            .await
+            .map_err(WebError::failed)
+            .and_then(|body| serde_json::from_slice(&body).map_err(WebError::failed))
+    }
+
     /// The results of the same search, found less than CACHE_FOR ago.
     fn cached(&self, key: &(String, usize)) -> Option<Value> {
         let cache = self.cache.lock();
@@ -481,37 +615,8 @@ impl WebSearch {
             url.query_pairs_mut()
                 .append_pair("engines", &engines.join(","));
         }
-        let data: Value = self
-            .client
-            .get(url)
-            .timeout(Duration::from_secs(15))
-            .send_traced()
-            .await
-            .map_err(WebError::failed)?
-            .bytes()
-            .await
-            .map_err(WebError::failed)
-            .and_then(|body| serde_json::from_slice(&body).map_err(WebError::failed))?;
-
-        let mut by_engine = BTreeMap::new();
-        for result in data["results"].as_array().into_iter().flatten() {
-            let named = result["engines"].as_array().cloned();
-            for engine in named.unwrap_or_else(|| vec![result["engine"].clone()]) {
-                if let Some(engine) = engine.as_str() {
-                    *by_engine.entry(engine.to_owned()).or_insert(0) += 1;
-                }
-            }
-        }
-        // each as [name, why]
-        let unresponsive = data["unresponsive_engines"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|pair| {
-                let name = pair[0].as_str()?;
-                Some(json!({"name": name, "reason": pair[1].as_str().unwrap_or("")}))
-            })
-            .collect();
+        let data = self.searx_json(url).await?;
+        let (by_engine, unresponsive) = tally(&data);
         self.remember("searxng", by_engine, unresponsive);
 
         let mut seen = HashSet::new();
@@ -1173,6 +1278,131 @@ fn tidy(text: &str) -> String {
         .join("\n")
 }
 
+/// The most pictures one image search may return: Settings' "Image results" at its most.
+pub const MOST_IMAGE_RESULTS: usize = 30;
+
+/// What a SearXNG search got from each engine, by name, and the engines that didn't answer,
+/// with why, for Settings' line about the last search.
+fn tally(data: &Value) -> (BTreeMap<String, usize>, Vec<Value>) {
+    let mut by_engine = BTreeMap::new();
+    for result in data["results"].as_array().into_iter().flatten() {
+        let named = result["engines"].as_array().cloned();
+        for engine in named.unwrap_or_else(|| vec![result["engine"].clone()]) {
+            if let Some(engine) = engine.as_str() {
+                *by_engine.entry(engine.to_owned()).or_insert(0) += 1;
+            }
+        }
+    }
+    // each as [name, why]
+    let unresponsive = data["unresponsive_engines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|pair| {
+            let name = pair[0].as_str()?;
+            Some(json!({"name": name, "reason": pair[1].as_str().unwrap_or("")}))
+        })
+        .collect();
+    (by_engine, unresponsive)
+}
+
+/// The engines of a `category` in SearXNG's `/config`, by name, each with whether SearXNG has
+/// it on itself, sorted, each once.
+fn engines_of(config: &Value, category: &str) -> Vec<(String, bool)> {
+    let mut engines: Vec<(String, bool)> = config["engines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|engine| {
+            let categories = engine["categories"].as_array();
+            categories.is_some_and(|c| c.iter().any(|c| c == category))
+        })
+        .filter_map(|engine| {
+            let name = engine["name"].as_str()?.to_owned();
+            Some((name, engine["enabled"] == true))
+        })
+        .collect();
+    engines.sort();
+    engines.dedup_by(|a, b| a.0 == b.0);
+    engines
+}
+
+/// The image engines Settings lists, of `loaded` (SearXNG's, each with whether it has it on):
+/// those in [`IMAGE_ENGINES`], in its order, then any other SearXNG has on, under "Other". Each
+/// with its group, whether a search asks it, and whether it would if Settings hadn't turned it.
+fn image_engines_listed(loaded: &[(String, bool)], choices: &SearchChoices) -> Vec<Value> {
+    let row = |name: &str, group: &str, searx_on: bool| {
+        let default = image_default(name, searx_on);
+        json!({
+            "name": name,
+            "group": group,
+            "on": is_on(choices, name, default),
+            "default": default,
+        })
+    };
+    let loaded_on = |name: &str| loaded.iter().find(|(n, _)| n == name).map(|(_, on)| *on);
+    let named = IMAGE_ENGINES
+        .iter()
+        .filter_map(|(name, group, _)| Some(row(name, group, loaded_on(name)?)));
+    let others = loaded
+        .iter()
+        .filter(|(name, on)| *on && !IMAGE_ENGINES.iter().any(|(n, _, _)| n == name))
+        .map(|(name, on)| row(name, OTHER_IMAGE_ENGINES, *on));
+    named.chain(others).collect()
+}
+
+/// An address SearXNG gives for a picture, made whole: one that leaves out its scheme
+/// (`//host/path`) is https. None for any that isn't a web address.
+fn picture_address(value: &Value) -> Option<String> {
+    let given = value.as_str()?.trim();
+    let whole = match given.strip_prefix("//") {
+        Some(rest) => format!("https://{rest}"),
+        None => given.to_owned(),
+    };
+    is_web_address(&whole).then_some(whole)
+}
+
+/// A picture's size as SearXNG's `resolution` says it, "1920 x 1080" or "1920×1080".
+fn resolution(text: &str) -> Option<[u32; 2]> {
+    let (width, height) = text.split_once(['x', 'X', '×'])?;
+    let number = |part: &str| part.trim().parse::<u32>().ok().filter(|n| *n > 0);
+    Some([number(width)?, number(height)?])
+}
+
+/// Up to `n` pictures of SearXNG's answer to an image search, each once by its address: those
+/// with a picture at a web address, and the page it's on.
+fn image_rows(data: &Value, n: usize) -> Vec<Value> {
+    let mut seen = HashSet::new();
+    let mut rows = Vec::new();
+    for result in data["results"].as_array().into_iter().flatten() {
+        let (Some(image), Some(page)) = (
+            picture_address(&result["img_src"]),
+            picture_address(&result["url"]),
+        ) else {
+            continue;
+        };
+        if !seen.insert(image.clone()) {
+            continue;
+        }
+        let thumb = picture_address(&result["thumbnail_src"]).unwrap_or_else(|| image.clone());
+        let size = result["resolution"].as_str().and_then(resolution);
+        rows.push(json!({
+            "title": clean(result["title"].as_str().unwrap_or(""), 160),
+            "page": page,
+            "image": image,
+            "thumb": thumb,
+            "width": size.map(|[w, _]| w),
+            "height": size.map(|[_, h]| h),
+            "format": result["img_format"].as_str().map(|f| clean(f, 20)),
+            "engine": result["engine"],
+        }));
+        if rows.len() >= n {
+            break;
+        }
+    }
+    rows
+}
+
 // ------------------------------------------------------------------ DuckDuckGo's page
 
 struct ResultRow {
@@ -1247,6 +1477,83 @@ mod tests {
         assert_eq!(rows[0].snippet, "The first result");
         assert_eq!(duckduckgo_target(&rows[0].url), "https://example.com/a");
         assert_eq!(rows[1].snippet, "From the lite page");
+    }
+
+    #[test]
+    fn image_results_keep_those_with_a_picture_and_its_page_each_once() {
+        let data = json!({"results": [
+            {"title": "Kalmar  slott", "url": "https://example.com/kalmar",
+             "img_src": "https://example.com/k.jpg", "thumbnail_src": "//thumbs.example/k.jpg",
+             "resolution": "1600 x 1067", "img_format": "jpeg", "engine": "bing images"},
+            // the same picture again, from another engine
+            {"title": "Kalmar", "url": "https://other.example/", "img_src": "https://example.com/k.jpg",
+             "engine": "brave.images"},
+            {"title": "no picture", "url": "https://example.com/none", "engine": "x"},
+            {"title": "a data picture", "url": "https://example.com/d", "img_src": "data:image/png;base64,AAAA"},
+            {"title": "no page", "img_src": "https://example.com/p.png"},
+            {"title": "no thumbnail", "url": "https://example.com/t", "img_src": "https://example.com/t.png",
+             "resolution": "640×480", "engine": "wikicommons.images"},
+        ]});
+        let rows = image_rows(&data, 10);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["title"], "Kalmar slott");
+        assert_eq!(rows[0]["thumb"], "https://thumbs.example/k.jpg");
+        assert_eq!(
+            (rows[0]["width"].clone(), rows[0]["height"].clone()),
+            (json!(1600), json!(1067))
+        );
+        assert_eq!(rows[0]["format"], "jpeg");
+        // with no thumbnail, the picture is its own
+        assert_eq!(rows[1]["thumb"], "https://example.com/t.png");
+        assert_eq!(rows[1]["width"], 640);
+        assert_eq!(image_rows(&data, 1).len(), 1);
+
+        assert_eq!(resolution("1920 x 1080"), Some([1920, 1080]));
+        assert_eq!(resolution("0 x 10"), None);
+        assert_eq!(resolution("large"), None);
+    }
+
+    #[test]
+    fn settings_list_the_chosen_image_engines_and_any_other_searxng_has_on() {
+        let config = json!({"engines": [
+            {"name": "bing images", "categories": ["images", "web"], "enabled": true},
+            {"name": "duckduckgo images", "categories": ["images"], "enabled": true},
+            {"name": "google images", "categories": ["images", "web"], "enabled": false},
+            {"name": "giphy", "categories": ["images"], "enabled": false},
+            {"name": "my own images", "categories": ["images"], "enabled": true},
+            {"name": "bing", "categories": ["general", "web"], "enabled": true},
+        ]});
+        let loaded = engines_of(&config, "images");
+        assert_eq!(loaded.len(), 5);
+        let rows = |choices: &SearchChoices| {
+            image_engines_listed(&loaded, choices)
+                .into_iter()
+                .map(|r| format!("{} {} {} {}", r["group"], r["name"], r["on"], r["default"]))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            rows(&SearchChoices::default()),
+            [
+                r#""Image search" "bing images" true true"#,
+                r#""Image search" "google images" false false"#,
+                // on in SearXNG, off in Nektar until turned on
+                r#""Image search" "duckduckgo images" false false"#,
+                r#""Other" "my own images" true true"#,
+            ]
+        );
+        let choices = SearchChoices {
+            off: vec!["searxng/bing images".into()],
+            on: vec!["searxng/duckduckgo images".into()],
+        };
+        let changed = rows(&choices);
+        assert_eq!(changed[0], r#""Image search" "bing images" false true"#);
+        assert_eq!(
+            changed[2],
+            r#""Image search" "duckduckgo images" true false"#
+        );
+        assert!(!image_default("duckduckgo images", true));
+        assert!(image_default("bing images", true));
+        assert!(!image_default("giphy", false));
     }
 
     #[test]

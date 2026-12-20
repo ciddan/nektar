@@ -32,7 +32,7 @@ use super::steps::{CompactStep, Compaction, State, Step};
 use super::suggest::{self, Suggesting};
 use super::summary::{self, Summarize};
 use super::title::{self, Naming};
-use super::tools::{Call, Picturing, Sandboxed, Tools, settled_notes};
+use super::tools::{Call, ImageSearching, Picturing, Sandboxed, Tools, settled_notes};
 use super::{End, Kind, Phase, Turn, TurnEvent, TurnSettings};
 use crate::App;
 use crate::chat::{Load, Own};
@@ -94,6 +94,7 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         summarize,
         sandboxed,
         image_runs,
+        image_search,
         speak,
     } = setup;
     let mut stop = turn.stop.subscribe();
@@ -116,6 +117,7 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         pictures: summarize.pictures,
         sandboxed,
         image_runs,
+        image_search,
     };
     let mut request = first_request(&app, &mut reply, asked).await;
     let mut room = Room {
@@ -207,6 +209,8 @@ struct Asked<'a> {
     sandboxed: Option<Sandboxed>,
     /// Settings' "Workflow runs in one answer"
     image_runs: usize,
+    /// Settings' image search
+    image_search: ImageSearching,
 }
 
 /// A turn's request to the model, which grows with each round, and what goes with it.
@@ -341,6 +345,7 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
         pictures,
         sandboxed,
         image_runs,
+        image_search,
     } = asked;
     // a reply going on: as it was, without tools
     let cont = kind == Kind::Continue;
@@ -356,6 +361,7 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
         looking: kind == Kind::Event,
         most: image_runs,
         sees: pictures,
+        image_search,
     };
     let sandboxed = sandboxed.filter(|_| !cont);
     let chosen_now = chosen.as_ref();
@@ -847,6 +853,8 @@ pub struct Setup {
     pub sandboxed: Option<Sandboxed>,
     /// Settings' "Workflow runs in one answer"
     pub image_runs: usize,
+    /// Settings' image search
+    pub image_search: ImageSearching,
     /// the voice the reply is read aloud in, as it's written, when its conversation asks
     pub speak: Option<crate::speech::Voice>,
 }

@@ -169,6 +169,8 @@ const SEARX_ENGINES = [
   { name: 'duckduckgo', categories: ['general'], enabled: true },
   { name: 'qwant', categories: ['general'], enabled: false },
   { name: 'bing images', categories: ['images'], enabled: true },
+  { name: 'duckduckgo images', categories: ['images'], enabled: true },
+  { name: 'giphy', categories: ['images'], enabled: false },
 ]
 
 export class FakeFlm {

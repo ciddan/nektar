@@ -1,4 +1,5 @@
-// Where the chat's web searches go, as Settings shows them: SearXNG and its engines, and
+// Where the chat's web searches go, as Settings shows them: SearXNG and its engines (and its
+// image engines, which Nektar names a set of, with DuckDuckGo's off until turned on), and
 // DuckDuckGo, asked directly when SearXNG doesn't answer. Each can be turned off, and SearXNG's
 // engines on, even one SearXNG has off itself; the server keeps the choice and asks only what is
 // on.
@@ -39,7 +40,9 @@ export async function turnProvider(id: string, on: boolean) {
   if (!status) return
   const off = status.off.filter((name) => name !== id)
   const turnedOn = status.on.filter((name) => name !== id)
-  const engine = status.searxng?.engines.find((e) => `searxng/${e.name}` === id)
+  const engine = [...(status.searxng?.engines ?? []), ...(status.searxng?.imageEngines ?? [])].find(
+    (e) => `searxng/${e.name}` === id,
+  )
   if (!engine) {
     if (!on) off.push(id)
   } else if (on && !engine.default) {

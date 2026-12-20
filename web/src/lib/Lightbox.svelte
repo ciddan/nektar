@@ -3,10 +3,12 @@
   export interface PictureDetail {
     /** its name, who made it and when */
     caption: string
-    /** shows its message in the chat */
-    go: () => void
+    /** shows its message in the chat; none where the picture is shown from its message */
+    go?: () => void
     /** saves it as it was kept; none for a picture kept only scaled */
     save?: () => void
+    /** where it came from on the web, each opened in the browser: its page, the picture itself */
+    links?: { label: string; href: string }[]
   }
 </script>
 
@@ -131,7 +133,14 @@
       {#if many}<span class="lightbox__at">{index + 1} / {images.length}</span>{/if}
       <span class="lightbox__caption">{detail.caption}</span>
       <span class="lightbox__actions">
-        <button class="lightbox__go" onclick={detail.go}><Icon name="cont" size="sm" />Go to message</button>
+        {#each detail.links ?? [] as link (link.href)}
+          <a class="lightbox__go" href={link.href} target="_blank" rel="noopener noreferrer"
+            ><Icon name="link" size="sm" />{link.label}</a
+          >
+        {/each}
+        {#if detail.go}
+          <button class="lightbox__go" onclick={detail.go}><Icon name="cont" size="sm" />Go to message</button>
+        {/if}
         {#if detail.save}
           <button class="lightbox__btn lightbox__save" title="Save the picture" onclick={detail.save}
             ><Icon name="download" size="sm" /></button
@@ -250,6 +259,7 @@
     flex: none;
   }
   .lightbox__go {
+    text-decoration: none;
     display: inline-flex;
     align-items: center;
     gap: 6px;

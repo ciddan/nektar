@@ -60,6 +60,8 @@ export interface Stats {
 export type {
   CloneStep,
   DownloadStep,
+  FoundPicture,
+  ImageSearchStep,
   ImageStep,
   InstallStep,
   MapPlace,
