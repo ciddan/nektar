@@ -686,7 +686,11 @@ mod tests {
 
     #[test]
     fn a_file_not_there_is_looked_for_with_the_tools_the_answer_has() {
-        let web = |web| Offered { web, code: true };
+        let web = |web| Offered {
+            web,
+            code: true,
+            images: false,
+        };
         let with_web = no_file_there(web(true));
         assert!(
             with_web.contains("search") && with_web.contains("open"),

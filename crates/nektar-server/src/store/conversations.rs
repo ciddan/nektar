@@ -133,9 +133,9 @@ pub(super) fn attachments_of(body: &Map<String, Value>) -> Result<Vec<&str>> {
 }
 
 /// The pictures a reply's steps keep: those its maps show on their cards (its `map` steps'
-/// places), and those the model looked at in the sandbox (its `view` steps), which the message
-/// names as long as the store has them: a chat imported without them shows its steps without
-/// pictures.
+/// places), the thumbnails of the pictures its image searches found (its `imagesearch` steps),
+/// and those the model looked at (its `view` steps), which the message names as long as the
+/// store has them: a chat imported without them shows its steps without pictures.
 pub(super) fn step_pictures_of(body: &Map<String, Value>) -> Vec<&str> {
     let steps = body.get("steps").and_then(Value::as_array);
     let kind = |step: &Value, kind: &str| step.get("kind").and_then(Value::as_str) == Some(kind);
@@ -151,7 +151,17 @@ pub(super) fn step_pictures_of(body: &Map<String, Value>) -> Vec<&str> {
         .flatten()
         .filter(|step| kind(step, "view"))
         .filter_map(|step| step.get("hash")?.as_str());
-    maps.chain(views).filter(|hash| valid_hash(hash)).collect()
+    let found = steps
+        .into_iter()
+        .flatten()
+        .filter(|step| kind(step, "imagesearch"))
+        .filter_map(|step| step.get("pictures")?.as_array())
+        .flatten()
+        .filter_map(|picture| picture.get("thumb")?.as_str());
+    maps.chain(found)
+        .chain(views)
+        .filter(|hash| valid_hash(hash))
+        .collect()
 }
 
 /// The branch from the first message to `leaf`, taken out of `messages`. Without a leaf that is

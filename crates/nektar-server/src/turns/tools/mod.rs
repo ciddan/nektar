@@ -10,10 +10,12 @@ mod code;
 mod documents;
 mod download;
 pub(crate) mod image;
+mod image_search;
 mod install;
 mod loras;
 mod map;
 mod nodes;
+mod pictures;
 mod proposals;
 mod repo;
 mod skills;
@@ -32,6 +34,9 @@ use self::documents::{Documents, FIND_TOOL, READ_TOOL};
 pub use self::download::DownloadLimits;
 use self::image::ImageRuns;
 pub(crate) use self::image::image_runs;
+pub use self::image_search::ImageSearching;
+use self::image_search::Next;
+pub(crate) use self::image_search::{found_then, step_pictures};
 use self::install::INSTALLS;
 pub(crate) use self::map::{MAPS, MOST_PLACES, place_line};
 use self::proposals::{Described, PROPOSE_TOOL, Proposing, Sources};
@@ -53,6 +58,7 @@ use super::{Phase, TurnSettings};
 use crate::App;
 use crate::sandbox;
 use crate::store::{DocumentLimits, Message, Skill};
+use crate::turns::steps::FoundPicture;
 
 /// How many times one answer may call tools at all: the searches, and loading skills.
 const MAX_ROUNDS: usize = WEB_ROUNDS + 3;
@@ -75,8 +81,10 @@ pub(super) struct Picturing {
     /// the most workflow runs the answer may have: Settings' "Workflow runs in one answer"
     pub(super) most: usize,
     /// the chat model reads pictures: it is shown those its tools make, and may look at those
-    /// its code makes
+    /// its code makes, and those its image searches find
     pub(super) sees: bool,
+    /// Settings' image search
+    pub(super) image_search: ImageSearching,
 }
 
 /// Which of the tools that hand each other addresses and files an answer is offered: a tool's
@@ -86,6 +94,8 @@ pub(super) struct Picturing {
 pub struct Offered {
     /// `search` and `open`
     pub web: bool,
+    /// `search` for pictures: SearXNG answers
+    pub images: bool,
     /// `run`, `clone_repo`, `install_packages` and `download_file`, and `view_image` for a model
     /// that reads pictures
     pub code: bool,
@@ -120,6 +130,12 @@ pub(super) struct Tools {
     sees: bool,
     /// the pictures it looked at in the answer
     views: usize,
+    /// web search may search for pictures: SearXNG answers
+    searches_images: bool,
+    /// Settings' image search
+    image_search: ImageSearching,
+    /// the pictures image searches found earlier in the chat, which the model may look at
+    found: Vec<FoundPicture>,
     /// those it looked at in this round
     viewed: Vec<Viewed>,
     /// the user's documents, when there are any to read
@@ -153,7 +169,9 @@ impl Tools {
             looking,
             most,
             sees,
+            image_search,
         } = picturing;
+        let searches_images = web && app.web.searches_images().await;
         let what = match &comfy {
             Some(base) => {
                 let files = skills.iter().chain(chosen).flat_map(|s| &s.files);
@@ -214,6 +232,9 @@ impl Tools {
             sees,
             views: 0,
             viewed: Vec::new(),
+            searches_images,
+            image_search,
+            found: found_in(branch.iter().flat_map(steps_of)),
             documents: None,
             manual,
             described,
@@ -279,7 +300,7 @@ impl Tools {
     /// What the tools add to the system message, each its part.
     pub(super) fn system(&self) -> Vec<String> {
         [
-            self.web.then(|| web_system(&today())),
+            self.web.then(|| web_system(&today(), self.searches_images)),
             (!self.skills.is_empty()).then(|| skills_system(&self.skills)),
             self.documents
                 .as_ref()
@@ -391,6 +412,7 @@ impl Tools {
     pub(super) fn offered(&self) -> Offered {
         Offered {
             web: self.web,
+            images: self.web && self.searches_images,
             code: self.coding.is_some(),
         }
     }
@@ -440,8 +462,11 @@ impl Tools {
             tools.push(install_tool(coding.sandboxed.limits.packages().set));
             tools.push(download_tool(coding.sandboxed.limits.downloads, offered));
             if self.sees {
-                tools.push(view::view_tool(coding.sandboxed.limits.views));
+                let most = coding.sandboxed.limits.views;
+                tools.push(view::view_tool(most, true, offered.images));
             }
+        } else if self.sees && offered.images {
+            tools.push(view::view_tool(self.image_search.views, false, true));
         }
         tools
     }
@@ -463,9 +488,15 @@ impl Tools {
         };
         let nodes = if self.nodes() { NODE_ROUNDS } else { 0 };
         let maps = if self.web { MAPS } else { 0 };
+        // looking at the pictures found, without the sandbox's looks
+        let looks = if self.coding.is_none() && self.sees && self.searches_images {
+            self.image_search.views
+        } else {
+            0
+        };
         let documents = self.documents.as_ref().map_or(0, |d| d.limits.reads);
         let proposals = self.proposing.as_ref().map_or(0, |p| p.limits.proposals);
-        MAX_ROUNDS + runs + images + nodes + maps + documents + proposals
+        MAX_ROUNDS + runs + images + nodes + maps + looks + documents + proposals
     }
 
     /// A search or read of the user's documents. A read's files go to the code that runs after
@@ -604,7 +635,9 @@ impl Tools {
                 };
                 downloaded.ok_or_else(|| stop_step(reply, &["download"]))
             }
-            (VIEW_TOOL, Some(_), _) => Ok(self.view_image(app, call, reply).await),
+            (VIEW_TOOL, coding, _) if coding.is_some() || self.searches_images => {
+                Ok(self.view_image(app, call, reply).await)
+            }
             (MAP_TOOL, _, _) if self.web => self.show_map(app, call, reply, stop).await,
             (name, _, _) if !self.web || !searching_tool(name) => {
                 Ok(format!("There is no tool named {name}."))
@@ -613,7 +646,7 @@ impl Tools {
         }
     }
 
-    /// A search of the web, or a page read, while a round of them is left.
+    /// A search of the web or for pictures, or a page read, while a round of them is left.
     async fn web_call(
         &self,
         app: &Arc<App>,
@@ -631,22 +664,36 @@ impl Tools {
         }
         // this round is one of them
         let left = WEB_ROUNDS - self.searches - 1;
+        let next = Next {
+            look: self.sees,
+            download: offered.code,
+        };
+        let images = (self.image_search, next);
         reply.phase(Phase::Searching);
         let found = tokio::select! {
-            result = web::web_tool(app, call, reply, offered, left) => Some(result),
+            result = web::web_tool(app, call, reply, offered, left, images) => Some(result),
             _ = stopped(stop) => None,
         };
         // a search, or a page being read
         found.ok_or_else(|| stop_step(reply, &["search", "open"]))
     }
 
-    /// Shows the model the picture in the sandbox a call names, after the round. A model that
-    /// can't see pictures isn't offered the tool: should it call it, it is told why.
+    /// Shows the model the picture a call names, after the round: one in the sandbox, or one an
+    /// image search found. A model that can't see pictures isn't offered the tool: should it
+    /// call it, it is told why.
     async fn view_image(&mut self, app: &Arc<App>, call: &Call, reply: &mut Reply) -> String {
-        let Some(coding) = self.coding.as_mut().filter(|_| self.sees) else {
+        if !self.sees {
             return view::cant_see(reply, call);
-        };
-        let viewed = view::view_image(app, call, reply, coding, &self.loaded, &mut self.views);
+        }
+        // this answer's searches, then the chat's
+        let mut found = found_in(reply.field("steps").iter());
+        found.extend(self.found.iter().cloned());
+        let most = self
+            .coding
+            .as_ref()
+            .map_or(self.image_search.views, |c| c.sandboxed.limits.views);
+        let sandbox = (self.coding.as_mut(), self.loaded.as_slice());
+        let viewed = view::view_image(app, call, reply, sandbox, &found, (&mut self.views, most));
         let (answer, viewed) = viewed.await;
         self.viewed.extend(viewed);
         answer
@@ -710,6 +757,24 @@ fn stop_step(reply: &mut Reply, kinds: &[&str]) -> Stopped {
         reply.set("steps", json!(steps));
     }
     Stopped::ByUser
+}
+
+/// The steps of a message, as it's kept.
+fn steps_of(message: &Message) -> impl Iterator<Item = &Value> {
+    message
+        .body
+        .get("steps")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+}
+
+/// The pictures the image searches among `steps` found.
+fn found_in<'a>(steps: impl Iterator<Item = &'a Value>) -> Vec<FoundPicture> {
+    steps
+        .filter(|step| step["kind"] == "imagesearch")
+        .flat_map(image_search::step_pictures)
+        .collect()
 }
 
 /// Whether a tool is one of web search's that searches or reads pages: any but the skills', the

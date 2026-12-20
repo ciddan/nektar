@@ -12,7 +12,10 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Map, Value, json};
 
 use super::steps::MapPlace;
-use super::tools::{Offered, earlier_proposals, earlier_views, proposal_exchange, view_exchange};
+use super::tools::{
+    Offered, earlier_proposals, earlier_views, found_then, proposal_exchange, step_pictures,
+    view_exchange,
+};
 use crate::store::{Message, Role, Skill};
 use crate::web::markdown_link;
 
@@ -1009,9 +1012,19 @@ fn earlier_web(m: &Message) -> Vec<(&'static str, Value, String)> {
     };
     list(m, "steps")
         .iter()
-        .filter(|s| matches!(s["kind"].as_str(), Some("search" | "open")) && s["state"] != "run")
+        .filter(|s| {
+            matches!(s["kind"].as_str(), Some("search" | "open" | "imagesearch"))
+                && s["state"] != "run"
+        })
         .map(|s| {
             let text = |key: &str| s[key].as_str().unwrap_or_default();
+            if s["kind"] == "imagesearch" {
+                return (
+                    "search",
+                    json!({"query": text("q"), "kind": "images"}),
+                    earlier_image_search(s),
+                );
+            }
             let opened = s["kind"] == "open";
             let found: Vec<(&str, &str)> = s["results"]
                 .as_array()
@@ -1080,6 +1093,19 @@ fn earlier_web(m: &Message) -> Vec<(&'static str, Value, String)> {
             (name, args, note)
         })
         .collect()
+}
+
+/// What a later turn is told of an image search: the pictures it found, by their ids, which the
+/// model may still look at.
+fn earlier_image_search(step: &Value) -> String {
+    let text = |key: &str| step[key].as_str().unwrap_or_default();
+    if !text("err").is_empty() {
+        return format!("Error: {}", text("err"));
+    }
+    if step["state"] == "stopped" {
+        return STOPPED.to_owned();
+    }
+    found_then(text("q"), &step_pictures(step))
 }
 
 /// The searches and pages of a reply, each a call and its result, as later turns send them;
@@ -1582,17 +1608,33 @@ pub fn web_tools(offered: Offered) -> [Value; 2] {
          file (JSON, CSV, XML, code), cut to about 12,000 characters.{files} Use it on a link \
          from the results when the snippet is not enough, or on a link a page gave."
     );
+    let mut search = "Search the web. Use it for recent facts, news, prices, versions, dates, or \
+                      when you are not sure of something. Returns numbered results with title, \
+                      link and snippet."
+        .to_owned();
+    let mut properties = json!({
+        "query": {"type": "string", "description": "the search: a few words, in the language that fits best"},
+    });
+    if offered.images {
+        search.push_str(
+            " With kind images it finds pictures instead, and shows them to the user as a grid in \
+             your reply: use it when the user wants to see something, or you need a picture to use.",
+        );
+        properties["kind"] = json!({
+            "type": "string",
+            "enum": ["web", "images"],
+            "description": "images: pictures, shown to the user as a grid; web (the default): pages",
+        });
+    }
     [
         json!({
             "type": "function",
             "function": {
                 "name": "search",
-                "description": "Search the web. Use it for recent facts, news, prices, versions, dates, or when you are not sure of something. Returns numbered results with title, link and snippet.",
+                "description": search,
                 "parameters": {
                     "type": "object",
-                    "properties": {
-                        "query": {"type": "string", "description": "the search: a few words, in the language that fits best"},
-                    },
+                    "properties": properties,
                     "required": ["query"],
                 },
             },
@@ -1738,12 +1780,19 @@ pub fn map_exchange(m: &Message, key: &str) -> Vec<Value> {
 }
 
 /// What the model is told of web search, with today's date, as "Thursday, December 10, 2026".
-pub fn web_system(today: &str) -> String {
+pub fn web_system(today: &str, images: bool) -> String {
+    let pictures = if images {
+        "When the user wants to see pictures of something, or you need a picture to use, call \
+         search with kind images: the pictures are shown to the user as a grid in your reply, so \
+         don't list their addresses. "
+    } else {
+        ""
+    };
     format!(
         "Today is {today}. You have three tools: search (a web search), open (reads a page) and {MAP_TOOL} (shows places on a map in your reply). Your memory is old and can be wrong: for people, projects, companies, products, numbers, dates, news or any fact worth checking, call search before answering, with a query you choose. Do not search for greetings, questions about yourself, calculations, creative writing or general explanations. \
          Cite a source by its number in square brackets, for example [1], only if that number is among the results you received; with no results write no numbers. \
          When the user asks where a place is, or to see places on a map, call {MAP_TOOL}: don't draw a map, or make one with code, to show where something is. \
-         Always answer in the language of the user's last message, whatever language the search results are in."
+         {pictures}Always answer in the language of the user's last message, whatever language the search results are in."
     )
 }
 
@@ -2583,8 +2632,69 @@ mod tests {
     }
 
     #[test]
+    fn search_takes_a_kind_only_when_pictures_can_be_searched_for() {
+        let offered = |images| Offered {
+            web: true,
+            code: false,
+            images,
+        };
+        let search = |o| web_tools(o)[0]["function"].clone();
+        let with = search(offered(true));
+        assert_eq!(
+            with["parameters"]["properties"]["kind"]["enum"],
+            json!(["web", "images"])
+        );
+        assert_eq!(with["parameters"]["required"], json!(["query"]));
+        assert!(
+            with["description"]
+                .as_str()
+                .unwrap()
+                .contains("With kind images")
+        );
+        let without = search(offered(false));
+        assert!(without["parameters"]["properties"]["kind"].is_null());
+        assert!(!without["description"].as_str().unwrap().contains("images"));
+
+        assert!(web_system("today", true).contains("call search with kind images"));
+        assert!(!web_system("today", false).contains("kind images"));
+    }
+
+    #[test]
+    fn a_reply_s_image_searches_go_again_with_their_pictures_ids() {
+        let picture = json!({"id": "a1b2c3d4", "title": "Kalmar slott",
+                             "page": "https://example.com/kalmar", "image": "https://example.com/k.jpg",
+                             "size": [1600, 1067], "thumb": format!("a1b2c3d4{}", "0".repeat(56))});
+        let steps = json!([
+            {"kind": "imagesearch", "q": "Kalmar slott", "state": "ok", "pictures": [picture]},
+            {"kind": "imagesearch", "q": "nothing", "state": "err", "err": "no image search engine is turned on in Settings", "pictures": []},
+            {"kind": "imagesearch", "q": "later", "state": "run", "pictures": []},
+        ]);
+        let m = message("assistant", "Here.", json!({"steps": steps}));
+        let exchange = web_exchange(&m, "1");
+        assert_eq!(exchange.len(), 4);
+        let call = &exchange[0]["tool_calls"][0]["function"];
+        assert_eq!(call["name"], "search");
+        let args: Value = serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(args, json!({"query": "Kalmar slott", "kind": "images"}));
+        let note = exchange[1]["content"].as_str().unwrap();
+        assert!(
+            note.contains("1 picture, shown to the user as a grid then"),
+            "{note}"
+        );
+        assert!(note.contains("a1b2c3d4: Kalmar slott (1600×1067), on https://example.com/kalmar"));
+        assert_eq!(
+            exchange[3]["content"],
+            "Error: no image search engine is turned on in Settings"
+        );
+    }
+
+    #[test]
     fn open_and_download_file_name_each_other_only_when_both_are_offered() {
-        let offered = |web, code| Offered { web, code };
+        let offered = |web, code| Offered {
+            web,
+            code,
+            images: false,
+        };
         let open = |o| {
             web_tools(o)[1]["function"]["description"]
                 .as_str()

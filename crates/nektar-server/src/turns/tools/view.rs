@@ -20,7 +20,7 @@ use crate::App;
 use crate::preview::{self, PREVIEW_SIDE};
 use crate::turns::reply::Reply;
 use crate::turns::request::{RUN_TOOL, UsedSkill, size_text};
-use crate::turns::steps::{State, Step, ViewStep};
+use crate::turns::steps::{FoundPicture, State, Step, ViewStep};
 
 /// The tool the model looks at a picture in the sandbox with.
 pub const VIEW_TOOL: &str = "view_image";
@@ -42,18 +42,53 @@ const CANT_SEE: &str = "The chat model can't see pictures, so view_image can't s
                         where it matters.";
 
 /// The tool as the request describes it to the model, who may look at `most` pictures in one
-/// answer (Settings).
-pub fn view_tool(most: usize) -> Value {
-    let description = format!(
-        "Look at a picture in the sandbox yourself: one your code wrote to /work/scratch or \
-         /work/out, or one of the conversation's files in /work/in. You see it in the next message, scaled to at most \
-         {PREVIEW_SIDE} pixels a side; the user doesn't, and it isn't added to your reply. Use it \
-         to check what your code made before you go on: a crop or a resize before you hand it to \
-         a workflow, a chart before you describe it, an edit before you call it done. Don't use it \
-         to show the user a picture: files written to /work/out reach them anyway. PNG, JPEG and \
-         WebP; save another kind as PNG with {RUN_TOOL} first. At most {most} {} in one answer.",
-        pictures(most)
-    );
+/// answer (Settings): those in the `sandbox`, when the answer runs code, and those its image
+/// searches found, by their ids, when it may `search` for pictures.
+pub fn view_tool(most: usize, sandbox: bool, search: bool) -> Value {
+    let limit = format!("At most {most} {} in one answer.", pictures(most));
+    let found = "a picture an image search found (search with kind images), by its id";
+    let description = if sandbox {
+        let found = if search {
+            format!(", or {found}")
+        } else {
+            String::new()
+        };
+        format!(
+            "Look at a picture yourself: one your code wrote to /work/scratch or /work/out, or one \
+             of the conversation's files in /work/in{found}. You see it in the next message, scaled \
+             to at most {PREVIEW_SIDE} pixels a side; the user doesn't, and it isn't added to your \
+             reply. Use it to check what your code made before you go on: a crop or a resize \
+             before you hand it to a workflow, a chart before you describe it, an edit before you \
+             call it done. Don't use it to show the user a picture: files written to /work/out \
+             reach them anyway. PNG, JPEG and WebP; save another kind as PNG with {RUN_TOOL} \
+             first. {limit}"
+        )
+    } else {
+        format!(
+            "Look at {found}, yourself: its thumbnail, in the next message. The user already sees \
+             the pictures found, as a grid; this is for you to pick the right one, or say what's \
+             in it. {limit}"
+        )
+    };
+    let mut properties = serde_json::Map::new();
+    if sandbox {
+        properties.insert(
+            "path".into(),
+            json!({"type": "string", "description": "the picture's path in the sandbox, such as /work/out/crop.png or /work/in/photo.jpg"}),
+        );
+    }
+    if search {
+        properties.insert(
+            "picture".into(),
+            json!({"type": "string", "description": "the id an image search gave a picture, such as a1b2c3d4"}),
+        );
+    }
+    let required: &[&str] = match (sandbox, search) {
+        (true, false) => &["path"],
+        (false, true) => &["picture"],
+        // one or the other
+        _ => &[],
+    };
     json!({
         "type": "function",
         "function": {
@@ -61,10 +96,8 @@ pub fn view_tool(most: usize) -> Value {
             "description": description,
             "parameters": {
                 "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "the picture's path in the sandbox, such as /work/out/crop.png or /work/in/photo.jpg"},
-                },
-                "required": ["path"],
+                "properties": properties,
+                "required": required,
             },
         },
     })
@@ -107,8 +140,14 @@ fn asked(call: &Call) -> ViewStep {
         &call.args
     })
     .unwrap_or(Value::Null);
+    let picture = args["picture"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
     ViewStep {
         path: args["path"].as_str().unwrap_or_default().trim().to_owned(),
+        picture: picture.map(str::to_owned),
+        title: None,
         state: State::Run,
         err: None,
         size: None,
@@ -117,30 +156,58 @@ fn asked(call: &Call) -> ViewStep {
     }
 }
 
-/// Reads the picture a call names from the sandbox, with a step in the reply for it. Answers what
-/// the model is told, and the picture to show it after the round, when there is one. `views` is
-/// how many it has looked at in the answer, of the most Settings allows (`coding`'s limits).
+/// Reads the picture a call names, with a step in the reply for it: one in the sandbox, when the
+/// answer runs code (`coding`), or one of the pictures image searches `found` in the chat, by
+/// its id. Answers what the model is told, and the picture to show it after the round, when
+/// there is one. `views` is how many it has looked at in the answer, of the `most` Settings
+/// allows.
 pub(super) async fn view_image(
     app: &Arc<App>,
     call: &Call,
     reply: &mut Reply,
-    coding: &mut Coding,
-    loaded: &[UsedSkill],
-    views: &mut usize,
+    (coding, loaded): (Option<&mut Coding>, &[UsedSkill]),
+    found: &[FoundPicture],
+    (views, most): (&mut usize, usize),
 ) -> (String, Option<Viewed>) {
     let mut step = asked(call);
     let at = reply.add_step(Step::View(&step));
-    let most = coding.sandboxed.limits.views;
-    let found = find(app, reply, coding, loaded, &step.path, (*views, most)).await;
-    let (answer, viewed) = match found {
-        Ok((path, picture)) => {
+    let looked = match (&step.picture, coding) {
+        (Some(id), _) => match found_picture(found, id) {
+            Some(picture) => {
+                step.picture = Some(picture.id.clone());
+                step.title = Some(picture.title.clone());
+                let name = format!("picture {} (\"{}\")", picture.id, picture.title);
+                read_found(app, picture, (*views, most))
+                    .await
+                    .map(|read| (name, read, Some(picture.thumb.clone())))
+            }
+            None => Err(format!(
+                "No picture an image search found in this chat has the id {id}: give one of the \
+                 ids the search's results gave."
+            )),
+        },
+        (None, Some(coding)) => find(app, reply, coding, loaded, &step.path, (*views, most))
+            .await
+            .map(|(path, picture)| (path, picture, None)),
+        (None, None) => Err(
+            "Give the id of a picture an image search found, such as picture: \"a1b2c3d4\"."
+                .to_owned(),
+        ),
+    };
+    let (answer, viewed) = match looked {
+        Ok((name, picture, kept)) => {
             *views += 1;
-            step.path = path;
+            if step.picture.is_none() {
+                step.path.clone_from(&name);
+            }
             step.state = State::Ok;
             step.size = Some(picture.size);
             step.shown = (picture.shown != picture.size).then_some(picture.shown);
-            let label = picture.label(&step.path);
-            step.hash = stored(app, picture.hash).await;
+            let label = picture.label(&name);
+            step.hash = match kept {
+                Some(hash) => Some(hash),
+                None => stored(app, picture.hash).await,
+            };
             let answer = format!(
                 "{label}, shown to you in the next message. It isn't added to your reply. {} of \
                  {most} views left in this answer.",
@@ -162,6 +229,38 @@ pub(super) async fn view_image(
     reply.set_step(at, Step::View(&step));
     reply.save().await;
     (answer, viewed)
+}
+
+/// The picture of `found` the model names: by its id, or by more of its thumbnail's hash.
+fn found_picture<'a>(found: &'a [FoundPicture], given: &str) -> Option<&'a FoundPicture> {
+    let given = given.trim().to_ascii_lowercase();
+    found
+        .iter()
+        .find(|p| p.id == given || (given.len() > p.id.len() && p.thumb.starts_with(&given)))
+}
+
+/// A found picture's thumbnail, read from the store, as the model is shown it.
+async fn read_found(
+    app: &Arc<App>,
+    picture: &FoundPicture,
+    (views, most): (usize, usize),
+) -> Result<Picture, String> {
+    if views >= most {
+        return Err(format!(
+            "At most {most} {} can be viewed in one answer: answer with what you've seen.",
+            pictures(most)
+        ));
+    }
+    let hash = picture.thumb.clone();
+    let read = app.store.run(move |store| store.attachment(&hash)).await;
+    let (_, bytes) = read.map_err(|_| {
+        "Its thumbnail isn't kept any more: the picture was deleted, or the chat imported \
+         without it."
+            .to_owned()
+    })?;
+    tokio::task::spawn_blocking(move || Picture::of(&bytes))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 /// "picture" or "pictures", for `n` of them.
@@ -431,7 +530,10 @@ pub fn earlier_views(steps: &[Value]) -> Vec<(Value, String)> {
         .iter()
         .filter(|s| s["kind"] == "view" && s["state"] != "run")
         .map(|s| {
-            let args = json!({"path": s["path"]});
+            let args = match s["picture"].as_str() {
+                Some(id) => json!({"picture": id}),
+                None => json!({"path": s["path"]}),
+            };
             let note = match (s["state"].as_str(), s["err"].as_str()) {
                 (_, Some(err)) => format!("Error: {err}"),
                 (Some("stopped"), _) => "The user stopped it.".to_owned(),
@@ -479,8 +581,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        CANT_SEE, MOST_BYTES, Picture, Place, Read, VIEWED, Viewed, read, view_exchange, view_tool,
-        viewed_parts,
+        CANT_SEE, FoundPicture, MOST_BYTES, Picture, Place, Read, VIEWED, Viewed, earlier_views,
+        found_picture, read, view_exchange, view_tool, viewed_parts,
     };
 
     fn png(width: u32, height: u32) -> Vec<u8> {
@@ -687,10 +789,10 @@ mod tests {
 
     #[test]
     fn the_tool_says_when_to_use_it() {
-        let tool = view_tool(30);
+        let tool = view_tool(30, true, false);
         let description = tool["function"]["description"].as_str().unwrap();
         assert!(description.contains("At most 30 pictures in one answer."));
-        let one = view_tool(1);
+        let one = view_tool(1, true, false);
         assert!(
             one["function"]["description"]
                 .as_str()
@@ -702,5 +804,65 @@ mod tests {
         assert_eq!(tool["function"]["parameters"]["required"], json!(["path"]));
         // a model that can't see, and calls it all the same, is told what to do instead
         assert!(CANT_SEE.contains("Check the picture with code instead"));
+    }
+
+    #[test]
+    fn the_tool_takes_a_found_picture_s_id_when_the_answer_may_search_for_pictures() {
+        let both = view_tool(30, true, true);
+        let description = both["function"]["description"].as_str().unwrap();
+        assert!(description.contains("or a picture an image search found"));
+        let properties = &both["function"]["parameters"]["properties"];
+        assert!(properties["path"].is_object() && properties["picture"].is_object());
+        assert_eq!(both["function"]["parameters"]["required"], json!([]));
+
+        let found = view_tool(5, false, true);
+        let description = found["function"]["description"].as_str().unwrap();
+        assert!(description.starts_with("Look at a picture an image search found"));
+        assert!(description.contains("At most 5 pictures in one answer."));
+        assert!(!description.contains("/work/"));
+        let properties = &found["function"]["parameters"]["properties"];
+        assert!(properties["path"].is_null());
+        assert_eq!(
+            found["function"]["parameters"]["required"],
+            json!(["picture"])
+        );
+    }
+
+    #[test]
+    fn a_found_picture_is_named_by_its_id_or_more_of_its_hash() {
+        let picture = |id: &str, thumb: &str| FoundPicture {
+            id: id.into(),
+            title: String::new(),
+            page: String::new(),
+            image: String::new(),
+            size: None,
+            engine: None,
+            thumb: thumb.into(),
+        };
+        let found = [
+            picture("a1b2c3d4", &format!("a1b2c3d4{}", "e".repeat(56))),
+            picture("ffff0000", &format!("ffff0000{}", "1".repeat(56))),
+        ];
+        assert_eq!(found_picture(&found, " FFFF0000 ").unwrap().id, "ffff0000");
+        assert_eq!(
+            found_picture(&found, "a1b2c3d4eeee").unwrap().id,
+            "a1b2c3d4"
+        );
+        assert!(found_picture(&found, "a1b2").is_none());
+        assert!(found_picture(&found, "a1b2c3d4ffff").is_none());
+        assert!(found_picture(&found, "").is_none());
+    }
+
+    #[test]
+    fn a_later_answer_is_told_of_a_found_picture_it_looked_at_by_its_id() {
+        let steps = [
+            json!({"kind": "view", "path": "", "picture": "a1b2c3d4", "title": "Kalmar",
+                   "state": "ok", "size": [300, 200]}),
+            json!({"kind": "view", "path": "/work/out/crop.png", "state": "ok"}),
+        ];
+        let earlier = earlier_views(&steps);
+        assert_eq!(earlier[0].0, json!({"picture": "a1b2c3d4"}));
+        assert!(earlier[0].1.contains("(300×200)"));
+        assert_eq!(earlier[1].0, json!({"path": "/work/out/crop.png"}));
     }
 }

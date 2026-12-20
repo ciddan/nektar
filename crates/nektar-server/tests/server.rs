@@ -1476,9 +1476,10 @@ async fn side_by_side_neither_waits_for_the_other() {
 
 // ------------------------------------------------------------------ web search
 
-/// A stand-in SearXNG: healthy, with one answer, a duplicate result and a non-web link.
-/// A stand-in SearXNG: its general engines are bing and brave. It keeps the query strings of the
-/// searches it is sent.
+/// A stand-in SearXNG: healthy, with one answer, a duplicate result and a non-web link. Its
+/// general engines are bing and brave. It keeps the query strings of the searches it is sent.
+/// Searched for pictures (`categories=images`), it finds three, with their thumbnails at
+/// `pics.test`, which it serves itself: a PNG, one too large to keep, and a page.
 async fn fake_searx() -> (
     String,
     tokio::task::JoinHandle<()>,
@@ -1501,9 +1502,44 @@ async fn fake_searx() -> (
             }),
         )
         .route(
+            "/thumb/{name}",
+            get(|axum::extract::Path(name): axum::extract::Path<String>| async move {
+                use axum::http::header::CONTENT_TYPE;
+                match name.as_str() {
+                    "castle.png" => ([(CONTENT_TYPE, "image/png")], png_picture()),
+                    "huge.jpg" => ([(CONTENT_TYPE, "image/jpeg")], vec![0xff; 2 << 20]),
+                    _ => ([(CONTENT_TYPE, "text/html")], b"<html>not a picture</html>".to_vec()),
+                }
+            }),
+        )
+        .route(
             "/search",
-            get(move |uri: axum::http::Uri| async move {
-                seen.lock().unwrap().push(uri.query().unwrap_or("").to_owned());
+            get(move |uri: axum::http::Uri, headers: axum::http::HeaderMap| async move {
+                let query = uri.query().unwrap_or("").to_owned();
+                seen.lock().unwrap().push(query.clone());
+                if query.contains("categories=images") {
+                    let port = headers
+                        .get(axum::http::header::HOST)
+                        .and_then(|h| h.to_str().ok())
+                        .and_then(|h| h.rsplit(':').next())
+                        .unwrap_or_default()
+                        .to_owned();
+                    let thumb = |name: &str| format!("http://pics.test:{port}/thumb/{name}");
+                    return axum::Json(json!({
+                        "results": [
+                            {"title": "Kalmar  slott", "url": "https://example.com/kalmar",
+                             "img_src": "https://example.com/kalmar.jpg", "thumbnail_src": thumb("castle.png"),
+                             "resolution": "1600 x 1067", "img_format": "jpeg", "engine": "bing images"},
+                            {"title": "Too large", "url": "https://example.com/huge",
+                             "img_src": "https://example.com/huge.jpg", "thumbnail_src": thumb("huge.jpg"),
+                             "engine": "bing images"},
+                            {"title": "A page", "url": "https://example.com/page",
+                             "img_src": "https://example.com/page.jpg", "thumbnail_src": thumb("page.html"),
+                             "engine": "bing images"},
+                        ],
+                        "unresponsive_engines": [],
+                    }));
+                }
                 axum::Json(json!({
                     "results": [
                         {"title": "First  <b>result</b>", "url": "https://example.com/a",
@@ -1523,6 +1559,221 @@ async fn fake_searx() -> (
         axum::serve(listener, app).await.unwrap();
     });
     (url, task, searches)
+}
+
+/// A stand-in SearXNG whose thumbnails are at `pics.test`, and Nektar asking it: its address
+/// and the searches it was sent.
+async fn searching_pictures() -> (
+    Nektar,
+    tokio::task::JoinHandle<()>,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    let (searx, task, searches) = fake_searx().await;
+    let address: std::net::SocketAddr = searx.trim_start_matches("http://").parse().unwrap();
+    let nektar = nektar_with(Options {
+        searx: Some(searx),
+        web_resolve: vec![("pics.test".to_owned(), address)],
+        ..Options::default()
+    })
+    .await;
+    (nektar, task, searches)
+}
+
+#[tokio::test]
+async fn an_image_search_keeps_the_thumbnails_with_the_chat_and_the_model_may_look_at_them() {
+    use sha2::Digest as _;
+    let (nektar, _task, searches) = searching_pictures().await;
+    let castle = hex::encode(sha2::Sha256::digest(png_picture()));
+    let id = &castle[..8];
+    let flm = &nektar.flm;
+    flm.call_tool("search", json!({"query": "Kalmar slott", "kind": "images"}));
+    flm.call_tool("view_image", json!({"picture": id}));
+    flm.call_tool("view_image", json!({"picture": "ffffffff"}));
+    // a model that sees pictures, without the sandbox
+    let settings = json!({"model": "qwen3.6-hauhau:35b-a3b", "web": true});
+    let start = turn_request(
+        "chat",
+        question("q1", None, "Show me Kalmar slott"),
+        "r1",
+        settings,
+    );
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+
+    // SearXNG asked for pictures, with safe search and the engines named
+    let asked = searches.lock().unwrap().clone();
+    let images = asked
+        .iter()
+        .find(|q| q.contains("categories=images"))
+        .unwrap();
+    assert!(images.contains("safesearch=1"), "{images}");
+    assert!(images.contains("engines=bing+images"), "{images}");
+
+    // one picture kept: the others' thumbnails were too large, or no picture
+    let steps = reply["steps"].as_array().unwrap();
+    let search = &steps[0];
+    assert_eq!(
+        (&search["kind"], &search["state"]),
+        (&json!("imagesearch"), &json!("ok")),
+        "{search}"
+    );
+    assert_eq!(
+        search["pictures"],
+        json!([{"id": id, "title": "Kalmar slott", "page": "https://example.com/kalmar",
+                "image": "https://example.com/kalmar.jpg", "size": [1600, 1067],
+                "engine": "bing images", "thumb": castle}])
+    );
+    let kept = call(
+        &nektar,
+        "GET",
+        &format!("/store/attachments/{castle}"),
+        None,
+        &PAGE,
+    )
+    .await;
+    assert_eq!(kept.status, 200);
+
+    // the model looked at it by its id; an id no search gave is refused
+    assert_eq!(steps[1]["kind"], "view");
+    assert_eq!(steps[1]["state"], "ok", "{}", steps[1]);
+    assert_eq!(steps[1]["picture"], id);
+    assert_eq!(steps[1]["title"], "Kalmar slott");
+    assert_eq!(steps[1]["hash"], castle);
+    assert_eq!(steps[2]["state"], "err");
+
+    let told = tool_answers(&nektar);
+    assert!(
+        told[0].starts_with(&format!(
+            "Image search \"Kalmar slott\": 1 picture, shown to the user as a grid in your reply. \
+             You have their titles, not the pictures.\n{id}: Kalmar slott (1600×1067), on \
+             https://example.com/kalmar; picture https://example.com/kalmar.jpg\nTo look at some \
+             of them yourself, call view_image with an id"
+        )),
+        "{}",
+        told[0]
+    );
+    assert!(
+        told[1].starts_with(&format!(
+            "picture {id} (\"Kalmar slott\") (64×48), shown to you"
+        )),
+        "{}",
+        told[1]
+    );
+    assert!(
+        told[2].starts_with(
+            "Error: No picture an image search found in this chat has the id ffffffff"
+        ),
+        "{}",
+        told[2]
+    );
+    // the tools: search with its kind, and view_image for the pictures found alone
+    let tools = last_with_tools(&nektar)["tools"].clone();
+    let tool = |name: &str| {
+        tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["function"]["name"] == name)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(
+        tool("search")["function"]["parameters"]["properties"]["kind"]["enum"],
+        json!(["web", "images"])
+    );
+    assert_eq!(
+        tool("view_image")["function"]["parameters"]["required"],
+        json!(["picture"])
+    );
+    // the picture it looked at went to it after the round
+    let sent = last_with_tools(&nektar).to_string();
+    assert!(
+        sent.contains("data:image/png;base64,"),
+        "the picture wasn't sent"
+    );
+
+    // a later answer may look at it again, by the same id
+    flm.call_tool("view_image", json!({"picture": id}));
+    let settings = json!({"model": "qwen3.6-hauhau:35b-a3b", "web": true});
+    let start = turn_request(
+        "chat",
+        question("q2", Some("r1"), "Look again"),
+        "r2",
+        settings,
+    );
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let again = finished_reply(&nektar, "chat", "r2").await;
+    assert_eq!(again["steps"][0]["state"], "ok", "{again}");
+    let told = tool_answers(&nektar);
+    assert!(
+        told.iter()
+            .any(|t| t.contains("1 picture, shown to the user as a grid then")),
+        "{told:?}"
+    );
+
+    // the thumbnail goes with the chat
+    let deleted = call(&nektar, "DELETE", "/store/conversations/chat", None, &PAGE).await;
+    assert_eq!(deleted.status, 204, "{}", deleted.text());
+    let gone = call(
+        &nektar,
+        "GET",
+        &format!("/store/attachments/{castle}"),
+        None,
+        &PAGE,
+    )
+    .await;
+    assert_eq!(gone.status, 404);
+}
+
+#[tokio::test]
+async fn search_has_no_kind_without_searxng_and_a_model_that_can_t_see_isn_t_offered_view_image() {
+    let (searxng, _task, _searches) = searching_pictures().await;
+    // turned off: an image search says so
+    let saved = call(
+        &searxng,
+        "POST",
+        "/web/providers",
+        Some(json!({"off": ["searxng/bing images"], "on": []})),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(saved.status, 200, "{}", saved.text());
+    let listed = saved.json()["searxng"]["imageEngines"].clone();
+    assert_eq!(
+        listed,
+        json!([{"name": "bing images", "group": "Image search", "on": false, "default": true}])
+    );
+    searxng
+        .flm
+        .call_tool("search", json!({"query": "Kalmar", "kind": "images"}));
+    let reply = asked_with_web(&searxng, "q1", None, "r1").await;
+    assert_eq!(reply["steps"][0]["state"], "err");
+    assert_eq!(
+        reply["steps"][0]["err"],
+        "no image search engine is turned on in Settings"
+    );
+    // the model in asked_with_web can't see pictures
+    let tools = last_with_tools(&searxng)["tools"].to_string();
+    assert!(tools.contains("\"images\""), "{tools}");
+    assert!(!tools.contains("view_image"), "{tools}");
+
+    // without SearXNG: DuckDuckGo searches pages alone
+    let plain = nektar().await;
+    plain
+        .flm
+        .call_tool("search", json!({"query": "Kalmar", "kind": "images"}));
+    let reply = asked_with_web(&plain, "q1", None, "r1").await;
+    assert_eq!(reply["steps"][0]["kind"], "imagesearch");
+    assert!(
+        reply["steps"][0]["err"]
+            .as_str()
+            .unwrap()
+            .starts_with("searching for pictures needs SearXNG")
+    );
+    let tools = last_with_tools(&plain)["tools"].to_string();
+    assert!(!tools.contains("\"kind\""), "{tools}");
 }
 
 #[tokio::test]
@@ -1571,6 +1822,8 @@ async fn settings_list_the_search_engines_and_turn_them_off_one_by_one() {
             {"name": "bing", "on": true, "default": true},
             {"name": "brave", "on": true, "default": true},
             {"name": "yahoo", "on": false, "default": false},
+        ], "imageEngines": [
+            {"name": "bing images", "group": "Image search", "on": true, "default": true},
         ]})
     );
     assert_eq!(providers["duckduckgo"], json!({"on": true, "paused": null}));

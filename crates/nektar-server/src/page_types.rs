@@ -28,9 +28,9 @@ use crate::store::{
 use crate::supervisor::ServeState;
 use crate::turns::context::{COMPACT_AT, Use};
 use crate::turns::steps::{
-    CloneStep, CompactStep, Compaction, DocumentAction, DocumentStep, DownloadStep, ImageStep,
-    InstallStep, MapPlace, MapStep, PageLink, ProposalStep, ReadStep, RoundEnd, RunStep, State,
-    Step, ViewStep, WebKind, WebStep,
+    CloneStep, CompactStep, Compaction, DocumentAction, DocumentStep, DownloadStep, FoundPicture,
+    ImageSearchStep, ImageStep, InstallStep, MapPlace, MapStep, PageLink, ProposalStep, ReadStep,
+    RoundEnd, RunStep, State, Step, ViewStep, WebKind, WebStep,
 };
 use crate::turns::{End, Kind, Phase, TurnEvent};
 use crate::{
@@ -78,6 +78,8 @@ fn declarations() -> String {
         declaration::<ViewStep>(config),
         declaration::<MapPlace>(config),
         declaration::<MapStep>(config),
+        declaration::<FoundPicture>(config),
+        declaration::<ImageSearchStep>(config),
         declaration::<Compaction>(config),
         declaration::<CompactStep>(config),
         declaration::<Step>(config),

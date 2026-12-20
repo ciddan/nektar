@@ -40,6 +40,45 @@ each answered in the last search: an engine that keeps answering with a CAPTCHA 
 off for a while. The same search again within 10 minutes, as when a reply is written again, gets
 the results found the first time, so the engines see each query once.
 
+## Searching for pictures
+
+With SearXNG answering, `search` also takes `kind: "images"`: the model asks for pictures when the
+user wants to see something, or it needs a picture to use. The reply shows what was found as a
+grid of thumbnails under its work; a click shows one larger, with links to the page it's on and
+to the picture itself, which open in the browser. Without SearXNG, `search` doesn't offer it:
+DuckDuckGo, the fallback, searches pages alone.
+
+**The thumbnails come through Nektar.** The server fetches each one as the search runs, through
+the same public-address check as a page (at most 1 MB each, 15 seconds for them all, 4 at a
+time; JPEG, PNG or WebP), and keeps it in the store with the reply. The browser never asks
+another site for them, so the grid shows the same later and offline, and the pictures go when
+the chat goes. A result whose thumbnail can't be fetched is left out. An exported chat doesn't
+carry them, as it doesn't carry a map's pictures. The picture itself, at its own size, is
+fetched only when the user opens its link, or by `download_file` for the model's code.
+
+**The model is told what was found, not shown it.** It gets a line for each picture: an id (the
+first 8 characters of its thumbnail's hash), its title, its size when the engine says, the page
+it's on and the picture's address. A model that sees pictures may look at the thumbnails it
+chooses with `view_image` and an id, in this answer or a later one; each look counts against
+"Pictures the model looks at", the same setting as for the sandbox's pictures. Later answers are
+given the earlier searches' lines again.
+
+**Which engines.** SearXNG has six image engines on by default (Bing, Brave, Google's
+Programmable Search, DuckDuckGo, Pinterest and Wikimedia Commons) and about thirty more loaded
+but off. Settings → Web search lists a chosen set under "Image engines": general image search
+(Bing, Brave, Google's Programmable Search, Google Images, DuckDuckGo, Qwant, Yandex), free
+to reuse (Wikimedia Commons, Openverse, Flickr, the Public Domain Image Archive) and social
+(Pinterest). Icon sets, meme and GIF engines, regional search engines and small metasearch sites
+aren't listed; one SearXNG has on all the same is, under "Other", so an engine a search asks is
+never hidden. **DuckDuckGo's image engine is off in Nektar until turned on**, though SearXNG has
+it on: DuckDuckGo blocks addresses that search too often. An image search always names the
+engines it asks. Engines SearXNG doesn't load at all (`inactive` in its settings, such as
+DeviantArt or Wallhaven) need `inactive: false` in SearXNG's own `settings.yml` first.
+
+The same card sets how many pictures a search returns ("Image results", 12 by default, up to 30)
+and safe search for image searches: Off, Moderate (the default) or Strict, sent as SearXNG's
+`safesearch`. Web searches keep SearXNG's own safe search.
+
 ## Reading pages and files
 
 The model's `open` tool reads what is at an address, whatever it is:

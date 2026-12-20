@@ -672,7 +672,11 @@ mod tests {
 
     #[test]
     fn a_package_not_found_is_checked_with_search_only_when_there_is_search() {
-        let web = |web| Offered { web, code: true };
+        let web = |web| Offered {
+            web,
+            code: true,
+            images: false,
+        };
         assert!(not_found_hint(web(true)).ends_with("check its name with search."));
         assert!(not_found_hint(web(false)).ends_with("check its name."));
     }

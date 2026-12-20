@@ -58,8 +58,13 @@ export interface Settings {
   codeSwap: number
   /** how many of the files code writes to /work/out an answer keeps */
   codeFiles: number
-  /** how many pictures in the sandbox the model may look at (view_image) in one answer */
+  /** how many pictures the model may look at (view_image) in one answer: in the sandbox, and
+   * those its image searches found */
   codeViews: number
+  /** how many pictures an image search returns */
+  imageResults: number
+  /** what an image search lets through */
+  imageSafeSearch: SafeSearch
   /** how large the code's scratch folder (/work/scratch) may be, in MB: it is in the sandbox's
    * memory */
   codeScratchMb: number
@@ -132,6 +137,12 @@ export const CODE_SCRATCH_MB = { default: 200, least: 10, most: 4096 }
 export const CLONE_MB = { default: 200, least: 1, most: 4096 }
 export const PACKAGES_MB = { default: 2048, least: 1, most: 16_384 }
 export const PACKAGE_CACHE_MB = { default: 20_480, least: 512, most: 204_800 }
+/** the bounds of an image search's pictures, as the server keeps them (ImageSearching in
+ * turns/tools/image_search.rs) */
+export const IMAGE_RESULTS = { default: 12, least: 1, most: 30 }
+/** what an image search lets through: SearXNG's safe search */
+export type SafeSearch = 'off' | 'moderate' | 'strict'
+export const SAFE_SEARCH: SafeSearch[] = ['off', 'moderate', 'strict']
 /** the bounds of the workflow runs of an answer, as the server keeps them (image_runs in
  * turns/tools/image.rs) */
 export const IMAGE_RUNS = { default: 4, least: 1, most: 100 }
@@ -196,6 +207,8 @@ const DEFAULTS: Settings = {
   codeSwap: CODE_SWAP.default,
   codeFiles: CODE_FILES.default,
   codeViews: CODE_VIEWS.default,
+  imageResults: IMAGE_RESULTS.default,
+  imageSafeSearch: 'moderate',
   codeScratchMb: CODE_SCRATCH_MB.default,
   cloneMb: CLONE_MB.default,
   packagesMb: PACKAGES_MB.default,
@@ -260,6 +273,8 @@ export async function loadSettings() {
     codeSwap: within(stored.codeSwap, CODE_SWAP),
     codeFiles: within(stored.codeFiles, CODE_FILES),
     codeViews: within(stored.codeViews, CODE_VIEWS),
+    imageResults: within(stored.imageResults, IMAGE_RESULTS),
+    imageSafeSearch: SAFE_SEARCH.find((s) => s === stored.imageSafeSearch) ?? 'moderate',
     codeScratchMb: within(stored.codeScratchMb, CODE_SCRATCH_MB),
     cloneMb: within(stored.cloneMb, CLONE_MB),
     packagesMb: within(stored.packagesMb, PACKAGES_MB),

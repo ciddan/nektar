@@ -389,9 +389,18 @@ waited?: boolean, };
  */
 export type ViewStep = { 
 /**
- * where it is in the sandbox: as the model gave it, and in full once it is found
+ * where it is in the sandbox: as the model gave it, and in full once it is found; empty
+ * for a picture an image search found
  */
-path: string, state: StepState, 
+path: string, 
+/**
+ * the id of a picture an image search found, when it's one of those
+ */
+picture?: string, 
+/**
+ * that picture's title
+ */
+title?: string, state: StepState, 
 /**
  * why it couldn't be shown
  */
@@ -479,6 +488,54 @@ missing: Array<string>,
 zoom?: number, };
 
 /**
+ * A picture an image search found, with its thumbnail kept in the store.
+ */
+export type FoundPicture = { 
+/**
+ * how the model names it, to look at it: the first characters of its thumbnail's hash
+ */
+id: string, title: string, 
+/**
+ * the page it's on
+ */
+page: string, 
+/**
+ * the picture itself, at its own size
+ */
+image: string, 
+/**
+ * its width and height in pixels, when the engine said
+ */
+size?: [number, number], 
+/**
+ * the engine that found it
+ */
+engine?: string, 
+/**
+ * its thumbnail, as the store keeps it
+ */
+thumb: string, };
+
+/**
+ * A search for pictures: what was searched for, and the pictures found whose thumbnails were
+ * kept, which the page shows as a grid. Opening the chat again shows the same grid, from the
+ * store, with no new requests.
+ */
+export type ImageSearchStep = { 
+/**
+ * what was searched for
+ */
+q: string, state: StepState, 
+/**
+ * why nothing was found
+ */
+err?: string, 
+/**
+ * those found, in the engines' order
+ */
+pictures: Array<FoundPicture>, };
+
+/**
  * How a turn made room in the context between its rounds.
  */
 export type Compaction = "cleared" | "summarized";
@@ -499,7 +556,7 @@ err?: string, };
 /**
  * A step of a reply, as it is kept: one of the kinds below, which `kind` names.
  */
-export type Step = { "kind": "run" } & RunStep | { "kind": "clone" } & CloneStep | { "kind": "install" } & InstallStep | { "kind": "download" } & DownloadStep | { "kind": "read" } & ReadStep | { "kind": "document" } & DocumentStep | { "kind": "proposal" } & ProposalStep | { "kind": "image" } & ImageStep | { "kind": "view" } & ViewStep | { "kind": "map" } & MapStep | { "kind": "compact" } & CompactStep | WebStep;
+export type Step = { "kind": "run" } & RunStep | { "kind": "clone" } & CloneStep | { "kind": "install" } & InstallStep | { "kind": "download" } & DownloadStep | { "kind": "read" } & ReadStep | { "kind": "document" } & DocumentStep | { "kind": "proposal" } & ProposalStep | { "kind": "image" } & ImageStep | { "kind": "view" } & ViewStep | { "kind": "map" } & MapStep | { "kind": "imagesearch" } & ImageSearchStep | { "kind": "compact" } & CompactStep | WebStep;
 
 /**
  * Where one of a reply's rounds of tool calls ended: how much of the reply's reasoning and text

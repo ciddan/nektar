@@ -4,6 +4,7 @@
   // Settings loads where searches go as it opens.
   import Icon from './Icon.svelte'
   import Switch from './Switch.svelte'
+  import { CODE_VIEWS, IMAGE_RESULTS, type SafeSearch, settings, within } from './settings.svelte'
   import { turnProvider, webProviders, webSearchText } from './web-providers.svelte'
 
   const status = $derived(webProviders.status)
@@ -16,6 +17,21 @@
   /** the engines SearXNG has off are a long list: folded away until asked for */
   let showOff = $state(false)
   const last = $derived(status?.last ?? null)
+  /** the image engines Settings lists, by their groups, in order */
+  const imageGroups = $derived.by(() => {
+    const groups: { name: string; engines: NonNullable<typeof searx>['imageEngines'] }[] = []
+    for (const engine of searx?.imageEngines ?? []) {
+      const group = groups.find((g) => g.name === engine.group)
+      if (group) group.engines.push(engine)
+      else groups.push({ name: engine.group, engines: [engine] })
+    }
+    return groups
+  })
+  const safeSearches: { value: SafeSearch; label: string }[] = [
+    { value: 'off', label: 'Off' },
+    { value: 'moderate', label: 'Moderate' },
+    { value: 'strict', label: 'Strict' },
+  ]
 
   const using = $derived(status ? webSearchText(status) : '')
 
@@ -44,7 +60,9 @@
    * failures name them */
   const otherFailures = $derived(
     last?.provider === 'searxng'
-      ? last.unresponsive.filter((u) => !searx?.engines.some((e) => e.name === u.name))
+      ? last.unresponsive.filter(
+          (u) => !searx?.engines.some((e) => e.name === u.name) && !searx?.imageEngines.some((e) => e.name === u.name),
+        )
       : [],
   )
 </script>
@@ -109,6 +127,70 @@
         {/each}
       {/if}
     </section>
+
+    {#if searx?.answers}
+      <section class="provider" aria-labelledby="image-engines">
+        <header>
+          <b id="image-engines">Image engines</b>
+          <small>For the model's searches for pictures, through SearXNG</small>
+        </header>
+        {#if imageGroups.length}
+          <ul>
+            {#each imageGroups as group (group.name)}
+              <li class="group"><span class="group-name">{group.name}</span></li>
+              {#each group.engines as engine (engine.name)}
+                {@render engineRow(engine)}
+              {/each}
+            {/each}
+          </ul>
+        {:else}
+          <p class="note">SearXNG has none of its image engines loaded.</p>
+        {/if}
+        <div class="field">
+          <label for="image-results">Image results <small>a search, up to {IMAGE_RESULTS.most}</small></label>
+          <input
+            id="image-results"
+            class="input"
+            type="number"
+            min={IMAGE_RESULTS.least}
+            max={IMAGE_RESULTS.most}
+            value={settings.imageResults}
+            onchange={(e) => {
+              settings.imageResults = within(e.currentTarget.valueAsNumber, IMAGE_RESULTS)
+              e.currentTarget.value = String(settings.imageResults)
+            }}
+          />
+        </div>
+        <div class="field">
+          <label for="image-views"
+            >Pictures the model looks at <small>an answer, up to {CODE_VIEWS.most}; the same as Running code's</small></label
+          >
+          <input
+            id="image-views"
+            class="input"
+            type="number"
+            min={CODE_VIEWS.least}
+            max={CODE_VIEWS.most}
+            value={settings.codeViews}
+            onchange={(e) => {
+              settings.codeViews = within(e.currentTarget.valueAsNumber, CODE_VIEWS)
+              e.currentTarget.value = String(settings.codeViews)
+            }}
+          />
+        </div>
+        <div class="field">
+          <span>Safe search <small>what an image search lets through</small></span>
+          <div class="seg" role="group" aria-label="Safe search for images">
+            {#each safeSearches as safe (safe.value)}
+              <button
+                aria-pressed={settings.imageSafeSearch === safe.value}
+                onclick={() => (settings.imageSafeSearch = safe.value)}>{safe.label}</button
+              >
+            {/each}
+          </div>
+        </div>
+      </section>
+    {/if}
 
     <section class="provider" class:in-use={status.using === 'duckduckgo'}>
       <ul>
@@ -219,6 +301,20 @@
   }
   li.group + li {
     border-top: 0;
+  }
+  li.group:first-child {
+    border-top: 0;
+    padding-top: 0;
+  }
+  /* an image engines' group, as a heading */
+  li.group:has(.group-name) {
+    min-height: 0;
+    padding: 6px 0 2px;
+  }
+  .group-name {
+    color: var(--ink-soft);
+    font-size: 12.5px;
+    font-weight: 600;
   }
   /* the switch first, its name beside it, then what the last search got */
   li > span {

@@ -445,6 +445,9 @@ export interface WebProviders {
     /** its engines for a general search: whether a search asks it, and whether SearXNG has it
      * on itself, which it is unless Settings turned it */
     engines: { name: string; on: boolean; default: boolean }[]
+    /** its image engines Settings lists, under their groups: whether a search asks it, and
+     * whether it would if Settings hadn't turned it (Nektar's default, else SearXNG's) */
+    imageEngines: { name: string; group: string; on: boolean; default: boolean }[]
   } | null
   /** asked directly when SearXNG doesn't answer; `paused`: seconds left after its bot check */
   duckduckgo: { on: boolean; paused: number | null }

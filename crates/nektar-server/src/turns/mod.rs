@@ -405,6 +405,8 @@ struct Stored {
     code_limits: tools::CodeLimits,
     /// Settings' "Workflow runs in one answer"
     image_runs: usize,
+    /// Settings' image search: how many pictures, safe search, and looks at them
+    image_search: tools::ImageSearching,
     /// the level the conversation asks its model to reason at, before it's clamped to what the
     /// model can do
     reasoning: Effort,
@@ -536,6 +538,7 @@ async fn reply_setup(
         summarize,
         sandboxed,
         image_runs: stored.image_runs,
+        image_search: stored.image_search,
         speak: stored.speak.then(|| {
             let kokoro = app.kokoro_serve.settings();
             crate::speech::Voice {
@@ -657,6 +660,7 @@ fn stored_from(
         .collect();
     let code_limits = tools::CodeLimits::from_settings(&settings);
     let image_runs = tools::image_runs(&settings);
+    let image_search = tools::ImageSearching::from_settings(&settings);
     Ok(Stored {
         branch,
         reply,
@@ -672,6 +676,7 @@ fn stored_from(
         git_hosts,
         code_limits,
         image_runs,
+        image_search,
         reasoning,
         speak,
     })

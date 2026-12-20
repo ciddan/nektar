@@ -276,7 +276,11 @@ mod tests {
     #[test]
     fn a_repository_too_large_points_to_its_files_and_to_open_only_with_web_search() {
         let page = repos::repo_page("https://github.com/a/b/blob/main/data.csv", &[]).unwrap();
-        let web = |web| Offered { web, code: true };
+        let web = |web| Offered {
+            web,
+            code: true,
+            images: false,
+        };
         let with_web = too_large(Some(&page), web(true));
         assert!(
             with_web

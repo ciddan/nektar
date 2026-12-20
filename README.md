@@ -83,7 +83,8 @@ API client, or a phone on your tailnet.
 - **Pictures and documents**: images for models that read them, and PDF, Word, OpenDocument,
   PowerPoint, HTML and text files read into the message.
 - **Web search**: the model searches and reads pages before it answers, through SearXNG or
-  DuckDuckGo, and the reply lists its sources.
+  DuckDuckGo, and the reply lists its sources. Through SearXNG it can search for pictures too,
+  shown as a grid in the reply.
 - **Code in a sandbox**: the model can run Python, JavaScript, TypeScript or a shell script in a
   Podman container with no network, to read an attachment, calculate, or check code. It can
   clone public repositories and install npm, JSR and PyPI packages, which Nektar fetches for it

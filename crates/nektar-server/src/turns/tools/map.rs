@@ -14,7 +14,7 @@ use serde_json::Value;
 use url::Url;
 
 use super::Call;
-use super::download::file_type;
+use super::pictures;
 use crate::App;
 use crate::turns::reply::Reply;
 use crate::turns::steps::{MapPlace, MapStep, State, Step};
@@ -537,32 +537,8 @@ fn first_lines(extract: &str) -> Option<String> {
 /// Keeps a card's picture in the store: its hash. None when it can't be fetched, or isn't a
 /// picture the page shows.
 async fn keep_picture(app: &Arc<App>, url: &str) -> Option<String> {
-    let folder = app.store.incoming().to_owned();
-    let downloaded = app
-        .web
-        .download(url, &folder, PICTURE_BYTES, PICTURE_TIME)
-        .await
-        .inspect_err(|error| tracing::warn!(target: crate::telemetry::LOCAL, "a map card's picture, {url}: {error:?}"))
-        .ok()?;
-    let mime = file_type(&downloaded.content_type, "", &downloaded.head);
-    if !PICTURE_TYPES.contains(&mime) {
-        return None;
-    }
-    let hash = downloaded.hash.clone();
-    let (file, size) = (downloaded.file, downloaded.size);
-    let kept = {
-        let hash = hash.clone();
-        app.store
-            .run(move |store| store.keep_file(mime, file, &hash, size))
-            .await
-    };
-    match kept {
-        Ok(()) => Some(hash),
-        Err(error) => {
-            tracing::warn!(target: crate::telemetry::LOCAL, "keeping a map card's picture, {url}: {error}");
-            None
-        }
-    }
+    let limits = (PICTURE_BYTES, PICTURE_TIME);
+    pictures::keep_picture(app, url, limits, &PICTURE_TYPES, "a map card's picture").await
 }
 
 fn service_error(error: WebError) -> String {
