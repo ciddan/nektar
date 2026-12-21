@@ -55,8 +55,13 @@
     overflow-wrap: anywhere;
     word-break: break-all;
   }
+  /* A box of its own, not display: contents: WebKit takes a wrapper without a box for the
+     paragraph, so a triple-click selected every paragraph after the one clicked. */
   .mdseg {
-    display: contents;
+    display: flex;
+    flex-direction: column;
+    gap: inherit;
+    min-width: 0;
   }
   /* the end of a reply that is still coming */
   .caret {

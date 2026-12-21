@@ -84,6 +84,29 @@ export class Session {
     }
   }
 
+  /** Clicks the middle of an element `times` times in a row with the mouse, as a person
+   * double- or triple-clicks. */
+  async clickTimes(element: Element, times: number) {
+    const click = [
+      { type: 'pointerDown', button: 0 },
+      { type: 'pointerUp', button: 0 },
+    ]
+    await this.command('POST', '/actions', {
+      actions: [
+        {
+          type: 'pointer',
+          id: 'mouse',
+          parameters: { pointerType: 'mouse' },
+          actions: [
+            { type: 'pointerMove', origin: element.ref, x: 0, y: 0 },
+            ...Array.from({ length: times }, () => click).flat(),
+          ],
+        },
+      ],
+    })
+    await this.command('DELETE', '/actions')
+  }
+
   /** Waits for an element to stay where it is for a moment (or until `deadline`). An element
    * in a frame is measured in the frame, so it doesn't move when the frame does. */
   async still(element: Element, deadline = Date.now() + this.implicitMs) {

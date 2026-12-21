@@ -209,6 +209,36 @@ test("a reply's web page can't reach the app", async ({ app }) => {
   await app.session.enterFrame(null)
 })
 
+test('a triple-click selects one paragraph of a reply, not the ones after it', async ({ app }) => {
+  const paragraphs = [
+    'The first paragraph of the reply, long enough to reach past its middle.',
+    'The second paragraph of the reply, the one clicked three times over.',
+    'The third paragraph of the reply, which stays unselected.',
+  ]
+  await seedConversations(app.url, [
+    {
+      id: 'c1',
+      title: 'Paragraphs',
+      created: 0,
+      messages: [
+        { role: 'user', content: 'write some paragraphs' },
+        {
+          role: 'assistant',
+          content: `${paragraphs.join('\n\n')}\n\n\`\`\`sh\nls\n\`\`\`\n\nAfter the code.`,
+          finish: 'stop',
+        },
+      ],
+    },
+  ])
+  await app.session.reload()
+  await openConversation(app, 'Paragraphs')
+  const second = await app.session.find('.msg-asst .md p', 'The second paragraph')
+  await app.session.still(second)
+  await app.session.clickTimes(second, 3)
+  const selected = await app.session.run<string>('return getSelection().toString()')
+  expect(selected.trim()).toBe(paragraphs[1])
+})
+
 test('an export waits in the temporary folder for the save dialog', async ({ app }) => {
   await useModel(app, TEXT_MODEL)
   await send(app, 'export me')
