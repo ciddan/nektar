@@ -61,6 +61,7 @@
   function close() {
     const inBar = !!input?.closest('.find')?.contains(document.activeElement)
     findBar.open = false
+    unpaint()
     current = null
     searched = null
     if (inBar) before?.focus()
@@ -174,25 +175,34 @@
     stage.scrollTo({ top, behavior: smooth ? 'smooth' : 'auto' })
   }
 
-  /** the browser highlights ranges without changing the page */
-  const canHighlight = typeof CSS !== 'undefined' && 'highlights' in CSS
+  /** The matches drawn, and the one gone to, as the browser highlights them without changing
+   * the page. Each is registered once, empty, and then emptied and filled again: WebKitGTK
+   * repaints a highlight's ranges as they are added to it or taken from it, but not a highlight
+   * set in the registry or taken out of it, whose old matches stayed on screen. */
+  const highlights =
+    typeof CSS !== 'undefined' && 'highlights' in CSS
+      ? { all: new Highlight(), now: new Highlight() }
+      : null
+  if (highlights) {
+    CSS.highlights.set('find', highlights.all)
+    CSS.highlights.set('find-current', highlights.now)
+  }
 
-  /** Highlights the matches drawn, the one gone to apart. */
+  /** Takes every highlight away. */
+  function unpaint() {
+    highlights?.all.clear()
+    highlights?.now.clear()
+  }
+
+  /** Highlights the matches drawn, the one gone to apart; none once the bar is closed. */
   function paint() {
-    if (!canHighlight) return
-    if (!findBar.open || !query.trim() || !stage) {
-      CSS.highlights.delete('find')
-      CSS.highlights.delete('find-current')
-      return
-    }
-    const all = new Highlight()
-    const now = new Highlight()
+    unpaint()
+    if (!highlights || !findBar.open || !query.trim() || !stage) return
+    const { all, now } = highlights
     for (const el of stage.querySelectorAll('.thread [id^="msg-"]')) {
       const id = el.id.slice('msg-'.length)
       rangesIn(el, query).forEach((range, k) => (same(current, { id, k }) ? now : all).add(range))
     }
-    CSS.highlights.set('find', all)
-    CSS.highlights.set('find-current', now)
   }
 
   // While it is open, what is drawn changing (messages drawn and gone, a reply being written)
@@ -207,10 +217,11 @@
       })
     })
     observer.observe(stage, { childList: true, subtree: true, characterData: true })
+    // the bar closed: Svelte runs this with the state as it was, open, so it doesn't paint
     return () => {
       observer.disconnect()
       cancelAnimationFrame(frame)
-      paint()
+      unpaint()
     }
   })
 

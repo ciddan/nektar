@@ -36,6 +36,21 @@ test('Ctrl+F finds a message not drawn yet, goes to it, and Escape closes the ba
   const composer = page.locator('.composer textarea')
   await composer.focus()
 
+  // WebKitGTK repaints a highlight's ranges as they are added to it or taken from it, not a
+  // highlight replaced in the registry: the bar keeps the ones it registered
+  const registered = () =>
+    page.evaluate(() => {
+      const kept = window as unknown as { found?: unknown; current?: unknown }
+      kept.found ??= CSS.highlights.get('find')
+      kept.current ??= CSS.highlights.get('find-current')
+      return (
+        !!kept.found &&
+        kept.found === CSS.highlights.get('find') &&
+        kept.current === CSS.highlights.get('find-current')
+      )
+    })
+  expect(await registered()).toBe(true)
+
   await page.keyboard.press('ControlOrMeta+f')
   await expect(box(page)).toBeFocused()
   // an early reply: far from the newest, so not drawn when the chat opens
@@ -57,6 +72,7 @@ test('Ctrl+F finds a message not drawn yet, goes to it, and Escape closes the ba
   await expect(composer).toBeFocused()
   expect(await highlighted(page, 'find')).toEqual([])
   expect(await highlighted(page, 'find-current')).toEqual([])
+  expect(await registered()).toBe(true)
 })
 
 test('Enter and Shift+Enter go from match to match, from where the reader is', async ({
