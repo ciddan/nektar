@@ -295,7 +295,7 @@ async fn follow_comfy(
     let graph = &filled.graph;
     let previews_from = previews_from(graph);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let waiting = app.comfy.wait(base, id, IMAGE_LIMIT, move |state| {
+    let waiting = app.comfy.wait(base, id, graph, IMAGE_LIMIT, move |state| {
         let _ = tx.send(state.clone());
     });
     tokio::pin!(waiting);

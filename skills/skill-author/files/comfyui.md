@@ -42,6 +42,9 @@ Choose a few: a prompt, a picture, a seed, a strength.
   strength. A line `Base model: Krea 2` in the file's description says which LoRAs fit, when the
   node's list names none.
 - An input another node feeds (a link, `["5", 0]`) can't be a slot.
+- `@output` isn't a slot: on a Preview Image node, it marks the pictures that are the result,
+  in a workflow that previews them rather than saving them. A Save Image node's pictures come
+  first, so a workflow that has one needs no mark.
 - A seed of -1 is a random one. Nektar checks each value against what ComfyUI's node takes.
 
 Tag titles with code, keeping the rest of the workflow as exported:

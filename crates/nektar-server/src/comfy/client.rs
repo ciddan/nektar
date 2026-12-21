@@ -285,11 +285,13 @@ impl Comfy {
     }
 
     /// Waits for job `id` to end, telling `progress` where it is as that changes, for at most
-    /// `limit`. Answers its pictures, or why it made none.
+    /// `limit`. Answers its pictures, or why it made none. `graph` is the workflow it runs, for
+    /// the node marked `@output` ([`chosen`]).
     pub async fn wait(
         &self,
         base: &str,
         id: &str,
+        graph: &Map<String, Value>,
         limit: Duration,
         mut progress: impl FnMut(&JobState),
     ) -> Result<Vec<Made>, String> {
@@ -299,7 +301,8 @@ impl Comfy {
             let state = self.state(base, id).await?;
             if state == JobState::Done {
                 let span = tracing::info_span!("collect pictures");
-                return tracing::Instrument::instrument(self.pictures(base, id), span).await;
+                let pictures = self.pictures(base, id, graph);
+                return tracing::Instrument::instrument(pictures, span).await;
             }
             if last.as_ref() != Some(&state) {
                 progress(&state);
@@ -317,47 +320,52 @@ impl Comfy {
     }
 
     /// The pictures job `id` made, or why it made none.
-    async fn pictures(&self, base: &str, id: &str) -> Result<Vec<Made>, String> {
+    async fn pictures(
+        &self,
+        base: &str,
+        id: &str,
+        graph: &Map<String, Value>,
+    ) -> Result<Vec<Made>, String> {
         let history = self.get(base, &format!("/history/{id}")).await?;
         let job = &history[id];
         if job["status"]["status_str"] == "error" {
             return Err(failure(&job["status"]["messages"]));
         }
+        let none = Map::new();
+        let outputs = job["outputs"].as_object().unwrap_or(&none);
         let mut made = Vec::new();
-        let outputs = job["outputs"].as_object().into_iter().flatten();
-        for (_, output) in outputs {
-            let images = output["images"].as_array().into_iter().flatten();
-            for image in images.filter(|image| image["type"] == "output") {
-                let filename = image["filename"].as_str().unwrap_or_default();
-                let subfolder = image["subfolder"].as_str().unwrap_or_default();
-                let view = reqwest::Url::parse_with_params(
-                    &url(base, "/view"),
-                    [
-                        ("filename", filename),
-                        ("subfolder", subfolder),
-                        ("type", "output"),
-                    ],
-                )
-                .map_err(|e| e.to_string())?;
-                let response = self
-                    .client
-                    .get(view)
-                    .timeout(ASK_TIMEOUT)
-                    .send_traced()
-                    .await
-                    .and_then(reqwest::Response::error_for_status)
-                    .map_err(unreachable)?;
-                let bytes = response.bytes().await.map_err(unreachable)?;
-                made.push(Made {
-                    filename: filename.to_owned(),
-                    bytes: bytes.to_vec(),
-                });
-            }
+        for image in chosen(outputs, graph) {
+            let filename = image["filename"].as_str().unwrap_or_default();
+            let subfolder = image["subfolder"].as_str().unwrap_or_default();
+            let folder = image["type"].as_str().unwrap_or_default();
+            let view = reqwest::Url::parse_with_params(
+                &url(base, "/view"),
+                [
+                    ("filename", filename),
+                    ("subfolder", subfolder),
+                    ("type", folder),
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            let response = self
+                .client
+                .get(view)
+                .timeout(ASK_TIMEOUT)
+                .send_traced()
+                .await
+                .and_then(reqwest::Response::error_for_status)
+                .map_err(unreachable)?;
+            let bytes = response.bytes().await.map_err(unreachable)?;
+            made.push(Made {
+                filename: filename.to_owned(),
+                bytes: bytes.to_vec(),
+            });
         }
         if made.is_empty() {
             return Err(
-                "The workflow ran but ComfyUI reported no saved picture: it needs a Save Image \
-                 node, or a save node that shows what it saved (as Image Saver's show_preview)."
+                "The workflow ran but ComfyUI reported no picture: it needs a Save Image or \
+                 Preview Image node, or a save node that shows what it saved (as Image Saver's \
+                 show_preview)."
                     .into(),
             );
         }
@@ -486,6 +494,80 @@ fn failure(messages: &Value) -> String {
         None => "The workflow failed.".to_owned(),
     };
     crate::turns::request::cut(&text, MAX_ERROR)
+}
+
+/// The pictures of a finished job to fetch, from what its nodes reported (`outputs`, by node
+/// id), in this order:
+///
+/// 1. those ComfyUI saved, to its output folder (Save Image's), all of them;
+/// 2. else those previewed (Preview Image's, in its temp folder, which it empties when it
+///    starts) by the nodes `graph` marks `@output`;
+/// 3. else one node's previews: when several nodes made some, the one furthest along the graph,
+///    with a warning. ComfyUI doesn't report them in the order they ran.
+fn chosen<'a>(outputs: &'a Map<String, Value>, graph: &Map<String, Value>) -> Vec<&'a Value> {
+    let reported = |folder: &'static str| {
+        outputs.iter().flat_map(move |(node, output)| {
+            let images = output["images"].as_array().into_iter().flatten();
+            images
+                .filter(move |image| image["type"] == folder)
+                .map(move |image| (node.as_str(), image))
+        })
+    };
+    let saved: Vec<&Value> = reported("output").map(|(_, image)| image).collect();
+    if !saved.is_empty() {
+        return saved;
+    }
+    let previews: Vec<(&str, &Value)> = reported("temp").collect();
+    let marked = |node: &str| graph.get(node).is_some_and(super::workflow::marks_output);
+    let tagged: Vec<&Value> = previews
+        .iter()
+        .filter(|(node, _)| marked(node))
+        .map(|(_, image)| *image)
+        .collect();
+    if !tagged.is_empty() {
+        return tagged;
+    }
+    let mut nodes: Vec<&str> = previews.iter().map(|(node, _)| *node).collect();
+    nodes.dedup();
+    let Some(last) = nodes
+        .iter()
+        .copied()
+        .max_by_key(|node| (upstream(graph, node), node.len(), *node))
+    else {
+        return Vec::new();
+    };
+    if nodes.len() > 1 {
+        tracing::warn!(
+            "{} nodes previewed pictures and none is marked @output: took those of node {last} \
+             ({}), the furthest along. Add @output to the title of the node with the result.",
+            nodes.len(),
+            super::workflow::node_name(graph, last)
+        );
+    }
+    previews
+        .into_iter()
+        .filter(|(node, _)| *node == last)
+        .map(|(_, image)| image)
+        .collect()
+}
+
+/// How many nodes feed node `id` in `graph`, directly or through others.
+fn upstream(graph: &Map<String, Value>, id: &str) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    let mut next = vec![id];
+    while let Some(node) = next.pop() {
+        let inputs = graph.get(node).and_then(|n| n["inputs"].as_object());
+        for input in inputs.into_iter().flat_map(|inputs| inputs.values()) {
+            // a link is [node id, output index]
+            if let Some(from) = input.get(0).and_then(Value::as_str)
+                && input.as_array().is_some_and(|link| link.len() == 2)
+                && seen.insert(from)
+            {
+                next.push(from);
+            }
+        }
+    }
+    seen.len()
 }
 
 #[cfg(test)]
@@ -761,7 +843,7 @@ mod tests {
 
         let mut seen = Vec::new();
         let made = comfy
-            .wait(&url, &id, Duration::from_secs(5), |state| {
+            .wait(&url, &id, &graph, Duration::from_secs(5), |state| {
                 seen.push(state.clone())
             })
             .await
@@ -798,7 +880,7 @@ mod tests {
         let graph = workflow.fill(&kinds, &Map::new()).unwrap().graph;
         let id = comfy.submit(&url, &graph, "t").await.unwrap();
         let failed = comfy
-            .wait(&url, &id, Duration::from_secs(5), |_| {})
+            .wait(&url, &id, &graph, Duration::from_secs(5), |_| {})
             .await
             .unwrap_err();
         assert_eq!(
@@ -907,5 +989,67 @@ mod tests {
         comfy.object_info(&url).await.unwrap();
         assert_eq!(fake.state.lock().lora_asks.len(), 6);
         assert_eq!(fake.state.lock().info_asked, infos + 1);
+    }
+
+    /// A graph of a loader, a decoder after it, an upscaler after that, and a preview of each of
+    /// the last two, titled as given.
+    fn previewing(decoded: &str, upscaled: &str) -> Map<String, Value> {
+        let graph = json!({
+            "4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "m"}},
+            "8": {"class_type": "VAEDecode", "inputs": {"vae": ["4", 2]}},
+            "12": {"class_type": "ImageScaleBy", "inputs": {"image": ["8", 0], "scale_by": 2}},
+            "9": {"class_type": "PreviewImage", "_meta": {"title": upscaled},
+                  "inputs": {"images": ["12", 0]}},
+            "10": {"class_type": "PreviewImage", "_meta": {"title": decoded},
+                   "inputs": {"images": ["8", 0]}},
+        });
+        graph.as_object().unwrap().clone()
+    }
+
+    fn image(name: &str, folder: &str) -> Value {
+        json!({"filename": name, "subfolder": "", "type": folder})
+    }
+
+    fn names(images: Vec<&Value>) -> Vec<&str> {
+        images
+            .iter()
+            .map(|i| i["filename"].as_str().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn saved_pictures_come_first_then_marked_previews_then_the_last_preview() {
+        // the upscaled preview is reported first: ComfyUI's order isn't the order they ran in
+        let outputs = json!({
+            "9": {"images": [image("up_1.png", "temp"), image("up_2.png", "temp")]},
+            "10": {"images": [image("decoded.png", "temp")]},
+        });
+        let outputs = outputs.as_object().unwrap();
+
+        // 3. none marked: the node furthest along, all its pictures
+        let graph = previewing("Decoded", "Upscaled");
+        assert_eq!(names(chosen(outputs, &graph)), ["up_1.png", "up_2.png"]);
+        let mut swapped = Map::new();
+        swapped.insert("10".into(), outputs["10"].clone());
+        swapped.insert("9".into(), outputs["9"].clone());
+        assert_eq!(names(chosen(&swapped, &graph)), ["up_1.png", "up_2.png"]);
+
+        // 2. the node marked @output, wherever it is
+        let graph = previewing("Decoded @output", "Upscaled");
+        assert_eq!(names(chosen(outputs, &graph)), ["decoded.png"]);
+
+        // 1. a saved picture, before any preview, marked or not
+        let mut saved = outputs.clone();
+        saved.insert(
+            "11".into(),
+            json!({"images": [image("nektar_00001_.png", "output")]}),
+        );
+        assert_eq!(names(chosen(&saved, &graph)), ["nektar_00001_.png"]);
+
+        // one preview node: its pictures; none at all: nothing
+        let mut one = Map::new();
+        one.insert("10".into(), outputs["10"].clone());
+        assert_eq!(names(chosen(&one, &graph)), ["decoded.png"]);
+        assert!(chosen(&Map::new(), &graph).is_empty());
     }
 }

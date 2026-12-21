@@ -181,6 +181,8 @@ The model sets values in slots, which you name in node titles:
   first, so `@* @haze=haze_strength` renames one and opens the rest. A name `@*` gives that
   another node's slot also has isn't joined to it: the workflow is refused until one of the two
   is named with `@name=input`.
+- `@output` isn't a slot: it marks the node whose pictures are the result, in a workflow that
+  previews them rather than saving them (below).
 
 Name nodes, not widgets: a widget's label isn't in the API export. An input another node feeds
 can't be a slot. Under the file, the skill editor says what Nektar made of it, as ComfyUI's
@@ -300,7 +302,13 @@ sends only when it runs with a preview method (`--preview-method auto`, `latent2
 The previews go to the pages following the reply, not into the conversation.
 
 Nektar takes the pictures ComfyUI reports as saved: a Save Image node's, or a saver that shows
-what it saved (Image Saver Simple with `show_preview` on). Previews don't count. When ComfyUI
+what it saved (Image Saver Simple with `show_preview` on). A workflow that saves none can end in
+a Preview Image node instead, so nothing is left in ComfyUI's output folder: a preview goes to
+its temp folder, which ComfyUI empties when it starts. Then Nektar takes the pictures of the
+nodes marked `@output` (`Preview Image @output`), else those of the one preview node furthest
+along the graph, with a warning in the log when there are several, since ComfyUI doesn't say
+which ran last. A saved picture always comes first: one Save Image node in the workflow and the
+previews aren't taken. When ComfyUI
 and llama.cpp hand the GPU over, the chat's model leaves the card while ComfyUI works and comes
 back for the answer. Chats other programs send to `/v1/chat/completions` don't get the tool.
 

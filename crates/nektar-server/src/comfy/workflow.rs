@@ -10,7 +10,9 @@
 //! - one name on two nodes is one slot that sets both, when the two take the same type;
 //! - `@*` makes each of the node's inputs that takes a value a slot of the input's name, but
 //!   those its other marks name: `@* @haze=haze_strength`. A name `@*` gives that another node
-//!   also has is refused rather than joined: one of the two is named with `@name=input`.
+//!   also has is refused rather than joined: one of the two is named with `@name=input`;
+//! - `@output` isn't a slot: it marks the node whose pictures are the result, when the workflow
+//!   only previews them (see `Comfy::wait`).
 //!
 //! An input linked to another node's output (`["4", 0]`) can't be a slot. What a slot takes
 //! comes from ComfyUI (`GET /object_info`): a whole number or a number with its limits, text,
@@ -126,7 +128,7 @@ impl Workflow {
                 .filter_map(|word| word.strip_prefix('@'))
                 .collect();
             let mut named = Vec::new();
-            for mark in marks.iter().filter(|mark| **mark != ALL) {
+            for mark in marks.iter().filter(|mark| ![ALL, OUTPUT].contains(*mark)) {
                 let (name, target) = target(id, node, mark)?;
                 named.push(target.input.clone());
                 let default = node["inputs"][&target.input].clone();
@@ -394,6 +396,12 @@ fn target(id: &str, node: &Value, mark: &str) -> Result<(String, Target), String
         None => (mark, None),
     };
     let class = node["class_type"].as_str().unwrap_or_default();
+    if name == OUTPUT {
+        return Err(format!(
+            "@{mark} on node {id} ({class}): @output marks the node whose pictures are the \
+             result, and takes no input. Give the slot another name."
+        ));
+    }
     if !is_slot_name(name) {
         return Err(format!(
             "The slot @{name} on node {id} ({class}): a slot's name is lowercase letters, digits \
@@ -442,6 +450,18 @@ fn target(id: &str, node: &Value, mark: &str) -> Result<(String, Target), String
 
 /// The mark that makes each of a node's inputs that takes a value a slot of its name.
 const ALL: &str = "*";
+
+/// The mark on a node whose pictures are the result, among several that preview theirs.
+const OUTPUT: &str = "output";
+
+/// Whether `node`'s title marks it `@output`.
+pub(super) fn marks_output(node: &Value) -> bool {
+    node["_meta"]["title"]
+        .as_str()
+        .unwrap_or_default()
+        .split_whitespace()
+        .any(|word| word.strip_prefix('@') == Some(OUTPUT))
+}
 
 /// The slots read so far, and the names `@*` gave.
 #[derive(Default)]
@@ -1396,5 +1416,20 @@ pub(super) mod tests {
                 "nine"
             ]
         );
+    }
+
+    #[test]
+    fn output_marks_the_result_and_is_no_slot() {
+        let mut graph = portrait();
+        graph["9"]["_meta"]["title"] = json!("Save @output");
+        let workflow = read(&graph).unwrap();
+        assert!(workflow.slot("output").is_none());
+        assert!(marks_output(&graph["9"]));
+        assert!(!marks_output(&graph["6"]));
+        assert_eq!(node_name(&workflow.graph, "9"), "Save");
+
+        graph["9"]["_meta"]["title"] = json!("Save @output=filename_prefix");
+        let error = read(&graph).unwrap_err();
+        assert!(error.contains("takes no input"), "{error}");
     }
 }

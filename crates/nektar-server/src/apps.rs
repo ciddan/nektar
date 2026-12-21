@@ -556,12 +556,14 @@ async fn follow(app: Arc<App>, id: String, run: Arc<Run>, queued: Queued, traced
     let mut stages = Stages::new();
     let (tx, mut states) = tokio::sync::mpsc::unbounded_channel();
     let began = stages.began.clone();
-    let waiting = app.comfy.wait(&base, &prompt, IMAGE_LIMIT, move |state| {
-        if !matches!(state, JobState::Queued { .. }) {
-            let _ = began.set(Instant::now());
-        }
-        let _ = tx.send(state.clone());
-    });
+    let waiting = app
+        .comfy
+        .wait(&base, &prompt, &graph, IMAGE_LIMIT, move |state| {
+            if !matches!(state, JobState::Queued { .. }) {
+                let _ = began.set(Instant::now());
+            }
+            let _ = tx.send(state.clone());
+        });
     tokio::pin!(waiting);
     let mut stop = run.stop.subscribe();
     let made = loop {
