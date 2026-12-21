@@ -25,8 +25,7 @@
   import Icon from './Icon.svelte'
   import Mascot from './mascot/Mascot.svelte'
   import PictureJobs from './PictureJobs.svelte'
-  import { levelChoices } from './reasoning'
-  import ReasoningPicker from './ReasoningPicker.svelte'
+  import { chosenChoice, levelChoices, reasoningFrom } from './reasoning'
   import { enqueue } from './queue.svelte'
   import { speechSetUp } from './kokoro-serve.svelte'
   import { codeOn } from './sandbox.svelte'
@@ -264,23 +263,26 @@
     {#if settings.mascot}<Mascot />{/if}
     {@render above?.()}
     <div class="composer">
-      <span class="popwrap">
-        <button
-          class="btn-icon"
-          title="Options"
-          use:clickElsewhere={() => (plusOpen = false)}
-          onclick={() => (plusOpen = !plusOpen)}><Icon name="plus" /></button
+      <span class="popwrap" use:clickElsewhere={() => (plusOpen = false)}>
+        <button class="btn-icon" title="Options" onclick={() => (plusOpen = !plusOpen)}
+          ><Icon name="plus" /></button
         >
-        <div class="pop pop--up" class:open={plusOpen}>
+        <!-- a choice closes the menu; the reasoning dropdown keeps it open until a level is picked -->
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+        <div
+          class="pop pop--up"
+          class:open={plusOpen}
+          onclick={(e) => {
+            if (e.target instanceof Element && e.target.closest('button')) plusOpen = false
+          }}
+        >
           {#if readsImages()}
             <button onclick={() => imagePicker?.click()}>
               <Icon name="image" size="sm" />Attach an image
             </button>
           {/if}
           <button onclick={() => docPicker?.click()}>
-            <Icon name="file" size="sm" />Attach a document<small
-              >{codeOn() ? 'PDF, Word, text; any file for code' : 'PDF, Word, text'}</small
-            >
+            <Icon name="file" size="sm" />Attach a document
           </button>
           {#if engine.webOk}
             <button onclick={toggleWeb}>
@@ -292,11 +294,26 @@
               <Icon name="speaker" size="sm" />Read replies aloud<small>{chatSpeaks() ? 'On' : 'Off'}</small>
             </button>
           {/if}
-          {#if levelChoices(chosen()?.reasoning).length || chosen()?.reasoning?.kind === 'always'}
-            <div class="pop__label"><Icon name="bulb" size="sm" />Reasoning</div>
-            <div class="pop__levels">
-              <ReasoningPicker caps={chosen()?.reasoning} level={chatLevel()} onchoose={chooseReasoning} />
-            </div>
+          {#if chosen()?.reasoning?.kind === 'always'}
+            <div class="pop__row"><Icon name="bulb" size="sm" />Reasoning<small>Always on</small></div>
+          {:else if levelChoices(chosen()?.reasoning).length}
+            <!-- a dropdown, not a row of buttons: the levels side by side are wider than a phone -->
+            <label class="pop__row">
+              <Icon name="bulb" size="sm" />Reasoning
+              <select
+                aria-label="Reasoning"
+                value={chosenChoice(chatLevel(), chosen()?.reasoning)}
+                onchange={(e) => {
+                  const level = reasoningFrom(e.currentTarget.value)
+                  if (level) chooseReasoning(level)
+                  plusOpen = false
+                }}
+              >
+                {#each levelChoices(chosen()?.reasoning) as choice (choice.level)}
+                  <option value={choice.level}>{choice.label}</option>
+                {/each}
+              </select>
+            </label>
           {/if}
           {#if usableSkills().length}
             <div class="pop__label">Skill for this message</div>
@@ -479,8 +496,32 @@
     vertical-align: -2px;
     margin-right: 6px;
   }
-  .pop__levels {
-    padding: 2px 8px 6px;
+  .pop__row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 5px 6px 5px 12px;
+    font-size: 14px;
+    color: var(--ink-soft);
+  }
+  .pop__row small {
+    padding-right: 6px;
+  }
+  .pop__row select {
+    margin-left: auto;
+    height: 30px;
+    padding: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface-2);
+    color: var(--ink);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .pop__row select:focus {
+    outline: 0;
+    border-color: var(--accent);
   }
   .pop__skills {
     max-height: 220px;

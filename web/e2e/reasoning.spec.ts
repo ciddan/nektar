@@ -13,16 +13,16 @@ import {
 } from './helpers'
 import type { Page } from '@playwright/test'
 
-/** the + menu's reasoning buttons, the menu opened */
+/** the + menu's reasoning dropdown, the menu opened */
 async function levels(page: Page) {
   const menu = page.locator('.composer .pop')
   if (!(await menu.evaluate((pop) => pop.classList.contains('open'))))
     await page.getByRole('button', { name: 'Options' }).click()
-  return menu.getByRole('group', { name: 'Reasoning' })
+  return menu.getByRole('combobox', { name: 'Reasoning' })
 }
 
-const pressed = (group: Awaited<ReturnType<typeof levels>>, name: string) =>
-  expect(group.getByRole('button', { name, exact: true })).toHaveAttribute('aria-pressed', 'true')
+const pressed = (select: Awaited<ReturnType<typeof levels>>, name: string) =>
+  expect(select.locator('option:checked')).toHaveText(name)
 
 test('each chat keeps its own level, and a new one starts at the last chosen', async ({
   page,
@@ -33,10 +33,9 @@ test('each chat keeps its own level, and a new one starts at the last chosen', a
   await page.goto(app)
   // Qwen3 thinks, and can be told not to: Off and On, and it's on
   let group = await levels(page)
-  await expect(group.getByRole('button')).toHaveText(['Off', 'On'])
+  await expect(group.locator('option')).toHaveText(['Off', 'On'])
   await pressed(group, 'On')
-  await group.getByRole('button', { name: 'Off' }).click()
-  await page.keyboard.press('Escape')
+  await group.selectOption({ label: 'Off' })
   await send(page, 'first')
   await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
   expect(flm.last.think).toBe(false)
@@ -49,8 +48,7 @@ test('each chat keeps its own level, and a new one starts at the last chosen', a
   await page.keyboard.press('Control+Shift+O')
   group = await levels(page)
   await pressed(group, 'Off')
-  await group.getByRole('button', { name: 'On' }).click()
-  await page.keyboard.press('Escape')
+  await group.selectOption({ label: 'On' })
   await send(page, 'second')
   await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
   expect(flm.last.think).toBe(true)
@@ -88,17 +86,15 @@ test('a remote model offers the common levels, and says when one isn’t taken',
   await page.getByRole('button', { name: 'Choose a model' }).click()
   await page.locator('.menu.open .menu__item', { hasText: 'Reasoner-Fake' }).click()
   let group = await levels(page)
-  await expect(group.getByRole('button')).toHaveText(['Off', 'Default', 'Low', 'Medium', 'High'])
-  await group.getByRole('button', { name: 'High' }).click()
-  await page.keyboard.press('Escape')
+  await expect(group.locator('option')).toHaveText(['Off', 'Default', 'Low', 'Medium', 'High'])
+  await group.selectOption({ label: 'High' })
   await send(page, 'hello')
   await expect(lastReply(page).locator('.md')).toHaveText('Hello from far away')
   await expect(lastReply(page).locator('.msg-stats')).toContainText('reasoning High')
 
   // it refuses none: the reply comes without a level, and the stats say why
   group = await levels(page)
-  await group.getByRole('button', { name: 'Off' }).click()
-  await page.keyboard.press('Escape')
+  await group.selectOption({ label: 'Off' })
   await send(page, 'again')
   await expect(lastReply(page).locator('.md')).toHaveText('Hello from far away')
   await expect(lastReply(page).locator('.msg-stats')).toContainText(
