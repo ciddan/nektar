@@ -1,9 +1,15 @@
 // The bin: Delete in a chat's ⋯ menu puts it there at once, out of the list, with Undo; from the
 // bin, at the foot of the list, a chat is restored or deleted for good, and the bin emptied after
 // it asks once.
-import type { Locator, Page } from '@playwright/test'
+import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
-import { savedBin, savedConversations, seedConversations, storeRequest } from './helpers'
+import {
+  savedBin,
+  savedConversations,
+  seedConversations,
+  showActions,
+  storeRequest,
+} from './helpers'
 
 const list = (page: Page) => page.getByRole('complementary', { name: 'Conversations' })
 const chatRow = (page: Page, title: string) => list(page).locator('.navsession', { hasText: title })
@@ -26,15 +32,6 @@ async function openList(page: Page, app: string) {
   await page.goto(app)
   await page.getByTitle('Conversations').click()
   await expect(list(page)).toBeVisible()
-}
-
-/** Clicks a row's ⋯, which shows while the pointer is on the row: hovering again if the list
- * moved under it as it loaded. */
-async function showActions(row: Locator, name: string) {
-  await expect(async () => {
-    await row.hover()
-    await row.getByRole('button', { name }).click({ timeout: 1000 })
-  }).toPass()
 }
 
 /** Deletes a listed chat from its ⋯ menu. */

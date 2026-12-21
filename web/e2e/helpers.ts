@@ -222,3 +222,12 @@ export function docx(body: string): Buffer {
     `<w:body>${body}</w:body></w:document>`
   return Buffer.from(zipSync({ 'word/document.xml': strToU8(xml) }))
 }
+
+/** Clicks a row's ⋯, which shows while the pointer is on the row: hovering again if the list
+ * moved under it as it loaded. */
+export async function showActions(row: Locator, name: string | RegExp) {
+  await expect(async () => {
+    await row.hover()
+    await row.getByRole('button', { name }).click({ timeout: 1000 })
+  }).toPass()
+}

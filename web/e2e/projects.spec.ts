@@ -12,6 +12,7 @@ import {
   seedConversations,
   send,
   storeRequest,
+  showActions,
 } from './helpers'
 
 interface SavedProject {
@@ -84,15 +85,6 @@ async function openList(page: Page, app: string) {
   await page.goto(app)
   await page.getByTitle('Conversations').click()
   await expect(list(page)).toBeVisible()
-}
-
-/** Clicks a row's ⋯, which shows while the pointer is on the row: hovering again if the list
- * moved under it as it loaded. */
-async function showActions(row: Locator, name: string) {
-  await expect(async () => {
-    await row.hover()
-    await row.getByRole('button', { name }).click({ timeout: 1000 })
-  }).toPass()
 }
 
 async function chatMenu(page: Page, title: string) {
