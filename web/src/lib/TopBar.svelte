@@ -12,6 +12,7 @@
   import ExportMenu from './ExportMenu.svelte'
   import { filesRailShown, openChatFileCount, toggleFilesRail } from './files-rail.svelte'
   import FilesSheet from './FilesSheet.svelte'
+  import { findBar, openFindBar } from './find-bar.svelte'
   import Icon from './Icon.svelte'
   import { pathOfChat } from './projects.svelte'
   import ModelMenu from './ModelMenu.svelte'
@@ -141,6 +142,14 @@
   <span class="top__spacer"></span>
   {#if viewport.narrow}
     {#if conv}
+      <!-- the find bar (FindBar.svelte), as Ctrl+F opens it on a computer -->
+      <button
+        class="btn-icon"
+        aria-label="Find in this chat"
+        aria-expanded={findBar.open}
+        title="Find in this chat"
+        onclick={openFindBar}><Icon name="search" /></button
+      >
       <button
         class="files-btn"
         aria-label="Files in this chat: {fileCount}"
@@ -402,8 +411,8 @@
       display: none;
     }
   }
-  /* A phone's width: the button for the conversations, the title, and the button for the chat's
-     settings (ChatSheet.svelte), each a thumb's size. The title gives way first; while it is
+  /* A phone's width: the button for the conversations, the title, and the buttons for finding
+     in the chat, its files and its settings (ChatSheet.svelte), each a thumb's size. The title gives way first; while it is
      renamed, it has the whole bar. */
   .top--phone {
     gap: 6px;

@@ -7,6 +7,7 @@
   import Composer from '../lib/Composer.svelte'
   import { siblingsByParent, store, type Msg } from '../lib/convs.svelte'
   import { modelName } from '../lib/engine.svelte'
+  import FindBar from '../lib/FindBar.svelte'
   import ForkDialog from '../lib/ForkDialog.svelte'
   import Icon from '../lib/Icon.svelte'
   import Lightbox from '../lib/Lightbox.svelte'
@@ -196,68 +197,72 @@
 
 <svelte:window onkeydown={stopOnEscape} />
 
-<div class="stage" bind:this={stage} {@attach thread.attach} onscroll={check}>
-  <div class="empty">
-    <div class="pickers">
-      <div class="picker">
-        <button
-          class="picker__btn"
-          use:clickElsewhere={() => (pickerOpen = false)}
-          onclick={() => (pickerOpen = !pickerOpen)}
-        >
-          <Icon name="chip" /><span>{settings.model ? modelName(settings.model) : 'Choose a model'}</span><Icon
-            name="chev"
-            size="sm"
-          />
-        </button>
-        <ModelMenu open={pickerOpen} onpick={() => (pickerOpen = false)} />
-      </div>
-      <PromptPicker />
-    </div>
-  </div>
-  <div class="thread" aria-busy={store.loading} bind:this={threadBox}>
-    {#if store.loading}<p role="status">Loading conversation…</p>{/if}
-    {#each drawn as m, k (m.id)}
-      {@const i = drawnRange[0] + k}
-      {#if m.summary}<SummaryDivider summary={m.summary} />{/if}
-      {#if m.event}
-        <PictureNote
-          note={m}
-          asked={messages.find((n) => n.id === m.about)}
-          onenlarge={(images, index) => (enlarged = { images, index })}
-        />
-      {:else if m.role === 'user'}
-        <UserMessage
-          msg={m}
-          siblings={siblingsOf(m)}
-          editing={editing === m.id}
-          onedit={(on) => (editing = on ? m.id : null)}
-          onfork={() => forkDialog?.open(m)}
-          onenlarge={(index) => (enlarged = { images: m.images ?? [], index })}
-        />
-      {:else}
-        <div class="reply" style:min-height={room?.reply === m.id ? `${room.px}px` : null}>
-          <AssistantMessage
-            msg={m}
-            last={i === messages.length - 1}
-            streaming={answeringHere() && chat.replying && i === messages.length - 1}
-            siblings={siblingsOf(m)}
-            onfork={() => forkDialog?.open(m)}
-          />
+<!-- the thread, with the find bar over it -->
+<div class="thread-box">
+  <FindBar {stage} />
+  <div class="stage" bind:this={stage} {@attach thread.attach} onscroll={check}>
+    <div class="empty">
+      <div class="pickers">
+        <div class="picker">
+          <button
+            class="picker__btn"
+            use:clickElsewhere={() => (pickerOpen = false)}
+            onclick={() => (pickerOpen = !pickerOpen)}
+          >
+            <Icon name="chip" /><span>{settings.model ? modelName(settings.model) : 'Choose a model'}</span><Icon
+              name="chev"
+              size="sm"
+            />
+          </button>
+          <ModelMenu open={pickerOpen} onpick={() => (pickerOpen = false)} />
         </div>
+        <PromptPicker />
+      </div>
+    </div>
+    <div class="thread" aria-busy={store.loading} bind:this={threadBox}>
+      {#if store.loading}<p role="status">Loading conversation…</p>{/if}
+      {#each drawn as m, k (m.id)}
+        {@const i = drawnRange[0] + k}
+        {#if m.summary}<SummaryDivider summary={m.summary} />{/if}
+        {#if m.event}
+          <PictureNote
+            note={m}
+            asked={messages.find((n) => n.id === m.about)}
+            onenlarge={(images, index) => (enlarged = { images, index })}
+          />
+        {:else if m.role === 'user'}
+          <UserMessage
+            msg={m}
+            siblings={siblingsOf(m)}
+            editing={editing === m.id}
+            onedit={(on) => (editing = on ? m.id : null)}
+            onfork={() => forkDialog?.open(m)}
+            onenlarge={(index) => (enlarged = { images: m.images ?? [], index })}
+          />
+        {:else}
+          <div class="reply" style:min-height={room?.reply === m.id ? `${room.px}px` : null}>
+            <AssistantMessage
+              msg={m}
+              last={i === messages.length - 1}
+              streaming={answeringHere() && chat.replying && i === messages.length - 1}
+              siblings={siblingsOf(m)}
+              onfork={() => forkDialog?.open(m)}
+            />
+          </div>
+        {/if}
+      {/each}
+      <!-- what follows the newest message, shown with it when it is drawn -->
+      {#if atEnd}
+        <QueuedMessages />
+        {#if answeringHere() && !chat.replying}
+          <p class="status-line" role="status">
+            <span class="dots"><i></i><i></i><i></i></span>Summarizing the earlier messages
+          </p>
+        {:else if chat.compactFailed?.conv === store.cur?.id}
+          <p class="notice" role="alert">Couldn't summarize the earlier messages: {chat.compactFailed?.message}</p>
+        {/if}
       {/if}
-    {/each}
-    <!-- what follows the newest message, shown with it when it is drawn -->
-    {#if atEnd}
-      <QueuedMessages />
-      {#if answeringHere() && !chat.replying}
-        <p class="status-line" role="status">
-          <span class="dots"><i></i><i></i><i></i></span>Summarizing the earlier messages
-        </p>
-      {:else if chat.compactFailed?.conv === store.cur?.id}
-        <p class="notice" role="alert">Couldn't summarize the earlier messages: {chat.compactFailed?.message}</p>
-      {/if}
-    {/if}
+    </div>
   </div>
 </div>
 
@@ -282,6 +287,13 @@
 {/if}
 
 <style>
+  .thread-box {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+  }
   .stage {
     flex: 1;
     min-height: 0;

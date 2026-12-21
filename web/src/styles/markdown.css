@@ -182,3 +182,14 @@ li > ol {
 .hljs-strong {
   font-weight: 700;
 }
+
+/* What the find bar found in the chat (FindBar.svelte), and the match it went to: highlighted
+   by the browser without changing the page. Code blocks are dark in both themes, so one set of
+   colours serves both. */
+::highlight(find) {
+  background-color: rgba(255, 196, 0, 0.38);
+}
+::highlight(find-current) {
+  background-color: var(--accent);
+  color: var(--accent-ink);
+}

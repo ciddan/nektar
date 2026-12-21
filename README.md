@@ -64,6 +64,9 @@ API client, or a phone on your tailnet.
   their own tabs, so Ctrl and the key above Tab does the same everywhere. Ctrl+Shift+P or Ctrl+K
   (⌘ on a Mac) opens a box to find a chat by its title or its project. How many chats are kept
   is set in Settings → General (20 by default), and the order survives a reload.
+- **Finding text in a chat**: Ctrl+F (⌘F on a Mac), or the search button in the top bar on a
+  phone, finds text in the open chat, older messages not shown yet included. Enter goes to the
+  next match and Shift+Enter to the one before; the matches on screen are highlighted.
 - **A tidier chat list**: Ctrl+B (⌘B on a Mac) shows or hides it, and its Projects and Chats
   sections each fold to their heading, which then counts what they hold.
 - **Replies that outlast the page**: the server writes each reply, so it carries on when the
