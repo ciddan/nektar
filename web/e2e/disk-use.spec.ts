@@ -50,8 +50,11 @@ test('disk use shows the total, each kind, and the chats largest first, and open
   const drawer = page.getByRole('dialog', { name: 'Disk use' })
   await expect(page).toHaveURL(/#settings\/disk-use$/)
   await expect(drawer.getByText(/^Measured just now$/)).toBeVisible()
+  // what the attachments folder takes on disk, as du counts it: the file's 300,000 bytes in
+  // whole blocks (296 KB in 4 KB blocks), and the folder's own blocks, which depend on the file
+  // system (none on btrfs, 4 KB on ext4, as GitHub's runners have)
   await expect(drawer.locator('.legend li[data-part="files"]')).toContainText(
-    /Files in chats and documents\s*29\d\.\d KB/,
+    /Files in chats and documents\s*(29[3-9]|30\d)\.\d KB/,
   )
   await expect(drawer.locator('.legend li[data-part="database"]')).not.toContainText('–')
 
