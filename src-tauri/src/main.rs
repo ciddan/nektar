@@ -313,6 +313,8 @@ fn open_window(app: &AppHandle, window: Window) -> tauri::Result<()> {
         .on_download(move |_webview, event| exports.handle(event))
         .build()?;
 
+    spell_check(&window);
+
     // Files dropped from another app. (WebKitGTK would give the page only their addresses;
     // text dragged within the page still goes to the page.)
     let target = window.clone();
@@ -323,6 +325,35 @@ fn open_window(app: &AppHandle, window: Window) -> tauri::Result<()> {
     });
     Ok(())
 }
+
+/// Underlines misspelt words in the composer and other text boxes, with suggestions on a
+/// right-click, in the system's languages (`LANGUAGE`, `LANG`) that have a dictionary installed.
+/// WebKitGTK leaves this off until asked, and checks nothing until it's given languages. (Fields
+/// that take names, paths or commands say `spellcheck="false"`.)
+#[cfg(target_os = "linux")]
+fn spell_check(window: &tauri::WebviewWindow) {
+    use webkit2gtk::{WebContextExt, WebViewExt};
+    // "en_US.UTF-8", "en_US", "en.UTF-8", "en", "C": the dictionaries are named as "en_US" is.
+    let languages: Vec<String> = gtk::glib::language_names()
+        .into_iter()
+        .map(String::from)
+        .filter(|name| !name.contains(['.', '@']) && !matches!(name.as_str(), "C" | "POSIX"))
+        .collect();
+    let done = window.with_webview(move |webview| {
+        if let Some(context) = webview.inner().context() {
+            context.set_spell_checking_enabled(true);
+            let languages: Vec<&str> = languages.iter().map(String::as_str).collect();
+            context.set_spell_checking_languages(&languages);
+        }
+    });
+    if let Err(e) = done {
+        tracing::warn!(target: LOCAL, "couldn't turn on spell checking: {e}");
+    }
+}
+
+/// Windows' and macOS's webviews check spelling on their own.
+#[cfg(not(target_os = "linux"))]
+fn spell_check(_window: &tauri::WebviewWindow) {}
 
 /// With `pnpm app` (a development build, and NEKTAR_DEV_PAGE=1), the page from Vite's server,
 /// so edits show at once. Vite passes the API calls on to this app's server, on port 8790.

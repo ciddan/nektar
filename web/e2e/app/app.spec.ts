@@ -239,6 +239,42 @@ test('a triple-click selects one paragraph of a reply, not the ones after it', a
   expect(selected.trim()).toBe(paragraphs[1])
 })
 
+test('misspelt words in the composer are underlined', async ({ app }) => {
+  // The window's picture, read back in the page: how many reddish pixels (the underline's)
+  // are over the composer.
+  const redOverComposer = () =>
+    app.session.screenshot().then((picture) =>
+      app.session.run<number>(
+        `const [png, box] = arguments
+        const image = new Image()
+        image.src = 'data:image/png;base64,' + png
+        return image.decode().then(() => {
+          const scale = image.width / innerWidth
+          const area = box.getBoundingClientRect()
+          const canvas = document.createElement('canvas')
+          canvas.width = image.width
+          canvas.height = image.height
+          const context = canvas.getContext('2d')
+          context.drawImage(image, 0, 0)
+          const { data } = context.getImageData(area.x * scale, area.y * scale,
+            area.width * scale, area.height * scale)
+          let red = 0
+          for (let i = 0; i < data.length; i += 4)
+            if (data[i] > 150 && data[i + 1] < 100 && data[i + 2] < 100) red++
+          return red
+        })`,
+        picture.toString('base64'),
+        box.ref,
+      ),
+    )
+  const box = await app.session.find('textarea[placeholder="Write a message..."]')
+  await box.type('Thsi sentense has misspelt wrods in it ')
+  await expect.poll(redOverComposer).toBeGreaterThan(10)
+  // the same words, unchecked, have none
+  await app.session.run('arguments[0].spellcheck = false', box.ref)
+  await expect.poll(redOverComposer).toBe(0)
+})
+
 test('an export waits in the temporary folder for the save dialog', async ({ app }) => {
   await useModel(app, TEXT_MODEL)
   await send(app, 'export me')
