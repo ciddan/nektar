@@ -81,6 +81,29 @@ impl Default for Comfy {
     }
 }
 
+/// What a prompt of `graph` tells ComfyUI beside it: the preview method it asks for, unless the
+/// workflow has KJNodes' Model Preview Override, which sends its own (ComfyUI previews with its
+/// `--preview-method`, none by default, unless a prompt asks); and the trace it is in, for the
+/// GPU's hand-over to join (deploy/comfyui/nektar_gpu).
+fn extra_data(
+    graph: &Map<String, Value>,
+    previews: Option<&str>,
+    traceparent: Option<&str>,
+) -> Map<String, Value> {
+    let mut extra = Map::new();
+    if let Some(method) = previews
+        && !graph
+            .values()
+            .any(|node| node["class_type"] == super::KJ_PREVIEW_NODE)
+    {
+        extra.insert("preview_method".into(), json!(method));
+    }
+    if let Some(traceparent) = traceparent {
+        extra.insert("nektar_traceparent".into(), json!(traceparent));
+    }
+    extra
+}
+
 impl Comfy {
     /// What ComfyUI's nodes take, kept for a while.
     pub async fn object_info(&self, base: &str) -> Result<Arc<Value>, String> {
@@ -179,17 +202,21 @@ impl Comfy {
             .ok_or_else(|| didnt("its answer isn't a list of LoRAs".to_owned()))
     }
 
-    /// Queues `graph`; answers the job's id, or ComfyUI's reasons for refusing it.
+    /// Queues `graph`; answers the job's id, or ComfyUI's reasons for refusing it. The job asks
+    /// for `previews`, a preview method, unless the workflow has KJNodes' Model Preview Override,
+    /// which sends its own.
     pub async fn submit(
         &self,
         base: &str,
         graph: &Map<String, Value>,
         client_id: &str,
+        previews: Option<String>,
     ) -> Result<String, String> {
         let mut prompt = json!({"prompt": graph, "client_id": client_id});
-        // for the GPU's hand-over to join the trace the prompt is in (deploy/comfyui/nektar_gpu)
-        if let Some(traceparent) = crate::telemetry::http::traceparent() {
-            prompt["extra_data"] = json!({"nektar_traceparent": traceparent});
+        let traceparent = crate::telemetry::http::traceparent();
+        let extra = extra_data(graph, previews.as_deref(), traceparent.as_deref());
+        if !extra.is_empty() {
+            prompt["extra_data"] = Value::Object(extra);
         }
         let response = self
             .post(base, "/prompt", &prompt)
@@ -835,11 +862,15 @@ mod tests {
             .fill(&kinds, values.as_object().unwrap())
             .unwrap()
             .graph;
-        let id = comfy.submit(&url, &graph, "turn-1").await.unwrap();
+        let id = comfy
+            .submit(&url, &graph, "turn-1", Some("taesd".into()))
+            .await
+            .unwrap();
         assert_eq!(id, "job-1");
         let sent = fake.state.lock().prompts[0].clone();
         assert_eq!(sent["client_id"], "turn-1");
         assert_eq!(sent["prompt"]["6"]["inputs"]["text"], "a fox");
+        assert_eq!(sent["extra_data"]["preview_method"], "taesd");
 
         let mut seen = Vec::new();
         let made = comfy
@@ -859,6 +890,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_prompt_asks_for_previews_unless_kjnodes_sends_its_own() {
+        let plain = json!({"3": {"class_type": "KSampler", "inputs": {}}});
+        let plain = plain.as_object().unwrap();
+        assert_eq!(
+            Value::Object(super::extra_data(plain, Some("taesd"), Some("00-ab-cd-01"))),
+            json!({"preview_method": "taesd", "nektar_traceparent": "00-ab-cd-01"})
+        );
+        // left to ComfyUI's own, and no trace: nothing
+        assert!(super::extra_data(plain, None, None).is_empty());
+
+        let kj = json!({"3": {"class_type": "KSampler", "inputs": {}},
+                        "9": {"class_type": "ModelPreviewOverrideKJ", "inputs": {}}});
+        assert!(super::extra_data(kj.as_object().unwrap(), Some("taesd"), None).is_empty());
+    }
+
     #[tokio::test]
     async fn a_refused_or_failed_job_says_why() {
         let (_fake, url) = Fake::start(true).await;
@@ -870,7 +917,7 @@ mod tests {
             .fill(&kinds, values.as_object().unwrap())
             .unwrap()
             .graph;
-        let refused = comfy.submit(&url, &graph, "t").await.unwrap_err();
+        let refused = comfy.submit(&url, &graph, "t", None).await.unwrap_err();
         assert_eq!(
             refused,
             "Prompt outputs failed validation\nNode 4 (CheckpointLoaderSimple): Value not in list \
@@ -878,7 +925,7 @@ mod tests {
         );
 
         let graph = workflow.fill(&kinds, &Map::new()).unwrap().graph;
-        let id = comfy.submit(&url, &graph, "t").await.unwrap();
+        let id = comfy.submit(&url, &graph, "t", None).await.unwrap();
         let failed = comfy
             .wait(&url, &id, &graph, Duration::from_secs(5), |_| {})
             .await

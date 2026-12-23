@@ -767,6 +767,10 @@ url: string | null,
  */
 comfyui: string | null, 
 /**
+ * how ComfyUI previews a picture being made, one of [`COMFYUI_PREVIEWS`]
+ */
+comfyui_previews: string, 
+/**
  * how they share it: hand it over, one at a time (see [`crate::gpu`]), or side by side,
  * each keeping its models on the card
  */

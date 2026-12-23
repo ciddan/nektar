@@ -496,6 +496,15 @@ impl App {
         self.llama_serve.settings().comfyui
     }
 
+    /// The preview method ComfyUI's jobs ask for, as the settings have it; none to leave it to
+    /// ComfyUI's own.
+    fn comfy_previews(&self) -> Option<String> {
+        self.llama_serve
+            .settings()
+            .comfyui_preview_method()
+            .map(str::to_owned)
+    }
+
     /// ComfyUI shares the GPU side by side with the chat model, as the settings have it: it
     /// makes pictures while the chat goes on (see [`turns::jobs`]).
     fn comfy_side_by_side(&self) -> bool {

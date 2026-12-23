@@ -1,13 +1,20 @@
 <script lang="ts">
-  // Settings' "ComfyUI": where it answers, and how it and llama.cpp share the GPU. These are
-  // saved with llama.cpp's settings, so the card is there whenever the server has them. How
-  // many workflows one answer may run is the page's own setting, kept with the others.
+  // Settings' "ComfyUI": where it answers, how it previews, and how it and llama.cpp share the
+  // GPU. These are saved with llama.cpp's settings, so the card is there whenever the server has
+  // them. How many workflows one answer may run is the page's own setting, kept with the others.
   import { hasLlamaCard, llamaServe, saveLlamaServe } from './llama-serve.svelte'
   import { IMAGE_RUNS, settings, within } from './settings.svelte'
   import { textOrNull } from './util'
 
   /** How many latest requests the kept prompt cache is chosen from: the server's default and bounds. */
   const KEEP_FROM = { default: 16, least: 1, most: 64 }
+  /** ComfyUI's preview methods, as the server takes them (COMFYUI_PREVIEWS in serve_settings.rs). */
+  const PREVIEWS = [
+    ['taesd', 'Tiny VAE'],
+    ['latent2rgb', 'Rough'],
+    ['none', 'None'],
+    ['comfyui', 'As ComfyUI starts'],
+  ] as const
 
   const router = $derived(llamaServe.status)
   const handOver = $derived(router?.settings.hand_over ?? false)
@@ -34,6 +41,23 @@
         value={router.settings.comfyui ?? ''}
         onchange={(e) => saveAddress(e.currentTarget.value)}
       />
+    </div>
+    <div class="field">
+      <span>Previews</span>
+      <div class="seg">
+        {#each PREVIEWS as [method, label] (method)}
+          <button
+            aria-pressed={router.settings.comfyui_previews === method}
+            disabled={llamaServe.busy}
+            onclick={() => saveLlamaServe({ comfyui_previews: method })}>{label}</button
+          >
+        {/each}
+      </div>
+      <small class="sub"
+        >How ComfyUI shows a picture as it's made, in a workflow without KJNodes' Model Preview Override, which sends
+        its own. The tiny VAE's are sharp where ComfyUI has one for the model in models/vae_approx, and rough where it
+        hasn't; "As ComfyUI starts" leaves it to its --preview-method, which shows none unless it's set.</small
+      >
     </div>
     <div class="field">
       <label for="image-runs">Workflow runs in one answer <small>up to {IMAGE_RUNS.most}</small></label>

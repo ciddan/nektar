@@ -129,7 +129,7 @@ pub(super) async fn generate_image(
     };
     let id = match app
         .comfy
-        .submit(base, &filled.graph, &reply.message.id)
+        .submit(base, &filled.graph, &reply.message.id, app.comfy_previews())
         .await
     {
         Ok(id) => id,

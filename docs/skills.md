@@ -297,8 +297,11 @@ and can judge them and try again.
 While ComfyUI samples, the step shows its newest preview of the picture. A workflow with KJNodes'
 Model Preview Override (`ModelPreviewOverrideKJ`) gives that node's previews, which can be sharp
 with a tiny VAE from `models/vae_approx` (for Krea 2, TAE-Krea-2); with `suppress_default_preview`
-on, the node stops ComfyUI's own while it works. Any other workflow gives ComfyUI's, which it
-sends only when it runs with a preview method (`--preview-method auto`, `latent2rgb` or `taesd`).
+on, the node stops ComfyUI's own while it works. Any other workflow gives ComfyUI's: Nektar asks
+for them with each job (`preview_method` in the prompt's `extra_data`), as Settings → ComfyUI's
+"Previews" says. The tiny VAE's (`taesd`, the default) are sharp where ComfyUI has one for the
+model in `models/vae_approx`, and fall back to rough ones (`latent2rgb`) where it hasn't. "As
+ComfyUI starts" asks for nothing, which leaves them to its `--preview-method`: none unless set.
 The previews go to the pages following the reply, not into the conversation.
 
 Nektar takes the pictures ComfyUI reports as saved: a Save Image node's, or a saver that shows

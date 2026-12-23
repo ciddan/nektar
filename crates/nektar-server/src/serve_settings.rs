@@ -16,6 +16,9 @@
 //! idle_minutes = 30                  # free a model's memory after this long unused; absent: never
 //! extra_args = "-ngl 99"             # any other options, as a shell would split them
 //! url = "http://127.0.0.1:18080"     # a llama-server started elsewhere, which nektar leaves alone
+//! comfyui = "http://127.0.0.1:8188"  # ComfyUI, which the chat's models share the GPU with
+//! comfyui_previews = "latent2rgb"    # how ComfyUI previews a picture being made: taesd (the
+//!                                    # default), latent2rgb, none, or comfyui for its own setting
 //!
 //! [remote_api]
 //! url = "https://openrouter.ai/api/v1"  # an OpenAI-compatible API elsewhere
@@ -74,7 +77,7 @@ const MAX_CTX_LEN: u32 = 1 << 20;
 const TABLE: &str = "flm_serve";
 const KEYS: [&str; 5] = ["start", "model", "ctx_len", "power_mode", "extra_args"];
 const LLAMA_TABLE: &str = "llama_server";
-const LLAMA_KEYS: [&str; 10] = [
+const LLAMA_KEYS: [&str; 11] = [
     "start",
     "command",
     "models_dir",
@@ -82,6 +85,7 @@ const LLAMA_KEYS: [&str; 10] = [
     "extra_args",
     "url",
     "comfyui",
+    "comfyui_previews",
     "hand_over",
     "keep_cache",
     "keep_cache_from",
@@ -108,6 +112,13 @@ const MAX_IDLE_MINUTES: u32 = 7 * 24 * 60;
 /// and at most.
 pub const KEEP_CACHE_FROM: u32 = 16;
 const MAX_KEEP_CACHE_FROM: u32 = 64;
+/// How ComfyUI may preview a picture being made, for a workflow without KJNodes' Model Preview
+/// Override (which sends its own): ComfyUI's preview methods, which a prompt asks for in its
+/// extra_data, or "comfyui" to ask for none and leave it to ComfyUI's `--preview-method`.
+pub const COMFYUI_PREVIEWS: [&str; 4] = ["taesd", "latent2rgb", "none", "comfyui"];
+/// The tiny VAE's previews, sharp, where ComfyUI has one for the model in `models/vae_approx`;
+/// ComfyUI falls back to latent2rgb's where it hasn't.
+pub const COMFYUI_PREVIEWS_DEFAULT: &str = "taesd";
 
 /// The settings nektar starts `flm serve` with.
 #[derive(Clone, Debug, PartialEq, Serialize, ts_rs::TS)]
@@ -263,6 +274,8 @@ pub struct LlamaSettings {
     pub url: Option<String>,
     /// ComfyUI on this machine, which llama.cpp's models share the GPU with
     pub comfyui: Option<String>,
+    /// how ComfyUI previews a picture being made, one of [`COMFYUI_PREVIEWS`]
+    pub comfyui_previews: String,
     /// how they share it: hand it over, one at a time (see [`crate::gpu`]), or side by side,
     /// each keeping its models on the card
     pub hand_over: bool,
@@ -283,6 +296,7 @@ impl Default for LlamaSettings {
             extra_args: String::new(),
             url: None,
             comfyui: None,
+            comfyui_previews: COMFYUI_PREVIEWS_DEFAULT.to_owned(),
             hand_over: false,
             keep_cache: true,
             keep_cache_from: KEEP_CACHE_FROM,
@@ -305,6 +319,9 @@ impl LlamaSettings {
             extra_args: fields.text("extra_args")?.unwrap_or_default(),
             url: fields.text("url")?,
             comfyui: fields.text("comfyui")?,
+            comfyui_previews: fields
+                .text("comfyui_previews")?
+                .unwrap_or_else(|| COMFYUI_PREVIEWS_DEFAULT.to_owned()),
             hand_over: fields.flag("hand_over", false)?,
             keep_cache: fields.flag("keep_cache", true)?,
             keep_cache_from: fields.number("keep_cache_from")?.unwrap_or(KEEP_CACHE_FROM),
@@ -335,6 +352,13 @@ impl LlamaSettings {
                 return Err(format!("{url:?} is not an http:// or https:// address"));
             }
         }
+        if !COMFYUI_PREVIEWS.contains(&self.comfyui_previews.as_str()) {
+            return Err(format!(
+                "{:?} is not a way for ComfyUI to preview: {}",
+                self.comfyui_previews,
+                COMFYUI_PREVIEWS.join(", ")
+            ));
+        }
         if !(1..=MAX_KEEP_CACHE_FROM).contains(&self.keep_cache_from) {
             return Err(format!(
                 "The prompt cache must be chosen from between 1 and {MAX_KEEP_CACHE_FROM} requests."
@@ -345,6 +369,11 @@ impl LlamaSettings {
         }
         self.extra_words()?;
         Ok(())
+    }
+
+    /// The preview method a ComfyUI prompt asks for; none to leave it to ComfyUI.
+    pub fn comfyui_preview_method(&self) -> Option<&str> {
+        Some(self.comfyui_previews.as_str()).filter(|method| *method != "comfyui")
     }
 
     /// The command: the settings', else llama-server.
@@ -408,6 +437,9 @@ pub fn read_llama(path: &Path) -> Result<LlamaSettings, String> {
             extra_args: fields.text("extra_args")?.unwrap_or_default(),
             url: fields.text("url")?,
             comfyui: fields.text("comfyui")?,
+            comfyui_previews: fields
+                .text("comfyui_previews")?
+                .unwrap_or_else(|| COMFYUI_PREVIEWS_DEFAULT.to_owned()),
             hand_over: fields.flag("hand_over", false)?,
             keep_cache: fields.flag("keep_cache", true)?,
             keep_cache_from: fields.number("keep_cache_from")?.unwrap_or(KEEP_CACHE_FROM),
@@ -437,6 +469,11 @@ pub fn write_llama(path: &Path, settings: &LlamaSettings) -> Result<(), String> 
             ("extra_args", non_empty(&settings.extra_args).map(value)),
             ("url", settings.url.as_deref().map(value)),
             ("comfyui", settings.comfyui.as_deref().map(value)),
+            (
+                "comfyui_previews",
+                (settings.comfyui_previews != COMFYUI_PREVIEWS_DEFAULT)
+                    .then(|| value(settings.comfyui_previews.as_str())),
+            ),
             // side by side unless it says so
             ("hand_over", settings.hand_over.then(|| value(true))),
             // kept unless it says not to
@@ -1440,6 +1477,7 @@ mod tests {
             extra_args: "-ngl 99 --flash-attn on".into(),
             url: None,
             comfyui: Some("http://127.0.0.1:8188".into()),
+            comfyui_previews: "latent2rgb".into(),
             hand_over: true,
             keep_cache: false,
             keep_cache_from: 3,
@@ -1482,7 +1520,8 @@ mod tests {
                 json!({"start": false, "command": "/opt/llama/bin/llama-server",
                         "models_dir": "/data/llama models", "idle_minutes": 30,
                         "extra_args": "-ngl 99 --flash-attn on",
-                        "comfyui": "http://127.0.0.1:8188", "hand_over": true,
+                        "comfyui": "http://127.0.0.1:8188",
+                        "comfyui_previews": "latent2rgb", "hand_over": true,
                         "keep_cache": false, "keep_cache_from": 3})
             ),
             Ok(llama_settings())
@@ -1508,6 +1547,11 @@ mod tests {
         );
         assert!(from(json!({"idle_minutes": 0})).is_err());
         assert!(from(json!({"keep_cache_from": 65})).is_err());
+        assert!(
+            from(json!({"comfyui_previews": "auto"}))
+                .unwrap_err()
+                .contains("not a way for ComfyUI to preview")
+        );
         assert!(from(json!({"url": "ftp://x"})).is_err());
         for refused in [
             "--port 9",

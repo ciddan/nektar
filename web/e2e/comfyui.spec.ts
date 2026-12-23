@@ -120,6 +120,17 @@ test('the ComfyUI card shares the GPU side by side, or hands it over to ComfyUI'
   await keepFrom.blur()
   await expect.poll(config).not.toContain('keep_cache_from')
 
+  // the tiny VAE's previews unless it says otherwise: written only when it isn't the default
+  const previews = card.locator('.field', { hasText: 'Previews' })
+  await expect(previews.getByRole('button', { name: 'Tiny VAE' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  await previews.getByRole('button', { name: 'As ComfyUI starts' }).click()
+  await expect.poll(config).toContain('comfyui_previews = "comfyui"')
+  await previews.getByRole('button', { name: 'Tiny VAE' }).click()
+  await expect.poll(config).not.toContain('comfyui_previews')
+
   // without the address, side by side again
   await card.getByLabel('Address').fill('')
   await card.getByLabel('Address').blur()

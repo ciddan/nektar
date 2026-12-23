@@ -480,7 +480,7 @@ async fn prepare(
     let following = app.comfy.follow(base, &client_id).await.ok();
     let prompt = app
         .comfy
-        .submit(base, &filled.graph, &client_id)
+        .submit(base, &filled.graph, &client_id, app.comfy_previews())
         .await
         .map_err(|why| error(StatusCode::BAD_GATEWAY, why))?;
     Ok((filled, following, prompt))
