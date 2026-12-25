@@ -150,7 +150,7 @@
   <!-- a search for pictures: the grid of those found is under the reply's work -->
   <div class="wstep is-{step.state}">
     <Icon name="image" size="sm" />
-    <span>Searches pictures of <b>{step.q}</b></span>
+    <span>Searches pictures of <b>{step.q}</b>{#if step.engine}{' '}with {step.engine}{/if}</span>
     <small>
       {#if step.state === 'run'}<span class="dots"><i></i><i></i><i></i></span>
       {:else if step.state === 'err'}{step.err}
@@ -225,7 +225,7 @@
     <Icon name={step.action === 'find' ? 'search' : 'layers'} size="sm" />
     {#if step.action === 'find'}
       <span>
-        Searches the documents{#if step.query}&#32;for <b>{step.query}</b>{/if}{#if step.document_type}&#32;of {step.document_type}{/if}
+        Searches the documents{#if step.query}{' '}for <b>{step.query}</b>{/if}{#if step.document_type}{' '}of {step.document_type}{/if}
       </span>
       <small>{step.state === 'err' ? step.err : `${nf(step.found ?? 0)} found`}</small>
     {:else}
@@ -275,7 +275,8 @@
     <Icon name={step.kind === 'open' ? 'link' : 'search'} size="sm" />
     <span>
       {step.kind === 'open' ? 'Reads' : 'Searches'}
-      <b>{step.kind === 'open' ? step.title || host(step.url) || step.url : step.q}</b>
+      <b>{step.kind === 'open' ? step.title || host(step.url) || step.url : step.q}</b
+      >{#if step.engine}{' '}with {step.engine}{/if}
     </span>
     <small>
       {#if step.state === 'run'}<span class="dots"><i></i><i></i><i></i></span>

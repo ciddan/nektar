@@ -94,6 +94,7 @@ pub(super) struct Next {
 pub(super) async fn search_images(
     app: &Arc<App>,
     q: &str,
+    engine: Option<&str>,
     step: &mut ImageSearchStep,
     searching: ImageSearching,
     next: Next,
@@ -103,7 +104,7 @@ pub(super) async fn search_images(
     }
     let found = app
         .web
-        .search_images(q, searching.results, searching.safe)
+        .search_images(q, searching.results, searching.safe, engine)
         .await
         .map_err(|error| match error {
             WebError::BadRequest(why) | WebError::Missing(why) | WebError::Failed(why) => why,

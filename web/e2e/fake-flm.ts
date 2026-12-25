@@ -187,6 +187,8 @@ export class FakeFlm {
   /** a query to search for: a request that offers the search tool and ends with the user's
    * message gets a call to it */
   searchCall: string | null = null
+  /** the one engine that search names, if any */
+  searchEngine: string | null = null
   /** code to run: a request that offers the run tool and ends with the user's message gets a
    * call to it */
   runCall: { language: 'python' | 'bash'; code: string } | null = null
@@ -349,7 +351,10 @@ export class FakeFlm {
     }
     const offersSearch = body.tools?.some((t) => t.function.name === 'search')
     if (this.searchCall && offersSearch && fromUser) {
-      return this.callTool(res, body, 'search', { query: this.searchCall })
+      return this.callTool(res, body, 'search', {
+        query: this.searchCall,
+        ...(this.searchEngine && { engine: this.searchEngine }),
+      })
     }
     const offersClone = body.tools?.some((t) => t.function.name === 'clone_repo')
     if (this.cloneCall && offersClone && fromUser) {

@@ -40,6 +40,15 @@ each answered in the last search: an engine that keeps answering with a CAPTCHA 
 off for a while. The same search again within 10 minutes, as when a reply is written again, gets
 the results found the first time, so the engines see each query once.
 
+**Asking one engine.** `search` takes an `engine`: the model searches with that one alone when the
+user asks for it ("look on Brave"), or when a search of them all found nothing useful. The tool
+lists the engines the model may name, those for pages and those for pictures: SearXNG's that are
+on in Settings → Web search, so one turned off there is never offered, and the model can say which
+it has. An engine for pictures alone finds pictures, whether or not the call says `kind: "images"`.
+One that isn't on is refused with the names of those that are, and one that doesn't answer (a
+CAPTCHA, too many requests) says so rather than that nothing was found. The reply's step names the
+engine. Without SearXNG there is no choice to make, and `engine` isn't offered.
+
 ## Searching for pictures
 
 With SearXNG answering, `search` also takes `kind: "images"`: the model asks for pictures when the

@@ -59,6 +59,7 @@ use crate::App;
 use crate::sandbox;
 use crate::store::{DocumentLimits, Message, Skill};
 use crate::turns::steps::FoundPicture;
+use crate::web::SearchEngines;
 
 /// How many times one answer may call tools at all: the searches, and loading skills.
 const MAX_ROUNDS: usize = WEB_ROUNDS + 3;
@@ -132,6 +133,8 @@ pub(super) struct Tools {
     views: usize,
     /// web search may search for pictures: SearXNG answers
     searches_images: bool,
+    /// the search engines the model may name: none without SearXNG
+    engines: SearchEngines,
     /// Settings' image search
     image_search: ImageSearching,
     /// the pictures image searches found earlier in the chat, which the model may look at
@@ -172,6 +175,11 @@ impl Tools {
             image_search,
         } = picturing;
         let searches_images = web && app.web.searches_images().await;
+        let engines = if searches_images {
+            app.web.engines().await.unwrap_or_default()
+        } else {
+            SearchEngines::default()
+        };
         let what = match &comfy {
             Some(base) => {
                 let files = skills.iter().chain(chosen).flat_map(|s| &s.files);
@@ -233,6 +241,7 @@ impl Tools {
             views: 0,
             viewed: Vec::new(),
             searches_images,
+            engines,
             image_search,
             found: found_in(branch.iter().flat_map(steps_of)),
             documents: None,
@@ -422,7 +431,7 @@ impl Tools {
         let mut tools: Vec<Value> = Vec::new();
         let offered = self.offered();
         if self.web {
-            tools.extend(web_tools(offered));
+            tools.extend(web_tools(offered, &self.engines));
             tools.push(map_tool(offered));
         }
         if !self.skills.is_empty() {
@@ -671,7 +680,7 @@ impl Tools {
         let images = (self.image_search, next);
         reply.phase(Phase::Searching);
         let found = tokio::select! {
-            result = web::web_tool(app, call, reply, offered, left, images) => Some(result),
+            result = web::web_tool(app, call, reply, offered, left, images, &self.engines) => Some(result),
             _ = stopped(stop) => None,
         };
         // a search, or a page being read

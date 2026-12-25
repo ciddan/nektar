@@ -188,6 +188,11 @@ fn cache_key(query: &str) -> String {
         .to_lowercase()
 }
 
+/// The engine a search names, as the cache knows it: empty for all.
+fn engine_key(engine: Option<&str>) -> String {
+    engine.map(cache_key).unwrap_or_default()
+}
+
 /// Whether SearXNG's engine `name` is asked: as Settings turned it, else as SearXNG has it.
 fn is_on(choices: &SearchChoices, name: &str, default: bool) -> bool {
     let id = format!("{SEARXNG_ENGINE}{name}");
@@ -198,6 +203,64 @@ fn is_on(choices: &SearchChoices, name: &str, default: bool) -> bool {
     } else {
         default
     }
+}
+
+/// The engines a search may name, to ask one alone: SearXNG's that are on, as Settings turned
+/// them, by name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchEngines {
+    /// for pages
+    pub web: Vec<String>,
+    /// for pictures
+    pub images: Vec<String>,
+}
+
+impl SearchEngines {
+    /// Whether `name` is an engine for pictures and none for pages.
+    pub fn finds_pictures_alone(&self, name: &str) -> bool {
+        find_engine(&self.images, name).is_some() && find_engine(&self.web, name).is_none()
+    }
+
+    /// The engine `name` names, for pictures or for pages, as SearXNG writes it; or which ones
+    /// there are.
+    fn named(&self, name: &str, images: bool) -> Result<String, WebError> {
+        let (engines, others, finds, not) = if images {
+            (&self.images, &self.web, "pictures", "pages")
+        } else {
+            (&self.web, &self.images, "pages", "pictures")
+        };
+        if let Some(engine) = find_engine(engines, name) {
+            return Ok(engine.to_owned());
+        }
+        let why = match find_engine(others, name) {
+            Some(other) => format!("{other} finds {not}, not {finds}"),
+            None => format!("no search engine named \"{name}\" is turned on"),
+        };
+        let there = if engines.is_empty() {
+            format!("none for {finds} is turned on in Settings")
+        } else {
+            format!("those for {finds} are {}", engines.join(", "))
+        };
+        Err(WebError::BadRequest(format!("{why}: {there}")))
+    }
+}
+
+/// The one of `engines` that `name` names, in any case.
+fn find_engine<'a>(engines: &'a [String], name: &str) -> Option<&'a str> {
+    let name = name.trim().to_lowercase();
+    let found = engines.iter().find(|engine| engine.to_lowercase() == name);
+    found.map(String::as_str)
+}
+
+/// Why a search of `engines` found nothing, when they are one engine that didn't answer.
+fn unanswered(engines: &[String], unresponsive: &[Value]) -> Option<WebError> {
+    let [engine] = engines else { return None };
+    let failed = unresponsive.iter().find(|u| u["name"] == engine.as_str())?;
+    let why = match failed["reason"].as_str() {
+        Some(reason) if !reason.is_empty() => format!(": {reason}"),
+        _ => String::new(),
+    };
+    Some(WebError::Failed(format!("{engine} didn't answer{why}")))
 }
 
 /// How long a search's results are given again for the same query.
@@ -476,24 +539,58 @@ impl WebSearch {
         health.is_ok_and(|r| r.status() == StatusCode::OK)
     }
 
-    /// Up to `n` (1 to 10) results for a query, and SearXNG's direct answers.
-    pub async fn search(&self, query: &str, n: i64) -> Result<Value, WebError> {
+    /// The engines a search may name; None when SearXNG doesn't answer.
+    pub async fn engines(&self) -> Option<SearchEngines> {
+        let config = self.searx_config().await?;
+        let choices = self.choices.lock().clone();
+        let images = engines_of(&config, "images")
+            .into_iter()
+            .filter(|(name, searx_on)| is_on(&choices, name, image_default(name, *searx_on)))
+            .map(|(name, _)| name)
+            .collect();
+        Some(SearchEngines {
+            web: self.engines_on(&engines_of(&config, "general")),
+            images,
+        })
+    }
+
+    /// Up to `n` (1 to 10) results for a query, and SearXNG's direct answers: from the one
+    /// `engine` named, or from all that are on.
+    pub async fn search(
+        &self,
+        query: &str,
+        n: i64,
+        engine: Option<&str>,
+    ) -> Result<Value, WebError> {
         let query: String = query.trim().chars().take(400).collect();
         if query.is_empty() {
             return Err(WebError::BadRequest("an empty query".into()));
         }
         let n = n.clamp(1, 10) as usize;
-        let key = (cache_key(&query), n);
+        let key = (
+            format!("web/{}/{}", engine_key(engine), cache_key(&query)),
+            n,
+        );
         if let Some(found) = self.cached(&key) {
             return Ok(found);
         }
-        let (results, answers) = match self.provider().await {
-            Provider::Searx(engines) => self.searx(&query, n, engines.as_deref()).await?,
-            Provider::DuckDuckGo => self.duckduckgo(&query, n).await?,
-            Provider::Nothing => {
-                return Err(WebError::Failed(
-                    "no search engine that answers is turned on in Settings".into(),
-                ));
+        let (results, answers) = if let Some(name) = engine {
+            let on = self.engines().await.ok_or_else(|| {
+                WebError::Failed(
+                    "choosing a search engine needs SearXNG, and it doesn't answer".into(),
+                )
+            })?;
+            let engine = on.named(name, false)?;
+            self.searx(&query, n, Some(&[engine])).await?
+        } else {
+            match self.provider().await {
+                Provider::Searx(engines) => self.searx(&query, n, engines.as_deref()).await?,
+                Provider::DuckDuckGo => self.duckduckgo(&query, n).await?,
+                Provider::Nothing => {
+                    return Err(WebError::Failed(
+                        "no search engine that answers is turned on in Settings".into(),
+                    ));
+                }
             }
         };
         let found = json!({"q": query, "results": results, "answers": answers});
@@ -511,7 +608,8 @@ impl WebSearch {
     }
 
     /// Up to `n` (1 to [`MOST_IMAGE_RESULTS`]) pictures for a query, from SearXNG's image engines
-    /// that are on (Nektar's defaults, then Settings'), with `safe` search: each with its title,
+    /// that are on (Nektar's defaults, then Settings'), or the one `engine` named, with `safe`
+    /// search: each with its title,
     /// the page it's on, the picture's own address, its thumbnail's, its size when known, its
     /// format and the engine that found it.
     pub async fn search_images(
@@ -519,25 +617,25 @@ impl WebSearch {
         query: &str,
         n: usize,
         safe: SafeSearch,
+        engine: Option<&str>,
     ) -> Result<Value, WebError> {
         let query: String = query.trim().chars().take(400).collect();
         if query.is_empty() {
             return Err(WebError::BadRequest("an empty query".into()));
         }
         let n = n.clamp(1, MOST_IMAGE_RESULTS);
-        let key = (format!("images/{}/{}", safe.level(), cache_key(&query)), n);
+        let search = format!("{}/{}", engine_key(engine), cache_key(&query));
+        let key = (format!("images/{}/{search}", safe.level()), n);
         if let Some(found) = self.cached(&key) {
             return Ok(found);
         }
-        let config = self.searx_config().await.ok_or_else(|| {
+        let on = self.engines().await.ok_or_else(|| {
             WebError::Failed("searching for pictures needs SearXNG, and it doesn't answer".into())
         })?;
-        let choices = self.choices.lock().clone();
-        let engines: Vec<String> = engines_of(&config, "images")
-            .into_iter()
-            .filter(|(name, searx_on)| is_on(&choices, name, image_default(name, *searx_on)))
-            .map(|(name, _)| name)
-            .collect();
+        let engines = match engine {
+            Some(name) => vec![on.named(name, true)?],
+            None => on.images,
+        };
         if engines.is_empty() {
             return Err(WebError::Failed(
                 "no image search engine is turned on in Settings".into(),
@@ -554,8 +652,12 @@ impl WebSearch {
             .append_pair("engines", &engines.join(","));
         let data = self.searx_json(url).await?;
         let (by_engine, unresponsive) = tally(&data);
+        let failed = unanswered(&engines, &unresponsive);
         self.remember("searxng", by_engine, unresponsive);
         let results = image_rows(&data, n);
+        if let Some(error) = failed.filter(|_| results.is_empty()) {
+            return Err(error);
+        }
         let found = json!({"q": query, "results": results});
         if !results.is_empty() {
             self.keep(key, found.clone());
@@ -617,6 +719,7 @@ impl WebSearch {
         }
         let data = self.searx_json(url).await?;
         let (by_engine, unresponsive) = tally(&data);
+        let failed = unanswered(engines.unwrap_or_default(), &unresponsive);
         self.remember("searxng", by_engine, unresponsive);
 
         let mut seen = HashSet::new();
@@ -654,8 +757,11 @@ impl WebSearch {
                 Value::String(text) => json!(text),
                 other => json!(other["answer"].as_str().unwrap_or("")),
             })
-            .collect();
-        Ok((results, answers))
+            .collect::<Vec<_>>();
+        match failed {
+            Some(error) if results.is_empty() && answers.is_empty() => Err(error),
+            _ => Ok((results, answers)),
+        }
     }
 
     async fn duckduckgo(
@@ -1511,6 +1617,50 @@ mod tests {
         assert_eq!(resolution("1920 x 1080"), Some([1920, 1080]));
         assert_eq!(resolution("0 x 10"), None);
         assert_eq!(resolution("large"), None);
+    }
+
+    #[test]
+    fn a_search_names_an_engine_that_is_on_for_what_it_finds() {
+        let engines = SearchEngines {
+            web: vec!["bing".into(), "both".into(), "brave".into()],
+            images: vec!["bing images".into(), "both".into()],
+        };
+        assert_eq!(engines.named(" Brave ", false).unwrap(), "brave");
+        assert_eq!(engines.named("Bing Images", true).unwrap(), "bing images");
+        let refused = |engines: &SearchEngines, name, images| match engines.named(name, images) {
+            Err(WebError::BadRequest(why)) => why,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            refused(&engines, "bing", true),
+            "bing finds pages, not pictures: those for pictures are bing images, both"
+        );
+        assert_eq!(
+            refused(&engines, "altavista", false),
+            "no search engine named \"altavista\" is turned on: those for pages are bing, both, brave"
+        );
+        assert_eq!(
+            refused(&SearchEngines::default(), "bing", false),
+            "no search engine named \"bing\" is turned on: none for pages is turned on in Settings"
+        );
+        assert!(engines.finds_pictures_alone("BING images"));
+        assert!(!engines.finds_pictures_alone("both"));
+        assert!(!engines.finds_pictures_alone("altavista"));
+    }
+
+    #[test]
+    fn one_engine_that_didn_t_answer_says_why() {
+        let failed = [json!({"name": "brave", "reason": "too many requests"})];
+        let why = |engines: &[String]| match unanswered(engines, &failed) {
+            Some(WebError::Failed(why)) => Some(why),
+            _ => None,
+        };
+        assert_eq!(
+            why(&["brave".into()]).as_deref(),
+            Some("brave didn't answer: too many requests")
+        );
+        assert_eq!(why(&["bing".into()]), None);
+        assert_eq!(why(&["bing".into(), "brave".into()]), None);
     }
 
     #[test]

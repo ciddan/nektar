@@ -1479,7 +1479,8 @@ async fn side_by_side_neither_waits_for_the_other() {
 /// A stand-in SearXNG: healthy, with one answer, a duplicate result and a non-web link. Its
 /// general engines are bing and brave. It keeps the query strings of the searches it is sent.
 /// Searched for pictures (`engines=bing+images`), it finds three, with their thumbnails at
-/// `pics.test`, which it serves itself: a PNG, one too large to keep, and a page.
+/// `pics.test`, which it serves itself: a PNG, one too large to keep, and a page. Yahoo, asked
+/// alone, doesn't answer.
 async fn fake_searx() -> (
     String,
     tokio::task::JoinHandle<()>,
@@ -1538,6 +1539,12 @@ async fn fake_searx() -> (
                              "engine": "bing images"},
                         ],
                         "unresponsive_engines": [],
+                    }));
+                }
+                if query.ends_with("engines=yahoo") {
+                    return axum::Json(json!({
+                        "results": [],
+                        "unresponsive_engines": [["yahoo", "too many requests"]],
                     }));
                 }
                 axum::Json(json!({
@@ -1775,6 +1782,68 @@ async fn search_has_no_kind_without_searxng_and_a_model_that_can_t_see_isn_t_off
     );
     let tools = last_with_tools(&plain)["tools"].to_string();
     assert!(!tools.contains("\"kind\""), "{tools}");
+}
+
+#[tokio::test]
+async fn the_model_may_name_one_of_the_search_engines_turned_on() {
+    let (nektar, _task, searches) = searching_pictures().await;
+    let flm = &nektar.flm;
+    flm.call_tool("search", json!({"query": "one", "engine": "Brave"}));
+    // an engine for pictures finds them, though the call doesn't say so
+    flm.call_tool("search", json!({"query": "two", "engine": "bing images"}));
+    // yahoo is off
+    flm.call_tool("search", json!({"query": "three", "engine": "yahoo"}));
+    let reply = asked_with_web(&nektar, "q1", None, "r1").await;
+    let steps = reply["steps"].as_array().unwrap();
+    assert_eq!(steps[0]["kind"], "search");
+    assert_eq!(steps[0]["engine"], "Brave");
+    assert_eq!(steps[0]["state"], "ok", "{}", steps[0]);
+    assert_eq!(steps[1]["kind"], "imagesearch");
+    assert_eq!(steps[1]["engine"], "bing images");
+    assert_eq!(steps[1]["state"], "ok", "{}", steps[1]);
+    assert_eq!(steps[2]["state"], "err");
+    assert_eq!(
+        steps[2]["err"],
+        "no search engine named \"yahoo\" is turned on: those for pages are bing, brave"
+    );
+    let asked = searches.lock().unwrap().clone();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(asked[0].ends_with("engines=brave"), "{asked:?}");
+    assert!(asked[1].ends_with("engines=bing+images"), "{asked:?}");
+    let engine = |nektar: &Nektar| {
+        let tools = last_with_tools(nektar)["tools"].clone();
+        let search = tools.as_array().unwrap().iter();
+        let mut search = search.filter(|t| t["function"]["name"] == "search");
+        search.next().unwrap()["function"]["parameters"]["properties"]["engine"].clone()
+    };
+    assert_eq!(
+        engine(&nektar)["enum"],
+        json!(["bing", "brave", "bing images"])
+    );
+
+    // Settings' switches are those offered, and one that doesn't answer says why
+    let choices = json!({"off": ["searxng/bing", "searxng/bing images"], "on": ["searxng/yahoo"]});
+    let saved = call(&nektar, "POST", "/web/providers", Some(choices), &PAGE).await;
+    assert_eq!(saved.status, 200, "{}", saved.text());
+    flm.call_tool("search", json!({"query": "four", "engine": "yahoo"}));
+    let reply = asked_with_web(&nektar, "q2", Some("r1"), "r2").await;
+    assert_eq!(
+        reply["steps"][0]["err"],
+        "yahoo didn't answer: too many requests"
+    );
+    assert_eq!(engine(&nektar)["enum"], json!(["brave", "yahoo"]));
+
+    // without SearXNG there are none to name
+    let plain = self::nektar().await;
+    plain
+        .flm
+        .call_tool("search", json!({"query": "five", "engine": "brave"}));
+    let reply = asked_with_web(&plain, "q1", None, "r1").await;
+    assert_eq!(
+        reply["steps"][0]["err"],
+        "choosing a search engine needs SearXNG, and it doesn't answer"
+    );
+    assert!(engine(&plain).is_null());
 }
 
 #[tokio::test]

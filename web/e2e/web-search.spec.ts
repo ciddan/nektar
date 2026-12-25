@@ -46,6 +46,25 @@ test('a failed search shows its query and why, and the model is told', async ({
   expect(flm.searches).toEqual([QUERY])
 })
 
+test('a search of one engine names it, and asks it alone', async ({
+  page,
+  appWithSearx: app,
+  flm,
+}) => {
+  await chooseModel(app, TEXT_MODEL)
+  flm.searchCall = 'hummingbirds'
+  flm.searchEngine = 'brave'
+  await page.goto(app)
+  await page.getByTitle('Options').click()
+  await page.getByRole('button', { name: /Web search/ }).click()
+  await send(page, 'Look for hummingbirds on Brave')
+
+  const step = lastReply(page).locator('.wstep')
+  await expect(step).toContainText('Searches hummingbirds with brave')
+  await expect(step.locator('small')).toHaveText('1 results')
+  expect(new URLSearchParams(flm.searxSearches[0]).get('engines')).toBe('brave')
+})
+
 test('Settings shows what each search engine answered, and turns one off', async ({
   page,
   appWithSearx: app,

@@ -12,7 +12,7 @@ use crate::App;
 use crate::turns::reply::Reply;
 use crate::turns::request::{DOWNLOAD_TOOL, size_text};
 use crate::turns::steps::{ImageSearchStep, PageLink, State, Step, WebKind, WebStep};
-use crate::web::{Page, Read, ReadLimits, WebError};
+use crate::web::{Page, Read, ReadLimits, SearchEngines, WebError};
 
 /// How many times one answer may search or open pages.
 pub(super) const WEB_ROUNDS: usize = 3;
@@ -47,6 +47,8 @@ pub(super) async fn web_tool(
     left: usize,
     // Settings' image search, and what the model may do with what it finds
     images: (ImageSearching, Next),
+    // the search engines the model may name
+    engines: &SearchEngines,
 ) -> String {
     let args: Value = serde_json::from_str(if call.args.is_empty() {
         "{}"
@@ -59,8 +61,16 @@ pub(super) async fn web_tool(
         .as_str()
         .or_else(|| args["q"].as_str())
         .unwrap_or("");
-    if !opens && args["kind"] == "images" {
-        let answer = image_search(app, q, reply, offered, images).await;
+    // the one engine to ask, when the model names it: an engine for pictures alone finds them,
+    // whether or not the call says so
+    let engine = args["engine"]
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !opens && !name.is_empty());
+    let pictures =
+        args["kind"] == "images" || engine.is_some_and(|name| engines.finds_pictures_alone(name));
+    if !opens && pictures {
+        let answer = image_search(app, q, engine, reply, offered, images).await;
         return format!(
             "{answer}\n\n{left} of {WEB_ROUNDS} rounds of searches and pages left in this answer."
         );
@@ -73,6 +83,7 @@ pub(super) async fn web_tool(
             WebKind::Search
         },
         q: q.to_owned(),
+        engine: engine.map(str::to_owned),
         url: url.to_owned(),
         title: None,
         state: State::Run,
@@ -87,7 +98,7 @@ pub(super) async fn web_tool(
     let result = if opens {
         open_page(app, url, &mut step, &mut sources, offered, left).await
     } else {
-        search(app, q, &mut step, &mut sources)
+        search(app, q, engine, &mut step, &mut sources)
             .await
             .map_err(|why| (why, String::new()))
     };
@@ -114,19 +125,21 @@ pub(super) async fn web_tool(
 async fn image_search(
     app: &Arc<App>,
     q: &str,
+    engine: Option<&str>,
     reply: &mut Reply,
     offered: Offered,
     (searching, next): (ImageSearching, Next),
 ) -> String {
     let mut step = ImageSearchStep {
         q: q.to_owned(),
+        engine: engine.map(str::to_owned),
         state: State::Run,
         err: None,
         pictures: Vec::new(),
     };
     let at = reply.add_step(Step::ImageSearch(&step));
     let result = if offered.images {
-        search_images(app, q, &mut step, searching, next).await
+        search_images(app, q, engine, &mut step, searching, next).await
     } else {
         Err(
             "searching for pictures needs SearXNG, which this chat's search doesn't have: \
@@ -275,13 +288,14 @@ fn step_links(page: &Page) -> Vec<PageLink> {
 async fn search(
     app: &Arc<App>,
     q: &str,
+    engine: Option<&str>,
     step: &mut WebStep,
     sources: &mut Vec<Value>,
 ) -> Result<String, String> {
     if q.trim().is_empty() {
         return Err("empty search".into());
     }
-    let found = app.web.search(q, 6).await.map_err(web_error)?;
+    let found = app.web.search(q, 6, engine).await.map_err(web_error)?;
     let mut numbers = Vec::new();
     let lines: Vec<String> = found["results"]
         .as_array()

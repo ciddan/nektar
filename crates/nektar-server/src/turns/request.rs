@@ -17,7 +17,7 @@ use super::tools::{
     view_exchange,
 };
 use crate::store::{Message, Role, Skill};
-use crate::web::markdown_link;
+use crate::web::{SearchEngines, markdown_link};
 
 /// The tool the model loads a skill with.
 pub const SKILL_TOOL: &str = "use_skill";
@@ -1018,10 +1018,17 @@ fn earlier_web(m: &Message) -> Vec<(&'static str, Value, String)> {
         })
         .map(|s| {
             let text = |key: &str| s[key].as_str().unwrap_or_default();
+            // the engine it named goes again with it
+            let searched = |mut args: Value| {
+                if !text("engine").is_empty() {
+                    args["engine"] = json!(text("engine"));
+                }
+                args
+            };
             if s["kind"] == "imagesearch" {
                 return (
                     "search",
-                    json!({"query": text("q"), "kind": "images"}),
+                    searched(json!({"query": text("q"), "kind": "images"})),
                     earlier_image_search(s),
                 );
             }
@@ -1088,7 +1095,7 @@ fn earlier_web(m: &Message) -> Vec<(&'static str, Value, String)> {
             let (name, args) = if opened {
                 ("open", json!({"url": text("url")}))
             } else {
-                ("search", json!({"query": text("q")}))
+                ("search", searched(json!({"query": text("q")})))
             };
             (name, args, note)
         })
@@ -1592,8 +1599,9 @@ pub fn size_text(bytes: u64) -> String {
 }
 
 /// Web search's two tools, whose calls the turn runs with the server's own web code. `open`
-/// points to download_file for a file it doesn't read, when that's `offered`.
-pub fn web_tools(offered: Offered) -> [Value; 2] {
+/// points to download_file for a file it doesn't read, when that's `offered`. `search` lists the
+/// `engines` it may be asked to search with alone.
+pub fn web_tools(offered: Offered, engines: &SearchEngines) -> [Value; 2] {
     let files = if offered.code {
         format!(
             " Anything else (a PDF, a picture, an archive) it only tells what it is: fetch that \
@@ -1626,6 +1634,9 @@ pub fn web_tools(offered: Offered) -> [Value; 2] {
             "description": "images: pictures, shown to the user as a grid; web (the default): pages",
         });
     }
+    if let Some(engine) = engine_property(offered, engines) {
+        properties["engine"] = engine;
+    }
     [
         json!({
             "type": "function",
@@ -1652,6 +1663,30 @@ pub fn web_tools(offered: Offered) -> [Value; 2] {
             },
         }),
     ]
+}
+
+/// `search`'s `engine`: the engines it may name, those for pictures when it searches for them.
+/// None when there are none.
+fn engine_property(offered: Offered, engines: &SearchEngines) -> Option<Value> {
+    let pictures: &[String] = if offered.images { &engines.images } else { &[] };
+    let mut names: Vec<&String> = engines.web.iter().collect();
+    names.extend(pictures.iter().filter(|name| !engines.web.contains(name)));
+    if names.is_empty() {
+        return None;
+    }
+    let mut description = "search with this engine alone: when the user asks for one, or a search \
+                           of them all found nothing useful. Leave it out otherwise: they are all \
+                           asked at once."
+        .to_owned();
+    for (what, listed) in [
+        ("pages", &engines.web[..]),
+        ("pictures (kind images)", pictures),
+    ] {
+        if !listed.is_empty() {
+            description.push_str(&format!(" For {what}: {}.", listed.join(", ")));
+        }
+    }
+    Some(json!({"type": "string", "enum": names, "description": description}))
 }
 
 pub const MAP_TOOL: &str = "show_map";
@@ -2638,7 +2673,7 @@ mod tests {
             code: false,
             images,
         };
-        let search = |o| web_tools(o)[0]["function"].clone();
+        let search = |o| web_tools(o, &SearchEngines::default())[0]["function"].clone();
         let with = search(offered(true));
         assert_eq!(
             with["parameters"]["properties"]["kind"]["enum"],
@@ -2657,6 +2692,57 @@ mod tests {
 
         assert!(web_system("today", true).contains("call search with kind images"));
         assert!(!web_system("today", false).contains("kind images"));
+    }
+
+    #[test]
+    fn search_lists_the_engines_it_may_ask_alone() {
+        let engines = SearchEngines {
+            web: vec!["bing".into(), "both".into()],
+            images: vec!["bing images".into(), "both".into()],
+        };
+        let engine = |images, engines: &SearchEngines| {
+            let offered = Offered {
+                web: true,
+                code: false,
+                images,
+            };
+            web_tools(offered, engines)[0]["function"]["parameters"]["properties"]["engine"].clone()
+        };
+        let all = engine(true, &engines);
+        assert_eq!(all["enum"], json!(["bing", "both", "bing images"]));
+        let description = all["description"].as_str().unwrap();
+        assert!(
+            description
+                .ends_with("For pages: bing, both. For pictures (kind images): bing images, both."),
+            "{description}"
+        );
+        let pages = engine(false, &engines);
+        assert_eq!(pages["enum"], json!(["bing", "both"]));
+        assert!(!pages["description"].as_str().unwrap().contains("pictures"));
+        assert!(engine(true, &SearchEngines::default()).is_null());
+    }
+
+    #[test]
+    fn a_reply_s_searches_go_again_with_the_engine_they_named() {
+        let steps = json!([
+            {"kind": "search", "q": "rust", "engine": "brave", "url": "", "state": "ok", "results": []},
+            {"kind": "imagesearch", "q": "crab", "engine": "bing images", "state": "ok", "pictures": []},
+            {"kind": "search", "q": "all", "url": "", "state": "ok", "results": []},
+        ]);
+        let m = message("assistant", "Here.", json!({"steps": steps}));
+        let asked: Vec<Value> = web_exchange(&m, "1")
+            .iter()
+            .filter_map(|sent| sent["tool_calls"][0]["function"]["arguments"].as_str())
+            .map(|args| serde_json::from_str(args).unwrap())
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                json!({"query": "rust", "engine": "brave"}),
+                json!({"query": "crab", "kind": "images", "engine": "bing images"}),
+                json!({"query": "all"}),
+            ]
+        );
     }
 
     #[test]
@@ -2696,7 +2782,7 @@ mod tests {
             images: false,
         };
         let open = |o| {
-            web_tools(o)[1]["function"]["description"]
+            web_tools(o, &SearchEngines::default())[1]["function"]["description"]
                 .as_str()
                 .unwrap()
                 .to_owned()

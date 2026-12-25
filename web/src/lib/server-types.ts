@@ -81,6 +81,10 @@ export type WebStep = { kind: WebKind,
  */
 q: string, 
 /**
+ * the search engine asked alone, when the model named one
+ */
+engine?: string, 
+/**
  * the page opened
  */
 url: string, 
@@ -525,7 +529,11 @@ export type ImageSearchStep = {
 /**
  * what was searched for
  */
-q: string, state: StepState, 
+q: string, 
+/**
+ * the search engine asked alone, when the model named one
+ */
+engine?: string, state: StepState, 
 /**
  * why nothing was found
  */
