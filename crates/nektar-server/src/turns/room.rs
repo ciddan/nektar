@@ -1,8 +1,10 @@
 //! Room in the context between a turn's rounds. Each round of tool calls makes the next request
-//! larger, so before every round the turn checks that the prompt still leaves the reply its
-//! reserve. When it doesn't, the room is made cheapest first (run.rs does it): older tool results
-//! of the turn are cleared, then the messages before the question are summarized. When neither
-//! is possible, or Settings' Auto-compaction is off, the turn ends cleanly instead of sending a
+//! larger, so before every round the turn checks how much room is left. The room is made cheapest
+//! first (run.rs does it). Once less than an eighth of the context is left, older tool results of
+//! the turn are cleared: a model works worse in a context nearly full, and the round may need to
+//! think, or to write a long call. Once the reply no longer has its reserve, the messages before
+//! the question are summarized too. When neither is possible, or Settings' Auto-compaction is
+//! off, the turn goes on until that reserve is gone, and then ends cleanly instead of sending a
 //! round the runner would refuse.
 
 use serde_json::{Value, json};
@@ -16,6 +18,11 @@ const ANSWER_LEAST: u64 = 2048;
 const ANSWER_MOST: u64 = 8192;
 /// The least room an output limit set in Settings keeps.
 const ANSWER_FLOOR: u64 = 1024;
+/// Older tool results are cleared once less than this share of the context is left, within
+/// [`EARLY_LEAST`] and [`EARLY_MOST`].
+const EARLY: u64 = 8;
+const EARLY_LEAST: u64 = ANSWER_LEAST;
+const EARLY_MOST: u64 = 16_384;
 /// Once tool results are cleared, they are cleared until this share of the context is free
 /// besides the reply's reserve: clearing breaks the runner's prompt cache from the first result
 /// cleared on, so it is done now and then, not every round.
@@ -41,6 +48,14 @@ pub(super) fn answer_reserve(room: u64, max_tokens: Option<u64>) -> u64 {
 pub(super) fn fits(prompt: u64, size: u64, max_tokens: Option<u64>) -> bool {
     let room = size.saturating_sub(prompt);
     room >= answer_reserve(room, max_tokens)
+}
+
+/// Whether a prompt of `prompt` tokens leaves room enough in a context of `size` that nothing
+/// need be cleared yet: more than [`fits`] asks for, so that room is made before it is needed.
+pub(super) fn has_room(prompt: u64, size: u64, max_tokens: Option<u64>) -> bool {
+    let early = (size / EARLY).clamp(EARLY_LEAST, EARLY_MOST);
+    size.saturating_sub(prompt) >= early.max(max_tokens.unwrap_or(0))
+        && fits(prompt, size, max_tokens)
 }
 
 /// What clearing tool results brings the prompt down to, once it has to: a quarter of the context
@@ -264,6 +279,24 @@ mod tests {
         // a quarter of the context free, besides the reserve the room then has
         assert_eq!(low_mark(16_384, None), 16_384 - 4_096 - 2_048);
         assert_eq!(low_mark(98_304, None), 98_304 - 24_576 - 6_144);
+    }
+
+    #[test]
+    fn room_is_made_before_the_answer_s_reserve_is_gone() {
+        // the largest prompt with room enough
+        let acts_at = |size: u64, max: Option<u64>| {
+            let at = (0..=size).rev().find(|&p| has_room(p, size, max)).unwrap();
+            assert!(fits(at, size, max));
+            assert!(low_mark(size, max) < at, "{size}");
+            at
+        };
+        assert_eq!(acts_at(163_840, None), 147_456);
+        assert_eq!(acts_at(98_304, None), 86_016);
+        // a small context: at the answer's reserve
+        assert_eq!(acts_at(16_384, None), 14_336);
+        // an output limit larger than that share
+        assert_eq!(acts_at(98_304, Some(20_000)), 78_304);
+        assert_eq!(acts_at(98_304, Some(500)), 86_016);
     }
 
     #[test]

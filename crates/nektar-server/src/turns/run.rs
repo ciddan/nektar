@@ -27,7 +27,7 @@ use super::request::{
     system_text, with_system_prompt,
 };
 use super::room::{
-    Measure, Rounds, answer_reserve, fits, guess_request, guess_sent_messages, low_mark,
+    Measure, Rounds, answer_reserve, fits, guess_request, guess_sent_messages, has_room, low_mark,
 };
 use super::steer::{self, SteeredWith, Steers};
 use super::steps::{CompactStep, Compaction, State, Step};
@@ -493,10 +493,10 @@ fn first_measure(request: &Request, branch: &[Message], summarize: &Summarize) -
     measure
 }
 
-/// Makes room for the next round when its prompt wouldn't leave the reply its reserve, with
-/// Settings' Auto-compaction on: older tool results of the turn are cleared, then the messages
-/// before the question are summarized. Each shows as a step of the reply. Answers whether the
-/// round fits.
+/// Makes room for the next round, with Settings' Auto-compaction on: older tool results of the
+/// turn are cleared once the room gets short, and the messages before the question summarized
+/// when the prompt still wouldn't leave the reply its reserve. Each shows as a step of the
+/// reply. Answers whether the round fits.
 async fn make_room(
     app: &Arc<App>,
     request: &mut Request,
@@ -508,11 +508,12 @@ async fn make_room(
         return Ok(true);
     };
     let (max, measure) = (room.max_tokens, room.measure);
-    if fits(measure.of(&request.body), size, max) {
+    let used = measure.of(&request.body);
+    if has_room(used, size, max) {
         return Ok(true);
     }
     if !room.summarize.auto {
-        return Ok(false);
+        return Ok(fits(used, size, max));
     }
 
     // down to the low mark, so that the runner's prompt cache isn't broken again next round

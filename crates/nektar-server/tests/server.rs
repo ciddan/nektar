@@ -12555,6 +12555,38 @@ async fn a_long_tool_turn_clears_its_older_results_and_keeps_the_latest_two_roun
     assert_eq!(saved["steps"], reply["steps"]);
 }
 
+#[tokio::test]
+async fn older_results_are_cleared_before_the_context_is_nearly_full() {
+    let nektar = nektar().await;
+    let size = qwen_context(&nektar).await;
+    // the fourth read fills more than seven eighths of the context, and leaves the answer its room
+    let chars = usize::try_from(size).unwrap() * 2 * 52 / 100;
+    let largest = |nektar: &Nektar| {
+        let requests = nektar.flm.requests();
+        requests.iter().map(prompt_count).max().unwrap()
+    };
+    let start = stored_conversation(&nektar, chars, None).await;
+    reading_notes(&nektar, 4).await;
+    let reply = ended_reply(&whole_turn(&nektar, start).await);
+    assert_eq!(reply["finish"], "stop", "{reply}");
+    assert_eq!(steps_of(&reply, "compact").len(), 1, "{reply}");
+    let most = largest(&nektar);
+    assert!(most <= size * 7 / 8, "{most} of {size}");
+
+    // with Auto-compaction off the turn goes on while the answer has its room
+    let nektar = self::nektar().await;
+    let off = json!({"autoCompact": false});
+    call(&nektar, "PUT", "/store/settings", Some(off), &PAGE).await;
+    let start = stored_conversation(&nektar, chars, None).await;
+    reading_notes(&nektar, 4).await;
+    let reply = ended_reply(&whole_turn(&nektar, start).await);
+    assert_eq!(reply["finish"], "stop", "{reply}");
+    assert!(steps_of(&reply, "compact").is_empty(), "{reply}");
+    let most = largest(&nektar);
+    assert!(most > size * 7 / 8, "{most} of {size}");
+    every_round_fit(&nektar, size);
+}
+
 /// A stored answer's stats counting far fewer tokens than it has, so that the turn doesn't
 /// compact the conversation first, and the runner's count shows it full once a round has.
 fn undercounted() -> Value {
