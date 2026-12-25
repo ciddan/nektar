@@ -544,10 +544,10 @@ impl WebSearch {
             ));
         }
         let mut url = Url::parse(&format!("{}/search", self.searx)).map_err(WebError::failed)?;
-        // the engines named always: Nektar's defaults aren't SearXNG's
+        // the engines named always: Nektar's defaults aren't SearXNG's. Without `categories`: with
+        // it, SearXNG asks every image engine it has on besides, those turned off here too
         url.query_pairs_mut()
             .append_pair("q", &query)
-            .append_pair("categories", "images")
             .append_pair("format", "json")
             .append_pair("language", "all")
             .append_pair("safesearch", &safe.level().to_string())

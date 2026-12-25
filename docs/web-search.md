@@ -72,7 +72,8 @@ to reuse (Wikimedia Commons, Openverse, Flickr, the Public Domain Image Archive)
 aren't listed; one SearXNG has on all the same is, under "Other", so an engine a search asks is
 never hidden. **DuckDuckGo's image engine is off in Nektar until turned on**, though SearXNG has
 it on: DuckDuckGo blocks addresses that search too often. An image search always names the
-engines it asks. Engines SearXNG doesn't load at all (`inactive` in its settings, such as
+engines it asks, and leaves out SearXNG's `categories=images`, which would add every image engine
+SearXNG has on, those turned off in Nektar too. Engines SearXNG doesn't load at all (`inactive` in its settings, such as
 DeviantArt or Wallhaven) need `inactive: false` in SearXNG's own `settings.yml` first.
 
 The same card sets how many pictures a search returns ("Image results", 12 by default, up to 30)

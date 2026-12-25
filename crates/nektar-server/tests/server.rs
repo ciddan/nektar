@@ -1478,7 +1478,7 @@ async fn side_by_side_neither_waits_for_the_other() {
 
 /// A stand-in SearXNG: healthy, with one answer, a duplicate result and a non-web link. Its
 /// general engines are bing and brave. It keeps the query strings of the searches it is sent.
-/// Searched for pictures (`categories=images`), it finds three, with their thumbnails at
+/// Searched for pictures (`engines=bing+images`), it finds three, with their thumbnails at
 /// `pics.test`, which it serves itself: a PNG, one too large to keep, and a page.
 async fn fake_searx() -> (
     String,
@@ -1517,7 +1517,7 @@ async fn fake_searx() -> (
             get(move |uri: axum::http::Uri, headers: axum::http::HeaderMap| async move {
                 let query = uri.query().unwrap_or("").to_owned();
                 seen.lock().unwrap().push(query.clone());
-                if query.contains("categories=images") {
+                if query.contains("engines=bing+images") {
                     let port = headers
                         .get(axum::http::header::HOST)
                         .and_then(|h| h.to_str().ok())
@@ -1605,10 +1605,11 @@ async fn an_image_search_keeps_the_thumbnails_with_the_chat_and_the_model_may_lo
     let asked = searches.lock().unwrap().clone();
     let images = asked
         .iter()
-        .find(|q| q.contains("categories=images"))
+        .find(|q| q.contains("engines=bing+images"))
         .unwrap();
     assert!(images.contains("safesearch=1"), "{images}");
-    assert!(images.contains("engines=bing+images"), "{images}");
+    // with the category, SearXNG would ask every image engine it has on besides those named
+    assert!(!images.contains("categories="), "{images}");
 
     // one picture kept: the others' thumbnails were too large, or no picture
     let steps = reply["steps"].as_array().unwrap();
