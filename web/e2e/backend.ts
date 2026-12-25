@@ -15,15 +15,29 @@ export interface Backend {
   stop(): Promise<void>
 }
 
+/** The ports `freePort` gives out: below those the system picks from itself (from 32768 on Linux,
+ * 49152 on a Mac), so that no other test's server is given one that nothing is to answer at.
+ * Each of Playwright's workers has its own share of them. */
+const PORTS = { from: 20_000, each: 500, shares: 24 }
+const share =
+  PORTS.from + (Number(process.env.TEST_PARALLEL_INDEX ?? 0) % PORTS.shares) * PORTS.each
+/** the one given out last, in the share; begun anywhere, as another run may be going on */
+let given = Math.floor(Math.random() * PORTS.each)
+
 /** a port nothing listens on (for a backend whose FLM is not running) */
-export function freePort(): Promise<number> {
-  return new Promise((done, fail) => {
+export async function freePort(): Promise<number> {
+  for (let tries = 0; tries < PORTS.each; tries++) {
+    given = (given + 1) % PORTS.each
+    if (await isFree(share + given)) return share + given
+  }
+  throw new Error(`No port is free from ${share} to ${share + PORTS.each - 1}`)
+}
+
+function isFree(port: number): Promise<boolean> {
+  return new Promise((done) => {
     const probe = createServer()
-    probe.once('error', fail)
-    probe.listen(0, '127.0.0.1', () => {
-      const { port } = probe.address() as { port: number }
-      probe.close(() => done(port))
-    })
+    probe.once('error', () => done(false))
+    probe.listen(port, '127.0.0.1', () => probe.close(() => done(true)))
   })
 }
 
