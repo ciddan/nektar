@@ -237,7 +237,7 @@ pub struct Run {
 }
 
 /// What the model is told when the answer's sandbox started again, by what it had before.
-const SANDBOX_RESTARTED: &str = "Python's variables and imports, the shell's folder and \
+pub const SANDBOX_RESTARTED: &str = "Python's variables and imports, the shell's folder and \
                                  exports, /tmp and background processes are gone; the files kept \
                                  in /work/out remain.";
 
@@ -948,24 +948,27 @@ impl Sandbox {
             ));
         }
         let (tar, elapsed) = loop {
-            if held.is_none() {
-                *held = Some(self.start(folder).await?);
-            }
-            let name = held.as_ref().expect("started").name.clone();
+            // Out of the folder while the code runs: when the run is given up on midway, as the
+            // user steers the reply, the container is dropped with it, and the code it runs. The
+            // answer's next run starts a new one.
+            let mut container = match held.take() {
+                Some(container) => container,
+                None => self.start(folder).await?,
+            };
             let started = Instant::now();
-            let Some((tar, errors, status)) = self
-                .exec(
-                    folder,
-                    &name,
-                    language,
-                    code,
-                    code_time,
-                    time + SERVER_MARGIN,
-                )
-                .await?
-            else {
+            let limit = time + SERVER_MARGIN;
+            let ran = self
+                .exec(folder, &container.name, language, code, code_time, limit)
+                .await;
+            let ran = match ran {
+                Ok(ran) => ran,
+                Err(why) => {
+                    *held = Some(container);
+                    return Err(why);
+                }
+            };
+            let Some((tar, errors, status)) = ran else {
                 // stuck: the container goes, and with it what the run would have given back
-                *held = None;
                 return Ok(Run {
                     exit: None,
                     timed_out: true,
@@ -979,12 +982,11 @@ impl Sandbox {
                     )],
                 });
             };
-            if let Some(container) = held.as_mut() {
-                container.used = Instant::now();
-            }
+            container.used = Instant::now();
             if !untar(&tar).iter().any(|(path, _)| path == "exit") {
                 if status == Some(NO_ROOM) {
                     // the container is as it was: the model can make room, or start afresh
+                    *held = Some(container);
                     let errors = String::from_utf8_lossy(&errors).trim().to_owned();
                     return Err(format!(
                         "{NO_ROOM_SAID} {errors}. Run with fresh: true to start a new sandbox, \
@@ -993,7 +995,7 @@ impl Sandbox {
                 }
                 // the container is gone, or didn't run it: a new one for the next run, and for
                 // this one if the old one was simply gone
-                *held = None;
+                drop(container);
                 if status == Some(PODMAN_FAILED) && !retried {
                     retried = true;
                     notes.push(format!(
@@ -1013,6 +1015,7 @@ impl Sandbox {
                     )
                 });
             }
+            *held = Some(container);
             break (tar, started.elapsed());
         };
 

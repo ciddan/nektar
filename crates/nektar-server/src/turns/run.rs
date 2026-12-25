@@ -14,12 +14,11 @@ use std::time::Instant;
 
 use opentelemetry::trace::SpanContext;
 use serde_json::{Value, json};
-use tokio::sync::watch;
 use tracing::Instrument;
 use tracing::field::Empty;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
-use super::answer::{Answer, Said, Stopped};
+use super::answer::{Answer, Said, Stop, Stopped};
 use super::context::{COMPACT_AT, cut_for, tokens_used};
 use super::reply::Reply;
 use super::request::{
@@ -106,19 +105,26 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         image_search,
         speak,
     } = setup;
-    let mut stop = turn.stop.subscribe();
+    let mut stop = turn.stopping();
     // a reply going on suggests again once it's done
     reply.body.remove("suggestions");
+    let web = searches(kind, &settings);
     turn.emit(TurnEvent::Start {
         reply: &reply,
         model: &settings.model,
-        web: searches(kind, &settings),
+        web,
+    });
+    let _ = turn.with.set(SteeredWith {
+        model: settings.model.clone(),
+        web,
     });
     let speech = speak.and_then(|voice| read_aloud(&app, &turn, voice));
     let mut reply = Reply::new(app.clone(), turn.clone(), conversation, reply, speech);
 
     compact_first(&app, &turn, &mut stop, &mut branch, &summarize, &mut reply).await;
 
+    // a first reply names the conversation, unless the user already has
+    let first = kind == Kind::Send && branch.len() == 1 && branch[0].parent.is_none();
     let asked = Asked {
         kind,
         branch: &branch,
@@ -158,8 +164,8 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     finish(&mut reply, outcome, &written, &request, reasoning).await;
     turn.finish(End::reply(&reply.message));
 
-    // a first reply names the conversation, unless the user already has
-    let first = kind == Kind::Send && branch.len() == 1 && branch[0].parent.is_none();
+    // what follows gives way to a message sent now
+    let mut stop = stop.or_steered();
     if first && reply.message.body.get("finish") == Some(&json!("stop")) {
         let named = Naming {
             conversation: &reply.conversation,
@@ -187,7 +193,7 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
 /// and says something: `last` is the turn's last request and the text its round wrote.
 async fn suggest_after(
     app: &Arc<App>,
-    stop: &mut watch::Receiver<bool>,
+    stop: &mut Stop,
     reply: &Reply,
     last: (&Value, &str),
     steering: &str,
@@ -237,14 +243,24 @@ pub(super) struct Request {
     /// where the turn's own messages begin in the request's, after the branch's
     pub(super) start: usize,
     pub(super) tools: Tools,
-    /// the turn searches the web
-    pub(super) web: bool,
     /// what the tools add to the system message
     tool_system: String,
     /// the model reads pictures, so it is shown the ones its tools make
     pub(super) pictures: bool,
     /// the reply goes on: the branch ends with it
     cont: bool,
+}
+
+impl Request {
+    /// Whether it has nothing of the turn's own yet: only what it sends of the branch.
+    pub(super) fn is_fresh(&self) -> bool {
+        self.body["messages"].as_array().map(Vec::len) == Some(self.start)
+    }
+
+    /// Sends the branch as it is now, from its message at `from` on.
+    pub(super) async fn sent_again_from(&mut self, app: &Arc<App>, room: &Room<'_>, from: usize) {
+        summarized_from(app, self, room.branch, from, &room.summarize.prompt).await;
+    }
 }
 
 /// What a request sends of the branch.
@@ -432,7 +448,6 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
         from,
         start,
         tools,
-        web,
         tool_system,
         pictures,
         cont,
@@ -449,8 +464,9 @@ pub(super) struct Room<'a> {
     /// the turn's rounds of tool calls, whose older results may be cleared
     pub(super) rounds: Rounds,
     /// the shown branch, to the question: a summary written between rounds is kept on it. Not the
-    /// messages that steered the turn, which are among its own in the request
-    branch: &'a mut Vec<Message>,
+    /// messages that steered the turn once it had done something, which are among its own in the
+    /// request
+    pub(super) branch: &'a mut Vec<Message>,
     summarize: &'a Summarize,
     /// the last round's room, which its thinking was held to
     last: Option<reasoning::Room>,
@@ -479,7 +495,7 @@ async fn make_room(
     request: &mut Request,
     reply: &mut Reply,
     room: &mut Room<'_>,
-    stop: &mut watch::Receiver<bool>,
+    stop: &mut Stop,
 ) -> Result<bool, Stopped> {
     let Some(size) = room.size else {
         return Ok(true);
@@ -534,10 +550,10 @@ async fn make_room(
             summarized_from(app, request, branch, cut, prompt).await;
             step.state = State::Ok;
         }
-        Err(Stopped::ByUser) => {
+        Err(why @ (Stopped::ByUser | Stopped::ToSteer)) => {
             step.state = State::Stopped;
             reply.set_step(at, Step::Compact(&step));
-            return Err(Stopped::ByUser);
+            return Err(why);
         }
         Err(Stopped::Failed(why)) => {
             step.state = State::Err;
@@ -645,22 +661,22 @@ async fn write_rounds(
     reply: &mut Reply,
     written: &mut Written,
     room: &mut Room<'_>,
-    stop: &mut watch::Receiver<bool>,
+    stop: &mut Stop,
 ) -> Result<Ended, Stopped> {
-    if *stop.borrow() {
-        return Err(Stopped::ByUser);
+    if let Some(why) = stop.asked() {
+        return Err(why);
     }
-    let steering = SteeredWith {
-        model: request.body["model"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned(),
-        web: request.web,
-    };
+    // the model and the tools give way to a message sent now
+    let mut now = stop.or_steered();
     let mut steers = Steers::default();
     for round in 0.. {
         if !make_room(app, request, reply, room, stop).await? {
             return Ok(Ended::Full);
+        }
+        if matches!(now.asked(), Some(Stopped::ToSteer))
+            && steers.take(app, request, reply, room, written).await
+        {
+            continue;
         }
         // what the round may write: the chat request holds the thinking to it (reasoning.rs)
         if let Some(size) = room.size {
@@ -680,8 +696,27 @@ async fn write_rounds(
         let (body, split) = (&request.body, &request.split);
         tracing::Span::current().record("nektar.rounds", round + 1);
         let span = tracing::info_span!("round", nektar.round = round);
-        let streamed = stream_round(app, body, split, reply, &mut written.clock, stop);
-        written.last = streamed.instrument(span).await?;
+        let mut said = Round::default();
+        let into = (&mut said, &mut written.clock);
+        let streamed = stream_round(app, body, split, reply, into, &mut now);
+        match streamed.instrument(span).await {
+            Ok(()) => written.last = said,
+            Err(Stopped::ToSteer) => {
+                // what it said stays; what it thought and the calls it was writing don't
+                if !said.text.trim().is_empty() {
+                    let said = json!({"role": "assistant", "content": said.text});
+                    push_message(&mut request.body, said);
+                }
+                written.last = said;
+                if steers.take(app, request, reply, room, written).await {
+                    reply.phase(Phase::Reading);
+                    continue;
+                }
+                // taken out of the queue as it was sent: only the stop is left of it
+                return Err(Stopped::ByUser);
+            }
+            Err(why) => return Err(why),
+        }
         if let Some(usage) = &written.last.usage {
             *written.out_total.get_or_insert(0) += usage["completion_tokens"].as_u64().unwrap_or(0);
             if let Some(prompt) = usage["prompt_tokens"].as_u64() {
@@ -696,48 +731,66 @@ async fn write_rounds(
             .filter(|c| !c.name.is_empty())
             .cloned()
             .collect();
-        let tools = &mut request.tools;
+        let tools = &request.tools;
         if !(tools.any() && !live.is_empty()) || round >= tools.max_rounds() {
             break;
         }
         let said = round_written(last, &live, round);
-        let body = &mut request.body;
-        push_message(body, said);
-        room.rounds.begin();
-        // a message that steers the reply is read before any more is done
-        let mut ran = 0;
-        for (i, call) in live.iter().enumerate() {
-            let skipped = ran < i || steer::waits(app, reply, &steering).await;
-            let result = if skipped {
-                steer::NOT_RUN.to_owned()
-            } else {
-                ran += 1;
-                traced_call(tools, app, call, reply, stop).await?
-            };
-            let id = call_id(call, round, i);
-            let answer =
-                json!({"role": "tool", "tool_call_id": id, "name": call.name, "content": result});
-            let at = push_message(body, answer) - request.start;
-            if !skipped {
-                room.rounds.result(at, &call.name, &call.args);
-            }
-        }
-        steers.skipped += live.len() - ran;
-        if let Some(shown) = tools.round_done(&live[..ran], request.pictures) {
-            let at = push_message(body, shown) - request.start;
-            room.rounds.pictures(at);
-        }
+        push_message(&mut request.body, said);
+        steers.skipped += answer_calls(app, request, reply, room, (&live, round), &mut now).await?;
         reply.end_round();
         if !reply.content().is_empty() && !reply.content().ends_with('\n') {
             reply.add_content("\n\n");
         }
-        if steer::steer(app, request, reply, room, written, &steering).await {
-            steers.taken += 1;
-        }
-        steers.record();
+        steers.take(app, request, reply, room, written).await;
         reply.phase(Phase::Reading);
     }
     Ok(Ended::Done)
+}
+
+/// Answers the `live` calls of round `round`, each with a result after the round in the request.
+/// Before each, a message that steers the reply is looked for: it is read before any more is
+/// done, so the rest are left out. So are those after a call that a message sent now cut short.
+/// Answers how many were left out.
+async fn answer_calls(
+    app: &Arc<App>,
+    request: &mut Request,
+    reply: &mut Reply,
+    room: &mut Room<'_>,
+    (live, round): (&[Call], usize),
+    stop: &mut Stop,
+) -> Result<usize, Stopped> {
+    let (body, tools) = (&mut request.body, &mut request.tools);
+    room.rounds.begin();
+    let mut ran = 0;
+    let mut cut_short = false;
+    for (i, call) in live.iter().enumerate() {
+        let skipped = cut_short || ran < i || steer::waits(app, reply).await;
+        let result = if skipped {
+            steer::NOT_RUN.to_owned()
+        } else {
+            ran += 1;
+            match traced_call(tools, app, call, reply, stop).await {
+                Err(Stopped::ToSteer) => {
+                    cut_short = true;
+                    steer::interrupted(&call.name)
+                }
+                answered => answered?,
+            }
+        };
+        let id = call_id(call, round, i);
+        let answer =
+            json!({"role": "tool", "tool_call_id": id, "name": call.name, "content": result});
+        let at = push_message(body, answer) - request.start;
+        if !skipped {
+            room.rounds.result(at, &call.name, &call.args);
+        }
+    }
+    if let Some(shown) = tools.round_done(&live[..ran], request.pictures) {
+        let at = push_message(body, shown) - request.start;
+        room.rounds.pictures(at);
+    }
+    Ok(live.len() - ran)
 }
 
 /// What the reply's stats say of its reasoning, the level `asked` for clamped as the chat
@@ -778,7 +831,7 @@ async fn finish(
         Ok(Ended::Done) => written.last.finish.clone(),
         // the page says what to do: summarize, or start a new chat
         Ok(Ended::Full) => Some("full".into()),
-        Err(Stopped::ByUser) => Some("aborted".into()),
+        Err(Stopped::ByUser | Stopped::ToSteer) => Some("aborted".into()),
         Err(Stopped::Failed(why)) => {
             let error = json!(format!("Error: {why}"));
             reply.message.body.insert("error".into(), error);
@@ -830,7 +883,7 @@ async fn traced_call(
     app: &Arc<App>,
     call: &Call,
     reply: &mut Reply,
-    stop: &mut watch::Receiver<bool>,
+    stop: &mut Stop,
 ) -> Result<String, Stopped> {
     let span = tracing::info_span!(
         "tool call",
@@ -851,6 +904,7 @@ async fn traced_call(
     let outcome = match &result {
         Ok(_) => "ok",
         Err(Stopped::ByUser) => "stopped",
+        Err(Stopped::ToSteer) => "steered",
         Err(Stopped::Failed(_)) => "failed",
     };
     span.record("nektar.outcome", outcome);
@@ -907,7 +961,7 @@ pub struct Setup {
 async fn compact_first(
     app: &Arc<App>,
     turn: &Turn,
-    stop: &mut watch::Receiver<bool>,
+    stop: &mut Stop,
     branch: &mut [Message],
     summarize: &summary::Summarize,
     reply: &mut Reply,
@@ -928,7 +982,7 @@ async fn compact_first(
             let message = &mut branch[cut];
             summary::keep_summary(app, turn, &reply.conversation, message, &summary).await;
         }
-        Err(Stopped::ByUser) => {}
+        Err(Stopped::ByUser | Stopped::ToSteer) => {}
         Err(Stopped::Failed(why)) => reply.set(
             "error",
             json!(format!("Couldn't summarize the earlier messages: {why}")),
@@ -1002,22 +1056,22 @@ pub(super) fn push_message(body: &mut Value, message: Value) -> usize {
     }
 }
 
-/// One round: the request sent, and its reply streamed into the turn's. `split`: what the
-/// request's system message holds, for the Monitor.
+/// One round: the request sent, and its reply streamed into the turn's, and `into` the round and
+/// its clock, as far as it comes. `split`: what the request's system message holds, for the
+/// Monitor.
 async fn stream_round(
     app: &Arc<App>,
     body: &Value,
     split: &Value,
     reply: &mut Reply,
-    clock: &mut Clock,
-    stop: &mut watch::Receiver<bool>,
-) -> Result<Round, Stopped> {
+    (round, clock): (&mut Round, &mut Clock),
+    stop: &mut Stop,
+) -> Result<(), Stopped> {
     let own = Own {
         aside: false,
         split: Some(split.clone()),
     };
     let mut answer = Answer::to(app, body, own, stop).await?;
-    let mut round = Round::default();
     while let Some(said) = answer.next(stop).await? {
         match said {
             Said::Load(Load::Waiting) => reply.phase(Phase::Waiting),
@@ -1026,11 +1080,11 @@ async fn stream_round(
                 reply.phase(Phase::Reading);
                 clock.load_s = Some(load_s);
             }
-            Said::Chunk(chunk) => read_chunk(&chunk, &mut round, reply, clock)?,
+            Said::Chunk(chunk) => read_chunk(&chunk, round, reply, clock)?,
         }
         reply.save_in_time().await;
     }
-    Ok(round)
+    Ok(())
 }
 
 /// One of the runner's events, into the round and the reply. A model going round in circles is

@@ -10,8 +10,9 @@
 //! - `DELETE /queue/{id}` takes one out, and answers it.
 //! - `POST /queue/{id}/steer`, `{steer}`: whether it steers the reply being written, taken up
 //!   between its tool calls, or waits for it to end. `POST /queue` takes `steer` in the message.
-//! - `POST /queue/{id}/send` sends one now: the reply being written is stopped, and its queue
-//!   held, and this one goes next, ahead of every other, held or not.
+//! - `POST /queue/{id}/send` sends one now, ahead of every other, held or not. When it follows the
+//!   reply being written, and its turn can take it up, the turn leaves what it is doing and does
+//!   (steer.rs). Otherwise that reply is stopped, and its queue held, and this one goes next.
 //! - `POST /queue/resume` and `POST /queue/clear`, `{conversation, after}`: a held queue goes on,
 //!   or is emptied.
 //!
@@ -282,10 +283,23 @@ async fn set_steer(
 }
 
 async fn send_now(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
-    if let Err(error) = app.store.run(move |store| store.send_queued_now(&id)).await {
-        return failure(error);
-    }
+    let turn = app.turns.running();
+    // the turn takes nothing up in the meantime, so what is found of it holds until it is told
+    let _steering = match &turn {
+        Some(turn) => Some(turn.steering.lock().await),
+        None => None,
+    };
+    let steering = turn.as_ref().and_then(|turn| turn.steering_now());
+    let sent = app
+        .store
+        .run(move |store| store.send_queued_now(&id, steering.as_ref()))
+        .await;
+    let steers = match sent {
+        Ok(steers) => steers,
+        Err(error) => return failure(error),
+    };
     match app.turns.running() {
+        Some(running) if steers => running.steer_now(),
         // its end sends this one
         Some(running) => running.stop(),
         // a conversation being named meanwhile gives way

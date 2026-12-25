@@ -174,12 +174,17 @@ impl Rounds {
         });
     }
 
-    /// The user's words joined the message of the pictures just shown, at `at`, after its first
-    /// `parts` parts.
-    pub(super) fn said_after(&mut self, at: usize, parts: usize) {
+    /// The user's words are to join the message at `at`, after its first `parts` parts. Answers
+    /// whether that is the pictures just shown, with nothing of the user's in it yet.
+    pub(super) fn said_after(&mut self, at: usize, parts: usize) -> bool {
         let last = self.rounds.last_mut().and_then(|round| round.last_mut());
-        if let Some(shown) = last.filter(|c| c.at == at && c.call.is_none()) {
-            shown.parts = Some(parts);
+        let shown = last.filter(|c| c.at == at && c.call.is_none() && c.parts.is_none());
+        match shown {
+            Some(shown) => {
+                shown.parts = Some(parts);
+                true
+            }
+            None => false,
         }
     }
 
@@ -344,7 +349,10 @@ mod tests {
         rounds.begin();
         rounds.result(0, "generate_image", "{}");
         rounds.pictures(1);
-        rounds.said_after(1, 2);
+        assert!(!rounds.said_after(0, 1));
+        assert!(rounds.said_after(1, 2));
+        // more of theirs joins what is theirs
+        assert!(!rounds.said_after(1, 3));
         rounds.begin();
         rounds.begin();
         assert_eq!(rounds.clear(&mut body, 0, |_| false), 2);

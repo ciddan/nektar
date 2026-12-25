@@ -9,9 +9,8 @@
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
-use tokio::sync::watch;
 
-use super::answer::answer_text;
+use super::answer::{Stop, answer_text};
 use super::{Turn, TurnEvent};
 use crate::App;
 use crate::store::Prompt;
@@ -57,7 +56,7 @@ pub(super) struct Suggesting<'a> {
 pub(super) async fn suggest_replies(
     app: &Arc<App>,
     turn: &Turn,
-    stop: &mut watch::Receiver<bool>,
+    stop: &mut Stop,
     suggesting: Suggesting<'_>,
 ) {
     let waiting = app.store.run(|store| store.next_queued()).await;
@@ -69,7 +68,7 @@ pub(super) async fn suggest_replies(
         return;
     };
     let suggestions = read_suggestions(&text);
-    if suggestions.is_empty() || *stop.borrow() {
+    if suggestions.is_empty() || stop.asked().is_some() {
         return;
     }
     let (conversation, reply) = (

@@ -364,16 +364,32 @@ impl Store {
     }
 
     /// The user asked to send message `id` now: it goes ahead of every other, held or not. Answers
-    /// its conversation.
-    pub fn send_queued_now(&self, id: &str) -> Result<String> {
-        let db = self.connect()?;
-        db.query_row(
-            "UPDATE queued SET ahead = ?1 WHERE id = ?2 RETURNING conversation_id",
-            params![now_ms(), id],
-            |row| row.get(0),
-        )
-        .optional()?
-        .ok_or(Error::Missing("No such queued message."))
+    /// whether `turn`, the one running if it writes a reply, can take it up: then it steers it.
+    pub fn send_queued_now(&self, id: &str, turn: Option<&Steering>) -> Result<bool> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let row = tx
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM queued WHERE id = ?1"),
+                [id],
+                queued,
+            )
+            .optional()?
+            .ok_or(Error::Missing("No such queued message."))?;
+        let item = filled(row)?;
+        let steers = turn.is_some_and(|turn| {
+            item.conversation == turn.conversation
+                && item.after.as_ref() == Some(&turn.reply)
+                && item.edits.is_none()
+                && turn.takes(&item)
+        });
+        tx.execute(
+            "UPDATE queued SET ahead = ?1, steer = steer OR ?2, held = held AND NOT ?2
+             WHERE id = ?3",
+            params![now_ms(), steers, id],
+        )?;
+        tx.commit()?;
+        Ok(steers)
     }
 
     /// Whether message `id` steers the reply being written, or waits for it to end. Answers it as
@@ -770,7 +786,7 @@ mod tests {
             held.iter()
                 .all(|q| q.held && q.after.as_deref() == Some("r"))
         );
-        store.send_queued_now("x2").unwrap();
+        store.send_queued_now("x2", None).unwrap();
         assert_eq!(store.next_queued().unwrap().unwrap().id, "x2");
         store.start_queued("x2", reply_to("rx2")).unwrap();
         let left = store.queued("a").unwrap();
@@ -877,7 +893,7 @@ mod tests {
         let mut asked = item("n1", Some("r"), "Look");
         asked.body.insert("images".into(), json!([picture]));
         store.enqueue(&chat("a"), asked).unwrap();
-        store.send_queued_now("n1").unwrap();
+        store.send_queued_now("n1", None).unwrap();
         age(&store, &picture, ABANDONED_AFTER + Duration::from_secs(60));
 
         let reopened = Store::open(dir.path()).unwrap();
@@ -966,6 +982,35 @@ mod tests {
         assert_eq!(late.after.as_deref(), Some("r1"));
         assert!(store.steer_waits(&turn("r1")).unwrap());
         assert_eq!(steered(&store, "r1", "r2").unwrap().messages[0].id, "n3");
+    }
+
+    #[test]
+    fn a_message_sent_now_steers_the_reply_it_follows_when_the_turn_can_take_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        answered(&store, "a");
+        let now = turn("r");
+        store.enqueue(&chat("a"), steers("n1", "r")).unwrap();
+        let mut waits = steers("n2", "r");
+        waits.steer = false;
+        store.enqueue(&chat("a"), waits).unwrap();
+        store.hold_queue("a", Some("r"), true).unwrap();
+        // it goes first, steering, and held no more; the rest are as they were
+        assert!(store.send_queued_now("n2", Some(&now)).unwrap());
+        let queue = store.queued("a").unwrap();
+        assert_eq!(ids(&queue), ["n2", "n1"]);
+        let state = |q: &Queued| (q.ahead, q.steer, q.held);
+        assert_eq!(state(&queue[0]), (true, true, false));
+        assert_eq!(state(&queue[1]), (false, true, true));
+        assert_eq!(steered(&store, "r", "r1").unwrap().messages.len(), 1);
+
+        // another reply's, one the turn can't take, or none running: it goes next
+        store.enqueue(&chat("a"), steers("n3", "r1")).unwrap();
+        assert!(!store.send_queued_now("n3", Some(&now)).unwrap());
+        assert!(!store.send_queued_now("n3", None).unwrap());
+        let mut other = turn("r1");
+        other.model = "another".into();
+        assert!(!store.send_queued_now("n3", Some(&other)).unwrap());
     }
 
     #[test]

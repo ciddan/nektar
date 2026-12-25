@@ -408,6 +408,37 @@ test.describe('a reply that runs code', () => {
     expect(asked).toEqual(['Work on it', 'Or at once', 'Afterwards', 'Or not'])
   })
 
+  test('Send has the reply leave its code and take the message up at once', async ({
+    page,
+    app,
+    flm,
+  }) => {
+    // the code is never let go
+    await runsCode(page, app, flm)
+    await box(page).fill('Afterwards')
+    await box(page).press('Control+Enter')
+    await box(page).fill('Never mind that')
+    await box(page).press('Control+Enter')
+    await expect(queued(page)).toHaveCount(2)
+    await expect.poll(async () => (await getQueue(app)).length).toBe(2)
+    await queued(page)
+      .filter({ hasText: 'Never mind that' })
+      .getByTitle('Send it now')
+      .dispatchEvent('click')
+
+    // nothing was stopped but the code: the other message goes after the reply
+    await expect(userTexts(page)).toHaveText(['Work on it', 'Never mind that', 'Afterwards'], {
+      timeout: 15_000,
+    })
+    await expect(queued(page)).toHaveCount(0)
+    await expect(page.locator('.queued__held')).toHaveCount(0)
+    await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+    const steered = page.locator('.msg-asst').first()
+    await expect(steered).toContainText('1 step')
+    await expect(steered).not.toContainText('Stopped.')
+    expect(await shown(page)).toEqual(['user', 'reply', 'user', 'reply', 'user', 'reply'])
+  })
+
   test('a page opened again while the steered reply goes on follows it', async ({
     page,
     app,

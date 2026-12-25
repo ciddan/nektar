@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sha2::Digest as _;
-use tokio::sync::watch;
 
 use super::Call;
 use super::documents;
@@ -18,7 +17,7 @@ use crate::App;
 use crate::comfy::{self, JobState, Workflow};
 use crate::preview;
 use crate::sandbox;
-use crate::turns::answer::{Stopped, stopped};
+use crate::turns::answer::{Stop, Stopped, stopped};
 use crate::turns::jobs::{self, IN_FLIGHT, Job, Landed};
 use crate::turns::reply::Reply;
 use crate::turns::request::{
@@ -59,7 +58,7 @@ pub(super) async fn generate_image(
     reply: &mut Reply,
     loaded: &[UsedSkill],
     base: &str,
-    stop: &mut watch::Receiver<bool>,
+    stop: &mut Stop,
     images: &mut ImageRuns,
 ) -> Result<(String, Vec<String>), Stopped> {
     let args: Value = serde_json::from_str(if call.args.is_empty() {
@@ -173,7 +172,7 @@ async fn make_in_reply(
     reply: &mut Reply,
     mut comfy: Queued,
     (at, mut step): (usize, ImageStep),
-    stop: &mut watch::Receiver<bool>,
+    stop: &mut Stop,
     images: &mut ImageRuns,
 ) -> Result<(String, Vec<String>), Stopped> {
     let started = Instant::now();
@@ -284,7 +283,7 @@ async fn follow_comfy(
     comfy: &mut Queued,
     at: usize,
     step: &mut ImageStep,
-    stop: &mut watch::Receiver<bool>,
+    stop: &mut Stop,
 ) -> Result<Result<Vec<comfy::Made>, String>, Stopped> {
     let Queued {
         base,
@@ -342,13 +341,13 @@ async fn follow_comfy(
                 let now = step.progress.is_none();
                 sink.step(at, step, now).await;
             }
-            _ = stopped(stop) => {
+            why = stopped(stop) => {
                 sink.preview(None);
                 app.comfy.cancel(base, id).await;
                 step.state = State::Stopped;
                 step.no_longer_running();
                 sink.step(at, step, false).await;
-                return Err(Stopped::ByUser);
+                return Err(why);
             }
         }
     };
@@ -407,7 +406,7 @@ async fn keep_pictures(app: &Arc<App>, made: Vec<comfy::Made>) -> Kept {
 /// up to date, and then the note that says how it went waits for the runner (see
 /// [`crate::turns::jobs`]).
 async fn run_job(app: Arc<App>, job: Arc<Job>, mut comfy: Queued, mut step: ImageStep) {
-    let mut stop = job.feed.stop.subscribe();
+    let mut stop = job.feed.stopping();
     let started = Instant::now();
     let file = step.file.clone();
     let mut sink = Sink::Job(&app, &job);

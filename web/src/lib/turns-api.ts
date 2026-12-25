@@ -169,7 +169,8 @@ export async function removeQueued(id: string): Promise<QueuedMsg> {
   return (await request(queuedPath(id), { method: 'DELETE' })).json()
 }
 
-/** Sends a queued message now: the reply being written stops, and this one goes next. */
+/** Sends a queued message now: the reply being written takes it up at once, or, when it can't,
+ * stops, and this one goes next. */
 export async function sendQueued(id: string) {
   await request(queuedPath(id) + '/send', { method: 'POST' })
 }

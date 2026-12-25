@@ -3,9 +3,8 @@
 use std::sync::Arc;
 
 use serde_json::json;
-use tokio::sync::watch;
 
-use super::answer::answer_text;
+use super::answer::{Stop, answer_text};
 use super::request::{InPaths, Sizes, api_message, system_text, with_system_prompt};
 use crate::App;
 use crate::store::Message;
@@ -33,7 +32,7 @@ pub(super) struct Naming<'a> {
 /// prompt spares reading it again. Pictures stay out. Answers the title given.
 pub(super) async fn name_conversation(
     app: &Arc<App>,
-    stop: &mut watch::Receiver<bool>,
+    stop: &mut Stop,
     naming: Naming<'_>,
 ) -> Option<String> {
     let Naming {

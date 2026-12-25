@@ -7,6 +7,10 @@
 //! and a new reply follows them, which the turn goes on writing. Saved, they are messages like
 //! any others; the request goes on as it was, with the messages after the round's results.
 //!
+//! A message sent now (`POST /queue/{id}/send`) doesn't wait for the call to end, nor for the
+//! model: the call is stopped, its result saying so, or the model is, and what it had said so far
+//! stays. Nothing is stopped while room is made in the context: the message goes in right after.
+//!
 //! A reply that calls no more tools isn't steered: the message is sent once it ends (queue.rs).
 
 use std::sync::Arc;
@@ -15,11 +19,12 @@ use serde_json::{Value, json};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use super::reply::Reply;
-use super::request::{api_messages, parts as content_parts};
+use super::request::{RUN_TOOL, api_messages, join_neighbours, parts as content_parts};
 use super::run::{Request, Room, Written, picture_sizes, push_message, tell_settled};
 use super::{TurnEvent, empty_reply, originals_in, queue};
 use crate::App;
-use crate::store::{Message, Steered, Steering};
+use crate::sandbox::SANDBOX_RESTARTED;
+use crate::store::{Message, Steered};
 use crate::telemetry::queued;
 
 /// The result of a tool call left out as the user wrote something first.
@@ -31,20 +36,23 @@ pub(super) const NOT_RUN: &str = "Not run: the user sent a message first. Call i
 const FROM_THE_USER: &str = "The rest of this message is from the user, who wrote it while you \
                              worked:";
 
-/// What the turn is written with, that a message taken up in it must share.
+/// The result of a tool call the user cut short by sending a message now.
+const INTERRUPTED: &str = "Interrupted: the user sent a message before this was done, so it was \
+                           stopped. Call it again if it is still needed.";
+
+/// What a turn is written with, that a message taken up in it must share.
 pub(super) struct SteeredWith {
     pub(super) model: String,
     pub(super) web: bool,
 }
 
-impl SteeredWith {
-    fn of(&self, reply: &Reply) -> Steering {
-        Steering {
-            conversation: reply.conversation.clone(),
-            reply: reply.message.id.clone(),
-            model: self.model.clone(),
-            web: self.web,
-        }
+/// What the model is told of a call to `tool` that was cut short.
+pub(super) fn interrupted(tool: &str) -> String {
+    if tool == RUN_TOOL {
+        // what ran went with its container
+        format!("{INTERRUPTED} The sandbox was restarted: {SANDBOX_RESTARTED}")
+    } else {
+        INTERRUPTED.to_owned()
     }
 }
 
@@ -56,19 +64,37 @@ pub(super) struct Steers {
 }
 
 impl Steers {
-    /// Tells the turn's span, the current one.
-    pub(super) fn record(&self) {
+    /// Takes up the messages that steer the reply, as [`steer`], and counts it. Answers whether
+    /// any were taken.
+    pub(super) async fn take(
+        &mut self,
+        app: &Arc<App>,
+        request: &mut Request,
+        reply: &mut Reply,
+        room: &mut Room<'_>,
+        written: &mut Written,
+    ) -> bool {
+        let turn = reply.turn.clone();
+        // one sent now meanwhile is taken with the rest, or signals the reply that goes on
+        let steering = turn.steering.lock().await;
+        let taken = steer(app, request, reply, room, written).await;
+        turn.steered();
+        drop(steering);
+        self.taken += usize::from(taken);
         if self.taken + self.skipped > 0 {
             let span = tracing::Span::current();
             span.record("nektar.steers", self.taken);
             span.record("nektar.skipped", self.skipped);
         }
+        taken
     }
 }
 
 /// Whether a message waits that the turn writing `reply` can take up now.
-pub(super) async fn waits(app: &Arc<App>, reply: &Reply, with: &SteeredWith) -> bool {
-    let turn = with.of(reply);
+pub(super) async fn waits(app: &Arc<App>, reply: &Reply) -> bool {
+    let Some(turn) = reply.turn.steering_now() else {
+        return false;
+    };
     match app.store.run(move |store| store.steer_waits(&turn)).await {
         Ok(waits) => waits,
         Err(error) => {
@@ -81,15 +107,16 @@ pub(super) async fn waits(app: &Arc<App>, reply: &Reply, with: &SteeredWith) -> 
 /// Takes up the messages that steer `reply`, if any wait: the reply is saved as ended, and
 /// `reply` is the one that goes on after them, its stats begun again. Answers whether any were
 /// taken; when they couldn't be, the reply goes on, and they wait for its end.
-pub(super) async fn steer(
+async fn steer(
     app: &Arc<App>,
     request: &mut Request,
     reply: &mut Reply,
     room: &mut Room<'_>,
     written: &mut Written,
-    with: &SteeredWith,
 ) -> bool {
-    let turn = with.of(reply);
+    let Some(turn) = reply.turn.steering_now() else {
+        return false;
+    };
     let mut ended = reply.message.clone();
     ended.body.insert("finish".into(), json!("steered"));
     ended
@@ -143,8 +170,15 @@ pub(super) async fn steer(
         }
     }
     request.tools.steered(&ended, &messages, attached);
-    let said = said(app, request, &ended, &messages).await;
-    add_to_request(request, room, said);
+    if request.is_fresh() {
+        // nothing of the turn's own yet: they are the branch's, after the question
+        room.branch.push(ended.clone());
+        room.branch.extend(messages.iter().cloned());
+        request.sent_again_from(app, room, request.from).await;
+    } else {
+        let said = said(app, request, &ended, &messages).await;
+        add_to_request(request, room, said);
+    }
 
     reply.turn.goes_on_in(&answer.id);
     reply.turn.emit(TurnEvent::Steer {
@@ -174,8 +208,8 @@ async fn said(
     api_messages(&told[1..], 0, request.pictures, &in_paths, &sizes).pop()
 }
 
-/// Adds what the user wrote to the request: after the round's results, or in the message that
-/// shows the model the round's pictures, when there is one.
+/// Adds what the user wrote to the request: after the round's results or what the model said, or
+/// in the message that shows the model the round's pictures, when there is one.
 fn add_to_request(request: &mut Request, room: &mut Room<'_>, said: Option<Value>) {
     let Some(said) = said else {
         return;
@@ -185,12 +219,16 @@ fn add_to_request(request: &mut Request, room: &mut Room<'_>, said: Option<Value
         .and_then(|messages| Some((messages.len() - 1, messages.last_mut()?)))
         .filter(|(_, last)| last["role"] == "user");
     match last {
-        Some((at, shown)) => {
-            let mut parts = content_parts(&shown["content"]);
-            room.rounds.said_after(at - request.start, parts.len());
-            parts.push(json!({"type": "text", "text": FROM_THE_USER}));
-            parts.extend(content_parts(&said["content"]));
-            shown["content"] = json!(parts);
+        Some((at, last)) => {
+            let mut parts = content_parts(&last["content"]);
+            if room.rounds.said_after(at - request.start, parts.len()) {
+                parts.push(json!({"type": "text", "text": FROM_THE_USER}));
+                parts.extend(content_parts(&said["content"]));
+                last["content"] = json!(parts);
+            } else if let Some(joined) = join_neighbours(vec![last.take(), said]).pop() {
+                // more of the user's own, to a reply that hadn't said anything
+                *last = joined;
+            }
         }
         None => {
             push_message(&mut request.body, said);

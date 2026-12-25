@@ -1,5 +1,5 @@
 //! The model's answer to a request of a turn's, read event by event: until its end, a failure,
-//! or the user stopping the turn.
+//! or the user stopping the turn, or steering it at once.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -9,7 +9,7 @@ use futures_util::StreamExt;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use super::{Phase, Turn};
+use super::{Phase, Signal, Turn};
 use crate::App;
 use crate::chat::{self, ChatEvent, ChatStream, Load, Own};
 use crate::responses::SseLines;
@@ -21,7 +21,42 @@ const END_WAIT: Duration = Duration::from_secs(2);
 pub(super) enum Stopped {
     /// the user stopped it
     ByUser,
+    /// the user sent a message now, which the turn takes up at once (steer.rs)
+    ToSteer,
     Failed(String),
+}
+
+/// What ends a turn's work before it is done: the user stopping the turn, or, for the work that
+/// gives way to that ([`Stop::or_steered`]), sending a message now to steer it.
+pub(super) struct Stop {
+    signal: watch::Receiver<Signal>,
+    steered: bool,
+}
+
+impl Stop {
+    pub(super) fn new(signal: watch::Receiver<Signal>) -> Self {
+        Stop {
+            signal,
+            steered: false,
+        }
+    }
+
+    /// For work that a message sent now ends too.
+    pub(super) fn or_steered(&self) -> Self {
+        Stop {
+            signal: self.signal.clone(),
+            steered: true,
+        }
+    }
+
+    /// Why the work must end, if it must.
+    pub(super) fn asked(&self) -> Option<Stopped> {
+        match *self.signal.borrow() {
+            Signal::Stop => Some(Stopped::ByUser),
+            Signal::Steer if self.steered => Some(Stopped::ToSteer),
+            Signal::Steer | Signal::GoOn => None,
+        }
+    }
 }
 
 /// What a reply says next.
@@ -46,11 +81,11 @@ impl Answer {
         app: &Arc<App>,
         body: &Value,
         own: Own,
-        stop: &mut watch::Receiver<bool>,
+        stop: &mut Stop,
     ) -> Result<Self, Stopped> {
         let events = tokio::select! {
             events = chat::ask(app, body, own) => events.map_err(Stopped::Failed)?,
-            _ = stopped(stop) => return Err(Stopped::ByUser),
+            why = stopped(stop) => return Err(why),
         };
         Ok(Answer {
             events,
@@ -61,10 +96,7 @@ impl Answer {
 
     /// What the reply says next; none at its end. A reply that fails, or that the user stops,
     /// ends there.
-    pub(super) async fn next(
-        &mut self,
-        stop: &mut watch::Receiver<bool>,
-    ) -> Result<Option<Said>, Stopped> {
+    pub(super) async fn next(&mut self, stop: &mut Stop) -> Result<Option<Said>, Stopped> {
         loop {
             while let Some(data) = self.ready.pop_front() {
                 if data == b"[DONE]" {
@@ -85,7 +117,7 @@ impl Answer {
             }
             let event = tokio::select! {
                 event = self.events.next() => event,
-                _ = stopped(stop) => return Err(Stopped::ByUser),
+                why = stopped(stop) => return Err(why),
             };
             match event {
                 None => return Ok(None),
@@ -104,7 +136,7 @@ pub(super) async fn answer_text(
     body: &Value,
     aside: bool,
     phases: Option<(&Turn, Phase)>,
-    stop: &mut watch::Receiver<bool>,
+    stop: &mut Stop,
 ) -> Result<String, Stopped> {
     let own = Own { aside, split: None };
     let mut answer = Answer::to(app, body, own, stop).await?;
@@ -127,9 +159,14 @@ pub(super) async fn answer_text(
     Ok(text)
 }
 
-/// Settles when the user stops the turn.
-pub(super) async fn stopped(stop: &mut watch::Receiver<bool>) {
-    if stop.wait_for(|&stopped| stopped).await.is_err() {
-        std::future::pending::<()>().await;
+/// Settles when the user ends the work: answers why.
+pub(super) async fn stopped(stop: &mut Stop) -> Stopped {
+    loop {
+        if let Some(why) = stop.asked() {
+            return why;
+        }
+        if stop.signal.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
     }
 }

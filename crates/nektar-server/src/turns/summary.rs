@@ -4,9 +4,8 @@
 use std::sync::Arc;
 
 use serde_json::json;
-use tokio::sync::watch;
 
-use super::answer::{Stopped, answer_text};
+use super::answer::{Stop, Stopped, answer_text};
 use super::context::{guess_messages, guess_tokens};
 use super::request::{
     InPaths, Sizes, api_messages, field_text, sent_again, sent_from, system_text,
@@ -51,7 +50,7 @@ pub async fn summary_turn(
     keep: bool,
     summarize: Summarize,
 ) {
-    let mut stop = turn.stop.subscribe();
+    let mut stop = turn.stopping();
     let size = summarize.size.unwrap_or(SOME_CONTEXT);
     match write_summary(&app, &turn, &mut stop, &branch, cut, &summarize, size).await {
         Ok(summary) => {
@@ -60,7 +59,7 @@ pub async fn summary_turn(
             }
             turn.finish(End::summary(&summary));
         }
-        Err(Stopped::ByUser) => turn.finish(End::stopped()),
+        Err(Stopped::ByUser | Stopped::ToSteer) => turn.finish(End::stopped()),
         Err(Stopped::Failed(why)) => turn.finish(End::failed(&why)),
     }
 }
@@ -71,7 +70,7 @@ pub async fn summary_turn(
 pub(super) async fn write_summary(
     app: &Arc<App>,
     turn: &Turn,
-    stop: &mut watch::Receiver<bool>,
+    stop: &mut Stop,
     branch: &[Message],
     cut: usize,
     summarize: &Summarize,
@@ -85,7 +84,7 @@ pub(super) async fn write_summary(
 async fn summarized(
     app: &Arc<App>,
     turn: &Turn,
-    stop: &mut watch::Receiver<bool>,
+    stop: &mut Stop,
     branch: &[Message],
     cut: usize,
     summarize: &Summarize,

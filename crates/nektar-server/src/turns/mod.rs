@@ -38,7 +38,7 @@ mod title;
 pub(crate) mod tools;
 
 use std::convert::Infallible;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -55,13 +55,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
+use answer::Stop;
+
 use crate::App;
 use crate::json::reply;
 use crate::reasoning::{Effort, chat_level};
-use crate::store::{Conversation, Error, Message, Prompt, Role, Skill, Store, now_ms};
+use crate::store::{Conversation, Error, Message, Prompt, Role, Skill, Steering, Store, now_ms};
 use crate::store_routes::{check_page, failure};
 pub use events::{End, Phase, TurnEvent};
 use slots::Slots;
+use steer::SteeredWith;
 
 /// How long a finished turn's events are kept for a page to catch up with.
 const KEPT_FOR: Duration = Duration::from_secs(10 * 60);
@@ -109,7 +112,23 @@ pub struct Turn {
     preview: Mutex<(u64, Option<String>)>,
     /// the number of events so far, for those following them
     changed: watch::Sender<usize>,
-    stop: watch::Sender<bool>,
+    /// what the user asked of it
+    signal: watch::Sender<Signal>,
+    /// what it is written with, for a turn that writes a reply: what a message that steers it
+    /// must share
+    with: OnceLock<SteeredWith>,
+    /// held while a message is sent now to steer the turn, and while the turn takes one up: a
+    /// signal to steer always comes with a message to take
+    steering: tokio::sync::Mutex<()>,
+}
+
+/// What the user asked of a running turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Signal {
+    GoOn,
+    /// take up what the user sent now, leaving what is being done
+    Steer,
+    Stop,
 }
 
 #[derive(Default)]
@@ -134,7 +153,9 @@ impl Turn {
             phase: Mutex::default(),
             preview: Mutex::default(),
             changed: watch::Sender::new(0),
-            stop: watch::Sender::new(false),
+            signal: watch::Sender::new(Signal::GoOn),
+            with: OnceLock::new(),
+            steering: tokio::sync::Mutex::default(),
         }
     }
 
@@ -220,7 +241,45 @@ impl Turn {
 
     /// Stops the turn, or the naming that follows it.
     fn stop(&self) {
-        self.stop.send_replace(true);
+        self.signal.send_replace(Signal::Stop);
+    }
+
+    /// The reply the turn writes now, and what a message that steers it must share; none for a
+    /// turn that writes no reply.
+    fn steering_now(&self) -> Option<Steering> {
+        let with = self.with.get()?;
+        Some(Steering {
+            conversation: self.conversation.clone(),
+            reply: self.reply(),
+            model: with.model.clone(),
+            web: with.web,
+        })
+    }
+
+    /// Has the turn leave what it is doing, to take up the message the user sent now.
+    fn steer_now(&self) {
+        self.turn_signal(Signal::GoOn, Signal::Steer);
+    }
+
+    /// The turn has seen to what [`Turn::steer_now`] asked.
+    fn steered(&self) {
+        self.turn_signal(Signal::Steer, Signal::GoOn);
+    }
+
+    /// Changes the signal to `to` if it is `from`: a turn that was stopped stays so.
+    fn turn_signal(&self, from: Signal, to: Signal) {
+        self.signal.send_if_modified(|signal| {
+            let is = *signal == from;
+            if is {
+                *signal = to;
+            }
+            is
+        });
+    }
+
+    /// What tells the turn's work that the user stopped it.
+    fn stopping(&self) -> Stop {
+        Stop::new(self.signal.subscribe())
     }
 
     /// The events after the first `seen`, and whether the turn has ended.

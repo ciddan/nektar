@@ -236,7 +236,8 @@ export async function unqueue(q: QueuedMsg, edit: boolean) {
   }))
 }
 
-/** Sends a queued message now: the reply being written stops, and its queue waits. */
+/** Sends a queued message now: the reply being written takes it up at once, leaving what it is
+ * doing; one it can't take stops the reply, whose queue then waits. */
 export async function sendNow(q: QueuedMsg) {
   q.ahead = true
   await sendQueued(q.id).catch(() => {})

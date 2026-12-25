@@ -26,7 +26,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use tokio::sync::watch;
 
 use self::code::Coding;
 pub use self::code::{Attached, CodeLimits, Sandboxed};
@@ -45,7 +44,7 @@ use self::repo::CLONES;
 use self::view::Viewed;
 pub use self::view::{VIEW_TOOL, earlier_views, view_exchange};
 use self::web::WEB_ROUNDS;
-use super::answer::{Stopped, stopped};
+use super::answer::{Stop, Stopped, stopped};
 use super::reply::Reply;
 use super::request::{
     CLONE_TOOL, DOWNLOAD_TOOL, IMAGE_TOOL, INSTALL_TOOL, InPaths, LORAS_TOOL, MAP_TOOL, NODES_TOOL,
@@ -554,13 +553,13 @@ impl Tools {
     }
 
     /// Answers a call of the model's: what it is given back. A tool that takes its time ends
-    /// when the user stops the turn.
+    /// when the user stops the turn, or steers it at once.
     pub(super) async fn call(
         &mut self,
         app: &Arc<App>,
         call: &Call,
         reply: &mut Reply,
-        stop: &mut watch::Receiver<bool>,
+        stop: &mut Stop,
     ) -> Result<String, Stopped> {
         let nodes = self.nodes();
         // what the answer can still use: a next step names search or open only while a round of
@@ -601,7 +600,7 @@ impl Tools {
                 let documents = self.documents.as_ref();
                 tokio::select! {
                     answer = loras::find_loras(app, call, loaded, base, documents) => Ok(answer),
-                    _ = stopped(stop) => Err(Stopped::ByUser),
+                    why = stopped(stop) => Err(why),
                 }
             }
             (FIND_TOOL | READ_TOOL, _, _) if self.documents.is_some() => {
@@ -613,7 +612,7 @@ impl Tools {
             (NODES_TOOL, _, Some(base)) if nodes => {
                 tokio::select! {
                     answer = nodes::comfy_nodes(app, call, base) => Ok(answer),
-                    _ = stopped(stop) => Err(Stopped::ByUser),
+                    why = stopped(stop) => Err(why),
                 }
             }
             (SKILL_FILE_TOOL, _, _) if self.files => {
@@ -623,35 +622,35 @@ impl Tools {
                 reply.phase(Phase::Running);
                 let pictures = base.map(|_| &mut images.in_chat);
                 let ran = tokio::select! {
-                    result = code::run_code(app, call, reply, coding, loaded, pictures) => Some(result),
-                    _ = stopped(stop) => None,
+                    result = code::run_code(app, call, reply, coding, loaded, pictures) => Ok(result),
+                    why = stopped(stop) => Err(why),
                 };
-                ran.ok_or_else(|| stop_step(reply, &["run"]))
+                ran.map_err(|why| stop_step(reply, &["run"], why))
             }
             (CLONE_TOOL, Some(coding), _) => {
                 reply.phase(Phase::Cloning);
                 let cloned = tokio::select! {
-                    result = repo::clone_repo(app, call, reply, coding, offered) => Some(result),
-                    _ = stopped(stop) => None,
+                    result = repo::clone_repo(app, call, reply, coding, offered) => Ok(result),
+                    why = stopped(stop) => Err(why),
                 };
-                cloned.ok_or_else(|| stop_step(reply, &["clone"]))
+                cloned.map_err(|why| stop_step(reply, &["clone"], why))
             }
             (INSTALL_TOOL, Some(coding), _) => {
                 reply.phase(Phase::Installing);
                 let installed = tokio::select! {
-                    result = install::install_packages(app, call, reply, coding, loaded, offered) => Some(result),
-                    _ = stopped(stop) => None,
+                    result = install::install_packages(app, call, reply, coding, loaded, offered) => Ok(result),
+                    why = stopped(stop) => Err(why),
                 };
-                installed.ok_or_else(|| stop_step(reply, &["install"]))
+                installed.map_err(|why| stop_step(reply, &["install"], why))
             }
             (DOWNLOAD_TOOL, Some(coding), base) => {
                 reply.phase(Phase::Downloading);
                 let pictures = base.map(|_| &mut images.in_chat);
                 let downloaded = tokio::select! {
-                    result = download::download_file(app, call, reply, coding, pictures, offered) => Some(result),
-                    _ = stopped(stop) => None,
+                    result = download::download_file(app, call, reply, coding, pictures, offered) => Ok(result),
+                    why = stopped(stop) => Err(why),
                 };
-                downloaded.ok_or_else(|| stop_step(reply, &["download"]))
+                downloaded.map_err(|why| stop_step(reply, &["download"], why))
             }
             (VIEW_TOOL, coding, _) if coding.is_some() || self.searches_images => {
                 Ok(self.view_image(app, call, reply).await)
@@ -670,7 +669,7 @@ impl Tools {
         app: &Arc<App>,
         call: &Call,
         reply: &mut Reply,
-        stop: &mut watch::Receiver<bool>,
+        stop: &mut Stop,
         offered: Offered,
     ) -> Result<String, Stopped> {
         if self.searches >= WEB_ROUNDS {
@@ -689,11 +688,11 @@ impl Tools {
         let images = (self.image_search, next);
         reply.phase(Phase::Searching);
         let found = tokio::select! {
-            result = web::web_tool(app, call, reply, offered, left, images, &self.engines) => Some(result),
-            _ = stopped(stop) => None,
+            result = web::web_tool(app, call, reply, offered, left, images, &self.engines) => Ok(result),
+            why = stopped(stop) => Err(why),
         };
         // a search, or a page being read
-        found.ok_or_else(|| stop_step(reply, &["search", "open"]))
+        found.map_err(|why| stop_step(reply, &["search", "open"], why))
     }
 
     /// Shows the model the picture a call names, after the round: one in the sandbox, or one an
@@ -723,7 +722,7 @@ impl Tools {
         app: &Arc<App>,
         call: &Call,
         reply: &mut Reply,
-        stop: &mut watch::Receiver<bool>,
+        stop: &mut Stop,
     ) -> Result<String, Stopped> {
         if self.maps >= MAPS {
             return Ok("Map limit reached for this answer: answer with the maps shown.".to_owned());
@@ -732,10 +731,10 @@ impl Tools {
         reply.phase(Phase::Locating);
         let left = MAPS - self.maps;
         let shown = tokio::select! {
-            answer = map::show_map(app, call, reply, left) => Some(answer),
-            _ = stopped(stop) => None,
+            answer = map::show_map(app, call, reply, left) => Ok(answer),
+            why = stopped(stop) => Err(why),
         };
-        shown.ok_or_else(|| stop_step(reply, &["map"]))
+        shown.map_err(|why| stop_step(reply, &["map"], why))
     }
 
     /// The user steered the answer: `ended` is the reply so far, and `messages` what they wrote,
@@ -789,9 +788,10 @@ impl Tools {
     }
 }
 
-/// Marks the step of one of `kinds` that was going on when the user stopped the turn as
-/// stopped, so it is saved as such rather than as still going. Answers why the call ended.
-fn stop_step(reply: &mut Reply, kinds: &[&str]) -> Stopped {
+/// Marks the step of one of `kinds` that was going on when the user stopped the turn, or steered
+/// it at once, as stopped, so it is saved as such rather than as still going. Answers `why` the
+/// call ended.
+fn stop_step(reply: &mut Reply, kinds: &[&str], why: Stopped) -> Stopped {
     let mut steps = reply.field("steps");
     if let Some(step) = steps
         .iter_mut()
@@ -801,7 +801,7 @@ fn stop_step(reply: &mut Reply, kinds: &[&str]) -> Stopped {
         step["state"] = json!("stopped");
         reply.set("steps", json!(steps));
     }
-    Stopped::ByUser
+    why
 }
 
 /// The steps of a message, as it's kept.
