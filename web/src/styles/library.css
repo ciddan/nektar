@@ -221,7 +221,25 @@
   justify-content: flex-end;
 }
 @container (max-width: 730px) {
+  /* never wider than the page, however long a line in it */
   .library {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+/* a phone's width: names and descriptions wrap, since a line of them would hold little */
+@container (max-width: 480px) {
+  .library-row .menu__text :is(b, small) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .library-row .menu__text small {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+  }
+  /* a field's hint goes under its label, not squeezed beside it */
+  .library-editor .field > :is(label, span) {
+    flex-direction: column;
   }
 }

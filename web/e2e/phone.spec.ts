@@ -106,6 +106,39 @@ test.describe('at a phone width', () => {
     await expect(rail).toBeHidden()
   })
 
+  test('the libraries fit the page, and their long descriptions wrap', async ({ page, app }) => {
+    const long =
+      'Upscales a picture from the chat and restores its detail, for a print or a wallpaper. '
+    await storeRequest(app, '/skills/upscale', 'PUT', {
+      name: 'Image upscale with a longer name than most',
+      description: long.repeat(3),
+      text: 'Ask for the size first.',
+      updated: 1,
+    })
+    await storeRequest(app, '/prompts/upscale', 'PUT', {
+      name: 'Image upscale with a longer name than most',
+      text: long.repeat(3),
+      updated: 1,
+    })
+    for (const [view, name] of [
+      ['skills', 'Skills'],
+      ['prompts', 'System prompts'],
+    ]) {
+      await page.goto(app + '#' + view)
+      const list = page.getByRole('region', { name, exact: true })
+      const row = list.locator('.library-row', { hasText: 'Image upscale' })
+      await expect(row).toBeVisible()
+      const body = page.locator('.page__body')
+      const [shown, content] = await body.evaluate((b) => [b.clientWidth, b.scrollWidth])
+      expect(content, view).toBe(shown)
+      // more than one line of the description, and the row's buttons within reach
+      const description = (await row.locator('small').boundingBox())!
+      expect(description.height, view).toBeGreaterThan(24)
+      const remove = (await row.getByTitle('Delete').boundingBox())!
+      expect(remove.x + remove.width, view).toBeLessThanOrEqual(PHONE.width)
+    }
+  })
+
   test('a wide table scrolls in its frame, not the page', async ({ page, app }) => {
     const row =
       '| Ottawa Senators | 33 | 21 | 9 | 3 | 45 | Thu Dec 10 vs Vegas, 7:00 PM | Tim Stützle |'
