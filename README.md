@@ -72,6 +72,10 @@ API client, or a phone on your tailnet.
 - **Replies that outlast the page**: the server writes each reply, so it carries on when the
   window closes or the phone sleeps. A reply whose model goes round in circles, thinking or
   writing the same lines six times in a row, is stopped and says so.
+- **Steering a reply**: write while the model works, and Enter has it read the message at its
+  next step, between two tool calls, with all it has done so far. Ctrl+Enter (⌘Enter on a Mac)
+  sends the message after the reply instead. Each waiting message says which it does and can be
+  changed; its Send button has the model leave what it is doing and read it at once.
 - **Long conversations**: a meter shows how much of the model's context the conversation fills.
   Before a turn that would fill more than 70% of it, the model summarizes the older messages
   and is sent the summary in their place; the messages stay on screen. Between the rounds of a

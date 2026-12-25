@@ -68,7 +68,7 @@ What Nektar does in a request, or starts from one, has spans under it:
 
 | Span | Attributes |
 |---|---|
-| `chat turn`: a chat's turn, which runs on after its request has answered | `nektar.chat.id`, `nektar.turn.id`, `nektar.turn.kind`, `gen_ai.request.model`, `nektar.runner`, `nektar.reasoning`, `nektar.rounds`, `nektar.finish`, `nektar.outcome` |
+| `chat turn`: a chat's turn, which runs on after its request has answered | `nektar.chat.id`, `nektar.turn.id`, `nektar.turn.kind`, `gen_ai.request.model`, `nektar.runner`, `nektar.reasoning`, `nektar.rounds`, `nektar.steers` (the times the user steered it), `nektar.skipped` (the tool calls left out for that), `nektar.finish`, `nektar.outcome` |
 | `summarize`, `make room`: the context made to fit | `nektar.messages`, `nektar.cleared` |
 | `round`: one of the turn's model rounds | `nektar.round` |
 | `execute_tool <tool>`: a tool call | `gen_ai.tool.name`, `nektar.outcome`, and for one that opens a link, `server.address` (the host only) |
@@ -84,8 +84,10 @@ What Nektar does in a request, or starts from one, has spans under it:
 | `GET`, `POST`, ...: Nektar's own call to a runner, ComfyUI, Hugging Face, a search engine or a page | `server.address` (the host only), `http.response.status_code` |
 
 A message sent from the chat's queue runs after the request that queued it has answered: its
-turn begins a trace of its own, linked to that request's span. So does a spoken reply's
-`speech session`, linked to the span of the chat request or turn whose reply it reads.
+turn begins a trace of its own, linked to that request's span. One that steers the reply being
+written has no turn of its own: that reply's `chat turn` is linked to the request's span. A
+spoken reply's `speech session` begins a trace of its own too, linked to the span of the chat
+request or turn whose reply it reads.
 
 Nektar's calls to addresses on this machine or its network (loopback, private and Tailscale
 addresses, `localhost`) carry a `traceparent` header, so a runner that traces joins the trace.
@@ -107,7 +109,7 @@ No metric is labelled by an id: chats, turns and runs are named in traces and lo
 | `nektar.turn.time_to_first_token` | histogram, s | `gen_ai.request.model`, `nektar.runner` |
 | `nektar.turn.tokens_per_second` | histogram, tokens/s | `gen_ai.request.model`, `nektar.runner` |
 | `nektar.tokens` | counter, tokens | `gen_ai.request.model`, `nektar.runner`, `gen_ai.token.type` (`input`, `output`) |
-| `nektar.tool.duration` | histogram, s | `gen_ai.tool.name`, `nektar.outcome` (`ok`, `stopped`, `failed`) |
+| `nektar.tool.duration` | histogram, s | `gen_ai.tool.name`, `nektar.outcome` (`ok`, `stopped`, `steered`, `failed`) |
 | `nektar.model.load.duration` | histogram, s | `gen_ai.request.model`, `nektar.runner`, `nektar.reason` |
 | `nektar.model.loaded` | gauge, 1 or 0 | `gen_ai.request.model`, `nektar.runner` |
 | `nektar.gpu.handover.wait` | histogram, s | |
