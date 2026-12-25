@@ -196,6 +196,8 @@
     gap: 4px 10px;
     padding: 10px 14px;
     cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
     font-size: 13px;
     color: var(--ink-muted);
   }
@@ -353,6 +355,8 @@
   }
   .now-said {
     flex: none;
+    user-select: none;
+    -webkit-user-select: none;
     white-space: nowrap;
   }
   .work__now code {

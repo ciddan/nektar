@@ -43,6 +43,8 @@
     align-items: center;
     gap: 6px;
     cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
   }
   .thought > summary::-webkit-details-marker {
     display: none;

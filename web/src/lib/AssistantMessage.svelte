@@ -374,6 +374,8 @@
     gap: 8px;
     padding: 9px 0;
     cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
     list-style: none;
     color: var(--ink-muted);
     font-weight: 600;

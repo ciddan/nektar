@@ -166,6 +166,8 @@
     gap: 8px;
     padding: 9px 13px;
     cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
     font-size: 13px;
     color: var(--ink-muted);
   }
