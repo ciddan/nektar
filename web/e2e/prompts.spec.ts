@@ -44,9 +44,17 @@ test('the new-chat selectors have room side by side and when stacked', async ({ 
   await page.setViewportSize({ width: 400, height: 780 })
   // at a phone's width the rail leaves the page, which slides over to the edge
   await expect.poll(async () => (await page.locator('main.main').boundingBox())!.x).toBe(0)
-  const narrowModel = (await model.boundingBox())!
-  const narrowPrompt = (await picker(page).boundingBox())!
-  const stage = (await page.locator('.stage').boundingBox())!
+  // measured at once: just resized, the page may still lay itself out between two measurements
+  const [narrowModel, narrowPrompt, stage] = await model.evaluate(
+    (model, prompt) => {
+      const box = (element: Element) => {
+        const { x, y, width, height } = element.getBoundingClientRect()
+        return { x, y, width, height }
+      }
+      return [box(model), box(prompt!), box(model.closest('.stage')!)] as const
+    },
+    await picker(page).elementHandle(),
+  )
   expect(narrowModel.x).toBe(narrowPrompt.x)
   expect(narrowModel.width).toBe(narrowPrompt.width)
   expect(narrowPrompt.y - (narrowModel.y + narrowModel.height)).toBeGreaterThanOrEqual(12)

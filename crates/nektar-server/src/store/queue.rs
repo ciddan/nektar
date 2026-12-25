@@ -101,7 +101,8 @@ pub struct Steered {
 }
 
 const COLUMNS: &str = "id, conversation_id, after_id, created, held, ahead, body, edits_id, steer";
-const ORDER: &str = "ORDER BY ahead DESC, created, id";
+/// Oldest first, by `rowid` those queued in the same millisecond: it grows with each.
+const ORDER: &str = "ORDER BY ahead DESC, created, rowid";
 
 fn queued(row: &Row<'_>) -> rusqlite::Result<(Queued, String)> {
     let ahead: i64 = row.get(5)?;
@@ -663,6 +664,21 @@ mod tests {
         assert_eq!(listed, std::slice::from_ref(&saved));
         assert_eq!(store.conversations(None).unwrap()[0].queued, 1);
         assert_eq!(store.next_queued().unwrap(), Some(saved));
+    }
+
+    #[test]
+    fn messages_queued_in_the_same_millisecond_go_in_the_order_they_came() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        answered(&store, "a");
+        // ids that sort otherwise
+        for id in ["n3", "n1", "n2"] {
+            store.enqueue(&chat("a"), item(id, Some("r"), id)).unwrap();
+        }
+        let db = store.connect().unwrap();
+        db.execute("UPDATE queued SET created = 1", []).unwrap();
+        assert_eq!(ids(&store.queued("a").unwrap()), ["n3", "n1", "n2"]);
+        assert_eq!(store.next_queued().unwrap().unwrap().id, "n3");
     }
 
     #[test]

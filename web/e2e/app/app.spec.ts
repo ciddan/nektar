@@ -80,9 +80,9 @@ test('documents and pictures are read in the window', async ({ app, flm }, testI
   expect(flm.last.messages.at(-1)?.content).toEqual([
     {
       type: 'text',
-      // the picture is named for the model, by a label made of its hash
+      // the picture is named for the model, by a label made of its hash, and its size
       text: expect.stringMatching(
-        /^Attached document "report\.pdf" \(1 page\):\n\n\[Page 1\]\nThe NPU reads this page aloud\.\n\n---\n\nWhat is it\?\n\n\(Attached: picture [0-9a-f]{6}\.\)$/,
+        /^Attached document "report\.pdf" \(1 page\):\n\n\[Page 1\]\nThe NPU reads this page aloud\.\n\n---\n\nWhat is it\?\n\n\(Attached: picture [0-9a-f]{6} \(4×4\)\.\)$/,
       ),
     },
     { type: 'image_url', image_url: { url: expect.stringMatching(/^data:image\/jpeg;base64,/) } },
@@ -269,7 +269,11 @@ test('misspelt words in the composer are underlined', async ({ app }) => {
     )
   const box = await app.session.find('textarea[placeholder="Write a message..."]')
   await box.type('Thsi sentense has misspelt wrods in it ')
-  await expect.poll(redOverComposer).toBeGreaterThan(10)
+  await expect
+    .poll(redOverComposer, {
+      message: 'WebKitGTK needs hunspell and an English dictionary installed',
+    })
+    .toBeGreaterThan(10)
   // the same words, unchecked, have none
   await app.session.run('arguments[0].spellcheck = false', box.ref)
   await expect.poll(redOverComposer).toBe(0)
@@ -328,7 +332,7 @@ test.describe('without flm serve running', () => {
   test.use({ appStartsFlm: true })
 
   test('the app starts flm serve, and stops it on quitting', async ({ app }) => {
-    await app.session.goto(`${app.url}/#settings`)
+    await app.session.goto(`${app.url}/#settings/flm-serve`)
     await expect
       .poll(() => app.session.text('#flm-serve .status'))
       .toBe('Running, started by Nektar')
@@ -340,12 +344,12 @@ test.describe('without flm serve running', () => {
 })
 
 test('the app starts llama-server, and stops it on quitting', async ({ app }) => {
-  await app.session.goto(`${app.url}/#settings`)
+  await app.session.goto(`${app.url}/#settings/llama-serve`)
   await expect
     .poll(() => app.session.text('#llama-serve .status'))
     .toBe('Running, started by Nektar')
   const status = await app.session.run<{ url: string }>(
-    "return fetch('/llama/serve').then((r) => r.json())",
+    "return fetch('/llama/serve', { headers: { 'X-Nektar-UI': '1' } }).then((r) => r.json())",
   )
   expect(await answers(status.url)).toBe(true)
   process.kill(appProcess(app), 'SIGTERM')
@@ -379,7 +383,7 @@ test('Settings open the window on a server elsewhere, once it answers', async ({
   const settingsFile = join(app.env.XDG_CONFIG_HOME!, 'io.github.ciddan.nektar', 'app.json')
   const firstApp = appProcess(app)
   try {
-    await app.session.goto(`${app.url}/#settings`)
+    await app.session.goto(`${app.url}/#settings/general`)
     await expect
       .poll(() => app.session.text('#remote-server + .field .sub'))
       .toContain("This window shows this computer's Nektar")
