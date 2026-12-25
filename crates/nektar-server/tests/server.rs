@@ -10544,6 +10544,20 @@ async fn a_message_steers_the_reply_between_its_tool_calls_and_the_rest_are_left
 }
 
 #[tokio::test]
+async fn a_conversation_whose_first_reply_was_steered_is_still_named() {
+    let (nektar, pages) = steerable().await;
+    nektar.flm.call_tools(&[open_page("a")]);
+    let turn = start_steerable(&nektar, "q1", None, "r1").await;
+    pages.asked_for(1).await;
+    steer_with(&nektar, "n1", "r1", json!({})).await;
+    pages.let_go.add_permits(1);
+    let events = followed(&nektar, &turn).await;
+    assert_eq!(steers_of(&events).len(), 1);
+    let title = events.iter().find(|e| e["type"] == "title");
+    assert_eq!(title.expect("a title")["title"], "Hello there!");
+}
+
+#[tokio::test]
 async fn a_message_written_as_the_model_calls_its_tools_leaves_them_all_out() {
     let (nektar, pages) = steerable().await;
     nektar.flm.set_delay(Duration::from_millis(300));

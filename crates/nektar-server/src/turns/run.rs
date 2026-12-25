@@ -168,6 +168,7 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
             prompt: &summarize.prompt,
             question: &branch[0],
             reply: &reply.message,
+            exchange: 2 + reply.added,
         };
         let title = title::name_conversation(&app, &mut stop, named).await;
         if let Some(title) = title.as_deref() {

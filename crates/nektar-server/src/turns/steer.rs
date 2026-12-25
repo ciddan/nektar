@@ -152,7 +152,7 @@ pub(super) async fn steer(
         messages: &messages,
         reply: &answer,
     });
-    reply.goes_on_as(answer);
+    reply.goes_on_as(answer, i64::try_from(messages.len()).unwrap_or(0));
     *written = Written::starting_now();
     queue::count_queued(app).await;
     true

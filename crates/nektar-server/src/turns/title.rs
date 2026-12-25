@@ -24,6 +24,8 @@ pub(super) struct Naming<'a> {
     pub(super) prompt: &'a str,
     pub(super) question: &'a Message,
     pub(super) reply: &'a Message,
+    /// how many messages the exchange has: more than the two when the user steered the reply
+    pub(super) exchange: i64,
 }
 
 /// Has the model name a conversation from its first exchange, unless it has been renamed or has
@@ -41,6 +43,7 @@ pub(super) async fn name_conversation(
         prompt,
         question,
         reply,
+        exchange,
     } = naming;
     let id = conversation.to_owned();
     let (count, named) = app
@@ -51,7 +54,7 @@ pub(super) async fn name_conversation(
         })
         .await
         .ok()?;
-    if count != 2 || named != given {
+    if count != exchange || named != given {
         return None;
     }
     let messages = vec![

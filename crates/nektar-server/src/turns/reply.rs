@@ -23,6 +23,8 @@ pub(super) struct Reply {
     pub(super) saved: Instant,
     /// the speech session the reply's text is read into, when it's read aloud
     pub(super) speech: Option<crate::speech::Feed>,
+    /// how many messages the user steering the turn added: theirs, and the replies after them
+    pub(super) added: i64,
 }
 
 impl Reply {
@@ -41,13 +43,15 @@ impl Reply {
             message,
             saved: Instant::now(),
             speech,
+            added: 0,
         }
     }
 
-    /// The turn goes on in another reply, saved already: the user steered this one, which is
-    /// saved as it ended. What is read aloud goes on.
-    pub(super) fn goes_on_as(&mut self, message: Message) {
+    /// The turn goes on in another reply, saved already: the user steered this one with `said`
+    /// messages, and it is saved as it ended. What is read aloud goes on.
+    pub(super) fn goes_on_as(&mut self, message: Message, said: i64) {
         self.message = message;
+        self.added += said + 1;
         self.saved = Instant::now();
     }
 
