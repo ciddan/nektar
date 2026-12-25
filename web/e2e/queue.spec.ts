@@ -463,6 +463,41 @@ test.describe('a reply that runs code', () => {
     await expect(page.locator('.msg-asst').first()).toContainText('Python')
   })
 
+  test('a queued message shows right under a short reply, and the thread stays still', async ({
+    page,
+    app,
+    flm,
+  }) => {
+    await runsCode(page, app, flm)
+    /** where the thread is, and the newest queued message under the reply's steps */
+    const places = () =>
+      page.locator('.stage').evaluate((stage) => {
+        const at = (selector: string) =>
+          [...stage.querySelectorAll(selector)].at(-1)?.getBoundingClientRect()
+        const box = stage.getBoundingClientRect()
+        const [reply, message] = [at('.msg-asst'), at('.queued__turn')]
+        return {
+          top: stage.scrollTop,
+          height: stage.scrollHeight,
+          under: message && reply ? message.top - reply.bottom : null,
+          inSight: message ? message.top >= box.top && message.bottom <= box.bottom : null,
+        }
+      })
+    const before = await places()
+    await send(page, 'Make it blue')
+    await expect(queued(page)).toContainText('At the next step')
+    const after = await places()
+    expect(after.inSight).toBe(true)
+    expect(after.under).toBeLessThan(40)
+    expect([after.top, after.height]).toEqual([before.top, before.height])
+
+    // nor does it move as the message goes
+    await queued(page).getByTitle('Remove it').click()
+    await expect(queued(page)).toHaveCount(0)
+    const gone = await places()
+    expect([gone.top, gone.height]).toEqual([before.top, before.height])
+  })
+
   test.describe('at a phone’s width', () => {
     test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true })
 

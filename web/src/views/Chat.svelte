@@ -102,6 +102,12 @@
     !m.steps?.length &&
     siblingsOf(m).length < 2
 
+  /** the newest message is a reply, and what follows it is shown in the room it keeps */
+  const endsInReply = $derived.by(() => {
+    const newest = messages.at(-1)
+    return !!newest && !newest.event && newest.role !== 'user' && !steeredAtOnce(newest)
+  })
+
   /** where a drawn message is in the thread: a reply's room under its question included */
   function placeOf(m: Msg, top: number): Placed | null {
     const found = document.getElementById('msg-' + m.id)
@@ -141,6 +147,8 @@
   // A question asked goes to the top of the thread, and its reply is written under it while the
   // thread stays still: the reader reads the reply from its start, at their own pace. The reply
   // takes at least the room left under the question, so that the question can stay at the top.
+  // What follows the reply, such as a queued message, is in that room too: right under the reply,
+  // in sight, and the thread stays still as it comes and goes.
   /** the reply that keeps room under its question, and how much */
   let room = $state<{ reply: string; px: number } | null>(null)
   /** the conversation shown, and its newest question when it was opened or last pinned */
@@ -184,10 +192,10 @@
       el.getBoundingClientRect().top - stage!.getBoundingClientRect().top + stage!.scrollTop
     // a question taller than half the page leaves its end in sight, above the reply
     const top = Math.max(0, inThread(question) - PIN_GAP, inThread(answer) - stage.clientHeight / 2)
-    // the reply reaches the page's bottom by itself, whatever comes and goes after it
+    // the reply's room reaches the page's bottom, whatever comes and goes in it
     const below = parseFloat(getComputedStyle(answer.parentElement).paddingBottom)
     const px = top + stage.clientHeight - inThread(answer) - below
-    if (px > answer.offsetHeight) room = { reply, px }
+    if (px > 0) room = { reply, px }
     await tick()
     thread.scrollTo(top)
   }
@@ -210,6 +218,18 @@
 </script>
 
 <svelte:window onkeydown={stopOnEscape} />
+
+<!-- what follows the newest message, shown with it when it is drawn -->
+{#snippet following()}
+  <QueuedMessages />
+  {#if answeringHere() && !chat.replying}
+    <p class="status-line" role="status">
+      <span class="dots"><i></i><i></i><i></i></span>Summarizing the earlier messages
+    </p>
+  {:else if chat.compactFailed?.conv === store.cur?.id}
+    <p class="notice" role="alert">Couldn't summarize the earlier messages: {chat.compactFailed?.message}</p>
+  {/if}
+{/snippet}
 
 <!-- the thread, with the find bar over it -->
 <div class="thread-box">
@@ -262,20 +282,11 @@
               siblings={siblingsOf(m)}
               onfork={() => forkDialog?.open(m)}
             />
+            {#if i === messages.length - 1}{@render following()}{/if}
           </div>
         {/if}
       {/each}
-      <!-- what follows the newest message, shown with it when it is drawn -->
-      {#if atEnd}
-        <QueuedMessages />
-        {#if answeringHere() && !chat.replying}
-          <p class="status-line" role="status">
-            <span class="dots"><i></i><i></i><i></i></span>Summarizing the earlier messages
-          </p>
-        {:else if chat.compactFailed?.conv === store.cur?.id}
-          <p class="notice" role="alert">Couldn't summarize the earlier messages: {chat.compactFailed?.message}</p>
-        {/if}
-      {/if}
+      {#if atEnd && !endsInReply}{@render following()}{/if}
     </div>
   </div>
 </div>
@@ -373,19 +384,22 @@
     }
   }
 
+  .thread,
+  .reply {
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+  }
   .thread {
     max-width: 820px;
     min-width: 0;
     margin: 0 auto;
     padding: 18px 28px 40px;
-    display: flex;
-    flex-direction: column;
-    gap: 22px;
   }
   :global(.app:not([data-chat='on'])) .thread {
     display: none;
   }
-  /* a reply, in the room it keeps under its question */
+  /* a reply, in the room it keeps under its question, and what follows the newest */
   .reply {
     min-width: 0;
   }
