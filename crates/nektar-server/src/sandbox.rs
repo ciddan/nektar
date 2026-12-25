@@ -1638,6 +1638,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::commands::testing::script;
 
     /// A sandbox run by the stand-in podman (tests/fake-podman), with its state in a folder of
     /// its own.
@@ -1660,16 +1661,14 @@ mod tests {
             let state = dir.path().join(state);
             fs::create_dir_all(&state).unwrap();
             let podman = dir.path().join("podman.sh");
-            fs::write(
+            script(
                 &podman,
-                format!(
+                &format!(
                     "#!/bin/sh\nFAKE_PODMAN_DIR='{}' exec '{}' \"$@\"\n",
                     state.display(),
                     fake.display()
                 ),
-            )
-            .unwrap();
-            make_runnable(&podman);
+            );
             let sandbox = Sandbox::new(Some(podman), dir.path().join("sandbox"));
             Fake {
                 dir,
@@ -1750,11 +1749,6 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(done(), "not done in 5 seconds");
-    }
-
-    fn make_runnable(path: &Path) {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[tokio::test]

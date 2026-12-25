@@ -846,7 +846,8 @@ mod tests {
         assert_eq!(open.len(), MAX_TUNNELS - 1, "the others stay open");
     }
 
-    #[tokio::test]
+    // (more than one thread: the test waits on sockets that the proxy's tasks write to)
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_container_is_handed_a_tunnel_to_a_registry_and_a_refusal_for_any_other() {
         let registry = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = registry.local_addr().unwrap().port();
@@ -861,14 +862,18 @@ mod tests {
             tokio::task::spawn_blocking(move || {
                 let mut tunnel = ask(&theirs);
                 tunnel.write_all(head.as_bytes()).unwrap();
-                // TLS to an address names no server
-                tunnel.write_all(&client_hello(None, false)).unwrap();
                 tunnel
                     .set_read_timeout(Some(Duration::from_secs(5)))
                     .unwrap();
                 let mut answer = vec![0u8; 256];
                 let n = tunnel.read(&mut answer).unwrap_or(0);
-                String::from_utf8_lossy(&answer[..n]).into_owned()
+                let answer = String::from_utf8_lossy(&answer[..n]).into_owned();
+                // only once it is let through: a refused tunnel is closed. TLS to an address
+                // names no server
+                if answer.starts_with("HTTP/1.1 200") {
+                    tunnel.write_all(&client_hello(None, false)).unwrap();
+                }
+                answer
             })
         };
         let through = talk(format!("CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n"))

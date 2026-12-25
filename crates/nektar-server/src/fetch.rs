@@ -692,6 +692,7 @@ pub(crate) mod tests {
     use std::io::BufRead;
 
     use super::*;
+    use crate::commands::testing::script;
 
     /// Room for a set of `set` bytes, with a cache of 20 GB.
     fn room(set: u64) -> Room {
@@ -788,17 +789,14 @@ pub(crate) mod tests {
             let state = dir.path().join("podman");
             fs::create_dir(&state).unwrap();
             let podman = dir.path().join("podman.sh");
-            fs::write(
+            script(
                 &podman,
-                format!(
+                &format!(
                     "#!/bin/sh\nFAKE_PODMAN_DIR='{}' exec '{}' \"$@\"\n",
                     state.display(),
                     fake.display()
                 ),
-            )
-            .unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&podman, fs::Permissions::from_mode(0o755)).unwrap();
+            );
             let fetcher = Fetcher::new(
                 Some(podman),
                 "nektar-sandbox=test".into(),
@@ -1290,24 +1288,33 @@ pub(crate) mod tests {
     /// A stop stopped itself, as the reply is: the drop removes the container still.
     #[tokio::test]
     async fn a_stop_cut_short_still_removes_the_container() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let podman = dir.path().join("podman");
         let log = dir.path().join("log");
-        fs::write(
+        script(
             &podman,
-            format!("#!/bin/sh\necho \"$*\" >> '{}'\nsleep 1\n", log.display()),
-        )
-        .unwrap();
-        fs::set_permissions(&podman, fs::Permissions::from_mode(0o755)).unwrap();
+            // the first goes on until it is killed, the one after ends at once
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> '{0}'\n[ $(wc -l < '{0}') -gt 1 ] || exec sleep 60\n",
+                log.display()
+            ),
+        );
         let mut running = Running {
             podman: Some(podman),
             name: "nektar-fetch-x".into(),
             cache: dir.path().join("cache"),
             cache_most: 1,
         };
-        let cut = tokio::time::timeout(Duration::from_millis(200), running.stop()).await;
-        assert!(cut.is_err());
+        // cut short once podman has begun, however long that takes on a busy machine
+        let begun = async {
+            while !fs::read_to_string(&log).is_ok_and(|log| log.ends_with('\n')) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            () = running.stop() => panic!("the stop wasn't cut short"),
+            () = begun => {}
+        }
         drop(running);
         let removes = fs::read_to_string(&log).unwrap();
         assert_eq!(

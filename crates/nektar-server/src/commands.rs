@@ -57,14 +57,32 @@ fn runnable(path: &Path) -> bool {
         .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
+/// Programs written by tests, here and elsewhere.
+#[cfg(test)]
+pub mod testing {
+    use std::path::Path;
+    use std::process::Command;
+
+    /// Writes a script to run at `path`. It is put in place by a program of its own: a file this
+    /// process has open for writing is open in whatever another test starts at that moment too,
+    /// and until that has begun the script can't be run ("Text file busy").
+    pub fn script(path: &Path, text: &str) {
+        let written = path.with_extension("written");
+        std::fs::write(&written, text).unwrap();
+        let mut install = Command::new("install");
+        install.args(["-m", "755"]).args([&*written, path]);
+        assert!(install.status().unwrap().success());
+        std::fs::remove_file(&written).unwrap();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn program(dir: &Path, name: &str) -> PathBuf {
         let path = dir.join(name);
-        std::fs::write(&path, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        testing::script(&path, "#!/bin/sh\n");
         path
     }
 
