@@ -5523,14 +5523,7 @@ fn unzip(zip: &[u8]) -> Vec<(String, Vec<u8>)> {
 #[tokio::test]
 async fn a_skill_exports_as_a_zip_of_its_fields_and_files() {
     let nektar = nektar().await;
-    assert_eq!(
-        call(&nektar, "GET", "/store/skills/s/export", None, &[])
-            .await
-            .status,
-        403,
-        "the page's only"
-    );
-    let missing = call(&nektar, "GET", "/store/skills/none/export", None, &PAGE).await;
+    let missing = call(&nektar, "GET", "/store/skills/none/export", None, &LINK).await;
     assert_eq!(missing.status, 404);
     assert_eq!(missing.json()["error"], "Skill not found.");
 
@@ -5538,7 +5531,7 @@ async fn a_skill_exports_as_a_zip_of_its_fields_and_files() {
     let bare = json!({"name": "Image prompts", "description": "for an image generator",
                       "text": "Describe the subject,\nthen the light.", "updated": 1_797_083_131_000_i64});
     call(&nektar, "PUT", "/store/skills/bare", Some(bare), &PAGE).await;
-    let export = call(&nektar, "GET", "/store/skills/bare/export", None, &PAGE).await;
+    let export = call(&nektar, "GET", "/store/skills/bare/export", None, &LINK).await;
     assert_eq!(export.status, 200);
     assert_eq!(export.header("content-type"), Some("application/zip"));
     assert_eq!(export.header("cache-control"), Some("no-store"));
@@ -5607,7 +5600,7 @@ async fn a_skill_exports_as_a_zip_of_its_fields_and_files() {
             .status,
         204
     );
-    let export = call(&nektar, "GET", "/store/skills/files/export", None, &PAGE).await;
+    let export = call(&nektar, "GET", "/store/skills/files/export", None, &LINK).await;
     assert_eq!(
         export.header("content-disposition"),
         Some(
@@ -9395,6 +9388,200 @@ async fn an_original_of_any_type_is_kept_and_served_only_for_saving() {
         photo.header("Content-Disposition"),
         None,
         "a picture shows as one"
+    );
+}
+
+/// What a browser says of a link on the page that it follows, in place of the page's header.
+const LINK: [(&str, &str); 1] = [("Sec-Fetch-Site", "same-origin")];
+
+#[tokio::test]
+async fn a_stored_file_downloads_from_a_link_under_its_name() {
+    let nektar = nektar().await;
+    // more than is read at a time
+    let bytes: Vec<u8> = (0..200_000u32).map(|n| (n % 251) as u8).collect();
+    let headers = [PAGE[0], ("Content-Type", "image/png")];
+    let stored = call_raw(&nektar, "POST", "/store/files", Some(&bytes), &headers).await;
+    let hash = stored.json()["hash"].as_str().unwrap().to_owned();
+    let path = format!("/store/attachments/{hash}/download?name=Gr%C3%B6%C3%9Fe+%22a%22.png");
+
+    // a picture too is for saving here, not to show
+    let file = call(&nektar, "GET", &path, None, &LINK).await;
+    assert_eq!(file.status, 200);
+    assert!(file.body == bytes);
+    for (name, value) in [
+        ("content-type", "image/png"),
+        ("content-length", "200000"),
+        (
+            "content-disposition",
+            "attachment; filename=\"Gr__e _a_.png\"; \
+             filename*=UTF-8''Gr%C3%B6%C3%9Fe%20%22a%22%2Epng",
+        ),
+        ("x-content-type-options", "nosniff"),
+        ("content-security-policy", "sandbox"),
+        ("cross-origin-resource-policy", "same-origin"),
+    ] {
+        assert_eq!(file.header(name), Some(value), "{name}");
+    }
+    let unnamed = format!("/store/attachments/{hash}/download");
+    let file = call(&nektar, "GET", &unnamed, None, &LINK).await;
+    assert_eq!(file.header("content-disposition"), Some("attachment"));
+
+    for missing in ["0".repeat(64), "..%2Fnektar.db".to_owned()] {
+        let path = format!("/store/attachments/{missing}/download?name=a");
+        let reply = call(&nektar, "GET", &path, None, &LINK).await;
+        assert_eq!(reply.status, 404, "{missing}");
+        assert_eq!(reply.header("content-disposition"), None);
+    }
+}
+
+/// A link can't send the page's header: the browser's word on where it is stands in for it.
+#[tokio::test]
+async fn what_a_link_downloads_is_closed_to_other_sites() {
+    let nektar = nektar().await;
+    let paths = [
+        format!("/store/attachments/{}/download", "0".repeat(64)),
+        "/store/conversations/none/export?as=json".to_owned(),
+        "/store/skills/none/export".to_owned(),
+        "/store/document-types/none/export".to_owned(),
+    ];
+    for path in &paths {
+        for refused in [
+            &[("Sec-Fetch-Site", "cross-site")][..],
+            &[("Sec-Fetch-Site", "same-site")],
+            &[("Sec-Fetch-Site", "cross-site"), PAGE[0]],
+            &[("Host", "evil.example"), LINK[0]],
+            &[("Origin", "http://evil.example")],
+        ] {
+            let reply = call(&nektar, "GET", path, None, refused).await;
+            assert_eq!(reply.status, 403, "{path} with {refused:?}");
+        }
+        // let in, to find nothing: the page's link, the user's own try, a browser that doesn't say
+        for taken in [&LINK[..], &[("Sec-Fetch-Site", "none")], &[]] {
+            let reply = call(&nektar, "GET", path, None, taken).await;
+            assert_eq!(reply.status, 404, "{path} with {taken:?}");
+        }
+    }
+    // the rest of the store still needs the header
+    let list = call(&nektar, "GET", "/store/conversations", None, &LINK).await;
+    assert_eq!(list.status, 403);
+}
+
+#[tokio::test]
+async fn a_conversation_exports_its_shown_branch_as_markdown_and_json() {
+    let nektar = nektar().await;
+    let headers = [PAGE[0], ("Content-Type", "image/png")];
+    let stored = call_raw(
+        &nektar,
+        "POST",
+        "/store/attachments",
+        Some(b"dot"),
+        &headers,
+    )
+    .await;
+    let picture = stored.json()["hash"].as_str().unwrap().to_owned();
+    let put = async |path: &str, body: Value| {
+        let reply = call(&nektar, "PUT", path, Some(body), &PAGE).await;
+        assert_eq!(reply.status, 204, "{path}: {}", reply.text());
+    };
+    put(
+        "/store/prompts/p",
+        json!({"name": " ", "text": "Be brief.", "updated": 5}),
+    )
+    .await;
+    put("/store/settings", json!({"model": "qwen3:0.6b"})).await;
+    put(
+        "/store/conversations/c",
+        json!({"title": "Räkna: a dot!", "created": 1, "updated": 2, "promptId": "p",
+               "reasoning": "high"}),
+    )
+    .await;
+    let steps = json!([{"kind": "run", "language": "python", "code": "print(1)", "exit": 0}]);
+    for (id, message) in [
+        (
+            "q",
+            json!({"parent": null, "created": 1, "role": "user", "content": "Count.",
+                   "images": [picture],
+                   "files": [{"name": "dot.png", "hash": picture, "mime": "image/png", "size": 3}],
+                   "docs": [{"name": "a.txt", "text": "A"},
+                            {"name": "b.pdf", "pages": 2, "text": "B"}]}),
+        ),
+        (
+            "old",
+            json!({"parent": "q", "created": 2, "role": "assistant", "content": "Zero."}),
+        ),
+        (
+            "new",
+            json!({"parent": "q", "created": 3, "role": "assistant", "content": "One.",
+                   "reasoning": "I see one.", "steps": steps, "sources": [],
+                   "stats": {"out": 3}}),
+        ),
+    ] {
+        put(&format!("/store/conversations/c/messages/{id}"), message).await;
+    }
+    put(
+        "/store/conversations/c",
+        json!({"title": "Räkna: a dot!", "created": 1, "updated": 2, "promptId": "p",
+               "reasoning": "high", "leaf": "new"}),
+    )
+    .await;
+
+    let markdown = "/store/conversations/c/export?as=markdown";
+    let export = call(&nektar, "GET", markdown, None, &LINK).await;
+    assert_eq!(export.status, 200, "{}", export.text());
+    assert_eq!(
+        export.header("content-type"),
+        Some("text/markdown; charset=utf-8")
+    );
+    assert_eq!(
+        export.header("content-disposition"),
+        Some("attachment; filename=\"r_kna-a-dot.md\"; filename*=UTF-8''r%C3%A4kna%2Da%2Ddot%2Emd")
+    );
+    assert_eq!(
+        export.text(),
+        "# Räkna: a dot!\n\n**You**\n\n_Attached: a.txt_\n_Attached: b.pdf_\n\n\
+         ![Attached picture](data:image/png;base64,ZG90)\n\nCount.\n\n---\n\n\
+         **Nektar**\n\nOne.\n"
+    );
+
+    let json_file = "/store/conversations/c/export?as=json";
+    let export = call(&nektar, "GET", json_file, None, &LINK).await;
+    assert_eq!(export.header("content-type"), Some("application/json"));
+    let mut body = export.json();
+    let exported = body.as_object_mut().unwrap().remove("exported").unwrap();
+    assert!(exported.as_str().unwrap().ends_with('Z'), "{exported}");
+    assert_eq!(
+        body,
+        json!({
+            "title": "Räkna: a dot!",
+            "model": "qwen3:0.6b",
+            "systemPrompt": {"name": "Untitled prompt", "text": "Be brief."},
+            "reasoning": "high",
+            "messages": [
+                {"role": "user", "content": "Count.",
+                 "documents": [{"name": "a.txt", "text": "A"},
+                               {"name": "b.pdf", "pages": 2, "text": "B"}],
+                 "images": ["data:image/png;base64,ZG90"],
+                 "files": [{"name": "dot.png", "mime": "image/png", "size": 3}]},
+                {"role": "assistant", "content": "One.", "reasoning": "I see one.",
+                 "steps": steps},
+            ],
+        })
+    );
+
+    let other = "/store/conversations/c/export?as=pdf";
+    assert_eq!(call(&nektar, "GET", other, None, &LINK).await.status, 400);
+    // one in the bin isn't there, as for the page
+    call(
+        &nektar,
+        "POST",
+        "/store/conversations/c/bin",
+        Some(json!({})),
+        &PAGE,
+    )
+    .await;
+    assert_eq!(
+        call(&nektar, "GET", json_file, None, &LINK).await.status,
+        404
     );
 }
 

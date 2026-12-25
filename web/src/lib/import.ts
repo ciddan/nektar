@@ -1,7 +1,8 @@
-// A conversation exported as JSON (export.ts), read back in as a new conversation: its pictures
-// go to the store again, and its system prompt is the one kept here with the same text, or a new
-// one made from it, and its reasoning level comes along when it has one. A reply's steps, sources and skills come back as they were; the files named
-// on a message don't, as the export doesn't hold them.
+// A conversation exported as JSON (the server's store/conversation_export.rs), read back in as a
+// new conversation: its pictures go to the store again, and its system prompt is the one kept here
+// with the same text, or a new one made from it, and its reasoning level comes along when it has
+// one. A reply's steps, sources and skills come back as they were; the files named on a message
+// don't, as the export doesn't hold them.
 import type { Conv, Doc, Msg, Step } from './convs.svelte'
 import type { Source } from './markdown'
 import type { UsedSkill } from './skills.svelte'
@@ -19,7 +20,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const text = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
 
-/** A picture from its data URL, as export.ts writes it. */
+/** A picture from its data URL, as an export has it. */
 function pictureFrom(url: unknown): Blob {
   const match = typeof url === 'string' && /^data:([^;,]+);base64,(.*)$/s.exec(url)
   if (!match) throw new ImportError('A picture in the file isn’t one Nektar can read.')

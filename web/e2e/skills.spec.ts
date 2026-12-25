@@ -334,6 +334,7 @@ test('a skill exports as a zip file with its files', async ({ page, app }) => {
   await page.getByRole('button', { name: 'Export Image prompts' }).click()
   const saved = await download
   expect(saved.suggestedFilename()).toBe('image-prompts-skill.zip')
+  expect(saved.url()).toBe(`${app}/store/skills/image/export`)
   const entries = unzip(await readFile(await saved.path()))
   expect([...entries.keys()]).toEqual(['skill.json', 'files/negatives.txt'])
   expect(JSON.parse(entries.get('skill.json')!.toString())).toEqual({

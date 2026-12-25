@@ -1,9 +1,9 @@
 //! Saving what the page exports.
 //!
-//! The page saves a conversation, or an attached file kept as it was, by "downloading" one it
-//! made (`<a download>` and a blob). The webview needs to know where the file goes at once,
-//! before anyone could answer a dialog. So it goes to a folder of its own first. Then a save
-//! dialog asks where it belongs, and the file moves there.
+//! The page saves a conversation, an attached file kept as it was, a skill or a type's documents
+//! by a link to it on the server (`<a download>`). The webview needs to know where the file goes
+//! at once, before anyone could answer a dialog. So it goes to a folder of its own first. Then a
+//! save dialog asks where it belongs, and the file moves there.
 use nektar_server::telemetry::LOCAL;
 use std::fs;
 use std::io;

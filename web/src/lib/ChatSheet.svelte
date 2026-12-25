@@ -7,7 +7,7 @@
   import { contextUse } from './context.svelte'
   import type { Conv } from './convs.svelte'
   import { modelName } from './engine.svelte'
-  import { exportJson, exportMarkdown } from './export'
+  import { exportConversation } from './export'
   import Icon from './Icon.svelte'
   import ModelMenu from './ModelMenu.svelte'
   import PromptMenu from './PromptMenu.svelte'
@@ -40,7 +40,7 @@
     onclose()
   }
 
-  /** Writes the file; its pictures come from the server, which may fail. */
+  /** Has the server write the file, which may fail. */
   async function save(write: () => Promise<void>) {
     error = ''
     try {
@@ -113,10 +113,10 @@
 
     <h2 class="sect">Export</h2>
     <div class="exports">
-      <button class="sbtn" onclick={() => save(() => exportMarkdown(conv))}>
+      <button class="sbtn" onclick={() => save(() => exportConversation(conv, 'markdown'))}>
         <Icon name="file" size="sm" />Markdown (.md)
       </button>
-      <button class="sbtn" onclick={() => save(() => exportJson(conv, settings.model))}>
+      <button class="sbtn" onclick={() => save(() => exportConversation(conv, 'json'))}>
         <Icon name="file" size="sm" />JSON (.json)
       </button>
     </div>

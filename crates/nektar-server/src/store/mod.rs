@@ -1,6 +1,7 @@
 //! The page's SQLite store and its content-addressed picture files. The store itself is here,
 //! with its small tables (the saved prompts, the settings); opening and migrating it is in
 //! schema.rs, and each of the rest has a file: conversations.rs (with their messages),
+//! conversation_export.rs (a conversation as a Markdown or JSON file),
 //! attachments.rs (the files, and when they go), files.rs (every chat's files, and deleting
 //! one from all of them), drafts.rs, queue.rs (messages waiting to be sent), skills.rs, and
 //! skill_export.rs and skill_import.rs (a skill as a zip file, and back), documents.rs (the
@@ -14,6 +15,7 @@ mod apps;
 mod attachments;
 mod bin;
 mod builtin_skills;
+mod conversation_export;
 mod conversations;
 mod disk;
 mod document_export;
@@ -44,6 +46,7 @@ pub use self::bin::BinDays;
 /// for the page's types (page_types.rs)
 #[cfg(test)]
 pub use self::bin::BinnedChat;
+pub use self::conversation_export::ExportFormat;
 pub use self::conversations::{Conversation, Message, Role, branch};
 pub use self::disk::ChatStored;
 pub use self::documents::{

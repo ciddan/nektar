@@ -85,11 +85,11 @@ impl Store {
     }
 }
 
-/// The name to save a skill's export under: its name in lower case, runs of other characters
-/// than those `keep` takes as one dash, at most 60 characters, then `-skill.zip`.
-fn archive_name(skill: &str, keep: impl Fn(char) -> bool) -> String {
+/// A file's name made from a title: in lower case, runs of other characters than those `keep`
+/// takes as one dash, at most 60 characters. Empty when it has none to keep.
+pub(super) fn slug(title: &str, keep: impl Fn(char) -> bool) -> String {
     let mut slug = String::new();
-    for c in skill.to_lowercase().chars() {
+    for c in title.to_lowercase().chars() {
         if keep(c) {
             slug.push(c);
         } else if !slug.is_empty() && !slug.ends_with('-') {
@@ -97,7 +97,12 @@ fn archive_name(skill: &str, keep: impl Fn(char) -> bool) -> String {
         }
     }
     let slug: String = slug.chars().take(60).collect();
-    let slug = slug.trim_end_matches('-');
+    slug.trim_end_matches('-').to_owned()
+}
+
+/// The name to save a skill's export under: its name's slug, then `-skill.zip`.
+fn archive_name(skill: &str, keep: impl Fn(char) -> bool) -> String {
+    let slug = slug(skill, keep);
     if slug.is_empty() || slug == "skill" {
         "skill.zip".into()
     } else if slug.ends_with("-skill") {

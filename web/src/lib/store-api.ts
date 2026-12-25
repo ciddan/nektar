@@ -27,6 +27,23 @@ const messagePath = (id: string, message: string) =>
   conversationPath(id) + '/messages/' + encodeURIComponent(message)
 const attachmentPath = (hash: string) => '/store/attachments/' + encodeURIComponent(hash)
 
+/** Where the browser saves a stored file from, under `name`. */
+export const downloadPath = (hash: string, name: string) =>
+  attachmentPath(hash) + '/download?' + new URLSearchParams({ name })
+
+export type ExportFormat = 'markdown' | 'json'
+
+/** Where the browser saves a conversation from, as one file. */
+export const conversationExportPath = (id: string, format: ExportFormat) =>
+  conversationPath(id) + '/export?' + new URLSearchParams({ as: format })
+
+/** Where the browser saves a skill and its files from, as one zip file. */
+export const skillExportPath = (id: string) => skillPath(id) + '/export'
+
+/** Where the browser saves a type's documents and their files from, as one zip file. */
+export const documentsExportPath = (type: string) =>
+  '/store/document-types/' + encodeURIComponent(type) + '/export'
+
 async function write(path: string, method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', value?: unknown) {
   const body = value === undefined ? undefined : JSON.stringify(value)
   await request(path, {
@@ -276,27 +293,6 @@ export async function importSkillZip(zip: Blob): Promise<Skill> {
   return response.json()
 }
 
-/** The file name a Content-Disposition header gives: its UTF-8 `filename*`, else `filename`. */
-function attachmentName(disposition: string | null): string | null {
-  const encoded = disposition?.match(/filename\*=UTF-8''([^;\s]+)/i)?.[1]
-  if (encoded) {
-    try {
-      return decodeURIComponent(encoded)
-    } catch {
-      // not percent-encoded as it should be: the plain name follows
-    }
-  }
-  return disposition?.match(/filename="([^"]+)"/i)?.[1] ?? null
-}
-
-/** A skill and its files as one zip file (`skill.json` and `files/`), and the name the server
- * gives it. */
-export async function getSkillExport(id: string): Promise<{ name: string; zip: Blob }> {
-  const response = await request(skillPath(id) + '/export')
-  const name = attachmentName(response.headers.get('Content-Disposition')) ?? 'skill.zip'
-  return { name, zip: await response.blob() }
-}
-
 /** Sends JSON, and answers the JSON the store answers. */
 async function exchange<T>(path: string, method: 'PUT' | 'POST', value: unknown): Promise<T> {
   const response = await request(path, {
@@ -325,13 +321,6 @@ export const getDocumentVersions = async (id: string): Promise<DocumentVersion[]
 /** Brings back an earlier version of a document as its newest. */
 export const restoreDocumentVersion = (id: string, version: number) =>
   exchange<StoredDocument>(documentPath(id) + '/restore', 'POST', { version })
-
-/** A type's documents and their files as one zip file, and the name the server gives it. */
-export async function getDocumentsExport(type: string): Promise<{ name: string; zip: Blob }> {
-  const response = await request('/store/document-types/' + encodeURIComponent(type) + '/export')
-  const name = attachmentName(response.headers.get('Content-Disposition')) ?? type + '.zip'
-  return { name, zip: await response.blob() }
-}
 
 /** Saves the documents an exported zip file holds: what was added, and what updated. */
 export async function importDocumentsZip(zip: Blob): Promise<DocumentsImport> {
@@ -436,7 +425,7 @@ async function forgetKept() {
   if ('caches' in globalThis) await caches.delete(KEPT).catch(() => false)
 }
 
-/** A stored file as it is: a picture to enlarge or save. */
+/** A stored file as it is: a picture to enlarge. */
 export const getPicture = (hash: string, signal?: AbortSignal): Promise<Blob> =>
   keptFile(attachmentPath(hash), signal)
 

@@ -3,7 +3,7 @@
 
 use super::builtin_skills::builtin_file;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
@@ -222,29 +222,40 @@ impl Store {
     }
 
     pub fn attachment(&self, hash: &str) -> Result<(String, Vec<u8>)> {
-        if !valid_hash(hash) {
-            return Err(Error::Missing("Attachment not found."));
-        }
         if let Some((mime, bytes)) = builtin_file(hash) {
             return Ok((mime.to_owned(), bytes.to_vec()));
         }
-        let db = self.connect()?;
-        let mime = db
-            .query_row(
-                "SELECT mime FROM attachments WHERE hash = ?1",
-                [hash],
-                |row| row.get(0),
-            )
-            .optional()?
-            .ok_or(Error::Missing("Attachment not found."))?;
-        let bytes = fs::read(self.attachments.join(hash)).map_err(|error| {
+        let (mime, mut file) = self.open_attachment(hash)?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok((mime, bytes))
+    }
+
+    /// A stored file's type, and the file open to read: for one sent as it's read, whatever its
+    /// size.
+    pub fn open_attachment(&self, hash: &str) -> Result<(String, fs::File)> {
+        const MISSING: Error = Error::Missing("Attachment not found.");
+        let path = self.attachment_path(hash).ok_or(MISSING)?;
+        let mime = match builtin_file(hash) {
+            Some((mime, _)) => mime.to_owned(),
+            None => self
+                .connect()?
+                .query_row(
+                    "SELECT mime FROM attachments WHERE hash = ?1",
+                    [hash],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .ok_or(MISSING)?,
+        };
+        let file = fs::File::open(path).map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
-                Error::Missing("Attachment not found.")
+                MISSING
             } else {
                 error.into()
             }
         })?;
-        Ok((mime, bytes))
+        Ok((mime, file))
     }
 
     /// A stored picture's width and height in pixels, read from its header: none for a picture

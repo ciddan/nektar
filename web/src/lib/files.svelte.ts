@@ -133,7 +133,7 @@ export async function deleteFiles(list: KeptFile[]): Promise<string | null> {
 
 /** Saves a file as it was kept: a picture the user attached as its original. */
 export function saveFile(file: KeptFile) {
-  void saveOriginal({
+  saveOriginal({
     name: displayName(file),
     mime: file.mime,
     size: file.size,

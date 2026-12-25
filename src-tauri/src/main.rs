@@ -300,8 +300,8 @@ fn open_window(app: &AppHandle, window: Window) -> tauri::Result<()> {
         })
         .inner_size(1100.0, 800.0)
         .min_inner_size(400.0, 480.0)
-        // The page, its downloads (blob:) and the reply preview's frame (about:srcdoc) stay
-        // inside. Nothing else replaces them: the page itself never leaves.
+        // The page, its downloads (from its own address) and the reply preview's frame
+        // (about:srcdoc) stay inside. Nothing else replaces them: the page itself never leaves.
         .on_navigation(move |url| {
             matches!(url.scheme(), "about" | "blob" | "data") || origins.contains(&url.origin())
         })

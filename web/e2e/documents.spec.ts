@@ -110,6 +110,7 @@ test('a type’s documents are exported with their files and imported again', as
   await list.getByRole('button', { name: 'Export the character_bible documents' }).click()
   const zip = await download
   expect(zip.suggestedFilename()).toBe('character_bible-documents.zip')
+  expect(zip.url()).toBe(`${app}/store/document-types/character_bible/export`)
   const bytes = await readFile(await zip.path())
 
   await editor.getByRole('button', { name: 'Delete' }).click()
@@ -246,4 +247,20 @@ test('changes not saved wait for the user, and what would replace them asks firs
     .click()
   await expect(editor.getByLabel('Topic')).toHaveValue('Cibsalao')
   await expect(editor.getByLabel('look', { exact: true })).toHaveValue('armour')
+})
+
+test('an export the server refuses says why', async ({ page, app }) => {
+  const jenny = { document_type: 'character_bible', topic: 'Jenny', document: {}, files: [] }
+  await storeRequest(app, '/documents/jenny', 'PUT', jenny)
+  await page.goto(app + '#documents')
+  const list = page.getByRole('region', { name: 'Documents' })
+  const button = list.getByRole('button', { name: 'Export the character_bible documents' })
+  await expect(button).toBeVisible()
+
+  // deleted from another page meanwhile
+  await storeRequest(app, '/documents/jenny', 'DELETE')
+  await button.click()
+  await expect(list.getByRole('status')).toHaveText(
+    'Couldn’t export the character_bible documents. There are no documents of this type.',
+  )
 })

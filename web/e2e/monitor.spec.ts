@@ -142,6 +142,20 @@ test('Settings names each runner that answers', async ({ page, appWithLlama }) =
   await expect(page.locator('.status', { hasText: 'llama-server answers' })).toBeVisible()
 })
 
+test('an export the server cannot make says so', async ({ page, app }) => {
+  await chooseModel(app, TEXT_MODEL)
+  await page.goto(app)
+  await send(page, 'hello')
+  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+
+  // binned from another page meanwhile
+  const [conversation] = await (await storeRequest(app, '/conversations')).json()
+  await storeRequest(app, `/conversations/${conversation.id}/bin`, 'POST', {})
+  await page.getByTitle('Export the conversation').click()
+  await page.getByRole('button', { name: 'Markdown (.md)' }).click()
+  await expect(page.getByRole('alert')).toHaveText('Couldn’t export the conversation.')
+})
+
 test('a conversation exports as Markdown and JSON', async ({ page, app }) => {
   await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
@@ -154,6 +168,7 @@ test('a conversation exports as Markdown and JSON', async ({ page, app }) => {
     const download = page.waitForEvent('download')
     await page.getByRole('button', { name: format }).click()
     const file = await download
+    expect(file.url()).toContain(`${app}/store/conversations/`)
     files[file.suggestedFilename()] = await readFile(await file.path(), 'utf8')
   }
 

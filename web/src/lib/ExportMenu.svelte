@@ -3,9 +3,8 @@
   // with its pictures.
   import { clickElsewhere } from './click-elsewhere'
   import type { Conv } from './convs.svelte'
-  import { exportJson, exportMarkdown } from './export'
+  import { exportConversation } from './export'
   import Icon from './Icon.svelte'
-  import { settings } from './settings.svelte'
 
   let { conv }: { conv: Conv } = $props()
 
@@ -18,7 +17,7 @@
     error = ''
   }
 
-  /** Writes the file; its pictures come from the server, which may fail. */
+  /** Has the server write the file, which may fail. */
   async function save(write: () => Promise<void>) {
     try {
       await write()
@@ -38,10 +37,10 @@
     <Icon name="download" />
   </button>
   <div class="pop" class:open>
-    <button onclick={() => save(() => exportMarkdown(conv))}>
+    <button onclick={() => save(() => exportConversation(conv, 'markdown'))}>
       <Icon name="file" size="sm" />Markdown (.md)
     </button>
-    <button onclick={() => save(() => exportJson(conv, settings.model))}>
+    <button onclick={() => save(() => exportConversation(conv, 'json'))}>
       <Icon name="file" size="sm" />JSON (.json)
     </button>
   </div>

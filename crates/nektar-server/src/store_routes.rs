@@ -1,28 +1,31 @@
 //! Page-only access to the data shared by the browser and the desktop app.
 
 use std::collections::HashMap;
+use std::io;
 use std::net::SocketAddr;
 use std::sync::{Arc, Weak};
 
 use axum::Router;
-use axum::body::to_bytes;
+use axum::body::{Body, to_bytes};
 use axum::extract::{ConnectInfo, Path, Query, Request, State};
-use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
+use bytes::BytesMut;
 use parking_lot::Mutex;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::io::AsyncReadExt;
 use tracing::Instrument;
 
-use crate::guards::{has_page_header, is_from_page, not_from_page};
+use crate::guards::{has_page_header, is_from_page, not_from_page, require_page_link};
 use crate::json::reply;
 use crate::store::{
-    Conversation, DocumentEdit, DocumentFile, DocumentLimits, Draft, Error, FileQuery, Message,
-    Prompt, Skill, Store, plain_mime,
+    Conversation, DocumentEdit, DocumentFile, DocumentLimits, Draft, Error, ExportFormat,
+    FileQuery, Message, Prompt, Skill, Store, plain_mime,
 };
 use crate::{App, chat_bin};
 
@@ -42,6 +45,16 @@ const PICTURE_TYPES: [&str; 5] = [
 ];
 
 pub fn router(app: Arc<App>) -> Router<Arc<App>> {
+    // what the browser saves from a link, which can't send the page's header
+    let saved_from_links = Router::new()
+        .route("/attachments/{hash}/download", get(download))
+        .route("/conversations/{id}/export", get(export_conversation))
+        .route("/skills/{id}/export", get(export_skill))
+        .route("/document-types/{type}/export", get(export_documents))
+        .layer(middleware::from_fn_with_state(
+            app.clone(),
+            require_page_link,
+        ));
     Router::new()
         .route("/conversations", get(conversations))
         .route(
@@ -82,7 +95,6 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         .route("/prompts/{id}", put(save_prompt).delete(delete_prompt))
         .route("/skills", get(skills).post(import_skill))
         .route("/skills/{id}", put(save_skill).delete(delete_skill))
-        .route("/skills/{id}/export", get(export_skill))
         .route("/skills/{id}/apps", put(save_skill_apps))
         .route("/aliases", get(aliases))
         .route("/apps", get(client_apps).post(add_client_app))
@@ -99,7 +111,6 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         )
         .route("/documents/{id}/versions", get(document_versions))
         .route("/documents/{id}/restore", post(restore_document))
-        .route("/document-types/{type}/export", get(export_documents))
         .route("/proposals", get(proposals))
         .route("/proposals/{id}", get(proposal))
         .route("/proposals/{id}/approve", post(approve_proposal))
@@ -111,6 +122,7 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
             change_in_order,
         ))
         .layer(middleware::from_fn_with_state(app, check_page))
+        .merge(saved_from_links)
 }
 
 /// The entries being changed now, by path, each with the lock its changes take in turn.
@@ -662,6 +674,82 @@ fn stored_file(mime: String, bytes: Vec<u8>) -> Response {
     response
 }
 
+/// The name a file is saved under, as the message that has it names it.
+#[derive(Deserialize)]
+struct SaveAs {
+    #[serde(default)]
+    name: String,
+}
+
+/// How much of a file is read at a time as it is sent.
+const PIECE: usize = 64 << 10;
+
+/// A stored file for the browser to save, a picture too, sent as it is read from the disk.
+async fn download(
+    State(app): State<Arc<App>>,
+    Path(hash): Path<String>,
+    Query(SaveAs { name }): Query<SaveAs>,
+) -> Response {
+    let opened = app
+        .store
+        .run(move |store| {
+            let (mime, file) = store.open_attachment(&hash)?;
+            let size = file.metadata()?.len();
+            Ok((mime, file, size))
+        })
+        .await;
+    let (mime, file, size) = match opened {
+        Ok(opened) => opened,
+        Err(error) => return failure(error),
+    };
+    let pieces = futures_util::stream::try_unfold(
+        tokio::fs::File::from_std(file),
+        async |mut file| -> io::Result<_> {
+            let mut piece = BytesMut::with_capacity(PIECE);
+            let read = file.read_buf(&mut piece).await?;
+            Ok((read > 0).then(|| (piece.freeze(), file)))
+        },
+    );
+    let ascii: String = name
+        .chars()
+        .map(|c| match c {
+            c if c.is_ascii_alphanumeric() || " .-_()".contains(c) => c,
+            _ => '_',
+        })
+        .collect();
+    let mut response = file_to_save(&name, &ascii, &mime, Body::from_stream(pieces));
+    response
+        .headers_mut()
+        .insert(header::CONTENT_LENGTH, HeaderValue::from(size));
+    response
+}
+
+/// What a conversation is exported as: `?as=markdown` or `?as=json`.
+#[derive(Deserialize)]
+struct ExportAs {
+    #[serde(rename = "as")]
+    format: ExportFormat,
+}
+
+/// A conversation's shown branch as one file to save (store/conversation_export.rs).
+async fn export_conversation(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Query(ExportAs { format }): Query<ExportAs>,
+) -> Response {
+    let export = app
+        .store
+        .run(move |store| store.export_conversation(&id, format))
+        .await;
+    match export {
+        Ok(export) => {
+            let ascii = export.file_name.replace(|c: char| !c.is_ascii(), "_");
+            file_to_save(&export.file_name, &ascii, format.mime(), export.text)
+        }
+        Err(error) => failure(error),
+    }
+}
+
 /// What Nektar recognizes in a stored file, for the skill editor: `{"recognized": text}`, `{"warning":
 /// text}` for a file meant as something it can't use, or `{}`. Only a ComfyUI workflow, so far.
 async fn recognized(State(app): State<Arc<App>>, Path(hash): Path<String>) -> Response {
@@ -841,27 +929,49 @@ async fn export_skill(State(app): State<Arc<App>>, Path(id): Path<String>) -> Re
 
 /// A zip file to save, under a name.
 fn zip_file(file_name: &str, ascii_file_name: &str, bytes: Vec<u8>) -> Response {
+    file_to_save(file_name, ascii_file_name, "application/zip", bytes)
+}
+
+/// A file to save, under a name (`ascii_file_name` for a client that can't take the other; no
+/// name leaves it to the browser). It is never shown: an HTML or SVG file can't run as a page,
+/// nor can another site's page show it or tell whether it is there.
+fn file_to_save(
+    file_name: &str,
+    ascii_file_name: &str,
+    mime: &str,
+    body: impl Into<Body>,
+) -> Response {
     let name = utf8_percent_encode(file_name, NON_ALPHANUMERIC);
-    let disposition =
-        format!("attachment; filename=\"{ascii_file_name}\"; filename*=UTF-8''{name}");
-    // only ASCII letters, digits, dashes, dots and percent signs: always a header's value
+    let disposition = if file_name.is_empty() {
+        "attachment".to_owned()
+    } else {
+        format!("attachment; filename=\"{ascii_file_name}\"; filename*=UTF-8''{name}")
+    };
+    // printable ASCII without quotes: always a header's value
     let disposition = HeaderValue::from_str(&disposition)
         .unwrap_or_else(|_| HeaderValue::from_static("attachment"));
+    let mime = HeaderValue::from_str(mime)
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
     (
         StatusCode::OK,
         [
-            (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/zip"),
-            ),
+            (header::CONTENT_TYPE, mime),
             (header::CONTENT_DISPOSITION, disposition),
             (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
             (
                 header::X_CONTENT_TYPE_OPTIONS,
                 HeaderValue::from_static("nosniff"),
             ),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static("sandbox"),
+            ),
+            (
+                HeaderName::from_static("cross-origin-resource-policy"),
+                HeaderValue::from_static("same-origin"),
+            ),
         ],
-        bytes,
+        body.into(),
     )
         .into_response()
 }

@@ -215,7 +215,8 @@ The page's routes, all under `/store/` and for the page only:
   since is a 400 that says so. It answers the document as saved.
 - `GET /store/documents/{id}/versions`, the latest first, and `POST
   /store/documents/{id}/restore` with `{"version": n}`.
-- `GET /store/document-types/{type}/export`, the zip.
+- `GET /store/document-types/{type}/export`, the zip, which the page links to: the browser saves
+  it itself ([server-api.md](server-api.md)).
 - `GET /store/proposals`, the proposals that wait, oldest first; `GET /store/proposals/{id}`, one
   with the version it was made from (`before`) and the version in use now (`current_version`).
 - `POST /store/proposals/{id}/approve`, with `{}` or the document as edited

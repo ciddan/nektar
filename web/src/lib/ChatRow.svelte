@@ -5,16 +5,9 @@
   import { restore, toBin } from './bin.svelte'
   import { chat } from './chat.svelte'
   import { when } from './chat-list'
-  import {
-    fromStored,
-    openConv,
-    renameListed,
-    store,
-    type Conv,
-    type ConvSummary,
-  } from './convs.svelte'
+  import { openConv, renameListed, store, type ConvSummary } from './convs.svelte'
   import { hasDraft } from './drafts.svelte'
-  import { exportJson, exportMarkdown } from './export'
+  import { exportConversation } from './export'
   import Icon from './Icon.svelte'
   import { jobsIn } from './jobs.svelte'
   import { drag, listDrag } from './list-drag.svelte'
@@ -30,8 +23,7 @@
   } from './projects.svelte'
   import { go } from './router.svelte'
   import RowMenu, { type MenuItem } from './RowMenu.svelte'
-  import { settings } from './settings.svelte'
-  import { getConversation } from './store-api'
+  import type { ExportFormat } from './store-api'
 
   let {
     c,
@@ -86,16 +78,10 @@
     onmoved({ kind: 'chat', to: projectId, undo: () => moveInto(conv, from) })
   }
 
-  /** The chat whole, for a file: the open one as it is here, another from the server. */
-  async function whole(): Promise<Conv> {
-    return store.cur?.id === c.id ? store.cur : fromStored(await getConversation(c.id))
-  }
-
-  async function exportAs(kind: 'md' | 'json') {
+  async function exportAs(format: ExportFormat) {
     error = ''
     try {
-      const conv = await whole()
-      await (kind === 'md' ? exportMarkdown(conv) : exportJson(conv, settings.model))
+      await exportConversation(c, format)
     } catch {
       error = 'Couldn’t export the conversation.'
     }
@@ -133,7 +119,7 @@
         label: 'Export',
         icon: 'download',
         items: [
-          { label: 'Markdown (.md)', icon: 'file', onselect: () => void exportAs('md') },
+          { label: 'Markdown (.md)', icon: 'file', onselect: () => void exportAs('markdown') },
           { label: 'JSON (.json)', icon: 'file', onselect: () => void exportAs('json') },
         ],
       },

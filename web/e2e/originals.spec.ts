@@ -71,6 +71,8 @@ test('the originals are kept through a reload, never sent, and saved from the me
     const download = page.waitForEvent('download')
     await saving.filter({ hasText: name }).click()
     expect((await download).suggestedFilename()).toBe(name)
+    // from the server, not a copy the page made
+    expect((await download).url()).toContain(`${app}/store/attachments/`)
     expect(await readFile(await (await download).path())).toEqual(bytes)
   }
 

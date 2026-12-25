@@ -9,8 +9,11 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   browser send a `GET` without asking (an `<img src>`), and though it can't read the answer,
   the server would still act on it, such as search the web or look up Hugging Face. Outside
   `/store/`, `/turns`, `/jobs` and `/queue`, a change sends a JSON body as well. Anything else
-  gets a 403. The page sends the header on every request, so it reads server-sent events with
-  `fetch`, not `EventSource`, which can't, and shows a stored picture from the bytes it fetched.
+  gets a 403. A few reads are the exception, as a link can't send a header: the files the browser
+  saves, below, which answer the page's name to any request the browser doesn't say
+  (`Sec-Fetch-Site`) comes from another site. The page sends the header on every other request,
+  so it reads server-sent events with `fetch`, not `EventSource`, which can't, and shows a
+  stored picture from the bytes it fetched.
 - Nektar serves on loopback, unless `--listen` (`NEKTAR_LISTEN`) names another address. Then
   other machines reach the routes any program may use (`/v1/`, `/health`, `/server`,
   `/profile`, `/gpu/free`, `/apps`), under a name `--allow-host` gives; the routes for the page only
@@ -81,12 +84,19 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   [Speech](speech.md).
 - `/remote` and `/remote/settings` are the Remote API card's, for the page only: the settings,
   whether there is a key (never the key), and whether the API answers.
+- `GET /store/attachments/{hash}/download?name=...` is a stored file for the browser to save under
+  that name, a picture too, sent as it is read from the disk. `GET
+  /store/conversations/{id}/export?as=markdown|json` is a conversation's shown branch as one
+  file, named after its title, with its pictures in it; a reply being written is in it as last
+  saved. The page links to both, so the browser downloads them itself. Their
+  `Content-Disposition` is always `attachment`. A file that isn't there is a 404, as is a
+  conversation in the bin.
 - `GET /store/skills/{id}/export` answers a skill and its files as a zip file
   (`application/zip`), and `POST /store/skills` with such a zip (`Content-Type:
   application/zip`, at most 64 MB) saves the skill it holds as a new one and answers it, as
-  `GET /store/skills` lists it. Both are for the page only, as the rest of `/store/`. The
-  export's `Content-Disposition` names it from the skill (`filename*` in UTF-8, `filename` in
-  ASCII). The layout, how file names are made safe in it, and what an import refuses (a 400
+  `GET /store/skills` lists it. The import is for the page only, as the rest of `/store/`;
+  the page links to the export, as to those above. The export's `Content-Disposition` names it
+  from the skill (`filename*` in UTF-8, `filename` in ASCII). The layout, how file names are made safe in it, and what an import refuses (a 400
   that says why) are in [skills.md](skills.md#exporting-and-importing-a-skill). Exporting an
   unknown skill is a 404.
 - `GET /store/aliases` answers the message box's shortcuts as `{target: alias}`, each skill's
