@@ -299,6 +299,11 @@ fn is_on(choices: &SearchChoices, name: &str, default: bool) -> bool {
     }
 }
 
+/// Whether SearXNG's engine `name` is asked only by a search that names it, when it's on.
+fn is_named_only(choices: &SearchChoices, name: &str) -> bool {
+    choices.named.contains(&format!("{SEARXNG_ENGINE}{name}"))
+}
+
 /// The engines a search may name, to ask one alone: SearXNG's that are on, as Settings turned
 /// them, by name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -307,6 +312,8 @@ pub struct SearchEngines {
     pub web: Vec<String>,
     /// for pictures
     pub images: Vec<String>,
+    /// those of both that only a search naming them asks
+    pub named: Vec<String>,
 }
 
 impl SearchEngines {
@@ -500,14 +507,15 @@ impl WebSearch {
             .any(|name| name == DUCKDUCKGO)
     }
 
-    /// Whether Settings turned any of SearXNG's engines off or on: if not, SearXNG chooses.
+    /// Whether Settings changed any of SearXNG's engines: if not, SearXNG chooses.
     fn engines_changed(&self) -> bool {
         let choices = self.choices.lock();
-        let mut named = choices.off.iter().chain(&choices.on);
-        named.any(|name| name.starts_with(SEARXNG_ENGINE))
+        let mut changed = choices.off.iter().chain(&choices.on).chain(&choices.named);
+        changed.any(|name| name.starts_with(SEARXNG_ENGINE))
     }
 
-    /// The engines a search asks, of SearXNG's (by name, with whether SearXNG has it on itself).
+    /// The engines on, of SearXNG's (by name, with whether SearXNG has it on itself): those only
+    /// a search naming them asks among them.
     fn engines_on(&self, engines: &[(String, bool)]) -> Vec<String> {
         let choices = self.choices.lock().clone();
         engines
@@ -531,7 +539,8 @@ impl WebSearch {
                 .flatten()
                 .map(|(name, default)| {
                     let on = is_on(&choices, name, *default);
-                    json!({"name": name, "on": on, "default": default})
+                    let named = is_named_only(&choices, name);
+                    json!({"name": name, "on": on, "default": default, "named": named})
                 })
                 .collect();
             let images = config
@@ -559,6 +568,7 @@ impl WebSearch {
             "using": using,
             "off": choices.off,
             "on": choices.on,
+            "named": choices.named,
             "last": self.last.lock().clone(),
         })
     }
@@ -571,9 +581,11 @@ impl WebSearch {
                 return Provider::Searx(None);
             }
             let engines = self.searx_engines().await.unwrap_or_default();
-            let on = self.engines_on(&engines);
-            if !on.is_empty() {
-                return Provider::Searx(Some(on));
+            let mut asked = self.engines_on(&engines);
+            let choices = self.choices.lock().clone();
+            asked.retain(|name| !is_named_only(&choices, name));
+            if !asked.is_empty() {
+                return Provider::Searx(Some(asked));
             }
         }
         if self.duckduckgo_on() {
@@ -637,15 +649,17 @@ impl WebSearch {
     pub async fn engines(&self) -> Option<SearchEngines> {
         let config = self.searx_config().await?;
         let choices = self.choices.lock().clone();
-        let images = engines_of(&config, "images")
+        let images: Vec<String> = engines_of(&config, "images")
             .into_iter()
             .filter(|(name, searx_on)| is_on(&choices, name, image_default(name, *searx_on)))
             .map(|(name, _)| name)
             .collect();
-        Some(SearchEngines {
-            web: self.engines_on(&engines_of(&config, "general")),
-            images,
-        })
+        let web = self.engines_on(&engines_of(&config, "general"));
+        let mut named: Vec<String> = web.iter().chain(&images).cloned().collect();
+        named.retain(|name| is_named_only(&choices, name));
+        named.sort();
+        named.dedup();
+        Some(SearchEngines { web, images, named })
     }
 
     /// A page (from 1) of up to `n` (1 to 10) results for a query, and with the first SearXNG's
@@ -774,8 +788,18 @@ impl WebSearch {
         })?;
         let engines = match engine {
             Some(name) => vec![on.named(name, true)?],
-            None => on.images,
+            None => {
+                let mut asked = on.images.clone();
+                asked.retain(|name| !on.named.contains(name));
+                asked
+            }
         };
+        if engines.is_empty() && !on.images.is_empty() {
+            return Err(WebError::Failed(format!(
+                "every image search engine on is asked only when named: {}",
+                on.images.join(", ")
+            )));
+        }
         if engines.is_empty() {
             return Err(WebError::Failed(
                 "no image search engine is turned on in Settings".into(),
@@ -1591,6 +1615,7 @@ fn image_engines_listed(loaded: &[(String, bool)], choices: &SearchChoices) -> V
             "group": group,
             "on": is_on(choices, name, default),
             "default": default,
+            "named": is_named_only(choices, name),
         })
     };
     let loaded_on = |name: &str| loaded.iter().find(|(n, _)| n == name).map(|(_, on)| *on);
@@ -1793,6 +1818,7 @@ mod tests {
         let engines = SearchEngines {
             web: vec!["bing".into(), "both".into(), "brave".into()],
             images: vec!["bing images".into(), "both".into()],
+            named: Vec::new(),
         };
         assert_eq!(engines.named(" Brave ", false).unwrap(), "brave");
         assert_eq!(engines.named("Bing Images", true).unwrap(), "bing images");
@@ -1863,6 +1889,7 @@ mod tests {
         let choices = SearchChoices {
             off: vec!["searxng/bing images".into()],
             on: vec!["searxng/duckduckgo images".into()],
+            named: Vec::new(),
         };
         let changed = rows(&choices);
         assert_eq!(changed[0], r#""Image search" "bing images" false true"#);

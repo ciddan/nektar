@@ -119,12 +119,14 @@ pub struct Store {
 }
 
 /// What Settings changed of the web search providers (web/mod.rs): those turned off, DuckDuckGo or
-/// SearXNG's engines as `searxng/<name>`, and SearXNG's engines turned on that it has off itself.
+/// SearXNG's engines as `searxng/<name>`, SearXNG's engines turned on that it has off itself, and
+/// those asked only by a search that names them.
 #[derive(Deserialize, Serialize, Default, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct SearchChoices {
     pub off: Vec<String>,
     pub on: Vec<String>,
+    pub named: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -316,6 +318,7 @@ mod tests {
         let choices = SearchChoices {
             off: vec!["duckduckgo".into(), "searxng/bing".into()],
             on: vec!["searxng/brave".into()],
+            named: vec!["searxng/brave".into()],
         };
         store.save_search_choices(&choices).unwrap();
         let reopened = Store::open(dir.path()).unwrap();

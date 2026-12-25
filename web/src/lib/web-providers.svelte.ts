@@ -1,8 +1,8 @@
 // Where the chat's web searches go, as Settings shows them: SearXNG and its engines (and its
 // image engines, which Nektar names a set of, with DuckDuckGo's off until turned on), and
 // DuckDuckGo, asked directly when SearXNG doesn't answer. Each can be turned off, and SearXNG's
-// engines on, even one SearXNG has off itself; the server keeps the choice and asks only what is
-// on.
+// engines on, even one SearXNG has off itself; one that's on may be asked only by a search that
+// names it. The server keeps the choices and asks only what is on.
 import * as api from './api'
 import { refresh } from './engine.svelte'
 
@@ -26,7 +26,7 @@ export async function loadWebProviders() {
 /** Where the chat's searches go, in words. */
 export function webSearchText(status: api.WebProviders): string {
   if (status.using === 'searxng') {
-    const on = status.searxng?.engines.filter((e) => e.on).length ?? 0
+    const on = status.searxng?.engines.filter((e) => e.on && !e.named).length ?? 0
     return `Searches go to SearXNG, which asks ${on} ${on === 1 ? 'engine' : 'engines'}`
   }
   if (status.using === 'duckduckgo') return 'Searches go to DuckDuckGo'
@@ -50,9 +50,23 @@ export async function turnProvider(id: string, on: boolean) {
   } else if (!on && engine.default) {
     off.push(id)
   }
+  await save({ off, on: turnedOn, named: status.named })
+}
+
+/** Sets whether one of SearXNG's engines, as `searxng/<name>`, is asked only by a search that
+ * names it. It's kept while the engine is off. */
+export async function setNamedOnly(id: string, only: boolean) {
+  const status = webProviders.status
+  if (!status) return
+  const named = status.named.filter((name) => name !== id)
+  if (only) named.push(id)
+  await save({ off: status.off, on: status.on, named })
+}
+
+async function save(choices: Parameters<typeof api.saveWebProviders>[0]) {
   webProviders.busy = true
   try {
-    webProviders.status = await api.saveWebProviders({ off, on: turnedOn })
+    webProviders.status = await api.saveWebProviders(choices)
     webProviders.error = ''
   } catch (e) {
     webProviders.error = e instanceof Error ? e.message : String(e)

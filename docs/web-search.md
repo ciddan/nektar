@@ -49,6 +49,12 @@ One that isn't on is refused with the names of those that are, and one that does
 CAPTCHA, too many requests) says so rather than that nothing was found. The reply's step names the
 engine. Without SearXNG there is no choice to make, and `engine` isn't offered.
 
+**Only when asked for.** An engine that's on has a button for this in Settings → Web search, for
+pages and for pictures: the other searches leave it out, and the model names it when the user asks
+for it. It suits a site of one subject, whose results don't belong in every search. The tool
+tells the model which engines these are. With every image engine marked so, a search for pictures
+that names none is refused, saying which there are.
+
 **More results.** `search` takes a `page`, from 1 to 10, for pages and pictures alike: the model
 asks for the next one when the user wants more, or what it got wasn't enough. A web search gives
 the model 6 results a page, an image search as many as "Image results" says. SearXNG's own pages

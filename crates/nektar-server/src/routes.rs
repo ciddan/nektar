@@ -588,9 +588,10 @@ async fn web_providers(State(app): State<Arc<App>>) -> Response {
     reply(StatusCode::OK, app.web.providers().await)
 }
 
-/// `POST /web/providers` `{"off": [...], "on": [...]}`: turns off DuckDuckGo and SearXNG's
+/// `POST /web/providers` `{"off": [...], "on": [...], "named": [...]}`: turns off DuckDuckGo and SearXNG's
 /// engines named in `off`, and on SearXNG's engines in `on`, even those it has off itself; the
-/// others are as SearXNG has them. Answers as `GET`.
+/// others are as SearXNG has them. Those in `named`, when on, are asked only by a search that
+/// names them. Answers as `GET`.
 async fn save_web_providers(State(app): State<Arc<App>>, body: Bytes) -> Response {
     let choices: Option<SearchChoices> = serde_json::from_slice::<Value>(&body)
         .ok()
@@ -601,15 +602,15 @@ async fn save_web_providers(State(app): State<Arc<App>>, body: Bytes) -> Respons
             .is_some_and(|engine| (1..=100).contains(&engine.len()))
     };
     let valid = |choices: &SearchChoices| {
-        choices.off.len() + choices.on.len() <= 500
+        choices.off.len() + choices.on.len() + choices.named.len() <= 500
             && choices
                 .off
                 .iter()
                 .all(|name| name == DUCKDUCKGO || engine(name))
-            && choices.on.iter().all(engine)
+            && choices.on.iter().chain(&choices.named).all(engine)
     };
     let Some(choices) = choices.filter(valid) else {
-        let why = "Expected {\"off\": [...], \"on\": [...]}, naming duckduckgo (off only) or \
+        let why = "Expected {\"off\": [...], \"on\": [...], \"named\": [...]}, naming duckduckgo (off only) or \
                    searxng/<engine>.";
         return reply(StatusCode::BAD_REQUEST, json!({"error": why}));
     };

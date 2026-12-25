@@ -5,7 +5,7 @@
   import Icon from './Icon.svelte'
   import Switch from './Switch.svelte'
   import { CODE_VIEWS, IMAGE_RESULTS, type SafeSearch, settings, within } from './settings.svelte'
-  import { turnProvider, webProviders, webSearchText } from './web-providers.svelte'
+  import { setNamedOnly, turnProvider, webProviders, webSearchText } from './web-providers.svelte'
 
   const status = $derived(webProviders.status)
   const searx = $derived(status?.searxng ?? null)
@@ -67,7 +67,7 @@
   )
 </script>
 
-{#snippet engineRow(engine: { name: string; on: boolean })}
+{#snippet engineRow(engine: { name: string; on: boolean; named: boolean })}
   {@const note = lastOf(engine.name, 'searxng')}
   <li class:off={!engine.on}>
     <Switch
@@ -78,6 +78,18 @@
     />
     <span><b>{engine.name}</b></span>
     <small class:failed={note.startsWith("Didn't")}>{note}</small>
+    {#if engine.on}
+      <button
+        class="named"
+        aria-pressed={engine.named}
+        aria-label={`Only when asked for: ${engine.name}`}
+        title={engine.named
+          ? 'Asked only when you ask the model for it by name'
+          : 'Asked in every search. Press to have it asked only when you ask for it by name'}
+        disabled={webProviders.busy}
+        onclick={() => setNamedOnly(`searxng/${engine.name}`, !engine.named)}>Only when asked for</button
+      >
+    {/if}
   </li>
 {/snippet}
 
@@ -86,7 +98,8 @@
     <h2 class="h2">Web search</h2>
     <p class="sub" style="margin:0">
       Where the chat's web searches go. SearXNG asks every engine left on at once; DuckDuckGo is asked
-      directly when SearXNG doesn't answer. Turn off any that refuse searches from this address.
+      directly when SearXNG doesn't answer. Turn off any that refuse searches from this address. One marked
+      “Only when asked for” is left out until you ask the model to search with it.
     </p>
     <div class="row">
       <span class="status" data-ok={String(status.using !== null)}><i></i>{using}</span>
@@ -217,6 +230,7 @@
   .provider {
     display: flex;
     flex-direction: column;
+    min-width: 0;
     gap: 6px;
     padding: 10px 12px;
     border: 1px solid var(--line-soft);
@@ -247,10 +261,11 @@
     font-style: normal;
     font-weight: 700;
   }
-  /* columns shared by the rows: the switches, the names, then what the last search got */
+  /* columns shared by the rows: the switches, the names, what the last search got, then whether
+     it's asked only by name */
   ul {
     display: grid;
-    grid-template-columns: auto max-content minmax(0, 1fr);
+    grid-template-columns: auto max-content minmax(0, 1fr) auto;
     column-gap: 12px;
     margin: 0;
     padding: 0;
@@ -331,6 +346,39 @@
   li.off b {
     color: var(--ink-muted);
     text-decoration: line-through;
+  }
+  .named {
+    padding: 2px 9px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: none;
+    color: var(--ink-muted);
+    font-size: 11.5px;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .named:hover {
+    color: var(--ink);
+  }
+  .named[aria-pressed='true'] {
+    border-color: transparent;
+    background: var(--accent-tint);
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+  /* on a phone the names wrap, and what the last search got goes under them */
+  @media (max-width: 600px) {
+    ul {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+    }
+    li > small {
+      grid-row: 2;
+      grid-column: 2 / -1;
+      padding-bottom: 6px;
+    }
+    li > small:empty {
+      display: none;
+    }
   }
   .failed {
     color: var(--warn-text) !important;

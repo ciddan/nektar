@@ -1697,6 +1697,16 @@ fn engine_property(offered: Offered, engines: &SearchEngines) -> Option<Value> {
             description.push_str(&format!(" For {what}: {}.", listed.join(", ")));
         }
     }
+    let only: Vec<&str> = (names.iter())
+        .filter(|name| engines.named.contains(name))
+        .map(|name| name.as_str())
+        .collect();
+    if !only.is_empty() {
+        description.push_str(&format!(
+            " Never asked with the others, so name one when the user asks for it, and only then: {}.",
+            only.join(", ")
+        ));
+    }
     Some(json!({"type": "string", "enum": names, "description": description}))
 }
 
@@ -2710,6 +2720,7 @@ mod tests {
         let engines = SearchEngines {
             web: vec!["bing".into(), "both".into()],
             images: vec!["bing images".into(), "both".into()],
+            named: Vec::new(),
         };
         let engine = |images, engines: &SearchEngines| {
             let offered = Offered {
@@ -2731,6 +2742,19 @@ mod tests {
         assert_eq!(pages["enum"], json!(["bing", "both"]));
         assert!(!pages["description"].as_str().unwrap().contains("pictures"));
         assert!(engine(true, &SearchEngines::default()).is_null());
+
+        // those only a search naming them asks are listed, and said to be
+        let engines = SearchEngines {
+            named: vec!["bing".into(), "bing images".into()],
+            ..engines
+        };
+        let said = |images| {
+            let property = engine(images, &engines);
+            assert!(property["enum"].to_string().contains("\"bing\""));
+            property["description"].as_str().unwrap().to_owned()
+        };
+        assert!(said(true).ends_with("and only then: bing, bing images."));
+        assert!(said(false).ends_with("and only then: bing."));
     }
 
     #[test]

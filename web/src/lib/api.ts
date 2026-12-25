@@ -442,12 +442,13 @@ export interface WebProviders {
   searxng: {
     address: string
     answers: boolean
-    /** its engines for a general search: whether a search asks it, and whether SearXNG has it
-     * on itself, which it is unless Settings turned it */
-    engines: { name: string; on: boolean; default: boolean }[]
-    /** its image engines Settings lists, under their groups: whether a search asks it, and
-     * whether it would if Settings hadn't turned it (Nektar's default, else SearXNG's) */
-    imageEngines: { name: string; group: string; on: boolean; default: boolean }[]
+    /** its engines for a general search: whether it's on, whether SearXNG has it on itself, which
+     * it is unless Settings turned it, and whether only a search naming it asks it, when on */
+    engines: { name: string; on: boolean; default: boolean; named: boolean }[]
+    /** its image engines Settings lists, under their groups: whether it's on, whether
+     * it would be if Settings hadn't turned it (Nektar's default, else SearXNG's), and whether
+     * only a search naming it asks it, when on */
+    imageEngines: { name: string; group: string; on: boolean; default: boolean; named: boolean }[]
   } | null
   /** asked directly when SearXNG doesn't answer; `paused`: seconds left after its bot check */
   duckduckgo: { on: boolean; paused: number | null }
@@ -457,6 +458,8 @@ export interface WebProviders {
   off: string[]
   /** SearXNG's engines Settings turned on, as `searxng/<name>` */
   on: string[]
+  /** SearXNG's engines only a search naming them asks, as `searxng/<name>` */
+  named: string[]
   /** the last search since Nektar started: results by engine, and engines that didn't answer */
   last: {
     provider: 'searxng' | 'duckduckgo'
@@ -468,7 +471,7 @@ export interface WebProviders {
 
 export const webProviders = () => getJson<WebProviders>('/web/providers')
 
-export const saveWebProviders = (choices: { off: string[]; on: string[] }) =>
+export const saveWebProviders = (choices: Pick<WebProviders, 'off' | 'on' | 'named'>) =>
   postJson<WebProviders>('/web/providers', choices)
 
 export const sandboxStatus = () => getJson<SandboxStatus>('/sandbox')

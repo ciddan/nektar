@@ -1798,7 +1798,7 @@ async fn search_has_no_kind_without_searxng_and_a_model_that_can_t_see_isn_t_off
     let listed = saved.json()["searxng"]["imageEngines"].clone();
     assert_eq!(
         listed,
-        json!([{"name": "bing images", "group": "Image search", "on": false, "default": true}])
+        json!([{"name": "bing images", "group": "Image search", "on": false, "default": true, "named": false}])
     );
     searxng
         .flm
@@ -1891,6 +1891,61 @@ async fn the_model_may_name_one_of_the_search_engines_turned_on() {
         "choosing a search engine needs SearXNG, and it doesn't answer"
     );
     assert!(engine(&plain).is_null());
+}
+
+#[tokio::test]
+async fn an_engine_asked_only_when_named_is_left_out_of_the_other_searches() {
+    let (nektar, _task, searches) = searching_pictures().await;
+    let choose = async |choices: Value| {
+        let saved = call(&nektar, "POST", "/web/providers", Some(choices), &PAGE).await;
+        assert_eq!(saved.status, 200, "{}", saved.text());
+        saved.json()
+    };
+    let named = json!(["searxng/yahoo", "searxng/bing", "searxng/bing images"]);
+    let saved = choose(json!({"off": [], "on": ["searxng/yahoo"], "named": named})).await;
+    assert_eq!(saved["named"], named);
+    assert_eq!(
+        saved["searxng"]["engines"][0],
+        json!({"name": "bing", "on": true, "default": true, "named": true})
+    );
+    assert_eq!(saved["searxng"]["imageEngines"][0]["named"], true);
+
+    let flm = &nektar.flm;
+    flm.call_tool("search", json!({"query": "one"}));
+    flm.call_tool("search", json!({"query": "two", "engine": "bing"}));
+    flm.call_tool("search", json!({"query": "three", "kind": "images"}));
+    let reply = asked_with_web(&nektar, "q1", None, "r1").await;
+    let steps = reply["steps"].as_array().unwrap();
+    assert_eq!(steps[0]["state"], "ok", "{}", steps[0]);
+    assert_eq!(steps[1]["state"], "ok", "{}", steps[1]);
+    assert_eq!(
+        steps[2]["err"],
+        "every image search engine on is asked only when named: bing images"
+    );
+    let asked = searches.lock().unwrap().clone();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(asked[0].ends_with("engines=brave"), "{asked:?}");
+    assert!(asked[1].ends_with("engines=bing"), "{asked:?}");
+    // the model is told which they are
+    let tools = last_with_tools(&nektar)["tools"].to_string();
+    assert!(
+        tools.contains("and only then: bing, yahoo, bing images."),
+        "{tools}"
+    );
+
+    // named, but turned off: off
+    choose(json!({"off": ["searxng/bing"], "on": [], "named": ["searxng/bing"]})).await;
+    flm.call_tool("search", json!({"query": "four", "engine": "bing"}));
+    let reply = asked_with_web(&nektar, "q2", Some("r1"), "r2").await;
+    assert_eq!(
+        reply["steps"][0]["err"],
+        "no search engine named \"bing\" is turned on: those for pages are brave"
+    );
+
+    // DuckDuckGo asked directly has no name to ask it by
+    let wrong = json!({"off": [], "named": ["duckduckgo"]});
+    let refused = call(&nektar, "POST", "/web/providers", Some(wrong), &PAGE).await;
+    assert_eq!(refused.status, 400);
 }
 
 #[tokio::test]
@@ -2020,11 +2075,11 @@ async fn settings_list_the_search_engines_and_turn_them_off_one_by_one() {
     assert_eq!(
         providers["searxng"],
         json!({"address": searx, "answers": true, "engines": [
-            {"name": "bing", "on": true, "default": true},
-            {"name": "brave", "on": true, "default": true},
-            {"name": "yahoo", "on": false, "default": false},
+            {"name": "bing", "on": true, "default": true, "named": false},
+            {"name": "brave", "on": true, "default": true, "named": false},
+            {"name": "yahoo", "on": false, "default": false, "named": false},
         ], "imageEngines": [
-            {"name": "bing images", "group": "Image search", "on": true, "default": true},
+            {"name": "bing images", "group": "Image search", "on": true, "default": true, "named": false},
         ]})
     );
     assert_eq!(providers["duckduckgo"], json!({"on": true, "paused": null}));
@@ -2050,7 +2105,7 @@ async fn settings_list_the_search_engines_and_turn_them_off_one_by_one() {
     assert_eq!(saved.status, 200);
     assert_eq!(
         saved.json()["searxng"]["engines"][0],
-        json!({"name": "bing", "on": false, "default": true})
+        json!({"name": "bing", "on": false, "default": true, "named": false})
     );
     assert_eq!(saved.json()["off"], json!(["searxng/bing"]));
     call(&nektar, "GET", "/web/search?q=two", None, &PAGE).await;
@@ -2061,7 +2116,7 @@ async fn settings_list_the_search_engines_and_turn_them_off_one_by_one() {
     let saved = call(&nektar, "POST", "/web/providers", Some(choices), &PAGE).await;
     assert_eq!(
         saved.json()["searxng"]["engines"][2],
-        json!({"name": "yahoo", "on": true, "default": false})
+        json!({"name": "yahoo", "on": true, "default": false, "named": false})
     );
     assert_eq!(saved.json()["on"], json!(["searxng/yahoo"]));
     call(&nektar, "GET", "/web/search?q=three", None, &PAGE).await;

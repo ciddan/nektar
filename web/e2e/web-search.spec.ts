@@ -121,6 +121,42 @@ test('Settings shows what each search engine answered, and turns one off', async
   expect(flm.searxSearches[1]).toContain('engines=bing%2Cbrave%2Cqwant')
 })
 
+test('an engine asked only when asked for is left out of the other searches', async ({
+  page,
+  appWithSearx: app,
+  flm,
+}) => {
+  await chooseModel(app, TEXT_MODEL)
+  await page.goto(app + '/#settings/web-search')
+  const card = page.locator('#web-search')
+  const only = card.getByRole('button', { name: 'Only when asked for: brave', exact: true })
+  await expect(only).toHaveAttribute('aria-pressed', 'false')
+  await only.click()
+  await expect(only).toHaveAttribute('aria-pressed', 'true')
+  await expect(card.locator('.status')).toHaveText('Searches go to SearXNG, which asks 2 engines')
+  // turned off there's nothing to choose, and on again it's as it was
+  await card.getByRole('switch', { name: 'Turn off brave', exact: true }).click()
+  await expect(only).toHaveCount(0)
+  await card.getByRole('switch', { name: 'Turn on brave', exact: true }).click()
+  await expect(only).toHaveAttribute('aria-pressed', 'true')
+  await page.reload()
+  await expect(only).toHaveAttribute('aria-pressed', 'true')
+
+  flm.searchCall = 'hummingbirds'
+  await page.goto(app)
+  await page.getByTitle('Options').click()
+  await page.getByRole('button', { name: /Web search/ }).click()
+  await send(page, 'Tell me about hummingbirds')
+  await expect.poll(() => flm.searxSearches.length).toBe(1)
+  expect(new URLSearchParams(flm.searxSearches[0]).get('engines')).toBe('bing,duckduckgo')
+  await expect(lastReply(page).locator('.md')).toContainText('Hello there!')
+
+  flm.searchEngine = 'brave'
+  await send(page, 'Look on Brave')
+  await expect.poll(() => flm.searxSearches.length).toBe(2)
+  expect(new URLSearchParams(flm.searxSearches[1]).get('engines')).toBe('brave')
+})
+
 test('with DuckDuckGo turned off and no SearXNG, web search is off', async ({ page, app }) => {
   await page.goto(app + '/#settings/web-search')
   const card = page.locator('#web-search')
