@@ -1372,7 +1372,7 @@ fn stats(last: &Round, clock: &Clock, out_total: Option<u64>, from: usize) -> Va
     let pps = usage
         .and_then(|u| u["prefill_speed_tps"].as_f64())
         .or_else(|| timings.and_then(|t| t["prompt_per_second"].as_f64()))
-        .or_else(|| match ttft {
+        .or(match ttft {
             Some(ttft) if read > 0 && ttft > 0.0 => Some(read as f64 / ttft),
             _ => None,
         });
