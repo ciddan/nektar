@@ -212,7 +212,8 @@ test.describe('a box opened while the reply is written', () => {
   }) => {
     await chooseModel(app, TEXT_MODEL)
     await page.goto(app)
-    flm.thinkPieces = WORDS
+    // for longer than the clicks take, on a slow machine too
+    flm.thinkPieces = [...WORDS, ...WORDS, ...WORDS]
     flm.replyPieces = ['Done.']
     flm.delay = 8
     await send(page, 'A question to think about')
