@@ -14,8 +14,21 @@ use crate::turns::request::{DOWNLOAD_TOOL, size_text};
 use crate::turns::steps::{ImageSearchStep, PageLink, State, Step, WebKind, WebStep};
 use crate::web::{Page, Read, ReadLimits, SearchEngines, WebError};
 
-/// How many times one answer may search or open pages.
-pub(super) const WEB_ROUNDS: usize = 3;
+/// How many rounds of one answer may search the web or open pages, unless Settings says
+/// otherwise.
+const WEB_ROUNDS: usize = 10;
+/// The most Settings may give an answer.
+const MOST_WEB_ROUNDS: usize = 100;
+
+/// The rounds of searches and pages Settings gives one answer, kept within bounds; the default
+/// where it has none.
+pub(crate) fn web_rounds(settings: &serde_json::Map<String, Value>) -> usize {
+    settings
+        .get("webRounds")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .map_or(WEB_ROUNDS, |n| n.clamp(1, MOST_WEB_ROUNDS))
+}
 
 /// How many results of a web search the model is given, on each page of them.
 const WEB_RESULTS: i64 = 6;
@@ -85,8 +98,8 @@ pub(super) async fn web_tool(
     call: &Call,
     reply: &mut Reply,
     offered: Offered,
-    // the rounds of searches and pages left after this one
-    left: usize,
+    // the rounds of searches and pages left after this one, and all the answer has
+    (left, most): (usize, usize),
     // Settings' image search, and what the model may do with what it finds
     images: (ImageSearching, Next),
     // the search engines the model may name
@@ -108,7 +121,7 @@ pub(super) async fn web_tool(
     if !opens && pictures {
         let answer = image_search(app, asked, reply, offered, images).await;
         return format!(
-            "{answer}\n\n{left} of {WEB_ROUNDS} rounds of searches and pages left in this answer."
+            "{answer}\n\n{left} of {most} rounds of searches and pages left in this answer."
         );
     }
     let url = args["url"].as_str().unwrap_or("");
@@ -154,7 +167,7 @@ pub(super) async fn web_tool(
     };
     reply.set("sources", json!(sources));
     reply.set_step(at, Step::Web(&step));
-    format!("{answer}\n\n{left} of {WEB_ROUNDS} rounds of searches and pages left in this answer.")
+    format!("{answer}\n\n{left} of {most} rounds of searches and pages left in this answer.")
 }
 
 /// Searches for pictures, with a step in the reply for it, when SearXNG answers: answers what

@@ -104,6 +104,7 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         summarize,
         sandboxed,
         image_runs,
+        web_rounds,
         image_search,
         speak,
     } = setup;
@@ -138,6 +139,7 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         pictures: summarize.pictures,
         sandboxed,
         image_runs,
+        web_rounds,
         image_search,
     };
     let mut request = first_request(&app, &mut reply, asked).await;
@@ -231,6 +233,8 @@ struct Asked<'a> {
     sandboxed: Option<Sandboxed>,
     /// Settings' "Workflow runs in one answer"
     image_runs: usize,
+    /// Settings' rounds of searches and pages in one answer
+    web_rounds: usize,
     /// Settings' image search
     image_search: ImageSearching,
 }
@@ -376,6 +380,7 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
         pictures,
         sandboxed,
         image_runs,
+        web_rounds,
         image_search,
     } = asked;
     // a reply going on: as it was, without tools
@@ -385,7 +390,7 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
     } else {
         (skills, chosen)
     };
-    let web = searches(kind, settings);
+    let web = searches(kind, settings).then_some(web_rounds);
     let picturing = Picturing {
         comfy: app.comfy_address().filter(|_| !cont),
         settings: settings.clone(),
@@ -416,7 +421,7 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
     if tools.has_steps() {
         reply.set("steps", json!([]));
     }
-    if web {
+    if web.is_some() {
         reply.set("sources", json!([]));
     }
     let start = messages.len();
@@ -1027,6 +1032,8 @@ pub struct Setup {
     pub sandboxed: Option<Sandboxed>,
     /// Settings' "Workflow runs in one answer"
     pub image_runs: usize,
+    /// Settings' rounds of searches and pages in one answer
+    pub web_rounds: usize,
     /// Settings' image search
     pub image_search: ImageSearching,
     /// the voice the reply is read aloud in, as it's written, when its conversation asks

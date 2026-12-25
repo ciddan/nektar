@@ -7695,11 +7695,14 @@ async fn fetching(dir: &Path) -> (Nektar, u16, tokio::task::JoinHandle<()>) {
     })
     .await;
     fs::write(dir.join("podman/image"), "").unwrap();
-    let settings = json!({"advancedTools": true});
+    let settings = json!({"advancedTools": true, "webRounds": FETCHING_ROUNDS});
     let saved = call(&nektar, "PUT", "/store/settings", Some(settings), &PAGE).await;
     assert_eq!(saved.status, 204, "{}", saved.text());
     (nektar, address.port(), files)
 }
+
+/// The rounds of searches and pages an answer has in the tests with [`fetching`]'s Nektar.
+const FETCHING_ROUNDS: u64 = 3;
 
 /// Asks a question with web search on, and answers the reply when it's done.
 async fn asked_with_web(nektar: &Nektar, id: &str, parent: Option<&str>, reply: &str) -> Value {
@@ -8307,6 +8310,37 @@ async fn in_its_last_round_an_answer_is_asked_for_and_told_to_call_nothing() {
     let told = tool_answers(&nektar);
     assert!(told.last().unwrap().ends_with(LAST_CALL), "{told:?}");
     assert_eq!(told.iter().filter(|t| t.contains(LAST_CALL)).count(), 1);
+}
+
+#[tokio::test]
+async fn an_answer_searches_for_as_many_rounds_as_settings_gives_it() {
+    let nektar = nektar().await;
+    // how many of a turn's calls to open were taken, with `rounds` in Settings
+    let taken = async |rounds: Value, reply: &str| {
+        let settings = json!({"webRounds": rounds});
+        call(&nektar, "PUT", "/store/settings", Some(settings), &PAGE).await;
+        for _ in 0..13 {
+            nektar.flm.call_tool("open", json!({"url": "nowhere"}));
+        }
+        let question = format!("q-{reply}");
+        let ended = asked_with_web(&nektar, &question, None, reply).await;
+        assert_eq!(ended["finish"], "stop", "{ended}");
+        let told = tool_answers(&nektar);
+        assert!(
+            told.last().unwrap().contains("Search limit reached"),
+            "{told:?}"
+        );
+        (steps_of(&ended, "open").len(), told[0].clone())
+    };
+    let (opened, told) = taken(Value::Null, "r1").await;
+    assert_eq!(opened, 10);
+    assert!(
+        told.ends_with("9 of 10 rounds of searches and pages left in this answer."),
+        "{told}"
+    );
+    let (opened, told) = taken(json!(12), "r2").await;
+    assert_eq!(opened, 12);
+    assert!(told.contains("11 of 12 rounds"), "{told}");
 }
 
 #[tokio::test]

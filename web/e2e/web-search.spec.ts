@@ -41,7 +41,7 @@ test('a failed search shows its query and why, and the model is told', async ({
   await expect(lastReply(page).locator('.md')).toContainText('Hello there!')
   const result = flm.last.messages.find((m) => m.role === 'tool')
   expect(result?.content).toBe(
-    'Error: ' + REFUSED + '\n\n2 of 3 rounds of searches and pages left in this answer.',
+    'Error: ' + REFUSED + '\n\n9 of 10 rounds of searches and pages left in this answer.',
   )
   expect(flm.searches).toEqual([QUERY])
 })

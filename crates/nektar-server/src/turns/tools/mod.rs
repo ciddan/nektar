@@ -43,7 +43,7 @@ pub use self::proposals::{earlier_proposals, proposal_exchange, settled_notes};
 use self::repo::CLONES;
 use self::view::Viewed;
 pub use self::view::{VIEW_TOOL, earlier_views, view_exchange};
-use self::web::WEB_ROUNDS;
+pub(crate) use self::web::web_rounds;
 use super::answer::{Stop, Stopped, stopped};
 use super::reply::Reply;
 use super::request::{
@@ -60,8 +60,11 @@ use crate::store::{DocumentLimits, Message, Skill};
 use crate::turns::steps::FoundPicture;
 use crate::web::SearchEngines;
 
-/// How many times one answer may call tools at all: the searches, and loading skills.
-const MAX_ROUNDS: usize = WEB_ROUNDS + 3;
+/// How many rounds of calls an answer has besides those its tools give it, to load skills in.
+const OWN_ROUNDS: usize = 3;
+
+/// The fewest rounds of calls an answer has, whatever its tools give it.
+const LEAST_ROUNDS: usize = 6;
 
 /// How many more rounds an answer has each time the user steers it, any of which may search the
 /// web: what is asked late in an answer may need some. The limits Settings give stay.
@@ -109,6 +112,8 @@ pub struct Offered {
 pub(super) struct Tools {
     /// web search is on
     web: bool,
+    /// Settings' rounds of searches and pages in one answer: none with web search off
+    web_rounds: usize,
     /// the skills the model may load
     skills: Vec<Skill>,
     /// the skills loaded: in the conversation, and in this answer
@@ -160,12 +165,13 @@ pub(super) struct Tools {
 }
 
 impl Tools {
-    /// The tools of an answer to `branch`: web search when `web`, the `skills` to load and the
-    /// one the user `chosen`, the sandbox and ComfyUI (`picturing`) where there are any. An
-    /// answer going on from a reply that was cut off is given none of them.
+    /// The tools of an answer to `branch`: web search for as many rounds as `web` says, when it's
+    /// on, the `skills` to load and the one the user `chosen`, the sandbox and ComfyUI
+    /// (`picturing`) where there are any. An answer going on from a reply that was cut off is
+    /// given none of them.
     pub(super) async fn new(
         app: &Arc<App>,
-        web: bool,
+        web: Option<usize>,
         skills: Vec<Skill>,
         chosen: Option<&Skill>,
         sandboxed: Option<Sandboxed>,
@@ -180,7 +186,7 @@ impl Tools {
             sees,
             image_search,
         } = picturing;
-        let searches_images = web && app.web.searches_images().await;
+        let searches_images = web.is_some() && app.web.searches_images().await;
         let engines = if searches_images {
             app.web.engines().await.unwrap_or_default()
         } else {
@@ -212,7 +218,8 @@ impl Tools {
         // a skill only the user chooses isn't the model's to load
         let (manual, skills): (Vec<Skill>, Vec<Skill>) = skills.into_iter().partition(|s| s.manual);
         Tools {
-            web,
+            web: web.is_some(),
+            web_rounds: web.unwrap_or(0),
             skills,
             // the skills the conversation has loaded, which needn't load again
             loaded: skills_in(branch),
@@ -513,7 +520,7 @@ impl Tools {
         let documents = self.documents.as_ref().map_or(0, |d| d.limits.reads);
         let proposals = self.proposing.as_ref().map_or(0, |p| p.limits.proposals);
         let own = runs + images + nodes + maps + looks + documents + proposals;
-        MAX_ROUNDS + own + self.extra_rounds
+        (OWN_ROUNDS + self.web_rounds).max(LEAST_ROUNDS) + own + self.extra_rounds
     }
 
     /// A search or read of the user's documents. A read's files go to the code that runs after
@@ -565,7 +572,7 @@ impl Tools {
         // what the answer can still use: a next step names search or open only while a round of
         // them is left
         let offered = Offered {
-            web: self.web && self.searches < WEB_ROUNDS,
+            web: self.web && self.searches < self.web_rounds,
             ..self.offered()
         };
         let Tools {
@@ -672,7 +679,7 @@ impl Tools {
         stop: &mut Stop,
         offered: Offered,
     ) -> Result<String, Stopped> {
-        if self.searches >= WEB_ROUNDS {
+        if self.searches >= self.web_rounds {
             return Ok(
                 "Search limit reached for this answer: answer now with what you found, \
                        citing the sources."
@@ -680,7 +687,7 @@ impl Tools {
             );
         }
         // this round is one of them
-        let left = WEB_ROUNDS - self.searches - 1;
+        let rounds = (self.web_rounds - self.searches - 1, self.web_rounds);
         let next = Next {
             look: self.sees,
             download: offered.code,
@@ -688,7 +695,7 @@ impl Tools {
         let images = (self.image_search, next);
         reply.phase(Phase::Searching);
         let found = tokio::select! {
-            result = web::web_tool(app, call, reply, offered, left, images, &self.engines) => Ok(result),
+            result = web::web_tool(app, call, reply, offered, rounds, images, &self.engines) => Ok(result),
             why = stopped(stop) => Err(why),
         };
         // a search, or a page being read

@@ -4,7 +4,7 @@
   // Settings loads where searches go as it opens.
   import Icon from './Icon.svelte'
   import Switch from './Switch.svelte'
-  import { CODE_VIEWS, IMAGE_RESULTS, type SafeSearch, settings, within } from './settings.svelte'
+  import { CODE_VIEWS, IMAGE_RESULTS, type SafeSearch, settings, WEB_ROUNDS, within } from './settings.svelte'
   import { setNamedOnly, turnProvider, webProviders, webSearchText } from './web-providers.svelte'
 
   const status = $derived(webProviders.status)
@@ -223,6 +223,24 @@
         </li>
       </ul>
     </section>
+
+    <div class="field">
+      <label for="web-rounds"
+        >Rounds of searches and pages <small>an answer, up to {WEB_ROUNDS.most}; one round may make several at once</small></label
+      >
+      <input
+        id="web-rounds"
+        class="input"
+        type="number"
+        min={WEB_ROUNDS.least}
+        max={WEB_ROUNDS.most}
+        value={settings.webRounds}
+        onchange={(e) => {
+          settings.webRounds = within(e.currentTarget.valueAsNumber, WEB_ROUNDS)
+          e.currentTarget.value = String(settings.webRounds)
+        }}
+      />
+    </div>
   </div>
 {/if}
 

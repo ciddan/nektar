@@ -61,6 +61,8 @@ export interface Settings {
   /** how many pictures the model may look at (view_image) in one answer: in the sandbox, and
    * those its image searches found */
   codeViews: number
+  /** how many rounds of one answer may search the web or open pages */
+  webRounds: number
   /** how many pictures an image search returns, unless the model asks for fewer */
   imageResults: number
   /** what an image search lets through */
@@ -137,6 +139,9 @@ export const CODE_SCRATCH_MB = { default: 200, least: 10, most: 4096 }
 export const CLONE_MB = { default: 200, least: 1, most: 4096 }
 export const PACKAGES_MB = { default: 2048, least: 1, most: 16_384 }
 export const PACKAGE_CACHE_MB = { default: 20_480, least: 512, most: 204_800 }
+/** the bounds of the rounds of searches and pages in one answer, as the server keeps them
+ * (web_rounds in turns/tools/web.rs) */
+export const WEB_ROUNDS = { default: 10, least: 1, most: 100 }
 /** the bounds of an image search's pictures, as the server keeps them (ImageSearching in
  * turns/tools/image_search.rs) */
 export const IMAGE_RESULTS = { default: 12, least: 1, most: 50 }
@@ -207,6 +212,7 @@ const DEFAULTS: Settings = {
   codeSwap: CODE_SWAP.default,
   codeFiles: CODE_FILES.default,
   codeViews: CODE_VIEWS.default,
+  webRounds: WEB_ROUNDS.default,
   imageResults: IMAGE_RESULTS.default,
   imageSafeSearch: 'moderate',
   codeScratchMb: CODE_SCRATCH_MB.default,
@@ -273,6 +279,7 @@ export async function loadSettings() {
     codeSwap: within(stored.codeSwap, CODE_SWAP),
     codeFiles: within(stored.codeFiles, CODE_FILES),
     codeViews: within(stored.codeViews, CODE_VIEWS),
+    webRounds: within(stored.webRounds, WEB_ROUNDS),
     imageResults: within(stored.imageResults, IMAGE_RESULTS),
     imageSafeSearch: SAFE_SEARCH.find((s) => s === stored.imageSafeSearch) ?? 'moderate',
     codeScratchMb: within(stored.codeScratchMb, CODE_SCRATCH_MB),

@@ -137,7 +137,14 @@ test('Settings lists the image engines, with DuckDuckGo off, and keeps the choic
     'true',
   )
 
+  const rounds = card.getByLabel(/Rounds of searches and pages/)
+  await expect(rounds).toHaveValue('10')
+  await rounds.fill('400')
+  await rounds.blur()
+  await expect(rounds).toHaveValue('100')
+
   await page.reload()
+  await expect(rounds).toHaveValue('100')
   await expect(
     images.getByRole('switch', { name: 'Turn off duckduckgo images', exact: true }),
   ).toBeVisible()
@@ -152,5 +159,9 @@ test('Settings lists the image engines, with DuckDuckGo off, and keeps the choic
   const stored = (await (
     await fetch(app + '/store/settings', { headers: { 'X-Nektar-UI': '1' } })
   ).json()) as Record<string, unknown>
-  expect([stored.imageResults, stored.imageSafeSearch]).toEqual([20, 'strict'])
+  expect([stored.imageResults, stored.imageSafeSearch, stored.webRounds]).toEqual([
+    20,
+    'strict',
+    100,
+  ])
 })

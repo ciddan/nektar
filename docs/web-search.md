@@ -111,6 +111,11 @@ The same card sets how many pictures a search returns at most ("Image results", 
 up to 50) and safe search for image searches: Off, Moderate (the default) or Strict, sent as
 SearXNG's `safesearch`. Web searches keep SearXNG's own safe search.
 
+It also sets how many rounds of one answer may search or open pages ("Rounds of searches and
+pages", 10 by default, 1 to 100). A round is what the model asks for at once, so several pages
+opened together take one. Each result tells the model how many are left. A call that couldn't be
+read, cut off or not JSON, takes none.
+
 ## Reading pages and files
 
 The model's `open` tool reads what is at an address, whatever it is:
