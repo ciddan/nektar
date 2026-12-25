@@ -155,6 +155,9 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
 
     reply.phase(Phase::Reading);
     let mut written = Written::starting_now();
+    if kind == Kind::Continue {
+        written.first = First::GoingOn;
+    }
     let rounds = write_rounds(
         &app,
         &mut request,
@@ -607,9 +610,34 @@ pub(super) struct Written {
     last: Round,
     /// the tokens written in all rounds, once the runner has said how many
     out_total: Option<u64>,
+    /// the runner's count of the conversation, before the reply's own work
+    first: First,
+}
+
+/// The runner's count of a reply's first round: of the conversation as it was sent, without what
+/// the reply did since (`first` in its stats, for the context's meter).
+#[derive(Clone, Copy)]
+enum First {
+    /// the reply's first round isn't counted yet
+    Awaited,
+    /// `prompt` tokens, sent from message `from` of the branch
+    Counted { prompt: u64, from: usize },
+    /// the first round had more than the conversation: the rounds before a message that steered
+    /// the turn, which later turns are sent shorter
+    Unknown,
+    /// the reply went on from its own text, which the count has too: it isn't said
+    GoingOn,
 }
 
 impl Written {
+    /// Nothing written yet, the clock started, for a reply that follows on the turn's own rounds.
+    pub(super) fn after_rounds() -> Self {
+        Written {
+            first: First::Unknown,
+            ..Self::starting_now()
+        }
+    }
+
     /// Nothing written yet, the clock started.
     pub(super) fn starting_now() -> Self {
         Written {
@@ -621,12 +649,29 @@ impl Written {
             },
             last: Round::default(),
             out_total: None,
+            first: First::Awaited,
+        }
+    }
+
+    /// The runner counted `prompt` tokens in a round's request, sent from message `from`.
+    fn counted(&mut self, prompt: u64, from: usize) {
+        if matches!(self.first, First::Awaited) {
+            self.first = First::Counted { prompt, from };
         }
     }
 
     /// The stats of the reply written; `from`: where its request began in the branch.
     pub(super) fn stats(&self, from: usize) -> Value {
-        stats(&self.last, &self.clock, self.out_total, from)
+        let mut stats = stats(&self.last, &self.clock, self.out_total, from);
+        match self.first {
+            // a summary written since stands in for some of what was counted
+            First::Counted { prompt, from: then } if then == from => {
+                stats["first"] = json!(prompt);
+            }
+            First::GoingOn => {}
+            _ => stats["first"] = Value::Null,
+        }
+        stats
     }
 }
 
@@ -727,6 +772,7 @@ async fn write_rounds(
             *written.out_total.get_or_insert(0) += usage["completion_tokens"].as_u64().unwrap_or(0);
             if let Some(prompt) = usage["prompt_tokens"].as_u64() {
                 room.measure.counted(prompt, guessed);
+                written.counted(prompt, request.from);
             }
         }
         reply.save().await;

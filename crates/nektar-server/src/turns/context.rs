@@ -90,19 +90,35 @@ pub fn guess_messages(messages: &[Message], pictures: bool) -> u64 {
     messages.iter().map(|m| guess_message(m, pictures)).sum()
 }
 
+/// The model's own count of the conversation as it was sent for the reply whose `stats` these are,
+/// before the reply's own work, when that is known. A reply with `rounds` of tool calls was sent
+/// its own work again in each, whole, and later turns are sent far less of it: the count of its
+/// last round isn't the conversation's.
+fn counted_before(stats: &Value, rounds: bool) -> Option<u64> {
+    let count = match stats.get("first") {
+        Some(first) => first.as_u64(),
+        // saved before the first round's count was kept, or gone on with (Continue)
+        None if !rounds => stats["prompt"].as_u64(),
+        None => None,
+    };
+    count.filter(|&count| count > 0)
+}
+
 /// About how many tokens sending the first `end` messages takes, with the system prompt `system`.
-/// The model's own count for the latest reply sent the same way stands in for everything up to
-/// and including that reply; what came after it is guessed.
+/// The model's own count for the latest reply sent the same way stands in for everything before
+/// that reply, and for the reply itself when it only wrote an answer; the rest is guessed.
 pub fn tokens_used(messages: &[Message], end: usize, system: &str, pictures: bool) -> u64 {
     let shown = &messages[..end.min(messages.len())];
     let from = sent_from(shown);
     for k in (from + 1..shown.len()).rev() {
         let m = &shown[k];
         let stats = m.body.get("stats");
-        let prompt = stats
-            .and_then(|s| s.get("prompt"))
-            .and_then(Value::as_u64)
-            .filter(|&p| p > 0);
+        let rounds = m
+            .body
+            .get("rounds")
+            .and_then(Value::as_array)
+            .is_some_and(|rounds| !rounds.is_empty());
+        let prompt = stats.and_then(|s| counted_before(s, rounds));
         let sent_from = stats
             .and_then(|s| s.get("from"))
             .and_then(Value::as_u64)
@@ -111,11 +127,12 @@ pub fn tokens_used(messages: &[Message], end: usize, system: &str, pictures: boo
         else {
             continue;
         };
-        // the model's count of what it wrote includes its reasoning, which isn't sent again
+        // the model's count of what it wrote includes its reasoning, which isn't sent again,
+        // and its tool calls, which are sent shorter
         let out = stats
             .and_then(|s| s.get("out"))
             .and_then(Value::as_u64)
-            .filter(|_| field_text(m, "reasoning").trim().is_empty())
+            .filter(|_| !rounds && field_text(m, "reasoning").trim().is_empty())
             .unwrap_or_else(|| guess_message(m, pictures));
         return prompt + out + guess_messages(&shown[k + 1..], pictures);
     }
@@ -224,6 +241,34 @@ mod tests {
             .body
             .insert("reasoning".into(), json!("x".repeat(12_000)));
         assert_eq!(tokens_used(&messages, 4, "system", false), 500 + 10 + 20);
+    }
+
+    #[test]
+    fn a_reply_that_called_tools_counts_as_later_turns_send_it() {
+        let mut messages = line(4, 30);
+        let mut used = |stats: Value, rounds: bool| {
+            let body = &mut messages[1].body;
+            body.insert("stats".into(), stats);
+            body.insert(
+                "rounds".into(),
+                if rounds { json!([{}]) } else { json!([]) },
+            );
+            tokens_used(&messages, 4, "system", false)
+        };
+        // what its first round was sent, the reply guessed at 10, and the last two at 10 each
+        let stats = json!({"prompt": 90_000, "first": 500, "out": 7_000, "from": 0});
+        assert_eq!(used(stats, true), 500 + 10 + 20);
+        // one without rounds: the model's count of what it wrote too
+        let stats = json!({"prompt": 500, "first": 500, "out": 40, "from": 0});
+        assert_eq!(used(stats, false), 500 + 40 + 20);
+        // not known, as after a message that steered the reply, or saved before it was kept: all
+        // guessed from the text
+        let guess = 2 + 40;
+        let stats = json!({"prompt": 90_000, "first": null, "out": 40, "from": 0});
+        assert_eq!(used(stats.clone(), true), guess);
+        assert_eq!(used(stats, false), guess);
+        let stats = json!({"prompt": 90_000, "out": 40, "from": 0});
+        assert_eq!(used(stats, true), guess);
     }
 
     #[test]

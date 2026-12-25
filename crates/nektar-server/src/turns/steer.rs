@@ -170,7 +170,8 @@ async fn steer(
         }
     }
     request.tools.steered(&ended, &messages, attached);
-    if request.is_fresh() {
+    let fresh = request.is_fresh();
+    if fresh {
         // nothing of the turn's own yet: they are the branch's, after the question
         room.branch.push(ended.clone());
         room.branch.extend(messages.iter().cloned());
@@ -187,7 +188,11 @@ async fn steer(
         reply: &answer,
     });
     reply.goes_on_as(answer, i64::try_from(messages.len()).unwrap_or(0));
-    *written = Written::starting_now();
+    *written = if fresh {
+        Written::starting_now()
+    } else {
+        Written::after_rounds()
+    };
     queue::count_queued(app).await;
     true
 }

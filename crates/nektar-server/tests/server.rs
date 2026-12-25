@@ -12556,6 +12556,28 @@ async fn a_long_tool_turn_clears_its_older_results_and_keeps_the_latest_two_roun
 }
 
 #[tokio::test]
+async fn the_meter_falls_once_a_long_tool_turn_is_done() {
+    let nektar = nektar().await;
+    let size = qwen_context(&nektar).await;
+    let chars = usize::try_from(size).unwrap() * 2 * 20 / 100;
+    let start = stored_conversation(&nektar, chars, None).await;
+    reading_notes(&nektar, 4).await;
+    let reply = ended_reply(&whole_turn(&nektar, start).await);
+    let requests = nektar.flm.requests();
+    let (first, last) = (prompt_count(&requests[0]), prompt_count(&requests[5]));
+    assert!(last > first + 11_000, "{first} then {last}");
+    // the reply's own stats say how full it got, and what it began with
+    assert_eq!(reply["stats"]["first"], first);
+    assert_eq!(reply["stats"]["prompt"], last);
+
+    // what it read isn't sent again, so the meter doesn't count it
+    let told = "/turns/context?conversation=long&model=qwen3:0.6b";
+    let told = call(&nektar, "GET", told, None, &PAGE).await.json();
+    let used = told["used"].as_u64().unwrap();
+    assert!((first..first + 1_000).contains(&used), "{first}, {told}");
+}
+
+#[tokio::test]
 async fn older_results_are_cleared_before_the_context_is_nearly_full() {
     let nektar = nektar().await;
     let size = qwen_context(&nektar).await;

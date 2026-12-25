@@ -35,6 +35,9 @@ import { afterWrites, queueWrite } from './store-writes.svelte'
 export interface Stats {
   /** prompt tokens, from FLM's usage */
   prompt?: number
+  /** the first round's prompt tokens: the conversation without the reply's own work. Null when
+   * the runner didn't count it alone */
+  first?: number | null
   /** of which FLM's prefix cache already had */
   cached?: number
   /** tokens written; an estimate (approx) when the reply stopped before FLM's usage came */
