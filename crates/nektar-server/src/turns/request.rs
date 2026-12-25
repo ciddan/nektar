@@ -4,20 +4,17 @@
 //! Each message is sent from the latest summary on, with the summary in the system prompt in
 //! place of the ones before it. A reply that loaded skills follows the call that loaded them, so
 //! later turns still follow them; after a summary, the skills loaded before it go in the system
-//! prompt. Two questions or two answers in a row, as deleting the message between them leaves,
-//! go as one.
+//! prompt. What a reply did goes again round by round, as it was done (replay.rs). Two questions
+//! or two answers in a row, as deleting the message between them leaves, go as one.
 
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
-use super::steps::MapPlace;
-use super::tools::{
-    Offered, earlier_proposals, earlier_views, found_then, proposal_exchange, step_pictures,
-    view_exchange,
-};
+use super::replay::{calls_text, replayed};
+use super::tools::Offered;
 use crate::store::{Message, Role, Skill};
-use crate::web::{MOST_PAGES, SearchEngines, markdown_link};
+use crate::web::{MOST_PAGES, SearchEngines};
 
 /// The tool the model loads a skill with.
 pub const SKILL_TOOL: &str = "use_skill";
@@ -129,7 +126,7 @@ pub fn field_text<'a>(m: &'a Message, field: &str) -> &'a str {
     m.body.get(field).and_then(Value::as_str).unwrap_or("")
 }
 
-fn list<'a>(m: &'a Message, field: &str) -> &'a [Value] {
+pub(super) fn list<'a>(m: &'a Message, field: &str) -> &'a [Value] {
     m.body
         .get(field)
         .and_then(Value::as_array)
@@ -256,7 +253,7 @@ pub fn loadable_picture(mime: &str) -> bool {
 
 /// The pictures a reply made, with their names, in the order it made them: those its workflow
 /// runs made, and those its code wrote or it downloaded that a workflow can take.
-fn made_pictures(m: &Message) -> Vec<(String, Option<String>)> {
+pub(super) fn made_pictures(m: &Message) -> Vec<(String, Option<String>)> {
     let files = list(m, "files");
     let name_of = |hash: &str| {
         files
@@ -503,7 +500,7 @@ pub fn sent_again(m: &Message) -> bool {
     m.role == Role::User
         || !m.content.trim().is_empty()
         || !skills_of(m).is_empty()
-        || !runs_text(m).is_empty()
+        || !calls_text(m).is_empty()
 }
 
 /// Messages as a request sends them; `first`: the position of `messages[0]` in its branch.
@@ -531,27 +528,14 @@ pub fn api_messages(
         if m.role == Role::Assistant && !skills.is_empty() {
             out.extend(skill_exchange(&skills, &(first + k).to_string()));
         }
-        // and the code it ran and the pictures it made, so the model knows what it did; the
-        // last tool answer says where later code finds the files they gave, not the answer,
-        // whose words the model would copy
+        // then what it did and said, round by round, so the model knows what it did and why; the
+        // last tool answer says where later code finds the files they gave, not the answer, whose
+        // words the model would copy
+        let mut answer = None;
         if m.role == Role::Assistant {
-            // the repositories, packages and files downloaded first, as code that reads them
-            // runs after
-            // the searches and pages first, as what they found leads to the rest
-            let mut exchange = web_exchange(m, &(first + k).to_string());
-            exchange.extend(map_exchange(m, &(first + k).to_string()));
-            exchange.extend(clone_exchange(m, &(first + k).to_string(), in_paths));
-            exchange.extend(install_exchange(m, &(first + k).to_string(), in_paths));
-            exchange.extend(download_exchange(m, &(first + k).to_string(), in_paths));
-            exchange.extend(run_exchange(m, &(first + k).to_string()));
-            exchange.extend(view_exchange(list(m, "steps"), &(first + k).to_string()));
-            exchange.extend(image_exchange(m, &(first + k).to_string(), sizes));
-            exchange.extend(proposal_exchange(
-                list(m, "steps"),
-                &(first + k).to_string(),
-            ));
+            let mut replayed = replayed(m, &(first + k).to_string(), in_paths, sizes);
             let names = in_names_of(m, in_paths);
-            if let Some(last) = exchange.iter_mut().rfind(|e| e["role"] == "tool")
+            if let Some(last) = replayed.work.last_mut()
                 && !names.is_empty()
             {
                 let content = last["content"].as_str().unwrap_or_default();
@@ -560,13 +544,18 @@ pub fn api_messages(
                     names.join(", ")
                 ));
             }
-            out.extend(exchange);
+            out.extend(replayed.work);
+            answer = Some(replayed.answer);
         }
         let after_question = last_question.is_none_or(|q| k > q);
-        let sent = api_message(m, pictures, in_paths, sizes, after_question);
-        let unsaid = m.role == Role::Assistant
-            && m.content.trim().is_empty()
+        let mut sent = api_message(m, pictures, in_paths, sizes, after_question);
+        let unsaid = answer.as_ref().is_some_and(|a| a.trim().is_empty())
             && sent.get("reasoning_content").is_none();
+        if let Some(answer) = answer
+            && sent["content"].is_string()
+        {
+            sent["content"] = json!(answer);
+        }
         if !(unsaid && out.len() > before) {
             out.push(sent);
         }
@@ -951,367 +940,6 @@ pub fn download_tool(limits: super::tools::DownloadLimits, offered: Offered) -> 
     })
 }
 
-/// The files a reply downloaded (its `download` steps, those that ended), as the call was made
-/// and a note of how it went, as the conversation's later turns send them again. One the
-/// sandbox no longer has (`in_paths`), as when the Files page deleted it, is said to need
-/// downloading again.
-fn earlier_downloads(m: &Message, in_paths: &InPaths) -> Vec<(Value, String)> {
-    // with no sandbox to ask, the downloads are told as they were
-    let sandbox_known = in_paths.repos.is_some();
-    let files = list(m, "files");
-    list(m, "steps")
-        .iter()
-        .filter(|s| s["kind"] == "download" && s["state"] != "run")
-        .map(|s| {
-            let text = |key: &str| s[key].as_str().unwrap_or_default();
-            let args = json!({"url": text("url")});
-            // a file deleted is gone whether or not the sandbox is asked
-            let kept = files.iter().any(|f| f["hash"] == text("hash"));
-            let gone = !kept || sandbox_known && !in_paths.files.contains_key(text("hash"));
-            let note = if !text("err").is_empty() {
-                format!("Error: {}", text("err"))
-            } else if s["state"] == "stopped" {
-                STOPPED.to_owned()
-            } else if gone {
-                format!(
-                    "Downloaded {} then, but it isn't in /work/in now: download it again to use \
-                     it.",
-                    text("name")
-                )
-            } else {
-                let path = in_paths.files.get(text("hash")).map_or_else(
-                    || text("path").to_owned(),
-                    |name| format!("/work/in/{name}"),
-                );
-                format!(
-                    "Downloaded {} ({}, {}) from {}: in {path}.",
-                    text("name"),
-                    text("mime"),
-                    size_text(s["size"].as_u64().unwrap_or(0)),
-                    text("finalUrl"),
-                )
-            };
-            (args, note)
-        })
-        .collect()
-}
-
-/// The files a reply downloaded, each download a call and its result, as later turns send
-/// them; `key` names the calls.
-pub fn download_exchange(m: &Message, key: &str, in_paths: &InPaths) -> Vec<Value> {
-    earlier_downloads(m, in_paths)
-        .into_iter()
-        .enumerate()
-        .flat_map(|(i, (args, note))| {
-            let id = format!("call_download_{key}_{i}");
-            let call = json!({
-                "id": id, "type": "function",
-                "function": {"name": DOWNLOAD_TOOL, "arguments": args.to_string()},
-            });
-            [
-                json!({"role": "assistant", "content": "", "tool_calls": [call]}),
-                json!({"role": "tool", "tool_call_id": id, "name": DOWNLOAD_TOOL, "content": note}),
-            ]
-        })
-        .collect()
-}
-
-/// The searches a reply made and the pages it opened (its `search` and `open` steps, those that
-/// ended), each as its call (the tool's name and arguments) and a note of what it found, as the
-/// conversation's later turns send them again: a search's results by title and address, a
-/// page's title and links. So an address found in one answer can be used in the next. Not the
-/// snippets or the page's text: the reply said what mattered of those.
-fn earlier_web(m: &Message) -> Vec<(&'static str, Value, String)> {
-    let sources = list(m, "sources");
-    let source = |n: &Value| {
-        let k = n
-            .as_u64()
-            .and_then(|n| usize::try_from(n).ok())?
-            .checked_sub(1)?;
-        let s = sources.get(k)?;
-        Some((s["title"].as_str()?, s["url"].as_str()?))
-    };
-    list(m, "steps")
-        .iter()
-        .filter(|s| {
-            matches!(s["kind"].as_str(), Some("search" | "open" | "imagesearch"))
-                && s["state"] != "run"
-        })
-        .map(|s| {
-            let text = |key: &str| s[key].as_str().unwrap_or_default();
-            if s["kind"] == "imagesearch" {
-                return (
-                    "search",
-                    searched(s, json!({"query": text("q"), "kind": "images"})),
-                    earlier_image_search(s),
-                );
-            }
-            let opened = s["kind"] == "open";
-            let found: Vec<(&str, &str)> = s["results"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(source)
-                .collect();
-            // what open said of a file before it read text of any kind
-            let unread = text("err")
-                .strip_prefix("not a text page (")
-                .and_then(|kind| kind.strip_suffix(')'));
-            let note = if let Some(kind) = unread {
-                format!(
-                    "{} wasn't read then: open read web pages and plain text alone, and it was \
-                     {kind}. open reads text of any kind now.",
-                    text("url")
-                )
-            } else if !text("err").is_empty() {
-                format!("Error: {}", text("err"))
-            } else if s["state"] == "stopped" {
-                STOPPED.to_owned()
-            } else if !opened {
-                let lines: Vec<String> = found
-                    .iter()
-                    .map(|(title, url)| format!("- {title}: {url}"))
-                    .collect();
-                if lines.is_empty() {
-                    format!("No results for \"{}\" then.", text("q"))
-                } else {
-                    format!("Results for \"{}\" then:\n{}", text("q"), lines.join("\n"))
-                }
-            } else if !text("mime").is_empty() {
-                let size = s["size"]
-                    .as_u64()
-                    .map_or_else(|| "size unknown".to_owned(), size_text);
-                format!(
-                    "{} was a file, not text to read: {}, {size}.",
-                    text("url"),
-                    text("mime")
-                )
-            } else {
-                let (title, url) = found.first().copied().unwrap_or(("", text("url")));
-                let mut note = if title.is_empty() || title == url {
-                    format!("Read {url} then.")
-                } else {
-                    format!("Read \"{title}\", {url}, then.")
-                };
-                let links: Vec<String> = s["links"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|link| {
-                        Some(markdown_link(link["text"].as_str()?, link["url"].as_str()?))
-                    })
-                    .collect();
-                if !links.is_empty() {
-                    note.push_str(&format!(" Its links, files first:\n{}", links.join("\n")));
-                }
-                note
-            };
-            let (name, args) = if opened {
-                ("open", json!({"url": text("url")}))
-            } else {
-                ("search", searched(s, json!({"query": text("q")})))
-            };
-            (name, args, note)
-        })
-        .collect()
-}
-
-/// An earlier search's `args` as they go again: with the engine it named, and the page and
-/// number of pictures it asked for.
-fn searched(step: &Value, mut args: Value) -> Value {
-    if step["engine"].as_str().is_some_and(|name| !name.is_empty()) {
-        args["engine"] = step["engine"].clone();
-    }
-    for key in ["page", "count"] {
-        if step[key].is_u64() {
-            args[key] = step[key].clone();
-        }
-    }
-    args
-}
-
-/// What a later turn is told of an image search: the pictures it found, by their ids, which the
-/// model may still look at.
-fn earlier_image_search(step: &Value) -> String {
-    let text = |key: &str| step[key].as_str().unwrap_or_default();
-    if !text("err").is_empty() {
-        return format!("Error: {}", text("err"));
-    }
-    if step["state"] == "stopped" {
-        return STOPPED.to_owned();
-    }
-    let page = step["page"].as_u64().and_then(|n| usize::try_from(n).ok());
-    found_then(text("q"), page.unwrap_or(1), &step_pictures(step))
-}
-
-/// The searches and pages of a reply, each a call and its result, as later turns send them;
-/// `key` names the calls.
-pub fn web_exchange(m: &Message, key: &str) -> Vec<Value> {
-    earlier_web(m)
-        .into_iter()
-        .enumerate()
-        .flat_map(|(i, (name, args, note))| {
-            let id = format!("call_web_{key}_{i}");
-            let call = json!({
-                "id": id, "type": "function",
-                "function": {"name": name, "arguments": args.to_string()},
-            });
-            [
-                json!({"role": "assistant", "content": "", "tool_calls": [call]}),
-                json!({"role": "tool", "tool_call_id": id, "name": name, "content": note}),
-            ]
-        })
-        .collect()
-}
-
-/// The repositories a reply cloned (its `clone` steps, those that ended), as the call was made
-/// and a note of how it went, as the conversation's later turns send them again. One the
-/// sandbox no longer has (`in_paths`), as a fork or an import of the conversation has none,
-/// is said to need cloning again.
-fn earlier_clones(m: &Message, in_paths: &InPaths) -> Vec<(Value, String)> {
-    list(m, "steps")
-        .iter()
-        .filter(|s| s["kind"] == "clone" && s["state"] != "run")
-        .map(|s| {
-            let text = |key: &str| s[key].as_str().unwrap_or_default();
-            let mut args = json!({"url": text("url")});
-            if !text("ref").is_empty() {
-                args["ref"] = json!(text("ref"));
-            }
-            let path = text("path");
-            let name = path.rsplit('/').next().unwrap_or_default();
-            let gone = in_paths
-                .repos
-                .as_ref()
-                .is_some_and(|repos| !repos.contains(name));
-            let note = if !text("err").is_empty() {
-                format!("Error: {}", text("err"))
-            } else if s["state"] == "stopped" {
-                STOPPED.to_owned()
-            } else if gone {
-                format!(
-                    "Cloned {} then, but {path} isn't there now: clone it again to use it.",
-                    text("repo")
-                )
-            } else if text("commit").is_empty() {
-                format!("Cloned {}, but it is empty: in {path}.", text("repo"))
-            } else {
-                format!(
-                    "Cloned {} at commit {}, {}: in {path}.",
-                    text("repo"),
-                    text("commit"),
-                    size_text(s["size"].as_u64().unwrap_or(0)),
-                )
-            };
-            (args, note)
-        })
-        .collect()
-}
-
-/// The repositories a reply cloned, each clone a call and its result, as later turns send
-/// them; `key` names the calls.
-pub fn clone_exchange(m: &Message, key: &str, in_paths: &InPaths) -> Vec<Value> {
-    earlier_clones(m, in_paths)
-        .into_iter()
-        .enumerate()
-        .flat_map(|(i, (args, note))| {
-            let id = format!("call_clone_{key}_{i}");
-            let call = json!({
-                "id": id, "type": "function",
-                "function": {"name": CLONE_TOOL, "arguments": args.to_string()},
-            });
-            [
-                json!({"role": "assistant", "content": "", "tool_calls": [call]}),
-                json!({"role": "tool", "tool_call_id": id, "name": CLONE_TOOL, "content": note}),
-            ]
-        })
-        .collect()
-}
-
-/// The packages a reply installed (its `install` steps, those that ended), as the call was
-/// made and a note of how it went, as the conversation's later turns send them again. A set
-/// the conversation no longer has (`in_paths`), as an import of it has none, is said to need
-/// installing again.
-fn earlier_installs(m: &Message, in_paths: &InPaths) -> Vec<(Value, String)> {
-    list(m, "steps")
-        .iter()
-        .filter(|s| s["kind"] == "install" && s["state"] != "run")
-        .map(|s| {
-            let text = |key: &str| s[key].as_str().unwrap_or_default();
-            let args = if s["manifest"].is_string() {
-                json!({"manifest": text("manifest")})
-            } else {
-                json!({"packages": s["packages"], "language": s["language"]})
-            };
-            let gone = in_paths
-                .packages
-                .as_ref()
-                .is_some_and(|languages| !languages.contains(text("language")));
-            let path = text("path");
-            let what = if text("for").is_empty() {
-                String::new()
-            } else {
-                format!(" for {}", text("for"))
-            };
-            let note = if !text("err").is_empty() {
-                format!("Error: {}", text("err"))
-            } else if s["state"] == "stopped" {
-                STOPPED.to_owned()
-            } else if gone {
-                format!(
-                    "Installed packages{what} then, but {path} isn't there now: install them \
-                     again to use them."
-                )
-            } else {
-                let asked: Vec<String> = s["installed"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|p| Some(format!("{} {}", p[0].as_str()?, p[1].as_str()?)))
-                    .collect();
-                let asked = if asked.is_empty() {
-                    String::new()
-                } else {
-                    format!(" ({})", asked.join(", "))
-                };
-                let count = s["count"].as_u64().unwrap_or(0);
-                let packages = if count == 1 { "package" } else { "packages" };
-                format!(
-                    "Installed {count} {packages}{what} with {}{asked}, {}: in {path}.",
-                    text("installer"),
-                    size_text(s["size"].as_u64().unwrap_or(0)),
-                )
-            };
-            (args, note)
-        })
-        .collect()
-}
-
-/// The packages a reply installed, each install a call and its result, as later turns send
-/// them; `key` names the calls.
-pub fn install_exchange(m: &Message, key: &str, in_paths: &InPaths) -> Vec<Value> {
-    earlier_installs(m, in_paths)
-        .into_iter()
-        .enumerate()
-        .flat_map(|(i, (args, note))| {
-            let id = format!("call_install_{key}_{i}");
-            let call = json!({
-                "id": id, "type": "function",
-                "function": {"name": INSTALL_TOOL, "arguments": args.to_string()},
-            });
-            [
-                json!({"role": "assistant", "content": "", "tool_calls": [call]}),
-                json!({"role": "tool", "tool_call_id": id, "name": INSTALL_TOOL, "content": note}),
-            ]
-        })
-        .collect()
-}
-
-/// The most of an earlier run's code, and of its output and errors, sent again with the
-/// conversation, in characters.
-const EARLIER_CODE: usize = 4000;
-const EARLIER_OUTPUT: usize = 1500;
-
 /// `text`, cut to its first `most` characters, saying how much was left out.
 pub fn cut(text: &str, most: usize) -> String {
     match text.char_indices().nth(most) {
@@ -1323,90 +951,6 @@ pub fn cut(text: &str, most: usize) -> String {
     }
 }
 
-/// What the model is told of a step the user stopped before it ended.
-const STOPPED: &str = "The user stopped it.";
-
-/// The code a reply ran (its `run` steps, those that ended): its language and code, and a note
-/// of how it ended, as the conversation's later turns send it again.
-fn earlier_runs(m: &Message) -> Vec<(Value, String)> {
-    list(m, "steps")
-        .iter()
-        .filter(|s| s["kind"] == "run" && s["state"] != "run")
-        .map(|s| {
-            let text = |key: &str| s[key].as_str().unwrap_or_default();
-            let args = json!({
-                "language": text("language"),
-                "code": cut(text("code"), EARLIER_CODE),
-            });
-            let mut note = vec![if !text("err").is_empty() {
-                format!("It couldn't run: {}", text("err"))
-            } else if s["state"] == "stopped" {
-                STOPPED.to_owned()
-            } else if s["timedOut"] == true {
-                "Stopped: it ran out of time.".to_owned()
-            } else {
-                match s["exit"].as_i64() {
-                    Some(code) => format!("Exit code {code}."),
-                    None => "It ended without an exit code.".to_owned(),
-                }
-            }];
-            for (key, title) in [("stdout", "Output"), ("stderr", "Errors")] {
-                if !text(key).is_empty() {
-                    note.push(format!("{title}:\n{}", cut(text(key), EARLIER_OUTPUT)));
-                }
-            }
-            let files: Vec<&str> = s["files"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect();
-            if !files.is_empty() {
-                note.push(format!("It wrote: {}.", files.join(", ")));
-            }
-            (args, note.join("\n\n"))
-        })
-        .collect()
-}
-
-/// The code a reply ran, each run a call and its result, as later turns send them; `key` names
-/// the calls.
-pub fn run_exchange(m: &Message, key: &str) -> Vec<Value> {
-    earlier_runs(m)
-        .into_iter()
-        .enumerate()
-        .flat_map(|(i, (args, note))| {
-            let id = format!("call_run_{key}_{i}");
-            let call = json!({
-                "id": id, "type": "function",
-                "function": {"name": RUN_TOOL, "arguments": args.to_string()},
-            });
-            [
-                json!({"role": "assistant", "content": "", "tool_calls": [call]}),
-                json!({"role": "tool", "tool_call_id": id, "name": RUN_TOOL, "content": note}),
-            ]
-        })
-        .collect()
-}
-
-/// What a reply's tool calls add to what is sent, for guessing its size; empty when they add
-/// nothing.
-pub fn runs_text(m: &Message) -> String {
-    let web = earlier_web(m)
-        .into_iter()
-        .map(|(_, args, note)| (args, note));
-    web.chain(earlier_maps(m))
-        .chain(earlier_clones(m, &InPaths::new()))
-        .chain(earlier_installs(m, &InPaths::new()))
-        .chain(earlier_downloads(m, &InPaths::new()))
-        .chain(earlier_runs(m))
-        .chain(earlier_views(list(m, "steps")))
-        .chain(earlier_images(m, &Sizes::new()))
-        .chain(earlier_proposals(list(m, "steps")))
-        .map(|(args, note)| args.to_string() + &note)
-        .collect()
-}
-
 /// What the model is told of a picture it asked for in the background, at once: the same
 /// whatever became of it since, so the conversation's earlier messages read as they did, and the
 /// runner's cache of them holds. A note after says how it went (see `turns::jobs`).
@@ -1414,71 +958,9 @@ pub const QUEUED: &str = "Queued: ComfyUI is making the pictures, and this reply
     show them. Finish it now without describing them, and don't pretend they're done. When they \
     are, Nektar adds them to the chat in a message of its own, and you reply to that.";
 
-/// A reply's workflow runs that made pictures, as the model called them and what it was told:
-/// the slots as set, seed included, and each picture's label and size (when `sizes` has it), to
-/// hand it to a workflow again. One made in the background, as it was queued.
-fn earlier_images(m: &Message, sizes: &Sizes) -> Vec<(Value, String)> {
-    let made = made_pictures(m);
-    list(m, "steps")
-        .iter()
-        .filter(|s| s["kind"] == "image" && (s["state"] == "ok" || s["background"] == true))
-        .map(|s| {
-            let args = json!({"skill": s["skill"], "file": s["file"], "slots": s["slots"]});
-            if s["background"] == true {
-                return (args, QUEUED.to_owned());
-            }
-            let lines: Vec<String> = s["pictures"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(|hash| {
-                    let name = made
-                        .iter()
-                        .find(|(h, _)| h == hash)
-                        .and_then(|(_, name)| name.clone())
-                        .unwrap_or_default();
-                    match sizes.get(hash) {
-                        Some((width, height)) => {
-                            format!("- {}: {name} ({width}×{height})", picture_label(hash))
-                        }
-                        None => format!("- {}: {name}", picture_label(hash)),
-                    }
-                })
-                .collect();
-            let note = format!(
-                "Made {} with {}, shown to the user in your reply:\n{}",
-                count_pictures(lines.len()),
-                s["file"].as_str().unwrap_or_default(),
-                lines.join("\n")
-            );
-            (args, note)
-        })
-        .collect()
-}
-
 /// "1 picture", "3 pictures".
 pub fn count_pictures(n: usize) -> String {
     format!("{n} picture{}", if n == 1 { "" } else { "s" })
-}
-
-/// A reply's earlier workflow runs, as calls and answers.
-pub fn image_exchange(m: &Message, key: &str, sizes: &Sizes) -> Vec<Value> {
-    earlier_images(m, sizes)
-        .into_iter()
-        .enumerate()
-        .flat_map(|(i, (args, note))| {
-            let id = format!("call_image_{key}_{i}");
-            let call = json!({
-                "id": id, "type": "function",
-                "function": {"name": IMAGE_TOOL, "arguments": args.to_string()},
-            });
-            [
-                json!({"role": "assistant", "content": "", "tool_calls": [call]}),
-                json!({"role": "tool", "tool_call_id": id, "name": IMAGE_TOOL, "content": note}),
-            ]
-        })
-        .collect()
 }
 
 /// The tool that reads a loaded skill's text file.
@@ -1809,72 +1291,6 @@ pub fn map_tool(offered: Offered) -> Value {
     })
 }
 
-/// The maps a reply showed (its `map` steps, those that ended), as the call was made and a note
-/// of what it showed, as the conversation's later turns send them again: what was found where,
-/// and what wasn't.
-fn earlier_maps(m: &Message) -> Vec<(Value, String)> {
-    list(m, "steps")
-        .iter()
-        .filter(|s| s["kind"] == "map" && s["state"] != "run")
-        .map(|s| {
-            let asked: Vec<&str> = s["asked"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect();
-            let missing: Vec<&str> = s["missing"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect();
-            let places: Vec<String> = s["places"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|p| serde_json::from_value::<MapPlace>(p.clone()).ok())
-                .map(|p| format!("- {}", super::tools::place_line(&p)))
-                .collect();
-            let note = if s["state"] == "stopped" {
-                STOPPED.to_owned()
-            } else if places.is_empty() {
-                format!(
-                    "Error: {}. No map was shown.",
-                    s["err"].as_str().unwrap_or("not found")
-                )
-            } else {
-                let mut note = format!("Showed a map then of:\n{}", places.join("\n"));
-                if !missing.is_empty() {
-                    note.push_str(&format!("\nNot found: {}.", missing.join(", ")));
-                }
-                note
-            };
-            (json!({"places": asked}), note)
-        })
-        .collect()
-}
-
-/// The maps of a reply, each a call and its result, as later turns send them; `key` names the
-/// calls.
-pub fn map_exchange(m: &Message, key: &str) -> Vec<Value> {
-    earlier_maps(m)
-        .into_iter()
-        .enumerate()
-        .flat_map(|(i, (args, note))| {
-            let id = format!("call_map_{key}_{i}");
-            let call = json!({
-                "id": id, "type": "function",
-                "function": {"name": MAP_TOOL, "arguments": args.to_string()},
-            });
-            [
-                json!({"role": "assistant", "content": "", "tool_calls": [call]}),
-                json!({"role": "tool", "tool_call_id": id, "name": MAP_TOOL, "content": note}),
-            ]
-        })
-        .collect()
-}
-
 /// What the model is told of web search, with today's date, as "Thursday, December 10, 2026".
 pub fn web_system(today: &str, images: bool) -> String {
     let pictures = if images {
@@ -2008,278 +1424,6 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_s_searches_and_pages_go_again_with_their_addresses() {
-        let steps = json!([
-            {"kind": "search", "q": "Kalmar population", "url": "", "state": "ok", "results": [1, 2]},
-            {"kind": "open", "q": "", "url": "https://stats.example/kalmar", "state": "ok",
-             "title": "Kalmar in numbers", "results": [1],
-             "links": [
-                {"text": "The table", "url": "https://stats.example/kalmar.csv", "file": true},
-                {"text": "About", "url": "https://stats.example/about", "file": false},
-             ]},
-            {"kind": "open", "q": "", "url": "https://stats.example/all.zip", "state": "ok",
-             "results": [], "mime": "application/zip", "size": 2_300_000},
-            {"kind": "open", "q": "", "url": "https://stats.example/gone", "state": "err",
-             "err": "the server answered 404 Not Found: there is no page at that address.",
-             "results": []},
-            {"kind": "search", "q": "nothing", "url": "", "state": "ok", "results": []},
-            {"kind": "open", "q": "", "url": "https://stats.example/towns.csv", "state": "err",
-             "err": "not a text page (text/csv)", "results": []},
-            {"kind": "open", "q": "", "url": "https://x.example", "state": "run", "results": []},
-        ]);
-        let sources = json!([
-            {"url": "https://stats.example/kalmar", "title": "Kalmar in numbers"},
-            {"url": "https://wiki.example/Kalmar", "title": "Kalmar"},
-        ]);
-        let m = message(
-            "assistant",
-            "About 41,000.",
-            json!({"steps": steps, "sources": sources}),
-        );
-        let exchange = web_exchange(&m, "1");
-        let calls: Vec<String> = exchange
-            .iter()
-            .filter_map(|e| {
-                let f = &e["tool_calls"][0]["function"];
-                Some(format!(
-                    "{} {}",
-                    f["name"].as_str()?,
-                    f["arguments"].as_str()?
-                ))
-            })
-            .collect();
-        assert_eq!(
-            calls,
-            [
-                r#"search {"query":"Kalmar population"}"#,
-                r#"open {"url":"https://stats.example/kalmar"}"#,
-                r#"open {"url":"https://stats.example/all.zip"}"#,
-                r#"open {"url":"https://stats.example/gone"}"#,
-                r#"search {"query":"nothing"}"#,
-                r#"open {"url":"https://stats.example/towns.csv"}"#,
-            ]
-        );
-        let notes: Vec<&str> = exchange
-            .iter()
-            .filter(|e| e["role"] == "tool")
-            .map(|e| e["content"].as_str().unwrap())
-            .collect();
-        assert_eq!(
-            notes,
-            [
-                "Results for \"Kalmar population\" then:\n- Kalmar in numbers: \
-                 https://stats.example/kalmar\n- Kalmar: https://wiki.example/Kalmar",
-                "Read \"Kalmar in numbers\", https://stats.example/kalmar, then. Its links, files \
-                 first:\n[The table](https://stats.example/kalmar.csv)\n\
-                 [About](https://stats.example/about)",
-                "https://stats.example/all.zip was a file, not text to read: application/zip, 2.3 \
-                 MB.",
-                "Error: the server answered 404 Not Found: there is no page at that address.",
-                "No results for \"nothing\" then.",
-                // as open said it before it read text of any kind
-                "https://stats.example/towns.csv wasn't read then: open read web pages and plain \
-                 text alone, and it was text/csv. open reads text of any kind now.",
-            ]
-        );
-    }
-
-    #[test]
-    fn the_code_a_reply_ran_goes_again_before_it_cut_short() {
-        let long = "x".repeat(2000);
-        let steps = json!([
-            {"kind": "run", "language": "python", "code": "print(6 * 7)", "state": "ok",
-             "exit": 0, "stdout": "42\n", "stderr": "", "files": ["chart.png"]},
-            {"kind": "run", "language": "bash", "code": "sleep 99", "state": "err",
-             "exit": null, "timedOut": true, "stdout": "", "stderr": long},
-            {"kind": "run", "language": "python", "code": "", "state": "err", "err": "There is no code to run."},
-            {"kind": "run", "language": "python", "code": "1", "state": "run"},
-        ]);
-        let branch = [
-            message("user", "Chart it", json!({})),
-            message("assistant", "Done.", json!({"steps": steps})),
-            message("user", "Thanks", json!({})),
-        ];
-        let sent = api_messages(&branch, 4, false, &InPaths::new(), &Sizes::new());
-        let roles: Vec<&str> = sent.iter().map(|m| m["role"].as_str().unwrap()).collect();
-        assert_eq!(
-            roles,
-            [
-                "user",
-                "assistant",
-                "tool",
-                "assistant",
-                "tool",
-                "assistant",
-                "tool",
-                "assistant",
-                "user"
-            ]
-        );
-        let call = &sent[1]["tool_calls"][0];
-        assert_eq!(call["id"], "call_run_5_0");
-        assert_eq!(call["function"]["name"], "run");
-        assert_eq!(
-            call["function"]["arguments"],
-            json!({"language": "python", "code": "print(6 * 7)"}).to_string()
-        );
-        assert_eq!(sent[2]["tool_call_id"], "call_run_5_0");
-        assert_eq!(
-            sent[2]["content"],
-            "Exit code 0.\n\nOutput:\n42\n\n\nIt wrote: chart.png."
-        );
-        let stopped = sent[4]["content"].as_str().unwrap();
-        assert!(stopped.starts_with("Stopped: it ran out of time.\n\nErrors:\nxxx"));
-        assert!(stopped.ends_with("[cut: 500 more characters]"), "{stopped}");
-        assert_eq!(
-            sent[6]["content"],
-            "It couldn't run: There is no code to run."
-        );
-        assert_eq!(sent[7]["content"], "Done.");
-        assert!(runs_text(&branch[1]).contains("print(6 * 7)"));
-    }
-
-    #[test]
-    fn the_repositories_a_reply_cloned_go_again_before_its_runs() {
-        let steps = json!([
-            {"kind": "run", "language": "bash", "code": "ls in/repos/tools", "state": "ok",
-             "exit": 0, "stdout": "README.md\n", "stderr": ""},
-            {"kind": "clone", "url": "https://github.com/me/tools", "repo": "me/tools",
-             "ref": "v1", "state": "ok", "path": "/work/in/repos/tools", "commit": "abc1234",
-             "size": 4_200_000},
-            {"kind": "clone", "url": "https://example.com/a/b", "repo": "https://example.com/a/b",
-             "state": "err", "err": "example.com isn't a host repositories can be cloned from."},
-            {"kind": "clone", "url": "https://github.com/me/late", "repo": "me/late",
-             "state": "run"},
-        ]);
-        let branch = [
-            message("user", "Read my tools", json!({})),
-            message("assistant", "Done.", json!({"steps": steps})),
-        ];
-        let sent = api_messages(&branch, 0, false, &InPaths::new(), &Sizes::new());
-        let call = &sent[1]["tool_calls"][0];
-        assert_eq!(call["id"], "call_clone_1_0");
-        assert_eq!(call["function"]["name"], CLONE_TOOL);
-        assert_eq!(
-            call["function"]["arguments"],
-            json!({"url": "https://github.com/me/tools", "ref": "v1"}).to_string()
-        );
-        assert_eq!(
-            sent[2]["content"],
-            "Cloned me/tools at commit abc1234, 4.2 MB: in /work/in/repos/tools."
-        );
-        assert_eq!(
-            sent[4]["content"],
-            "Error: example.com isn't a host repositories can be cloned from."
-        );
-        assert_eq!(sent[5]["tool_calls"][0]["function"]["name"], RUN_TOOL);
-        assert_eq!(sent.len(), 8);
-        assert!(runs_text(&branch[1]).contains("me/tools"));
-    }
-
-    #[test]
-    fn a_repository_the_sandbox_no_longer_has_is_to_be_cloned_again() {
-        let steps = json!([
-            {"kind": "clone", "url": "https://github.com/me/tools", "repo": "me/tools",
-             "state": "ok", "path": "/work/in/repos/tools", "commit": "abc1234", "size": 4000},
-            {"kind": "clone", "url": "https://github.com/me/empty", "repo": "me/empty",
-             "state": "ok", "path": "/work/in/repos/empty", "size": 0},
-            {"kind": "clone", "url": "https://github.com/me/slow", "repo": "me/slow",
-             "state": "stopped"},
-            {"kind": "run", "language": "bash", "code": "sleep 99", "state": "stopped"},
-        ]);
-        let branch = [
-            message("user", "Read them", json!({})),
-            message("assistant", "Done.", json!({"steps": steps})),
-        ];
-        let told = |in_paths: &InPaths| -> Vec<Value> {
-            api_messages(&branch, 0, false, in_paths, &Sizes::new())
-                .into_iter()
-                .filter(|m| m["role"] == "tool")
-                .map(|m| m["content"].clone())
-                .collect()
-        };
-        // a fork or an import: the conversation has no repositories
-        let none = InPaths {
-            repos: Some(HashSet::new()),
-            ..InPaths::new()
-        };
-        assert_eq!(
-            told(&none),
-            [
-                "Cloned me/tools then, but /work/in/repos/tools isn't there now: clone it again \
-                 to use it.",
-                "Cloned me/empty then, but /work/in/repos/empty isn't there now: clone it again \
-                 to use it.",
-                "The user stopped it.",
-                "The user stopped it.",
-            ]
-        );
-        let both = InPaths {
-            repos: Some(["tools".to_owned(), "empty".to_owned()].into()),
-            ..InPaths::new()
-        };
-        assert_eq!(
-            told(&both)[..2],
-            [
-                "Cloned me/tools at commit abc1234, 4 kB: in /work/in/repos/tools.",
-                "Cloned me/empty, but it is empty: in /work/in/repos/empty."
-            ]
-        );
-    }
-
-    #[test]
-    fn the_packages_a_reply_installed_go_again_and_say_when_they_are_gone() {
-        let steps = json!([
-            {"kind": "install", "manifest": "/work/in/repos/tools/package.json", "language": "node",
-             "for": "tools", "installer": "pnpm", "state": "ok", "installed": [["left-pad", "1.1.0"]],
-             "count": 3, "size": 42_000, "path": "/work/node_modules"},
-            {"kind": "install", "packages": ["nope"], "language": "python", "state": "err",
-             "err": "uv couldn't install the packages (exit code 1)."},
-            {"kind": "install", "packages": ["jsr:@std/path@1"], "language": "deno", "state": "stopped"},
-            {"kind": "install", "packages": ["numpy"], "language": "python", "state": "run"},
-        ]);
-        let branch = [
-            message("user", "Set it up", json!({})),
-            message("assistant", "Done.", json!({"steps": steps})),
-        ];
-        let sent = api_messages(&branch, 0, false, &InPaths::new(), &Sizes::new());
-        let call = &sent[1]["tool_calls"][0];
-        assert_eq!(call["id"], "call_install_1_0");
-        assert_eq!(call["function"]["name"], INSTALL_TOOL);
-        assert_eq!(
-            call["function"]["arguments"],
-            json!({"manifest": "/work/in/repos/tools/package.json"}).to_string()
-        );
-        assert_eq!(
-            sent[2]["content"],
-            "Installed 3 packages for tools with pnpm (left-pad 1.1.0), 42 kB: in /work/node_modules."
-        );
-        assert_eq!(
-            sent[3]["tool_calls"][0]["function"]["arguments"],
-            json!({"packages": ["nope"], "language": "python"}).to_string()
-        );
-        assert_eq!(
-            sent[4]["content"],
-            "Error: uv couldn't install the packages (exit code 1)."
-        );
-        assert_eq!(sent[6]["content"], STOPPED);
-        assert_eq!(sent.len(), 8);
-        assert!(runs_text(&branch[1]).contains("left-pad 1.1.0"));
-
-        // an import: the conversation has no packages
-        let none = InPaths {
-            packages: Some(HashSet::new()),
-            ..InPaths::new()
-        };
-        let sent = api_messages(&branch, 0, false, &none, &Sizes::new());
-        assert_eq!(
-            sent[2]["content"],
-            "Installed packages for tools then, but /work/node_modules isn't there now: install \
-             them again to use them."
-        );
-    }
-
-    #[test]
     fn what_is_sent_begins_at_the_latest_summary() {
         let branch = [
             message("user", "a", json!({})),
@@ -2374,7 +1518,7 @@ mod tests {
     }
 
     #[test]
-    fn pictures_downloaded_are_a_branch_s_too_and_downloads_go_again_before_runs() {
+    fn pictures_downloaded_are_a_branch_s_too_and_downloads_go_again() {
         let steps = json!([
             {"kind": "run", "language": "bash", "code": "ls in", "state": "ok", "exit": 0,
              "stdout": "map.png\n", "stderr": ""},
@@ -2419,14 +1563,14 @@ mod tests {
                 .collect()
         };
         let sent = api_messages(&branch, 0, false, &InPaths::new(), &Sizes::new());
-        assert_eq!(sent[1]["tool_calls"][0]["id"], "call_download_1_0");
+        assert_eq!(sent[3]["tool_calls"][0]["id"], "call_step_1_1");
         assert_eq!(
-            sent[1]["tool_calls"][0]["function"]["arguments"],
+            sent[3]["tool_calls"][0]["function"]["arguments"],
             json!({"url": "https://example.com/map"}).to_string()
         );
-        // the downloads before the run that read them
+        // after the run before them
         assert_eq!(
-            told(&InPaths::new())[..4],
+            told(&InPaths::new())[1..5],
             [
                 json!(
                     "Downloaded map.png (image/png, 2 kB) from https://cdn.example.com/map.png: in \
@@ -2447,7 +1591,7 @@ mod tests {
             packages: Some(HashSet::new()),
         };
         assert_eq!(
-            told(&in_paths)[..2],
+            told(&in_paths)[1..3],
             [
                 json!(
                     "Downloaded map.png (image/png, 2 kB) from https://cdn.example.com/map.png: in \
@@ -2459,7 +1603,7 @@ mod tests {
                 ),
             ]
         );
-        assert!(runs_text(&branch[1]).contains("towns.csv"));
+        assert!(calls_text(&branch[1]).contains("towns.csv"));
 
         // the map's file deleted (the Files page, or an import without it): the step still
         // names its hash, but it's no picture to hand a workflow, and it's gone, sandbox asked
@@ -2475,7 +1619,7 @@ mod tests {
         assert_eq!(branch_pictures(&without), []);
         let told = api_messages(&without, 0, false, &InPaths::new(), &Sizes::new());
         assert_eq!(
-            told.iter().find(|m| m["role"] == "tool").unwrap()["content"],
+            told.iter().filter(|m| m["role"] == "tool").nth(1).unwrap()["content"],
             "Downloaded map.png then, but it isn't in /work/in now: download it again to use it."
         );
     }
@@ -2526,7 +1670,7 @@ mod tests {
              - picture bbbbbb: nektar_00001_.png\n- picture cccccc: nektar_00002_.png"
         );
         assert_eq!(sent[3], json!({"role": "assistant", "content": "Here."}));
-        assert!(runs_text(&branch[1]).contains("picture bbbbbb"));
+        assert!(calls_text(&branch[1]).contains("picture bbbbbb"));
 
         // and with the sizes the store could read
         let sizes: Sizes = [
@@ -2839,62 +1983,6 @@ mod tests {
         };
         assert!(said(true).ends_with("and only then: bing, bing images."));
         assert!(said(false).ends_with("and only then: bing."));
-    }
-
-    #[test]
-    fn a_reply_s_searches_go_again_with_the_engine_page_and_count_they_named() {
-        let steps = json!([
-            {"kind": "search", "q": "rust", "engine": "brave", "url": "", "state": "ok", "results": []},
-            {"kind": "imagesearch", "q": "crab", "engine": "bing images", "state": "ok", "pictures": []},
-            {"kind": "search", "q": "all", "url": "", "state": "ok", "results": []},
-            {"kind": "search", "q": "all", "page": 2, "url": "", "state": "ok", "results": []},
-            {"kind": "imagesearch", "q": "crab", "page": 3, "count": 2, "state": "ok", "pictures": []},
-        ]);
-        let m = message("assistant", "Here.", json!({"steps": steps}));
-        let asked: Vec<Value> = web_exchange(&m, "1")
-            .iter()
-            .filter_map(|sent| sent["tool_calls"][0]["function"]["arguments"].as_str())
-            .map(|args| serde_json::from_str(args).unwrap())
-            .collect();
-        assert_eq!(
-            asked,
-            [
-                json!({"query": "rust", "engine": "brave"}),
-                json!({"query": "crab", "kind": "images", "engine": "bing images"}),
-                json!({"query": "all"}),
-                json!({"query": "all", "page": 2}),
-                json!({"query": "crab", "kind": "images", "page": 3, "count": 2}),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_reply_s_image_searches_go_again_with_their_pictures_ids() {
-        let picture = json!({"id": "a1b2c3d4", "title": "Kalmar slott",
-                             "page": "https://example.com/kalmar", "image": "https://example.com/k.jpg",
-                             "size": [1600, 1067], "thumb": format!("a1b2c3d4{}", "0".repeat(56))});
-        let steps = json!([
-            {"kind": "imagesearch", "q": "Kalmar slott", "state": "ok", "pictures": [picture]},
-            {"kind": "imagesearch", "q": "nothing", "state": "err", "err": "no image search engine is turned on in Settings", "pictures": []},
-            {"kind": "imagesearch", "q": "later", "state": "run", "pictures": []},
-        ]);
-        let m = message("assistant", "Here.", json!({"steps": steps}));
-        let exchange = web_exchange(&m, "1");
-        assert_eq!(exchange.len(), 4);
-        let call = &exchange[0]["tool_calls"][0]["function"];
-        assert_eq!(call["name"], "search");
-        let args: Value = serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
-        assert_eq!(args, json!({"query": "Kalmar slott", "kind": "images"}));
-        let note = exchange[1]["content"].as_str().unwrap();
-        assert!(
-            note.contains("1 picture, shown to the user as a grid then"),
-            "{note}"
-        );
-        assert!(note.contains("a1b2c3d4: Kalmar slott (1600×1067), on https://example.com/kalmar"));
-        assert_eq!(
-            exchange[3]["content"],
-            "Error: no image search engine is turned on in Settings"
-        );
     }
 
     #[test]

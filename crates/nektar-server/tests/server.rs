@@ -6474,7 +6474,7 @@ async fn the_model_runs_code_on_the_attached_files_and_the_user_gets_what_it_wri
     let messages = sent["messages"].as_array().unwrap();
     let ran = messages
         .iter()
-        .position(|m| m["tool_calls"][0]["id"] == "call_run_1_0")
+        .position(|m| m["tool_calls"][0]["id"] == "call_step_1_0")
         .expect("the first answer's run, sent again");
     assert_eq!(
         messages[ran]["tool_calls"][0]["function"]["arguments"],
@@ -6644,7 +6644,7 @@ async fn the_model_looks_at_pictures_in_the_sandbox_that_the_reply_doesn_t_show(
     let messages = sent["messages"].as_array().unwrap();
     let viewed = messages
         .iter()
-        .position(|m| m["tool_calls"][0]["id"] == "call_view_1_0")
+        .position(|m| m["tool_calls"][0]["id"] == "call_step_1_1")
         .expect("the first answer's view, sent again");
     assert_eq!(
         messages[viewed]["tool_calls"][0]["function"]["arguments"],
@@ -7019,7 +7019,7 @@ async fn the_server_clones_a_repository_that_the_conversation_s_later_code_reads
     let messages = sent["messages"].as_array().unwrap();
     let cloned = messages
         .iter()
-        .position(|m| m["tool_calls"][0]["id"] == "call_clone_1_0")
+        .position(|m| m["tool_calls"][0]["id"] == "call_step_1_0")
         .expect("the first answer's clone, sent again");
     assert_eq!(
         messages[cloned + 1]["content"],
@@ -7714,6 +7714,45 @@ async fn asked_with_web(nektar: &Nektar, id: &str, parent: Option<&str>, reply: 
     let started = call(nektar, "POST", "/turns", Some(start), &PAGE).await;
     assert_eq!(started.status, 200, "{}", started.text());
     finished_reply(nektar, "chat", reply).await
+}
+
+/// What `request` has the model saying and calling: each of its messages, with its calls' names
+/// and arguments.
+fn said_and_called(request: &Value) -> Vec<(String, Vec<(String, String)>)> {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "assistant")
+        .map(|m| {
+            let calls = m["tool_calls"].as_array().into_iter().flatten();
+            let calls = calls.map(|call| &call["function"]);
+            let calls = calls.map(|f| (text(&f["name"]), text(&f["arguments"])));
+            (text(&m["content"]), calls.collect())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_next_turn_reads_a_reply_in_the_rounds_it_was_written_in() {
+    let nektar = nektar().await;
+    let open = |url: &str| ("open", json!({"url": url}));
+    let flm = &nektar.flm;
+    flm.say_and_call("First the bees 🐝:", &[open("one"), open("two")]);
+    flm.call_tools(&[open("three")]);
+    flm.say_and_call("One more.", &[open("four")]);
+    let reply = asked_with_web(&nektar, "q1", None, "r1").await;
+    assert_eq!(reply["rounds"].as_array().unwrap().len(), 3, "{reply}");
+    let mut written = said_and_called(&last_with_tools(&nektar));
+    assert_eq!(written.len(), 3);
+    assert_eq!(written[0].0, "First the bees 🐝:");
+    assert_eq!(written[0].1.len(), 2);
+
+    asked_with_web(&nektar, "q2", Some("r1"), "r2").await;
+    // the same again, and then its answer
+    written.push(("Hello there!".to_owned(), Vec::new()));
+    assert_eq!(said_and_called(&last_with_tools(&nektar)), written);
 }
 
 /// A stand-in for the services the map tool asks, at `places.test`: Nominatim (which fails for

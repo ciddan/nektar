@@ -358,63 +358,38 @@ fn proposed_text(said: &Said<'_>) -> String {
     )
 }
 
-/// The proposals an earlier answer made, each a call and its result as the model was told it;
-/// `key` names the calls. The calls give what the proposal was of, not the document.
-pub fn proposal_exchange(steps: &[Value], key: &str) -> Vec<Value> {
-    earlier_proposals(steps)
-        .into_iter()
-        .enumerate()
-        .flat_map(|(i, (args, note))| {
-            let id = format!("call_propose_{key}_{i}");
-            let call = json!({
-                "id": id, "type": "function",
-                "function": {"name": PROPOSE_TOOL, "arguments": args.to_string()},
-            });
-            [
-                json!({"role": "assistant", "content": "", "tool_calls": [call]}),
-                json!({"role": "tool", "tool_call_id": id, "name": PROPOSE_TOOL, "content": note}),
-            ]
-        })
-        .collect()
-}
-
-/// The proposals of an answer's `steps`, as their calls and what the model was told.
-pub fn earlier_proposals(steps: &[Value]) -> Vec<(Value, String)> {
-    steps
-        .iter()
-        .filter(|s| s["kind"] == "proposal" && s["state"] == "ok")
-        .map(|s| {
-            let text = |key: &str| s[key].as_str().unwrap_or_default();
-            let names = |key: &str| -> Vec<String> {
-                s[key]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            };
-            let (changes, files) = (names("changes"), names("files"));
-            let args = json!({
-                "document_type": text("document_type"),
-                "topic": text("topic"),
-                "why": text("why"),
-            });
-            let note = proposed_text(&Said {
-                new: s["new"] == true,
-                document_type: text("document_type"),
-                topic: text("topic"),
-                changes: &changes,
-                more_changes: s["more_changes"]
-                    .as_u64()
-                    .and_then(|n| usize::try_from(n).ok())
-                    .unwrap_or_default(),
-                files: &files,
-                replaces: s["replaces"] == true,
-            });
-            (args, note)
-        })
-        .collect()
+/// A proposal an earlier answer made, as its call and what the model was told: what it was of, not
+/// the document.
+pub(crate) fn earlier_proposal(s: &Value) -> (Value, String) {
+    let text = |key: &str| s[key].as_str().unwrap_or_default();
+    let names = |key: &str| -> Vec<String> {
+        s[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    };
+    let (changes, files) = (names("changes"), names("files"));
+    let args = json!({
+        "document_type": text("document_type"),
+        "topic": text("topic"),
+        "why": text("why"),
+    });
+    let note = proposed_text(&Said {
+        new: s["new"] == true,
+        document_type: text("document_type"),
+        topic: text("topic"),
+        changes: &changes,
+        more_changes: s["more_changes"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or_default(),
+        files: &files,
+        replaces: s["replaces"] == true,
+    });
+    (args, note)
 }
 
 /// What each question is told of the proposals the user settled since the question before it:

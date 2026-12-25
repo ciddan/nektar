@@ -28,6 +28,7 @@ mod events;
 pub mod jobs;
 mod last_round;
 pub mod queue;
+mod replay;
 mod reply;
 pub mod request;
 mod room;

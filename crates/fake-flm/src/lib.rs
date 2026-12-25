@@ -136,6 +136,8 @@ pub enum Fault {
 
 /// The tool calls of one reply.
 struct Calls {
+    /// what the reply says before them
+    said: String,
     /// each tool's name, and its arguments as they are written
     calls: Vec<(String, String)>,
     /// why the reply ended after them
@@ -328,11 +330,16 @@ impl FakeFlm {
 
     /// As [`FakeFlm::call_tool`], with several calls in the one reply.
     pub fn call_tools(&self, calls: &[(&str, Value)]) {
+        self.say_and_call("", calls);
+    }
+
+    /// As [`FakeFlm::call_tools`], the reply saying `said` before its calls.
+    pub fn say_and_call(&self, said: &str, calls: &[(&str, Value)]) {
         let calls = calls
             .iter()
             .map(|(name, args)| ((*name).to_owned(), args.to_string()))
             .collect();
-        self.queue_calls(calls, "tool_calls");
+        self.queue_calls(said, calls, "tool_calls");
     }
 
     /// Makes the queued calls even in a request whose `tool_choice` is "none", as a model may
@@ -343,17 +350,26 @@ impl FakeFlm {
 
     /// As [`FakeFlm::call_tool`], with the arguments as `written`, which needn't be JSON.
     pub fn call_tool_badly(&self, name: &str, written: &str) {
-        self.queue_calls(vec![(name.to_owned(), written.to_owned())], "tool_calls");
+        self.queue_calls(
+            "",
+            vec![(name.to_owned(), written.to_owned())],
+            "tool_calls",
+        );
     }
 
     /// As [`FakeFlm::call_tool`], the reply reaching its output limit once it has `written` that
     /// much of the arguments.
     pub fn cut_off_call(&self, name: &str, written: &str) {
-        self.queue_calls(vec![(name.to_owned(), written.to_owned())], "length");
+        self.queue_calls("", vec![(name.to_owned(), written.to_owned())], "length");
     }
 
-    fn queue_calls(&self, calls: Vec<(String, String)>, finish: &'static str) {
-        let calls = Calls { calls, finish };
+    fn queue_calls(&self, said: &str, calls: Vec<(String, String)>, finish: &'static str) {
+        let said = said.to_owned();
+        let calls = Calls {
+            said,
+            calls,
+            finish,
+        };
         self.shared.state.lock().unwrap().calls.push_back(calls);
     }
 
@@ -528,11 +544,15 @@ fn refused(status: u16, after: Option<u64>) -> Response {
     response
 }
 
-/// The SSE events of a reply that only calls tools, as FLM streams one.
+/// The SSE events of a reply that calls tools, as FLM streams one.
 fn call_events(
     request: &Value,
     model: &Value,
-    Calls { calls, finish }: &Calls,
+    Calls {
+        said,
+        calls,
+        finish,
+    }: &Calls,
     usage: Value,
 ) -> Vec<String> {
     let chunk = |delta: Value, finish: Value| {
@@ -554,6 +574,9 @@ fn call_events(
         ),
         chunk(json!({}), json!(finish)),
     ];
+    if !said.is_empty() {
+        data.insert(0, chunk(json!({"content": said}), Value::Null));
+    }
     if request.pointer("/stream_options/include_usage") == Some(&Value::Bool(true)) {
         data.push(
             json!({"id": "c1", "object": "chat.completion.chunk", "choices": [], "usage": usage}),

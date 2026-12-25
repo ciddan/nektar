@@ -522,54 +522,28 @@ impl Picture {
     }
 }
 
-/// What earlier answers looked at (their `view` steps, those that ended), as the call was made
-/// and a note of how it went, as the conversation's later turns send them again. The pictures
-/// aren't sent again.
-pub fn earlier_views(steps: &[Value]) -> Vec<(Value, String)> {
-    steps
-        .iter()
-        .filter(|s| s["kind"] == "view" && s["state"] != "run")
-        .map(|s| {
-            let args = match s["picture"].as_str() {
-                Some(id) => json!({"picture": id}),
-                None => json!({"path": s["path"]}),
+/// A picture an earlier answer looked at, as the call was made and a note of how it went. The
+/// picture isn't sent again.
+pub(crate) fn earlier_view(s: &Value) -> (Value, String) {
+    let args = match s["picture"].as_str() {
+        Some(id) => json!({"picture": id}),
+        None => json!({"path": s["path"]}),
+    };
+    let note = match (s["state"].as_str(), s["err"].as_str()) {
+        (_, Some(err)) => format!("Error: {err}"),
+        (Some("stopped"), _) => "The user stopped it.".to_owned(),
+        _ => {
+            let size = match s["size"].as_array().map(Vec::as_slice) {
+                Some([width, height]) => format!(" ({width}×{height})"),
+                _ => String::new(),
             };
-            let note = match (s["state"].as_str(), s["err"].as_str()) {
-                (_, Some(err)) => format!("Error: {err}"),
-                (Some("stopped"), _) => "The user stopped it.".to_owned(),
-                _ => {
-                    let size = match s["size"].as_array().map(Vec::as_slice) {
-                        Some([width, height]) => format!(" ({width}×{height})"),
-                        _ => String::new(),
-                    };
-                    format!(
-                        "You looked at it in that answer{size}. Pictures viewed aren't kept in \
-                         the conversation: view it again to see it."
-                    )
-                }
-            };
-            (args, note)
-        })
-        .collect()
-}
-
-/// What an earlier answer looked at, each view a call and its result; `key` names the calls.
-pub fn view_exchange(steps: &[Value], key: &str) -> Vec<Value> {
-    earlier_views(steps)
-        .into_iter()
-        .enumerate()
-        .flat_map(|(i, (args, note))| {
-            let id = format!("call_view_{key}_{i}");
-            let call = json!({
-                "id": id, "type": "function",
-                "function": {"name": VIEW_TOOL, "arguments": args.to_string()},
-            });
-            [
-                json!({"role": "assistant", "content": "", "tool_calls": [call]}),
-                json!({"role": "tool", "tool_call_id": id, "name": VIEW_TOOL, "content": note}),
-            ]
-        })
-        .collect()
+            format!(
+                "You looked at it in that answer{size}. Pictures viewed aren't kept in \
+                 the conversation: view it again to see it."
+            )
+        }
+    };
+    (args, note)
 }
 
 #[cfg(test)]
@@ -581,8 +555,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        CANT_SEE, FoundPicture, MOST_BYTES, Picture, Place, Read, VIEWED, Viewed, earlier_views,
-        found_picture, read, view_exchange, view_tool, viewed_parts,
+        CANT_SEE, FoundPicture, MOST_BYTES, Picture, Place, Read, VIEWED, Viewed, earlier_view,
+        found_picture, read, view_tool, viewed_parts,
     };
 
     fn png(width: u32, height: u32) -> Vec<u8> {
@@ -759,32 +733,16 @@ mod tests {
             json!({"kind": "view", "path": "/work/out/crop.png", "state": "ok", "size": [640, 480],
                    "hash": "abc"}),
             json!({"kind": "view", "path": "/tmp/x.png", "state": "err", "err": "Not there."}),
-            json!({"kind": "view", "path": "/work/out/late.png", "state": "run"}),
-            json!({"kind": "run", "code": "1", "state": "ok"}),
         ];
-        let exchange = view_exchange(&steps, "3");
+        let told: Vec<_> = steps.iter().map(earlier_view).collect();
+        assert_eq!(told[0].0, json!({"path": "/work/out/crop.png"}));
+        // no picture goes with it
         assert_eq!(
-            exchange.len(),
-            4,
-            "a call and its result for each that ended"
-        );
-        assert_eq!(
-            exchange[0]["tool_calls"][0]["function"]["arguments"],
-            r#"{"path":"/work/out/crop.png"}"#
-        );
-        assert_eq!(exchange[1]["tool_call_id"], "call_view_3_0");
-        assert_eq!(
-            exchange[1]["content"],
+            told[0].1,
             "You looked at it in that answer (640×480). Pictures viewed aren't kept in the \
              conversation: view it again to see it."
         );
-        assert_eq!(exchange[3]["content"], "Error: Not there.");
-        // no picture goes with them
-        assert!(
-            !serde_json::to_string(&exchange)
-                .unwrap()
-                .contains("image_url")
-        );
+        assert_eq!(told[1].1, "Error: Not there.");
     }
 
     #[test]
@@ -860,7 +818,7 @@ mod tests {
                    "state": "ok", "size": [300, 200]}),
             json!({"kind": "view", "path": "/work/out/crop.png", "state": "ok"}),
         ];
-        let earlier = earlier_views(&steps);
+        let earlier: Vec<_> = steps.iter().map(earlier_view).collect();
         assert_eq!(earlier[0].0, json!({"picture": "a1b2c3d4"}));
         assert!(earlier[0].1.contains("(300×200)"));
         assert_eq!(earlier[1].0, json!({"path": "/work/out/crop.png"}));
