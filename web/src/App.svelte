@@ -17,7 +17,7 @@
   import QuickOpen from './lib/QuickOpen.svelte'
   import { closePreview, preview } from './lib/preview.svelte'
   import { followAddress, route, showChatInAddress, startNewChat } from './lib/router.svelte'
-  import { flushWrites, saveErrors } from './lib/store-writes.svelte'
+  import { flushWrites, saveErrors, sendWritesLeaving } from './lib/store-writes.svelte'
   import Sidebar from './lib/Sidebar.svelte'
   import { mascotAct } from './lib/mascot/mascot'
   import Sprite from './lib/Sprite.svelte'
@@ -103,7 +103,7 @@
     void loadProjects()
     void loadBin()
   }}
-  onpagehide={flushWrites}
+  onpagehide={sendWritesLeaving}
   onkeydown={(event) => {
     void newChatOnShortcut(event)
     toggleNavOnShortcut(event)

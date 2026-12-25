@@ -1,19 +1,22 @@
 //! Page-only access to the data shared by the browser and the desktop app.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use axum::Router;
 use axum::body::to_bytes;
 use axum::extract::{ConnectInfo, Path, Query, Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
+use parking_lot::Mutex;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tracing::Instrument;
 
 use crate::guards::{has_page_header, is_from_page, not_from_page};
 use crate::json::reply;
@@ -103,7 +106,54 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         .route("/proposals/{id}/reject", post(reject_proposal))
         .route("/settings", get(settings).put(save_settings))
         .route("/disk-use", get(disk_use))
+        .layer(middleware::from_fn_with_state(
+            InOrder::default(),
+            change_in_order,
+        ))
         .layer(middleware::from_fn_with_state(app, check_page))
+}
+
+/// The entries being changed now, by path, each with the lock its changes take in turn.
+type InOrder = Arc<Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>>;
+
+/// Makes the changes to one entry in the order they came: a page that is left sends what it has
+/// still to save at once, and the older of two saves mustn't end last. A change begun ends, and
+/// the next one waits for it, though the page that sent it is gone.
+async fn change_in_order(
+    State(changing): State<InOrder>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if !matches!(
+        *request.method(),
+        Method::PUT | Method::PATCH | Method::DELETE
+    ) {
+        return next.run(request).await;
+    }
+    let turn = turn_for(&changing, request.uri().path());
+    let change = async move {
+        let _turn = turn.lock().await;
+        next.run(request).await
+    };
+    match tokio::spawn(change.in_current_span()).await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::warn!("a change to the store ended early: {error}");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+/// The lock for changes to the entry at `path`; those no change holds any more are dropped.
+fn turn_for(changing: &InOrder, path: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let mut changing = changing.lock();
+    if let Some(turn) = changing.get(path).and_then(Weak::upgrade) {
+        return turn;
+    }
+    changing.retain(|_, turn| turn.strong_count() > 0);
+    let turn = Arc::default();
+    changing.insert(path.to_owned(), Arc::downgrade(&turn));
+    turn
 }
 
 pub async fn check_page(

@@ -1474,6 +1474,38 @@ async fn side_by_side_neither_waits_for_the_other() {
     assert_eq!(llama.loaded(), ["gemma-4-26b-a4b"]);
 }
 
+/// A page that is left sends its last saves at once: the older one of an entry, still on its way,
+/// mustn't end after the newer.
+#[tokio::test]
+async fn saves_of_one_entry_are_made_in_the_order_they_came() {
+    let nektar = nektar().await;
+    let save = |name: String| {
+        let skill = json!({"name": name, "description": "", "text": "x".repeat(200_000),
+                           "updated": 1, "files": []});
+        call(&nektar, "PUT", "/store/skills/one", Some(skill), &PAGE)
+    };
+    for round in 0..10 {
+        let mut saves = Vec::new();
+        for n in 0..6 {
+            // each a moment after the one before it, which is still being saved
+            let later = Duration::from_millis(n * 3);
+            let name = format!("round {round}, save {n}");
+            let sent = save(name);
+            saves.push(async move {
+                tokio::time::sleep(later).await;
+                sent.await
+            });
+        }
+        for saved in futures_util::future::join_all(saves).await {
+            assert_eq!(saved.status, 204, "{}", saved.text());
+        }
+        let skills = call(&nektar, "GET", "/store/skills", None, &PAGE)
+            .await
+            .json();
+        assert_eq!(skills[0]["name"], format!("round {round}, save 5"));
+    }
+}
+
 // ------------------------------------------------------------------ web search
 
 /// A stand-in SearXNG: healthy, with one answer, a duplicate result and a non-web link. Its

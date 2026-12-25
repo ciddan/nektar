@@ -498,6 +498,14 @@ test("a skill that comes with Nektar is read-only, turned off in the library, an
   await expect(editor.getByLabel('Name')).toHaveValue('Skill authoring (copy)')
   await expect(editor.getByLabel('Name')).not.toHaveAttribute('readonly')
   await editor.getByLabel('Name').fill('My skill authoring')
+  // left at once, with the copy still being saved and its name waiting: the name is saved too,
+  // though this page may have asked for the skills just before it was
+  await page.reload()
+  const names = async () => {
+    const saved = await fetch(app + '/store/skills', { headers: { 'X-Nektar-UI': '1' } })
+    return ((await saved.json()) as { name: string }[]).map((s) => s.name)
+  }
+  await expect.poll(names).toContain('My skill authoring')
   await page.reload()
   const copy = list.locator('.library-row', { hasText: 'My skill authoring' })
   await expect(copy.getByRole('button', { name: 'Delete My skill authoring' })).toBeVisible()

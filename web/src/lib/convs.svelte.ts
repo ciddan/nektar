@@ -674,10 +674,9 @@ export function editMessage(conv: Conv, m: Msg, text: string) {
   conv.updated = m.edited
   const summary = summaryOf(conv)
   const message = $state.snapshot(m)
-  save(conv, async () => {
-    await putConversation(summary)
-    await putMessage(conv.id, message)
-  })
+  // each a write of its own: a page left before the first is saved still sends the other
+  save(conv, () => putConversation(summary))
+  save(conv, () => putMessage(conv.id, message))
 }
 
 /** Starts a branch beside question `m`, with `text` in its place and its pictures and documents:
