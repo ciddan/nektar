@@ -10580,7 +10580,8 @@ async fn a_level_a_remote_model_refuses_is_dropped_for_it_and_the_chat_is_told()
         (caps["off"].clone(), caps["levels"].clone()),
         (json!(false), json!(["low", "medium", "high"]))
     );
-    // and the next goes without it at once
+    // and the next goes without it at once (once the turn has asked for the chat's title)
+    all_quiet(&nektar).await;
     let before = api.requests().len();
     let mut body = remote_chat("reasoner-fake");
     body["reasoning"] = json!("none");
