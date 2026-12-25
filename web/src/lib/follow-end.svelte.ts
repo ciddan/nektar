@@ -18,6 +18,10 @@ const KEYS_UP = new Set(['PageUp', 'Home', 'ArrowUp'])
 /** how near the end, in pixels, counts as at it */
 const AT_END = 2
 
+/** how long, in ms, where the end was still counts as the end: the browser scrolls to the end as
+ * it last drew it, and what is being written may have grown by the time the page hears of it */
+const END_WAS = 100
+
 export class FollowEnd {
   /** the box follows its end as it grows */
   following = true
@@ -28,6 +32,11 @@ export class FollowEnd {
   /** where the box last scrolled itself to, to tell its scroll events from the others */
   #wrote = -1
   #frame = 0
+  /** where the box was scrolled to at its last scroll */
+  #top = 0
+  /** how far the box could scroll when last measured, and before that, each until when */
+  #end = 0
+  #ends: { end: number; until: number }[] = []
 
   /** the first thing on screen, and how far below the box's top it was */
   #anchor: { at: Element; top: number } | undefined
@@ -67,10 +76,16 @@ export class FollowEnd {
     }
     const onscroll = () => {
       this.#measure()
+      const down = box.scrollTop > this.#top
+      this.#top = box.scrollTop
       if (Math.abs(box.scrollTop - this.#wrote) < 1) return
       this.#wrote = -1
-      // back at the end: following it again
-      if (this.fromEnd <= AT_END && this.canFollow()) this.following = true
+      // back at the end, or where it was as the reader scrolled down to it: following it again
+      const atEnd = this.fromEnd <= AT_END || (down && this.#wasEnd(box.scrollTop))
+      if (atEnd && this.canFollow()) {
+        this.following = true
+        if (this.fromEnd > AT_END) this.grew()
+      }
       this.#remember()
     }
     // what the box holds changed size: it was written to, a picture loaded, a row appeared
@@ -166,13 +181,30 @@ export class FollowEnd {
     if (!box) return
     box.scrollTop = Math.min(top, box.scrollHeight)
     this.#wrote = box.scrollTop
+    this.#top = box.scrollTop
     this.#measure()
     if (remember) this.#remember()
   }
 
   #measure() {
     const box = this.#box
-    if (box) this.fromEnd = Math.max(0, box.scrollHeight - box.scrollTop - box.clientHeight)
+    if (!box) return
+    const end = box.scrollHeight - box.clientHeight
+    if (end !== this.#end) {
+      const now = performance.now()
+      this.#ends = this.#ends.filter(({ until }) => now - until < END_WAS)
+      this.#ends.push({ end: this.#end, until: now })
+      this.#end = end
+    }
+    this.fromEnd = Math.max(0, end - box.scrollTop)
+  }
+
+  /** Whether `top` was the box's end a moment ago. */
+  #wasEnd(top: number) {
+    const now = performance.now()
+    return this.#ends.some(
+      ({ end, until }) => now - until < END_WAS && Math.abs(top - end) <= AT_END,
+    )
   }
 }
 
