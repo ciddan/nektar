@@ -49,6 +49,16 @@ One that isn't on is refused with the names of those that are, and one that does
 CAPTCHA, too many requests) says so rather than that nothing was found. The reply's step names the
 engine. Without SearXNG there is no choice to make, and `engine` isn't offered.
 
+**More results.** `search` takes a `page`, from 1 to 10, for pages and pictures alike: the model
+asks for the next one when the user wants more, or what it got wasn't enough. A web search gives
+the model 6 results a page, an image search as many as "Image results" says. SearXNG's own pages
+hold more than that, so what is left of one is shown before the next is asked for, and nothing is
+skipped or shown twice. Engines that have one page alone aren't asked for a second; when none has
+more, the model is told so. DuckDuckGo, the fallback, has only what its first page held. The
+pages of a search are kept for 10 minutes after the last one asked for; past that, a later page
+is found by searching again from the first, so it may differ a little. Each page counts as one of
+the answer's searches.
+
 ## Searching for pictures
 
 With SearXNG answering, `search` also takes `kind: "images"`: the model asks for pictures when the

@@ -63,6 +63,14 @@ test('a search of one engine names it, and asks it alone', async ({
   await expect(step).toContainText('Searches hummingbirds with brave')
   await expect(step.locator('small')).toHaveText('1 results')
   expect(new URLSearchParams(flm.searxSearches[0]).get('engines')).toBe('brave')
+
+  // a later page of it: this engine has no more
+  flm.searchPage = 2
+  await send(page, 'Any more?')
+  const later = lastReply(page).locator('.wstep')
+  await expect(later).toContainText('Searches hummingbirds with brave, page 2')
+  await expect(later.locator('small')).toHaveText('0 results')
+  expect(new URLSearchParams(flm.searxSearches[1]).get('pageno')).toBe('2')
 })
 
 test('Settings shows what each search engine answered, and turns one off', async ({

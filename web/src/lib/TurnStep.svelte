@@ -150,7 +150,9 @@
   <!-- a search for pictures: the grid of those found is under the reply's work -->
   <div class="wstep is-{step.state}">
     <Icon name="image" size="sm" />
-    <span>Searches pictures of <b>{step.q}</b>{#if step.engine}{' '}with {step.engine}{/if}</span>
+    <span
+      >Searches pictures of <b>{step.q}</b>{#if step.engine}{' '}with {step.engine}{/if}{#if step.page}, page {step.page}{/if}</span
+    >
     <small>
       {#if step.state === 'run'}<span class="dots"><i></i><i></i><i></i></span>
       {:else if step.state === 'err'}{step.err}
@@ -276,7 +278,7 @@
     <span>
       {step.kind === 'open' ? 'Reads' : 'Searches'}
       <b>{step.kind === 'open' ? step.title || host(step.url) || step.url : step.q}</b
-      >{#if step.engine}{' '}with {step.engine}{/if}
+      >{#if step.engine}{' '}with {step.engine}{/if}{#if step.page}, page {step.page}{/if}
     </span>
     <small>
       {#if step.state === 'run'}<span class="dots"><i></i><i></i><i></i></span>

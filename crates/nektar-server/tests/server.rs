@@ -1573,6 +1573,21 @@ async fn fake_searx() -> (
                         "unresponsive_engines": [],
                     }));
                 }
+                // more results than one page of Nektar's: 1 to 8, then 7 to 14, then no more
+                if query.contains("q=many") {
+                    let numbers = match query.split("pageno=").nth(1) {
+                        None => 1..=8,
+                        Some("2") => 7..=14,
+                        Some(_) => return axum::Json(json!({"results": [], "unresponsive_engines": []})),
+                    };
+                    let result = |n| json!({"title": format!("Result {n}"), "content": "",
+                                            "url": format!("https://example.com/{n}"), "engine": "brave"});
+                    return axum::Json(json!({
+                        "results": numbers.map(result).collect::<Vec<_>>(),
+                        "answers": ["42"],
+                        "unresponsive_engines": [],
+                    }));
+                }
                 if query.ends_with("engines=yahoo") {
                     return axum::Json(json!({
                         "results": [],
@@ -1876,6 +1891,90 @@ async fn the_model_may_name_one_of_the_search_engines_turned_on() {
         "choosing a search engine needs SearXNG, and it doesn't answer"
     );
     assert!(engine(&plain).is_null());
+}
+
+#[tokio::test]
+async fn the_model_may_ask_for_more_pages_of_a_search() {
+    let (nektar, _task, searches) = searching_pictures().await;
+    let flm = &nektar.flm;
+    flm.call_tool("search", json!({"query": "many"}));
+    flm.call_tool("search", json!({"query": "many", "page": 2}));
+    // a number written as text is one all the same
+    flm.call_tool("search", json!({"query": "many", "page": "3"}));
+    let reply = asked_with_web(&nektar, "q1", None, "r1").await;
+    let steps = reply["steps"].as_array().unwrap();
+    // the first page is kept as a search always was
+    assert_eq!(steps[0].get("page"), None);
+    assert_eq!(steps[1]["page"], 2);
+    assert_eq!(steps[2]["page"], 3);
+    // each result once: those left over from SearXNG's first page before its second's
+    assert_eq!(steps[0]["results"], json!([1, 2, 3, 4, 5, 6]));
+    assert_eq!(steps[1]["results"], json!([7, 8, 9, 10, 11, 12]));
+    assert_eq!(steps[2]["results"], json!([13, 14]));
+    let sources = reply["sources"].as_array().unwrap();
+    let named: Vec<_> = sources
+        .iter()
+        .map(|s| s["title"].as_str().unwrap())
+        .collect();
+    let wanted: Vec<String> = (1..=14).map(|n| format!("Result {n}")).collect();
+    assert_eq!(named, wanted);
+    let told = tool_answers(&nektar);
+    assert!(told[0].starts_with("Direct answer: 42\n\nResults for \"many\":\n\n[1] Result 1"));
+    assert!(told[1].starts_with("Results for \"many\", page 2:\n\n[7] Result 7"));
+    let asked = searches.lock().unwrap().clone();
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert!(!asked[0].contains("pageno="), "{asked:?}");
+    assert!(asked[1].ends_with("pageno=2"), "{asked:?}");
+    assert!(asked[2].ends_with("pageno=3"), "{asked:?}");
+
+    // past the last page, or the most there are; and pictures have pages too
+    flm.call_tool("search", json!({"query": "many", "page": 4}));
+    flm.call_tool("search", json!({"query": "many", "page": 11}));
+    flm.call_tool(
+        "search",
+        json!({"query": "Kalmar", "kind": "images", "page": 2}),
+    );
+    let reply = asked_with_web(&nektar, "q2", Some("r1"), "r2").await;
+    let steps = reply["steps"].as_array().unwrap();
+    assert_eq!(
+        (&steps[0]["state"], &steps[0]["results"]),
+        (&json!("ok"), &json!([]))
+    );
+    assert_eq!(steps[1]["err"], "a search has pages 1 to 10, not 11");
+    assert_eq!(
+        (&steps[2]["kind"], &steps[2]["page"]),
+        (&json!("imagesearch"), &json!(2))
+    );
+    assert_eq!(
+        (&steps[2]["state"], &steps[2]["pictures"]),
+        (&json!("ok"), &json!([]))
+    );
+    let told = tool_answers(&nektar).join("\n");
+    assert!(
+        told.contains("No more results for \"many\": page 4 is past the last."),
+        "{told}"
+    );
+    assert!(
+        told.contains("Image search \"Kalmar\", page 2: no more pictures"),
+        "{told}"
+    );
+
+    // DuckDuckGo's page is read once: what it had and wasn't shown is all the more there is
+    let (duckduckgo, asked, _task) = fake_duckduckgo(false).await;
+    let plain = nektar_with(Options {
+        duckduckgo,
+        ..Options::default()
+    })
+    .await;
+    plain.flm.call_tool("search", json!({"query": "a"}));
+    plain
+        .flm
+        .call_tool("search", json!({"query": "a", "page": 2}));
+    let reply = asked_with_web(&plain, "q1", None, "r1").await;
+    assert_eq!(reply["steps"][0]["results"], json!([1]));
+    assert_eq!(reply["steps"][1]["state"], "ok");
+    assert_eq!(reply["steps"][1]["results"], json!([]));
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

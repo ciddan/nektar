@@ -179,6 +179,100 @@ enum Provider {
     Nothing,
 }
 
+/// What a search's results come from, a page at a time.
+enum Source {
+    /// SearXNG, asking these engines for pages; None: those it chooses itself
+    Searx(Option<Vec<String>>),
+    /// SearXNG, asking these engines for pictures
+    Pictures(Vec<String>, SafeSearch),
+    DuckDuckGo,
+}
+
+/// The most pages of results one search has: a safety bound, not a setting. Each may be a
+/// request to every engine, and results this far down are seldom what was looked for.
+pub const MOST_PAGES: usize = 10;
+
+/// What a search has found so far, and how it was given out: a page of SearXNG's holds more than
+/// one of Nektar's, so those not shown yet come before it's asked for its next.
+#[derive(Debug, Clone, Default)]
+struct Found {
+    /// the results, each address once
+    rows: Vec<Value>,
+    /// the direct answers that came with the first
+    answers: Vec<Value>,
+    /// how many of the source's pages these are
+    asked: usize,
+    /// where each page given out ends in `rows`
+    ends: Vec<usize>,
+}
+
+impl Found {
+    /// How many of the results are on the pages given out.
+    fn shown(&self) -> usize {
+        self.ends.last().copied().unwrap_or(0)
+    }
+
+    /// Adds the source's next page: the results not found before. One with nothing new isn't
+    /// counted, so it's asked for again: its engines may not have answered.
+    fn add(&mut self, rows: Vec<Value>, answers: Vec<Value>) {
+        // a picture by its own address: a page may have many
+        let address = |row: &Value| row.get("image").unwrap_or(&row["url"]).to_string();
+        if self.asked == 0 {
+            self.answers = answers;
+        }
+        let mut seen: HashSet<String> = self.rows.iter().map(address).collect();
+        let before = self.rows.len();
+        self.rows
+            .extend(rows.into_iter().filter(|row| seen.insert(address(row))));
+        if self.rows.len() > before {
+            self.asked += 1;
+        }
+    }
+
+    /// Makes the next page, of up to `n` results; false when none is left.
+    fn turn(&mut self, n: usize) -> bool {
+        let start = self.shown();
+        let end = self.rows.len().min(start + n);
+        if end > start {
+            self.ends.push(end);
+        }
+        end > start
+    }
+
+    /// A page made before, from 1, as a search answers it.
+    fn page(&self, query: &str, page: usize) -> Option<Value> {
+        let end = *self.ends.get(page - 1)?;
+        let start = page.checked_sub(2).map_or(0, |before| self.ends[before]);
+        Some(self.answer(query, page, &self.rows[start..end]))
+    }
+
+    /// A page past the last one.
+    fn nothing(&self, query: &str, page: usize) -> Value {
+        self.answer(query, page, &[])
+    }
+
+    /// The direct answers go with the first page alone.
+    fn answer(&self, query: &str, page: usize, rows: &[Value]) -> Value {
+        let answers: &[Value] = if page == 1 { &self.answers } else { &[] };
+        json!({"q": query, "results": rows, "answers": answers})
+    }
+}
+
+/// A search's query, cut to a sensible length; refused when it's empty, or `page` isn't one a
+/// search has.
+fn asked_for(query: &str, page: usize) -> Result<String, WebError> {
+    let query: String = query.trim().chars().take(400).collect();
+    if query.is_empty() {
+        return Err(WebError::BadRequest("an empty query".into()));
+    }
+    if !(1..=MOST_PAGES).contains(&page) {
+        return Err(WebError::BadRequest(format!(
+            "a search has pages 1 to {MOST_PAGES}, not {page}"
+        )));
+    }
+    Ok(query)
+}
+
 /// A query as the cache knows it: the same words, whatever their case and spacing.
 fn cache_key(query: &str) -> String {
     query
@@ -320,7 +414,7 @@ pub struct WebSearch {
     last: Mutex<Value>,
     /// recent searches' results, by query (as `cache_key` has it) and number of results, with
     /// when they were found
-    cache: Mutex<HashMap<(String, usize), (Instant, Value)>>,
+    cache: Mutex<HashMap<(String, usize), (Instant, Found)>>,
     /// for the search engines
     client: reqwest::Client,
     /// for the pages the model opens and the files it downloads: public addresses only
@@ -554,38 +648,36 @@ impl WebSearch {
         })
     }
 
-    /// Up to `n` (1 to 10) results for a query, and SearXNG's direct answers: from the one
-    /// `engine` named, or from all that are on.
+    /// A page (from 1) of up to `n` (1 to 10) results for a query, and with the first SearXNG's
+    /// direct answers: from the one `engine` named, or from all that are on.
     pub async fn search(
         &self,
         query: &str,
         n: i64,
         engine: Option<&str>,
+        page: usize,
     ) -> Result<Value, WebError> {
-        let query: String = query.trim().chars().take(400).collect();
-        if query.is_empty() {
-            return Err(WebError::BadRequest("an empty query".into()));
-        }
+        let query = asked_for(query, page)?;
         let n = n.clamp(1, 10) as usize;
         let key = (
             format!("web/{}/{}", engine_key(engine), cache_key(&query)),
             n,
         );
-        if let Some(found) = self.cached(&key) {
+        let kept = self.cached(&key);
+        if let Some(found) = kept.as_ref().and_then(|kept| kept.page(&query, page)) {
             return Ok(found);
         }
-        let (results, answers) = if let Some(name) = engine {
+        let source = if let Some(name) = engine {
             let on = self.engines().await.ok_or_else(|| {
                 WebError::Failed(
                     "choosing a search engine needs SearXNG, and it doesn't answer".into(),
                 )
             })?;
-            let engine = on.named(name, false)?;
-            self.searx(&query, n, Some(&[engine])).await?
+            Source::Searx(Some(vec![on.named(name, false)?]))
         } else {
             match self.provider().await {
-                Provider::Searx(engines) => self.searx(&query, n, engines.as_deref()).await?,
-                Provider::DuckDuckGo => self.duckduckgo(&query, n).await?,
+                Provider::Searx(engines) => Source::Searx(engines),
+                Provider::DuckDuckGo => Source::DuckDuckGo,
                 Provider::Nothing => {
                     return Err(WebError::Failed(
                         "no search engine that answers is turned on in Settings".into(),
@@ -593,12 +685,62 @@ impl WebSearch {
                 }
             }
         };
-        let found = json!({"q": query, "results": results, "answers": answers});
-        // none found may be engines that didn't answer: they are asked again
-        if !results.is_empty() {
-            self.keep(key, found.clone());
+        self.find(&source, &query, page, key, kept).await
+    }
+
+    /// The `page` of a search, asking its source for what isn't `kept` already: at most one
+    /// request for each page up to it.
+    async fn find(
+        &self,
+        source: &Source,
+        query: &str,
+        page: usize,
+        key: (String, usize),
+        kept: Option<Found>,
+    ) -> Result<Value, WebError> {
+        let n = key.1;
+        let mut found = kept.unwrap_or_default();
+        while found.ends.len() < page {
+            let left = found.rows.len() - found.shown();
+            if left < n {
+                match self.ask(source, query, found.asked + 1).await {
+                    Ok((rows, answers)) => found.add(rows, answers),
+                    // those left over are a page still
+                    Err(_) if left > 0 => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            if !found.turn(n) {
+                break;
+            }
         }
-        Ok(found)
+        let answer = found
+            .page(query, page)
+            .unwrap_or_else(|| found.nothing(query, page));
+        // none found may be engines that didn't answer: they are asked again
+        if !found.ends.is_empty() {
+            self.keep(key, found);
+        }
+        Ok(answer)
+    }
+
+    /// Every result a source has on its page `pageno`, and the direct answers with them.
+    async fn ask(
+        &self,
+        source: &Source,
+        query: &str,
+        pageno: usize,
+    ) -> Result<(Vec<Value>, Vec<Value>), WebError> {
+        match source {
+            Source::Searx(engines) => self.searx(query, engines.as_deref(), pageno).await,
+            Source::Pictures(engines, safe) => {
+                let rows = self.searx_pictures(query, engines, *safe, pageno).await?;
+                Ok((rows, Vec::new()))
+            }
+            // its plain pages are read once: there is no second
+            Source::DuckDuckGo if pageno > 1 => Ok((Vec::new(), Vec::new())),
+            Source::DuckDuckGo => Ok((self.duckduckgo(query).await?, Vec::new())),
+        }
     }
 
     /// Whether pictures can be searched for: SearXNG is set and answers. DuckDuckGo, the
@@ -607,26 +749,24 @@ impl WebSearch {
         self.searx_answers().await
     }
 
-    /// Up to `n` (1 to [`MOST_IMAGE_RESULTS`]) pictures for a query, from SearXNG's image engines
-    /// that are on (Nektar's defaults, then Settings'), or the one `engine` named, with `safe`
-    /// search: each with its title,
-    /// the page it's on, the picture's own address, its thumbnail's, its size when known, its
-    /// format and the engine that found it.
+    /// A page (from 1) of up to `n` (1 to [`MOST_IMAGE_RESULTS`]) pictures for a query, from
+    /// SearXNG's image engines that are on (Nektar's defaults, then Settings'), or the one
+    /// `engine` named, with `safe` search: each with its title, the page it's on, the picture's
+    /// own address, its thumbnail's, its size when known, its format and the engine that found it.
     pub async fn search_images(
         &self,
         query: &str,
         n: usize,
         safe: SafeSearch,
         engine: Option<&str>,
+        page: usize,
     ) -> Result<Value, WebError> {
-        let query: String = query.trim().chars().take(400).collect();
-        if query.is_empty() {
-            return Err(WebError::BadRequest("an empty query".into()));
-        }
+        let query = asked_for(query, page)?;
         let n = n.clamp(1, MOST_IMAGE_RESULTS);
         let search = format!("{}/{}", engine_key(engine), cache_key(&query));
         let key = (format!("images/{}/{search}", safe.level()), n);
-        if let Some(found) = self.cached(&key) {
+        let kept = self.cached(&key);
+        if let Some(found) = kept.as_ref().and_then(|kept| kept.page(&query, page)) {
             return Ok(found);
         }
         let on = self.engines().await.ok_or_else(|| {
@@ -641,28 +781,53 @@ impl WebSearch {
                 "no image search engine is turned on in Settings".into(),
             ));
         }
+        let source = Source::Pictures(engines, safe);
+        self.find(&source, &query, page, key, kept).await
+    }
+
+    /// The pictures on page `pageno` of SearXNG's answer, from these `engines`.
+    async fn searx_pictures(
+        &self,
+        query: &str,
+        engines: &[String],
+        safe: SafeSearch,
+        pageno: usize,
+    ) -> Result<Vec<Value>, WebError> {
         let mut url = Url::parse(&format!("{}/search", self.searx)).map_err(WebError::failed)?;
         // the engines named always: Nektar's defaults aren't SearXNG's. Without `categories`: with
         // it, SearXNG asks every image engine it has on besides, those turned off here too
         url.query_pairs_mut()
-            .append_pair("q", &query)
+            .append_pair("q", query)
             .append_pair("format", "json")
             .append_pair("language", "all")
             .append_pair("safesearch", &safe.level().to_string())
             .append_pair("engines", &engines.join(","));
+        let (data, unresponsive) = self.searx_page(url, pageno).await?;
+        let rows = image_rows(&data);
+        match unanswered(engines, &unresponsive) {
+            Some(error) if rows.is_empty() => Err(error),
+            _ => Ok(rows),
+        }
+    }
+
+    /// Page `pageno` of SearXNG's answer to the search at `url`, and the engines that didn't
+    /// answer. Settings is told of the first page alone: later ones ask only the engines that
+    /// have more than one, which says nothing of the others.
+    async fn searx_page(
+        &self,
+        mut url: Url,
+        pageno: usize,
+    ) -> Result<(Value, Vec<Value>), WebError> {
+        if pageno > 1 {
+            url.query_pairs_mut()
+                .append_pair("pageno", &pageno.to_string());
+        }
         let data = self.searx_json(url).await?;
         let (by_engine, unresponsive) = tally(&data);
-        let failed = unanswered(&engines, &unresponsive);
-        self.remember("searxng", by_engine, unresponsive);
-        let results = image_rows(&data, n);
-        if let Some(error) = failed.filter(|_| results.is_empty()) {
-            return Err(error);
+        if pageno == 1 {
+            self.remember("searxng", by_engine, unresponsive.clone());
         }
-        let found = json!({"q": query, "results": results});
-        if !results.is_empty() {
-            self.keep(key, found.clone());
-        }
-        Ok(found)
+        Ok((data, unresponsive))
     }
 
     /// SearXNG's answer to a search, as JSON.
@@ -679,15 +844,15 @@ impl WebSearch {
             .and_then(|body| serde_json::from_slice(&body).map_err(WebError::failed))
     }
 
-    /// The results of the same search, found less than CACHE_FOR ago.
-    fn cached(&self, key: &(String, usize)) -> Option<Value> {
+    /// What the same search found, less than CACHE_FOR ago.
+    fn cached(&self, key: &(String, usize)) -> Option<Found> {
         let cache = self.cache.lock();
         let (found_at, found) = cache.get(key)?;
         (found_at.elapsed() < CACHE_FOR).then(|| found.clone())
     }
 
     /// Keeps a search's results, dropping those too old, and the oldest past CACHE_MOST.
-    fn keep(&self, key: (String, usize), found: Value) {
+    fn keep(&self, key: (String, usize), found: Found) {
         let mut cache = self.cache.lock();
         cache.retain(|_, (found_at, _)| found_at.elapsed() < CACHE_FOR);
         if cache.len() >= CACHE_MOST {
@@ -705,8 +870,8 @@ impl WebSearch {
     async fn searx(
         &self,
         query: &str,
-        n: usize,
         engines: Option<&[String]>,
+        pageno: usize,
     ) -> Result<(Vec<Value>, Vec<Value>), WebError> {
         let mut url = Url::parse(&format!("{}/search", self.searx)).map_err(WebError::failed)?;
         url.query_pairs_mut()
@@ -717,20 +882,14 @@ impl WebSearch {
             url.query_pairs_mut()
                 .append_pair("engines", &engines.join(","));
         }
-        let data = self.searx_json(url).await?;
-        let (by_engine, unresponsive) = tally(&data);
+        let (data, unresponsive) = self.searx_page(url, pageno).await?;
         let failed = unanswered(engines.unwrap_or_default(), &unresponsive);
-        self.remember("searxng", by_engine, unresponsive);
 
-        let mut seen = HashSet::new();
         let mut results = Vec::new();
         for result in data["results"].as_array().into_iter().flatten() {
             let Some(url) = result["url"].as_str().filter(|u| is_web_address(u)) else {
                 continue;
             };
-            if !seen.insert(url.to_owned()) {
-                continue;
-            }
             let date: String = result["publishedDate"]
                 .as_str()
                 .unwrap_or("")
@@ -744,9 +903,6 @@ impl WebSearch {
                 "engine": result["engine"],
                 "date": if date.is_empty() { Value::Null } else { Value::String(date) },
             }));
-            if results.len() >= n {
-                break;
-            }
         }
         let answers = data["answers"]
             .as_array()
@@ -764,11 +920,7 @@ impl WebSearch {
         }
     }
 
-    async fn duckduckgo(
-        &self,
-        query: &str,
-        n: usize,
-    ) -> Result<(Vec<Value>, Vec<Value>), WebError> {
+    async fn duckduckgo(&self, query: &str) -> Result<Vec<Value>, WebError> {
         if let Some(left) = self.pause_left() {
             return Err(paused(left));
         }
@@ -786,11 +938,10 @@ impl WebSearch {
             return Err(paused(BOT_CHECK_PAUSE));
         };
 
-        let mut seen = HashSet::new();
         let mut results = Vec::new();
         for row in rows {
             let url = duckduckgo_target(&row.url);
-            if !is_web_address(&url) || seen.contains(&url) {
+            if !is_web_address(&url) {
                 continue;
             }
             // its ads go through its own links
@@ -800,21 +951,17 @@ impl WebSearch {
             if host.is_some_and(|h| h.ends_with("duckduckgo.com")) {
                 continue;
             }
-            seen.insert(url.clone());
             results.push(json!({
                 "title": clean(&row.title, 160), "url": url, "snippet": clean(&row.snippet, 320),
                 "engine": "duckduckgo", "date": null,
             }));
-            if results.len() >= n {
-                break;
-            }
         }
         self.remember(
             DUCKDUCKGO,
             BTreeMap::from([(DUCKDUCKGO.to_owned(), results.len())]),
             Vec::new(),
         );
-        Ok((results, Vec::new()))
+        Ok(results)
     }
 
     /// How long DuckDuckGo is still left alone after its bot check, if it is.
@@ -1475,10 +1622,9 @@ fn resolution(text: &str) -> Option<[u32; 2]> {
     Some([number(width)?, number(height)?])
 }
 
-/// Up to `n` pictures of SearXNG's answer to an image search, each once by its address: those
-/// with a picture at a web address, and the page it's on.
-fn image_rows(data: &Value, n: usize) -> Vec<Value> {
-    let mut seen = HashSet::new();
+/// The pictures of SearXNG's answer to an image search: those with a picture at a web address,
+/// and the page it's on.
+fn image_rows(data: &Value) -> Vec<Value> {
     let mut rows = Vec::new();
     for result in data["results"].as_array().into_iter().flatten() {
         let (Some(image), Some(page)) = (
@@ -1487,9 +1633,6 @@ fn image_rows(data: &Value, n: usize) -> Vec<Value> {
         ) else {
             continue;
         };
-        if !seen.insert(image.clone()) {
-            continue;
-        }
         let thumb = picture_address(&result["thumbnail_src"]).unwrap_or_else(|| image.clone());
         let size = result["resolution"].as_str().and_then(resolution);
         rows.push(json!({
@@ -1502,9 +1645,6 @@ fn image_rows(data: &Value, n: usize) -> Vec<Value> {
             "format": result["img_format"].as_str().map(|f| clean(f, 20)),
             "engine": result["engine"],
         }));
-        if rows.len() >= n {
-            break;
-        }
     }
     rows
 }
@@ -1586,21 +1726,51 @@ mod tests {
     }
 
     #[test]
-    fn image_results_keep_those_with_a_picture_and_its_page_each_once() {
+    fn a_search_s_pages_show_what_is_left_over_first_and_each_result_once() {
+        let rows = |numbers: std::ops::Range<usize>| -> Vec<Value> {
+            let url = |n| json!({"url": format!("https://example.com/{n}")});
+            numbers.map(url).collect()
+        };
+        let shown = |found: &Found, page| {
+            let page = found.page("q", page)?;
+            Some((page["results"].clone(), page["answers"].clone()))
+        };
+        let mut found = Found::default();
+        assert!(!found.turn(3));
+        found.add(rows(0..5), vec![json!("42")]);
+        assert!(found.turn(3));
+        // SearXNG's second page has two of its first again
+        found.add(rows(3..7), vec![json!("43")]);
+        assert_eq!(found.asked, 2);
+        assert!(found.turn(3) && found.turn(3) && !found.turn(3));
+        assert_eq!(shown(&found, 1), Some((json!(rows(0..3)), json!(["42"]))));
+        assert_eq!(shown(&found, 2), Some((json!(rows(3..6)), json!([]))));
+        assert_eq!(shown(&found, 3), Some((json!(rows(6..7)), json!([]))));
+        assert_eq!(shown(&found, 4), None);
+        // nothing new: that page is asked for again
+        found.add(rows(0..7), Vec::new());
+        assert_eq!(found.asked, 2);
+
+        // two pictures on one page are two results
+        let picture = |n| json!({"image": format!("https://example.com/{n}.jpg"), "page": "https://example.com"});
+        let mut pictures = Found::default();
+        pictures.add(vec![picture(1), picture(2), picture(1)], Vec::new());
+        assert_eq!(pictures.rows.len(), 2);
+    }
+
+    #[test]
+    fn image_results_keep_those_with_a_picture_and_its_page() {
         let data = json!({"results": [
             {"title": "Kalmar  slott", "url": "https://example.com/kalmar",
              "img_src": "https://example.com/k.jpg", "thumbnail_src": "//thumbs.example/k.jpg",
              "resolution": "1600 x 1067", "img_format": "jpeg", "engine": "bing images"},
-            // the same picture again, from another engine
-            {"title": "Kalmar", "url": "https://other.example/", "img_src": "https://example.com/k.jpg",
-             "engine": "brave.images"},
             {"title": "no picture", "url": "https://example.com/none", "engine": "x"},
             {"title": "a data picture", "url": "https://example.com/d", "img_src": "data:image/png;base64,AAAA"},
             {"title": "no page", "img_src": "https://example.com/p.png"},
             {"title": "no thumbnail", "url": "https://example.com/t", "img_src": "https://example.com/t.png",
              "resolution": "640×480", "engine": "wikicommons.images"},
         ]});
-        let rows = image_rows(&data, 10);
+        let rows = image_rows(&data);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["title"], "Kalmar slott");
         assert_eq!(rows[0]["thumb"], "https://thumbs.example/k.jpg");
@@ -1612,7 +1782,6 @@ mod tests {
         // with no thumbnail, the picture is its own
         assert_eq!(rows[1]["thumb"], "https://example.com/t.png");
         assert_eq!(rows[1]["width"], 640);
-        assert_eq!(image_rows(&data, 1).len(), 1);
 
         assert_eq!(resolution("1920 x 1080"), Some([1920, 1080]));
         assert_eq!(resolution("0 x 10"), None);

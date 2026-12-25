@@ -17,7 +17,7 @@ use super::tools::{
     view_exchange,
 };
 use crate::store::{Message, Role, Skill};
-use crate::web::{SearchEngines, markdown_link};
+use crate::web::{MOST_PAGES, SearchEngines, markdown_link};
 
 /// The tool the model loads a skill with.
 pub const SKILL_TOOL: &str = "use_skill";
@@ -1018,10 +1018,13 @@ fn earlier_web(m: &Message) -> Vec<(&'static str, Value, String)> {
         })
         .map(|s| {
             let text = |key: &str| s[key].as_str().unwrap_or_default();
-            // the engine it named goes again with it
+            // the engine it named goes again with it, and the page it asked for
             let searched = |mut args: Value| {
                 if !text("engine").is_empty() {
                     args["engine"] = json!(text("engine"));
+                }
+                if s["page"].is_u64() {
+                    args["page"] = s["page"].clone();
                 }
                 args
             };
@@ -1112,7 +1115,8 @@ fn earlier_image_search(step: &Value) -> String {
     if step["state"] == "stopped" {
         return STOPPED.to_owned();
     }
-    found_then(text("q"), &step_pictures(step))
+    let page = step["page"].as_u64().and_then(|n| usize::try_from(n).ok());
+    found_then(text("q"), page.unwrap_or(1), &step_pictures(step))
 }
 
 /// The searches and pages of a reply, each a call and its result, as later turns send them;
@@ -1637,6 +1641,13 @@ pub fn web_tools(offered: Offered, engines: &SearchEngines) -> [Value; 2] {
     if let Some(engine) = engine_property(offered, engines) {
         properties["engine"] = engine;
     }
+    properties["page"] = json!({
+        "type": "integer",
+        "description": format!(
+            "which page of the results, 1 (the default) to {MOST_PAGES}: for more of a search you \
+             made, the next one, with everything else the same"
+        ),
+    });
     [
         json!({
             "type": "function",
@@ -2723,11 +2734,13 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_s_searches_go_again_with_the_engine_they_named() {
+    fn a_reply_s_searches_go_again_with_the_engine_and_page_they_named() {
         let steps = json!([
             {"kind": "search", "q": "rust", "engine": "brave", "url": "", "state": "ok", "results": []},
             {"kind": "imagesearch", "q": "crab", "engine": "bing images", "state": "ok", "pictures": []},
             {"kind": "search", "q": "all", "url": "", "state": "ok", "results": []},
+            {"kind": "search", "q": "all", "page": 2, "url": "", "state": "ok", "results": []},
+            {"kind": "imagesearch", "q": "crab", "page": 3, "state": "ok", "pictures": []},
         ]);
         let m = message("assistant", "Here.", json!({"steps": steps}));
         let asked: Vec<Value> = web_exchange(&m, "1")
@@ -2741,6 +2754,8 @@ mod tests {
                 json!({"query": "rust", "engine": "brave"}),
                 json!({"query": "crab", "kind": "images", "engine": "bing images"}),
                 json!({"query": "all"}),
+                json!({"query": "all", "page": 2}),
+                json!({"query": "crab", "kind": "images", "page": 3}),
             ]
         );
     }

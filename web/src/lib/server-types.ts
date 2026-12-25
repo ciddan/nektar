@@ -85,6 +85,10 @@ q: string,
  */
 engine?: string, 
 /**
+ * which page of its results, when not the first
+ */
+page?: number, 
+/**
  * the page opened
  */
 url: string, 
@@ -533,7 +537,11 @@ q: string,
 /**
  * the search engine asked alone, when the model named one
  */
-engine?: string, state: StepState, 
+engine?: string, 
+/**
+ * which page of its results, when not the first
+ */
+page?: number, state: StepState, 
 /**
  * why nothing was found
  */

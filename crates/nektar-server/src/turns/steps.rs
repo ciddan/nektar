@@ -64,6 +64,9 @@ pub struct WebStep {
     /// the search engine asked alone, when the model named one
     #[serde(skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
+    /// which page of its results, when not the first
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<usize>,
     /// the page opened
     pub url: String,
     /// the page's title
@@ -264,6 +267,9 @@ pub struct ImageSearchStep {
     /// the search engine asked alone, when the model named one
     #[serde(skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
+    /// which page of its results, when not the first
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<usize>,
     pub state: State,
     /// why nothing was found
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -568,6 +574,7 @@ mod tests {
             kind: WebKind::Search,
             q: "hummingbirds".into(),
             engine: None,
+            page: None,
             url: String::new(),
             title: None,
             state: State::Run,

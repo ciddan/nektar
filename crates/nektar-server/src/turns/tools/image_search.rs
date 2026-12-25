@@ -13,6 +13,7 @@ use tokio::time::{Instant, timeout_at};
 use super::code::CodeLimits;
 use super::pictures::keep_picture;
 use super::view::VIEW_TOOL;
+use super::web::Asked;
 use crate::App;
 use crate::turns::request::DOWNLOAD_TOOL;
 use crate::turns::steps::{FoundPicture, ImageSearchStep};
@@ -93,8 +94,7 @@ pub(super) struct Next {
 /// is told, or why there's nothing.
 pub(super) async fn search_images(
     app: &Arc<App>,
-    q: &str,
-    engine: Option<&str>,
+    Asked { q, engine, page }: Asked<'_>,
     step: &mut ImageSearchStep,
     searching: ImageSearching,
     next: Next,
@@ -104,7 +104,7 @@ pub(super) async fn search_images(
     }
     let found = app
         .web
-        .search_images(q, searching.results, searching.safe, engine)
+        .search_images(q, searching.results, searching.safe, engine, page)
         .await
         .map_err(|error| match error {
             WebError::BadRequest(why) | WebError::Missing(why) | WebError::Failed(why) => why,
@@ -118,7 +118,7 @@ pub(super) async fn search_images(
             pictures(asked)
         ));
     }
-    Ok(found_text(q, &step.pictures, next))
+    Ok(found_text(q, page, &step.pictures, next))
 }
 
 /// Fetches and keeps the thumbnails of SearXNG's `rows`, a few at a time, within
@@ -168,14 +168,24 @@ fn pictures(n: usize) -> &'static str {
     if n == 1 { "picture" } else { "pictures" }
 }
 
-/// What the model is told of an image search: a line for each picture, by its id, and what it
+/// What the model is told of a page of an image search: a line for each picture, by its id, and what it
 /// may do next.
-fn found_text(q: &str, found: &[FoundPicture], next: Next) -> String {
+fn found_text(q: &str, page: usize, found: &[FoundPicture], next: Next) -> String {
+    let search = if page > 1 {
+        format!("Image search \"{q}\", page {page}")
+    } else {
+        format!("Image search \"{q}\"")
+    };
     if found.is_empty() {
-        return format!("Image search \"{q}\": no pictures found.");
+        let none = if page > 1 {
+            "no more pictures: it is past the last"
+        } else {
+            "no pictures found"
+        };
+        return format!("{search}: {none}.");
     }
     let mut lines = vec![format!(
-        "Image search \"{q}\": {} {}, shown to the user as a grid in your reply. You have their \
+        "{search}: {} {}, shown to the user as a grid in your reply. You have their \
          titles, not the pictures.",
         found.len(),
         pictures(found.len())
@@ -195,8 +205,8 @@ fn found_text(q: &str, found: &[FoundPicture], next: Next) -> String {
 }
 
 /// What a later answer is told of an earlier image search: the same lines, as of then.
-pub(crate) fn found_then(q: &str, found: &[FoundPicture]) -> String {
-    found_text(q, found, Next::default()).replacen(
+pub(crate) fn found_then(q: &str, page: usize, found: &[FoundPicture]) -> String {
+    found_text(q, page, found, Next::default()).replacen(
         "shown to the user as a grid in your reply",
         "shown to the user as a grid then",
         1,
@@ -284,6 +294,7 @@ mod tests {
         ];
         let text = found_text(
             "Kalmar slott",
+            1,
             &found,
             Next {
                 look: true,
@@ -299,12 +310,18 @@ mod tests {
         assert!(text.contains("call view_image with an id"));
         assert!(text.contains("download_file"));
 
-        let plain = found_text("Kalmar slott", &found[..1], Next::default());
+        let plain = found_text("Kalmar slott", 1, &found[..1], Next::default());
         assert!(plain.contains("1 picture, shown"));
         assert!(!plain.contains("view_image") && !plain.contains("download_file"));
         assert_eq!(
-            found_text("nothing", &[], Next::default()),
+            found_text("nothing", 1, &[], Next::default()),
             "Image search \"nothing\": no pictures found."
+        );
+        let second = found_text("Kalmar slott", 2, &found, Next::default());
+        assert!(second.starts_with("Image search \"Kalmar slott\", page 2: 2 pictures, shown"));
+        assert_eq!(
+            found_text("Kalmar slott", 3, &[], Next::default()),
+            "Image search \"Kalmar slott\", page 3: no more pictures: it is past the last."
         );
     }
 

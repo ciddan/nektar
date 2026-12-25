@@ -17,6 +17,9 @@ use crate::web::{Page, Read, ReadLimits, SearchEngines, WebError};
 /// How many times one answer may search or open pages.
 pub(super) const WEB_ROUNDS: usize = 3;
 
+/// How many results of a web search the model is given, on each page of them.
+const WEB_RESULTS: i64 = 6;
+
 /// The most of a page's text the model is given, in characters, its list of files included.
 const PAGE_CHARS: usize = 4000;
 
@@ -35,6 +38,42 @@ const READ_LIMITS: ReadLimits = ReadLimits {
     page: PAGE_CHARS,
     text: TEXT_CHARS,
 };
+
+/// What a call to `search` asks for.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Asked<'a> {
+    pub(super) q: &'a str,
+    /// the one engine to ask, when the call names it
+    pub(super) engine: Option<&'a str>,
+    /// which page of the results, from 1
+    pub(super) page: usize,
+}
+
+impl<'a> Asked<'a> {
+    fn from_args(args: &'a Value) -> Self {
+        // a model may write the number as text
+        let page = match &args["page"] {
+            Value::String(text) => text.trim().parse().ok(),
+            given => given.as_u64().and_then(|page| usize::try_from(page).ok()),
+        };
+        Asked {
+            q: args["query"]
+                .as_str()
+                .or_else(|| args["q"].as_str())
+                .unwrap_or(""),
+            engine: args["engine"]
+                .as_str()
+                .map(str::trim)
+                .filter(|name| !name.is_empty()),
+            page: page.unwrap_or(1).max(1),
+        }
+    }
+
+    /// The page as a step keeps it: none for the first.
+    fn later_page(self) -> Option<usize> {
+        (self.page > 1).then_some(self.page)
+    }
+}
 
 /// Runs a web search or reads a page, with a step in the reply for it, and the results cited by
 /// number among the reply's sources; answers what the model is given.
@@ -57,20 +96,14 @@ pub(super) async fn web_tool(
     })
     .unwrap_or(Value::Null);
     let opens = call.name == "open";
-    let q = args["query"]
-        .as_str()
-        .or_else(|| args["q"].as_str())
-        .unwrap_or("");
-    // the one engine to ask, when the model names it: an engine for pictures alone finds them,
-    // whether or not the call says so
-    let engine = args["engine"]
-        .as_str()
-        .map(str::trim)
-        .filter(|name| !opens && !name.is_empty());
-    let pictures =
-        args["kind"] == "images" || engine.is_some_and(|name| engines.finds_pictures_alone(name));
+    let asked = Asked::from_args(&args);
+    // an engine for pictures alone finds them, whether or not the call says so
+    let pictures = args["kind"] == "images"
+        || asked
+            .engine
+            .is_some_and(|name| engines.finds_pictures_alone(name));
     if !opens && pictures {
-        let answer = image_search(app, q, engine, reply, offered, images).await;
+        let answer = image_search(app, asked, reply, offered, images).await;
         return format!(
             "{answer}\n\n{left} of {WEB_ROUNDS} rounds of searches and pages left in this answer."
         );
@@ -82,8 +115,9 @@ pub(super) async fn web_tool(
         } else {
             WebKind::Search
         },
-        q: q.to_owned(),
-        engine: engine.map(str::to_owned),
+        q: asked.q.to_owned(),
+        engine: asked.engine.filter(|_| !opens).map(str::to_owned),
+        page: asked.later_page().filter(|_| !opens),
         url: url.to_owned(),
         title: None,
         state: State::Run,
@@ -98,7 +132,7 @@ pub(super) async fn web_tool(
     let result = if opens {
         open_page(app, url, &mut step, &mut sources, offered, left).await
     } else {
-        search(app, q, engine, &mut step, &mut sources)
+        search(app, asked, &mut step, &mut sources)
             .await
             .map_err(|why| (why, String::new()))
     };
@@ -124,22 +158,22 @@ pub(super) async fn web_tool(
 /// the model is given.
 async fn image_search(
     app: &Arc<App>,
-    q: &str,
-    engine: Option<&str>,
+    asked: Asked<'_>,
     reply: &mut Reply,
     offered: Offered,
     (searching, next): (ImageSearching, Next),
 ) -> String {
     let mut step = ImageSearchStep {
-        q: q.to_owned(),
-        engine: engine.map(str::to_owned),
+        q: asked.q.to_owned(),
+        engine: asked.engine.map(str::to_owned),
+        page: asked.later_page(),
         state: State::Run,
         err: None,
         pictures: Vec::new(),
     };
     let at = reply.add_step(Step::ImageSearch(&step));
     let result = if offered.images {
-        search_images(app, q, engine, &mut step, searching, next).await
+        search_images(app, asked, &mut step, searching, next).await
     } else {
         Err(
             "searching for pictures needs SearXNG, which this chat's search doesn't have: \
@@ -287,15 +321,18 @@ fn step_links(page: &Page) -> Vec<PageLink> {
 /// the engine's direct answer when it gave one.
 async fn search(
     app: &Arc<App>,
-    q: &str,
-    engine: Option<&str>,
+    Asked { q, engine, page }: Asked<'_>,
     step: &mut WebStep,
     sources: &mut Vec<Value>,
 ) -> Result<String, String> {
     if q.trim().is_empty() {
         return Err("empty search".into());
     }
-    let found = app.web.search(q, 6, engine).await.map_err(web_error)?;
+    let found = app
+        .web
+        .search(q, WEB_RESULTS, engine, page)
+        .await
+        .map_err(web_error)?;
     let mut numbers = Vec::new();
     let lines: Vec<String> = found["results"]
         .as_array()
@@ -328,10 +365,14 @@ async fn search(
     } else {
         format!("Direct answer: {}\n\n", answers.join(" "))
     };
-    let listed = if lines.is_empty() {
-        format!("No results for \"{q}\".")
-    } else {
-        format!("Results for \"{q}\":\n\n{}", lines.join("\n\n"))
+    let listed = match (lines.is_empty(), page) {
+        (true, 1) => format!("No results for \"{q}\"."),
+        (true, _) => format!("No more results for \"{q}\": page {page} is past the last."),
+        (false, 1) => format!("Results for \"{q}\":\n\n{}", lines.join("\n\n")),
+        (false, _) => format!(
+            "Results for \"{q}\", page {page}:\n\n{}",
+            lines.join("\n\n")
+        ),
     };
     Ok(direct + &listed)
 }

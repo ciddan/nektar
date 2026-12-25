@@ -36,10 +36,10 @@
 </script>
 
 {#if step.state === 'ok' && step.pictures.length}
-  <figure class="found" aria-label="Pictures found for {step.q}">
+  <figure class="found" aria-label="Pictures found for {step.q}{step.page ? `, page ${step.page}` : ''}">
     <figcaption>
       {nf(step.pictures.length)}
-      {step.pictures.length === 1 ? 'picture' : 'pictures'} for <b>{step.q}</b>
+      {step.pictures.length === 1 ? 'picture' : 'pictures'} for <b>{step.q}</b>{#if step.page}, page {step.page}{/if}
     </figcaption>
     <ul>
       {#each step.pictures as picture, i (picture.thumb)}

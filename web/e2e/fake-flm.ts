@@ -189,6 +189,8 @@ export class FakeFlm {
   searchCall: string | null = null
   /** the one engine that search names, if any */
   searchEngine: string | null = null
+  /** the page of results it asks for, if not the first */
+  searchPage: number | null = null
   /** code to run: a request that offers the run tool and ends with the user's message gets a
    * call to it */
   runCall: { language: 'python' | 'bash'; code: string } | null = null
@@ -354,6 +356,7 @@ export class FakeFlm {
       return this.callTool(res, body, 'search', {
         query: this.searchCall,
         ...(this.searchEngine && { engine: this.searchEngine }),
+        ...(this.searchPage && { page: this.searchPage }),
       })
     }
     const offersClone = body.tools?.some((t) => t.function.name === 'clone_repo')
