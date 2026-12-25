@@ -185,6 +185,20 @@
       {:else}to make room in the context{/if}
     </small>
   </div>
+{:else if step.kind === 'unread'}
+  <!-- a call that wasn't run: writing it may have taken a while, with nothing to show for it -->
+  <div class="wstep is-{step.state}">
+    <Icon name="term" size="sm" />
+    <span>
+      A call to <b>{step.tool}</b>
+      {step.cut_off ? 'was cut off' : "couldn't be read"}
+    </span>
+    <small>
+      {#if step.cut_off}not run: the output limit was reached after {nf(step.chars)}
+        {step.chars === 1 ? 'character' : 'characters'}
+      {:else}not run: {step.err}{/if}
+    </small>
+  </div>
 {:else if step.kind === 'view'}
   <!-- a picture in the sandbox the model looked at, for itself: not one of the reply's
        pictures, so it shows here alone, small, and larger on a click -->

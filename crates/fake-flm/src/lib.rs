@@ -117,6 +117,14 @@ pub fn usage() -> Value {
     })
 }
 
+/// The tool calls of one reply.
+struct Calls {
+    /// each tool's name, and its arguments as they are written
+    calls: Vec<(String, String)>,
+    /// why the reply ended after them
+    finish: &'static str,
+}
+
 #[derive(Default)]
 struct Shared {
     state: Mutex<Recorded>,
@@ -134,7 +142,7 @@ struct Recorded {
     npu_active: u64,
     delay: Duration,
     /// the tool calls to make, in order, each reply's together (see `FakeFlm::call_tools`)
-    calls: std::collections::VecDeque<Vec<(String, Value)>>,
+    calls: std::collections::VecDeque<Calls>,
     /// the usage counts each prompt (see `FakeFlm::count_prompts`)
     counting: bool,
 }
@@ -263,8 +271,24 @@ impl FakeFlm {
     pub fn call_tools(&self, calls: &[(&str, Value)]) {
         let calls = calls
             .iter()
-            .map(|(name, args)| ((*name).to_owned(), args.clone()))
+            .map(|(name, args)| ((*name).to_owned(), args.to_string()))
             .collect();
+        self.queue_calls(calls, "tool_calls");
+    }
+
+    /// As [`FakeFlm::call_tool`], with the arguments as `written`, which needn't be JSON.
+    pub fn call_tool_badly(&self, name: &str, written: &str) {
+        self.queue_calls(vec![(name.to_owned(), written.to_owned())], "tool_calls");
+    }
+
+    /// As [`FakeFlm::call_tool`], the reply reaching its output limit once it has `written` that
+    /// much of the arguments.
+    pub fn cut_off_call(&self, name: &str, written: &str) {
+        self.queue_calls(vec![(name.to_owned(), written.to_owned())], "length");
+    }
+
+    fn queue_calls(&self, calls: Vec<(String, String)>, finish: &'static str) {
+        let calls = Calls { calls, finish };
         self.shared.state.lock().unwrap().calls.push_back(calls);
     }
 
@@ -331,7 +355,7 @@ async fn chat(
             .map(|m| m["role"].clone());
         let answers = last == Some(json!("user")) || last == Some(json!("tool"));
         let calls = match state.calls.front() {
-            Some(calls) if answers && offered(&calls[0].0) => state.calls.pop_front(),
+            Some(calls) if answers && offered(&calls.calls[0].0) => state.calls.pop_front(),
             _ => None,
         };
         (state.delay, calls, state.counting)
@@ -406,7 +430,7 @@ async fn chat(
 fn call_events(
     request: &Value,
     model: &Value,
-    calls: &[(String, Value)],
+    Calls { calls, finish }: &Calls,
     usage: Value,
 ) -> Vec<String> {
     let chunk = |delta: Value, finish: Value| {
@@ -418,7 +442,7 @@ fn call_events(
         .enumerate()
         .map(|(i, (name, args))| {
             json!({"index": i, "id": format!("call_{}", i + 1), "type": "function",
-                   "function": {"name": name, "arguments": args.to_string()}})
+                   "function": {"name": name, "arguments": args}})
         })
         .collect();
     let mut data = vec![
@@ -426,7 +450,7 @@ fn call_events(
             json!({"role": "assistant", "tool_calls": calls}),
             Value::Null,
         ),
-        chunk(json!({}), json!("tool_calls")),
+        chunk(json!({}), json!(finish)),
     ];
     if request.pointer("/stream_options/include_usage") == Some(&Value::Bool(true)) {
         data.push(

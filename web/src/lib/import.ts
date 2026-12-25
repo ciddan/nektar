@@ -55,6 +55,7 @@ const isStep = (s: Record<string, unknown>) =>
     Array.isArray(s.missing)) ||
   ((s.kind === 'search' || s.kind === 'open') && Array.isArray(s.results)) ||
   (s.kind === 'imagesearch' && typeof s.q === 'string' && Array.isArray(s.pictures)) ||
+  (s.kind === 'unread' && typeof s.tool === 'string' && typeof s.chars === 'number') ||
   (s.kind === 'compact' && (s.how === 'cleared' || s.how === 'summarized')) ||
   ((s.kind === 'read' || s.kind === 'image') &&
     typeof s.file === 'string' &&

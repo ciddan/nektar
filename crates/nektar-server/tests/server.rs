@@ -8209,6 +8209,67 @@ async fn with_no_rounds_of_web_left_a_missing_page_points_nowhere_else() {
 }
 
 #[tokio::test]
+async fn a_call_cut_off_or_written_wrong_isn_t_run_and_the_model_is_told_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let (nektar, port, _files) = fetching(dir.path()).await;
+    let half = "{\"url\": \"http://files.test:";
+    nektar.flm.cut_off_call("open", half);
+    nektar.flm.call_tool_badly("open", "{url: 1}");
+    let gone = format!("http://files.test:{port}/stats/gone");
+    nektar.flm.call_tool("open", json!({"url": gone}));
+    let reply = asked_with_web(&nektar, "q1", None, "r1").await;
+    assert_eq!(reply["finish"], "stop", "{reply}");
+
+    let told = tool_answers(&nektar);
+    assert_eq!(told.len(), 3, "{told:?}");
+    assert_eq!(
+        told[0],
+        format!(
+            "Not run: your output reached its limit in the middle of this call, after {} \
+             characters of its arguments. Nothing was done. Make it shorter, or do it in several \
+             calls.",
+            half.len()
+        )
+    );
+    assert!(
+        told[1].starts_with("Not run: this call's arguments aren't a JSON object (key must be"),
+        "{}",
+        told[1]
+    );
+    // neither counted against the answer's rounds of searches and pages
+    assert!(
+        told[2].ends_with("2 of 3 rounds of searches and pages left in this answer."),
+        "{}",
+        told[2]
+    );
+
+    // the calls go back as ones without arguments: a chat template may read them as JSON
+    let sent = last_with_tools(&nektar);
+    let args: Vec<&Value> = sent["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m.pointer("/tool_calls/0/function/arguments"))
+        .collect();
+    assert_eq!(args[..2], ["{}", "{}"]);
+    assert_eq!(*args[2], json!({"url": gone}).to_string());
+
+    // each shows in the reply, and later answers aren't told of them
+    let steps = steps_of(&reply, "unread");
+    assert_eq!(
+        steps[0],
+        json!({"kind": "unread", "tool": "open", "chars": half.len(), "cut_off": true,
+               "state": "err"})
+    );
+    assert_eq!(steps[1]["cut_off"], false);
+    assert!(steps[1]["err"].is_string(), "{}", steps[1]);
+    assert_eq!(steps_of(&reply, "open").len(), 1);
+    asked_with_web(&nektar, "q2", Some("r1"), "r2").await;
+    let sent = last_with_tools(&nektar).to_string();
+    assert!(!sent.contains("Not run"), "{sent}");
+}
+
+#[tokio::test]
 async fn open_tells_a_pdf_is_a_file_for_code_to_read() {
     let dir = tempfile::tempdir().unwrap();
     let (nektar, port, _files) = fetching(dir.path()).await;

@@ -34,6 +34,7 @@ use super::suggest::{self, Suggesting};
 use super::summary::{self, Summarize};
 use super::title::{self, Naming};
 use super::tools::{Call, ImageSearching, Picturing, Sandboxed, Tools, settled_notes};
+use super::unread::{self, Unread, sent_args};
 use super::{End, Kind, Phase, Turn, TurnEvent, TurnSettings};
 use crate::App;
 use crate::chat::{Load, Own};
@@ -631,17 +632,16 @@ enum Ended {
 }
 
 /// A round that called tools, as the model wrote it, so that the runner's cached prefix still
-/// matches; the calls' results follow it.
+/// matches; the calls' results follow it. A call that can't be read goes without its arguments.
 fn round_written(last: &Round, live: &[Call], round: usize) -> Value {
     let calls: Vec<Value> = live
         .iter()
         .enumerate()
         .map(|(i, c)| {
-            let arguments = if c.args.is_empty() { "{}" } else { &c.args };
             json!({
                 "id": call_id(c, round, i),
                 "type": "function",
-                "function": {"name": c.name, "arguments": arguments},
+                "function": {"name": c.name, "arguments": sent_args(&c.args)},
             })
         })
         .collect();
@@ -737,7 +737,12 @@ async fn write_rounds(
         }
         let said = round_written(last, &live, round);
         push_message(&mut request.body, said);
-        steers.skipped += answer_calls(app, request, reply, room, (&live, round), &mut now).await?;
+        let called = Called {
+            live: &live,
+            round,
+            cut_off: last.finish.as_deref() == Some("length"),
+        };
+        steers.skipped += answer_calls(app, request, reply, room, called, &mut now).await?;
         reply.end_round();
         if !reply.content().is_empty() && !reply.content().ends_with('\n') {
             reply.add_content("\n\n");
@@ -748,28 +753,47 @@ async fn write_rounds(
     Ok(Ended::Done)
 }
 
-/// Answers the `live` calls of round `round`, each with a result after the round in the request.
-/// Before each, a message that steers the reply is looked for: it is read before any more is
-/// done, so the rest are left out. So are those after a call that a message sent now cut short.
-/// Answers how many were left out.
+/// The tool calls of a round.
+struct Called<'a> {
+    live: &'a [Call],
+    round: usize,
+    /// the round's output reached its limit, so the last of them may be cut off
+    cut_off: bool,
+}
+
+/// Answers a round's calls, each with a result after the round in the request. Before each, a
+/// message that steers the reply is looked for: it is read before any more is done, so the rest
+/// are left out. So are those after a call that a message sent now cut short. A call that can't
+/// be read is answered with why, and not run (unread.rs). Answers how many were left out.
 async fn answer_calls(
     app: &Arc<App>,
     request: &mut Request,
     reply: &mut Reply,
     room: &mut Room<'_>,
-    (live, round): (&[Call], usize),
+    called: Called<'_>,
     stop: &mut Stop,
 ) -> Result<usize, Stopped> {
+    let Called {
+        live,
+        round,
+        cut_off,
+    } = called;
     let (body, tools) = (&mut request.body, &mut request.tools);
     room.rounds.begin();
-    let mut ran = 0;
+    let mut left_out = 0;
+    let mut run: Vec<Call> = Vec::new();
     let mut cut_short = false;
     for (i, call) in live.iter().enumerate() {
-        let skipped = cut_short || ran < i || steer::waits(app, reply).await;
+        let skipped = cut_short || left_out > 0 || steer::waits(app, reply).await;
+        let unread = unread::unread(call, cut_off && i + 1 == live.len());
+        let ran = !skipped && unread.is_none();
         let result = if skipped {
+            left_out += 1;
             steer::NOT_RUN.to_owned()
+        } else if let Some(why) = unread {
+            refused_call(call, &why, reply)
         } else {
-            ran += 1;
+            run.push(call.clone());
             match traced_call(tools, app, call, reply, stop).await {
                 Err(Stopped::ToSteer) => {
                     cut_short = true;
@@ -782,16 +806,32 @@ async fn answer_calls(
         let answer =
             json!({"role": "tool", "tool_call_id": id, "name": call.name, "content": result});
         let at = push_message(body, answer) - request.start;
-        if !skipped {
+        if ran {
             room.rounds.result(at, &call.name, &call.args);
         }
     }
-    if let Some(shown) = tools.round_done(&live[..ran], request.pictures) {
+    if let Some(shown) = tools.round_done(&run, request.pictures) {
         let at = push_message(body, shown) - request.start;
         room.rounds.pictures(at);
     }
-    Ok(live.len() - ran)
+    Ok(left_out)
 }
+
+/// Answers a call that can't be read, in a span as a call that ran has.
+fn refused_call(call: &Call, why: &Unread, reply: &mut Reply) -> String {
+    let span = tracing::info_span!(
+        "tool call",
+        otel.name = format!("execute_tool {}", call.name).as_str(),
+        gen_ai.operation.name = "execute_tool",
+        gen_ai.tool.name = call.name.as_str(),
+        nektar.outcome = UNREADABLE,
+    );
+    metrics::tool(&call.name, UNREADABLE, std::time::Duration::ZERO);
+    span.in_scope(|| unread::refuse(call, why, reply))
+}
+
+/// How telemetry has a call that couldn't be read.
+const UNREADABLE: &str = "unreadable";
 
 /// What the reply's stats say of its reasoning, the level `asked` for clamped as the chat
 /// request clamped it: the model's caps are known once it has answered.

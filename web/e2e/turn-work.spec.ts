@@ -265,3 +265,47 @@ test('chosen in the top bar, the work shows between the text, which stays where 
   await expect(answer).toHaveText('Hello there!')
   await expect(lastReply(page).locator('.work-totals')).toHaveCount(0)
 })
+
+test('a call that was cut off or could not be read shows as a step that did not run', async ({
+  page,
+  app,
+}) => {
+  await seedConversations(app, [
+    {
+      id: 'unread',
+      title: 'Unread calls',
+      created: 1,
+      messages: [
+        { role: 'user', content: 'Write the script.' },
+        {
+          role: 'assistant',
+          content: 'Here it is.',
+          steps: [
+            { kind: 'unread', tool: 'run', chars: 31000, cut_off: true, state: 'err' },
+            {
+              kind: 'unread',
+              tool: 'search',
+              chars: 8,
+              cut_off: false,
+              state: 'err',
+              err: 'key must be a string at line 1 column 2',
+            },
+          ],
+          finish: 'stop',
+        },
+      ],
+    },
+  ])
+  await page.goto(app)
+  await openConversation(page, 'Unread calls')
+
+  const { head, rounds } = parts(lastReply(page))
+  await expect(head).toContainText('2 steps')
+  await head.click()
+  const steps = rounds.locator('.wstep')
+  await expect(steps).toHaveText([
+    /A call to run was cut off\s+not run: the output limit was reached after 31[,.\s]000\s+characters/,
+    /A call to search couldn't be read\s+not run: key must be a string at line 1 column 2/,
+  ])
+  await expect(steps.first()).toHaveClass(/is-err/)
+})

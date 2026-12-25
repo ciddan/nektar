@@ -25,6 +25,8 @@ pub enum Step<'a> {
     /// a search for pictures, shown as a grid
     ImageSearch(&'a ImageSearchStep),
     Compact(&'a CompactStep),
+    /// a call that couldn't be read, which wasn't run
+    Unread(&'a UnreadStep),
     /// a search or a page opened: it says which itself
     #[serde(untagged)]
     Web(&'a WebStep),
@@ -366,6 +368,21 @@ pub struct CompactStep {
     pub results: Option<usize>,
     pub state: State,
     /// why the summary couldn't be written
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub err: Option<String>,
+}
+
+/// A tool call whose arguments couldn't be read, so it wasn't run (turns/unread.rs).
+#[derive(Serialize, TS)]
+#[ts(optional_fields)]
+pub struct UnreadStep {
+    pub tool: String,
+    /// how much of its arguments was written, in characters
+    pub chars: usize,
+    /// the model's output reached its limit in the middle of it
+    pub cut_off: bool,
+    pub state: State,
+    /// what is wrong with the arguments, when they weren't cut off
     #[serde(skip_serializing_if = "Option::is_none")]
     pub err: Option<String>,
 }

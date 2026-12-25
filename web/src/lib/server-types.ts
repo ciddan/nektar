@@ -574,9 +574,26 @@ results?: number, state: StepState,
 err?: string, };
 
 /**
+ * A tool call whose arguments couldn't be read, so it wasn't run (turns/unread.rs).
+ */
+export type UnreadStep = { tool: string, 
+/**
+ * how much of its arguments was written, in characters
+ */
+chars: number, 
+/**
+ * the model's output reached its limit in the middle of it
+ */
+cut_off: boolean, state: StepState, 
+/**
+ * what is wrong with the arguments, when they weren't cut off
+ */
+err?: string, };
+
+/**
  * A step of a reply, as it is kept: one of the kinds below, which `kind` names.
  */
-export type Step = { "kind": "run" } & RunStep | { "kind": "clone" } & CloneStep | { "kind": "install" } & InstallStep | { "kind": "download" } & DownloadStep | { "kind": "read" } & ReadStep | { "kind": "document" } & DocumentStep | { "kind": "proposal" } & ProposalStep | { "kind": "image" } & ImageStep | { "kind": "view" } & ViewStep | { "kind": "map" } & MapStep | { "kind": "imagesearch" } & ImageSearchStep | { "kind": "compact" } & CompactStep | WebStep;
+export type Step = { "kind": "run" } & RunStep | { "kind": "clone" } & CloneStep | { "kind": "install" } & InstallStep | { "kind": "download" } & DownloadStep | { "kind": "read" } & ReadStep | { "kind": "document" } & DocumentStep | { "kind": "proposal" } & ProposalStep | { "kind": "image" } & ImageStep | { "kind": "view" } & ViewStep | { "kind": "map" } & MapStep | { "kind": "imagesearch" } & ImageSearchStep | { "kind": "compact" } & CompactStep | { "kind": "unread" } & UnreadStep | WebStep;
 
 /**
  * Where one of a reply's rounds of tool calls ended: how much of the reply's reasoning and text

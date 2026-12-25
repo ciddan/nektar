@@ -30,7 +30,7 @@ use crate::turns::context::{COMPACT_AT, Use};
 use crate::turns::steps::{
     CloneStep, CompactStep, Compaction, DocumentAction, DocumentStep, DownloadStep, FoundPicture,
     ImageSearchStep, ImageStep, InstallStep, MapPlace, MapStep, PageLink, ProposalStep, ReadStep,
-    RoundEnd, RunStep, State, Step, ViewStep, WebKind, WebStep,
+    RoundEnd, RunStep, State, Step, UnreadStep, ViewStep, WebKind, WebStep,
 };
 use crate::turns::{End, Kind, Phase, TurnEvent};
 use crate::{
@@ -82,6 +82,7 @@ fn declarations() -> String {
         declaration::<ImageSearchStep>(config),
         declaration::<Compaction>(config),
         declaration::<CompactStep>(config),
+        declaration::<UnreadStep>(config),
         declaration::<Step>(config),
         declaration::<RoundEnd>(config),
         declaration::<Runner>(config),

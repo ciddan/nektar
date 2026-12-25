@@ -71,7 +71,7 @@ What Nektar does in a request, or starts from one, has spans under it:
 | `chat turn`: a chat's turn, which runs on after its request has answered | `nektar.chat.id`, `nektar.turn.id`, `nektar.turn.kind`, `gen_ai.request.model`, `nektar.runner`, `nektar.reasoning`, `nektar.rounds`, `nektar.steers` (the times the user steered it), `nektar.skipped` (the tool calls left out for that), `nektar.finish`, `nektar.outcome` |
 | `summarize`, `make room`: the context made to fit | `nektar.messages`, `nektar.cleared` |
 | `round`: one of the turn's model rounds | `nektar.round` |
-| `execute_tool <tool>`: a tool call | `gen_ai.tool.name`, `nektar.outcome`, and for one that opens a link, `server.address` (the host only) |
+| `execute_tool <tool>`: a tool call | `gen_ai.tool.name`, `nektar.outcome` (`unreadable`: its arguments were cut off or weren't JSON, so it wasn't run), and for one that opens a link, `server.address` (the host only) |
 | `chat <model>`: a model call, a turn's or an app's, from the model's load to the reply's end | `gen_ai.request.model`, `nektar.runner`, `nektar.load_s`, `nektar.first_token_s`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `nektar.outcome` |
 | `model load`, `model unload` | `gen_ai.request.model`, `nektar.runner`, `nektar.reason`: `asked`, `woken`, `switch`, `gpu handover`, `removed` |
 | `take back the GPU`: a llama.cpp reply waiting for ComfyUI's work and its models freed | |
@@ -109,7 +109,7 @@ No metric is labelled by an id: chats, turns and runs are named in traces and lo
 | `nektar.turn.time_to_first_token` | histogram, s | `gen_ai.request.model`, `nektar.runner` |
 | `nektar.turn.tokens_per_second` | histogram, tokens/s | `gen_ai.request.model`, `nektar.runner` |
 | `nektar.tokens` | counter, tokens | `gen_ai.request.model`, `nektar.runner`, `gen_ai.token.type` (`input`, `output`) |
-| `nektar.tool.duration` | histogram, s | `gen_ai.tool.name`, `nektar.outcome` (`ok`, `stopped`, `steered`, `failed`) |
+| `nektar.tool.duration` | histogram, s | `gen_ai.tool.name`, `nektar.outcome` (`ok`, `stopped`, `steered`, `failed`, `unreadable`) |
 | `nektar.model.load.duration` | histogram, s | `gen_ai.request.model`, `nektar.runner`, `nektar.reason` |
 | `nektar.model.loaded` | gauge, 1 or 0 | `gen_ai.request.model`, `nektar.runner` |
 | `nektar.gpu.handover.wait` | histogram, s | |

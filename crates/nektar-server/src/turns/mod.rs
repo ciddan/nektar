@@ -36,6 +36,7 @@ mod suggest;
 mod summary;
 mod title;
 pub(crate) mod tools;
+mod unread;
 
 use std::convert::Infallible;
 use std::sync::{Arc, OnceLock};
