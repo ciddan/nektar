@@ -9,7 +9,8 @@
 //!
 //! A message containing "slow" streams 200 pieces [`FakeFlm::set_delay`] apart, so a test can
 //! stop it midway; [`FakeFlm::disconnects`] counts streams the client left early. One containing
-//! "in circles" thinks the same line over and over, at the same pace, as a model in a loop. One
+//! "in circles" thinks the same line over and over, at the same pace, as a model in a loop, or
+//! with "in circles aloud" writes it; [`FakeFlm::circle_times`] has it stop doing so. One
 //! containing "recite" answers [`RECITAL`] a word at a time, at that pace too with "slow".
 //!
 //! The usage chunk counts 42 prompt tokens, unless [`FakeFlm::count_prompts`] has it count them
@@ -163,11 +164,25 @@ struct Recorded {
     counting: bool,
     /// calls are made whatever the request's `tool_choice` (see `FakeFlm::call_regardless`)
     regardless: bool,
+    /// how many more replies go in circles, when not all (see `FakeFlm::circle_times`)
+    circles: Option<usize>,
     /// how the next requests go wrong, in order
     faults: std::collections::VecDeque<Fault>,
 }
 
 impl Recorded {
+    /// Whether a reply that was asked to goes in circles.
+    fn circle(&mut self) -> bool {
+        match &mut self.circles {
+            Some(0) => false,
+            Some(left) => {
+                *left -= 1;
+                true
+            }
+            None => true,
+        }
+    }
+
     /// The next queued calls, when `request` is one that a model would make them in.
     fn take_calls(&mut self, request: &Value) -> Option<Calls> {
         let offered = |name: &str| {
@@ -216,6 +231,7 @@ impl Default for Recorded {
             calls: std::collections::VecDeque::new(),
             counting: false,
             regardless: false,
+            circles: None,
             faults: std::collections::VecDeque::new(),
         }
     }
@@ -341,6 +357,11 @@ impl FakeFlm {
         self.shared.state.lock().unwrap().calls.push_back(calls);
     }
 
+    /// Has only the next `times` replies asked to go "in circles" do so; those after answer.
+    pub fn circle_times(&self, times: usize) {
+        self.shared.state.lock().unwrap().circles = Some(times);
+    }
+
     /// Has the next chat requests go wrong, one for each of `faults`.
     pub fn go_wrong(&self, faults: &[Fault]) {
         self.shared.state.lock().unwrap().faults.extend(faults);
@@ -431,10 +452,11 @@ async fn chat(
         .map(Value::to_string)
         .unwrap_or_default();
     let slow = said.contains("slow");
-    let circles = said.contains("in circles");
+    let circles =
+        calls.is_none() && said.contains("in circles") && shared.state.lock().unwrap().circle();
     let events = match calls {
         Some(calls) => call_events(&request, &model, &calls, usage),
-        None if circles => circle_events(&model),
+        None if circles => circle_events(&model, said.contains("in circles aloud")),
         None => reply_events(&request, &model, &said, usage),
     };
     let events = gone_wrong(events, fault);
@@ -542,8 +564,13 @@ fn call_events(
     events
 }
 
-/// The SSE events of a model thinking in a loop: one line, 40 times, and then an answer.
-fn circle_events(model: &Value) -> Vec<String> {
+/// The SSE events of a model in a loop: it thinks one line 40 times, or says it `aloud`, and then
+/// answers.
+fn circle_events(model: &Value, aloud: bool) -> Vec<String> {
+    let says = |text: &str| match aloud {
+        true => json!({"content": text}),
+        false => json!({"reasoning_content": text}),
+    };
     let chunk = |delta: Value| {
         json!({"id": "c1", "object": "chat.completion.chunk", "model": model,
                "choices": [{"index": 0, "delta": delta, "finish_reason": null}]})
@@ -552,10 +579,8 @@ fn circle_events(model: &Value) -> Vec<String> {
         json!({"role": "assistant", "reasoning_content": "Let me think.\n\n"}),
     )];
     for _ in 0..40 {
-        data.push(chunk(
-            json!({"reasoning_content": "Wait, I'll call the tool for the first one."}),
-        ));
-        data.push(chunk(json!({"reasoning_content": "\n\n"})));
+        data.push(chunk(says("Wait, I'll call the tool for the first one.")));
+        data.push(chunk(says("\n\n")));
     }
     data.push(chunk(json!({"content": "Done."})));
     let mut events: Vec<String> = data.iter().map(|d| format!("data: {d}\n\n")).collect();

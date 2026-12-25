@@ -110,6 +110,15 @@ impl Reply {
         self.speech.is_none() || self.content().len() == mark.content
     }
 
+    /// Takes back the text written since `mark` but its first `kept` bytes. What was thought
+    /// stays.
+    pub(super) fn cut_text_back(&mut self, mark: Mark, kept: usize) {
+        self.cut_back(Mark {
+            content: mark.content + kept,
+            reasoning: self.reasoning().len(),
+        });
+    }
+
     /// Takes back what was written since `mark`, here and on the pages.
     pub(super) fn cut_back(&mut self, mark: Mark) {
         self.message.content.truncate(mark.content);

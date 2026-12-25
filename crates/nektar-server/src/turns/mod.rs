@@ -22,6 +22,7 @@
 
 pub mod again;
 mod answer;
+mod circles;
 pub(crate) mod context;
 mod events;
 pub mod jobs;

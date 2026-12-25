@@ -2,11 +2,13 @@
 //! too full (summary.rs), then the request is made of the shown branch and streamed from the
 //! model, with the tools between rounds (tools/), as the page did it (`generate` in
 //! chat.svelte.ts). Before each round the turn makes room in the context when the round wouldn't
-//! fit (room.rs), or ends there. The reply is saved as it grows, at most once a second and at each round's
-//! end, and at its end with its stats; each change is an event for the pages following
-//! (reply.rs). A message that steers the reply is taken up between its tool calls, and another
-//! reply goes on from it (steer.rs). A conversation's first reply then has the model name it (title.rs), and a prompt
-//! that asks for them has it suggest what the user could send next (suggest.rs).
+//! fit (room.rs), or ends there. The reply is saved as it grows, at most once a second and at each
+//! round's end, and at its end with its stats; each change is an event for the pages following
+//! (reply.rs). A model call that fails for now is made again (again.rs), and a model that goes
+//! round in circles is told so once (circles.rs). A message that steers the reply is taken up
+//! between its tool calls, and another reply goes on from it (steer.rs). A conversation's first
+//! reply then has the model name it (title.rs), and a prompt that asks for them has it suggest
+//! what the user could send next (suggest.rs).
 
 use std::future::Future;
 use std::sync::Arc;
@@ -21,6 +23,7 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use super::again::{self, Tries};
 use super::answer::{Answer, Said, Stop, Stopped};
+use super::circles::{self, Circles, looping};
 use super::context::{COMPACT_AT, cut_for, tokens_used};
 use super::last_round;
 use super::reply::{Mark, Reply};
@@ -78,6 +81,7 @@ pub fn run(
         nektar.steers = Empty,
         nektar.skipped = Empty,
         nektar.retries = Empty,
+        nektar.loops = Empty,
         nektar.finish = Empty,
         nektar.outcome = Empty,
     );
@@ -729,6 +733,7 @@ async fn write_rounds(
     let mut steers = Steers::default();
     // the rounds just before this one with no call that could be read
     let mut unread = 0;
+    let mut loops = 0;
     for round in 0.. {
         if !make_room(app, request, reply, room, stop).await? {
             return Ok(Ended::Full);
@@ -754,7 +759,12 @@ async fn write_rounds(
         let into = (&mut said, &mut written.clock);
         let streamed = stream_tries(app, (body, split), reply, mark, into, &mut now);
         match streamed.instrument(span).await {
-            Ok(()) => written.last = said,
+            Ok(None) => written.last = said,
+            Ok(Some(circles)) => {
+                loops += 1;
+                second_chance(loops, &circles, &said, &mut request.body, reply, mark).await?;
+                continue;
+            }
             Err(Stopped::ToSteer) => {
                 // what it said stays; what it thought and the calls it was writing don't
                 if !said.text.trim().is_empty() {
@@ -817,6 +827,38 @@ async fn write_rounds(
         reply.phase(Phase::Reading);
     }
     Ok(Ended::Done)
+}
+
+/// Takes back a round, begun at `mark`, that went round in circles, and tells the model: all of
+/// it when it was still thinking, and of a text all but the lines' first time, which the model
+/// goes on from. The turn ends there instead when it isn't its first of `loops`, or the round's
+/// text is being read aloud.
+async fn second_chance(
+    loops: u32,
+    circles: &Circles,
+    said: &Round,
+    body: &mut Value,
+    reply: &mut Reply,
+    mark: Mark,
+) -> Result<(), Stopped> {
+    tracing::Span::current().record("nektar.loops", loops);
+    if loops > 1 || !reply.can_cut_back(mark) {
+        return Err(Stopped::Failed(circles.why()));
+    }
+    if circles.in_text {
+        reply.cut_text_back(mark, circles.first);
+        if !reply.content().ends_with("\n\n") {
+            reply.add_content("\n");
+        }
+        let kept = said.text[..circles.first].trim_end();
+        push_message(body, json!({"role": "assistant", "content": kept}));
+    } else {
+        reply.cut_back(mark);
+    }
+    circles::tell(body);
+    reply.phase(Phase::Reading);
+    reply.save().await;
+    Ok(())
 }
 
 /// Says in the request what its round may write: the chat request holds the thinking to it
@@ -1205,7 +1247,7 @@ async fn stream_tries(
     mark: Mark,
     (round, clock): (&mut Round, &mut Clock),
     stop: &mut Stop,
-) -> Result<(), Stopped> {
+) -> Result<Option<Circles>, Stopped> {
     let mut tries = Tries::default();
     let (first, pieces) = (clock.first, clock.pieces);
     loop {
@@ -1224,7 +1266,7 @@ async fn stream_tries(
 
 /// One round: the request sent, and its reply streamed into the turn's, and `into` the round and
 /// its clock, as far as it comes. `split`: what the request's system message holds, for the
-/// Monitor.
+/// Monitor. A model going round in circles is left there, and what it repeated answered.
 async fn stream_round(
     app: &Arc<App>,
     body: &Value,
@@ -1232,7 +1274,7 @@ async fn stream_round(
     reply: &mut Reply,
     (round, clock): (&mut Round, &mut Clock),
     stop: &mut Stop,
-) -> Result<(), Stopped> {
+) -> Result<Option<Circles>, Stopped> {
     let own = Own {
         aside: false,
         split: Some(split.clone()),
@@ -1246,30 +1288,33 @@ async fn stream_round(
                 reply.phase(Phase::Reading);
                 clock.load_s = Some(load_s);
             }
-            Said::Chunk(chunk) => read_chunk(&chunk, round, reply, clock)?,
+            Said::Chunk(chunk) => {
+                if let Some(circles) = read_chunk(&chunk, round, reply, clock) {
+                    return Ok(Some(circles));
+                }
+            }
         }
         reply.save_in_time().await;
     }
-    Ok(())
+    Ok(None)
 }
 
-/// One of the runner's events, into the round and the reply. A model going round in circles is
-/// stopped there.
+/// One of the runner's events, into the round and the reply; the lines it repeats, when the model
+/// is going round in circles.
 fn read_chunk(
     chunk: &Value,
     round: &mut Round,
     reply: &mut Reply,
     clock: &mut Clock,
-) -> Result<(), Stopped> {
+) -> Option<Circles> {
     if let Some(usage) = chunk.get("usage").filter(|u| u.is_object()) {
         round.usage = Some(usage.clone());
     }
     if let Some(timings) = chunk.get("timings").filter(|t| t.is_object()) {
         round.timings = Some(timings.clone());
     }
-    let Some(choice) = chunk["choices"].get(0) else {
-        return Ok(());
-    };
+    let choice = chunk["choices"].get(0)?;
+    let mut circles = None;
     let delta = &choice["delta"];
     let calls = delta["tool_calls"]
         .as_array()
@@ -1305,7 +1350,7 @@ fn read_chunk(
         clock.pieces += 1;
         round.reasoning.push_str(reasoning);
         if reasoning.contains('\n') {
-            stop_a_loop(&round.reasoning)?;
+            circles = looping(&round.reasoning, false);
         }
         reply.add_reasoning(reasoning);
         if reply.turn.phase_now() != Some(Phase::Writing) {
@@ -1316,8 +1361,8 @@ fn read_chunk(
         clock.first.get_or_insert_with(Instant::now);
         clock.pieces += 1;
         round.text.push_str(text);
-        if text.contains('\n') {
-            stop_a_loop(&round.text)?;
+        if circles.is_none() && text.contains('\n') {
+            circles = looping(&round.text, true);
         }
         reply.add_content(text);
         reply.phase(Phase::Writing);
@@ -1325,7 +1370,7 @@ fn read_chunk(
     if let Some(finish) = choice["finish_reason"].as_str() {
         round.finish = Some(finish.to_owned());
     }
-    Ok(())
+    circles
 }
 
 /// The most tool calls one answer of the model's holds: a piece of a call numbered past it is
@@ -1340,54 +1385,6 @@ fn call_place(call: &Value, so_far: usize) -> Option<usize> {
         None => so_far,
     };
     (place < MOST_CALLS).then_some(place)
-}
-
-/// How many times in a row the same lines come before Nektar stops a reply as a loop.
-const LOOP_REPEATS: usize = 6;
-/// The fewest characters lines must have to count as a loop: short ones, as a table's rule or a
-/// list's dash, may well repeat.
-const LOOP_CHARS: usize = 24;
-/// The most lines that repeat together as one loop.
-const LOOP_LINES: usize = 4;
-
-/// Stops the round when the model is going round in circles, writing the same lines over and over
-/// at the end of `text`, which it would do until its tokens run out.
-fn stop_a_loop(text: &str) -> Result<(), Stopped> {
-    let Some(repeated) = looping(text) else {
-        return Ok(());
-    };
-    let mut quoted: String = repeated.chars().take(120).collect();
-    if quoted.len() < repeated.len() {
-        quoted.push('…');
-    }
-    Err(Stopped::Failed(format!(
-        "the model went round in circles, writing \"{quoted}\" {LOOP_REPEATS} times in a row, \
-         so Nektar stopped it"
-    )))
-}
-
-/// The lines the end of `text` repeats: a block of one to [`LOOP_LINES`] lines, the same
-/// [`LOOP_REPEATS`] times or more in a row. Blank lines don't count; the last line counts once
-/// it ends.
-fn looping(text: &str) -> Option<String> {
-    let ended = text.ends_with('\n');
-    let mut lines: Vec<&str> = text
-        .rsplit('\n')
-        .skip(usize::from(!ended))
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .take(LOOP_LINES * LOOP_REPEATS)
-        .collect();
-    lines.reverse();
-    (1..=LOOP_LINES).find_map(|size| {
-        let block = lines.get(lines.len().checked_sub(size)?..)?;
-        let chars: usize = block.iter().map(|line| line.chars().count()).sum();
-        let repeats = lines
-            .rchunks_exact(size)
-            .take_while(|chunk| chunk == &block)
-            .count();
-        (chars >= LOOP_CHARS && repeats >= LOOP_REPEATS).then(|| block.join(" "))
-    })
 }
 
 /// The reply's stats, as the page made them: tokens, speeds, the time to the first token and
@@ -1439,7 +1436,7 @@ fn stats(last: &Round, clock: &Clock, out_total: Option<u64>, from: usize) -> Va
 mod tests {
     use serde_json::json;
 
-    use super::{MOST_CALLS, call_place, looping};
+    use super::{MOST_CALLS, call_place};
 
     #[test]
     fn a_tool_call_goes_where_its_number_says_within_reason() {
@@ -1451,38 +1448,5 @@ mod tests {
         assert_eq!(call_place(&json!({"index": MOST_CALLS}), 0), None);
         assert_eq!(call_place(&json!({"index": u64::MAX}), 0), None);
         assert_eq!(call_place(&json!({}), MOST_CALLS), None);
-    }
-
-    #[test]
-    fn a_line_said_six_times_in_a_row_is_a_loop() {
-        let line = "Wait, I'll call generate_image for the first one.";
-        let five = format!("Let me think.\n\n{}", format!("{line}\n\n").repeat(5));
-        assert_eq!(looping(&five), None);
-        let six = format!("{five}{line}\n");
-        assert_eq!(looping(&six).as_deref(), Some(line));
-        // the line being written doesn't count until it ends
-        assert_eq!(looping(&format!("{five}{line}")), None);
-    }
-
-    #[test]
-    fn a_few_lines_said_over_and_over_are_a_loop() {
-        let lines = "Actually, I'll do all four.\nWait, I'll call it for the first one.\n";
-        assert_eq!(
-            looping(&lines.repeat(6)).as_deref(),
-            Some("Actually, I'll do all four. Wait, I'll call it for the first one.")
-        );
-        assert_eq!(looping(&lines.repeat(5)), None);
-    }
-
-    #[test]
-    fn short_lines_that_repeat_are_no_loop() {
-        // a table's rows, a list of dashes: short, and often the same
-        assert_eq!(looping(&"| --- | --- |\n".repeat(10)), None);
-        assert_eq!(looping(&"-\n".repeat(30)), None);
-        // nor lines that only look alike
-        let steps: String = (1..=10)
-            .map(|i| format!("Step {i}: call the tool once more.\n"))
-            .collect();
-        assert_eq!(looping(&steps), None);
     }
 }

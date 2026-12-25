@@ -68,7 +68,7 @@ What Nektar does in a request, or starts from one, has spans under it:
 
 | Span | Attributes |
 |---|---|
-| `chat turn`: a chat's turn, which runs on after its request has answered | `nektar.chat.id`, `nektar.turn.id`, `nektar.turn.kind`, `gen_ai.request.model`, `nektar.runner`, `nektar.reasoning`, `nektar.rounds`, `nektar.steers` (the times the user steered it), `nektar.skipped` (the tool calls left out for that), `nektar.retries` (the model calls made again after one that failed for now), `nektar.finish`, `nektar.outcome` |
+| `chat turn`: a chat's turn, which runs on after its request has answered | `nektar.chat.id`, `nektar.turn.id`, `nektar.turn.kind`, `gen_ai.request.model`, `nektar.runner`, `nektar.reasoning`, `nektar.rounds`, `nektar.steers` (the times the user steered it), `nektar.skipped` (the tool calls left out for that), `nektar.retries` (the model calls made again after one that failed for now), `nektar.loops` (the times the model went round in circles), `nektar.finish`, `nektar.outcome` |
 | `summarize`, `make room`: the context made to fit | `nektar.messages`, `nektar.cleared` |
 | `round`: one of the turn's model rounds | `nektar.round` |
 | `execute_tool <tool>`: a tool call | `gen_ai.tool.name`, `nektar.outcome` (`unreadable`: its arguments were cut off or weren't JSON, so it wasn't run), and for one that opens a link, `server.address` (the host only) |
