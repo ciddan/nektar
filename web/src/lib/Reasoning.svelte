@@ -6,6 +6,7 @@
   import { FollowEnd } from './follow-end.svelte'
   import Icon from './Icon.svelte'
   import { renderMarkdown } from './markdown'
+  import { opens } from './opens'
   import { settings } from './settings.svelte'
   import { nf } from './util'
 
@@ -29,7 +30,7 @@
   })
 </script>
 
-<details class="thinking" {open} {ontoggle}>
+<details class="thinking" {@attach opens(() => open)} {ontoggle}>
   <summary>
     <Icon name="bulb" size="sm" />
     <span class="tlabel">{streaming && !msg.content ? 'Thinking' : 'Reasoning'}</span>

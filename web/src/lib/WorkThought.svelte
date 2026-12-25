@@ -4,6 +4,7 @@
   // they open or close it themselves.
   import Icon from './Icon.svelte'
   import { renderMarkdown } from './markdown'
+  import { opens } from './opens'
   import { settings } from './settings.svelte'
   import { nf } from './util'
 
@@ -19,7 +20,7 @@
   }
 </script>
 
-<details class="thought" {open} {ontoggle}>
+<details class="thought" {@attach opens(() => open)} {ontoggle}>
   <summary>
     <Icon name="bulb" size="xs" />
     <span>{live ? 'Thinking' : 'Thought'}</span>

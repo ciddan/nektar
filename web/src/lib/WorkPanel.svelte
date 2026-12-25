@@ -14,6 +14,7 @@
   import { FollowEnd } from './follow-end.svelte'
   import Icon from './Icon.svelte'
   import Markdown from './Markdown.svelte'
+  import { opens } from './opens'
   import { clock } from './turn-clock.svelte'
   import {
     allSteps,
@@ -95,7 +96,7 @@
   const lastRound = $derived(work.length - 1)
 </script>
 
-<details class="work" class:busy class:stretch={!!turn} {open} {ontoggle}>
+<details class="work" class:busy class:stretch={!!turn} {@attach opens(() => open)} {ontoggle}>
   <summary class="work__head">
     {#if streaming}
       <span class="dots live"><i></i><i></i><i></i></span>

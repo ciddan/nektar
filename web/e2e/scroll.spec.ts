@@ -147,8 +147,12 @@ test.describe('on a phone', () => {
     await page.locator('.jumpdown').tap()
     await drag(page, stage, 40)
     await expect(async () => {
-      await drag(page, stage, -500, 50)
-      expect((await place(stage)).fromEnd).toBeLessThan(4)
+      // one right after the other: the reply grows about as far in the time between two
+      for (let swipe = 0; swipe < 3; swipe++) await drag(page, stage, -500, 100)
+      // it follows again a moment after the finger is let up
+      await expect
+        .poll(async () => (await place(stage)).fromEnd, { timeout: 400, intervals: [50] })
+        .toBeLessThan(4)
     }).toPass()
     const back = (await place(stage)).top
     await expect.poll(async () => (await place(stage)).top).toBeGreaterThan(back + 100)
@@ -192,5 +196,74 @@ test.describe('on a phone', () => {
     await expect(reply).toContainText('word400 ')
     expect((await place(page.locator('.stage'))).fromEnd).toBeGreaterThan(300)
     await expect(page.locator('.turn-user').last()).toBeInViewport()
+  })
+})
+
+test.describe('a box opened while the reply is written', () => {
+  const WORDS = Array.from({ length: 1000 }, (_, k) => `word${k} `)
+
+  const isOpen = (box: Locator) => box.evaluate((el) => (el as HTMLDetailsElement).open)
+  const topOf = (box: Locator) => box.evaluate((el) => el.getBoundingClientRect().top)
+
+  test('the thinking opens and closes at each click, however fast it is written', async ({
+    page,
+    app,
+    flm,
+  }) => {
+    await chooseModel(app, TEXT_MODEL)
+    await page.goto(app)
+    flm.thinkPieces = WORDS
+    flm.replyPieces = ['Done.']
+    flm.delay = 8
+    await send(page, 'A question to think about')
+    const thinking = page.locator('details.thinking')
+    await expect(thinking).toContainText('word20 ')
+    // as slow as a phone: words come in between a click and the page hearing of it
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 })
+    for (let k = 0; k < 16; k++) {
+      const was = await isOpen(thinking)
+      await thinking.locator('summary').click()
+      await page.waitForTimeout(100)
+      expect(await isOpen(thinking), `click ${k + 1}`).toBe(!was)
+    }
+    await expect(thinking.locator('.tlabel')).toHaveText('Thinking')
+  })
+
+  test('its head stays under the mouse pressed on it, and what it opens stays in sight', async ({
+    page,
+    app,
+    flm,
+  }) => {
+    await chooseModel(app, TEXT_MODEL)
+    await page.goto(app)
+    flm.replyPieces = WORDS
+    flm.delay = 25
+    await page.setViewportSize({ width: 700, height: 600 })
+    await send(page, 'A question with a long answer')
+    const thinking = page.locator('details.thinking')
+    const head = thinking.locator('summary')
+    await head.click()
+    await expect.poll(() => isOpen(thinking)).toBe(false)
+
+    // the thread follows the reply from the moment it is longer than the page
+    const stage = page.locator('.stage')
+    await expect
+      .poll(() => stage.evaluate((el) => el.scrollHeight - el.clientHeight), {
+        intervals: [20],
+        timeout: 10_000,
+      })
+      .toBeGreaterThan(10)
+    await stage.evaluate((el) => (el.scrollTop = el.scrollHeight))
+    await head.hover()
+    await page.mouse.down()
+    const pressed = await topOf(head)
+    const written = await stage.evaluate((el) => el.scrollHeight)
+    await expect.poll(() => stage.evaluate((el) => el.scrollHeight)).toBeGreaterThan(written + 50)
+    expect(await topOf(head)).toBe(pressed)
+    await page.mouse.up()
+    await expect.poll(() => isOpen(thinking)).toBe(true)
+    await page.waitForTimeout(700)
+    expect(await topOf(head)).toBe(pressed)
   })
 })
