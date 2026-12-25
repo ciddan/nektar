@@ -165,6 +165,8 @@ export function phaseSaid(phase: Phase): string {
       return 'Waiting for ComfyUI to finish its images'
     case 'loading':
       return 'Loading the model'
+    case 'retrying':
+      return 'Trying again'
     default:
       return 'Reading the prompt'
   }

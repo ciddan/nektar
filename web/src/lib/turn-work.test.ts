@@ -195,6 +195,7 @@ describe('what the panel says', () => {
   test('what a step in progress does: the first line of its code', () => {
     expect(stepDetail(run('\n  import os\nprint(1)'))).toBe('import os')
     expect(phaseSaid('running')).toBe('Running code')
+    expect(phaseSaid('retrying')).toBe('Trying again')
     expect(phaseSaid('calling')).toBe('Writing the calls to its tools')
   })
 })

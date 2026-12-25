@@ -2744,6 +2744,7 @@ dependencies = [
  "fake-flm",
  "futures-util",
  "hex",
+ "httpdate",
  "image",
  "libc",
  "opentelemetry",

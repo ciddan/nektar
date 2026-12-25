@@ -117,6 +117,22 @@ pub fn usage() -> Value {
     })
 }
 
+/// How a chat request goes wrong (see [`FakeFlm::go_wrong`]).
+#[derive(Clone, Copy, PartialEq)]
+pub enum Fault {
+    /// it doesn't: this one is answered as usual, before one that goes wrong
+    Not,
+    /// it is answered with this HTTP status and, with some, that many seconds of `Retry-After`
+    Status(u16, Option<u64>),
+    /// its reply's connection breaks after this many events
+    Cut(usize),
+    /// its reply says so after its first event: an error with this code, as an API behind others
+    /// has when the one it asked fails
+    Said(u16),
+    /// its reply ends after this many events, as if that were all
+    Short(usize),
+}
+
 /// The tool calls of one reply.
 struct Calls {
     /// each tool's name, and its arguments as they are written
@@ -147,9 +163,32 @@ struct Recorded {
     counting: bool,
     /// calls are made whatever the request's `tool_choice` (see `FakeFlm::call_regardless`)
     regardless: bool,
+    /// how the next requests go wrong, in order
+    faults: std::collections::VecDeque<Fault>,
 }
 
 impl Recorded {
+    /// The next queued calls, when `request` is one that a model would make them in.
+    fn take_calls(&mut self, request: &Value) -> Option<Calls> {
+        let offered = |name: &str| {
+            request["tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|t| t["function"]["name"] == name))
+        };
+        let last = request["messages"]
+            .as_array()
+            .and_then(|m| m.last())
+            .map(|m| m["role"].clone());
+        let may_call = self.regardless || request["tool_choice"] != "none";
+        let answers = last == Some(json!("user")) || last == Some(json!("tool"));
+        match self.calls.front() {
+            Some(calls) if answers && may_call && offered(&calls.calls[0].0) => {
+                self.calls.pop_front()
+            }
+            _ => None,
+        }
+    }
+
     /// The headers of a chat request the tests look at.
     fn record_headers(&mut self, headers: &axum::http::HeaderMap) {
         let header = |name: &str| {
@@ -177,6 +216,7 @@ impl Default for Recorded {
             calls: std::collections::VecDeque::new(),
             counting: false,
             regardless: false,
+            faults: std::collections::VecDeque::new(),
         }
     }
 }
@@ -301,6 +341,11 @@ impl FakeFlm {
         self.shared.state.lock().unwrap().calls.push_back(calls);
     }
 
+    /// Has the next chat requests go wrong, one for each of `faults`.
+    pub fn go_wrong(&self, faults: &[Fault]) {
+        self.shared.state.lock().unwrap().faults.extend(faults);
+    }
+
     /// Has the usage of later replies count their prompt's tokens ([`prompt_count`]), as a real
     /// runner does, in place of the made-up 42.
     pub fn count_prompts(&self) {
@@ -348,29 +393,17 @@ async fn chat(
             .into_response();
     };
     let model = request.get("model").cloned().unwrap_or(Value::Null);
-    let (delay, calls, counting) = {
+    let (delay, calls, counting, fault) = {
         let mut state = shared.state.lock().unwrap();
         state.requests.push(request.clone());
         state.record_headers(&headers);
+        let fault = state.faults.pop_front();
+        if let Some(Fault::Status(status, after)) = fault {
+            return refused(status, after);
+        }
         state.loaded = model.as_str().map(str::to_owned);
-        let offered = |name: &str| {
-            request["tools"]
-                .as_array()
-                .is_some_and(|tools| tools.iter().any(|t| t["function"]["name"] == name))
-        };
-        let last = request["messages"]
-            .as_array()
-            .and_then(|m| m.last())
-            .map(|m| m["role"].clone());
-        let may_call = state.regardless || request["tool_choice"] != "none";
-        let answers = last == Some(json!("user")) || last == Some(json!("tool"));
-        let calls = match state.calls.front() {
-            Some(calls) if answers && may_call && offered(&calls.calls[0].0) => {
-                state.calls.pop_front()
-            }
-            _ => None,
-        };
-        (state.delay, calls, state.counting)
+        let calls = state.take_calls(&request);
+        (state.delay, calls, state.counting, fault)
     };
     let mut usage = usage();
     if counting {
@@ -404,6 +437,7 @@ async fn chat(
         None if circles => circle_events(&model),
         None => reply_events(&request, &model, &said, usage),
     };
+    let events = gone_wrong(events, fault);
     let pace = if slow || circles {
         delay
     } else {
@@ -425,10 +459,12 @@ async fn chat(
             if !pace.is_zero() {
                 tokio::time::sleep(pace).await;
             }
-            Some((
-                Ok::<_, std::convert::Infallible>(Bytes::from(event)),
-                (events, end),
-            ))
+            if event.is_err() {
+                // what was sent before is on its way: a connection reset at once may lose it
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                end.finish();
+            }
+            Some((event, (events, end)))
         },
     );
     (
@@ -436,6 +472,38 @@ async fn chat(
         Body::from_stream(stream),
     )
         .into_response()
+}
+
+/// A reply's `events` as they come when it goes wrong as `fault` says.
+fn gone_wrong(events: Vec<String>, fault: Option<Fault>) -> Vec<std::io::Result<Bytes>> {
+    let mut events: Vec<_> = events.into_iter().map(|e| Ok(Bytes::from(e))).collect();
+    match fault {
+        Some(Fault::Cut(after)) => {
+            events.truncate(after);
+            events.push(Err(std::io::Error::other("the stand-in broke off")));
+        }
+        Some(Fault::Short(after)) => events.truncate(after),
+        Some(Fault::Said(code)) => {
+            events.truncate(1);
+            let error = json!({"error": {"message": "The stand-in gave up", "code": code}});
+            events.push(Ok(Bytes::from(format!("data: {error}\n\n"))));
+        }
+        Some(Fault::Not | Fault::Status(..)) | None => {}
+    }
+    events
+}
+
+/// A request that goes wrong at once.
+fn refused(status: u16, after: Option<u64>) -> Response {
+    let error = json!({"error": {"message": format!("The stand-in says {status}")}});
+    let status = StatusCode::from_u16(status).expect("an HTTP status");
+    let mut response = (status, axum::Json(error)).into_response();
+    if let Some(after) = after {
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, after.into());
+    }
+    response
 }
 
 /// The SSE events of a reply that only calls tools, as FLM streams one.

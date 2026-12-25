@@ -46,6 +46,7 @@
     waiting: { s: 'loading', text: 'Waiting for ComfyUI' },
     loading: { s: 'loading', text: 'Loading the model' },
     reading: { s: 'reading', text: 'Reading the prompt' },
+    retrying: { s: 'loading', text: 'Trying again' },
     thinking: { s: 'tool', text: 'Thinking' },
     writing: { s: 'gen', text: 'Writing' },
     calling: { s: 'gen', text: 'Writing tool calls' },
@@ -97,7 +98,9 @@
 <!-- what the reply is doing, with its numbers: in the bar, or in the phone's sheet -->
 {#snippet stats()}
   {#if answeringHere()}
-    {#if clock.firstToken}
+    {#if chat.phase === 'retrying'}
+      <span>the model didn't answer: trying again</span>
+    {:else if clock.firstToken}
       <span title="Live estimate: counts the pieces of text received"><b>~{nf(clock.tokens)}</b> tokens</span>
       <span><b>{liveTps ? '~' + fmt(liveTps) : '-'}</b> tok/s</span>
     {:else if chat.phase === 'waiting'}

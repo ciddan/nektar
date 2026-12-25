@@ -56,6 +56,8 @@
     waiting: 'loading',
     loading: 'loading',
     reading: 'reading',
+    // the model is about to be sent the prompt again
+    retrying: 'reading',
     thinking: 'thinking',
     writing: 'writing',
     // the model writes its calls' arguments

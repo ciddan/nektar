@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use serde_json::json;
 
+use super::again::{self, Tries};
 use super::answer::{Stop, Stopped, answer_text};
 use super::context::{guess_messages, guess_tokens};
 use super::request::{
@@ -60,7 +61,9 @@ pub async fn summary_turn(
             turn.finish(End::summary(&summary));
         }
         Err(Stopped::ByUser | Stopped::ToSteer) => turn.finish(End::stopped()),
-        Err(Stopped::Failed(why)) => turn.finish(End::failed(&why)),
+        Err(Stopped::Failed(why) | Stopped::Unavailable { why, .. }) => {
+            turn.finish(End::failed(&why));
+        }
     }
 }
 
@@ -136,7 +139,18 @@ async fn summarized(
         "stream": true,
         "max_completion_tokens": count(longest),
     });
-    let summary = answer_text(app, &body, false, Some((turn, Phase::Summarizing)), stop).await?;
+    let phases = Some((turn, Phase::Summarizing));
+    let mut tries = Tries::default();
+    let summary = loop {
+        match answer_text(app, &body, false, phases, stop).await {
+            Ok(summary) => break summary,
+            Err(failed) => {
+                let wait = tries.next(failed, &app.config.retry_waits)?;
+                again::wait(turn, wait, stop).await?;
+                turn.phase(Phase::Summarizing);
+            }
+        }
+    };
     let summary = summary.trim();
     if summary.is_empty() {
         return Err(Stopped::Failed("the model wrote nothing".into()));

@@ -16,7 +16,7 @@ export type TurnKind = "send" | "again" | "continue" | "compact" | "summary" | "
 /**
  * What a turn is doing, as the page shows it.
  */
-export type TurnPhase = "waiting" | "loading" | "reading" | "thinking" | "writing" | "calling" | "searching" | "locating" | "running" | "cloning" | "installing" | "downloading" | "generating" | "summarizing";
+export type TurnPhase = "waiting" | "loading" | "reading" | "retrying" | "thinking" | "writing" | "calling" | "searching" | "locating" | "running" | "cloning" | "installing" | "downloading" | "generating" | "summarizing";
 
 /**
  * How a turn's work ended: with one of these.

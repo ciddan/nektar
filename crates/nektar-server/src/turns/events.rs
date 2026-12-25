@@ -19,6 +19,8 @@ pub enum Phase {
     Loading,
     /// the model reads the prompt
     Reading,
+    /// the model couldn't be reached, was busy or broke off, and is asked again in a moment
+    Retrying,
     Thinking,
     Writing,
     /// the model writes a tool call's arguments: a picture's prompt may take it a while

@@ -226,6 +226,9 @@ export class FakeFlm {
   replyPieces: string[] | null = null
   /** what the model thinks before that reply, piece by piece, `delay` ms apart */
   thinkPieces: string[] = []
+  /** how the next chat requests go wrong, in order: answered with an HTTP status, and the wait
+   * it asks for in seconds, or the connection broken after some words */
+  readonly wrong: ({ status: number; retryAfter: number } | { brokenAfter: number })[] = []
   disconnects = 0
   /** what the backend searched DuckDuckGo for */
   readonly searches: string[] = []
@@ -322,6 +325,11 @@ export class FakeFlm {
     }
     ;(naming ? this.titleRequests : this.requests).push(body)
     this.loaded = body.model
+    const wrong = naming ? undefined : this.wrong.shift()
+    if (wrong && 'status' in wrong) {
+      res.setHeader('Retry-After', wrong.retryAfter)
+      return this.json(res, { error: { message: 'too many requests' } }, wrong.status)
+    }
     const slow = !naming && JSON.stringify(body.messages).includes('slow')
     if (!body.stream) {
       const message = { role: 'assistant', content: 'Hello there', reasoning_content: 'thinking' }
@@ -391,7 +399,8 @@ export class FakeFlm {
         ? [SUMMARY]
         : (this.replyPieces ?? (slow ? Array<string>(200).fill('x') : ['Hello', ' there', '!']))
     const paced = slow || (!naming && this.replyPieces !== null)
-    await this.stream(res, body, words, paced, asked.includes('long one') ? 'length' : 'stop')
+    const ending = asked.includes('long one') ? 'length' : 'stop'
+    await this.stream(res, body, words, paced, ending, wrong?.brokenAfter)
   }
 
   /** A reply that only calls a tool, as FLM streams a tool call. */
@@ -433,6 +442,7 @@ export class FakeFlm {
     words: string[],
     slow: boolean,
     ending: string,
+    brokenAfter = Infinity,
   ) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     let left = false
@@ -458,8 +468,9 @@ export class FakeFlm {
         send(chunk({ reasoning_content: piece }))
         await sleep(this.delay)
       }
-    for (const word of words) {
+    for (const [i, word] of words.entries()) {
       if (left) return
+      if (i >= brokenAfter) return res.destroy()
       send(chunk({ content: word }))
       if (slow) await sleep(this.delay)
     }

@@ -34,7 +34,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::body::{Body, to_bytes};
 use axum::extract::{ConnectInfo, Request, State};
@@ -101,6 +101,12 @@ pub enum ChatEvent {
 pub enum Broken {
     /// it failed, and this says why: over HTTP, an event with the `error` in it
     Failed(String),
+    /// as [`Broken::Failed`], but the same request may well work in a moment: the runner couldn't
+    /// be reached, or is busy ([`may_pass`]); `after`, the wait it asks for (`Retry-After`)
+    Unavailable {
+        why: String,
+        after: Option<Duration>,
+    },
     /// the runner's reply broke off
     Cut(io::Error),
 }
@@ -108,7 +114,7 @@ pub enum Broken {
 impl fmt::Display for Broken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Broken::Failed(why) => f.write_str(why),
+            Broken::Failed(why) | Broken::Unavailable { why, .. } => f.write_str(why),
             Broken::Cut(error) => error.fmt(f),
         }
     }
@@ -578,16 +584,41 @@ async fn reply_after_load(
         }
         Ok(reply) => {
             let status = reply.status;
+            let after = retry_after(&reply.headers, SystemTime::now());
             let pieces: Vec<Bytes> = reply.stream.filter_map(|p| ready(p.ok())).collect().await;
             let answer: Option<Value> = serde_json::from_slice(&pieces.concat()).ok();
             let message = answer.as_ref().and_then(|answer| match &answer["error"] {
                 Value::String(message) => Some(message.clone()),
                 error => error["message"].as_str().map(str::to_owned),
             });
-            failed(message.unwrap_or_else(|| format!("{} answered HTTP {status}", runner.server())))
+            let why =
+                message.unwrap_or_else(|| format!("{} answered HTTP {status}", runner.server()));
+            if may_pass(status.as_u16(), runner == Runner::Remote) {
+                broken(Broken::Unavailable { why, after })
+            } else {
+                failed(why)
+            }
         }
-        Err(why) => failed(why),
+        // it couldn't be reached
+        Err(why) => broken(Broken::Unavailable { why, after: None }),
     }
+}
+
+/// Whether an error with this HTTP `status` may be gone in a moment: the runner has too much to
+/// do, or what is behind it doesn't answer. A 500 may be only from a `remote` API: llama-server
+/// answers a request that will never work with one too.
+pub(crate) fn may_pass(status: u16, remote: bool) -> bool {
+    matches!(status, 429 | 502 | 503 | 504 | 529) || (status == 500 && remote)
+}
+
+/// The wait an answer's `Retry-After` asks for: a number of seconds, or until a time.
+fn retry_after(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
+    let asked = headers.get(header::RETRY_AFTER)?.to_str().ok()?.trim();
+    if let Ok(seconds) = asked.parse() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let until = httpdate::parse_http_date(asked).ok()?;
+    Some(until.duration_since(now).unwrap_or_default())
 }
 
 /// A streamed reply spoken as it's written: before its first piece, after any word of a load,
@@ -645,7 +676,11 @@ fn spoken(events: ChatStream, opened: Result<(String, speech::Feed), String>) ->
 
 /// A reply that fails, and says why.
 fn failed(why: String) -> ChatStream {
-    stream::once(ready(Err(Broken::Failed(why)))).boxed()
+    broken(Broken::Failed(why))
+}
+
+fn broken(why: Broken) -> ChatStream {
+    stream::once(ready(Err(why))).boxed()
 }
 
 /// A streamed reply for an HTTP caller: the runner's events as they are, with nektar's own for
@@ -654,7 +689,7 @@ fn event_stream(events: ChatStream, model: Value) -> Response {
     let body = events.map(move |event| match event {
         Ok(ChatEvent::Piece(piece)) => Ok(piece),
         Ok(ChatEvent::Load(load)) => Ok(sse(&load_event(load, &model))),
-        Err(Broken::Failed(why)) => Ok(sse(
+        Err(Broken::Failed(why) | Broken::Unavailable { why, .. }) => Ok(sse(
             &json!({"error": {"message": why, "type": "nektar_error"}}),
         )),
         Err(Broken::Cut(error)) => Err(error),
@@ -898,4 +933,45 @@ fn record_turn(
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, SystemTime};
+
+    use axum::http::{HeaderMap, HeaderValue, header};
+
+    use super::{may_pass, retry_after};
+
+    #[test]
+    fn an_answer_that_says_busy_or_gone_may_be_another_in_a_moment() {
+        for status in [429, 502, 503, 504, 529] {
+            assert!(may_pass(status, false), "{status}");
+            assert!(may_pass(status, true), "{status}");
+        }
+        for status in [200, 400, 401, 402, 403, 404, 413, 422, 501] {
+            assert!(!may_pass(status, true), "{status}");
+        }
+        // llama-server's 500 is also for a request that will never work
+        assert!(may_pass(500, true));
+        assert!(!may_pass(500, false));
+    }
+
+    #[test]
+    fn the_wait_an_answer_asks_for_is_in_seconds_or_until_a_time() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let asked = |value: &str| {
+            let value = HeaderValue::from_str(value).unwrap();
+            let headers = HeaderMap::from_iter([(header::RETRY_AFTER, value)]);
+            retry_after(&headers, now)
+        };
+        assert_eq!(asked("20"), Some(Duration::from_secs(20)));
+        let later = httpdate::fmt_http_date(now + Duration::from_secs(90));
+        assert_eq!(asked(&later), Some(Duration::from_secs(90)));
+        // a time that has passed is now
+        let before = httpdate::fmt_http_date(now - Duration::from_secs(90));
+        assert_eq!(asked(&before), Some(Duration::ZERO));
+        assert_eq!(asked("soon"), None);
+        assert_eq!(retry_after(&HeaderMap::new(), now), None);
+    }
 }

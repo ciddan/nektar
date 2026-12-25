@@ -11,7 +11,7 @@ use tokio::sync::watch;
 
 use super::{Phase, Signal, Turn};
 use crate::App;
-use crate::chat::{self, ChatEvent, ChatStream, Load, Own};
+use crate::chat::{self, Broken, ChatEvent, ChatStream, Load, Own};
 use crate::responses::SseLines;
 
 /// How long a reply that said it's done is given to end.
@@ -24,6 +24,25 @@ pub(super) enum Stopped {
     /// the user sent a message now, which the turn takes up at once (steer.rs)
     ToSteer,
     Failed(String),
+    /// it failed for now: the runner couldn't be reached, was busy or broke off. The same request
+    /// may work in a moment, or after the wait the runner asked for (again.rs)
+    Unavailable {
+        why: String,
+        after: Option<Duration>,
+    },
+}
+
+impl From<Broken> for Stopped {
+    fn from(broken: Broken) -> Self {
+        match broken {
+            Broken::Failed(why) => Stopped::Failed(why),
+            Broken::Unavailable { why, after } => Stopped::Unavailable { why, after },
+            Broken::Cut(error) => Stopped::Unavailable {
+                why: error.to_string(),
+                after: None,
+            },
+        }
+    }
 }
 
 /// What ends a turn's work before it is done: the user stopping the turn, or, for the work that
@@ -73,6 +92,8 @@ pub(super) struct Answer {
     lines: SseLines,
     /// the runner's events read and not yet given
     ready: VecDeque<Vec<u8>>,
+    /// the model said why it ended: nothing is missing, however the stream ends
+    finished: bool,
 }
 
 impl Answer {
@@ -91,11 +112,12 @@ impl Answer {
             events,
             lines: SseLines::default(),
             ready: VecDeque::new(),
+            finished: false,
         })
     }
 
     /// What the reply says next; none at its end. A reply that fails, or that the user stops,
-    /// ends there.
+    /// ends there, and so does one whose stream ends before the model was done.
     pub(super) async fn next(&mut self, stop: &mut Stop) -> Result<Option<Said>, Stopped> {
         loop {
             while let Some(data) = self.ready.pop_front() {
@@ -110,9 +132,20 @@ impl Answer {
                     continue; // a line that is not JSON: skipped
                 };
                 if let Some(error) = chunk.get("error") {
-                    let message = error["message"].as_str().unwrap_or("the reply failed");
-                    return Err(Stopped::Failed(message.to_owned()));
+                    let why = error["message"]
+                        .as_str()
+                        .unwrap_or("the reply failed")
+                        .to_owned();
+                    // an API whose reply has begun has only its error's code to say it with
+                    let code = error["code"].as_u64().and_then(|c| u16::try_from(c).ok());
+                    return Err(match code {
+                        Some(code) if chat::may_pass(code, false) => {
+                            Stopped::Unavailable { why, after: None }
+                        }
+                        _ => Stopped::Failed(why),
+                    });
                 }
+                self.finished |= chunk["choices"][0]["finish_reason"].is_string();
                 return Ok(Some(Said::Chunk(chunk)));
             }
             let event = tokio::select! {
@@ -120,10 +153,16 @@ impl Answer {
                 why = stopped(stop) => return Err(why),
             };
             match event {
-                None => return Ok(None),
+                None | Some(Err(Broken::Cut(_))) if self.finished => return Ok(None),
+                None => {
+                    return Err(Stopped::Unavailable {
+                        why: "the reply broke off before it was done".to_owned(),
+                        after: None,
+                    });
+                }
                 Some(Ok(ChatEvent::Load(load))) => return Ok(Some(Said::Load(load))),
                 Some(Ok(ChatEvent::Piece(piece))) => self.ready.extend(self.lines.feed(&piece)),
-                Some(Err(broken)) => return Err(Stopped::Failed(broken.to_string())),
+                Some(Err(broken)) => return Err(broken.into()),
             }
         }
     }

@@ -20,6 +20,7 @@
 //! Messages written while Nektar answers wait in a queue, under `/queue` (see [`queue`]); the
 //! server sends each when the runner is free, and the turn that ended says which turn it began.
 
+pub mod again;
 mod answer;
 pub(crate) mod context;
 mod events;
@@ -40,6 +41,7 @@ pub(crate) mod tools;
 mod unread;
 
 use std::convert::Infallible;
+use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -122,6 +124,8 @@ pub struct Turn {
     /// held while a message is sent now to steer the turn, and while the turn takes one up: a
     /// signal to steer always comes with a message to take
     steering: tokio::sync::Mutex<()>,
+    /// how many model calls were made again (again.rs), for telemetry
+    retries: AtomicU32,
 }
 
 /// What the user asked of a running turn.
@@ -158,6 +162,7 @@ impl Turn {
             signal: watch::Sender::new(Signal::GoOn),
             with: OnceLock::new(),
             steering: tokio::sync::Mutex::default(),
+            retries: AtomicU32::new(0),
         }
     }
 

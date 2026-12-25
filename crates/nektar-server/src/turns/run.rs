@@ -10,6 +10,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use opentelemetry::trace::SpanContext;
@@ -18,10 +19,11 @@ use tracing::Instrument;
 use tracing::field::Empty;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
+use super::again::{self, Tries};
 use super::answer::{Answer, Said, Stop, Stopped};
 use super::context::{COMPACT_AT, cut_for, tokens_used};
 use super::last_round;
-use super::reply::Reply;
+use super::reply::{Mark, Reply};
 use super::request::{
     InPaths, Sizes, api_messages, branch_pictures, sent_again, sent_from, system_split,
     system_text, with_system_prompt,
@@ -75,6 +77,7 @@ pub fn run(
         nektar.rounds = Empty,
         nektar.steers = Empty,
         nektar.skipped = Empty,
+        nektar.retries = Empty,
         nektar.finish = Empty,
         nektar.outcome = Empty,
     );
@@ -566,7 +569,7 @@ async fn make_room(
             reply.set_step(at, Step::Compact(&step));
             return Err(why);
         }
-        Err(Stopped::Failed(why)) => {
+        Err(Stopped::Failed(why) | Stopped::Unavailable { why, .. }) => {
             step.state = State::Err;
             step.err = Some(why);
         }
@@ -747,8 +750,9 @@ async fn write_rounds(
         tracing::Span::current().record("nektar.rounds", round + 1);
         let span = tracing::info_span!("round", nektar.round = round);
         let mut said = Round::default();
+        let mark = reply.mark();
         let into = (&mut said, &mut written.clock);
-        let streamed = stream_round(app, body, split, reply, into, &mut now);
+        let streamed = stream_tries(app, (body, split), reply, mark, into, &mut now);
         match streamed.instrument(span).await {
             Ok(()) => written.last = said,
             Err(Stopped::ToSteer) => {
@@ -961,7 +965,7 @@ async fn finish(
         // calls that weren't run: what is left to do is still to be done
         Ok(Ended::Limit) => Some("limit".into()),
         Err(Stopped::ByUser | Stopped::ToSteer) => Some("aborted".into()),
-        Err(Stopped::Failed(why)) => {
+        Err(Stopped::Failed(why) | Stopped::Unavailable { why, .. }) => {
             let error = json!(format!("Error: {why}"));
             reply.message.body.insert("error".into(), error);
             Some("error".into())
@@ -977,6 +981,10 @@ async fn finish(
     reply.save().await;
     let model = request.body["model"].as_str().unwrap_or_default();
     let runner = reply.app.runners.runner_for(Some(model)).await;
+    let retries = reply.turn.retries.load(Ordering::Relaxed);
+    if retries > 0 {
+        tracing::Span::current().record("nektar.retries", retries);
+    }
     trace_turn(model, runner, &reply.message.body);
 }
 
@@ -1034,7 +1042,7 @@ async fn traced_call(
         Ok(_) => "ok",
         Err(Stopped::ByUser) => "stopped",
         Err(Stopped::ToSteer) => "steered",
-        Err(Stopped::Failed(_)) => "failed",
+        Err(Stopped::Failed(_) | Stopped::Unavailable { .. }) => "failed",
     };
     span.record("nektar.outcome", outcome);
     if outcome == "failed" {
@@ -1114,7 +1122,7 @@ async fn compact_first(
             summary::keep_summary(app, turn, &reply.conversation, message, &summary).await;
         }
         Err(Stopped::ByUser | Stopped::ToSteer) => {}
-        Err(Stopped::Failed(why)) => reply.set(
+        Err(Stopped::Failed(why) | Stopped::Unavailable { why, .. }) => reply.set(
             "error",
             json!(format!("Couldn't summarize the earlier messages: {why}")),
         ),
@@ -1184,6 +1192,33 @@ pub(super) fn push_message(body: &mut Value, message: Value) -> usize {
             messages.len() - 1
         }
         None => 0,
+    }
+}
+
+/// One round, begun at `mark` in the reply and tried again when it fails for now (again.rs): what
+/// the try before wrote is taken back first. When its tries are used, or its text is being read
+/// aloud, what it wrote stays and the round ends there.
+async fn stream_tries(
+    app: &Arc<App>,
+    (body, split): (&Value, &Value),
+    reply: &mut Reply,
+    mark: Mark,
+    (round, clock): (&mut Round, &mut Clock),
+    stop: &mut Stop,
+) -> Result<(), Stopped> {
+    let mut tries = Tries::default();
+    let (first, pieces) = (clock.first, clock.pieces);
+    loop {
+        let failed = match stream_round(app, body, split, reply, (round, clock), stop).await {
+            Err(failed) if reply.can_cut_back(mark) => failed,
+            ended => return ended,
+        };
+        let wait = tries.next(failed, &app.config.retry_waits)?;
+        reply.cut_back(mark);
+        *round = Round::default();
+        (clock.first, clock.pieces) = (first, pieces);
+        again::wait(&reply.turn, wait, stop).await?;
+        reply.phase(Phase::Reading);
     }
 }
 

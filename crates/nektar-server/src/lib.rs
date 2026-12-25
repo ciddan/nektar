@@ -176,6 +176,9 @@ pub struct Config {
     /// the geocoders and Wikipedia, which the map tool asks: the public ones, unless the tests
     /// name their stand-ins
     pub map_services: MapServices,
+    /// how long a turn waits before each more try at a model call that failed for now
+    /// (turns/again.rs): short in the tests
+    pub retry_waits: Vec<Duration>,
 }
 
 /// FLM's address when nothing names another.
@@ -324,6 +327,7 @@ impl Config {
             builtin_skills: var("NEKTAR_BUILTIN_SKILLS").is_none_or(|on| on.trim() != "0"),
             web_resolve: Vec::new(),
             map_services: MapServices::default(),
+            retry_waits: turns::again::WAITS.to_vec(),
         })
     }
 }

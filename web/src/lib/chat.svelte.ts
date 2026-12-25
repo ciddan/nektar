@@ -45,6 +45,8 @@ export type Phase =
   | 'waiting'
   | 'loading'
   | 'reading'
+  /** the model couldn't be reached, was busy or broke off: it is asked again in a moment */
+  | 'retrying'
   | 'thinking'
   | 'writing'
   /** writing calls to its tools */

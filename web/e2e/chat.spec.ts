@@ -30,6 +30,24 @@ test('choose a model and chat', async ({ page, app, flm }) => {
   expect(flm.last.messages.at(-1)).toEqual({ role: 'user', content: 'hello' })
 })
 
+test('a reply whose model breaks off is written again', async ({ page, app, flm }) => {
+  await chooseModel(app, TEXT_MODEL)
+  await page.goto(app)
+  // broken off after some words, then busy for two seconds
+  flm.wrong.push({ brokenAfter: 40 }, { status: 429, retryAfter: 2 })
+  flm.replyPieces = Array<string>(60).fill('x')
+  await send(page, 'hello')
+  const text = lastReply(page).locator('.md')
+  await expect(text).toContainText('xxx')
+  await expect(page.locator('.top')).toContainText('Trying again')
+  // what it had written is taken back, and the reply says what it waits for
+  await expect(text).toHaveText('')
+  await expect(lastReply(page)).toContainText('Trying again')
+  await expect(text).toHaveText('x'.repeat(60), { timeout: 10_000 })
+  await expect(lastReply(page).locator('.failure')).toHaveCount(0)
+  expect(flm.requests).toHaveLength(3)
+})
+
 test('Escape stops a reply', async ({ page, app, flm }) => {
   await chooseModel(app, TEXT_MODEL)
   await page.goto(app)

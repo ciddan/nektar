@@ -14,6 +14,13 @@ use crate::store::Message;
 /// How often a reply being written is saved, at most.
 const SAVE_EVERY: Duration = Duration::from_secs(1);
 
+/// Where something begins in the reply's text and reasoning.
+#[derive(Clone, Copy)]
+pub(super) struct Mark {
+    content: usize,
+    reasoning: usize,
+}
+
 /// The reply as it is written: each change saved in time and sent to the pages following.
 pub(super) struct Reply {
     pub(super) app: Arc<App>,
@@ -87,6 +94,33 @@ impl Reply {
             }
         }
         self.turn.emit(TurnEvent::Reasoning { text });
+    }
+
+    /// The end of what is written so far: a round begins here.
+    pub(super) fn mark(&self) -> Mark {
+        Mark {
+            content: self.content().len(),
+            reasoning: self.reasoning().len(),
+        }
+    }
+
+    /// Whether what was written since `mark` can be taken back: text already read aloud can't be
+    /// unsaid.
+    pub(super) fn can_cut_back(&self, mark: Mark) -> bool {
+        self.speech.is_none() || self.content().len() == mark.content
+    }
+
+    /// Takes back what was written since `mark`, here and on the pages.
+    pub(super) fn cut_back(&mut self, mark: Mark) {
+        self.message.content.truncate(mark.content);
+        if let Some(Value::String(reasoning)) = self.message.body.get_mut("reasoning") {
+            reasoning.truncate(mark.reasoning);
+        }
+        let fields = Map::from_iter([
+            ("content".to_owned(), json!(self.content())),
+            ("reasoning".to_owned(), json!(self.reasoning())),
+        ]);
+        self.turn.emit(TurnEvent::Reply { fields });
     }
 
     /// Sets one of the reply's other fields: its web steps, sources, skills. The steps and files

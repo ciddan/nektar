@@ -70,7 +70,9 @@ API client, or a phone on your tailnet.
 - **A tidier chat list**: Ctrl+B (⌘B on a Mac) shows or hides it, and its Projects and Chats
   sections each fold to their heading, which then counts what they hold.
 - **Replies that outlast the page**: the server writes each reply, so it carries on when the
-  window closes or the phone sleeps. A reply whose model goes round in circles, thinking or
+  window closes or the phone sleeps. When the model can't be reached, is busy or breaks off,
+  Nektar asks it again, up to three times and a little later each time, and what the broken try
+  had written is taken back. A reply whose model goes round in circles, thinking or
   writing the same lines six times in a row, is stopped and says so.
 - **Steering a reply**: write while the model works, and Enter has it read the message at its
   next step, between two tool calls, with all it has done so far. Ctrl+Enter (⌘Enter on a Mac)
