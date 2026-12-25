@@ -103,6 +103,17 @@ pub enum TurnEvent<'a> {
         #[ts(optional)]
         error: Option<&'a str>,
     },
+    /// the user steered the reply: `ended`, the reply so far, is as saved; what the user wrote,
+    /// `messages`, follows it, and the events after this one are those of `reply`, which goes on
+    /// from there
+    Steer {
+        #[ts(type = "Msg")]
+        ended: &'a Message,
+        #[ts(type = "Msg[]")]
+        messages: &'a [Message],
+        #[ts(type = "Msg")]
+        reply: &'a Message,
+    },
     /// the turn's work is done; a job's note is in the conversation, or there is none
     End(End<'a>),
     /// after the end: a queued message was sent, `question`, and turn `turn` writes its reply,

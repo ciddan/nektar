@@ -8,12 +8,17 @@
 //!   Sent at once when nothing runs.
 //! - `GET /queue?conversation=`: a conversation's queued messages, every branch's.
 //! - `DELETE /queue/{id}` takes one out, and answers it.
+//! - `POST /queue/{id}/steer`, `{steer}`: whether it steers the reply being written, taken up
+//!   between its tool calls, or waits for it to end. `POST /queue` takes `steer` in the message.
 //! - `POST /queue/{id}/send` sends one now: the reply being written is stopped, and its queue
 //!   held, and this one goes next, ahead of every other, held or not.
 //! - `POST /queue/resume` and `POST /queue/clear`, `{conversation, after}`: a held queue goes on,
 //!   or is emptied.
 //!
 //! A reply stopped by the user, or cut short by an error, holds the queue that follows it.
+//!
+//! A message that steers is taken up by the turn itself (steer.rs), when the reply it follows
+//! calls tools; it is sent from here when the reply ended first, or the turn couldn't take it.
 
 use std::sync::Arc;
 
@@ -41,6 +46,7 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         .route("/", get(listed).post(enqueue))
         .route("/{id}", delete(remove))
         .route("/{id}/send", post(send_now))
+        .route("/{id}/steer", post(set_steer))
         .route("/resume", post(resume))
         .route("/clear", post(clear))
         .layer(middleware::from_fn_with_state(app, check_page))
@@ -96,7 +102,7 @@ async fn send(app: &Arc<App>, turn: &Arc<Turn>, item: Queued) -> Result<Next, St
         serde_json::from_value(item.settings).map_err(|e| format!("its settings: {e}"))?;
     settings.check()?;
     let link = queued::take(&item.id);
-    let (id, reply_id, skill) = (item.id, turn.reply.clone(), item.skill);
+    let (id, reply_id, skill) = (item.id, turn.reply(), item.skill);
     let stored = app
         .store
         .run(move |store| {
@@ -133,7 +139,7 @@ async fn send(app: &Arc<App>, turn: &Arc<Turn>, item: Queued) -> Result<Next, St
 }
 
 /// Tells telemetry how many messages wait in the queues now.
-async fn count_queued(app: &Arc<App>) {
+pub(super) async fn count_queued(app: &Arc<App>) {
     if !crate::telemetry::is_on() {
         return;
     }
@@ -146,10 +152,10 @@ async fn count_queued(app: &Arc<App>) {
 /// Holds the queue that follows a reply the user stopped, or that ended in an error or early:
 /// what was queued after it isn't sent without the user.
 pub async fn hold_if_cut_short(app: &Arc<App>, turn: &Turn) {
-    if turn.reply.is_empty() || matches!(turn.kind, Kind::Compact | Kind::Summary) {
+    if turn.reply().is_empty() || matches!(turn.kind, Kind::Compact | Kind::Summary) {
         return;
     }
-    let (conversation, id) = (turn.conversation.clone(), turn.reply.clone());
+    let (conversation, id) = (turn.conversation.clone(), turn.reply());
     let held = app
         .store
         .run(move |store| {
@@ -247,6 +253,30 @@ async fn remove(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response
             count_queued(&app).await;
             reply(StatusCode::OK, json!(item))
         }
+        Err(error) => failure(error),
+    }
+}
+
+#[derive(Deserialize)]
+struct Steer {
+    steer: bool,
+}
+
+async fn set_steer(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let Steer { steer } = match body(request).await {
+        Ok(asked) => asked,
+        Err(response) => return response,
+    };
+    match app
+        .store
+        .run(move |store| store.set_steer(&id, steer))
+        .await
+    {
+        Ok(item) => reply(StatusCode::OK, json!(item)),
         Err(error) => failure(error),
     }
 }

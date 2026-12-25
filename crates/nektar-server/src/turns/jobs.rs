@@ -48,7 +48,7 @@ const SAVE_EVERY: Duration = Duration::from_secs(1);
 
 /// Pictures being made in the background for step `at` of a reply.
 pub struct Job {
-    /// its events, as a turn's: `feed.conversation`, `feed.reply`, and its id
+    /// its events, as a turn's: `feed.conversation`, `feed.first`, and its id
     pub feed: Arc<Turn>,
     pub at: usize,
     /// what the reply was written with: Nektar's look is written with them too
@@ -136,7 +136,7 @@ impl Job {
         };
         let (conversation, id, at) = (
             self.feed.conversation.clone(),
-            self.feed.reply.clone(),
+            self.feed.first.clone(),
             self.at,
         );
         let saved = app
@@ -156,7 +156,7 @@ impl Job {
     fn emit_step(&self) {
         let now = self.now.lock();
         self.feed.emit(TurnEvent::Step {
-            reply: &self.feed.reply,
+            reply: &self.feed.first,
             at: self.at,
             step: Step::Image(&now.step),
             files: &now.files,
@@ -176,7 +176,7 @@ impl Job {
         json!({
             "job": self.feed.id,
             "conversation": self.feed.conversation,
-            "reply": self.feed.reply,
+            "reply": self.feed.first,
             "at": self.at,
             "step": Step::Image(&now.step),
             "landed": landed.is_some(),
@@ -240,7 +240,7 @@ impl Jobs {
     /// The steps the jobs of `reply` have, newer than its own, and the files they added.
     pub fn merge_into(&self, reply: &mut Message) {
         let id = reply.id.clone();
-        for job in self.jobs.lock().iter().filter(|j| j.feed.reply == id) {
+        for job in self.jobs.lock().iter().filter(|j| j.feed.first == id) {
             let now = job.now.lock();
             put_step(reply, job.at, &now.step, &now.files);
         }
@@ -301,7 +301,7 @@ async fn post_note(app: &Arc<App>, job: &Arc<Job>) -> bool {
         return false;
     };
 
-    let (id, from) = (conversation.clone(), job.feed.reply.clone());
+    let (id, from) = (conversation.clone(), job.feed.first.clone());
     let end = app
         .store
         .run(move |store| {
@@ -319,7 +319,7 @@ async fn post_note(app: &Arc<App>, job: &Arc<Job>) -> bool {
     let created = now_ms();
     let mut body = Map::new();
     body.insert("event".into(), json!("picture"));
-    body.insert("about".into(), json!(job.feed.reply));
+    body.insert("about".into(), json!(job.feed.first));
     body.insert("step".into(), json!(job.at));
     body.insert("state".into(), json!(state));
     if !pictures.is_empty() {

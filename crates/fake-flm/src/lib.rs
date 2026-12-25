@@ -133,8 +133,8 @@ struct Recorded {
     loaded: Option<String>,
     npu_active: u64,
     delay: Duration,
-    /// the tool calls to make, in order (see `FakeFlm::call_tool`)
-    calls: std::collections::VecDeque<(String, Value)>,
+    /// the tool calls to make, in order, each reply's together (see `FakeFlm::call_tools`)
+    calls: std::collections::VecDeque<Vec<(String, Value)>>,
     /// the usage counts each prompt (see `FakeFlm::count_prompts`)
     counting: bool,
 }
@@ -256,8 +256,16 @@ impl FakeFlm {
     /// Has a later streamed reply call tool `name` with `args` instead of answering: the first
     /// that offers the tool, after the user's question or a tool's result. Calls queue up.
     pub fn call_tool(&self, name: &str, args: Value) {
-        let mut state = self.shared.state.lock().unwrap();
-        state.calls.push_back((name.to_owned(), args));
+        self.call_tools(&[(name, args)]);
+    }
+
+    /// As [`FakeFlm::call_tool`], with several calls in the one reply.
+    pub fn call_tools(&self, calls: &[(&str, Value)]) {
+        let calls = calls
+            .iter()
+            .map(|(name, args)| ((*name).to_owned(), args.clone()))
+            .collect();
+        self.shared.state.lock().unwrap().calls.push_back(calls);
     }
 
     /// Has the usage of later replies count their prompt's tokens ([`prompt_count`]), as a real
@@ -307,7 +315,7 @@ async fn chat(
             .into_response();
     };
     let model = request.get("model").cloned().unwrap_or(Value::Null);
-    let (delay, call, counting) = {
+    let (delay, calls, counting) = {
         let mut state = shared.state.lock().unwrap();
         state.requests.push(request.clone());
         state.record_headers(&headers);
@@ -322,11 +330,11 @@ async fn chat(
             .and_then(|m| m.last())
             .map(|m| m["role"].clone());
         let answers = last == Some(json!("user")) || last == Some(json!("tool"));
-        let call = match state.calls.front() {
-            Some((name, _)) if answers && offered(name) => state.calls.pop_front(),
+        let calls = match state.calls.front() {
+            Some(calls) if answers && offered(&calls[0].0) => state.calls.pop_front(),
             _ => None,
         };
-        (state.delay, call, state.counting)
+        (state.delay, calls, state.counting)
     };
     let mut usage = usage();
     if counting {
@@ -355,8 +363,8 @@ async fn chat(
         .unwrap_or_default();
     let slow = said.contains("slow");
     let circles = said.contains("in circles");
-    let events = match call {
-        Some((name, args)) => call_events(&request, &model, (&name, &args), usage),
+    let events = match calls {
+        Some(calls) => call_events(&request, &model, &calls, usage),
         None if circles => circle_events(&model),
         None => reply_events(&request, &model, &said, usage),
     };
@@ -394,22 +402,28 @@ async fn chat(
         .into_response()
 }
 
-/// The SSE events of a reply that only calls a tool, as FLM streams one.
+/// The SSE events of a reply that only calls tools, as FLM streams one.
 fn call_events(
     request: &Value,
     model: &Value,
-    (name, args): (&str, &Value),
+    calls: &[(String, Value)],
     usage: Value,
 ) -> Vec<String> {
     let chunk = |delta: Value, finish: Value| {
         json!({"id": "c1", "object": "chat.completion.chunk", "model": model,
                "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
     };
-    let call = json!({"index": 0, "id": "call_1", "type": "function",
-                      "function": {"name": name, "arguments": args.to_string()}});
+    let calls: Vec<Value> = calls
+        .iter()
+        .enumerate()
+        .map(|(i, (name, args))| {
+            json!({"index": i, "id": format!("call_{}", i + 1), "type": "function",
+                   "function": {"name": name, "arguments": args.to_string()}})
+        })
+        .collect();
     let mut data = vec![
         chunk(
-            json!({"role": "assistant", "tool_calls": [call]}),
+            json!({"role": "assistant", "tool_calls": calls}),
             Value::Null,
         ),
         chunk(json!({}), json!("tool_calls")),

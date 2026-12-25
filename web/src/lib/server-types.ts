@@ -50,7 +50,7 @@ turn?: string, };
 /**
  * One event of a turn.
  */
-export type TurnEvent = { "type": "start", reply: Msg, } | { "type": "content", text: string, } | { "type": "reasoning", text: string, } | { "type": "reply", fields: Partial<Msg>, } | { "type": "phase", phase: TurnPhase, } | { "type": "title", title: string, } | { "type": "summary", message: string, summary: string, } | { "type": "preview", step: number, src: string, } | { "type": "step", reply: string, at: number, step: Step, files: StoredFile[], } | { "type": "landed", look: boolean, } | { "type": "speech", id?: string, error?: string, } | { "type": "end" } & TurnEnd | { "type": "next", turn: string, conversation: string, question: Msg, reply: Msg, };
+export type TurnEvent = { "type": "start", reply: Msg, } | { "type": "content", text: string, } | { "type": "reasoning", text: string, } | { "type": "reply", fields: Partial<Msg>, } | { "type": "phase", phase: TurnPhase, } | { "type": "title", title: string, } | { "type": "summary", message: string, summary: string, } | { "type": "preview", step: number, src: string, } | { "type": "step", reply: string, at: number, step: Step, files: StoredFile[], } | { "type": "landed", look: boolean, } | { "type": "speech", id?: string, error?: string, } | { "type": "steer", ended: Msg, messages: Msg[], reply: Msg, } | { "type": "end" } & TurnEnd | { "type": "next", turn: string, conversation: string, question: Msg, reply: Msg, };
 
 /**
  * How far a step is.

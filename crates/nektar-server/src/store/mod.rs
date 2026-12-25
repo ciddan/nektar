@@ -55,7 +55,7 @@ pub use self::files::FileQuery;
 #[cfg(test)]
 pub use self::files::{FileChat, FileCounts, FileFilter, FileOrigin, FilesPage, KeptFile};
 pub use self::proposals::{NewProposal, Proposal, changed_paths};
-pub use self::queue::Queued;
+pub use self::queue::{Queued, Steered, Steering};
 pub use self::skills::{Skill, SkillFile};
 
 #[derive(Debug)]

@@ -30,6 +30,7 @@ pub mod request;
 mod room;
 mod run;
 mod slots;
+mod steer;
 pub(crate) mod steps;
 mod suggest;
 mod summary;
@@ -96,8 +97,10 @@ pub struct Turn {
     pub id: String,
     pub kind: Kind,
     pub conversation: String,
-    /// the reply's id, for a turn that writes one
-    pub reply: String,
+    /// the id of the reply it began with, for a turn that writes one
+    first: String,
+    /// that of the reply it writes now: another once the user has steered it (run.rs)
+    reply: Mutex<String>,
     log: Mutex<Log>,
     /// the phase the pages were last told of
     phase: Mutex<Option<Phase>>,
@@ -125,13 +128,24 @@ impl Turn {
             id: crate::random_hex(32),
             kind,
             conversation: conversation.to_owned(),
-            reply: reply.to_owned(),
+            first: reply.to_owned(),
+            reply: Mutex::new(reply.to_owned()),
             log: Mutex::default(),
             phase: Mutex::default(),
             preview: Mutex::default(),
             changed: watch::Sender::new(0),
             stop: watch::Sender::new(false),
         }
+    }
+
+    /// The id of the reply the turn writes now; empty for a turn that writes none.
+    pub fn reply(&self) -> String {
+        self.reply.lock().clone()
+    }
+
+    /// The turn writes reply `id` from now on.
+    fn goes_on_in(&self, id: &str) {
+        id.clone_into(&mut self.reply.lock());
     }
 
     /// Adds an event, for those following and those to come.
@@ -221,7 +235,9 @@ impl Turn {
             "turn": self.id,
             "conversation": self.conversation,
             "kind": self.kind,
-            "reply": self.reply,
+            "reply": self.reply(),
+            // its events begin with this one's
+            "first": self.first,
             "running": self.is_running(),
         })
     }
@@ -888,7 +904,7 @@ async fn failed(app: &Arc<App>, turn: &Turn) {
         turn.finish(End::failed(failed));
         return;
     }
-    let (conversation, id) = (turn.conversation.clone(), turn.reply.clone());
+    let (conversation, id) = (turn.conversation.clone(), turn.reply());
     let saved = app
         .store
         .run(move |store| {

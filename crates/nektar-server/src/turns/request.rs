@@ -582,7 +582,7 @@ fn plain(m: &Value) -> bool {
             .is_none_or(Vec::is_empty)
 }
 
-fn parts(content: &Value) -> Vec<Value> {
+pub fn parts(content: &Value) -> Vec<Value> {
     match content {
         Value::String(text) if text.is_empty() => Vec::new(),
         Value::String(text) => vec![json!({"type": "text", "text": text})],

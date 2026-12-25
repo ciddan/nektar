@@ -64,6 +64,10 @@ use crate::web::SearchEngines;
 /// How many times one answer may call tools at all: the searches, and loading skills.
 const MAX_ROUNDS: usize = WEB_ROUNDS + 3;
 
+/// How many more rounds an answer has each time the user steers it, any of which may search the
+/// web: what is asked late in an answer may need some. The limits Settings give stay.
+const STEER_ROUNDS: usize = 3;
+
 /// How many more rounds an answer that may make pictures has, to search LoRAs in.
 const LORA_ROUNDS: usize = 2;
 
@@ -121,6 +125,9 @@ pub(super) struct Tools {
     files: bool,
     /// a skill carries a workflow that runs: one to load, or one loaded when the answer began
     workflows: bool,
+    /// the rounds the answer has besides those its tools give it: more each time the user
+    /// steers it
+    extra_rounds: usize,
     /// the rounds that searched the web or opened pages
     searches: usize,
     /// the maps shown
@@ -234,6 +241,7 @@ impl Tools {
             },
             files: false,
             workflows: false,
+            extra_rounds: 0,
             searches: 0,
             maps: 0,
             made: Vec::new(),
@@ -505,7 +513,8 @@ impl Tools {
         };
         let documents = self.documents.as_ref().map_or(0, |d| d.limits.reads);
         let proposals = self.proposing.as_ref().map_or(0, |p| p.limits.proposals);
-        MAX_ROUNDS + runs + images + nodes + maps + looks + documents + proposals
+        let own = runs + images + nodes + maps + looks + documents + proposals;
+        MAX_ROUNDS + own + self.extra_rounds
     }
 
     /// A search or read of the user's documents. A read's files go to the code that runs after
@@ -727,6 +736,33 @@ impl Tools {
             _ = stopped(stop) => None,
         };
         shown.ok_or_else(|| stop_step(reply, &["map"]))
+    }
+
+    /// The user steered the answer: `ended` is the reply so far, and `messages` what they wrote,
+    /// with `attached`, its files. Their files and pictures are there for the tools as the
+    /// conversation's are, and so are the pictures the reply so far found.
+    pub(super) fn steered(
+        &mut self,
+        ended: &Message,
+        messages: &[Message],
+        attached: Vec<Attached>,
+    ) {
+        self.found.extend(found_in(steps_of(ended)));
+        for picture in branch_pictures(messages) {
+            if !self.images.in_chat.iter().any(|p| p.hash == picture.hash) {
+                self.images.in_chat.push(picture);
+            }
+        }
+        if let Some(coding) = &mut self.coding {
+            let originals = &mut coding.sandboxed.originals;
+            for file in attached {
+                if !originals.iter().any(|o| o.hash == file.hash) {
+                    originals.push(file);
+                }
+            }
+        }
+        self.extra_rounds += STEER_ROUNDS;
+        self.searches = self.searches.saturating_sub(STEER_ROUNDS);
     }
 
     /// Ends a round whose `calls` were answered: a round that searched counts against the

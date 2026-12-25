@@ -44,6 +44,13 @@ impl Reply {
         }
     }
 
+    /// The turn goes on in another reply, saved already: the user steered this one, which is
+    /// saved as it ended. What is read aloud goes on.
+    pub(super) fn goes_on_as(&mut self, message: Message) {
+        self.message = message;
+        self.saved = Instant::now();
+    }
+
     pub(super) fn phase(&self, phase: Phase) {
         self.turn.phase(phase);
     }

@@ -3,7 +3,8 @@
 //! its reply was stopped or failed, and every queue after a restart, until the user resumes it;
 //! a message the user sends now goes ahead of the rest. A queued edit is sent as a new version of
 //! the question it edits, beside it, rather than at the end of its branch; it waits in the queue of
-//! the branch it was written on all the same.
+//! the branch it was written on all the same. A message that steers doesn't wait for the reply
+//! being written to end: its turn takes it up between tool calls ([`Store::steer_reply`]).
 
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,10 @@ pub struct Queued {
     /// the user asked to send it now: it goes first; set by the store
     #[serde(default)]
     pub ahead: bool,
+    /// it steers the reply being written, taken up between its tool calls, when it can be;
+    /// otherwise it waits for the reply to end
+    #[serde(default)]
+    pub steer: bool,
     pub content: String,
     /// the skill chosen for it
     #[serde(default)]
@@ -69,7 +74,33 @@ pub struct Started {
     pub answer: Message,
 }
 
-const COLUMNS: &str = "id, conversation_id, after_id, created, held, ahead, body, edits_id";
+/// The reply a turn is writing, and what the turn is written with that a message taken up in it
+/// must share.
+#[derive(Clone, Debug)]
+pub struct Steering {
+    pub conversation: String,
+    pub reply: String,
+    pub model: String,
+    pub web: bool,
+}
+
+impl Steering {
+    /// Whether the turn can take up `item`, which steers. One with a chosen skill waits: which
+    /// tools the turn has was settled as it began.
+    fn takes(&self, item: &Queued) -> bool {
+        item.skill.as_deref().is_none_or(str::is_empty)
+            && item.settings["model"] == self.model.as_str()
+            && item.settings["web"].as_bool().unwrap_or(false) == self.web
+    }
+}
+
+/// A reply steered: what the user wrote, saved after it, and the reply that goes on from there.
+pub struct Steered {
+    pub messages: Vec<Message>,
+    pub answer: Message,
+}
+
+const COLUMNS: &str = "id, conversation_id, after_id, created, held, ahead, body, edits_id, steer";
 const ORDER: &str = "ORDER BY ahead DESC, created, id";
 
 fn queued(row: &Row<'_>) -> rusqlite::Result<(Queued, String)> {
@@ -82,6 +113,7 @@ fn queued(row: &Row<'_>) -> rusqlite::Result<(Queued, String)> {
         created: row.get(3)?,
         held: row.get(4)?,
         ahead: ahead > 0,
+        steer: row.get(8)?,
         content: String::new(),
         skill: None,
         settings: Value::Null,
@@ -100,17 +132,64 @@ fn filled((mut item, body): (Queued, String)) -> Result<Queued> {
     Ok(item)
 }
 
+/// A message's id and its parent's.
+type Link = (String, Option<String>);
+
 /// The end of the branch `from` is on: from it down, the oldest of each message's children, as
-/// [`Store::branch_end_from`] has it.
-fn end_from(messages: &[Message], from: &str) -> String {
+/// [`Store::branch_end_from`] has it. `links`: the conversation's messages, oldest first.
+fn end_from(links: &[Link], from: &str) -> String {
     let mut end = from.to_owned();
-    while let Some(next) = messages
+    while let Some((next, _)) = links
         .iter()
-        .find(|m| m.parent.as_deref() == Some(end.as_str()))
+        .find(|(_, parent)| parent.as_deref() == Some(end.as_str()))
     {
-        end = next.id.clone();
+        end.clone_from(next);
     }
     end
+}
+
+/// Where a message that names `after` goes: after it, or after the reply that goes on from it
+/// when it was steered, which the page that queued the message hadn't heard of yet.
+fn past_steering(db: &Connection, conversation: &str, after: &str) -> Result<String> {
+    let steered: bool = db.query_row(
+        "SELECT json_extract(body, '$.finish') IS 'steered' FROM messages
+         WHERE conversation_id = ?1 AND id = ?2",
+        params![conversation, after],
+        |row| row.get(0),
+    )?;
+    if !steered {
+        return Ok(after.to_owned());
+    }
+    let mut stmt = db.prepare(
+        "SELECT id, parent_id FROM messages WHERE conversation_id = ?1 ORDER BY created, id",
+    )?;
+    let links: Vec<Link> = stmt
+        .query_map([conversation], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(end_from(&links, after))
+}
+
+/// The queued messages the turn writing a reply can take up now, in the order they go: those
+/// that steer it, up to the first it can't take, as the user meant that one to be read before
+/// the rest.
+fn steering_now(db: &Connection, turn: &Steering) -> Result<Vec<Queued>> {
+    let mut stmt = db.prepare(&format!(
+        "SELECT {COLUMNS} FROM queued
+         WHERE conversation_id = ?1 AND after_id = ?2
+           AND steer = 1 AND held = 0 AND edits_id IS NULL {ORDER}"
+    ))?;
+    let rows = stmt
+        .query_map([&turn.conversation, &turn.reply], queued)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut taken = Vec::new();
+    for row in rows {
+        let item = filled(row)?;
+        if !turn.takes(&item) {
+            break;
+        }
+        taken.push(item);
+    }
+    Ok(taken)
 }
 
 /// A queued edit's question: saved in `conversation`, and a question, not a reply.
@@ -178,6 +257,9 @@ impl Store {
         {
             return Err(Error::Missing("The message it follows was not found."));
         }
+        if let Some(after) = &item.after {
+            item.after = Some(past_steering(&tx, id, after)?);
+        }
         if let Some(edits) = &item.edits {
             check_edited(&tx, id, edits)?;
         }
@@ -193,6 +275,8 @@ impl Store {
         item.conversation = id.clone();
         item.created = now_ms();
         item.ahead = false;
+        // an edit begins a branch of its own, so it steers nothing
+        item.steer &= item.edits.is_none();
         item.held = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM queued
                  WHERE conversation_id = ?1 AND after_id IS ?2 AND held = 1)",
@@ -206,8 +290,8 @@ impl Store {
             body: item.body.clone(),
         };
         tx.execute(
-            "INSERT INTO queued (id, conversation_id, after_id, created, held, body, edits_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO queued (id, conversation_id, after_id, created, held, body, edits_id, steer)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 item.id,
                 id,
@@ -215,7 +299,8 @@ impl Store {
                 item.created,
                 item.held,
                 serde_json::to_string(&kept)?,
-                item.edits
+                item.edits,
+                item.steer
             ],
         )?;
         let mut name = tx.prepare(
@@ -291,6 +376,81 @@ impl Store {
         .ok_or(Error::Missing("No such queued message."))
     }
 
+    /// Whether message `id` steers the reply being written, or waits for it to end. Answers it as
+    /// it is then: an edit always waits.
+    pub fn set_steer(&self, id: &str, steer: bool) -> Result<Queued> {
+        let row = self
+            .connect()?
+            .query_row(
+                &format!(
+                    "UPDATE queued SET steer = (?1 AND edits_id IS NULL) WHERE id = ?2
+                     RETURNING {COLUMNS}"
+                ),
+                params![steer, id],
+                queued,
+            )
+            .optional()?
+            .ok_or(Error::Missing("No such queued message."))?;
+        filled(row)
+    }
+
+    /// Whether a message waits that `turn` can take up now.
+    pub fn steer_waits(&self, turn: &Steering) -> Result<bool> {
+        Ok(!steering_now(&self.connect()?, turn)?.is_empty())
+    }
+
+    /// Takes up the messages that steer `turn`, in one transaction, so that one removed at the
+    /// same moment is either removed or taken, never both. The reply so far, `ended`, is saved as
+    /// it is, with what `merge` puts in it as the transaction begins (as
+    /// [`Store::save_reply_merged`]); the messages follow it, one after another; and the reply
+    /// `answer` makes of the last of them goes on from there. The conversation shows them if it
+    /// showed the reply, and the rest of its queue follows the new one. None when none waits.
+    pub fn steer_reply(
+        &self,
+        turn: &Steering,
+        ended: &Message,
+        merge: impl FnOnce(&mut Message),
+        answer: impl FnOnce(&Message) -> Message,
+    ) -> Result<Option<Steered>> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let taken = steering_now(&tx, turn)?;
+        if taken.is_empty() {
+            return Ok(None);
+        }
+        let mut ended = ended.clone();
+        merge(&mut ended);
+        Self::write_reply(&tx, &turn.conversation, &ended)?;
+        let mut messages: Vec<Message> = Vec::new();
+        for item in taken {
+            let before = messages.last().unwrap_or(&ended);
+            let message = Message {
+                id: item.id,
+                parent: Some(before.id.clone()),
+                created: now_ms().max(before.created + 1),
+                role: Role::User,
+                content: item.content,
+                body: item.body,
+            };
+            Self::write_message(&tx, &turn.conversation, message.clone())?;
+            tx.execute("DELETE FROM queued WHERE id = ?1", [&message.id])?;
+            messages.push(message);
+        }
+        let answer = answer(messages.last().unwrap_or(&ended));
+        Self::write_message(&tx, &turn.conversation, answer.clone())?;
+        tx.execute(
+            "UPDATE conversations SET leaf_id = ?1
+             WHERE id = ?2 AND (leaf_id IS ?3 OR leaf_id IS NULL)",
+            params![answer.id, turn.conversation, ended.id],
+        )?;
+        tx.execute(
+            "UPDATE queued SET after_id = ?1 WHERE conversation_id = ?2 AND after_id IS ?3",
+            params![answer.id, turn.conversation, ended.id],
+        )?;
+        tx.commit()?;
+        Ok(Some(Steered { messages, answer }))
+    }
+
     /// Holds the queue that follows `after` in a conversation, or lets it go on.
     pub fn hold_queue(&self, conversation: &str, after: Option<&str>, held: bool) -> Result<usize> {
         Ok(self.connect()?.execute(
@@ -345,9 +505,13 @@ impl Store {
         self.refuse_binned(&item.conversation)?;
         let (entry, messages) = self.conversation(&item.conversation)?;
         let on = |id: &String| messages.iter().any(|m| &m.id == id);
+        let links: Vec<Link> = messages
+            .iter()
+            .map(|m| (m.id.clone(), m.parent.clone()))
+            .collect();
         // the end of the branch it was queued on, which the conversation may show
         let end = match item.after.as_ref().filter(|after| on(after)) {
-            Some(after) => Some(end_from(&messages, after)),
+            Some(after) => Some(end_from(&links, after)),
             None => entry.leaf.clone().filter(on),
         };
         let mut body = item.body;
@@ -388,7 +552,10 @@ impl Store {
              WHERE id = ?2 AND (leaf_id IS ?3 OR leaf_id IS NULL)",
             params![answer.id, item.conversation, end],
         )?;
-        tx.execute("DELETE FROM queued WHERE id = ?1", [&item.id])?;
+        // removed since it was read: it isn't sent
+        if tx.execute("DELETE FROM queued WHERE id = ?1", [&item.id])? == 0 {
+            return Err(Error::Missing("No such queued message."));
+        }
         tx.execute(
             "UPDATE queued SET after_id = ?1 WHERE conversation_id = ?2 AND after_id IS ?3",
             params![answer.id, item.conversation, item.after],
@@ -426,6 +593,7 @@ mod tests {
             created: 0,
             held: false,
             ahead: false,
+            steer: false,
             content: text.into(),
             skill: Some("brief".into()),
             settings: json!({"model": "m"}),
@@ -722,6 +890,121 @@ mod tests {
         let reopened = Store::open(dir.path()).unwrap();
         assert!(matches!(
             reopened.attachment(&picture),
+            Err(Error::Missing(_))
+        ));
+    }
+
+    /// A message that steers reply `after`, written with the turn's own settings.
+    fn steers(id: &str, after: &str) -> Queued {
+        Queued {
+            steer: true,
+            skill: None,
+            ..item(id, Some(after), id)
+        }
+    }
+
+    fn turn(reply: &str) -> Steering {
+        Steering {
+            conversation: "a".into(),
+            reply: reply.into(),
+            model: "m".into(),
+            web: false,
+        }
+    }
+
+    /// The reply `id` of chat a, ended by steering it.
+    fn steered(store: &Store, id: &str, next: &str) -> Option<Steered> {
+        let (_, messages) = store.conversation("a").unwrap();
+        let mut ended = messages.into_iter().find(|m| m.id == id).unwrap();
+        ended.body.insert("finish".into(), json!("steered"));
+        let merge = |m: &mut Message| {
+            m.body.insert("merged".into(), json!(true));
+        };
+        store
+            .steer_reply(&turn(id), &ended, merge, reply_to(next))
+            .unwrap()
+    }
+
+    #[test]
+    fn messages_that_steer_a_reply_follow_it_and_a_new_reply_follows_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        answered(&store, "a");
+        assert!(!store.steer_waits(&turn("r")).unwrap());
+        assert!(steered(&store, "r", "r1").is_none());
+        store
+            .enqueue(&chat("a"), item("w", Some("r"), "After"))
+            .unwrap();
+        // one that waits for the reply doesn't steer it, nor stands in the way
+        assert!(!store.steer_waits(&turn("r")).unwrap());
+        for id in ["n1", "n2"] {
+            assert!(store.enqueue(&chat("a"), steers(id, "r")).unwrap().steer);
+        }
+        assert!(store.steer_waits(&turn("r")).unwrap());
+        // of another reply, or another chat, it is none
+        assert!(!store.steer_waits(&turn("q")).unwrap());
+
+        let taken = steered(&store, "r", "r1").unwrap();
+        let parents: Vec<_> = taken
+            .messages
+            .iter()
+            .chain([&taken.answer])
+            .map(|m| (m.id.as_str(), m.parent.as_deref().unwrap()))
+            .collect();
+        assert_eq!(parents, [("n1", "r"), ("n2", "n1"), ("r1", "n2")]);
+        let (entry, saved) = store.conversation("a").unwrap();
+        assert_eq!(entry.leaf.as_deref(), Some("r1"));
+        let ended = saved.iter().find(|m| m.id == "r").unwrap();
+        assert_eq!(ended.body["finish"], "steered");
+        assert_eq!(ended.body["merged"], true);
+        let left = store.queued("a").unwrap();
+        assert_eq!(ids(&left), ["w"]);
+        assert_eq!(left[0].after.as_deref(), Some("r1"));
+
+        // one that reaches the server just after the reply was steered steers the new one
+        let late = store.enqueue(&chat("a"), steers("n3", "r")).unwrap();
+        assert_eq!(late.after.as_deref(), Some("r1"));
+        assert!(store.steer_waits(&turn("r1")).unwrap());
+        assert_eq!(steered(&store, "r1", "r2").unwrap().messages[0].id, "n3");
+    }
+
+    #[test]
+    fn what_a_turn_cannot_take_up_waits_with_what_was_written_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        answered(&store, "a");
+        let other = |change: fn(&mut Queued)| {
+            let mut item = steers("n1", "r");
+            change(&mut item);
+            store.enqueue(&chat("a"), item).unwrap();
+            store.enqueue(&chat("a"), steers("n2", "r")).unwrap();
+            let waits = store.steer_waits(&turn("r")).unwrap();
+            store.remove_queued("n1").unwrap();
+            // nothing in its way now
+            assert!(store.steer_waits(&turn("r")).unwrap());
+            store.remove_queued("n2").unwrap();
+            waits
+        };
+        assert!(!other(|q| q.skill = Some("brief".into())));
+        assert!(!other(|q| q.settings = json!({"model": "another"})));
+        assert!(!other(|q| q.settings = json!({"model": "m", "web": true})));
+
+        // an edit never steers, whatever it asks
+        let mut edit = steers("e1", "r");
+        edit.edits = Some("q".into());
+        assert!(!store.enqueue(&chat("a"), edit).unwrap().steer);
+        assert!(!store.set_steer("e1", true).unwrap().steer);
+        assert!(!store.steer_waits(&turn("r")).unwrap());
+        // a message changes its mind, and a held one waits
+        store.enqueue(&chat("a"), steers("n1", "r")).unwrap();
+        assert!(!store.set_steer("n1", false).unwrap().steer);
+        assert!(!store.steer_waits(&turn("r")).unwrap());
+        assert!(store.set_steer("n1", true).unwrap().steer);
+        assert!(store.steer_waits(&turn("r")).unwrap());
+        store.hold_queue("a", Some("r"), true).unwrap();
+        assert!(!store.steer_waits(&turn("r")).unwrap());
+        assert!(matches!(
+            store.set_steer("gone", true),
             Err(Error::Missing(_))
         ));
     }

@@ -10336,6 +10336,462 @@ async fn send_stops_the_reply_being_written_and_goes_first() {
     assert_eq!(queue_of(&nektar, "chat").await, json!([]));
 }
 
+// ------------------------------------------------------------------ steering
+
+/// Web pages at `gated.test` that answer once let: each needs a permit. Counts the pages asked
+/// for.
+struct SlowPages {
+    address: std::net::SocketAddr,
+    let_go: std::sync::Arc<tokio::sync::Semaphore>,
+    asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for SlowPages {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl SlowPages {
+    async fn start() -> Self {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let let_go = Arc::new(tokio::sync::Semaphore::new(0));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (gate, count) = (let_go.clone(), asked.clone());
+        let page = move |axum::extract::Path(name): axum::extract::Path<String>| {
+            let (gate, count) = (gate.clone(), count.clone());
+            async move {
+                count.fetch_add(1, Ordering::SeqCst);
+                gate.acquire().await.unwrap().forget();
+                axum::response::Html(format!(
+                    "<html><head><title>Page {name}</title></head><body><p>The text of page \
+                     {name}, which says something.</p></body></html>"
+                ))
+            }
+        };
+        let app = axum::Router::new().route("/{name}", axum::routing::get(page));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        SlowPages {
+            address,
+            let_go,
+            asked,
+            task,
+        }
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Waits until `n` pages have been asked for.
+    async fn asked_for(&self, n: usize) {
+        for _ in 0..400 {
+            if self.asked() >= n {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{} pages were asked for, not {n}", self.asked());
+    }
+}
+
+/// A server whose model may open the slow pages.
+async fn steerable() -> (Nektar, SlowPages) {
+    let pages = SlowPages::start().await;
+    let nektar = nektar_with(Options {
+        web_resolve: vec![("gated.test".to_owned(), pages.address)],
+        ..Options::default()
+    })
+    .await;
+    (nektar, pages)
+}
+
+fn open_page(name: &str) -> (&'static str, Value) {
+    ("open", json!({"url": format!("http://gated.test/{name}")}))
+}
+
+/// The model the steered replies are written with.
+const STEERED_WITH: &str = "qwen3:0.6b";
+
+/// Starts a turn that searches the web, in conversation "chat".
+async fn start_steerable(nektar: &Nektar, q: &str, parent: Option<&str>, r: &str) -> String {
+    let settings = json!({"model": STEERED_WITH, "web": true});
+    let start = turn_request("chat", question(q, parent, "Read them."), r, settings);
+    let started = call(nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    started.json()["turn"].as_str().unwrap().to_owned()
+}
+
+/// Queues message `id` after reply `after`, to steer it, with `other` fields of its own.
+async fn steer_with(nektar: &Nektar, id: &str, after: &str, other: Value) -> Value {
+    let mut message = json!({
+        "id": id, "after": after, "content": format!("Steer {id}"), "skill": null, "steer": true,
+        "settings": {"model": STEERED_WITH, "web": true},
+    });
+    for (key, value) in other.as_object().unwrap() {
+        message[key] = value.clone();
+    }
+    let asked = json!({
+        "conversation": {"id": "chat", "title": "Turns", "created": 1, "updated": 1,
+                         "promptId": null},
+        "message": message,
+    });
+    let saved = call(nektar, "POST", "/queue", Some(asked), &PAGE).await;
+    assert_eq!(saved.status, 200, "{}", saved.text());
+    saved.json()
+}
+
+/// The steer events among a turn's.
+fn steers_of(events: &[Value]) -> Vec<&Value> {
+    events.iter().filter(|e| e["type"] == "steer").collect()
+}
+
+/// The last request's messages after the system message, each as its role and text.
+fn last_sent(nektar: &Nektar) -> Vec<(String, String)> {
+    last_with_tools(nektar)["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] != "system")
+        .map(|m| {
+            let text = match &m["content"] {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            (m["role"].as_str().unwrap().to_owned(), text)
+        })
+        .collect()
+}
+
+const NOT_RUN: &str =
+    "Not run: the user sent a message first. Call it again if it is still needed.";
+
+#[tokio::test]
+async fn a_message_steers_the_reply_between_its_tool_calls_and_the_rest_are_left_out() {
+    let (nektar, pages) = steerable().await;
+    nektar
+        .flm
+        .call_tools(&[open_page("a"), open_page("b"), open_page("c")]);
+    let turn = start_steerable(&nektar, "q1", None, "r1").await;
+    pages.asked_for(1).await;
+    // one to wait for the reply, and two that steer it
+    let waits = steer_with(&nektar, "w", "r1", json!({"steer": false})).await;
+    assert_eq!(waits["steer"], false);
+    assert_eq!(
+        steer_with(&nektar, "n1", "r1", json!({})).await["steer"],
+        true
+    );
+    steer_with(&nektar, "n2", "r1", json!({})).await;
+    pages.let_go.add_permits(100);
+
+    let events = followed(&nektar, &turn).await;
+    // the call going on was finished, and the others never begun
+    assert_eq!(pages.asked(), 1);
+    let steers = steers_of(&events);
+    assert_eq!(steers.len(), 1);
+    let steer = steers[0];
+    assert_eq!(steer["ended"]["id"], "r1");
+    assert_eq!(steer["ended"]["finish"], "steered");
+    assert_eq!(steer["messages"][0]["parent"], "r1");
+    assert_eq!(steer["messages"][1]["parent"], "n1");
+    let went_on = steer["reply"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(steer["reply"]["parent"], "n2");
+    // the turn ends with the reply that went on, and then the one that waited is sent
+    let end = events.iter().find(|e| e["type"] == "end").unwrap();
+    assert_eq!(end["reply"]["id"], went_on.as_str());
+    assert_eq!(end["reply"]["content"], "Hello there!");
+    let next = next_of(&events).expect("the message that waited is sent");
+    assert_eq!(next["question"]["id"], "w");
+    assert_eq!(next["question"]["parent"], went_on.as_str());
+    followed(&nektar, next["turn"].as_str().unwrap()).await;
+    all_quiet(&nektar).await;
+
+    // saved as the pages were told
+    let ended = saved_message(&nektar, "chat", "r1").await;
+    assert_eq!(ended["finish"], "steered");
+    assert_eq!(ended["steps"].as_array().unwrap().len(), 1);
+    assert_eq!(ended["rounds"].as_array().unwrap().len(), 1);
+    assert!(ended["stats"]["took"].is_number());
+    let last = saved_message(&nektar, "chat", &went_on).await;
+    assert_eq!(last["finish"], "stop");
+    // the model cites the pages by the numbers it was given
+    assert_eq!(last["sources"], ended["sources"]);
+    assert_eq!(queue_of(&nektar, "chat").await, json!([]));
+
+    // the request went on: every call has a result, then what the user wrote, in one message
+    let sent = nektar.flm.requests();
+    let steered = sent
+        .iter()
+        .find(|r| {
+            r["messages"]
+                .as_array()
+                .is_some_and(|m| m.last().unwrap()["content"] == "Steer n1\n\nSteer n2")
+        })
+        .expect("what the user wrote was sent");
+    let messages = steered["messages"].as_array().unwrap();
+    let end = &messages[messages.len() - 5..];
+    assert_eq!(end[0]["tool_calls"].as_array().unwrap().len(), 3);
+    let read = end[1]["content"].as_str().unwrap();
+    assert!(read.contains("The text of page a"), "{read}");
+    assert_eq!(end[1]["tool_call_id"], "call_1");
+    assert_eq!(end[2]["content"], NOT_RUN);
+    assert_eq!(end[3]["content"], NOT_RUN);
+    assert_eq!(end[4]["role"], "user");
+}
+
+#[tokio::test]
+async fn a_message_written_as_the_model_calls_its_tools_leaves_them_all_out() {
+    let (nektar, pages) = steerable().await;
+    nektar.flm.set_delay(Duration::from_millis(300));
+    nektar.flm.call_tools(&[open_page("a"), open_page("b")]);
+    // (the stand-in writes slowly when the question says so)
+    let settings = json!({"model": STEERED_WITH, "web": true});
+    let start = turn_request("chat", question("q1", None, "slow please"), "r1", settings);
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    let turn = started.json()["turn"].as_str().unwrap().to_owned();
+    for _ in 0..200 {
+        if !nektar.flm.requests().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // the calls being written keep their pace, and what follows them is quick
+    nektar.flm.set_delay(Duration::ZERO);
+    steer_with(&nektar, "n1", "r1", json!({})).await;
+    pages.let_go.add_permits(100);
+    let events = followed(&nektar, &turn).await;
+    assert_eq!(steers_of(&events).len(), 1);
+    assert_eq!(pages.asked(), 0);
+    let ended = saved_message(&nektar, "chat", "r1").await;
+    assert_eq!(ended["steps"], json!([]));
+    let sent = last_sent(&nektar);
+    assert_eq!(
+        sent[sent.len() - 3..],
+        [
+            ("tool".to_owned(), NOT_RUN.to_owned()),
+            ("tool".to_owned(), NOT_RUN.to_owned()),
+            ("user".to_owned(), "Steer n1".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn what_cannot_steer_waits_for_the_reply_and_leaves_no_call_out() {
+    let (nektar, pages) = steerable().await;
+    nektar.flm.call_tools(&[open_page("a"), open_page("b")]);
+    let turn = start_steerable(&nektar, "q1", None, "r1").await;
+    pages.asked_for(1).await;
+    let other = json!({"settings": {"model": "gemma4:12b", "web": true}});
+    steer_with(&nektar, "n1", "r1", other).await;
+    // it would steer, but changes its mind
+    steer_with(&nektar, "n2", "r1", json!({})).await;
+    let changed = json!({"steer": false});
+    let changed = call(&nektar, "POST", "/queue/n2/steer", Some(changed), &PAGE).await;
+    assert_eq!(changed.json()["steer"], false);
+    let unknown = json!({"steer": false});
+    let unknown = call(&nektar, "POST", "/queue/none/steer", Some(unknown), &PAGE).await;
+    assert_eq!(unknown.status, 404);
+    pages.let_go.add_permits(100);
+    let events = followed(&nektar, &turn).await;
+    assert!(steers_of(&events).is_empty());
+    assert_eq!(pages.asked(), 2);
+    let next = next_of(&events).unwrap();
+    assert_eq!(next["question"]["id"], "n1");
+    assert_eq!(next["question"]["parent"], "r1");
+    assert_eq!(saved_message(&nektar, "chat", "r1").await["finish"], "stop");
+    all_quiet(&nektar).await;
+}
+
+#[tokio::test]
+async fn what_the_user_wrote_joins_the_pictures_the_round_shows_the_model() {
+    let pages = SlowPages::start().await;
+    let (searx, _task, _searches) = fake_searx().await;
+    let pictures: std::net::SocketAddr = searx.trim_start_matches("http://").parse().unwrap();
+    let nektar = nektar_with(Options {
+        searx: Some(searx),
+        web_resolve: vec![
+            ("pics.test".to_owned(), pictures),
+            ("gated.test".to_owned(), pages.address),
+        ],
+        ..Options::default()
+    })
+    .await;
+    use sha2::Digest as _;
+    let castle = hex::encode(sha2::Sha256::digest(png_picture()));
+    let look = ("view_image", json!({"picture": &castle[..8]}));
+    nektar
+        .flm
+        .call_tool("search", json!({"query": "Kalmar slott", "kind": "images"}));
+    nektar.flm.call_tools(&[look.clone(), open_page("a")]);
+    // the picture the reply before it found may be looked at by the one that goes on
+    nektar.flm.call_tools(&[look]);
+    let model = "qwen3.6-hauhau:35b-a3b";
+    let settings = json!({"model": model, "web": true});
+    let start = turn_request(
+        "chat",
+        question("q1", None, "Look."),
+        "r1",
+        settings.clone(),
+    );
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    let turn = started.json()["turn"].as_str().unwrap().to_owned();
+    pages.asked_for(1).await;
+    let sent = steer_with(
+        &nektar,
+        "n1",
+        "r1",
+        json!({"settings": settings, "images": [castle]}),
+    );
+    sent.await;
+    pages.let_go.add_permits(100);
+    let events = followed(&nektar, &turn).await;
+    let steers = steers_of(&events);
+    assert_eq!(steers.len(), 1);
+    let went_on = steers[0]["reply"]["id"].as_str().unwrap();
+    let last = saved_message(&nektar, "chat", went_on).await;
+    assert_eq!(last["steps"][0]["kind"], "view");
+    assert_eq!(last["steps"][0]["state"], "ok", "{last}");
+
+    let sent = last_with_tools(&nektar)["messages"].clone();
+    let sent = sent.as_array().unwrap();
+    let joined = sent
+        .iter()
+        .find(|m| m.to_string().contains("Steer n1"))
+        .unwrap();
+    let kinds: Vec<&str> = joined["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|part| part["type"].as_str().unwrap())
+        .collect();
+    // the pictures' own words and pictures first, then the user's, which say they are theirs
+    let said = kinds.len() - 3;
+    let text = |at: usize| joined["content"][at]["text"].as_str().unwrap();
+    assert!(text(said).starts_with("The rest of this message is from the user"));
+    assert!(text(said + 1).starts_with("Steer n1"), "{}", text(said + 1));
+    assert_eq!(kinds[said + 2], "image_url");
+    // no two messages of the user's in a row
+    assert!(
+        sent.windows(2)
+            .all(|two| two[0]["role"] != "user" || two[1]["role"] != "user")
+    );
+}
+
+#[tokio::test]
+async fn a_summary_written_after_a_reply_was_steered_doesn_t_send_what_steered_it_twice() {
+    let (nektar, pages) = steerable().await;
+    let size = qwen_context(&nektar).await;
+    let chars = usize::try_from(size).unwrap() * 2 * 78 / 100;
+    let mut start = stored_conversation(&nektar, chars, Some(undercounted())).await;
+    start["settings"]["web"] = json!(true);
+    let (chat, first) = (start["conversation"].clone(), start["reply"].clone());
+    let model = start["settings"]["model"].clone();
+    nektar.flm.call_tools(&[open_page("a")]);
+    reading_notes(&nektar, 2).await;
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    let turn = started.json()["turn"].as_str().unwrap().to_owned();
+    pages.asked_for(1).await;
+    let steer = json!({"conversation": chat, "message": {
+        "id": "n1", "after": first, "content": "Steer n1", "skill": null, "steer": true,
+        "settings": {"model": model, "web": true},
+    }});
+    let queued = call(&nektar, "POST", "/queue", Some(steer), &PAGE).await;
+    assert_eq!(queued.status, 200, "{}", queued.text());
+    pages.let_go.add_permits(100);
+    let events = followed(&nektar, &turn).await;
+    let at = |kind: &str| events.iter().position(|e| e["type"] == kind);
+    assert!(at("steer").unwrap() < at("summary").expect("a summary"));
+    let reply = ended_reply(&events);
+    assert_eq!(reply["finish"], "stop", "{reply}");
+    let sent = last_with_tools(&nektar).to_string();
+    assert_eq!(sent.matches("Steer n1").count(), 1);
+    assert!(!sent.contains(&"a".repeat(100)));
+}
+
+#[tokio::test]
+async fn the_code_a_steered_reply_runs_has_the_files_that_came_with_the_message() {
+    let pages = SlowPages::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let nektar = nektar_with(Options {
+        podman: Some(fake_podman(dir.path())),
+        web_resolve: vec![("gated.test".to_owned(), pages.address)],
+        ..Options::default()
+    })
+    .await;
+    fs::write(dir.path().join("podman/image"), "").unwrap();
+    let on = json!({"advancedTools": true});
+    call(&nektar, "PUT", "/store/settings", Some(on), &PAGE).await;
+    let headers = [PAGE[0], ("Content-Type", "text/plain")];
+    let notes = b"The NPU is fast.";
+    let stored = call_raw(&nektar, "POST", "/store/files", Some(notes), &headers).await;
+    let hash = stored.json()["hash"].as_str().unwrap().to_owned();
+    // the sandbox's folder is made before the file comes
+    let run = |code: &str| ("run", json!({"language": "python", "code": code}));
+    nektar.flm.call_tools(&[run("print(1)"), open_page("a")]);
+    nektar
+        .flm
+        .call_tools(&[run("print(open('in/notes.txt').read())")]);
+    let turn = start_steerable(&nektar, "q1", None, "r1").await;
+    pages.asked_for(1).await;
+    let files = json!([{"name": "notes.txt", "hash": hash, "mime": "text/plain", "size": 16}]);
+    steer_with(&nektar, "n1", "r1", json!({"files": files})).await;
+    pages.let_go.add_permits(100);
+    let events = followed(&nektar, &turn).await;
+    let reply = ended_reply(&events);
+    assert_eq!(reply["steps"][0]["state"], "ok", "{reply}");
+    assert!(
+        reply["steps"][0]["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("The NPU is fast."),
+        "{reply}"
+    );
+    let said = last_sent(&nektar)
+        .into_iter()
+        .rfind(|(role, _)| role == "user")
+        .unwrap();
+    assert_eq!(said.1, "Steer n1\n\n(In /work/in: notes.txt.)");
+}
+
+#[tokio::test]
+async fn a_reply_stopped_after_it_was_steered_holds_what_follows_it() {
+    let (nektar, pages) = steerable().await;
+    nektar.flm.call_tools(&[open_page("a")]);
+    nektar.flm.call_tools(&[open_page("b")]);
+    let turn = start_steerable(&nektar, "q1", None, "r1").await;
+    pages.asked_for(1).await;
+    steer_with(&nektar, "n1", "r1", json!({})).await;
+    pages.let_go.add_permits(1);
+    // the reply that goes on reads another page
+    pages.asked_for(2).await;
+    let running = call(&nektar, "GET", "/turns?conversation=chat", None, &PAGE)
+        .await
+        .json();
+    assert_eq!(running[0]["first"], "r1");
+    let went_on = running[0]["reply"].as_str().unwrap().to_owned();
+    assert_ne!(went_on, "r1");
+    let parent = saved_message(&nektar, "chat", &went_on).await["parent"].clone();
+    assert_eq!(parent, "n1");
+    // one that names the reply before, as a page that hasn't heard yet does
+    let late = steer_with(&nektar, "n2", "r1", json!({"steer": false})).await;
+    assert_eq!(late["after"], went_on.as_str());
+    let stopped = call(&nektar, "POST", &format!("/turns/{turn}/stop"), None, &PAGE).await;
+    assert_eq!(stopped.status, 204);
+    let events = followed(&nektar, &turn).await;
+    assert!(next_of(&events).is_none());
+    all_quiet(&nektar).await;
+    let last = saved_message(&nektar, "chat", &went_on).await;
+    assert_eq!(last["finish"], "aborted");
+    let held = queue_of(&nektar, "chat").await;
+    assert_eq!(held[0]["id"], "n2");
+    assert_eq!(held[0]["held"], true);
+}
+
 #[tokio::test]
 async fn a_queued_edit_is_sent_beside_the_question_it_edits_and_the_rest_follow_it() {
     let nektar = nektar().await;

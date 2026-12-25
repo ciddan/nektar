@@ -633,7 +633,11 @@ impl Store {
 
     /// Saves a reply's text and the rest in `tx`, keeping whether the reader left its Reasoning
     /// block open, and the files it names.
-    fn write_reply(tx: &rusqlite::Transaction<'_>, id: &str, reply: &Message) -> Result<()> {
+    pub(super) fn write_reply(
+        tx: &rusqlite::Transaction<'_>,
+        id: &str,
+        reply: &Message,
+    ) -> Result<()> {
         let mut body = reply.body.clone();
         body.remove("thinkOpen");
         let mut files = attachments_of(&body)?;

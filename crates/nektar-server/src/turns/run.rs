@@ -4,7 +4,8 @@
 //! chat.svelte.ts). Before each round the turn makes room in the context when the round wouldn't
 //! fit (room.rs), or ends there. The reply is saved as it grows, at most once a second and at each round's
 //! end, and at its end with its stats; each change is an event for the pages following
-//! (reply.rs). A conversation's first reply then has the model name it (title.rs), and a prompt
+//! (reply.rs). A message that steers the reply is taken up between its tool calls, and another
+//! reply goes on from it (steer.rs). A conversation's first reply then has the model name it (title.rs), and a prompt
 //! that asks for them has it suggest what the user could send next (suggest.rs).
 
 use std::future::Future;
@@ -28,6 +29,7 @@ use super::request::{
 use super::room::{
     Measure, Rounds, answer_reserve, fits, guess_request, guess_sent_messages, low_mark,
 };
+use super::steer::{self, SteeredWith, Steers};
 use super::steps::{CompactStep, Compaction, State, Step};
 use super::suggest::{self, Suggesting};
 use super::summary::{self, Summarize};
@@ -70,6 +72,8 @@ pub fn run(
         nektar.reasoning = setup.reasoning.name(),
         nektar.runner = Empty,
         nektar.rounds = Empty,
+        nektar.steers = Empty,
+        nektar.skipped = Empty,
         nektar.finish = Empty,
         nektar.outcome = Empty,
     );
@@ -214,19 +218,21 @@ struct Asked<'a> {
 }
 
 /// A turn's request to the model, which grows with each round, and what goes with it.
-struct Request {
-    body: Value,
+pub(super) struct Request {
+    pub(super) body: Value,
     /// what the system message holds besides the conversation's prompt, for the Monitor
     split: Value,
     /// where the messages sent begin in the branch: at its latest summary
-    from: usize,
+    pub(super) from: usize,
     /// where the turn's own messages begin in the request's, after the branch's
-    start: usize,
-    tools: Tools,
+    pub(super) start: usize,
+    pub(super) tools: Tools,
+    /// the turn searches the web
+    pub(super) web: bool,
     /// what the tools add to the system message
     tool_system: String,
     /// the model reads pictures, so it is shown the ones its tools make
-    pictures: bool,
+    pub(super) pictures: bool,
     /// the reply goes on: the branch ends with it
     cont: bool,
 }
@@ -276,7 +282,7 @@ async fn sent_history(app: &Arc<App>, history: History<'_>, in_paths: &InPaths) 
 
 /// Ends each question with a note of the model's proposals the user approved or rejected since
 /// the question before it (see `tools::settled_notes`).
-async fn tell_settled(app: &Arc<App>, messages: &mut [Message]) {
+pub(super) async fn tell_settled(app: &Arc<App>, messages: &mut [Message]) {
     let ids: Vec<String> = messages
         .iter()
         .filter(|m| m.role == Role::Assistant)
@@ -313,7 +319,7 @@ async fn tell_settled(app: &Arc<App>, messages: &mut [Message]) {
 }
 
 /// The sizes of the pictures in `messages`, for the model to know how large each is.
-async fn picture_sizes(app: &Arc<App>, messages: &[Message]) -> Sizes {
+pub(super) async fn picture_sizes(app: &Arc<App>, messages: &[Message]) -> Sizes {
     let hashes: Vec<String> = branch_pictures(messages)
         .into_iter()
         .map(|picture| picture.hash)
@@ -416,6 +422,7 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
         from,
         start,
         tools,
+        web,
         tool_system,
         pictures,
         cont,
@@ -423,15 +430,16 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
 }
 
 /// What a turn makes room in the context with, between its rounds.
-struct Room<'a> {
+pub(super) struct Room<'a> {
     /// the model's context, in tokens; where its runner doesn't say, nothing is checked
     size: Option<u64>,
     /// the output limit set in Settings
     max_tokens: Option<u64>,
     measure: Measure,
     /// the turn's rounds of tool calls, whose older results may be cleared
-    rounds: Rounds,
-    /// the shown branch: a summary written between rounds is kept on it
+    pub(super) rounds: Rounds,
+    /// the shown branch, to the question: a summary written between rounds is kept on it. Not the
+    /// messages that steered the turn, which are among its own in the request
     branch: &'a mut Vec<Message>,
     summarize: &'a Summarize,
     /// the last round's room, which its thinking was held to
@@ -559,7 +567,7 @@ async fn summarized_from(
 }
 
 /// What the rounds have written so far, for the reply's stats.
-struct Written {
+pub(super) struct Written {
     clock: Clock,
     /// the last round streamed
     last: Round,
@@ -569,7 +577,7 @@ struct Written {
 
 impl Written {
     /// Nothing written yet, the clock started.
-    fn starting_now() -> Self {
+    pub(super) fn starting_now() -> Self {
         Written {
             clock: Clock {
                 start: Instant::now(),
@@ -581,6 +589,11 @@ impl Written {
             out_total: None,
         }
     }
+
+    /// The stats of the reply written; `from`: where its request began in the branch.
+    pub(super) fn stats(&self, from: usize) -> Value {
+        stats(&self.last, &self.clock, self.out_total, from)
+    }
 }
 
 /// How a turn's rounds ended, when nothing stopped them.
@@ -589,6 +602,28 @@ enum Ended {
     Done,
     /// the next round wouldn't fit in the context, and no room could be made for it
     Full,
+}
+
+/// A round that called tools, as the model wrote it, so that the runner's cached prefix still
+/// matches; the calls' results follow it.
+fn round_written(last: &Round, live: &[Call], round: usize) -> Value {
+    let calls: Vec<Value> = live
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let arguments = if c.args.is_empty() { "{}" } else { &c.args };
+            json!({
+                "id": call_id(c, round, i),
+                "type": "function",
+                "function": {"name": c.name, "arguments": arguments},
+            })
+        })
+        .collect();
+    let mut said = json!({"role": "assistant", "content": last.text, "tool_calls": calls});
+    if !last.reasoning.trim().is_empty() {
+        said["reasoning_content"] = json!(last.reasoning);
+    }
+    said
 }
 
 /// Streams the reply round by round: after a round that calls tools, the calls are answered and
@@ -605,6 +640,14 @@ async fn write_rounds(
     if *stop.borrow() {
         return Err(Stopped::ByUser);
     }
+    let steering = SteeredWith {
+        model: request.body["model"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        web: request.web,
+    };
+    let mut steers = Steers::default();
     for round in 0.. {
         if !make_room(app, request, reply, room, stop).await? {
             return Ok(Ended::Full);
@@ -647,36 +690,30 @@ async fn write_rounds(
         if !(tools.any() && !live.is_empty()) || round >= tools.max_rounds() {
             break;
         }
-        // the round as the model wrote it (so the runner's cached prefix still matches), then
-        // the results
-        let calls: Vec<Value> = live
-            .iter()
-            .enumerate()
-            .map(|(i, c)| {
-                let arguments = if c.args.is_empty() { "{}" } else { &c.args };
-                json!({
-                    "id": call_id(c, round, i),
-                    "type": "function",
-                    "function": {"name": c.name, "arguments": arguments},
-                })
-            })
-            .collect();
-        let mut said = json!({"role": "assistant", "content": last.text, "tool_calls": calls});
-        if !last.reasoning.trim().is_empty() {
-            said["reasoning_content"] = json!(last.reasoning);
-        }
+        let said = round_written(last, &live, round);
         let body = &mut request.body;
         push_message(body, said);
         room.rounds.begin();
+        // a message that steers the reply is read before any more is done
+        let mut ran = 0;
         for (i, call) in live.iter().enumerate() {
-            let result = traced_call(tools, app, call, reply, stop).await?;
+            let skipped = ran < i || steer::waits(app, reply, &steering).await;
+            let result = if skipped {
+                steer::NOT_RUN.to_owned()
+            } else {
+                ran += 1;
+                traced_call(tools, app, call, reply, stop).await?
+            };
             let id = call_id(call, round, i);
             let answer =
                 json!({"role": "tool", "tool_call_id": id, "name": call.name, "content": result});
             let at = push_message(body, answer) - request.start;
-            room.rounds.result(at, &call.name, &call.args);
+            if !skipped {
+                room.rounds.result(at, &call.name, &call.args);
+            }
         }
-        if let Some(shown) = tools.round_done(&live, request.pictures) {
+        steers.skipped += live.len() - ran;
+        if let Some(shown) = tools.round_done(&live[..ran], request.pictures) {
             let at = push_message(body, shown) - request.start;
             room.rounds.pictures(at);
         }
@@ -684,6 +721,10 @@ async fn write_rounds(
         if !reply.content().is_empty() && !reply.content().ends_with('\n') {
             reply.add_content("\n\n");
         }
+        if steer::steer(app, request, reply, room, written, &steering).await {
+            steers.taken += 1;
+        }
+        steers.record();
         reply.phase(Phase::Reading);
     }
     Ok(Ended::Done)
@@ -736,12 +777,7 @@ async fn finish(
     };
     let finish = finish.unwrap_or_else(|| "incomplete".into());
     reply.message.body.insert("finish".into(), json!(finish));
-    let mut stats = stats(
-        &written.last,
-        &written.clock,
-        written.out_total,
-        request.from,
-    );
+    let mut stats = written.stats(request.from);
     if let Some(reasoning) = reasoning {
         stats["reasoning"] = reasoning;
     }
@@ -946,7 +982,7 @@ fn call_id(call: &Call, round: usize, i: usize) -> String {
 }
 
 /// Adds a message to the request; answers where it is.
-fn push_message(body: &mut Value, message: Value) -> usize {
+pub(super) fn push_message(body: &mut Value, message: Value) -> usize {
     match body["messages"].as_array_mut() {
         Some(messages) => {
             messages.push(message);

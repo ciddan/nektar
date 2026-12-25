@@ -131,6 +131,9 @@ struct Clearable {
     at: usize,
     /// the tool and its arguments, shortened; none for pictures
     call: Option<String>,
+    /// how many of the message's parts are the pictures', when the user's words follow them
+    /// there: those stay
+    parts: Option<usize>,
 }
 
 /// The turn's rounds of tool calls, as the request has them, for clearing their results oldest
@@ -158,12 +161,26 @@ impl Rounds {
         self.push(Clearable {
             at,
             call: Some(format!("{name} {shown}")),
+            parts: None,
         });
     }
 
     /// The pictures shown after the round's results, at `at` in the turn's own messages.
     pub(super) fn pictures(&mut self, at: usize) {
-        self.push(Clearable { at, call: None });
+        self.push(Clearable {
+            at,
+            call: None,
+            parts: None,
+        });
+    }
+
+    /// The user's words joined the message of the pictures just shown, at `at`, after its first
+    /// `parts` parts.
+    pub(super) fn said_after(&mut self, at: usize, parts: usize) {
+        let last = self.rounds.last_mut().and_then(|round| round.last_mut());
+        if let Some(shown) = last.filter(|c| c.at == at && c.call.is_none()) {
+            shown.parts = Some(parts);
+        }
     }
 
     fn push(&mut self, clearable: Clearable) {
@@ -186,23 +203,25 @@ impl Rounds {
         enough: impl Fn(&Value) -> bool,
     ) -> usize {
         let older = self.rounds.len().saturating_sub(KEEP_ROUNDS);
-        let clearable: Vec<(usize, Option<String>)> = self.rounds[..older]
-            .iter()
-            .flatten()
-            .skip(self.cleared)
-            .map(|c| (start + c.at, c.call.clone()))
-            .collect();
         let mut cleared = 0;
-        for (at, call) in clearable {
+        for c in self.rounds[..older].iter().flatten().skip(self.cleared) {
             if enough(body) {
                 break;
             }
-            if let Some(message) = body["messages"].get_mut(at) {
-                message["content"] = json!(cleared_note(call.as_deref()));
+            if let Some(message) = body["messages"].get_mut(start + c.at) {
+                let note = cleared_note(c.call.as_deref());
+                message["content"] = match (c.parts, message["content"].as_array()) {
+                    (Some(pictures), Some(parts)) => {
+                        let said = parts.iter().skip(pictures).cloned();
+                        let note = json!({"type": "text", "text": note});
+                        std::iter::once(note).chain(said).collect()
+                    }
+                    _ => json!(note),
+                };
             }
-            self.cleared += 1;
             cleared += 1;
         }
+        self.cleared += cleared;
         cleared
     }
 }
@@ -310,6 +329,29 @@ mod tests {
         rounds.begin();
         assert_eq!(rounds.clear(&mut body, 0, |_| false), 1);
         assert_ne!(body["messages"][4]["content"], "x".repeat(300));
+    }
+
+    #[test]
+    fn clearing_pictures_keeps_what_the_user_said_after_them() {
+        let picture = json!({"type": "image_url", "image_url": {"url": "x"}});
+        let said = json!({"type": "text", "text": "Make it blue"});
+        let shown = json!({"type": "text", "text": "The pictures"});
+        let mut body = json!({"messages": [
+            {"role": "tool", "content": "Made it"},
+            {"role": "user", "content": [shown, picture, said]},
+        ]});
+        let mut rounds = Rounds::default();
+        rounds.begin();
+        rounds.result(0, "generate_image", "{}");
+        rounds.pictures(1);
+        rounds.said_after(1, 2);
+        rounds.begin();
+        rounds.begin();
+        assert_eq!(rounds.clear(&mut body, 0, |_| false), 2);
+        let content = body["messages"][1]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2);
+        assert!(content[0]["text"].as_str().unwrap().contains("cleared"));
+        assert_eq!(content[1], said);
     }
 
     #[test]
