@@ -1,7 +1,7 @@
 // How the thread moves while a reply is written: a question asked goes to the top, and the reply
 // is written under it while the thread stays still. Following the reply's end is the reader's
 // choice, and any scroll of theirs lets go of it at once, however fast the reply comes.
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 import { TEXT_MODEL, chooseModel, send } from './helpers'
 
@@ -82,4 +82,115 @@ test('a wheel turned up lets go of a fast reply at once, and the reply no longer
   // back at the end by the reader's own scroll, the thread follows again
   await page.mouse.wheel(0, 100_000)
   await expect.poll(async () => (await position(page)).fromEnd).toBeLessThan(4)
+})
+
+test.describe('on a phone', () => {
+  test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true })
+
+  /** written a word at a time, so that the end moves a line now and then, not every frame */
+  const WORDS = Array.from({ length: 1200 }, (_, k) => `word${k} `)
+
+  /** Enter makes a new line on a touchscreen: the button sends. */
+  async function ask(page: Page, text: string) {
+    await page.getByPlaceholder('Write a message...').fill(text)
+    await page.getByRole('button', { name: /^Send/ }).tap()
+  }
+
+  /** Moves a finger over the box, `step` pixels at a time: down by `dy`, or up if negative. */
+  async function drag(page: Page, box: Locator, dy: number, step = 2) {
+    const at = (await box.boundingBox())!
+    const x = at.x + at.width / 2
+    let y = at.y + at.height / 2 - dy / 2
+    const touch = await page.context().newCDPSession(page)
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+    for (let moved = 0; moved < Math.abs(dy); moved += step) {
+      y += step * Math.sign(dy)
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y }] })
+      await page.waitForTimeout(10)
+    }
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await touch.detach()
+  }
+
+  const place = (box: Locator) =>
+    box.evaluate((el) => ({
+      top: el.scrollTop,
+      fromEnd: el.scrollHeight - el.scrollTop - el.clientHeight,
+    }))
+
+  test('a slow drag lets go of the reply, and one back down to its end follows it again', async ({
+    page,
+    app,
+    flm,
+  }) => {
+    await chooseModel(app, TEXT_MODEL)
+    await page.goto(app)
+    flm.replyPieces = WORDS
+    flm.delay = 12
+    await ask(page, 'A question with a long answer')
+    const stage = page.locator('.stage')
+    const reply = page.locator('.msg-asst').last()
+    await expect(reply).toContainText('word250 ')
+    await page.locator('.jumpdown').tap()
+    await expect.poll(async () => (await place(stage)).fromEnd).toBeLessThan(4)
+
+    const followed = (await place(stage)).top
+    await drag(page, stage, 100)
+    // the finger's last step may still be on its way to the page
+    const left = await place(stage)
+    // no further than the text that came before the finger scrolled
+    expect(left.top).toBeLessThan(followed + 40)
+    await expect(reply).toContainText('word600 ')
+    expect(Math.abs((await place(stage)).top - left.top)).toBeLessThan(4)
+
+    // the button, then a drag up and swipes down, until they reach the end of the growing reply
+    await page.locator('.jumpdown').tap()
+    await drag(page, stage, 40)
+    await expect(async () => {
+      await drag(page, stage, -500, 50)
+      expect((await place(stage)).fromEnd).toBeLessThan(4)
+    }).toPass()
+    const back = (await place(stage)).top
+    await expect.poll(async () => (await place(stage)).top).toBeGreaterThan(back + 100)
+    await expect.poll(async () => (await place(stage)).fromEnd).toBeLessThan(4)
+  })
+
+  test('a slow drag lets go of the thinking being written', async ({ page, app, flm }) => {
+    await chooseModel(app, TEXT_MODEL)
+    await page.goto(app)
+    flm.thinkPieces = WORDS
+    flm.replyPieces = ['Done.']
+    flm.delay = 12
+    await ask(page, 'A question to think about')
+    const thinking = page.locator('.thinking__body')
+    await expect(thinking).toContainText('word300 ')
+    await expect.poll(async () => (await place(thinking)).fromEnd).toBeLessThan(4)
+    const followed = await place(thinking)
+    await drag(page, thinking, 100)
+    const left = await place(thinking)
+    expect(left.top).toBeLessThan(followed.top + 40)
+    await expect(thinking).toContainText('word600 ')
+    expect(Math.abs((await place(thinking)).top - left.top)).toBeLessThan(4)
+  })
+
+  test('the keyboard closing after a question doesn’t make the thread follow', async ({
+    page,
+    app,
+    flm,
+  }) => {
+    await chooseModel(app, TEXT_MODEL)
+    await page.goto(app)
+    await ask(page, 'First question')
+    await expect(page.locator('.msg-asst')).toContainText('Hello there!')
+    flm.replyPieces = WORDS
+    flm.delay = 12
+    await page.setViewportSize({ width: 375, height: 512 })
+    await ask(page, 'A question with a long answer')
+    const reply = page.locator('.msg-asst').last()
+    await expect(reply).toContainText('word5 ')
+    await page.setViewportSize({ width: 375, height: 812 })
+    await expect(reply).toContainText('word400 ')
+    expect((await place(page.locator('.stage'))).fromEnd).toBeGreaterThan(300)
+    await expect(page.locator('.turn-user').last()).toBeInViewport()
+  })
 })

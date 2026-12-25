@@ -224,6 +224,8 @@ export class FakeFlm {
   sayBeforeTools: Record<string, string> = {}
   /** a reply to stream piece by piece, `delay` ms apart, in place of the usual one */
   replyPieces: string[] | null = null
+  /** what the model thinks before that reply, piece by piece, `delay` ms apart */
+  thinkPieces: string[] = []
   disconnects = 0
   /** what the backend searched DuckDuckGo for */
   readonly searches: string[] = []
@@ -450,6 +452,12 @@ export class FakeFlm {
     })
 
     if (body.think !== false) send(chunk({ role: 'assistant', reasoning_content: 'Let me think.' }))
+    if (slow)
+      for (const piece of this.thinkPieces) {
+        if (left) return
+        send(chunk({ reasoning_content: piece }))
+        await sleep(this.delay)
+      }
     for (const word of words) {
       if (left) return
       send(chunk({ content: word }))

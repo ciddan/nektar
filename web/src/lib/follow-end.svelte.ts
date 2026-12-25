@@ -3,9 +3,13 @@
 //
 // The reader always wins. Whatever they do to scroll (a wheel turned up, a finger moving, the
 // scrollbar or the wheel pressed, a key) lets go at once, before a follow already asked for can
-// pull the box back; the page's own jumps let go first too (`letGo`). Scrolling back to the end
-// takes it again. A scroll that is none of these doesn't let go: the browser pulls the box up
-// by itself when what it holds shrinks under its end, and that isn't the reader leaving it.
+// pull the box back; the page's own jumps let go first too (`letGo`). While a finger is on the box,
+// it isn't pulled at all: the browser tells of the finger's first moves late, or not at all.
+//
+// Scrolling back down to the end takes it again, and only that: the first pixels of a scroll up
+// are still at the end. A scroll that is none of these changes nothing: the browser pulls the box
+// up by itself when what it holds shrinks under its end, or when the box grows as a phone's
+// keyboard closes, and that is the reader neither leaving the end nor going to it.
 //
 // Given the things the box holds, in order (`anchors`), it keeps the one the reader reads in
 // place while what is above it changes size: messages drawn above (thread-window.svelte.ts), a
@@ -32,6 +36,8 @@ export class FollowEnd {
   /** where the box last scrolled itself to, to tell its scroll events from the others */
   #wrote = -1
   #frame = 0
+  /** a finger is on the box */
+  #touched = false
   /** where the box was scrolled to at its last scroll */
   #top = 0
   /** how far the box could scroll when last measured, and before that, each until when */
@@ -65,7 +71,28 @@ export class FollowEnd {
     const onwheel = (e: WheelEvent) => {
       if (e.deltaY < 0) this.letGo()
     }
+    // A finger's events go to what it was put on, even once that is gone from the page, as when
+    // the paragraph under it is written anew: they are heard there, not on the box.
+    const ontouchstart = (e: TouchEvent) => {
+      this.#touched = true
+      const on = e.target
+      on?.addEventListener('touchmove', ontouchmove, { passive: true, once: true })
+      on?.addEventListener('touchend', ontouchend)
+      on?.addEventListener('touchcancel', ontouchend)
+    }
+    // its first move lets go; from there on, where it scrolls to says (`onscroll`)
     const ontouchmove = () => this.letGo()
+    const ontouchend = (event: Event) => {
+      const e = event as TouchEvent
+      if (!e.targetTouches.length) {
+        e.target?.removeEventListener('touchmove', ontouchmove)
+        e.target?.removeEventListener('touchend', ontouchend)
+        e.target?.removeEventListener('touchcancel', ontouchend)
+      }
+      this.#touched = e.touches.length > 0
+      // what was written meanwhile
+      if (!this.#touched && this.following) this.grew()
+    }
     // a press on the scrollbar, which is beside the box's content, or of the wheel, to scroll
     // by moving the mouse
     const onpointerdown = (e: PointerEvent) => {
@@ -77,12 +104,15 @@ export class FollowEnd {
     const onscroll = () => {
       this.#measure()
       const down = box.scrollTop > this.#top
+      const up = box.scrollTop < this.#top
       this.#top = box.scrollTop
       if (Math.abs(box.scrollTop - this.#wrote) < 1) return
       this.#wrote = -1
-      // back at the end, or where it was as the reader scrolled down to it: following it again
-      const atEnd = this.fromEnd <= AT_END || (down && this.#wasEnd(box.scrollTop))
-      if (atEnd && this.canFollow()) {
+      // moved up by the finger, not by the browser, which leaves the box at its end
+      if (up && this.#touched && this.fromEnd >= 1) this.letGo()
+      // scrolled down to the end, or to where it just was: following it again
+      const atEnd = this.fromEnd <= AT_END || this.#wasEnd(box.scrollTop)
+      if (down && atEnd && this.canFollow()) {
         this.following = true
         if (this.fromEnd > AT_END) this.grew()
       }
@@ -94,7 +124,7 @@ export class FollowEnd {
     for (const child of box.children) resized.observe(child)
     resized.observe(box)
     box.addEventListener('wheel', onwheel, { passive: true })
-    box.addEventListener('touchmove', ontouchmove, { passive: true })
+    box.addEventListener('touchstart', ontouchstart, { passive: true })
     box.addEventListener('pointerdown', onpointerdown)
     box.addEventListener('scroll', onscroll, { passive: true })
     if (this.keys) window.addEventListener('keydown', onkeydown)
@@ -102,11 +132,12 @@ export class FollowEnd {
       resized.disconnect()
       cancelAnimationFrame(this.#frame)
       box.removeEventListener('wheel', onwheel)
-      box.removeEventListener('touchmove', ontouchmove)
+      box.removeEventListener('touchstart', ontouchstart)
       box.removeEventListener('pointerdown', onpointerdown)
       box.removeEventListener('scroll', onscroll)
       window.removeEventListener('keydown', onkeydown)
       this.#box = undefined
+      this.#touched = false
     }
   }
 
@@ -138,10 +169,12 @@ export class FollowEnd {
     this.#scroll(top)
   }
 
-  /** To the end if the box follows it; else what the reader reads stays in place. */
+  /** To the end if the box follows it, once no finger is on it; else what the reader reads stays
+   * in place. */
   #settle() {
     if (this.following && !this.canFollow()) this.letGo()
-    if (this.following) this.#scroll(Infinity)
+    if (this.following && this.#touched) this.#measure()
+    else if (this.following) this.#scroll(Infinity)
     else this.#keepInPlace()
   }
 
