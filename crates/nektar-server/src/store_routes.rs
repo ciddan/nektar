@@ -45,8 +45,12 @@ const PICTURE_TYPES: [&str; 5] = [
 ];
 
 pub fn router(app: Arc<App>) -> Router<Arc<App>> {
-    // what the browser saves from a link, which can't send the page's header
-    let saved_from_links = Router::new()
+    // what the browser fetches itself, a picture shown or a file saved from a link, which can't
+    // send the page's header
+    let linked = Router::new()
+        .route("/attachments/{hash}", get(attachment))
+        .route("/attachments/{hash}/preview", get(preview))
+        .route("/attachments/{hash}/thumb", get(thumbnail))
         .route("/attachments/{hash}/download", get(download))
         .route("/conversations/{id}/export", get(export_conversation))
         .route("/skills/{id}/export", get(export_skill))
@@ -77,10 +81,7 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
                 .delete(delete_message),
         )
         .route("/attachments", post(upload))
-        .route("/attachments/{hash}", get(attachment))
         .route("/attachments/{hash}/recognized", get(recognized))
-        .route("/attachments/{hash}/preview", get(preview))
-        .route("/attachments/{hash}/thumb", get(thumbnail))
         .route("/files", get(files).post(upload_file))
         .route("/files/delete", post(delete_files))
         .route(
@@ -122,7 +123,7 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
             change_in_order,
         ))
         .layer(middleware::from_fn_with_state(app, check_page))
-        .merge(saved_from_links)
+        .merge(linked)
 }
 
 /// The entries being changed now, by path, each with the lock its changes take in turn.
@@ -634,8 +635,9 @@ async fn thumbnail(State(app): State<Arc<App>>, Path(hash): Path<String>) -> Res
     }
 }
 
-/// A stored file's bytes: never changing, as its address is its hash; shown when it is a picture,
-/// else only to save.
+/// A stored file's bytes, shown when it is a picture, else only to save. They never change, as
+/// the address is their hash; the browser keeps them a week, not for good, as a file can be
+/// deleted here. Another site's page can't show them, or tell whether they are there.
 fn stored_file(mime: String, bytes: Vec<u8>) -> Response {
     let picture = PICTURE_TYPES.contains(&mime.as_str());
     let Ok(mime) = HeaderValue::from_str(&mime) else {
@@ -649,11 +651,15 @@ fn stored_file(mime: String, bytes: Vec<u8>) -> Response {
             (header::CONTENT_TYPE, mime),
             (
                 header::CACHE_CONTROL,
-                HeaderValue::from_static("private, max-age=31536000, immutable"),
+                HeaderValue::from_static("private, max-age=604800, immutable"),
             ),
             (
                 header::X_CONTENT_TYPE_OPTIONS,
                 HeaderValue::from_static("nosniff"),
+            ),
+            (
+                HeaderName::from_static("cross-origin-resource-policy"),
+                HeaderValue::from_static("same-origin"),
             ),
         ],
         bytes,

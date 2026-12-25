@@ -13,7 +13,7 @@
   import Icon from './Icon.svelte'
   import Markdown from './Markdown.svelte'
   import MessageEditor from './MessageEditor.svelte'
-  import { storedImage } from './stored-image'
+  import { storedPreview } from './stored-image'
   import { byteSize } from './util'
 
   let {
@@ -62,7 +62,7 @@
     {/if}
     {#each msg.images ?? [] as hash, k (k)}
       <button class="msgimg" title="Show the picture larger" onclick={() => onenlarge(k)}
-        ><img use:storedImage={hash} alt="Attached" /></button
+        ><img use:storedPreview={hash} alt="Attached" /></button
       >
     {/each}
     {#if msg.deleted?.length}

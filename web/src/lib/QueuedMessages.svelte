@@ -11,7 +11,7 @@
   import { canSteer, resumeQueue, sendNow, setSteer, shownQueue, steering, unqueue, waitsForReply } from './queue.svelte'
   import { findSkill } from './skills.svelte'
   import type { QueuedMsg } from './turns-api'
-  import { storedImage } from './stored-image'
+  import { storedPreview } from './stored-image'
 
   const shown = $derived(shownQueue())
   /** the held queues shown, each by the message it follows */
@@ -63,7 +63,7 @@
           {/if}
           {#if q.images?.length}
             <div class="queued__images">
-              {#each q.images as hash, k (k)}<img use:storedImage={hash} alt="Attached" />{/each}
+              {#each q.images as hash, k (k)}<img use:storedPreview={hash} alt="Attached" />{/each}
             </div>
           {/if}
           {#if q.content}<p class="queued__text">{q.content}</p>{/if}

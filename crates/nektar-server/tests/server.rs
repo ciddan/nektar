@@ -1087,6 +1087,8 @@ struct ComfyState {
     hold: bool,
     /// the websocket tells the last job's node and steps
     progress: bool,
+    /// the picture it makes is a large one
+    large: bool,
     /// what was taken off the queue, and interrupted
     deleted: Vec<Value>,
     interrupted: Vec<Value>,
@@ -1171,6 +1173,19 @@ fn png_picture() -> Vec<u8> {
     png.into_inner()
 }
 
+/// A noisy PNG of 1600×900, megabytes as ComfyUI's are.
+fn large_picture() -> Vec<u8> {
+    let mut seed = 9u32;
+    let noisy = image::RgbImage::from_fn(1600, 900, |_, _| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        let [a, b, c, _] = seed.to_le_bytes();
+        image::Rgb([a, b, c])
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    noisy.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    png.into_inner()
+}
+
 impl FakeComfy {
     async fn start() -> (Self, tokio::task::JoinHandle<()>) {
         use axum::extract::State;
@@ -1234,7 +1249,13 @@ impl FakeComfy {
                     axum::Json(Value::Object(history))
                 }),
             )
-            .route("/view", get(|| async { png_picture() }))
+            .route(
+                "/view",
+                get(|State(comfy): State<Self>| async move {
+                    let large = comfy.state.lock().unwrap().large;
+                    if large { large_picture() } else { png_picture() }
+                }),
+            )
             .route(
                 "/upload/image",
                 post(|State(comfy): State<Self>, mut form: axum::extract::Multipart| async move {
@@ -9434,11 +9455,15 @@ async fn a_stored_file_downloads_from_a_link_under_its_name() {
     }
 }
 
-/// A link can't send the page's header: the browser's word on where it is stands in for it.
+/// A link or an `<img>` can't send the page's header: the browser's word on where it is stands in
+/// for it.
 #[tokio::test]
-async fn what_a_link_downloads_is_closed_to_other_sites() {
+async fn what_a_link_or_a_picture_fetches_is_closed_to_other_sites() {
     let nektar = nektar().await;
     let paths = [
+        format!("/store/attachments/{}", "0".repeat(64)),
+        format!("/store/attachments/{}/preview", "0".repeat(64)),
+        format!("/store/attachments/{}/thumb", "0".repeat(64)),
         format!("/store/attachments/{}/download", "0".repeat(64)),
         "/store/conversations/none/export?as=json".to_owned(),
         "/store/skills/none/export".to_owned(),
@@ -9599,10 +9624,17 @@ async fn store_picture_is_cached_and_expanded_only_for_a_page_chat() {
         "2cea274d0bedc39ec4ab6ba9e59ec889e3ed6fb56a1cf088a64d9b383378dc97"
     );
     let path = format!("/store/attachments/{hash}");
-    assert_eq!(call(&nektar, "GET", &path, None, &[]).await.status, 403);
-    let picture = call(&nektar, "GET", &path, None, &PAGE).await;
+    let elsewhere = [("Sec-Fetch-Site", "cross-site")];
+    let refused = call(&nektar, "GET", &path, None, &elsewhere).await;
+    assert_eq!(refused.status, 403);
+    // from an <img> on the page, which can't send its header
+    let picture = call(&nektar, "GET", &path, None, &LINK).await;
     assert_eq!(picture.status, 200);
     assert_eq!(picture.header("Content-Type"), Some("image/jpeg"));
+    assert_eq!(
+        picture.header("Cross-Origin-Resource-Policy"),
+        Some("same-origin")
+    );
     assert!(
         picture
             .header("Cache-Control")
@@ -9657,24 +9689,17 @@ async fn store_picture_is_cached_and_expanded_only_for_a_page_chat() {
 #[tokio::test]
 async fn a_large_picture_is_shown_and_sent_to_a_model_as_its_preview() {
     let nektar = nektar().await;
-    // a noisy PNG of 1600×900, megabytes as ComfyUI's are
-    let mut seed = 9u32;
-    let noisy = image::RgbImage::from_fn(1600, 900, |_, _| {
-        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
-        let [a, b, c, _] = seed.to_le_bytes();
-        image::Rgb([a, b, c])
-    });
-    let mut png = std::io::Cursor::new(Vec::new());
-    noisy.write_to(&mut png, image::ImageFormat::Png).unwrap();
-    let png = png.into_inner();
+    let png = large_picture();
     let headers = [PAGE[0], ("Content-Type", "image/png")];
     let upload = call_raw(&nektar, "POST", "/store/attachments", Some(&png), &headers).await;
     let hash = upload.json()["hash"].as_str().unwrap().to_owned();
 
     // for the page: a JPEG 1280 wide, never changing, only for the page
     let path = format!("/store/attachments/{hash}/preview");
-    assert_eq!(call(&nektar, "GET", &path, None, &[]).await.status, 403);
-    let preview = call(&nektar, "GET", &path, None, &PAGE).await;
+    let elsewhere = [("Sec-Fetch-Site", "cross-site")];
+    let refused = call(&nektar, "GET", &path, None, &elsewhere).await;
+    assert_eq!(refused.status, 403);
+    let preview = call(&nektar, "GET", &path, None, &LINK).await;
     assert_eq!(preview.status, 200);
     assert_eq!(preview.header("Content-Type"), Some("image/jpeg"));
     assert!(
@@ -9688,8 +9713,10 @@ async fn a_large_picture_is_shown_and_sent_to_a_model_as_its_preview() {
     assert!(preview.body.len() < png.len() / 2);
     // for the Files page's tiles: a thumbnail, 480 on its shorter side, also only for the page
     let path = format!("/store/attachments/{hash}/thumb");
-    assert_eq!(call(&nektar, "GET", &path, None, &[]).await.status, 403);
-    let thumbnail = call(&nektar, "GET", &path, None, &PAGE).await;
+    let elsewhere = [("Sec-Fetch-Site", "cross-site")];
+    let refused = call(&nektar, "GET", &path, None, &elsewhere).await;
+    assert_eq!(refused.status, 403);
+    let thumbnail = call(&nektar, "GET", &path, None, &LINK).await;
     assert_eq!(thumbnail.status, 200);
     assert_eq!(thumbnail.header("Content-Type"), Some("image/jpeg"));
     assert!(
@@ -14412,6 +14439,43 @@ async fn the_model_makes_a_picture_with_a_skill_s_workflow() {
     );
     let url = shown["content"][1]["image_url"]["url"].as_str().unwrap();
     assert!(url.starts_with("data:image/png;base64,"), "{url}");
+}
+
+#[tokio::test]
+async fn a_large_picture_made_has_its_preview_at_once_and_both_go_with_the_chat() {
+    let (nektar, comfy) = nektar_with_workflow().await;
+    comfy.state.lock().unwrap().large = true;
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    nektar.flm.call_tool(
+        "generate_image",
+        json!({"wait": true, "skill": "portraits", "file": "portrait.json", "slots": {"prompt": "a fox"}}),
+    );
+    let start = turn_request(
+        "chat",
+        question("q1", None, "A fox, please"),
+        "r1",
+        // a model that can't see: one that can is sent the preview, which makes it too
+        json!({"model": "qwen3:0.6b", "web": false}),
+    );
+    whole_turn(&nektar, start).await;
+    let reply = finished_reply(&nektar, "chat", "r1").await;
+    let hash = reply["files"][0]["hash"].as_str().unwrap();
+
+    // before anything asked for it
+    let data = nektar.dir.path().join("data");
+    let original = data.join("attachments").join(hash);
+    let preview = data.join("previews").join(hash);
+    assert_eq!(fs::read(&original).unwrap(), large_picture());
+    let read = image::load_from_memory(&fs::read(&preview).unwrap()).unwrap();
+    assert_eq!((read.width(), read.height()), (1280, 720));
+
+    let path = "/store/conversations/chat";
+    let deleted = call(&nektar, "DELETE", path, None, &PAGE).await;
+    assert_eq!(deleted.status, 204, "{}", deleted.text());
+    assert!(!original.exists());
+    assert!(!preview.exists());
 }
 
 #[tokio::test]

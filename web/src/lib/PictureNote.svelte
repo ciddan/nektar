@@ -7,7 +7,7 @@
   import DeletedFiles from './DeletedFiles.svelte'
   import Icon from './Icon.svelte'
   import { goToStep } from './reveal'
-  import { storedImage } from './stored-image'
+  import { storedPreview } from './stored-image'
 
   let {
     note,
@@ -56,7 +56,7 @@
     <div class="note__pictures">
       {#each images as hash, k (k)}
         <button title="Show the picture larger" onclick={() => onenlarge(images, k)}
-          ><img use:storedImage={hash} alt="Made in the background" /></button
+          ><img use:storedPreview={hash} alt="Made in the background" /></button
         >
       {/each}
     </div>

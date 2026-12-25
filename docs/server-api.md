@@ -9,11 +9,11 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   browser send a `GET` without asking (an `<img src>`), and though it can't read the answer,
   the server would still act on it, such as search the web or look up Hugging Face. Outside
   `/store/`, `/turns`, `/jobs` and `/queue`, a change sends a JSON body as well. Anything else
-  gets a 403. A few reads are the exception, as a link can't send a header: the files the browser
-  saves, below, which answer the page's name to any request the browser doesn't say
+  gets a 403. A few reads are the exception, as an `<img>` or a link can't send a header: the
+  pictures the page shows (`/store/attachments/{hash}`, `/preview` and `/thumb`) and the files
+  the browser saves, below. They answer the page's name to any request the browser doesn't say
   (`Sec-Fetch-Site`) comes from another site. The page sends the header on every other request,
-  so it reads server-sent events with `fetch`, not `EventSource`, which can't, and shows a
-  stored picture from the bytes it fetched.
+  so it reads server-sent events with `fetch`, not `EventSource`, which can't.
 - Nektar serves on loopback, unless `--listen` (`NEKTAR_LISTEN`) names another address. Then
   other machines reach the routes any program may use (`/v1/`, `/health`, `/server`,
   `/profile`, `/gpu/free`, `/apps`), under a name `--allow-host` gives; the routes for the page only
@@ -129,7 +129,11 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   it: a JPEG 480 pixels on its shorter side (and at most 1152 on its longer), PNG when it has
   transparency, made once, from the preview when there is one, and kept beside the previews; the
   picture itself when it is as small, or of a type Nektar doesn't resize. As `/preview`, it
-  never changes and is cached for a year.
+  never changes, and the browser keeps it a week. `GET /store/attachments/{hash}/preview` is a
+  picture as the chat shows it: a JPEG at most 1280 pixels wide or tall (PNG when it has
+  transparency), or the picture itself when it is small already. It is made as ComfyUI's picture
+  comes back, or when first asked for, and both go with the picture. `GET
+  /store/attachments/{hash}` is the picture as it was, which the page shows enlarged.
   `POST /store/files/delete {"hashes": [...]}` deletes files from every message of a listed
   chat that names them (a chat in the bin keeps its own): their hashes leave `images`, `files` and an image step's `pictures`, and the message
   keeps a note of each in `deleted` (`{name, mime, picture}`), which the page shows where the

@@ -97,7 +97,10 @@ test('a map shows its places, a card for each, and the one not found', async ({ 
   await expect(card.locator('.place-card__summary')).toHaveText(
     'Kalmar is a city in the southeast of Sweden.',
   )
-  await expect(card.locator('.place-card__pic')).toHaveAttribute('src', /^blob:/)
+  await expect(card.locator('.place-card__pic')).toHaveAttribute(
+    'src',
+    /\/store\/attachments\/[0-9a-f]{64}\/preview$/,
+  )
   await expect(card.getByRole('link', { name: 'Wikipedia' })).toHaveAttribute(
     'href',
     'https://en.wikipedia.org/wiki/Kalmar',

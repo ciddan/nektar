@@ -253,26 +253,16 @@ test('the model makes a picture with a skill’s workflow, and the reply shows i
   const tools = flm.last.messages.filter((m) => m.role === 'tool')
   expect(JSON.stringify(tools.at(-1)?.content)).toContain('nektar_00001_.png (8×6)')
 
-  // the reply shows the picture's preview, and the browser keeps it: shown again after a reload,
-  // the server isn't asked for it again
-  const fetched: string[] = []
-  page.on('request', (request) => {
-    const path = new URL(request.url()).pathname
-    if (path.startsWith('/store/attachments/')) fetched.push(path)
-  })
+  // the reply shows the picture's preview; enlarged, it is the picture itself
   await page.reload()
   await openConversation(page, 'a fox, please')
-  await expect(lastReply(page).locator('.outpic img')).toHaveAttribute('src', /^blob:/)
-  expect(fetched).toEqual([])
-  expect(
-    await page.evaluate(async () =>
-      (await (await caches.open('nektar-files')).keys()).map((r) => new URL(r.url).pathname),
-    ),
-  ).toEqual([expect.stringMatching(/^\/store\/attachments\/[0-9a-f]{64}\/preview$/)])
-  // enlarged, it is the picture itself
-  await lastReply(page).locator('.outpic').click()
-  await expect(page.locator('dialog.lightbox img')).toHaveAttribute('src', /^blob:/)
-  expect(fetched).toEqual([expect.stringMatching(/^\/store\/attachments\/[0-9a-f]{64}$/)])
+  const shown = lastReply(page).locator('.outpic img')
+  await expect(shown).toHaveAttribute('src', /^\/store\/attachments\/[0-9a-f]{64}\/preview$/)
+  await expect(shown).toHaveJSProperty('naturalWidth', 8)
+  await shown.click()
+  const enlarged = page.locator('dialog.lightbox img')
+  await expect(enlarged).toHaveAttribute('src', /^\/store\/attachments\/[0-9a-f]{64}$/)
+  await expect(enlarged).toHaveJSProperty('naturalWidth', 8)
   comfy.close()
 })
 

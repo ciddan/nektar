@@ -376,7 +376,17 @@ async fn keep_pictures(app: &Arc<App>, made: Vec<comfy::Made>) -> Kept {
         let size = picture.bytes.len();
         let dimensions = preview::size(std::io::Cursor::new(&picture.bytes));
         let bytes = picture.bytes;
-        let stored = app.store.run(move |store| store.upload(mime, &bytes)).await;
+        let stored = app
+            .store
+            .run(move |store| {
+                let hash = store.upload(mime, &bytes)?;
+                // made now, so that it is there when the reply shows it
+                if let Err(error) = store.preview(&hash) {
+                    tracing::warn!("no preview of {hash}: {error}");
+                }
+                Ok(hash)
+            })
+            .await;
         let hash = match stored {
             Ok(hash) => hash,
             Err(error) => {

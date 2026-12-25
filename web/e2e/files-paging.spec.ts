@@ -56,7 +56,7 @@ test('the list reads the files a page at a time and draws only those on screen',
   expect(pages).toHaveLength(1)
   expect(await page.locator('.file-row').count()).toBeLessThan(60)
   // each picture as its thumbnail, not the picture itself
-  await expect(page.locator('.file-row__thumb img[src^="blob:"]').first()).toBeVisible()
+  await expect(page.locator('.file-row__thumb img[src$="/thumb"]').first()).toBeVisible()
 
   const seen = await scrollThrough(page)
   expect(seen).toHaveLength(total)
@@ -126,7 +126,7 @@ test('the gallery draws only the tiles on screen, and all of them can be selecte
   expect(await tiles.count()).toBeLessThan(200)
   // a picture's tile as its thumbnail, in its own shape
   const picture = tiles.filter({ has: page.locator('img') }).first()
-  await expect(picture.locator('img[src^="blob:"]')).toBeVisible()
+  await expect(picture.locator('img[src$="/thumb"]')).toBeVisible()
 
   const seen = await scrollThrough(page)
   expect(seen).toHaveLength(total)

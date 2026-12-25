@@ -1,46 +1,36 @@
-import { getPicture, getPreview, getThumbnail } from './store-api'
+import { attachmentPath, previewPath, thumbnailPath } from './store-api'
 
-/** Loads a guarded attachment for an img element, as it is, and releases its browser URL with the
- * element: for a picture shown large. */
-export const storedImage = (node: HTMLImageElement, initial: string | undefined) =>
-  showStored(node, initial, getPicture)
+/** Shows a stored picture in an img element, as it is, from its address on the server: for a
+ * picture shown large. */
+export const storedImage = (node: HTMLImageElement, hash: string | undefined) =>
+  showStored(node, hash, attachmentPath)
 
-/** As `storedImage`, the picture's preview: for a picture shown a few hundred pixels wide. */
-export const storedPreview = (node: HTMLImageElement, initial: string | undefined) =>
-  showStored(node, initial, getPreview)
+/** As `storedImage`, the picture's preview: for a picture in the chat. */
+export const storedPreview = (node: HTMLImageElement, hash: string | undefined) =>
+  showStored(node, hash, previewPath)
 
 /** As `storedImage`, the picture's thumbnail: for a tile or a row of the Files page. */
-export const storedThumbnail = (node: HTMLImageElement, initial: string | undefined) =>
-  showStored(node, initial, getThumbnail)
+export const storedThumbnail = (node: HTMLImageElement, hash: string | undefined) =>
+  showStored(node, hash, thumbnailPath)
 
 function showStored(
   node: HTMLImageElement,
   initial: string | undefined,
-  get: (hash: string, signal: AbortSignal) => Promise<Blob>,
+  pathOf: (hash: string) => string,
 ) {
-  let dispose: (() => void) | undefined
   function update(hash: string | undefined) {
-    dispose?.()
+    // the picture before goes at once, rather than stay until this one has loaded
     node.removeAttribute('src')
     node.dataset.attachment = hash ?? ''
     node.removeAttribute('title')
-    if (!hash) return
-    const controller = new AbortController()
-    let url: string | undefined
-    dispose = () => {
-      controller.abort()
-      if (url) URL.revokeObjectURL(url)
-    }
-    void get(hash, controller.signal)
-      .then((picture) => {
-        if (controller.signal.aborted) return
-        url = URL.createObjectURL(picture)
-        node.src = url
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) node.title = 'Picture unavailable'
-      })
+    if (hash) node.src = pathOf(hash)
   }
+  // no broken picture in its place: what it is, in words
+  function failed() {
+    node.removeAttribute('src')
+    node.title = 'Picture unavailable'
+  }
+  node.addEventListener('error', failed)
   update(initial)
-  return { update, destroy: () => dispose?.() }
+  return { update, destroy: () => node.removeEventListener('error', failed) }
 }

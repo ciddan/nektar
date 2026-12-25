@@ -332,12 +332,12 @@ pub async fn require_page(
     next.run(request).await
 }
 
-/// For the files the page has the browser save, which are reads that change nothing: a link's
-/// request can't carry the page's header, so what tells it from another site's is the browser's
+/// For the pictures the page shows and the files it has the browser save, which are reads that
+/// change nothing: an `<img>`'s or a link's request can't carry the page's header, so what tells it from another site's is the browser's
 /// own word, `Sec-Fetch-Site`, which no page can set. A browser leaves it out only under a name
 /// served over plain http that isn't this machine's; then another site that knows a file's
 /// address (a hash or a chat's id can't be guessed, a type of document's name can) could have the
-/// browser save it, but still couldn't read it.
+/// browser fetch it, but still couldn't read it.
 pub async fn require_page_link(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

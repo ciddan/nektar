@@ -75,7 +75,7 @@ test('the pictures found show as a grid, and one larger with its links', async (
   await expect(thumbs).toHaveCount(2)
   await expect(thumbs.first()).toHaveAttribute('alt', 'Kalmar slott from the water')
   // from the store, not from the sites they came from
-  await expect(thumbs.first()).toHaveAttribute('src', /^blob:/)
+  await expect(thumbs.first()).toHaveAttribute('src', /\/store\/attachments\/[0-9a-f]{64}\/thumb$/)
   // the picture the model looked at says which it was
   await expect(lastReply(page).getByText('Looked at Kalmar slott from the water')).toBeAttached()
 

@@ -62,4 +62,7 @@ async function start() {
   mount(App, { target })
 }
 
+// The page kept pictures in a cache of its own before the browser fetched them itself.
+if ('caches' in globalThis) void caches.delete('nektar-files').catch(() => false)
+
 void start()
