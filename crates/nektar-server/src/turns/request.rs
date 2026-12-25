@@ -495,7 +495,21 @@ pub fn changed_skill_exchange(skills: &[UsedSkill], key: &str) -> Vec<Value> {
     exchange
 }
 
+/// Whether a request sends message `m`: a question, or a reply that says something, or that did
+/// something it is told of again (its tool calls, the skills it loaded). Not a reply stopped
+/// while it only reasoned: the model never saw a turn that is all reasoning, and answers it by
+/// thinking out loud.
+pub fn sent_again(m: &Message) -> bool {
+    m.role == Role::User
+        || !m.content.trim().is_empty()
+        || !skills_of(m).is_empty()
+        || !runs_text(m).is_empty()
+}
+
 /// Messages as a request sends them; `first`: the position of `messages[0]` in its branch.
+///
+/// A reply stopped before it wrote its answer is sent as its tool calls alone, with no empty
+/// answer after them.
 ///
 /// The model's reasoning goes back only for an answer after the last question, one that is being
 /// continued: the model reads earlier answers as they were said, not thought. So every model
@@ -512,6 +526,7 @@ pub fn api_messages(
     let mut out = Vec::new();
     let last_question = messages.iter().rposition(|m| m.role == Role::User);
     for (k, m) in messages.iter().enumerate() {
+        let before = out.len();
         let skills = skills_of(m);
         if m.role == Role::Assistant && !skills.is_empty() {
             out.extend(skill_exchange(&skills, &(first + k).to_string()));
@@ -548,7 +563,13 @@ pub fn api_messages(
             out.extend(exchange);
         }
         let after_question = last_question.is_none_or(|q| k > q);
-        out.push(api_message(m, pictures, in_paths, sizes, after_question));
+        let sent = api_message(m, pictures, in_paths, sizes, after_question);
+        let unsaid = m.role == Role::Assistant
+            && m.content.trim().is_empty()
+            && sent.get("reasoning_content").is_none();
+        if !(unsaid && out.len() > before) {
+            out.push(sent);
+        }
     }
     join_neighbours(out)
 }
@@ -1364,12 +1385,14 @@ pub fn run_exchange(m: &Message, key: &str) -> Vec<Value> {
         .collect()
 }
 
-/// What a reply's runs and pictures add to what is sent, for guessing its size.
+/// What a reply's tool calls add to what is sent, for guessing its size; empty when they add
+/// nothing.
 pub fn runs_text(m: &Message) -> String {
     let web = earlier_web(m)
         .into_iter()
         .map(|(_, args, note)| (args, note));
-    web.chain(earlier_clones(m, &InPaths::new()))
+    web.chain(earlier_maps(m))
+        .chain(earlier_clones(m, &InPaths::new()))
         .chain(earlier_installs(m, &InPaths::new()))
         .chain(earlier_downloads(m, &InPaths::new()))
         .chain(earlier_runs(m))
@@ -2659,6 +2682,41 @@ mod tests {
             sent.iter().all(|m| m.get("reasoning_content").is_none()),
             "{sent:?}"
         );
+    }
+
+    #[test]
+    fn a_reply_stopped_before_it_said_anything_is_sent_as_what_it_did() {
+        let run = json!({"kind": "run", "language": "python", "code": "print(1)", "state": "ok",
+                         "exit": 0, "stdout": "1\n", "stderr": ""});
+        let stopped = |body: Value| message("assistant", "", body);
+        let ran = stopped(json!({"reasoning": "hm", "steps": [run], "finish": "aborted"}));
+        let branch = [
+            message("user", "one", json!({})),
+            ran.clone(),
+            message("user", "two", json!({})),
+        ];
+        assert!(branch.iter().all(sent_again));
+        let sent = api_messages(&branch, 0, false, &InPaths::new(), &Sizes::new());
+        let roles: Vec<&str> = sent.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        // the call and its result, with no empty answer after them
+        assert_eq!(roles, ["user", "assistant", "tool", "user"]);
+        assert_eq!(sent[1]["tool_calls"][0]["function"]["name"], "run");
+        assert_eq!(sent[2]["content"], "Exit code 0.\n\nOutput:\n1\n");
+
+        // going on, it has its reasoning, which nothing else says
+        let sent = api_messages(&branch[..2], 0, false, &InPaths::new(), &Sizes::new());
+        assert_eq!(sent[3]["reasoning_content"], "hm");
+
+        // a skill it loaded, or a map it showed, counts as well
+        let skill = json!({"skills": [{"name": "S", "text": "do it"}]});
+        assert!(sent_again(&stopped(skill)));
+        let map = json!({"steps": [{"kind": "map", "asked": ["Kalmar"], "places": [],
+                                    "state": "stopped"}]});
+        assert!(sent_again(&stopped(map)));
+        // reasoning alone doesn't, nor a call that never ended
+        assert!(!sent_again(&stopped(json!({"reasoning": "hm"}))));
+        let cut = json!({"steps": [{"kind": "run", "code": "1", "state": "run"}]});
+        assert!(!sent_again(&stopped(cut)));
     }
 
     #[test]

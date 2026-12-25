@@ -9,7 +9,8 @@ use tokio::sync::watch;
 use super::answer::{Stopped, answer_text};
 use super::context::{guess_messages, guess_tokens};
 use super::request::{
-    InPaths, Sizes, api_messages, field_text, sent_from, system_text, with_system_prompt,
+    InPaths, Sizes, api_messages, field_text, sent_again, sent_from, system_text,
+    with_system_prompt,
 };
 use super::{End, Phase, Turn, TurnEvent};
 use crate::App;
@@ -96,11 +97,15 @@ async fn summarized(
     let longest = (size as f64 / 10.0).round().min(2000.0);
     // what doesn't fit in the context is left out, oldest first, so the rest can still be read
     let room = size as f64 * 0.9 - longest - guess_tokens(&format!("{system}{SUMMARIZE}")) as f64;
-    let older: Vec<Message> = branch[from..cut]
+    let mut older: Vec<Message> = branch[from..cut]
         .iter()
-        .filter(|m| m.role == Role::User || !m.content.trim().is_empty())
+        .filter(|m| sent_again(m))
         .cloned()
         .collect();
+    // a summary is of what was said and done, not of what the model thought on the way
+    for m in &mut older {
+        m.body.remove("reasoning");
+    }
     let mut start = 0;
     while older.len() - start > 1
         && guess_messages(&older[start..], summarize.pictures) as f64 > room
@@ -122,12 +127,6 @@ async fn summarized(
         &InPaths::new(),
         &Sizes::new(),
     );
-    // a summary is of what was said, not of what the model thought on the way
-    for m in &mut messages {
-        if let Some(m) = m.as_object_mut() {
-            m.remove("reasoning_content");
-        }
-    }
     messages.push(json!({"role": "user", "content": format!("{SUMMARIZE}{again}")}));
     let body = json!({
         "model": summarize.model,

@@ -22,8 +22,8 @@ use super::answer::{Answer, Said, Stopped};
 use super::context::{COMPACT_AT, cut_for, tokens_used};
 use super::reply::Reply;
 use super::request::{
-    InPaths, Sizes, api_messages, branch_pictures, sent_from, system_split, system_text,
-    with_system_prompt,
+    InPaths, Sizes, api_messages, branch_pictures, sent_again, sent_from, system_split,
+    system_text, with_system_prompt,
 };
 use super::room::{
     Measure, Rounds, answer_reserve, fits, guess_request, guess_sent_messages, low_mark,
@@ -246,8 +246,7 @@ struct History<'a> {
 }
 
 /// The messages a request sends of the branch, from its latest summary on, after the system
-/// message. A past turn with no answer text (stopped while reasoning) is not sent back: the model
-/// never saw a turn that is all reasoning, and answers it by thinking out loud.
+/// message. A past reply that neither said nor did anything isn't sent (see [`sent_again`]).
 async fn sent_history(app: &Arc<App>, history: History<'_>, in_paths: &InPaths) -> Vec<Value> {
     let History {
         branch,
@@ -263,9 +262,7 @@ async fn sent_history(app: &Arc<App>, history: History<'_>, in_paths: &InPaths) 
     let mut shown: Vec<Message> = branch[from..]
         .iter()
         .enumerate()
-        .filter(|(k, m)| {
-            going_on(*k) || !(m.role == Role::Assistant && m.content.trim().is_empty())
-        })
+        .filter(|(k, m)| going_on(*k) || sent_again(m))
         .map(|(_, m)| m.clone())
         .collect();
     tell_settled(app, &mut shown).await;

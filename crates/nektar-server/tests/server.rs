@@ -2301,6 +2301,54 @@ async fn a_search_the_user_stops_is_saved_stopped() {
         (&json!("search"), &json!("hummingbirds"), &json!("stopped")),
         "{step}"
     );
+    assert_eq!(reply["content"], "");
+    all_quiet(&nektar).await;
+
+    // the next question's request has the search, though the reply said nothing
+    let settings = json!({"model": "qwen3:0.6b"});
+    let asked = question("q2", Some("r1"), "What did you look for?");
+    let start = turn_request("chat", asked, "r2", settings.clone());
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    finished_reply(&nektar, "chat", "r2").await;
+    all_quiet(&nektar).await;
+    let asked_with = |last: &str| {
+        let sent = nektar.flm.requests();
+        let messages = sent
+            .iter()
+            .filter_map(|r| r["messages"].as_array())
+            .rfind(|m| {
+                let text = m.last().and_then(|m| m["content"].as_str());
+                text.is_some_and(|text| text.starts_with(last))
+            });
+        messages.expect("the request was sent").clone()
+    };
+    let stopped_search = |sent: &[Value]| {
+        let at = sent.iter().position(|m| m["role"] == "tool").unwrap();
+        let call = &sent[at - 1]["tool_calls"][0]["function"];
+        assert_eq!(call["name"], "search");
+        assert_eq!(call["arguments"], r#"{"query":"hummingbirds"}"#);
+        assert_eq!(sent[at]["content"], "The user stopped it.");
+        assert_eq!(sent[at + 1]["role"], "user", "{sent:?}");
+    };
+    stopped_search(&asked_with("What did you look for?"));
+
+    // and so does a summary's
+    let start = turn_request(
+        "chat",
+        question("q3", Some("r2"), "And now?"),
+        "r3",
+        settings,
+    );
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    finished_reply(&nektar, "chat", "r3").await;
+    all_quiet(&nektar).await;
+    let compact = summary_request("chat", "compact", None);
+    let started = call(&nektar, "POST", "/turns", Some(compact), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+    all_quiet(&nektar).await;
+    stopped_search(&asked_with("Summarize the conversation so far"));
 }
 
 #[tokio::test]
