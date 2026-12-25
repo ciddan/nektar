@@ -1,8 +1,9 @@
 // Messages written while Nektar answers: each waits in its branch's queue on the server, which
 // sends them one at a time, each after the reply before it (crates/nektar-server/src/turns/
 // queue.rs). The page shows the open chat's queue under the shown branch, and follows a queued
-// message's reply when the turn before it says it has begun (chat.svelte.ts). An edited question
-// can wait too: it is sent as a new version beside the question it edits.
+// message's reply when the turn before it says it has begun (chat.svelte.ts). A message that steers
+// doesn't wait for the reply being written to end: its turn takes it up between its tool calls. An
+// edited question can wait too: it is sent as a new version beside the question it edits.
 import {
   afterSaves,
   answeringHere,
@@ -30,6 +31,7 @@ import {
   postQueue,
   removeQueued,
   sendQueued,
+  steerQueued,
   type QueueAsk,
   type QueuedMsg,
 } from './turns-api'
@@ -53,6 +55,55 @@ export function shownQueue(): QueuedMsg[] {
   if (!cur || queue.conv !== cur.id) return []
   const shown = new Set(cur.messages.map((m) => m.id))
   return queue.items.filter((q) => q.after === null || shown.has(q.after))
+}
+
+/** The reply being written in the open chat; none for a summary. */
+const writing = () => (answeringHere() && chat.replying ? store.cur!.messages.at(-1) : undefined)
+
+/** Whether the reply being written could take up `q`, if `q` asked it to: it follows that reply,
+ * and is for the same model and web search. A chosen skill is loaded as a turn begins, and an
+ * edit begins a branch of its own, so those wait. As the server has it (store/queue.rs). */
+export function canSteer(q: QueuedMsg): boolean {
+  const by = chat.writtenWith
+  return (
+    !!by &&
+    q.after === writing()?.id &&
+    !q.held &&
+    !q.ahead &&
+    !q.edits &&
+    !q.skill &&
+    q.settings.model === by.model &&
+    q.settings.web === by.web
+  )
+}
+
+/** The queued messages the reply being written takes up at its next step: those that steer, up
+ * to the first it can't take. */
+export function steering(): Set<string> {
+  const after = writing()?.id
+  const asking = shownQueue().filter((q) => q.steer && !q.edits && !q.held && q.after === after)
+  const stop = asking.findIndex((q) => !canSteer(q))
+  return new Set((stop < 0 ? asking : asking.slice(0, stop)).map((q) => q.id))
+}
+
+/** Whether `q` waits for the reply being written to end, steering or not. */
+export const waitsForReply = (q: QueuedMsg) => !q.held && !q.ahead && q.after === writing()?.id
+
+/** Has a queued message steer the reply being written, or wait for it to end. */
+export async function setSteer(q: QueuedMsg, steer: boolean) {
+  q.steer = steer
+  try {
+    await steerQueued(q.id, steer)
+  } catch {
+    // sent meanwhile, or gone: as the server has it
+    await loadQueue()
+  }
+}
+
+/** Reply `ended` was steered, and goes on as `reply`: what else was queued after it follows that
+ * one, as on the server. */
+export function followSteered(ended: string, reply: string) {
+  for (const q of queue.items) if (q.after === ended) q.after = reply
 }
 
 /** Reads the queued messages of the open chat, or of `id`, again. */
@@ -80,14 +131,15 @@ export function dequeued(id: string) {
 
 /**
  * Queues what the user wrote in the open chat, after the shown branch's last message: the reply
- * being written, when Nektar answers here. With `edits`, it is a new version of that question.
- * Answers why it couldn't, or null.
+ * being written, when Nektar answers here, which it then steers unless it is to `wait` for that
+ * reply to end. With `edits`, it is a new version of that question. Answers why it couldn't, or
+ * null.
  */
 export async function enqueue(
   text: string,
   extra: Pick<Msg, 'images' | 'docs' | 'files'>,
   skill: string | null,
-  edits: string | null = null,
+  { edits = null, wait = false }: { edits?: string | null; wait?: boolean } = {},
 ): Promise<string | null> {
   if (!settings.model) return 'Choose a model first.'
   const cur = store.cur ?? newConv()
@@ -96,6 +148,7 @@ export async function enqueue(
     id: crypto.randomUUID(),
     after: cur.messages.at(-1)?.id ?? null,
     edits,
+    steer: answeringHere() && !wait && !edits,
     content: text,
     ...extra,
     skill,
@@ -136,7 +189,7 @@ export async function enqueueEdit(m: Msg, text: string) {
   const { images, docs, files } = $state.snapshot(m)
   const skill = composer.draft.skill
   composer.draft.skill = null
-  const failed = await enqueue(text, { images, docs, files }, skill, m.id)
+  const failed = await enqueue(text, { images, docs, files }, skill, { edits: m.id })
   if (!failed) return
   composer.draft.skill = skill
   queue.reopen = { id: m.id, text, error: failed }

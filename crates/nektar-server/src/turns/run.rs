@@ -83,6 +83,11 @@ pub fn run(
     write(app, turn, setup).instrument(span)
 }
 
+/// Whether the turn searches the web: a reply going on does so without tools.
+fn searches(kind: Kind, settings: &TurnSettings) -> bool {
+    settings.web && kind != Kind::Continue
+}
+
 async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     let Setup {
         kind,
@@ -104,7 +109,11 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     let mut stop = turn.stop.subscribe();
     // a reply going on suggests again once it's done
     reply.body.remove("suggestions");
-    turn.emit(TurnEvent::Start { reply: &reply });
+    turn.emit(TurnEvent::Start {
+        reply: &reply,
+        model: &settings.model,
+        web: searches(kind, &settings),
+    });
     let speech = speak.and_then(|voice| read_aloud(&app, &turn, voice));
     let mut reply = Reply::new(app.clone(), turn.clone(), conversation, reply, speech);
 
@@ -357,7 +366,7 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
     } else {
         (skills, chosen)
     };
-    let web = settings.web && !cont;
+    let web = searches(kind, settings);
     let picturing = Picturing {
         comfy: app.comfy_address().filter(|_| !cont),
         settings: settings.clone(),

@@ -2,12 +2,15 @@
   // The open chat's queued messages on the shown branch, under its last message: each as a faded
   // question, with Send (now, alone), Edit (back into the message box) and Remove. A queued edit
   // says which question it is a new version of, and goes back into that question's box. A queue
-  // held after its reply was stopped, or failed, or the server restarted, waits for Resume.
+  // held after its reply was stopped, or failed, or the server restarted, waits for Resume. While a
+  // reply is written, a message says whether it steers that reply or waits for it to end, and can
+  // be changed from one to the other.
   import { store } from './convs.svelte'
   import { composer } from './drafts.svelte'
   import Icon from './Icon.svelte'
-  import { resumeQueue, sendNow, shownQueue, unqueue } from './queue.svelte'
+  import { canSteer, resumeQueue, sendNow, setSteer, shownQueue, steering, unqueue, waitsForReply } from './queue.svelte'
   import { findSkill } from './skills.svelte'
+  import type { QueuedMsg } from './turns-api'
   import { storedImage } from './stored-image'
 
   const shown = $derived(shownQueue())
@@ -17,6 +20,17 @@
   const boxEmpty = $derived(
     !composer.draft.text.trim() && !composer.draft.images.length && !composer.draft.docs.length,
   )
+
+  /** those the reply being written takes up at its next step */
+  const steers = $derived(steering())
+
+  /** Where a queued message is, in a few words. */
+  function stateOf(q: QueuedMsg): string {
+    if (q.ahead) return 'Sending'
+    if (q.held) return 'Waiting'
+    if (steers.has(q.id)) return 'At the next step'
+    return waitsForReply(q) ? 'After this reply' : 'Queued'
+  }
 
   /** The start of the question a queued edit is a new version of, where the chat shows it. */
   function edited(id: string | null | undefined): string | null {
@@ -55,7 +69,16 @@
           {#if q.content}<p class="queued__text">{q.content}</p>{/if}
         </div>
         <div class="queued__actions">
-          <span class="queued__state">{q.ahead ? 'Sending' : q.held ? 'Waiting' : 'Queued'}</span>
+          <span class="queued__state">{stateOf(q)}</span>
+          {#if canSteer(q)}
+            <button
+              class="btn-icon"
+              title={q.steer
+                ? 'Send it after this reply instead'
+                : 'Let the reply take it up at its next step'}
+              onclick={() => setSteer(q, !q.steer)}><Icon name={q.steer ? 'timer' : 'bolt'} size="sm" /></button
+            >
+          {/if}
           <button class="btn-icon" title="Send it now" disabled={q.ahead} onclick={() => sendNow(q)}
             ><Icon name="up" size="sm" /></button
           >

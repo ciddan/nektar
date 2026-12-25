@@ -93,6 +93,15 @@
     }
   })
 
+  /** a reply the user steered before it had written or done anything: nothing to show, unless it
+   * has versions to switch between */
+  const steeredAtOnce = (m: Msg) =>
+    m.finish === 'steered' &&
+    !m.content.trim() &&
+    !m.reasoning &&
+    !m.steps?.length &&
+    siblingsOf(m).length < 2
+
   /** where a drawn message is in the thread: a reply's room under its question included */
   function placeOf(m: Msg, top: number): Placed | null {
     const found = document.getElementById('msg-' + m.id)
@@ -110,6 +119,11 @@
     const top = stage.getBoundingClientRect().top - stage.scrollTop
     const places: Placed[] = []
     for (const m of drawn) {
+      if (steeredAtOnce(m)) {
+        const above = places.at(-1)?.bottom ?? 0
+        places.push({ top: above, bottom: above })
+        continue
+      }
       const place = placeOf(m, top)
       if (!place) return
       places.push(place)
@@ -239,7 +253,7 @@
             onfork={() => forkDialog?.open(m)}
             onenlarge={(index) => (enlarged = { images: m.images ?? [], index })}
           />
-        {:else}
+        {:else if !steeredAtOnce(m)}
           <div class="reply" style:min-height={room?.reply === m.id ? `${room.px}px` : null}>
             <AssistantMessage
               msg={m}

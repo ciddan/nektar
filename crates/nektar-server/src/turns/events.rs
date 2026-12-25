@@ -44,10 +44,13 @@ pub enum Phase {
 #[derive(Serialize, TS)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum TurnEvent<'a> {
-    /// the reply, as saved before anything is written
+    /// the reply, as saved before anything is written, and what the turn is written with: a
+    /// message that steers it must be for the same model and web search
     Start {
         #[ts(type = "Msg")]
         reply: &'a Message,
+        model: &'a str,
+        web: bool,
     },
     /// more of the reply's text
     Content {
@@ -228,8 +231,12 @@ mod tests {
         .unwrap();
         let reply_json = serde_json::to_value(&reply).unwrap();
         assert_eq!(
-            sent(&TurnEvent::Start { reply: &reply }),
-            json!({"type": "start", "reply": reply_json})
+            sent(&TurnEvent::Start {
+                reply: &reply,
+                model: "m",
+                web: true
+            }),
+            json!({"type": "start", "reply": reply_json, "model": "m", "web": true})
         );
         assert_eq!(
             sent(&TurnEvent::Content { text: "Hi" }),

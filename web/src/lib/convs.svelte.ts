@@ -117,7 +117,8 @@ export interface Msg {
    * code it ran wrote */
   files?: StoredFile[]
   docs?: Doc[]
-  /** stop, length, aborted (stopped by the user), incomplete (the stream ended early), error */
+  /** stop, length, aborted (stopped by the user), incomplete (the stream ended early), error,
+   * full (no room for the next round), steered (the user wrote, and another reply goes on) */
   finish?: string
   error?: string
   stats?: Stats

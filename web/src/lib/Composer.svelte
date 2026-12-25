@@ -1,7 +1,8 @@
 <script lang="ts">
   // The message box under a conversation: the open chat's draft with what is attached to it, the
   // options beside it, and sending. While Nektar answers, a message is queued instead
-  // (queue.svelte.ts), and the stop button beside it stops the reply. Files dropped anywhere on
+  // (queue.svelte.ts), to steer the reply or, with Ctrl+Enter, to be sent after it; and the stop
+  // button beside it stops the reply. Files dropped anywhere on
   // the page, or pasted into the box, are attached. Typing `:` and a shortcode, or `/` and a
   // shortcut, opens a picker above the caret (ComposerPickers.svelte).
   import { untrack, type Snippet } from 'svelte'
@@ -73,6 +74,9 @@
   const touch = matchMedia('(pointer: coarse)').matches
   const keysHint = touch ? '' : 'Enter to send · Shift+Enter for a new line'
 
+  const SEND_AFTER = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘+Enter' : 'Ctrl+Enter'
+  const STEER_KEYS = `Enter to steer · ${SEND_AFTER} to send after · Esc to stop`
+
   /** what was last said about the message, for three seconds */
   let said = $state('')
   function say(message: string) {
@@ -83,7 +87,7 @@
   }
   const hint = $derived.by(() => {
     if (said) return said
-    if (answeringHere()) return touch ? '' : 'Enter to queue · Esc to stop'
+    if (answeringHere()) return touch ? '' : STEER_KEYS
     return chat.busy ? ELSEWHERE : keysHint
   })
 
@@ -91,7 +95,7 @@
 
   /** The send button, and Enter: sends the message, or queues it while Nektar answers. */
   function press() {
-    void send()
+    void send(false)
   }
 
   /** Why the message can't go now, as the hint line says it; null when it can. */
@@ -104,9 +108,10 @@
     return null
   }
 
-  async function send() {
+  /** `wait`: a message queued now waits for the reply being written to end, and doesn't steer it. */
+  async function send(wait: boolean) {
     if (store.loading) return
-    if (chat.busy) return queue()
+    if (chat.busy) return queue(wait)
     // a server that didn't answer a moment ago may answer now
     if (!engine.online && !engine.error) {
       const current = store.cur
@@ -132,8 +137,9 @@
     await submit(text, extra)
   }
 
-  /** Queues what is written, to be sent when Nektar is done with what comes before it. */
-  async function queue() {
+  /** Queues what is written: to steer the reply being written here, or, with `wait` or when it
+   * can't, to be sent when Nektar is done with what comes before it. */
+  async function queue(wait: boolean) {
     let text = draft.text.trim()
     if (!text && !hasAttachments()) return
     const why = whyNot()
@@ -151,7 +157,7 @@
     draft.text = ''
     draft.skill = null
     saveDraftNow()
-    const failed = await enqueue(text, extra, skill)
+    const failed = await enqueue(text, extra, skill, { wait })
     if (failed) {
       say(failed)
       // what was written comes back, unless something new was
@@ -164,7 +170,7 @@
     if (pickers?.keydown(e)) return
     if (e.key === 'Enter' && !e.shiftKey && !touch) {
       e.preventDefault()
-      press()
+      void send(e.ctrlKey || e.metaKey)
     }
   }
 

@@ -1,7 +1,12 @@
-// Messages written while Nektar answers wait in their branch's queue, under the reply, and the
-// server sends them one after another. Escape (or the stop button) stops the reply and holds its
+// Messages written while Nektar answers wait in their branch's queue, under the reply. Enter has one
+// steer the reply, which takes it up between its tool calls; with Ctrl+Enter, or when the reply
+// calls no more tools, it is sent after the reply, one after another. Escape (or the stop button) stops the reply and holds its
 // queue; a queued message can be sent at will, edited, or removed.
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { Page } from '@playwright/test'
+import { podmanState } from './backend'
+import type { FakeFlm } from './fake-flm'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
@@ -37,12 +42,14 @@ test('a message written while Nektar answers waits under the reply, then is sent
   await page.goto(app)
   await send(page, 'a slow one')
   await expect(lastReply(page).locator('.md')).toContainText('xxx')
-  await expect(page.locator('.dock .hint')).toContainText('Enter to queue · Esc to stop')
+  await expect(page.locator('.dock .hint')).toContainText(
+    'Enter to steer · Ctrl+Enter to send after · Esc to stop',
+  )
 
   await send(page, 'and then?')
   await expect(queued(page)).toHaveCount(1)
   await expect(queued(page)).toContainText('and then?')
-  await expect(queued(page)).toContainText('Queued')
+  await expect(queued(page)).toContainText('At the next step')
   // the reply goes on, and the stop button is still there beside the box
   await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible()
   await expect(userTexts(page)).toHaveCount(1)
@@ -304,4 +311,142 @@ test('an edit written while Nektar answers waits in the queue, then is sent as a
   await expect(userTexts(page).first()).toHaveText('a slow one')
   await expect(lastReply(page)).toContainText('xxx')
   await expect.poll(async () => (await getQueue(app)).length).toBe(0)
+})
+
+test.describe('a reply that runs code', () => {
+  test.use({ podman: true })
+
+  const box = (page: Page) => page.getByPlaceholder('Write a message...')
+
+  /** Asks for a reply whose model runs code that ends once `go` is called. */
+  async function runsCode(page: Page, app: string, flm: FakeFlm) {
+    const out = test.info().outputPath()
+    writeFileSync(join(podmanState(test.info().outputPath('backend')), 'image'), '')
+    await storeRequest(app, '/settings', 'PUT', { model: TEXT_MODEL, advancedTools: true })
+    const gate = join(out, 'go')
+    flm.runCall = {
+      language: 'python',
+      code: `import os, time\nwhile not os.path.exists(${JSON.stringify(gate)}): time.sleep(0.05)\nprint('done')`,
+    }
+    await page.goto(app)
+    // (a touchscreen's Enter makes a new line)
+    await box(page).fill('Work on it')
+    await page.getByRole('button', { name: 'Send' }).click()
+    await expect(lastReply(page)).toContainText('Runs Python')
+    // the model answers what comes next in words
+    flm.runCall = null
+    return { go: () => writeFileSync(gate, '') }
+  }
+
+  /** The roles of the shown messages, in order. */
+  const shown = (page: Page) =>
+    page
+      .locator('.thread .msg-user, .thread .msg-asst')
+      .evaluateAll((all) => all.map((el) => (el.classList.contains('msg-user') ? 'user' : 'reply')))
+
+  test('Enter steers it: the message shows between what it did before and after', async ({
+    page,
+    app,
+    flm,
+  }) => {
+    const { go } = await runsCode(page, app, flm)
+    await send(page, 'Make it blue')
+    await expect(queued(page)).toContainText('At the next step')
+    await expect.poll(async () => (await getQueue(app)).length).toBe(1)
+    go()
+
+    await expect(userTexts(page)).toHaveCount(2)
+    await expect(userTexts(page).last()).toHaveText('Make it blue')
+    await expect(queued(page)).toHaveCount(0)
+    await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+    await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+    expect(await shown(page)).toEqual(['user', 'reply', 'user', 'reply'])
+    const first = page.locator('.msg-asst').first()
+    await expect(first).toContainText('Python')
+    await expect(first).not.toContainText('Stopped')
+    // the model read it after its tool's result, in the same turn
+    expect(flm.last.messages.map((m) => m.role).slice(-3)).toEqual(['assistant', 'tool', 'user'])
+    expect(flm.last.messages.at(-1)!.content).toBe('Make it blue')
+
+    // and it is saved so
+    await page.reload()
+    await openConversation(page, 'Work on it')
+    await expect(userTexts(page)).toHaveCount(2)
+    expect(await shown(page)).toEqual(['user', 'reply', 'user', 'reply'])
+    await expect(page.locator('.msg-asst').first()).not.toContainText('Stopped')
+  })
+
+  test('Ctrl+Enter has a message wait for the reply, and a click changes its mind', async ({
+    page,
+    app,
+    flm,
+  }) => {
+    const { go } = await runsCode(page, app, flm)
+    await box(page).fill('Afterwards')
+    await box(page).press('Control+Enter')
+    await expect(queued(page)).toContainText('After this reply')
+    await send(page, 'Or at once')
+    await send(page, 'Or not')
+    const orNot = queued(page).filter({ hasText: 'Or not' })
+    await expect(orNot).toContainText('At the next step')
+    await expect.poll(async () => (await getQueue(app)).length).toBe(3)
+    await orNot.getByTitle('Send it after this reply instead').click()
+    await expect(orNot).toContainText('After this reply')
+    await expect(orNot.getByTitle('Let the reply take it up at its next step')).toBeVisible()
+    await expect
+      .poll(async () => (await getQueue(app)).map((q) => (q as { steer: boolean }).steer))
+      .toEqual([false, true, false])
+    go()
+
+    await expect(userTexts(page)).toHaveText(['Work on it', 'Or at once', 'Afterwards', 'Or not'], {
+      timeout: 15_000,
+    })
+    await expect(queued(page)).toHaveCount(0)
+    await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+    // the steered turn's last request had only the one that steered it
+    const asked = flm.requests.map((r) => r.messages.at(-1)!.content)
+    expect(asked).toEqual(['Work on it', 'Or at once', 'Afterwards', 'Or not'])
+  })
+
+  test('a page opened again while the steered reply goes on follows it', async ({
+    page,
+    app,
+    flm,
+  }) => {
+    const { go } = await runsCode(page, app, flm)
+    flm.delay = 60
+    await send(page, 'a slow one now')
+    await expect.poll(async () => (await getQueue(app)).length).toBe(1)
+    go()
+    await expect(userTexts(page)).toHaveCount(2)
+    await expect(lastReply(page).locator('.md')).toContainText('xxx')
+
+    await page.reload()
+    await openConversation(page, 'Work on it')
+    await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible()
+    await expect(lastReply(page).locator('.md')).toContainText('xxx')
+    expect(await shown(page)).toEqual(['user', 'reply', 'user', 'reply'])
+    flm.delay = 2
+    await expect(lastReply(page).locator('.md')).toHaveText('x'.repeat(200), { timeout: 15_000 })
+    await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+    await expect(page.locator('.msg-asst').first()).toContainText('Python')
+  })
+
+  test.describe('at a phone’s width', () => {
+    test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true })
+
+    test('the send button steers, and the message’s actions fit', async ({ page, app, flm }) => {
+      const { go } = await runsCode(page, app, flm)
+      await box(page).fill('Make it blue')
+      await page.getByRole('button', { name: 'Queue the message' }).click()
+      await expect(queued(page)).toContainText('At the next step')
+      await expect(queued(page).getByTitle('Send it after this reply instead')).toBeVisible()
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth)
+      expect(wide).toBeLessThanOrEqual(375)
+      await expect.poll(async () => (await getQueue(app)).length).toBe(1)
+      go()
+      await expect(userTexts(page)).toHaveText(['Work on it', 'Make it blue'])
+      await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+    })
+  })
 })

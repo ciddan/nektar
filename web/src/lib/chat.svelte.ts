@@ -2,7 +2,8 @@
 // and can stop it. The server builds the request, streams the reply, searches the web and loads
 // skills, summarizes the older messages when the context is full, names a new conversation, and
 // saves it all as it goes, whether or not a page follows. A message written while it answers is
-// queued (queue.svelte.ts), and the turn that ends says which queued message the server sent next.
+// queued (queue.svelte.ts): it steers the reply, which its turn takes up between tool calls and
+// goes on after in another reply, or the turn that ends says the server sent it next.
 import {
   branchQuestion,
   fromStored,
@@ -31,7 +32,7 @@ import {
   type TurnEvent,
   type TurnNext,
 } from './turns-api'
-import { dequeued, enqueue, loadQueue, queue, shownQueue } from './queue.svelte'
+import { dequeued, enqueue, followSteered, loadQueue, queue, shownQueue } from './queue.svelte'
 import { leftWriting, loadBegan, readBegan, startClock, tokenCame } from './turn-clock.svelte'
 import type { TurnPhase } from './server-types'
 import { settings } from './settings.svelte'
@@ -67,6 +68,9 @@ export const chat = $state({
   phase: 'idle' as Phase,
   /** the newest preview of a picture being made: the reply's, its step's, as a data URL */
   preview: null as { reply: string; step: number; src: string } | null,
+  /** what the reply is written with, as its turn began: a message that steers it must be for the
+   * same model and web search */
+  writtenWith: null as { model: string; web: boolean } | null,
   /** why the earlier messages of a conversation couldn't be summarized when asked */
   compactFailed: null as { conv: string; message: string } | null,
 })
@@ -83,6 +87,7 @@ export const turnStarted = () => started
 function begin(replying: boolean): AbortController {
   chat.busy = true
   chat.replying = replying
+  chat.writtenWith = null
   chat.compactFailed = null
   startClock()
   abort = new AbortController()
@@ -208,8 +213,38 @@ function enterPhase(phase: TurnPhase) {
   chat.phase = phase
 }
 
-/** One of a turn's events, onto its conversation `conv` and the reply being written, `a`. */
-function applyEvent(conv: Conv, a: Msg | null, event: TurnEvent) {
+/** The reply a turn writes: another once the user has steered it. */
+interface Writing {
+  reply: Msg
+}
+
+/** Reply `a` as the server has it at its start: what the page had of it may be part of what
+ * follows. */
+function startOver(a: Msg, reply: Msg) {
+  for (const field of ['steps', 'sources', 'skills', 'error', 'stats', 'suggestions'] as const)
+    delete a[field]
+  Object.assign(a, reply)
+}
+
+/** The user steered the reply: it ends as it was saved, what they wrote follows it, and the turn
+ * goes on in the reply after that. */
+function steered(conv: Conv, into: Writing, event: Extract<TurnEvent, { type: 'steer' }>) {
+  Object.assign(into.reply, event.ended)
+  for (const m of event.messages) {
+    dequeued(m.id)
+    place(conv, m)
+  }
+  followSteered(event.ended.id, event.reply.id)
+  place(conv, event.reply)
+  into.reply = known(conv, event.reply.id)! // the reactive copy
+  startOver(into.reply, event.reply)
+  chat.preview = null
+  startClock()
+}
+
+/** One of a turn's events, onto its conversation `conv` and the reply being written, if the turn
+ * writes one. */
+function applyEvent(conv: Conv, into: Writing | null, event: TurnEvent) {
   switch (event.type) {
     case 'phase':
       enterPhase(event.phase)
@@ -227,13 +262,15 @@ function applyEvent(conv: Conv, a: Msg | null, event: TurnEvent) {
       void queuedStarted(event)
       return
   }
-  if (!a) return
+  if (!into) return
+  const a = into.reply
   switch (event.type) {
     case 'start':
-      // from the start: what the page had of it may be part of what follows
-      for (const field of ['steps', 'sources', 'skills', 'error', 'stats', 'suggestions'] as const)
-        delete a[field]
-      Object.assign(a, event.reply)
+      chat.writtenWith = { model: event.model, web: event.web }
+      startOver(a, event.reply)
+      break
+    case 'steer':
+      steered(conv, into, event)
       break
     case 'reasoning':
       tokenCame()
@@ -388,9 +425,15 @@ async function replyTurn(kind: 'send' | 'again' | 'continue') {
   void refreshConversations()
   // stopped while it started
   if (ctl.signal.aborted) void stopTurn(turn).catch(() => {})
-  const end = await followTurn(turn, (event) => applyEvent(cur, a, event))
-  if (!end) await savedReply(cur, a)
-  turnEnded(a)
+  await followWriting(cur, a, turn)
+}
+
+/** Follows turn `turn`, which writes reply `a` in `conv`, to its end. */
+async function followWriting(conv: Conv, a: Msg, turn: string) {
+  const into: Writing = { reply: a }
+  const end = await followTurn(turn, (event) => applyEvent(conv, into, event))
+  if (!end) await savedReply(conv, into.reply)
+  turnEnded(into.reply)
 }
 
 /** Has the server start `replyTurn`'s reply `a`, after the saves it reads the turn from; answers
@@ -502,13 +545,14 @@ export async function joinTurn(conv: Conv) {
   if (info.kind === 'compact' || info.kind === 'summary') return
   // A queued message the server sent, which this page hasn't seen go. The server lists its turn
   // a moment before the question and reply are saved: they are read again until they are there.
-  // The reply is followed only into its own message, never another in its place.
-  for (let tries = 0; !known(conv, info.reply) && tries < 10; tries++) {
+  // The reply is followed only into its own message, never another in its place: from the one the
+  // turn began with, as its events do.
+  for (let tries = 0; !known(conv, info.first) && tries < 10; tries++) {
     if (tries) await new Promise((resolve) => setTimeout(resolve, 200))
     await catchUp(conv)
     if (chat.busy || store.cur !== conv) return
   }
-  const a = known(conv, info.reply)
+  const a = known(conv, info.first)
   if (a) await followReply(conv, a, info.turn)
 }
 
@@ -558,10 +602,7 @@ async function followReply(conv: Conv, a: Msg, turn: string) {
   // store takes it: the events go to that copy, which the page shows once it is opened. The
   // object read stays as it was.
   const shown = store.answering
-  const reply = known(shown, a.id) ?? a
-  const end = await followTurn(turn, (event) => applyEvent(shown, reply, event))
-  if (!end) await savedReply(shown, reply)
-  turnEnded(reply)
+  await followWriting(shown, known(shown, a.id) ?? a, turn)
 }
 
 /** Message `m` in `conv`, as the server put it there: on the shown branch, if it follows its end,

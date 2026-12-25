@@ -46,8 +46,11 @@ export interface TurnInfo {
   turn: string
   kind: TurnKind
   conversation: string
-  /** the reply's id, for a turn that writes one */
+  /** the reply's id, for a turn that writes one: another once the user has steered it */
   reply: string
+  /** the id of the reply it began with: its events, read from the start, are that one's until a
+   * "steer" event */
+  first: string
   running: boolean
 }
 
@@ -137,6 +140,9 @@ export interface QueuedMsg extends Pick<Msg, 'images' | 'docs' | 'files'> {
   held: boolean
   /** the user asked to send it now */
   ahead: boolean
+  /** it steers the reply being written, which takes it up between its tool calls, when it can;
+   * else it waits for that reply to end */
+  steer: boolean
   content: string
   skill: string | null
   settings: TurnSettings
@@ -167,6 +173,10 @@ export async function removeQueued(id: string): Promise<QueuedMsg> {
 export async function sendQueued(id: string) {
   await request(queuedPath(id) + '/send', { method: 'POST' })
 }
+
+/** Has a queued message steer the reply being written, or wait for it to end; answers it. */
+export const steerQueued = (id: string, steer: boolean): Promise<QueuedMsg> =>
+  postJson(queuedPath(id) + '/steer', { steer })
 
 /** A held queue, the one after `after` in `conversation`, goes on; or is emptied. */
 export async function changeQueue(
