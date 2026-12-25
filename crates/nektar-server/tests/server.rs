@@ -1532,8 +1532,9 @@ async fn saves_of_one_entry_are_made_in_the_order_they_came() {
 /// A stand-in SearXNG: healthy, with one answer, a duplicate result and a non-web link. Its
 /// general engines are bing and brave. It keeps the query strings of the searches it is sent.
 /// Searched for pictures (`engines=bing+images`), it finds three, with their thumbnails at
-/// `pics.test`, which it serves itself: a PNG, one too large to keep, and a page. Yahoo, asked
-/// alone, doesn't answer.
+/// `pics.test`, which it serves itself: a PNG, one too large to keep, and a page. For "gallery"
+/// it finds eight, of which the first and the fourth have no thumbnail. Yahoo, asked alone,
+/// doesn't answer.
 async fn fake_searx() -> (
     String,
     tokio::task::JoinHandle<()>,
@@ -1561,6 +1562,12 @@ async fn fake_searx() -> (
                 use axum::http::header::CONTENT_TYPE;
                 match name.as_str() {
                     "castle.png" => ([(CONTENT_TYPE, "image/png")], png_picture()),
+                    // a picture each, by its number
+                    name if name.starts_with("gallery") => {
+                        let mut picture = png_picture();
+                        picture.extend(name.as_bytes());
+                        ([(CONTENT_TYPE, "image/png")], picture)
+                    }
                     "huge.jpg" => ([(CONTENT_TYPE, "image/jpeg")], vec![0xff; 2 << 20]),
                     _ => ([(CONTENT_TYPE, "text/html")], b"<html>not a picture</html>".to_vec()),
                 }
@@ -1579,6 +1586,18 @@ async fn fake_searx() -> (
                         .unwrap_or_default()
                         .to_owned();
                     let thumb = |name: &str| format!("http://pics.test:{port}/thumb/{name}");
+                    if query.contains("q=gallery") {
+                        let picture = |n: usize| {
+                            let name = if n == 1 || n == 4 { "page.html".to_owned() } else { format!("gallery{n}.png") };
+                            json!({"title": format!("Picture {n}"), "url": "https://example.com/gallery",
+                                   "img_src": format!("https://example.com/{n}.png"),
+                                   "thumbnail_src": thumb(&name), "engine": "bing images"})
+                        };
+                        return axum::Json(json!({
+                            "results": (1..=8).map(picture).collect::<Vec<_>>(),
+                            "unresponsive_engines": [],
+                        }));
+                    }
                     return axum::Json(json!({
                         "results": [
                             {"title": "Kalmar  slott", "url": "https://example.com/kalmar",
@@ -1967,6 +1986,65 @@ async fn an_engine_asked_only_when_named_is_left_out_of_the_other_searches() {
     let wrong = json!({"off": [], "named": ["duckduckgo"]});
     let refused = call(&nektar, "POST", "/web/providers", Some(wrong), &PAGE).await;
     assert_eq!(refused.status, 400);
+}
+
+#[tokio::test]
+async fn an_image_search_finds_as_many_as_the_model_asks_for() {
+    let (nektar, _task, searches) = searching_pictures().await;
+    let settings = json!({"imageResults": 4});
+    let saved = call(&nektar, "PUT", "/store/settings", Some(settings), &PAGE).await;
+    assert_eq!(saved.status, 204, "{}", saved.text());
+    let flm = &nektar.flm;
+    let gallery = |more: Value| {
+        let mut args = json!({"query": "gallery", "kind": "images"});
+        args.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        args
+    };
+    flm.call_tool("search", gallery(json!({"count": 2})));
+    flm.call_tool("search", gallery(json!({"count": "2", "page": 2})));
+    flm.call_tool("search", gallery(json!({"count": 30})));
+    let reply = asked_with_web(&nektar, "q1", None, "r1").await;
+    let steps = reply["steps"].as_array().unwrap();
+    let titles = |step: &Value| -> Vec<String> {
+        let pictures = step["pictures"].as_array().unwrap().iter();
+        pictures
+            .map(|p| p["title"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // the next ones stand in for those with no thumbnail, and the second page goes on after them
+    assert_eq!(titles(&steps[0]), ["Picture 2", "Picture 3"]);
+    assert_eq!(titles(&steps[1]), ["Picture 5", "Picture 6"]);
+    assert_eq!(
+        (&steps[0]["count"], &steps[1]["count"]),
+        (&json!(2), &json!(2))
+    );
+    // no more than Settings has
+    assert_eq!(steps[2]["count"], 4);
+    assert_eq!(
+        titles(&steps[2]),
+        ["Picture 2", "Picture 3", "Picture 5", "Picture 6"]
+    );
+    let told = tool_answers(&nektar);
+    assert!(
+        told[0].contains("2 pictures, shown to the user"),
+        "{}",
+        told[0]
+    );
+    // SearXNG's one page had them all
+    assert_eq!(searches.lock().unwrap().len(), 2);
+    let tools = last_with_tools(&nektar)["tools"].to_string();
+    assert!(
+        tools.contains("how many pictures to find and show, 1 to 4"),
+        "{tools}"
+    );
+
+    // one that doesn't say asks for as many as Settings has, less those with no thumbnail
+    flm.call_tool("search", gallery(json!({"query": "gallery again"})));
+    let reply = asked_with_web(&nektar, "q2", Some("r1"), "r2").await;
+    assert_eq!(reply["steps"][0].get("count"), None);
+    assert_eq!(titles(&reply["steps"][0]), ["Picture 2", "Picture 3"]);
 }
 
 #[tokio::test]

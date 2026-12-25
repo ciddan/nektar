@@ -1039,20 +1039,10 @@ fn earlier_web(m: &Message) -> Vec<(&'static str, Value, String)> {
         })
         .map(|s| {
             let text = |key: &str| s[key].as_str().unwrap_or_default();
-            // the engine it named goes again with it, and the page it asked for
-            let searched = |mut args: Value| {
-                if !text("engine").is_empty() {
-                    args["engine"] = json!(text("engine"));
-                }
-                if s["page"].is_u64() {
-                    args["page"] = s["page"].clone();
-                }
-                args
-            };
             if s["kind"] == "imagesearch" {
                 return (
                     "search",
-                    searched(json!({"query": text("q"), "kind": "images"})),
+                    searched(s, json!({"query": text("q"), "kind": "images"})),
                     earlier_image_search(s),
                 );
             }
@@ -1119,11 +1109,25 @@ fn earlier_web(m: &Message) -> Vec<(&'static str, Value, String)> {
             let (name, args) = if opened {
                 ("open", json!({"url": text("url")}))
             } else {
-                ("search", searched(json!({"query": text("q")})))
+                ("search", searched(s, json!({"query": text("q")})))
             };
             (name, args, note)
         })
         .collect()
+}
+
+/// An earlier search's `args` as they go again: with the engine it named, and the page and
+/// number of pictures it asked for.
+fn searched(step: &Value, mut args: Value) -> Value {
+    if step["engine"].as_str().is_some_and(|name| !name.is_empty()) {
+        args["engine"] = step["engine"].clone();
+    }
+    for key in ["page", "count"] {
+        if step[key].is_u64() {
+            args[key] = step[key].clone();
+        }
+    }
+    args
 }
 
 /// What a later turn is told of an image search: the pictures it found, by their ids, which the
@@ -1628,7 +1632,12 @@ pub fn size_text(bytes: u64) -> String {
 /// Web search's two tools, whose calls the turn runs with the server's own web code. `open`
 /// points to download_file for a file it doesn't read, when that's `offered`. `search` lists the
 /// `engines` it may be asked to search with alone.
-pub fn web_tools(offered: Offered, engines: &SearchEngines) -> [Value; 2] {
+pub fn web_tools(
+    offered: Offered,
+    engines: &SearchEngines,
+    // the most pictures a search may ask for
+    most_pictures: usize,
+) -> [Value; 2] {
     let files = if offered.code {
         format!(
             " Anything else (a PDF, a picture, an archive) it only tells what it is: fetch that \
@@ -1659,6 +1668,14 @@ pub fn web_tools(offered: Offered, engines: &SearchEngines) -> [Value; 2] {
             "type": "string",
             "enum": ["web", "images"],
             "description": "images: pictures, shown to the user as a grid; web (the default): pages",
+        });
+        properties["count"] = json!({
+            "type": "integer",
+            "description": format!(
+                "with kind images, how many pictures to find and show, 1 to {most_pictures}: the \
+                 number the user asks for (2 for \"two pictures\", 1 for \"a picture\"). Leave it out \
+                 when they don't say: {most_pictures} then."
+            ),
         });
     }
     if let Some(engine) = engine_property(offered, engines) {
@@ -2752,7 +2769,7 @@ mod tests {
             code: false,
             images,
         };
-        let search = |o| web_tools(o, &SearchEngines::default())[0]["function"].clone();
+        let search = |o| web_tools(o, &SearchEngines::default(), 50)[0]["function"].clone();
         let with = search(offered(true));
         assert_eq!(
             with["parameters"]["properties"]["kind"]["enum"],
@@ -2767,6 +2784,14 @@ mod tests {
         );
         let without = search(offered(false));
         assert!(without["parameters"]["properties"]["kind"].is_null());
+        assert!(without["parameters"]["properties"]["count"].is_null());
+        let count = |most| {
+            let search = &web_tools(offered(true), &SearchEngines::default(), most)[0];
+            let count = &search["function"]["parameters"]["properties"]["count"];
+            count["description"].as_str().unwrap().to_owned()
+        };
+        assert!(count(50).contains("1 to 50") && count(50).ends_with("50 then."));
+        assert!(count(5).contains("1 to 5:") && count(5).ends_with("5 then."));
         assert!(!without["description"].as_str().unwrap().contains("images"));
 
         assert!(web_system("today", true).contains("call search with kind images"));
@@ -2786,7 +2811,8 @@ mod tests {
                 code: false,
                 images,
             };
-            web_tools(offered, engines)[0]["function"]["parameters"]["properties"]["engine"].clone()
+            web_tools(offered, engines, 50)[0]["function"]["parameters"]["properties"]["engine"]
+                .clone()
         };
         let all = engine(true, &engines);
         assert_eq!(all["enum"], json!(["bing", "both", "bing images"]));
@@ -2816,13 +2842,13 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_s_searches_go_again_with_the_engine_and_page_they_named() {
+    fn a_reply_s_searches_go_again_with_the_engine_page_and_count_they_named() {
         let steps = json!([
             {"kind": "search", "q": "rust", "engine": "brave", "url": "", "state": "ok", "results": []},
             {"kind": "imagesearch", "q": "crab", "engine": "bing images", "state": "ok", "pictures": []},
             {"kind": "search", "q": "all", "url": "", "state": "ok", "results": []},
             {"kind": "search", "q": "all", "page": 2, "url": "", "state": "ok", "results": []},
-            {"kind": "imagesearch", "q": "crab", "page": 3, "state": "ok", "pictures": []},
+            {"kind": "imagesearch", "q": "crab", "page": 3, "count": 2, "state": "ok", "pictures": []},
         ]);
         let m = message("assistant", "Here.", json!({"steps": steps}));
         let asked: Vec<Value> = web_exchange(&m, "1")
@@ -2837,7 +2863,7 @@ mod tests {
                 json!({"query": "crab", "kind": "images", "engine": "bing images"}),
                 json!({"query": "all"}),
                 json!({"query": "all", "page": 2}),
-                json!({"query": "crab", "kind": "images", "page": 3}),
+                json!({"query": "crab", "kind": "images", "page": 3, "count": 2}),
             ]
         );
     }
@@ -2879,7 +2905,7 @@ mod tests {
             images: false,
         };
         let open = |o| {
-            web_tools(o, &SearchEngines::default())[1]["function"]["description"]
+            web_tools(o, &SearchEngines::default(), 50)[1]["function"]["description"]
                 .as_str()
                 .unwrap()
                 .to_owned()

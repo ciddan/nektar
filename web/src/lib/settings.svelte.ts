@@ -61,7 +61,7 @@ export interface Settings {
   /** how many pictures the model may look at (view_image) in one answer: in the sandbox, and
    * those its image searches found */
   codeViews: number
-  /** how many pictures an image search returns */
+  /** how many pictures an image search returns, unless the model asks for fewer */
   imageResults: number
   /** what an image search lets through */
   imageSafeSearch: SafeSearch

@@ -160,7 +160,7 @@
           <p class="note">SearXNG has none of its image engines loaded.</p>
         {/if}
         <div class="field">
-          <label for="image-results">Image results <small>a search, up to {IMAGE_RESULTS.most}</small></label>
+          <label for="image-results">Image results <small>a search, unless you ask for fewer; up to {IMAGE_RESULTS.most}</small></label>
           <input
             id="image-results"
             class="input"

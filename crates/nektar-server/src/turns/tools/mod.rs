@@ -438,7 +438,7 @@ impl Tools {
         let mut tools: Vec<Value> = Vec::new();
         let offered = self.offered();
         if self.web {
-            tools.extend(web_tools(offered, &self.engines));
+            tools.extend(web_tools(offered, &self.engines, self.image_search.most));
             tools.push(map_tool(offered));
         }
         if !self.skills.is_empty() {

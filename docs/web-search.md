@@ -57,7 +57,7 @@ that names none is refused, saying which there are.
 
 **More results.** `search` takes a `page`, from 1 to 10, for pages and pictures alike: the model
 asks for the next one when the user wants more, or what it got wasn't enough. A web search gives
-the model 6 results a page, an image search as many as "Image results" says. SearXNG's own pages
+the model 6 results a page, an image search as many as it asks for (below). SearXNG's own pages
 hold more than that, so what is left of one is shown before the next is asked for, and nothing is
 skipped or shown twice. Engines that have one page alone aren't asked for a second; when none has
 more, the model is told so. DuckDuckGo, the fallback, has only what its first page held. The
@@ -88,6 +88,12 @@ chooses with `view_image` and an id, in this answer or a later one; each look co
 "Pictures the model looks at", the same setting as for the sandbox's pictures. Later answers are
 given the earlier searches' lines again.
 
+**How many.** The model passes the number the user asks for as `count` ("two pictures" is 2), up
+to "Image results" in Settings; a search that doesn't say finds as many as the setting. When a
+thumbnail can't be fetched, a search with a `count` takes the next picture found in its place, so
+two asked for are two shown when there are that many. The next page goes on after the last one
+shown, as long as it asks for the same number.
+
 **Which engines.** SearXNG has six image engines on by default (Bing, Brave, Google's
 Programmable Search, DuckDuckGo, Pinterest and Wikimedia Commons) and about thirty more loaded
 but off. Settings → Web search lists a chosen set under "Image engines": general image search
@@ -101,9 +107,9 @@ engines it asks, and leaves out SearXNG's `categories=images`, which would add e
 SearXNG has on, those turned off in Nektar too. Engines SearXNG doesn't load at all (`inactive` in its settings, such as
 DeviantArt or Wallhaven) need `inactive: false` in SearXNG's own `settings.yml` first.
 
-The same card sets how many pictures a search returns ("Image results", 12 by default, up to 50)
-and safe search for image searches: Off, Moderate (the default) or Strict, sent as SearXNG's
-`safesearch`. Web searches keep SearXNG's own safe search.
+The same card sets how many pictures a search returns at most ("Image results", 12 by default,
+up to 50) and safe search for image searches: Off, Moderate (the default) or Strict, sent as
+SearXNG's `safesearch`. Web searches keep SearXNG's own safe search.
 
 ## Reading pages and files
 

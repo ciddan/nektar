@@ -188,6 +188,30 @@ enum Source {
     DuckDuckGo,
 }
 
+/// A search for pictures.
+#[derive(Debug, Clone, Copy)]
+pub struct PictureSearch<'a> {
+    pub query: &'a str,
+    /// how many a page has at most, 1 to [`MOST_IMAGE_RESULTS`]
+    pub n: usize,
+    pub safe: SafeSearch,
+    /// the one engine to ask, when it's named
+    pub engine: Option<&'a str>,
+    /// which page of them, from 1
+    pub page: usize,
+}
+
+impl PictureSearch<'_> {
+    /// The search as the cache knows it, whichever its page; `query` is its own, as it's sent.
+    fn key(&self, query: &str) -> (String, usize) {
+        let search = format!("{}/{}", engine_key(self.engine), cache_key(query));
+        (
+            format!("images/{}/{search}", self.safe.level()),
+            self.n.clamp(1, MOST_IMAGE_RESULTS),
+        )
+    }
+}
+
 /// The most pages of results one search has: a safety bound, not a setting. Each may be a
 /// request to every engine, and results this far down are seldom what was looked for.
 pub const MOST_PAGES: usize = 10;
@@ -237,6 +261,22 @@ impl Found {
             self.ends.push(end);
         }
         end > start
+    }
+
+    /// Takes the pictures at these addresses off page `page`, and the page back, so it's made
+    /// again with the next ones in their place. Only the last page made can be: those after it
+    /// begin where it ends.
+    fn take_back(&mut self, page: usize, lost: &[String]) {
+        if self.ends.len() != page {
+            return;
+        }
+        self.ends.pop();
+        let start = self.shown();
+        let mut at = 0;
+        self.rows.retain(|row| {
+            at += 1;
+            at <= start || !lost.iter().any(|image| row["image"] == image.as_str())
+        });
     }
 
     /// A page made before, from 1, as a search answers it.
@@ -763,22 +803,16 @@ impl WebSearch {
         self.searx_answers().await
     }
 
-    /// A page (from 1) of up to `n` (1 to [`MOST_IMAGE_RESULTS`]) pictures for a query, from
-    /// SearXNG's image engines that are on (Nektar's defaults, then Settings'), or the one
-    /// `engine` named, with `safe` search: each with its title, the page it's on, the picture's
-    /// own address, its thumbnail's, its size when known, its format and the engine that found it.
-    pub async fn search_images(
-        &self,
-        query: &str,
-        n: usize,
-        safe: SafeSearch,
-        engine: Option<&str>,
-        page: usize,
-    ) -> Result<Value, WebError> {
-        let query = asked_for(query, page)?;
-        let n = n.clamp(1, MOST_IMAGE_RESULTS);
-        let search = format!("{}/{}", engine_key(engine), cache_key(&query));
-        let key = (format!("images/{}/{search}", safe.level()), n);
+    /// A page of the pictures `search` asks for, from SearXNG's image engines that are on
+    /// (Nektar's defaults, then Settings'), or the one it names: each with its title, the page
+    /// it's on, the picture's own address, its thumbnail's, its size when known, its format and
+    /// the engine that found it.
+    pub async fn search_images(&self, search: &PictureSearch<'_>) -> Result<Value, WebError> {
+        let &PictureSearch {
+            safe, engine, page, ..
+        } = search;
+        let query = asked_for(search.query, page)?;
+        let key = search.key(&query);
         let kept = self.cached(&key);
         if let Some(found) = kept.as_ref().and_then(|kept| kept.page(&query, page)) {
             return Ok(found);
@@ -807,6 +841,20 @@ impl WebSearch {
         }
         let source = Source::Pictures(engines, safe);
         self.find(&source, &query, page, key, kept).await
+    }
+
+    /// The same page of the same search, with the next pictures in place of those `lost` (by
+    /// their addresses): the pages after it go on from there, so none is skipped or shown twice.
+    pub async fn replace_pictures(
+        &self,
+        search: &PictureSearch<'_>,
+        lost: &[String],
+    ) -> Result<Value, WebError> {
+        let key = search.key(&asked_for(search.query, search.page)?);
+        if let Some((_, found)) = self.cache.lock().get_mut(&key) {
+            found.take_back(search.page, lost);
+        }
+        self.search_images(search).await
     }
 
     /// The pictures on page `pageno` of SearXNG's answer, from these `engines`.
@@ -1781,6 +1829,29 @@ mod tests {
         let mut pictures = Found::default();
         pictures.add(vec![picture(1), picture(2), picture(1)], Vec::new());
         assert_eq!(pictures.rows.len(), 2);
+    }
+
+    #[test]
+    fn a_page_of_pictures_taken_back_is_made_again_with_the_next_ones() {
+        let address = |n: usize| format!("https://example.com/{n}.jpg");
+        let shown = |found: &Found, page| -> Vec<String> {
+            let page = found.page("q", page).unwrap();
+            let rows = page["results"].as_array().unwrap().iter();
+            rows.map(|row| row["image"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let mut found = Found::default();
+        let rows = (0..8).map(|n| json!({"image": address(n)})).collect();
+        found.add(rows, Vec::new());
+        assert!(found.turn(2) && found.turn(2));
+        // the first has a page after it: it stays as it was given out
+        found.take_back(1, &[address(0)]);
+        assert_eq!(shown(&found, 1), [address(0), address(1)]);
+        found.take_back(2, &[address(2)]);
+        assert!(found.turn(2) && found.turn(2));
+        assert_eq!(shown(&found, 1), [address(0), address(1)]);
+        assert_eq!(shown(&found, 2), [address(3), address(4)]);
+        assert_eq!(shown(&found, 3), [address(5), address(6)]);
     }
 
     #[test]

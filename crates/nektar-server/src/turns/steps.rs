@@ -270,6 +270,9 @@ pub struct ImageSearchStep {
     /// which page of its results, when not the first
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<usize>,
+    /// how many pictures the model asked for, when it named a number
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
     pub state: State,
     /// why nothing was found
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -47,14 +47,16 @@ pub(super) struct Asked<'a> {
     pub(super) engine: Option<&'a str>,
     /// which page of the results, from 1
     pub(super) page: usize,
+    /// how many pictures to find, when the call says
+    pub(super) count: Option<usize>,
 }
 
 impl<'a> Asked<'a> {
     fn from_args(args: &'a Value) -> Self {
-        // a model may write the number as text
-        let page = match &args["page"] {
+        // a model may write a number as text
+        let number = |key: &str| match &args[key] {
             Value::String(text) => text.trim().parse().ok(),
-            given => given.as_u64().and_then(|page| usize::try_from(page).ok()),
+            given => given.as_u64().and_then(|n| usize::try_from(n).ok()),
         };
         Asked {
             q: args["query"]
@@ -65,7 +67,8 @@ impl<'a> Asked<'a> {
                 .as_str()
                 .map(str::trim)
                 .filter(|name| !name.is_empty()),
-            page: page.unwrap_or(1).max(1),
+            page: number("page").unwrap_or(1).max(1),
+            count: number("count"),
         }
     }
 
@@ -167,6 +170,7 @@ async fn image_search(
         q: asked.q.to_owned(),
         engine: asked.engine.map(str::to_owned),
         page: asked.later_page(),
+        count: None,
         state: State::Run,
         err: None,
         pictures: Vec::new(),
@@ -321,7 +325,9 @@ fn step_links(page: &Page) -> Vec<PageLink> {
 /// the engine's direct answer when it gave one.
 async fn search(
     app: &Arc<App>,
-    Asked { q, engine, page }: Asked<'_>,
+    Asked {
+        q, engine, page, ..
+    }: Asked<'_>,
     step: &mut WebStep,
     sources: &mut Vec<Value>,
 ) -> Result<String, String> {

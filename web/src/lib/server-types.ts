@@ -541,7 +541,11 @@ engine?: string,
 /**
  * which page of its results, when not the first
  */
-page?: number, state: StepState, 
+page?: number, 
+/**
+ * how many pictures the model asked for, when it named a number
+ */
+count?: number, state: StepState, 
 /**
  * why nothing was found
  */

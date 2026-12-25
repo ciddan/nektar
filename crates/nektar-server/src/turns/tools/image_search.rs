@@ -17,10 +17,10 @@ use super::web::Asked;
 use crate::App;
 use crate::turns::request::DOWNLOAD_TOOL;
 use crate::turns::steps::{FoundPicture, ImageSearchStep};
-use crate::web::{MOST_IMAGE_RESULTS, SafeSearch, WebError};
+use crate::web::{MOST_IMAGE_RESULTS, PictureSearch, SafeSearch, WebError};
 
-/// How many pictures an image search returns when Settings doesn't say: "Image results".
-pub const IMAGE_RESULTS: usize = 12;
+/// The most pictures an image search returns when Settings doesn't say: "Image results".
+const IMAGE_RESULTS: usize = 12;
 
 /// How many characters of a thumbnail's hash name its picture to the model.
 pub const ID_LENGTH: usize = 8;
@@ -33,6 +33,10 @@ const THUMB_BYTES: u64 = 1 << 20;
 /// One not fetched by then is left out of the grid.
 const THUMBS_TIME: Duration = Duration::from_secs(15);
 
+/// How many times a search for a number of pictures is filled up, when thumbnails couldn't be
+/// kept: a safety bound, not a setting.
+const FILLS: usize = 3;
+
 /// How many thumbnails are fetched at once.
 const THUMB_FETCHES: usize = 4;
 
@@ -43,12 +47,12 @@ const THUMB_TYPES: [&str; 3] = ["image/jpeg", "image/png", "image/webp"];
 /// and later answers are given them all again.
 const ADDRESS_MOST: usize = 300;
 
-/// Settings' image search: how many pictures one returns, what safe search lets through, and
+/// Settings' image search: the most pictures one may return, what safe search lets through, and
 /// how many pictures the model may look at in one answer (Settings' "Pictures the model may
 /// look at", which `view_image` shares with the sandbox's pictures).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageSearching {
-    pub results: usize,
+    pub most: usize,
     pub safe: SafeSearch,
     pub views: usize,
 }
@@ -56,7 +60,7 @@ pub struct ImageSearching {
 impl Default for ImageSearching {
     fn default() -> Self {
         ImageSearching {
-            results: IMAGE_RESULTS,
+            most: IMAGE_RESULTS,
             safe: SafeSearch::Moderate,
             views: CodeLimits::VIEWS,
         }
@@ -64,6 +68,11 @@ impl Default for ImageSearching {
 }
 
 impl ImageSearching {
+    /// How many pictures a search returns that asks for `count`: the most, when it doesn't say.
+    pub fn count(self, count: Option<usize>) -> usize {
+        count.map_or(self.most, |n| n.clamp(1, self.most))
+    }
+
     /// What Settings has, each kept within its bounds; the defaults where it has none.
     pub fn from_settings(settings: &Map<String, Value>) -> Self {
         let number = |key: &str| {
@@ -73,8 +82,7 @@ impl ImageSearching {
                 .and_then(|n| usize::try_from(n).ok())
         };
         ImageSearching {
-            results: number("imageResults")
-                .map_or(IMAGE_RESULTS, |n| n.clamp(1, MOST_IMAGE_RESULTS)),
+            most: number("imageResults").map_or(IMAGE_RESULTS, |n| n.clamp(1, MOST_IMAGE_RESULTS)),
             safe: SafeSearch::from_setting(settings.get("imageSafeSearch").and_then(Value::as_str)),
             views: number("codeViews")
                 .map_or(CodeLimits::VIEWS, |n| n.clamp(1, CodeLimits::MOST_VIEWS)),
@@ -94,7 +102,12 @@ pub(super) struct Next {
 /// is told, or why there's nothing.
 pub(super) async fn search_images(
     app: &Arc<App>,
-    Asked { q, engine, page }: Asked<'_>,
+    Asked {
+        q,
+        engine,
+        page,
+        count,
+    }: Asked<'_>,
     step: &mut ImageSearchStep,
     searching: ImageSearching,
     next: Next,
@@ -102,16 +115,44 @@ pub(super) async fn search_images(
     if q.trim().is_empty() {
         return Err("empty search".into());
     }
+    let search = PictureSearch {
+        query: q,
+        n: searching.count(count),
+        safe: searching.safe,
+        engine,
+        page,
+    };
+    step.count = count.map(|_| search.n);
+    let rows = |found: &Value| found["results"].as_array().cloned().unwrap_or_default();
     let found = app
         .web
-        .search_images(q, searching.results, searching.safe, engine, page)
+        .search_images(&search)
         .await
         .map_err(|error| match error {
             WebError::BadRequest(why) | WebError::Missing(why) | WebError::Failed(why) => why,
         })?;
-    let rows: Vec<Value> = found["results"].as_array().cloned().unwrap_or_default();
-    let asked = rows.len();
-    step.pictures = keep_thumbnails(app, rows).await;
+    let until = Instant::now() + THUMBS_TIME;
+    let found = rows(&found);
+    let mut asked = found.len();
+    let mut lost = keep_thumbnails(app, found, until, &mut step.pictures).await;
+    // a number asked for is met with the next ones found, when there are more
+    for _ in 0..FILLS {
+        if count.is_none() || lost.is_empty() || Instant::now() >= until {
+            break;
+        }
+        let Ok(found) = app.web.replace_pictures(&search, &lost).await else {
+            break;
+        };
+        let mut next = rows(&found);
+        next.retain(|row| {
+            !step
+                .pictures
+                .iter()
+                .any(|p| row["image"] == p.image.as_str())
+        });
+        asked += next.len();
+        lost = keep_thumbnails(app, next, until, &mut step.pictures).await;
+    }
     if asked > 0 && step.pictures.is_empty() {
         return Err(format!(
             "{asked} {} found, and none of their thumbnails could be fetched",
@@ -121,10 +162,15 @@ pub(super) async fn search_images(
     Ok(found_text(q, page, &step.pictures, next))
 }
 
-/// Fetches and keeps the thumbnails of SearXNG's `rows`, a few at a time, within
-/// [`THUMBS_TIME`] for all: the pictures whose thumbnail was kept, in order, each once.
-async fn keep_thumbnails(app: &Arc<App>, rows: Vec<Value>) -> Vec<FoundPicture> {
-    let until = Instant::now() + THUMBS_TIME;
+/// Fetches and keeps the thumbnails of SearXNG's `rows`, a few at a time, `until` then: adds the
+/// pictures whose thumbnail was kept to `pictures`, in order, each once, and answers the
+/// addresses of the others.
+async fn keep_thumbnails(
+    app: &Arc<App>,
+    rows: Vec<Value>,
+    until: Instant,
+    pictures: &mut Vec<FoundPicture>,
+) -> Vec<String> {
     let kept: Vec<(Value, Option<String>)> = futures_util::stream::iter(rows)
         .map(|row| async move {
             let thumb = row["thumb"].as_str().unwrap_or_default().to_owned();
@@ -142,13 +188,13 @@ async fn keep_thumbnails(app: &Arc<App>, rows: Vec<Value>) -> Vec<FoundPicture> 
         .buffered(THUMB_FETCHES)
         .collect()
         .await;
-    let mut pictures: Vec<FoundPicture> = Vec::new();
+    let mut lost = Vec::new();
     for (row, hash) in kept {
-        let Some(hash) = hash else { continue };
-        if pictures.iter().any(|p| p.thumb == hash) {
-            continue;
-        }
         let text = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
+        let Some(hash) = hash.filter(|hash| pictures.iter().all(|p| p.thumb != *hash)) else {
+            lost.push(text("image"));
+            continue;
+        };
         let number = |key: &str| row[key].as_u64().and_then(|n| u32::try_from(n).ok());
         pictures.push(FoundPicture {
             id: hash[..ID_LENGTH].to_owned(),
@@ -160,7 +206,7 @@ async fn keep_thumbnails(app: &Arc<App>, rows: Vec<Value>) -> Vec<FoundPicture> 
             thumb: hash,
         });
     }
-    pictures
+    lost
 }
 
 /// "picture" or "pictures", for `n` of them.
@@ -272,17 +318,33 @@ mod tests {
         let read = |settings: Value| ImageSearching::from_settings(settings.as_object().unwrap());
         assert_eq!(read(json!({})), ImageSearching::default());
         let set = read(json!({"imageResults": 20, "imageSafeSearch": "off", "codeViews": 7}));
-        assert_eq!((set.results, set.safe, set.views), (20, SafeSearch::Off, 7));
+        assert_eq!((set.most, set.safe, set.views), (20, SafeSearch::Off, 7));
         let wild = read(json!({"imageResults": 1000, "imageSafeSearch": "none", "codeViews": 0}));
         assert_eq!(
-            (wild.results, wild.safe, wild.views),
+            (wild.most, wild.safe, wild.views),
             (MOST_IMAGE_RESULTS, SafeSearch::Moderate, 1)
         );
-        assert_eq!(read(json!({"imageResults": 0})).results, 1);
+        assert_eq!(read(json!({"imageResults": 0})).most, 1);
         assert_eq!(
             read(json!({"imageSafeSearch": "strict"})).safe,
             SafeSearch::Strict
         );
+    }
+
+    #[test]
+    fn a_search_finds_as_many_as_it_asks_for_up_to_the_setting() {
+        let count = |most, count| {
+            let searching = ImageSearching {
+                most,
+                ..ImageSearching::default()
+            };
+            searching.count(count)
+        };
+        assert_eq!(count(50, None), 50);
+        assert_eq!(count(50, Some(2)), 2);
+        assert_eq!(count(50, Some(40)), 40);
+        assert_eq!(count(50, Some(80)), 50);
+        assert_eq!(count(50, Some(0)), 1);
     }
 
     #[test]
