@@ -1385,7 +1385,7 @@ fn tidy(text: &str) -> String {
 }
 
 /// The most pictures one image search may return: Settings' "Image results" at its most.
-pub const MOST_IMAGE_RESULTS: usize = 30;
+pub const MOST_IMAGE_RESULTS: usize = 50;
 
 /// What a SearXNG search got from each engine, by name, and the engines that didn't answer,
 /// with why, for Settings' line about the last search.

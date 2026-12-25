@@ -139,7 +139,7 @@ export const PACKAGES_MB = { default: 2048, least: 1, most: 16_384 }
 export const PACKAGE_CACHE_MB = { default: 20_480, least: 512, most: 204_800 }
 /** the bounds of an image search's pictures, as the server keeps them (ImageSearching in
  * turns/tools/image_search.rs) */
-export const IMAGE_RESULTS = { default: 12, least: 1, most: 30 }
+export const IMAGE_RESULTS = { default: 12, least: 1, most: 50 }
 /** what an image search lets through: SearXNG's safe search */
 export type SafeSearch = 'off' | 'moderate' | 'strict'
 export const SAFE_SEARCH: SafeSearch[] = ['off', 'moderate', 'strict']

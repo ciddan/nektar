@@ -85,7 +85,7 @@ engines it asks, and leaves out SearXNG's `categories=images`, which would add e
 SearXNG has on, those turned off in Nektar too. Engines SearXNG doesn't load at all (`inactive` in its settings, such as
 DeviantArt or Wallhaven) need `inactive: false` in SearXNG's own `settings.yml` first.
 
-The same card sets how many pictures a search returns ("Image results", 12 by default, up to 30)
+The same card sets how many pictures a search returns ("Image results", 12 by default, up to 50)
 and safe search for image searches: Off, Moderate (the default) or Strict, sent as SearXNG's
 `safesearch`. Web searches keep SearXNG's own safe search.
 
