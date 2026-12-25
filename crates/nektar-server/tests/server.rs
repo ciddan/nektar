@@ -8269,6 +8269,75 @@ async fn a_call_cut_off_or_written_wrong_isn_t_run_and_the_model_is_told_why() {
     assert!(!sent.contains("Not run"), "{sent}");
 }
 
+/// The requests of the turn's rounds: those that end with the question or a tool's result.
+fn round_requests(nektar: &Nektar) -> Vec<Value> {
+    let mut requests = nektar.flm.requests();
+    requests.retain(|request| {
+        let last = request["messages"].as_array().and_then(|m| m.last());
+        request.get("tools").is_some()
+            && last.is_some_and(|m| m["role"] == "tool" || m["content"] == "Find it.")
+    });
+    requests
+}
+
+/// What the last tool result says in the last round.
+const LAST_CALL: &str = "That was the last tool call of this answer: answer now with what you \
+                         have, and say what is left to do.";
+
+#[tokio::test]
+async fn in_its_last_round_an_answer_is_asked_for_and_told_to_call_nothing() {
+    let nektar = nektar().await;
+    for _ in 0..60 {
+        nektar.flm.call_tool("open", json!({"url": "nowhere"}));
+    }
+    let reply = asked_with_web(&nektar, "q1", None, "r1").await;
+    assert_eq!(reply["finish"], "stop", "{reply}");
+    assert_eq!(reply["content"], "Hello there!");
+
+    let requests = round_requests(&nektar);
+    let (last, before) = requests.split_last().unwrap();
+    assert!(before.len() > 3, "{}", before.len());
+    for request in before {
+        assert_eq!(request["tool_choice"], "auto");
+        assert!(!request.to_string().contains(LAST_CALL));
+    }
+    // the tools stay in the request, which the runner's cached prompt has
+    assert_eq!(last["tool_choice"], "none");
+    assert_eq!(last["tools"], before[0]["tools"]);
+    let told = tool_answers(&nektar);
+    assert!(told.last().unwrap().ends_with(LAST_CALL), "{told:?}");
+    assert_eq!(told.iter().filter(|t| t.contains(LAST_CALL)).count(), 1);
+}
+
+#[tokio::test]
+async fn a_model_that_goes_on_calling_in_its_last_round_ends_at_the_limit() {
+    let nektar = nektar().await;
+    nektar.flm.call_regardless();
+    for _ in 0..60 {
+        nektar.flm.call_tool("open", json!({"url": "nowhere"}));
+    }
+    let reply = asked_with_web(&nektar, "q1", None, "r1").await;
+    assert_eq!(reply["finish"], "limit", "{reply}");
+    assert!(reply.get("error").is_none(), "{reply}");
+    let requests = round_requests(&nektar);
+    assert_eq!(requests.last().unwrap()["tool_choice"], "none");
+}
+
+#[tokio::test]
+async fn after_three_rounds_of_calls_it_can_t_read_the_model_is_asked_to_answer() {
+    let nektar = nektar().await;
+    for _ in 0..5 {
+        nektar.flm.cut_off_call("open", "{\"url\": \"http");
+    }
+    let reply = asked_with_web(&nektar, "q1", None, "r1").await;
+    assert_eq!(reply["finish"], "stop", "{reply}");
+    assert_eq!(steps_of(&reply, "unread").len(), 3);
+    let requests = round_requests(&nektar);
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[2]["tool_choice"], "auto");
+    assert_eq!(requests[3]["tool_choice"], "none");
+}
+
 #[tokio::test]
 async fn open_tells_a_pdf_is_a_file_for_code_to_read() {
     let dir = tempfile::tempdir().unwrap();
@@ -12428,8 +12497,8 @@ async fn a_long_tool_turn_clears_its_older_results_and_keeps_the_latest_two_roun
         "{}",
         answers[1]
     );
-    // the latest two rounds whole, and the calls all there
-    assert!(answers[5].ends_with(&"n".repeat(12_000)));
+    // the latest two rounds whole, the last of which says it is, and the calls all there
+    assert!(answers[5].ends_with(&format!("{}\n\n{LAST_CALL}", "n".repeat(12_000))));
     assert!(answers[4].ends_with(&"n".repeat(12_000)));
     let sent = last_with_tools(&nektar);
     let calls = sent["messages"]

@@ -145,6 +145,8 @@ struct Recorded {
     calls: std::collections::VecDeque<Calls>,
     /// the usage counts each prompt (see `FakeFlm::count_prompts`)
     counting: bool,
+    /// calls are made whatever the request's `tool_choice` (see `FakeFlm::call_regardless`)
+    regardless: bool,
 }
 
 impl Recorded {
@@ -174,6 +176,7 @@ impl Default for Recorded {
             delay: Duration::from_millis(50),
             calls: std::collections::VecDeque::new(),
             counting: false,
+            regardless: false,
         }
     }
 }
@@ -276,6 +279,12 @@ impl FakeFlm {
         self.queue_calls(calls, "tool_calls");
     }
 
+    /// Makes the queued calls even in a request whose `tool_choice` is "none", as a model may
+    /// whose runner doesn't hold it to that.
+    pub fn call_regardless(&self) {
+        self.shared.state.lock().unwrap().regardless = true;
+    }
+
     /// As [`FakeFlm::call_tool`], with the arguments as `written`, which needn't be JSON.
     pub fn call_tool_badly(&self, name: &str, written: &str) {
         self.queue_calls(vec![(name.to_owned(), written.to_owned())], "tool_calls");
@@ -353,9 +362,12 @@ async fn chat(
             .as_array()
             .and_then(|m| m.last())
             .map(|m| m["role"].clone());
+        let may_call = state.regardless || request["tool_choice"] != "none";
         let answers = last == Some(json!("user")) || last == Some(json!("tool"));
         let calls = match state.calls.front() {
-            Some(calls) if answers && offered(&calls.calls[0].0) => state.calls.pop_front(),
+            Some(calls) if answers && may_call && offered(&calls.calls[0].0) => {
+                state.calls.pop_front()
+            }
             _ => None,
         };
         (state.delay, calls, state.counting)

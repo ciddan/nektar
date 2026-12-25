@@ -1,0 +1,106 @@
+//! The last round of an answer that has had its rounds of tool calls: it is for answering. The
+//! tools stay in the request, as the runner's cached prompt has them, but aren't to be called,
+//! and the result of the last call says so: a model that isn't told goes on calling, and ends
+//! with no answer.
+
+use serde_json::{Value, json};
+
+/// How many rounds in a row may have no call that can be read (unread.rs) before the model is
+/// asked to answer.
+const MOST_UNREAD_ROUNDS: usize = 3;
+
+/// What the last tool result of an answer ends with.
+const TOLD: &str = "\n\nThat was the last tool call of this answer: answer now with what you \
+                    have, and say what is left to do.";
+
+/// Whether the round about to be written, number `round` from 0, is the last, for an answer with
+/// `most` rounds of calls; `unread`: the rounds just before it with no call that could be read.
+pub(super) fn is_last(round: usize, most: usize, unread: usize) -> bool {
+    round >= most || unread >= MOST_UNREAD_ROUNDS
+}
+
+/// Readies the request for a round, whose own messages begin at `start`: in the `last` the model
+/// is told to answer. A message that steers the reply gives it more rounds, so what it was told
+/// before is taken back.
+pub(super) fn set(body: &mut Value, start: usize, last: bool) {
+    if body.get("tools").is_none() {
+        return;
+    }
+    body["tool_choice"] = json!(if last { "none" } else { "auto" });
+    let Some(messages) = body["messages"].as_array_mut() else {
+        return;
+    };
+    let mut results = messages
+        .iter_mut()
+        .skip(start)
+        .rev()
+        .filter(|m| m["role"] == "tool");
+    if last {
+        if let Some(result) = results.next()
+            && let Some(told) = result["content"].as_str()
+            && !told.ends_with(TOLD)
+        {
+            result["content"] = json!(format!("{told}{TOLD}"));
+        }
+        return;
+    }
+    for result in results {
+        if let Some(before) = result["content"]
+            .as_str()
+            .and_then(|t| t.strip_suffix(TOLD))
+        {
+            result["content"] = json!(before);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::{TOLD, is_last, set};
+
+    fn request() -> Value {
+        json!({"tools": [{}], "tool_choice": "auto", "messages": [
+            {"role": "tool", "content": "an earlier answer's"},
+            {"role": "user", "content": "Find it."},
+            {"role": "tool", "content": "first"},
+            {"role": "tool", "content": "second"},
+            {"role": "user", "content": "The pictures you made."},
+        ]})
+    }
+
+    #[test]
+    fn the_last_round_comes_after_the_rounds_of_calls_or_three_that_can_t_be_read() {
+        assert!(!is_last(5, 6, 0));
+        assert!(is_last(6, 6, 0));
+        assert!(!is_last(2, 6, 2));
+        assert!(is_last(3, 6, 3));
+    }
+
+    #[test]
+    fn the_last_result_says_to_answer_until_the_reply_has_more_rounds() {
+        let before = request();
+        let mut body = request();
+        set(&mut body, 1, true);
+        // once, however often the round is readied
+        set(&mut body, 1, true);
+        assert_eq!(body["tool_choice"], "none");
+        assert_eq!(body["messages"][3]["content"], format!("second{TOLD}"));
+        assert_eq!(body["messages"][2]["content"], "first");
+        set(&mut body, 1, false);
+        assert_eq!(body, before);
+    }
+
+    #[test]
+    fn only_the_turn_s_own_results_are_told() {
+        let mut body = request();
+        set(&mut body, 4, true);
+        assert_eq!(body["tool_choice"], "none");
+        assert_eq!(body["messages"], request()["messages"]);
+        // a request without tools has nothing to choose
+        let mut plain = json!({"messages": []});
+        set(&mut plain, 0, true);
+        assert_eq!(plain, json!({"messages": []}));
+    }
+}

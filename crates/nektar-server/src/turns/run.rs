@@ -20,6 +20,7 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use super::answer::{Answer, Said, Stop, Stopped};
 use super::context::{COMPACT_AT, cut_for, tokens_used};
+use super::last_round;
 use super::reply::Reply;
 use super::request::{
     InPaths, Sizes, api_messages, branch_pictures, sent_again, sent_from, system_split,
@@ -629,6 +630,8 @@ enum Ended {
     Done,
     /// the next round wouldn't fit in the context, and no room could be made for it
     Full,
+    /// the model went on calling tools in the round it was asked to answer in
+    Limit,
 }
 
 /// A round that called tools, as the model wrote it, so that the runner's cached prefix still
@@ -653,8 +656,9 @@ fn round_written(last: &Round, live: &[Call], round: usize) -> Value {
 }
 
 /// Streams the reply round by round: after a round that calls tools, the calls are answered and
-/// the model is asked again, until it calls none or has had its rounds. Before each round, room
-/// is made for it in the context; when none can be, the rounds end there.
+/// the model is asked again, until it calls none or has had its rounds: in the last it is asked
+/// to answer (last_round.rs). Before each round, room is made for it in the context; when none
+/// can be, the rounds end there.
 async fn write_rounds(
     app: &Arc<App>,
     request: &mut Request,
@@ -669,6 +673,8 @@ async fn write_rounds(
     // the model and the tools give way to a message sent now
     let mut now = stop.or_steered();
     let mut steers = Steers::default();
+    // the rounds just before this one with no call that could be read
+    let mut unread = 0;
     for round in 0.. {
         if !make_room(app, request, reply, room, stop).await? {
             return Ok(Ended::Full);
@@ -676,19 +682,12 @@ async fn write_rounds(
         if matches!(now.asked(), Some(Stopped::ToSteer))
             && steers.take(app, request, reply, room, written).await
         {
+            unread = 0;
             continue;
         }
-        // what the round may write: the chat request holds the thinking to it (reasoning.rs)
-        if let Some(size) = room.size {
-            let left = size.saturating_sub(room.measure.of(&request.body));
-            let reserve = answer_reserve(left, room.max_tokens);
-            let round_room = reasoning::Room {
-                room: left,
-                reserve,
-            };
-            request.body["reasoning_room"] = json!(round_room);
-            room.last = Some(round_room);
-        }
+        let last_round = last_round::is_last(round, request.tools.max_rounds(), unread);
+        last_round::set(&mut request.body, request.start, last_round);
+        say_room(&mut request.body, room);
         if round > 0 && !reply.reasoning().is_empty() && !reply.reasoning().ends_with("\n\n") {
             reply.add_reasoning("\n\n");
         }
@@ -710,6 +709,7 @@ async fn write_rounds(
                 written.last = said;
                 if steers.take(app, request, reply, room, written).await {
                     reply.phase(Phase::Reading);
+                    unread = 0;
                     continue;
                 }
                 // taken out of the queue as it was sent: only the stop is left of it
@@ -731,9 +731,11 @@ async fn write_rounds(
             .filter(|c| !c.name.is_empty())
             .cloned()
             .collect();
-        let tools = &request.tools;
-        if !(tools.any() && !live.is_empty()) || round >= tools.max_rounds() {
+        if live.is_empty() || !request.tools.any() {
             break;
+        }
+        if last_round {
+            return Ok(Ended::Limit);
         }
         let said = round_written(last, &live, round);
         push_message(&mut request.body, said);
@@ -742,15 +744,38 @@ async fn write_rounds(
             round,
             cut_off: last.finish.as_deref() == Some("length"),
         };
-        steers.skipped += answer_calls(app, request, reply, room, called, &mut now).await?;
+        let answered = answer_calls(app, request, reply, room, called, &mut now).await?;
+        steers.skipped += answered.left_out;
+        unread = if answered.unread == live.len() {
+            unread + 1
+        } else {
+            0
+        };
         reply.end_round();
         if !reply.content().is_empty() && !reply.content().ends_with('\n') {
             reply.add_content("\n\n");
         }
-        steers.take(app, request, reply, room, written).await;
+        if steers.take(app, request, reply, room, written).await {
+            unread = 0;
+        }
         reply.phase(Phase::Reading);
     }
     Ok(Ended::Done)
+}
+
+/// Says in the request what its round may write: the chat request holds the thinking to it
+/// (reasoning.rs).
+fn say_room(body: &mut Value, room: &mut Room<'_>) {
+    let Some(size) = room.size else {
+        return;
+    };
+    let left = size.saturating_sub(room.measure.of(body));
+    let round_room = reasoning::Room {
+        room: left,
+        reserve: answer_reserve(left, room.max_tokens),
+    };
+    body["reasoning_room"] = json!(round_room);
+    room.last = Some(round_room);
 }
 
 /// The tool calls of a round.
@@ -761,10 +786,19 @@ struct Called<'a> {
     cut_off: bool,
 }
 
+/// How a round's calls were answered.
+#[derive(Default)]
+struct Answered {
+    /// how many were left out, for a message that steers the reply
+    left_out: usize,
+    /// how many couldn't be read
+    unread: usize,
+}
+
 /// Answers a round's calls, each with a result after the round in the request. Before each, a
 /// message that steers the reply is looked for: it is read before any more is done, so the rest
 /// are left out. So are those after a call that a message sent now cut short. A call that can't
-/// be read is answered with why, and not run (unread.rs). Answers how many were left out.
+/// be read is answered with why, and not run (unread.rs).
 async fn answer_calls(
     app: &Arc<App>,
     request: &mut Request,
@@ -772,7 +806,7 @@ async fn answer_calls(
     room: &mut Room<'_>,
     called: Called<'_>,
     stop: &mut Stop,
-) -> Result<usize, Stopped> {
+) -> Result<Answered, Stopped> {
     let Called {
         live,
         round,
@@ -780,17 +814,18 @@ async fn answer_calls(
     } = called;
     let (body, tools) = (&mut request.body, &mut request.tools);
     room.rounds.begin();
-    let mut left_out = 0;
+    let mut answered = Answered::default();
     let mut run: Vec<Call> = Vec::new();
     let mut cut_short = false;
     for (i, call) in live.iter().enumerate() {
-        let skipped = cut_short || left_out > 0 || steer::waits(app, reply).await;
+        let skipped = cut_short || answered.left_out > 0 || steer::waits(app, reply).await;
         let unread = unread::unread(call, cut_off && i + 1 == live.len());
         let ran = !skipped && unread.is_none();
         let result = if skipped {
-            left_out += 1;
+            answered.left_out += 1;
             steer::NOT_RUN.to_owned()
         } else if let Some(why) = unread {
+            answered.unread += 1;
             refused_call(call, &why, reply)
         } else {
             run.push(call.clone());
@@ -799,7 +834,7 @@ async fn answer_calls(
                     cut_short = true;
                     steer::interrupted(&call.name)
                 }
-                answered => answered?,
+                result => result?,
             }
         };
         let id = call_id(call, round, i);
@@ -814,7 +849,7 @@ async fn answer_calls(
         let at = push_message(body, shown) - request.start;
         room.rounds.pictures(at);
     }
-    Ok(left_out)
+    Ok(answered)
 }
 
 /// Answers a call that can't be read, in a span as a call that ran has.
@@ -871,6 +906,8 @@ async fn finish(
         Ok(Ended::Done) => written.last.finish.clone(),
         // the page says what to do: summarize, or start a new chat
         Ok(Ended::Full) => Some("full".into()),
+        // calls that weren't run: what is left to do is still to be done
+        Ok(Ended::Limit) => Some("limit".into()),
         Err(Stopped::ByUser | Stopped::ToSteer) => Some("aborted".into()),
         Err(Stopped::Failed(why)) => {
             let error = json!(format!("Error: {why}"));

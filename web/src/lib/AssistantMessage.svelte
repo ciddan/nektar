@@ -228,6 +228,11 @@
     <p class="muted" style="font-size:13.5px;margin:0">
       The context is full. Summarize the earlier messages (Summarize now) and continue, or start a new chat.
     </p>
+  {:else if msg.finish === 'limit'}
+    <!-- it went on calling tools in the round it was asked to answer in -->
+    <p class="muted" style="font-size:13.5px;margin:0">
+      The answer used all its tool calls before it was done. Ask it to go on for more.
+    </p>
   {:else if msg.finish === 'aborted'}
     <p class="muted" style="font-size:13.5px;margin:0">Stopped.</p>
   {:else if msg.finish === 'incomplete'}

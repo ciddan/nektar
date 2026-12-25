@@ -24,6 +24,7 @@ mod answer;
 pub(crate) mod context;
 mod events;
 pub mod jobs;
+mod last_round;
 pub mod queue;
 mod reply;
 pub mod request;
