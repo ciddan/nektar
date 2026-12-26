@@ -14,6 +14,9 @@ import type {
   ReasoningCaps,
   RemoteSettings,
   RemoteStatus,
+  RunPodAccount,
+  RunPodSettings,
+  RunPodStatus,
   Runner,
   SandboxStatus,
   ServeSettings,
@@ -35,6 +38,9 @@ export type {
   ModelPull,
   RemoteSettings,
   RemoteStatus,
+  RunPodAccount,
+  RunPodSettings,
+  RunPodStatus,
   Runner,
   SandboxStatus,
   ServeSettings,
@@ -431,6 +437,15 @@ export const telemetryStatus = () => getJson<TelemetryStatus>('/telemetry')
 /** Saves the settings; `key` left out keeps the saved key, null or '' takes it away. */
 export const saveRemoteSettings = (settings: RemoteSettings & { key?: string | null }) =>
   postJson<RemoteStatus>('/remote/settings', settings)
+
+export const runpodStatus = () => getJson<RunPodStatus>('/runpod')
+
+/** What RunPod says of the account, asked of it now. */
+export const runpodAccount = () => getJson<RunPodAccount>('/runpod/account')
+
+/** Saves the settings; `key` left out keeps the saved key, null or '' takes it away. */
+export const saveRunPodSettings = (settings: RunPodSettings & { key?: string | null }) =>
+  postJson<RunPodStatus>('/runpod/settings', settings)
 
 export const profile = async () => (await getJson<{ turns: Turn[] }>('/profile')).turns
 

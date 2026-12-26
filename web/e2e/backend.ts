@@ -187,8 +187,39 @@ export async function startFakeOpenAi(): Promise<Backend> {
   }
 }
 
+/** The stand-in RunPod, on a free port; its key is `FAKE_RUNPOD_KEY`. */
+export async function startFakeRunPod(): Promise<Backend> {
+  const command = join(REPO, 'target', 'debug', 'fake-runpod')
+  const runpod = spawn(command, ['--port', '0'], { stdio: ['ignore', 'pipe', 'pipe'] })
+  let output = ''
+  const url = await new Promise<string>((found, reject) => {
+    const timer = setTimeout(() => reject(new Error(`no fake runpod:\n${output}`)), READY_WITHIN_MS)
+    runpod.stdout?.on('data', (piece) => {
+      output += piece
+      const announced = /fake runpod on (http:\/\/\S+)/.exec(output)?.[1]
+      if (announced) {
+        clearTimeout(timer)
+        found(announced)
+      }
+    })
+    runpod.stderr?.on('data', (piece) => (output += piece))
+  })
+  return {
+    url,
+    stop: () =>
+      new Promise((done) => {
+        if (runpod.exitCode !== null) return done()
+        runpod.once('exit', () => done())
+        runpod.kill()
+      }),
+  }
+}
+
 /** The key the stand-in OpenAI-compatible API takes. */
 export const FAKE_OPENAI_KEY = 'sk-fake-key'
+/** the stand-in RunPod's key and template (crates/fake-flm/src/runpod.rs) */
+export const FAKE_RUNPOD_KEY = 'rpa_fake_key'
+export const FAKE_RUNPOD_TEMPLATE = 'fake1template'
 
 /** The stand-in Hugging Face, serving the repositories in `root`, on a free port. With
  * `breakAfter`, each file's first transfer stops after that many bytes, and Nektar tries again a
@@ -261,6 +292,7 @@ export async function startBackend(
     registryCa = '',
     builtinSkills = false,
     podman = false,
+    runpodUrl = '',
   } = {},
 ): Promise<Backend> {
   const { modelList, modelsDir } = writeCatalog(dir)
@@ -277,6 +309,8 @@ export async function startBackend(
   )
   // never the real Hugging Face: port 9 answers nothing
   env.NEKTAR_HF_URL = hfUrl || 'http://127.0.0.1:9'
+  // nor the real RunPod, where a pod costs money
+  env.NEKTAR_RUNPOD_URL = runpodUrl || 'http://127.0.0.1:9/v2'
   // nor the real DuckDuckGo: the stand-in FLM answers with its bot check
   env.NEKTAR_DUCKDUCKGO = flmUrl + '/duckduckgo'
   // nor the machine's own Podman: the stand-in, or none

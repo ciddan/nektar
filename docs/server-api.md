@@ -3,7 +3,7 @@
 The Rust server adapts FastFlowLM's OpenAI API for the page.
 
 - A route "for the page only" (`/web/`, `/sandbox`, `/flm/`, `/models/sampling`, `/remote`,
-  `/llama/`, `/store/`, `/turns`, `/jobs`, `/queue`) answers a caller on this machine, under the
+  `/runpod`, `/llama/`, `/store/`, `/turns`, `/jobs`, `/queue`) answers a caller on this machine, under the
   page's own name and, when it sends one, the page's `Origin`, and only with the page's
   `X-Nektar-UI: 1` header, on every method: a `GET` or `HEAD` too. Another site can make a
   browser send a `GET` without asking (an `<img src>`), and though it can't read the answer,
@@ -84,6 +84,10 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   [Speech](speech.md).
 - `/remote` and `/remote/settings` are the Remote API card's, for the page only: the settings,
   whether there is a key (never the key), and whether the API answers.
+- `/runpod`, `/runpod/account` and `/runpod/settings` are the RunPod card's, for the page only: the
+  settings and whether there is a key (never the key), and, asked of RunPod each time, the balance,
+  the template with what it lacks, and the GPUs to rent. None of them rents anything. See
+  [Training LoRAs on RunPod](training.md).
 - `GET /store/attachments/{hash}/download?name=...` is a stored file for the browser to save under
   that name, a picture too, sent as it is read from the disk. `GET
   /store/conversations/{id}/export?as=markdown|json` is a conversation's shown branch as one

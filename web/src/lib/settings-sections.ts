@@ -12,6 +12,7 @@ import { isRemote } from './mascot/palette'
 import { levelName } from './reasoning'
 import { remoteApi, remoteText } from './remote-api.svelte'
 import { serveStateText } from './runners'
+import { runpod, runpodReady, runpodText } from './runpod.svelte'
 import { sandbox, sandboxState } from './sandbox.svelte'
 import type { ServeState } from './server-types'
 import { settings, spokenTime } from './settings.svelte'
@@ -228,6 +229,23 @@ function comfyui(): Section | null {
   }
 }
 
+function runpodSection(): Section | null {
+  const status = runpod.status
+  if (!status) return null
+  let health: Health = runpodReady() ? 'ok' : 'off'
+  if (status.error || runpod.account?.problems.length) health = 'problem'
+  return {
+    id: 'runpod',
+    group: 'Pictures',
+    title: 'RunPod',
+    health,
+    text: runpodText(),
+    detail: status.has_key
+      ? `Asks before a pod costs more than $${nf(status.settings.cap_usd)}`
+      : 'Rents a GPU to train LoRAs on',
+  }
+}
+
 function apps(): Section | null {
   const list = clientApps.list
   if (!list) return null
@@ -274,6 +292,7 @@ export function settingsSections(): Section[] {
     llama(),
     speech(),
     comfyui(),
+    runpodSection(),
     apps(),
     telemetrySection(),
   ].filter((section) => section !== null)

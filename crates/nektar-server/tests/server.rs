@@ -11,7 +11,8 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use fake_flm::{
-    FakeFlm, FakeHf, FakeLlama, FakeOpenAi, Fault, HF_COMMIT, OPENAI_KEY, prompt_count,
+    FakeFlm, FakeHf, FakeLlama, FakeOpenAi, FakeRunPod, Fault, HF_COMMIT, OPENAI_KEY, RUNPOD_KEY,
+    RUNPOD_TEMPLATE, prompt_count,
 };
 use nektar_server::{Config, FlmPaths, Running};
 use serde_json::{Value, json};
@@ -86,6 +87,8 @@ struct Options {
     /// an OpenAI-compatible API elsewhere, and its key, as the environment gives them
     remote_url: Option<String>,
     remote_key: Option<String>,
+    /// RunPod; by default an address where nothing answers
+    runpod_url: Option<String>,
     /// NVIDIA's NVML library; by default none
     nvml: Option<String>,
     /// names besides this machine's own that nektar answers to
@@ -164,6 +167,9 @@ async fn nektar_with(options: Options) -> Nektar {
         hf_token: None,
         remote_url: options.remote_url,
         remote_key: options.remote_key,
+        runpod_url: options
+            .runpod_url
+            .unwrap_or_else(|| "http://127.0.0.1:9/v2".to_owned()),
         data_dir: dir.path().join("data"),
         podman: options.podman,
         git_ca: options.git_ca,
@@ -988,6 +994,8 @@ async fn every_page_only_route_is_closed_to_others() {
         "/flm/serve",
         "/models/sampling",
         "/remote",
+        "/runpod",
+        "/runpod/account",
         "/llama/serve",
         "/llama/models",
         "/llama/files",
@@ -1014,6 +1022,7 @@ async fn every_page_only_route_is_closed_to_others() {
         "/flm/serve/settings",
         "/flm/serve/restart",
         "/remote/settings",
+        "/runpod/settings",
         "/llama/serve/settings",
         "/llama/serve/restart",
         "/llama/models/add",
@@ -10379,6 +10388,148 @@ async fn the_remote_settings_are_only_for_the_page() {
     let change = [("X-Nektar-UI", "1"), ("Content-Type", "application/json")];
     let reply = call(&nektar, "POST", "/remote/settings", Some(bad), &change).await;
     assert_eq!(reply.status, 400);
+}
+
+// ------------------------------------------------------------------ RunPod
+
+/// What the page sends with a change.
+const CHANGE: [(&str, &str); 2] = [("X-Nektar-UI", "1"), ("Content-Type", "application/json")];
+
+async fn nektar_with_runpod() -> (Nektar, FakeRunPod) {
+    let runpod = FakeRunPod::start(0).await.unwrap();
+    let options = Options {
+        runpod_url: Some(runpod.url()),
+        ..Options::default()
+    };
+    (nektar_with(options).await, runpod)
+}
+
+#[tokio::test]
+async fn runpod_is_set_up_from_the_page_and_its_key_kept_apart() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (nektar, runpod) = nektar_with_runpod().await;
+    let before = call(&nektar, "GET", "/runpod", None, &PAGE).await.json();
+    assert_eq!(before["has_key"], false);
+    assert_eq!(before["settings"]["disk_gb"], 80);
+    assert_eq!(before["settings"]["cap_usd"], 50);
+    assert_eq!(before["settings"]["idle_minutes"], 10);
+    assert_eq!(before["settings"]["gpus"].as_array().unwrap().len(), 2);
+    // without a key, RunPod isn't asked
+    let account = call(&nektar, "GET", "/runpod/account", None, &PAGE).await;
+    assert_eq!(account.json()["problems"], json!([]));
+    assert_eq!(runpod.requests(), Vec::<String>::new());
+
+    let settings = json!({"template": RUNPOD_TEMPLATE, "gpus": ["NVIDIA GeForce RTX 5090"],
+                          "disk_gb": 80, "cap_usd": 20, "idle_minutes": 10, "key": RUNPOD_KEY});
+    let saved = call(&nektar, "POST", "/runpod/settings", Some(settings), &CHANGE).await;
+    assert_eq!(saved.status, 200, "{}", saved.text());
+    assert_eq!(saved.json()["has_key"], true);
+    assert_eq!(saved.json()["settings"]["cap_usd"], 20);
+    assert!(
+        !saved.text().contains(RUNPOD_KEY),
+        "the key never goes back to the page"
+    );
+
+    // what is the default isn't written, and the key is in a file of its own
+    let config = fs::read_to_string(nektar.dir.path().join("config.toml")).unwrap();
+    assert!(config.contains("[runpod]") && config.contains("cap_usd = 20"));
+    assert!(!config.contains("disk_gb") && !config.contains(RUNPOD_KEY));
+    let key_file = nektar.dir.path().join("runpod-api-key");
+    assert_eq!(fs::read_to_string(&key_file).unwrap().trim(), RUNPOD_KEY);
+    assert_eq!(
+        fs::metadata(&key_file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    let account = call(&nektar, "GET", "/runpod/account", None, &PAGE).await;
+    assert!(!account.text().contains("RUNPOD_SECRET"), "no variables");
+    let account = account.json();
+    assert_eq!(account["problems"], json!([]));
+    assert_eq!(account["balance"], 42.18);
+    assert_eq!(account["template"]["image"], "ostris/aitoolkit:0.14.8");
+    assert_eq!(account["template"]["volume_gb"], 20);
+    // the Secure Cloud's NVIDIA cards only, the cheapest first
+    let gpus: Vec<(&str, f64, &str)> = account["gpus"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|gpu| {
+            (
+                gpu["name"].as_str().unwrap(),
+                gpu["price"].as_f64().unwrap(),
+                gpu["stock"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        gpus,
+        [
+            ("RTX 5090", 1.39, "none"),
+            ("RTX PRO 6000", 2.69, "low"),
+            ("RTX PRO 6000 WK", 2.79, "high"),
+        ]
+    );
+
+    // saved again without a key, it keeps the one there is; with null, it goes
+    let again = json!({"template": RUNPOD_TEMPLATE});
+    let status = call(&nektar, "POST", "/runpod/settings", Some(again), &CHANGE).await;
+    assert_eq!(status.json()["has_key"], true);
+    let without = json!({"key": null});
+    let status = call(&nektar, "POST", "/runpod/settings", Some(without), &CHANGE).await;
+    assert_eq!(status.json()["has_key"], false);
+    assert!(!key_file.exists());
+}
+
+#[tokio::test]
+async fn a_runpod_key_without_a_permission_still_gets_the_rest() {
+    let (nektar, runpod) = nektar_with_runpod().await;
+    let settings = json!({"template": RUNPOD_TEMPLATE, "key": RUNPOD_KEY});
+    call(&nektar, "POST", "/runpod/settings", Some(settings), &CHANGE).await;
+    runpod.refuse("/templates/");
+    let account = call(&nektar, "GET", "/runpod/account", None, &PAGE).await;
+    let account = account.json();
+    assert_eq!(
+        account["problems"],
+        json!(["The API key lacks a permission RunPod wants for this: templates:read."])
+    );
+    assert_eq!(account["template"], Value::Null);
+    assert_eq!(account["balance"], 42.18);
+
+    // a wrong key is refused for each, and told once
+    let settings = json!({"template": RUNPOD_TEMPLATE, "key": "rpa_wrong"});
+    call(&nektar, "POST", "/runpod/settings", Some(settings), &CHANGE).await;
+    let account = call(&nektar, "GET", "/runpod/account", None, &PAGE).await;
+    assert_eq!(
+        account.json()["problems"],
+        json!(["RunPod refused the API key."])
+    );
+}
+
+#[tokio::test]
+async fn runpod_settings_that_make_no_sense_are_refused_and_nothing_is_saved() {
+    let (nektar, _runpod) = nektar_with_runpod().await;
+    for (bad, why) in [
+        (json!({"template": "../pods"}), "not a template's id"),
+        (json!({"cap_usd": 0}), "The cap"),
+        (json!({"disk_gb": 10}), "The disk"),
+        (json!({"idle_minutes": 100_000}), "The idle minutes"),
+        (json!({"key": "two words"}), "one word"),
+        (json!({"key": 5}), "one word"),
+    ] {
+        let reply = call(
+            &nektar,
+            "POST",
+            "/runpod/settings",
+            Some(bad.clone()),
+            &CHANGE,
+        )
+        .await;
+        assert_eq!(reply.status, 400, "{bad}");
+        assert!(reply.text().contains(why), "{bad}: {}", reply.text());
+    }
+    assert!(!nektar.dir.path().join("config.toml").exists());
+    assert!(!nektar.dir.path().join("runpod-api-key").exists());
 }
 
 // ------------------------------------------------------------------ turns run by the server

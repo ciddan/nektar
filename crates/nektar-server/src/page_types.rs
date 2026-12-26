@@ -20,7 +20,7 @@ use crate::flm::Scheduler;
 use crate::routes::{Answering, Health, SystemUse};
 use crate::runner::Runner;
 use crate::serve_settings::{
-    KokoroSettings, LlamaSettings, RemoteSettings, ServeSettings, TelemetrySettings,
+    KokoroSettings, LlamaSettings, RemoteSettings, RunPodSettings, ServeSettings, TelemetrySettings,
 };
 use crate::store::{
     BinnedChat, FileChat, FileCounts, FileFilter, FileOrigin, FilesPage, KeptFile, Role,
@@ -34,7 +34,7 @@ use crate::turns::steps::{
 };
 use crate::turns::{End, Kind, Phase, TurnEvent};
 use crate::{
-    disk_use, flm_serve, hf, kokoro_serve, llama_serve, pulls, reasoning, remote, sandbox,
+    disk_use, flm_serve, hf, kokoro_serve, llama_serve, pulls, reasoning, remote, runpod, sandbox,
     telemetry,
 };
 
@@ -103,6 +103,12 @@ fn declarations() -> String {
         declaration::<kokoro_serve::Status>(config),
         declaration::<RemoteSettings>(config),
         declaration::<remote::Status>(config),
+        declaration::<RunPodSettings>(config),
+        declaration::<runpod::Status>(config),
+        declaration::<runpod::client::Stock>(config),
+        declaration::<runpod::client::Gpu>(config),
+        declaration::<runpod::Template>(config),
+        declaration::<runpod::Account>(config),
         declaration::<TelemetrySettings>(config),
         declaration::<telemetry::Status>(config),
         declaration::<sandbox::Status>(config),

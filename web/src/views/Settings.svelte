@@ -22,6 +22,8 @@
   import { loadRemote } from '../lib/remote-api.svelte'
   import { closeSection, openSection, route } from '../lib/router.svelte'
   import { runnerInfo } from '../lib/runners'
+  import RunPodCard from '../lib/RunPodCard.svelte'
+  import { loadRunPod } from '../lib/runpod.svelte'
   import { loadSampling } from '../lib/sampling.svelte'
   import SandboxCard from '../lib/SandboxCard.svelte'
   import { buildIfWanted, loadSandbox, stopFollowing } from '../lib/sandbox.svelte'
@@ -63,6 +65,7 @@
     void loadLlamaServe()
     void loadKokoroServe()
     void loadRemote()
+    void loadRunPod()
     void loadSampling()
     void loadWebProviders()
     void loadApps()
@@ -162,6 +165,8 @@
         <KokoroServeCard />
       {:else if open.id === 'comfyui'}
         <ComfyCard />
+      {:else if open.id === 'runpod'}
+        <RunPodCard />
       {:else if open.id === 'apps'}
         <AppsCard />
       {:else if open.id === 'telemetry'}

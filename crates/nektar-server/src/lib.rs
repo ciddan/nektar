@@ -54,6 +54,7 @@ mod repos;
 mod responses;
 mod routes;
 mod runner;
+mod runpod;
 mod sampling;
 mod sandbox;
 mod scratch;
@@ -154,6 +155,8 @@ pub struct Config {
     pub remote_url: Option<String>,
     /// its key, in place of the one beside the config file
     pub remote_key: Option<String>,
+    /// RunPod's API, which rents GPUs, or a stand-in
+    pub runpod_url: String,
     /// Nektar's data: the page's database and its pictures, and llama.cpp's models unless
     /// `llama_store` names another folder
     pub data_dir: PathBuf,
@@ -217,6 +220,7 @@ impl Config {
     ///   `HF_TOKEN`, an access token for gated and private repositories
     /// - `NEKTAR_REMOTE_URL` and `NEKTAR_REMOTE_KEY`, an OpenAI-compatible API elsewhere and its
     ///   key, in place of those the config file and Settings name
+    /// - `NEKTAR_RUNPOD_URL`, RunPod's API (`https://api.runpod.io/v2`), for the tests
     /// - `NEKTAR_PODMAN`, the podman command the sandbox runs in (`podman` on PATH; empty: none)
     /// - `NEKTAR_GIT_CA`, a CA certificate the clones from the user's own git hosts trust (none);
     ///   Settings' "Repository a clone may be" sets how large a clone may be, and "Packages a chat
@@ -314,6 +318,7 @@ impl Config {
             hf_token: var("HF_TOKEN"),
             remote_url: var("NEKTAR_REMOTE_URL"),
             remote_key: var("NEKTAR_REMOTE_KEY"),
+            runpod_url: var("NEKTAR_RUNPOD_URL").unwrap_or_else(|| runpod::RUNPOD.to_owned()),
             data_dir,
             // empty: none
             podman: match std::env::var("NEKTAR_PODMAN") {

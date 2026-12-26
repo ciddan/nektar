@@ -1024,6 +1024,101 @@ name?: string,
 models?: Array<string>, };
 
 /**
+ * How nektar rents GPUs from RunPod to train LoRAs. Always from its Secure Cloud, which is
+ * therefore not a setting.
+ */
+export type RunPodSettings = { 
+/**
+ * the id of the user's pod template, which runs AI Toolkit; none: not chosen yet
+ */
+template: string | null, 
+/**
+ * the GPUs to rent, by RunPod's ids, the first one tried first
+ */
+gpus: Array<string>, 
+/**
+ * the pod's own disk, for the models, in GB
+ */
+disk_gb: number, 
+/**
+ * what a pod may cost before nektar asks, in whole dollars
+ */
+cap_usd: number, 
+/**
+ * a pod with nothing to train ends after this many minutes
+ */
+idle_minutes: number, };
+
+/**
+ * The settings as saved, for Settings.
+ */
+export type RunPodStatus = { settings: RunPodSettings, 
+/**
+ * a key is saved
+ */
+has_key: boolean, 
+/**
+ * nektar has a config file to save the settings in
+ */
+can_save: boolean, 
+/**
+ * why the settings can't be read
+ */
+error: string | null, };
+
+/**
+ * How many of a GPU there are to rent now.
+ */
+export type RunPodStock = "high" | "medium" | "low" | "none" | "unknown";
+
+/**
+ * A GPU to rent in the Secure Cloud.
+ */
+export type RunPodGpu = { 
+/**
+ * RunPod's id, which the settings name it by: `NVIDIA GeForce RTX 5090`
+ */
+id: string, 
+/**
+ * its short name: `RTX 5090`
+ */
+name: string, memory_gb: number, 
+/**
+ * dollars an hour
+ */
+price: number, stock: RunPodStock, };
+
+/**
+ * The user's template, without the values of its variables.
+ */
+export type RunPodTemplate = { name: string, image: string, 
+/**
+ * the size of its volume disk, which outlives a stop, in GB
+ */
+volume_gb: number | null, };
+
+/**
+ * What RunPod says of the account, for Settings. Each part is there, or its problem is.
+ */
+export type RunPodAccount = { 
+/**
+ * the account's money, in dollars
+ */
+balance: number | null, 
+/**
+ * the template the settings name
+ */
+template: RunPodTemplate | null, 
+/**
+ * the GPUs there are to rent, the cheapest first
+ */
+gpus: Array<RunPodGpu> | null, 
+/**
+ * why something couldn't be read, or what stands in the way
+ */
+problems: Array<string>, };
+
+/**
  * Where telemetry goes, and how much of it waits: `[telemetry]`, read at start.
  */
 export type TelemetrySettings = { 

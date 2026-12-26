@@ -7,6 +7,7 @@ import {
   startFakeHf,
   startFakeLlama,
   startFakeOpenAi,
+  startFakeRunPod,
   startRegistry,
 } from './backend'
 import { FakeFlm } from './fake-flm'
@@ -51,6 +52,8 @@ interface Fixtures {
   /** the backend has the stand-in Podman, so the model can run code, as it can by default
    * where Podman is installed; without it, a test's requests are those it makes */
   podman: boolean
+  /** the app with the stand-in RunPod behind it */
+  appWithRunPod: string
   /** the stand-in OpenAI-compatible API's address, for Settings to set up */
   remoteApi: string
 }
@@ -98,6 +101,16 @@ export const test = base.extend<Fixtures>({
     const backend = await startBackend(flm.url, testInfo.outputPath('backend'), { searx: true })
     await use(backend.url)
     await backend.stop()
+  },
+
+  appWithRunPod: async ({ flm }, use, testInfo) => {
+    const runpod = await startFakeRunPod()
+    const backend = await startBackend(flm.url, testInfo.outputPath('backend'), {
+      runpodUrl: runpod.url,
+    })
+    await use(backend.url)
+    await backend.stop()
+    await runpod.stop()
   },
 
   appWithBuiltinSkills: async ({ flm }, use, testInfo) => {

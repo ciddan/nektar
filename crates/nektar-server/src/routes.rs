@@ -94,6 +94,9 @@ fn page_only(app: Arc<App>) -> Router<Arc<App>> {
         )
         .route("/remote", get(crate::remote::status))
         .route("/remote/settings", post(crate::remote::save))
+        .route("/runpod", get(crate::runpod::status))
+        .route("/runpod/account", get(crate::runpod::account))
+        .route("/runpod/settings", post(crate::runpod::save))
         .route("/kokoro/serve", get(crate::speech::serve_status))
         .route(
             "/kokoro/serve/settings",

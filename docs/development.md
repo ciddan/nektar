@@ -76,6 +76,14 @@ does.
 cargo run -p fake-flm --bin fake-openai -- --port 18090
 ```
 
+And a stand-in RunPod, `fake-runpod`, at `http://127.0.0.1:PORT/v2` with the key `rpa_fake_key` and
+the template `fake1template`: a balance, the template and a few GPUs. Point Nektar at it with
+`NEKTAR_RUNPOD_URL`. No test may reach the real one, where a pod costs money.
+
+```bash
+cargo run -p fake-flm --bin fake-runpod -- --port 18100
+```
+
 And a stand-in git host, `crates/nektar-server/tests/git-server` (Python), serving the bare
 repositories in a folder over https on 127.0.0.1 with `git http-backend`, for the sandbox's
 clones. It makes a certificate for itself the first time, and prints its port; point Nektar's

@@ -27,6 +27,14 @@
 //! context = 131072                   # the context of a model its list says nothing of
 //! pictures = true                    # whether such a model reads pictures
 //!
+//! [runpod]
+//! template = "abc123"                # the user's pod template, which runs AI Toolkit
+//! gpus = ["NVIDIA RTX PRO 6000 Blackwell Server Edition"]  # RunPod's ids, the first one tried
+//!                                    # first; absent: both RTX PRO 6000s
+//! disk_gb = 80                       # the pod's own disk, for the models
+//! cap_usd = 50                       # what a pod may cost before nektar asks
+//! idle_minutes = 10                  # a pod with nothing to train ends after this long
+//!
 //! [kokoro_server]
 //! start = true                       # start Kokoro with nektar
 //! command = "koko openai --ip 127.0.0.1 --port {port}"  # its command line; {port} and
@@ -54,7 +62,7 @@
 //! a change takes a restart.
 //!
 //! The remote API's key isn't in the file, which is easily shared, but in `remote-api-key`
-//! beside it, which only its owner can read.
+//! beside it, which only its owner can read; RunPod's is in `runpod-api-key`, the same way.
 //!
 //! Saving rewrites only the one table, so the file's other tables and comments stay.
 //!
@@ -106,6 +114,19 @@ const REMOTE_TABLE: &str = "remote_api";
 const REMOTE_KEYS: [&str; 5] = ["url", "name", "models", "context", "pictures"];
 /// The remote API's key file, beside the config file.
 const REMOTE_KEY_FILE: &str = "remote-api-key";
+const RUNPOD_TABLE: &str = "runpod";
+const RUNPOD_KEYS: [&str; 5] = ["template", "gpus", "disk_gb", "cap_usd", "idle_minutes"];
+/// RunPod's key file, beside the config file.
+const RUNPOD_KEY_FILE: &str = "runpod-api-key";
+/// The GPUs tried when the settings name none, by RunPod's ids: 96 GB each, which the training
+/// configs are written for.
+const RUNPOD_GPUS: [&str; 2] = [
+    "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+];
+/// How many GPUs may be named, and how long a name may be.
+const MAX_RUNPOD_GPUS: usize = 20;
+const MAX_RUNPOD_ID: usize = 100;
 /// The longest idle time, in minutes: a week.
 const MAX_IDLE_MINUTES: u32 = 7 * 24 * 60;
 /// How many recent chat requests the prompt cache kept at a hand-over is chosen from, at first,
@@ -806,6 +827,159 @@ pub fn write_remote(path: &Path, settings: &RemoteSettings) -> Result<(), String
     )
 }
 
+/// How nektar rents GPUs from RunPod to train LoRAs. Always from its Secure Cloud, which is
+/// therefore not a setting.
+#[derive(Clone, Debug, PartialEq, Serialize, ts_rs::TS)]
+pub struct RunPodSettings {
+    /// the id of the user's pod template, which runs AI Toolkit; none: not chosen yet
+    pub template: Option<String>,
+    /// the GPUs to rent, by RunPod's ids, the first one tried first
+    pub gpus: Vec<String>,
+    /// the pod's own disk, for the models, in GB
+    pub disk_gb: u32,
+    /// what a pod may cost before nektar asks, in whole dollars
+    pub cap_usd: u32,
+    /// a pod with nothing to train ends after this many minutes
+    pub idle_minutes: u32,
+}
+
+/// The pod's disk: the models of one base model take some 36 GB.
+pub const RUNPOD_DISK: Bounded = Bounded {
+    default: 80,
+    min: 50,
+    max: 1000,
+};
+pub const RUNPOD_CAP: Bounded = Bounded {
+    default: 50,
+    min: 1,
+    max: 1000,
+};
+pub const RUNPOD_IDLE: Bounded = Bounded {
+    default: 10,
+    min: 1,
+    max: 240,
+};
+
+impl Default for RunPodSettings {
+    fn default() -> Self {
+        Self {
+            template: None,
+            gpus: RUNPOD_GPUS.map(str::to_owned).to_vec(),
+            disk_gb: RUNPOD_DISK.default,
+            cap_usd: RUNPOD_CAP.default,
+            idle_minutes: RUNPOD_IDLE.default,
+        }
+    }
+}
+
+impl RunPodSettings {
+    /// The settings the page sent, checked, as [`ServeSettings::from_json`] reads them.
+    pub fn from_json(json: &Value) -> Result<Self, String> {
+        let fields = JsonFields::of(json)?;
+        Self::checked(
+            fields.text("template")?,
+            fields.list("gpus")?,
+            [
+                fields.number("disk_gb")?,
+                fields.number("cap_usd")?,
+                fields.number("idle_minutes")?,
+            ],
+        )
+    }
+
+    /// The settings given, with the defaults for those that aren't, if they make sense.
+    fn checked(
+        template: Option<String>,
+        gpus: Vec<String>,
+        [disk_gb, cap_usd, idle_minutes]: [Option<u32>; 3],
+    ) -> Result<Self, String> {
+        let defaults = Self::default();
+        let settings = Self {
+            template,
+            gpus: if gpus.is_empty() { defaults.gpus } else { gpus },
+            disk_gb: disk_gb.unwrap_or(defaults.disk_gb),
+            cap_usd: cap_usd.unwrap_or(defaults.cap_usd),
+            idle_minutes: idle_minutes.unwrap_or(defaults.idle_minutes),
+        };
+        settings.check()?;
+        Ok(settings)
+    }
+
+    /// Whether the settings make sense; if not, why not.
+    fn check(&self) -> Result<(), String> {
+        // it goes in the address of a request
+        if let Some(id) = &self.template
+            && (id.len() > MAX_RUNPOD_ID
+                || !id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+        {
+            return Err(format!(
+                "{id:?} is not a template's id, which has only letters and digits."
+            ));
+        }
+        if self.gpus.len() > MAX_RUNPOD_GPUS {
+            return Err(format!("At most {MAX_RUNPOD_GPUS} GPUs can be named."));
+        }
+        if let Some(gpu) = self.gpus.iter().find(|gpu| gpu.len() > MAX_RUNPOD_ID) {
+            return Err(format!("{gpu:?} is not a GPU's id: it is too long."));
+        }
+        for (what, value, bounds) in [
+            ("The disk, in GB,", self.disk_gb, RUNPOD_DISK),
+            ("The cap, in dollars,", self.cap_usd, RUNPOD_CAP),
+            ("The idle minutes", self.idle_minutes, RUNPOD_IDLE),
+        ] {
+            if !(bounds.min..=bounds.max).contains(&value) {
+                return Err(format!(
+                    "{what} must be between {} and {}.",
+                    bounds.min, bounds.max
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// RunPod's settings in the config file at `path`; the defaults while there are none.
+pub fn read_runpod(path: &Path) -> Result<RunPodSettings, String> {
+    let settings = read_table(path, RUNPOD_TABLE, |fields| {
+        RunPodSettings::checked(
+            fields.text("template")?,
+            fields.list("gpus")?,
+            [
+                fields.number("disk_gb")?,
+                fields.number("cap_usd")?,
+                fields.number("idle_minutes")?,
+            ],
+        )
+        .map_err(|why| format!("{}: {why}", fields.at))
+    })?;
+    Ok(settings.unwrap_or_default())
+}
+
+/// Saves RunPod's settings in the config file at `path`, leaving the rest as it is. What is the
+/// default isn't written.
+pub fn write_runpod(path: &Path, settings: &RunPodSettings) -> Result<(), String> {
+    let number = |n: u32, bounds: Bounded| (n != bounds.default).then(|| value(i64::from(n)));
+    let gpus = (settings.gpus != RUNPOD_GPUS).then(|| {
+        let mut list = toml_edit::Array::new();
+        list.extend(settings.gpus.iter().map(String::as_str));
+        value(list)
+    });
+    write_table(
+        path,
+        RUNPOD_TABLE,
+        &RUNPOD_KEYS,
+        vec![
+            ("template", settings.template.as_deref().map(value)),
+            ("gpus", gpus),
+            ("disk_gb", number(settings.disk_gb, RUNPOD_DISK)),
+            ("cap_usd", number(settings.cap_usd, RUNPOD_CAP)),
+            ("idle_minutes", number(settings.idle_minutes, RUNPOD_IDLE)),
+        ],
+    )
+}
+
 /// Where telemetry goes, and how much of it waits: `[telemetry]`, read at start.
 #[derive(Clone, Debug, PartialEq, Serialize, ts_rs::TS)]
 pub struct TelemetrySettings {
@@ -987,27 +1161,41 @@ pub fn read_telemetry(path: &Path) -> Result<TelemetrySettings, String> {
     Ok(settings)
 }
 
-/// The remote API's key file, beside the config file at `config`.
-pub fn remote_key_file(config: &Path) -> std::path::PathBuf {
-    config.with_file_name(REMOTE_KEY_FILE)
-}
-
 /// The remote API's key, from its file beside the config file at `config`; none without one.
 pub fn read_remote_key(config: &Path) -> Option<String> {
-    let text = fs::read_to_string(remote_key_file(config)).ok()?;
+    read_key(&config.with_file_name(REMOTE_KEY_FILE))
+}
+
+/// Keeps the remote API's key in its file beside the config file at `config`; none takes the
+/// file away.
+pub fn write_remote_key(config: &Path, key: Option<&str>) -> Result<(), String> {
+    write_key(&config.with_file_name(REMOTE_KEY_FILE), key)
+}
+
+/// RunPod's key, from its file beside the config file at `config`; none without one.
+pub fn read_runpod_key(config: &Path) -> Option<String> {
+    read_key(&config.with_file_name(RUNPOD_KEY_FILE))
+}
+
+/// Keeps RunPod's key in its file beside the config file at `config`; none takes the file away.
+pub fn write_runpod_key(config: &Path, key: Option<&str>) -> Result<(), String> {
+    write_key(&config.with_file_name(RUNPOD_KEY_FILE), key)
+}
+
+/// The key in the file at `path`; none without one.
+fn read_key(path: &Path) -> Option<String> {
+    let text = fs::read_to_string(path).ok()?;
     Some(text.trim().to_owned()).filter(|key| !key.is_empty())
 }
 
-/// Keeps the remote API's key in its file beside the config file at `config`, which only its
-/// owner can read; none takes the file away.
-pub fn write_remote_key(config: &Path, key: Option<&str>) -> Result<(), String> {
+/// Keeps a key in the file at `path`, which only its owner can read; none takes the file away.
+fn write_key(path: &Path, key: Option<&str>) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
 
-    let path = remote_key_file(config);
     let shown = path.display();
     let Some(key) = key.map(str::trim).filter(|key| !key.is_empty()) else {
-        return match fs::remove_file(&path) {
+        return match fs::remove_file(path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!("{shown}: {e}")),
             _ => Ok(()),
         };
@@ -1025,7 +1213,7 @@ pub fn write_remote_key(config: &Path, key: Option<&str>) -> Result<(), String> 
         .map_err(|e| format!("{shown}: {e}"))?;
     file.write_all(format!("{key}\n").as_bytes())
         .map_err(|e| format!("{shown}: {e}"))?;
-    fs::rename(&temporary, &path).map_err(|e| format!("{shown}: {e}"))
+    fs::rename(&temporary, path).map_err(|e| format!("{shown}: {e}"))
 }
 
 fn non_empty(text: &str) -> Option<&str> {
