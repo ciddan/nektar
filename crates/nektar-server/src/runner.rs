@@ -128,7 +128,7 @@ pub struct Runners {
     log_file: Option<PathBuf>,
     /// the slot kept there at the last hand-over, until the model loads again
     kept: Mutex<Option<KeptSlot>>,
-    /// each llama.cpp model's latest chat requests, newest last: a hand-over keeps the longest
+    /// each llama.cpp model's latest chat requests, newest last: a hand-over keeps the chat's
     recent: Mutex<HashMap<String, VecDeque<RecentRequest>>>,
 }
 
@@ -136,6 +136,8 @@ pub struct Runners {
 #[derive(Clone)]
 struct RecentRequest {
     prompt_tokens: u64,
+    /// a round of a conversation's turn
+    round: bool,
     path: String,
     body: Value,
 }
@@ -331,11 +333,12 @@ impl Runners {
     }
 
     /// Notes a chat request `model` answered, as it went to llama-server, and how long its
-    /// prompt was: of the `keep` latest, a hand-over keeps the longest's cache.
+    /// prompt was: of the `keep` latest, a hand-over keeps one's cache (see [`Self::chats_request`]).
+    /// `round`: it is a round of a conversation's turn.
     pub fn note_request(
         &self,
         model: &str,
-        prompt_tokens: u64,
+        (prompt_tokens, round): (u64, bool),
         path: &str,
         body: Value,
         keep: usize,
@@ -344,6 +347,7 @@ impl Runners {
         let requests = recent.entry(model.to_owned()).or_default();
         requests.push_back(RecentRequest {
             prompt_tokens,
+            round,
             path: path.to_owned(),
             body,
         });
@@ -373,14 +377,14 @@ impl Runners {
     /// The chat's prompt is seldom in a slot by then: with a unified KV cache, llama-server moves
     /// an idle slot's prompt to its prompt cache in RAM when the next request starts, such as a
     /// chat's follow-up questions after its reply, and that cache goes with the model. So the
-    /// longest of the model's latest requests is asked again first, for one token: llama-server
-    /// takes its prompt back from RAM into a slot, which is then the one with the longest prompt.
+    /// chat's own among the model's latest requests is asked again first, for one token:
+    /// llama-server takes its prompt back from RAM into a slot, which is then the one saved.
     async fn keep_slot(&self, model: &str) {
         self.drop_kept(None);
         let (Some(upstream), Some(_)) = (&self.llama, &self.slot_dir) else {
             return;
         };
-        if let Some(request) = self.longest_recent(model) {
+        if let Some(request) = self.chats_request(model) {
             let mut body = request.body;
             for key in [
                 "stream",
@@ -443,12 +447,17 @@ impl Runners {
         }
     }
 
-    /// The chat's request among `model`'s latest: the newest of those nearly as long as the
-    /// longest. A chat whose history was cut to fit comes back shorter than it was, and its
-    /// newest request is the one its next will start like; its follow-ups are much shorter.
-    fn longest_recent(&self, model: &str) -> Option<RecentRequest> {
+    /// The chat's request among `model`'s latest, which its next will start like: the newest round
+    /// of a turn. A note of the turn's work, written when its context was full, is longer than the
+    /// rounds after it, so length doesn't tell. Requests from other apps don't say what they are:
+    /// with no round among them, the newest of those nearly as long as the longest, as a chat whose
+    /// history was cut to fit comes back shorter than it was, and its follow-ups are much shorter.
+    fn chats_request(&self, model: &str) -> Option<RecentRequest> {
         let recent = self.recent.lock();
         let requests = recent.get(model)?;
+        if let Some(round) = requests.iter().rev().find(|r| r.round) {
+            return Some(round.clone());
+        }
         let longest = requests.iter().map(|r| r.prompt_tokens).max()?;
         requests
             .iter()
@@ -1080,7 +1089,7 @@ mod tests {
                    "messages": [{"role": "user", "content": text}]})
         };
         let note = |tokens, text: &str| {
-            runners.note_request("gemma-4-26b-a4b", tokens, CHAT, request(text), 5);
+            runners.note_request("gemma-4-26b-a4b", (tokens, false), CHAT, request(text), 5);
         };
         note(20_000, "an old turn");
         note(13_000, "a turn before its history was cut");
@@ -1089,7 +1098,7 @@ mod tests {
         note(5_000, "a summary");
         note(1_800, "who is on stage");
         // another model's longer prompt counts only for it
-        runners.note_request("qwen3-4b", 50_000, CHAT, request("elsewhere"), 5);
+        runners.note_request("qwen3-4b", (50_000, false), CHAT, request("elsewhere"), 5);
         // what the follow-ups left in the slots
         llama.set_cached("gemma-4-26b-a4b", 1_800);
 
@@ -1115,6 +1124,27 @@ mod tests {
         let before = llama.requests().len();
         runners.free_llama(true).await.unwrap();
         assert_eq!(llama.requests().len(), before);
+    }
+
+    /// After a note the turn's rounds are much shorter than it, and it begins as no other request.
+    #[tokio::test]
+    async fn a_hand_over_keeps_the_turn_s_newest_round_not_the_longer_note_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (runners, llama) = runners_keeping_slots(dir.path()).await;
+        llama.cache_prompts();
+        let note = |tokens, round, text: &str| {
+            let request = json!({"model": "gemma-4-26b-a4b",
+                                 "messages": [{"role": "user", "content": text}]});
+            runners.note_request("gemma-4-26b-a4b", (tokens, round), CHAT, request, 16);
+        };
+        note(144_098, true, "the round before the note");
+        note(140_431, false, "the note");
+        note(103_414, true, "a round");
+        note(107_552, true, "the newest round");
+        note(1_100, false, "follow-up questions");
+        runners.free_llama(true).await.unwrap();
+        let asked = llama.requests().pop().unwrap();
+        assert_eq!(asked["messages"][0]["content"], "the newest round");
     }
 
     #[tokio::test]

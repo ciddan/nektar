@@ -129,8 +129,8 @@ pub struct Own {
     /// one on the side, such as a conversation's title: counted, but not recorded as a turn, so
     /// the Monitor's turns stay the chat's
     pub aside: bool,
-    /// what the request's system message holds besides the conversation's prompt, for the
-    /// Monitor (see [`crate::prompt_parts`])
+    /// a round of a conversation's turn: what the request's system message holds besides the
+    /// conversation's prompt, for the Monitor (see [`crate::prompt_parts`])
     pub split: Option<Value>,
 }
 
@@ -282,6 +282,8 @@ struct Call {
     auth: Option<String>,
     /// not recorded as a turn
     aside: bool,
+    /// a round of a conversation's turn
+    round: bool,
     /// what its prompt is made of, for the Monitor (see [`crate::prompt_parts`])
     prompt: Prompt,
     /// a llama.cpp request with pictures, as it goes, without them
@@ -326,6 +328,7 @@ impl Call {
             own,
         } = ask;
         let prompt = Prompt::of(&request, own.split.as_ref());
+        let round = own.split.is_some();
         let model = request.get("model").cloned().unwrap_or(Value::Null);
         let runner = app.runner_for(model.as_str()).await;
         // Nektar's level, by its name; another API's `reasoning` object goes on as it is
@@ -365,6 +368,7 @@ impl Call {
             body,
             auth,
             aside: own.aside,
+            round,
             prompt,
             without_pictures,
             reasoning,
@@ -421,6 +425,7 @@ impl Call {
         }
         if self.runner == Runner::Llama {
             turn.sent = Some((self.path.clone(), body.clone()));
+            turn.round = self.round;
         }
         let mut refused = 0;
         loop {
@@ -766,6 +771,8 @@ struct Turn {
     /// a llama.cpp request as it went, by its path: once answered, noted for a hand-over to
     /// keep its prompt cache (see [`crate::runner::Runners::note_request`])
     sent: Option<(String, Bytes)>,
+    /// that request is a round of a conversation's turn, whose next one begins as it does
+    round: bool,
     /// the model call's span, which ends with the reply
     span: tracing::Span,
 }
@@ -793,6 +800,7 @@ impl Turn {
             aside,
             prompt: None,
             sent: None,
+            round: false,
             span: tracing::Span::none(),
         }
     }
@@ -894,7 +902,7 @@ impl Turn {
         let keep = self.app.llama_serve.settings().keep_cache_from as usize;
         self.app
             .runners
-            .note_request(model, prompt_tokens, &path, body, keep);
+            .note_request(model, (prompt_tokens, self.round), &path, body, keep);
     }
 }
 

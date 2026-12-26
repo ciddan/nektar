@@ -822,7 +822,7 @@ hand_over: boolean,
 keep_cache: boolean, 
 /**
  * the cache kept is the chat's among this many of the model's latest requests: the newest
- * nearly as long as the longest
+ * round of a turn, or with none, the newest nearly as long as the longest
  */
 keep_cache_from: number, };
 

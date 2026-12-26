@@ -135,8 +135,8 @@
         />
         <small class="sub"
           >The chat's follow-up requests push its prompt out of llama-server's slots, so before keeping
-          it Nektar asks again, for one token, the newest of these nearly as long as the longest. More reaches past a
-          burst of short requests.</small
+          it Nektar asks the chat's newest of these again, for one token. More reaches past a burst of
+          short requests.</small
         >
       </div>
     {/if}

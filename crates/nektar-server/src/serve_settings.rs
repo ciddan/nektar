@@ -282,7 +282,7 @@ pub struct LlamaSettings {
     /// handing it over, the chat's prompt cache waits on disk meanwhile (see [`crate::runner`])
     pub keep_cache: bool,
     /// the cache kept is the chat's among this many of the model's latest requests: the newest
-    /// nearly as long as the longest
+    /// round of a turn, or with none, the newest nearly as long as the longest
     pub keep_cache_from: u32,
 }
 
