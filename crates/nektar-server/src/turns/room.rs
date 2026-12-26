@@ -446,12 +446,16 @@ impl Rounds {
 pub(super) fn forget_thoughts(body: &mut Value, start: usize, keep: usize) {
     let messages = body["messages"].as_array_mut();
     let own = messages.and_then(|messages| messages.get_mut(start..));
-    let rounds = own.into_iter().flatten().rev();
-    let rounds = rounds.filter(|m| m["tool_calls"].is_array());
-    for message in rounds.skip(keep) {
-        if let Some(message) = message.as_object_mut() {
+    let mut rounds = 0;
+    for message in own.into_iter().flatten().rev() {
+        // (an answer that goes on is after them, and makes no call)
+        let calls = message["tool_calls"].is_array();
+        if rounds >= keep
+            && let Some(message) = message.as_object_mut()
+        {
             message.remove("reasoning_content");
         }
+        rounds += usize::from(calls);
     }
 }
 
@@ -536,7 +540,13 @@ mod tests {
             .filter_map(|m| m["reasoning_content"].as_str())
             .collect();
         assert_eq!(thoughts, ["earlier", "think 2", "think 3"]);
-        // and all of the turn's own, when nothing else is left to clear
+        // and all of the turn's own, when nothing else is left to clear, with that of an answer
+        // that goes on
+        let answer =
+            json!({"role": "assistant", "content": "So", "reasoning_content": "think of it"});
+        body["messages"].as_array_mut().unwrap().push(answer);
+        forget_thoughts(&mut body, 2, KEEP_ROUNDS);
+        assert!(body.to_string().contains("think of it"));
         forget_thoughts(&mut body, 2, 0);
         let left = body.to_string();
         assert!(left.contains("earlier") && !left.contains("think "));
