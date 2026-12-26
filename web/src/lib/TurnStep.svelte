@@ -13,6 +13,7 @@
   import InstallStep from './InstallStep.svelte'
   import Lightbox from './Lightbox.svelte'
   import MapStep from './MapStep.svelte'
+  import Markdown from './Markdown.svelte'
   import RunStep from './RunStep.svelte'
   import { storedPreview } from './stored-image'
   import { byteSize, host, nf, webUrl } from './util'
@@ -167,6 +168,15 @@
     <span>
       {#if step.how === 'cleared'}
         Cleared <b>{step.results} older tool {step.results === 1 ? 'result' : 'results'}</b>
+      {:else if step.how === 'noted'}
+        {step.state === 'run'
+          ? 'Writes'
+          : step.state === 'err'
+            ? "Couldn't write"
+            : step.state === 'stopped'
+              ? 'Stopped writing'
+              : 'Wrote'}
+        <b>a note of its work so far</b>
       {:else}
         {step.state === 'run'
           ? 'Summarizes'
@@ -185,6 +195,12 @@
       {:else}to make room in the context{/if}
     </small>
   </div>
+  {#if step.note}
+    <details class="note">
+      <summary>What it goes on from</summary>
+      <Markdown text={step.note} />
+    </details>
+  {/if}
 {:else if step.kind === 'unread'}
   <!-- a call that wasn't run: writing it may have taken a while, with nothing to show for it -->
   <div class="wstep is-{step.state}">
@@ -332,6 +348,16 @@
     margin-left: auto;
     flex: none;
     font-size: 11.5px;
+  }
+  /* what the model wrote down of its work, for the user to look into */
+  .note {
+    margin: 2px 0 6px 24px;
+    font-size: 13px;
+    color: var(--ink-soft);
+  }
+  .note summary {
+    cursor: pointer;
+    color: var(--ink-muted);
   }
   /* a failed step keeps its query, and says why on the line below, as long as it takes */
   .wstep.is-err {

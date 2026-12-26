@@ -558,7 +558,7 @@ pictures: Array<FoundPicture>, };
 /**
  * How a turn made room in the context between its rounds.
  */
-export type Compaction = "cleared" | "summarized";
+export type Compaction = "cleared" | "summarized" | "noted";
 
 /**
  * Room made in the context between a turn's rounds, so that the next round fits.
@@ -567,9 +567,13 @@ export type CompactStep = { how: Compaction,
 /**
  * how many tool results were cleared
  */
-results?: number, state: StepState, 
+results?: number, 
 /**
- * why the summary couldn't be written
+ * the note the model wrote, once written
+ */
+note?: string, state: StepState, 
+/**
+ * why the summary or the note couldn't be written
  */
 err?: string, };
 

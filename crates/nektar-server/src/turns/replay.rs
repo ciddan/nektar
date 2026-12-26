@@ -14,6 +14,7 @@
 
 use serde_json::{Value, json};
 
+use super::progress::note_on;
 use super::request::{
     CLONE_TOOL, DOWNLOAD_TOOL, IMAGE_TOOL, INSTALL_TOOL, InPaths, MAP_TOOL, QUEUED, RUN_TOOL,
     SKILL_FILE_TOOL, Sizes, count_pictures, cut, field_text, list, made_pictures, picture_label,
@@ -52,6 +53,17 @@ pub(super) enum Telling {
     /// to the reply's own turn as it goes on: the code whole, and as much of its output as a run's
     /// result has, in characters
     Whole { output: usize },
+}
+
+impl Telling {
+    /// How many of reply `m`'s rounds aren't told at all: those its own turn has a note of
+    /// (progress.rs).
+    fn left_out(self, m: &Message, ends: &[RoundEnd]) -> usize {
+        match self {
+            Telling::Short => 0,
+            Telling::Whole { .. } => note_on(m, ends).map_or(0, |(_, rounds)| rounds),
+        }
+    }
 }
 
 /// An earlier reply's work, and what it said after it.
@@ -98,7 +110,12 @@ pub(super) fn replayed_as(
     // goes with what was said next, as chat templates expect no two answers in a row
     let mut before = Before::default();
     let (mut text_from, mut thought_from) = (0, 0);
-    for end in &ends {
+    let (noted, ends) = ends.split_at(telling.left_out(m, &ends));
+    if let Some(end) = noted.last() {
+        while told.next_if(|step| step.at < end.steps).is_some() {}
+        (text_from, thought_from) = (end.content, end.reasoning);
+    }
+    for end in ends {
         say(&mut before.said, m.content[text_from..end.content].trim());
         if telling != Telling::Short {
             let thought = reasoning[thought_from..end.reasoning].trim();

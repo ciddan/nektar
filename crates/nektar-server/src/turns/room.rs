@@ -1,16 +1,18 @@
 //! Room in the context between a turn's rounds. Each round of tool calls makes the next request
 //! larger, so before every round the turn checks how much room is left. The room is made cheapest
 //! first (run.rs does it). Once less than an eighth of the context is left, older tool results of
-//! the turn are cleared: a model works worse in a context nearly full, and the round may need to
-//! think, or to write a long call. Once the reply no longer has its reserve, the messages before
-//! the question are summarized too. When neither is possible, or Settings' Auto-compaction is
-//! off, the turn goes on until that reserve is gone, and then ends cleanly instead of sending a
-//! round the runner would refuse.
+//! the turn are cleared, with what the model thought in those rounds: a model works worse in a context nearly full, and the round may need to
+//! think, or to write a long call. When that isn't enough and the turn's own work is much of what
+//! is left, the model writes a note of it to go on from (progress.rs). Once the reply no longer
+//! has its reserve, the messages before the question are summarized too. When none is possible, or
+//! Settings' Auto-compaction is off, the turn goes on until that reserve is gone, and then ends
+//! cleanly instead of sending a round the runner would refuse.
 
 use serde_json::{Value, json};
 
 use super::context::{IMAGE_TOKENS, guess_tokens};
-use crate::num::count;
+use super::request::SKILL_TOOL;
+use crate::num::{count, grouped};
 
 /// The least room a reply's answer is kept, when Settings sets no output limit.
 const ANSWER_LEAST: u64 = 2048;
@@ -109,6 +111,61 @@ fn guess_sent(message: &Value) -> u64 {
     guess_tokens(&text) + pictures * IMAGE_TOKENS + MESSAGE_TOKENS
 }
 
+/// How full the context is when the model is told so, in hundredths: at each only the first time
+/// it is passed, as a model reminded all the time may wrap up early.
+const TOLD_AT: [u64; 3] = [50, 70, 85];
+
+/// How much of the context the model was told is full.
+#[derive(Default)]
+pub(super) struct Level {
+    /// how many of [`TOLD_AT`] were passed
+    passed: usize,
+}
+
+impl Level {
+    /// Tells the model how full the context is, in the newest of its results, when `used` tokens
+    /// of `size` are more than it was last told of: `body` begins the turn's own messages at
+    /// `start`. Older results stay as they were sent, so the runner's cached prompt still
+    /// matches. A point the context falls back under, once room is made, counts again. With
+    /// `auto`, room is made when it fills up.
+    pub(super) fn tell(
+        &mut self,
+        body: &mut Value,
+        start: usize,
+        (used, size): (u64, u64),
+        auto: bool,
+    ) {
+        let full = used * 100 / size.max(1);
+        let passed = TOLD_AT.iter().filter(|&&point| full >= point).count();
+        let before = std::mem::replace(&mut self.passed, passed);
+        if passed <= before {
+            return;
+        }
+        let own = body["messages"].as_array_mut().into_iter().flatten();
+        if let Some(result) = own.skip(start).filter(|m| m["role"] == "tool").last()
+            && let Some(said) = result["content"].as_str()
+        {
+            let line = level_line(full, size.saturating_sub(used), auto);
+            result["content"] = json!(format!("{said}\n\n{line}"));
+        }
+    }
+}
+
+/// What the model is told of a context `full` hundredths full, with `left` tokens left: both only
+/// about right.
+fn level_line(full: u64, left: u64, auto: bool) -> String {
+    let then = if auto {
+        "older tool results are cleared: note what you still need from them, and keep output short"
+    } else {
+        "the answer ends there: keep output short"
+    };
+    format!(
+        "(Context: about {}% full, {} tokens left. When it fills up, {then}.)",
+        (full + 2) / 5 * 5,
+        grouped(left / 500 * 500),
+    )
+}
+
 /// The least and most the runner's count of a request may be of Nektar's guess at it, for the
 /// guesses after it to be scaled by: past them, the count is taken as the runner's mistake.
 const RATIO: (f64, f64) = (0.25, 4.0);
@@ -135,7 +192,12 @@ impl Measure {
 
     /// About how many tokens sending `body` takes.
     pub(super) fn of(&self, body: &Value) -> u64 {
-        count((guess_request(body) as f64 * self.ratio).round())
+        self.scaled(guess_request(body))
+    }
+
+    /// About how many tokens what Nektar guessed at `guessed` takes.
+    pub(super) fn scaled(&self, guessed: u64) -> u64 {
+        count((guessed as f64 * self.ratio).round())
     }
 }
 
@@ -181,14 +243,32 @@ impl Rounds {
         rounds
     }
 
+    /// Only the latest round is left of them, which began at `from` in the turn's own messages
+    /// and begins at `to` now (progress.rs).
+    pub(super) fn keep_latest(&mut self, from: usize, to: usize) {
+        let mut latest = self.rounds.pop().unwrap_or_default();
+        latest.retain(|c| c.at >= from);
+        for c in &mut latest {
+            c.at = c.at - from + to;
+        }
+        *self = Rounds {
+            rounds: vec![latest],
+            cleared: 0,
+        };
+    }
+
     /// Begins a round: its clearables follow.
     pub(super) fn begin(&mut self) {
         self.rounds.push(Vec::new());
     }
 
     /// The result of the tool `name`, called with `arguments`, at `at` in the turn's own
-    /// messages.
+    /// messages. A skill's instructions aren't for clearing: they hold for the rest of the turn,
+    /// and loading it again gives none.
     pub(super) fn result(&mut self, at: usize, name: &str, arguments: &str) {
+        if name == SKILL_TOOL {
+            return;
+        }
         let mut shown: String = arguments.chars().take(ARGUMENTS_SHOWN).collect();
         if shown.len() < arguments.len() {
             shown.push('…');
@@ -234,14 +314,18 @@ impl Rounds {
 
     /// Clears the results of the oldest rounds in `body`, whose turn's own messages begin at
     /// `start`, until `enough` says so or only the latest [`KEEP_ROUNDS`] are left. Their calls
-    /// stay, and each result is replaced by a note that the model may call the tool again.
-    /// Answers how many it cleared.
+    /// stay, and each result is replaced by a note that the model may call the tool again. What
+    /// the model thought in those rounds goes first: it can't be had again, but the results it
+    /// led to can say more. Answers how many results it cleared.
     pub(super) fn clear(
         &mut self,
         body: &mut Value,
         start: usize,
         enough: impl Fn(&Value) -> bool,
     ) -> usize {
+        if !enough(body) {
+            forget_older_thoughts(body, start);
+        }
         let older = self.rounds.len().saturating_sub(KEEP_ROUNDS);
         let mut cleared = 0;
         for c in self.rounds[..older].iter().flatten().skip(self.cleared) {
@@ -263,6 +347,20 @@ impl Rounds {
         }
         self.cleared += cleared;
         cleared
+    }
+}
+
+/// Takes off what the model thought in the rounds before the latest [`KEEP_ROUNDS`] of a turn
+/// whose own messages begin at `start`.
+fn forget_older_thoughts(body: &mut Value, start: usize) {
+    let messages = body["messages"].as_array_mut();
+    let own = messages.and_then(|messages| messages.get_mut(start..));
+    let rounds = own.into_iter().flatten().rev();
+    let rounds = rounds.filter(|m| m["tool_calls"].is_array());
+    for message in rounds.skip(KEEP_ROUNDS) {
+        if let Some(message) = message.as_object_mut() {
+            message.remove("reasoning_content");
+        }
     }
 }
 
@@ -317,6 +415,73 @@ mod tests {
         // an output limit larger than that share
         assert_eq!(acts_at(98_304, Some(20_000)), 78_304);
         assert_eq!(acts_at(98_304, Some(500)), 86_016);
+    }
+
+    #[test]
+    fn what_the_model_thought_in_older_rounds_is_cleared_with_their_results() {
+        let round = |n: usize| {
+            json!([{"role": "assistant", "content": "", "reasoning_content": format!("think {n}"),
+                    "tool_calls": [{"id": format!("c{n}"), "function":
+                        {"name": "run", "arguments": "{}"}}]},
+                   {"role": "tool", "tool_call_id": format!("c{n}"), "content": "found"}])
+        };
+        let mut messages = vec![
+            json!({"role": "assistant", "content": "Hi", "reasoning_content": "earlier"}),
+            json!({"role": "user", "content": "Go"}),
+        ];
+        for n in 0..4 {
+            messages.extend(round(n).as_array().unwrap().clone());
+        }
+        let mut body = json!({ "messages": messages });
+        let mut rounds = Rounds::of(&messages[2..]);
+        // with room enough, nothing goes
+        assert_eq!(rounds.clear(&mut body, 2, |_| true), 0);
+        assert_eq!(body["messages"], json!(messages));
+        assert_eq!(rounds.clear(&mut body, 2, |_| false), 2);
+        let thoughts: Vec<&str> = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["reasoning_content"].as_str())
+            .collect();
+        assert_eq!(thoughts, ["earlier", "think 2", "think 3"]);
+    }
+
+    #[test]
+    fn the_model_is_told_how_full_the_context_is_once_at_each_point() {
+        let mut body = json!({"messages": [
+            {"role": "user", "content": "Go"},
+            {"role": "tool", "content": "one"},
+            {"role": "tool", "content": "two"},
+        ]});
+        let mut level = Level::default();
+        let mut told = |body: &mut Value, used: u64, auto: bool| {
+            level.tell(body, 1, (used, 160_000), auto);
+            let last = body["messages"].as_array().unwrap().last().unwrap();
+            last["content"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(told(&mut body, 79_000, true), "two");
+        let line = "two\n\n(Context: about 70% full, 46,000 tokens left. When it fills up, older \
+                    tool results are cleared: note what you still need from them, and keep output \
+                    short.)";
+        assert_eq!(told(&mut body, 114_000, true), line);
+        assert_eq!(body["messages"][1]["content"], "one");
+        // not again before the next point, and what was said stays as it is
+        assert_eq!(told(&mut body, 120_000, true), line);
+        let next = json!({"role": "tool", "content": "three"});
+        body["messages"].as_array_mut().unwrap().push(next);
+        assert_eq!(told(&mut body, 130_000, true), "three");
+        // room was made: the points it fell under count again
+        assert_eq!(told(&mut body, 60_000, true), "three");
+        let last = told(&mut body, 81_000, false);
+        assert!(
+            last.ends_with("the answer ends there: keep output short.)"),
+            "{last}"
+        );
+        // no result of the turn's own yet: nothing to say it in
+        let mut fresh = json!({"messages": [{"role": "user", "content": "Go"}]});
+        Level::default().tell(&mut fresh, 1, (150_000, 160_000), true);
+        assert_eq!(fresh["messages"][0]["content"], "Go");
     }
 
     #[test]

@@ -19,6 +19,19 @@ pub fn millis(time: Duration) -> i64 {
     i64::try_from(time.as_millis()).unwrap_or(i64::MAX)
 }
 
+/// A count as it is written for people and models, its thousands apart: 49,000.
+pub fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut written = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            written.push(',');
+        }
+        written.push(digit);
+    }
+    written
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -30,6 +43,12 @@ mod tests {
         assert_eq!(count(f64::NAN), 0);
         assert_eq!(count(f64::INFINITY), u64::MAX);
         assert_eq!(count(1e30), u64::MAX);
+    }
+
+    #[test]
+    fn a_count_is_written_with_its_thousands_apart() {
+        let written = [0, 999, 1000, 49_000, 1_234_567].map(grouped);
+        assert_eq!(written, ["0", "999", "1,000", "49,000", "1,234,567"]);
     }
 
     #[test]

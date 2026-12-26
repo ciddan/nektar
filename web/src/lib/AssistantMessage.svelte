@@ -323,7 +323,7 @@
 
 <style>
   .ended {
-    color: var(--muted);
+    color: var(--ink-muted);
     font-size: 13.5px;
     margin: 0;
   }

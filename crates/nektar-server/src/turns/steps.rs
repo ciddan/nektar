@@ -345,6 +345,8 @@ pub enum Compaction {
     Cleared,
     /// the messages before the question were summarized
     Summarized,
+    /// the model wrote a note of the turn's work so far, which it goes on from
+    Noted,
 }
 
 /// Where one of a reply's rounds of tool calls ended: how much of the reply's reasoning and text
@@ -366,8 +368,11 @@ pub struct CompactStep {
     /// how many tool results were cleared
     #[serde(skip_serializing_if = "Option::is_none")]
     pub results: Option<usize>,
+    /// the note the model wrote, once written
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     pub state: State,
-    /// why the summary couldn't be written
+    /// why the summary or the note couldn't be written
     #[serde(skip_serializing_if = "Option::is_none")]
     pub err: Option<String>,
 }

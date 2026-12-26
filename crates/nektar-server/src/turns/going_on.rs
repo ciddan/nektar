@@ -5,10 +5,12 @@
 //!
 //! What the request ends with is what the model goes on from: the results of its last calls; or
 //! the text it was writing, and then [`CONTINUE`]; or the question again, when it had said and
-//! done nothing. A round it was only thinking in is thought again.
+//! done nothing. A round it was only thinking in is thought again. Work the model wrote a note of,
+//! as it filled the context, is that note (progress.rs).
 
 use serde_json::{Value, json};
 
+use super::progress::{from_note, note_on};
 use super::replay::{Telling, replayed_as, round_ends};
 use super::request::{
     InPaths, RUN_TOOL, Sizes, UsedSkill, field_text, list, skill_exchange, tell_files,
@@ -109,6 +111,9 @@ pub(super) fn own_messages(
     if let Some(last) = work.last_mut().filter(|_| ran) {
         let result = last["content"].as_str().unwrap_or_default();
         last["content"] = json!(format!("{result}\n\n{SANDBOX_NEW}"));
+    }
+    if let Some((note, _)) = note_on(m, &round_ends(m)) {
+        work.splice(..0, from_note(note));
     }
     if !replayed.answer.trim().is_empty() {
         let mut said = json!({"role": "assistant", "content": replayed.answer});
@@ -245,6 +250,30 @@ mod tests {
             m.body["rounds"],
             json!([{"reasoning": 0, "content": 0, "steps": 2}])
         );
+    }
+
+    #[test]
+    fn a_reply_with_a_note_of_its_work_goes_on_from_the_note() {
+        let noted = json!({"kind": "compact", "how": "noted", "state": "ok", "note": "I ran a."});
+        let mut m = reply(
+            "One.\n\nTwo.\n\nThree.\n\n",
+            json!({"reasoning": "hm\n\nso", "steps": [ran("a", "ok"), ran("b", "ok"), noted,
+                                                     ran("c", "ok")],
+                   "rounds": [{"reasoning": 2, "content": 4, "steps": 1},
+                              {"reasoning": 6, "content": 10, "steps": 2},
+                              {"reasoning": 6, "content": 18, "steps": 4}]}),
+        );
+        let sent = sent(&mut m);
+        assert_eq!(sent[0], r#""assistant": I ran a. () 0"#);
+        assert!(
+            sent[1].starts_with(r#""user": (From Nektar"#),
+            "{}",
+            sent[1]
+        );
+        // the round it was kept with, whole, and those since
+        assert_eq!(sent[2], r#""assistant": Two. (so) 1"#);
+        assert_eq!(sent[4], r#""assistant": Three. () 1"#);
+        assert_eq!(sent.len(), 6);
     }
 
     #[test]

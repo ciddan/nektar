@@ -28,6 +28,7 @@ mod events;
 pub(crate) mod going_on;
 pub mod jobs;
 mod last_round;
+mod progress;
 pub mod queue;
 mod replay;
 mod reply;

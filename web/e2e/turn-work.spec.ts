@@ -168,6 +168,38 @@ test('Continue goes on with a stopped reply’s work, in the same reply', async 
   expect(String(turn.messages.at(-1)!.content)).toContain('a b c')
 })
 
+test('a note the model wrote of its work opens from its step', async ({ page, app }) => {
+  const run = { kind: 'run', language: 'bash', code: 'ls', state: 'ok', exit: 0 }
+  const note = '1. **Task:** count the files.\n2. `ls` gave 3.'
+  await seedConversations(app, [
+    {
+      id: 'noted',
+      title: 'Noted turn',
+      created: 1,
+      messages: [
+        { role: 'user', content: 'Count the files.' },
+        {
+          role: 'assistant',
+          content: 'There are 3 files.',
+          steps: [run, { kind: 'compact', how: 'noted', state: 'ok', note }, run],
+          rounds: [1, 3].map((steps) => ({ reasoning: 0, content: 0, steps })),
+          finish: 'stop',
+        },
+      ],
+    },
+  ])
+  await page.goto(app)
+  await openConversation(page, 'Noted turn')
+  const { work, head } = parts(lastReply(page))
+  await head.click()
+  await expect(work).toContainText('Wrote a note of its work so far')
+  const written = work.locator('details.note')
+  await expect(written.locator('strong')).toBeHidden()
+  await written.locator('summary').click()
+  await expect(written.locator('strong')).toHaveText('Task:')
+  await expect(written.locator('code')).toHaveText('ls')
+})
+
 test('a reply saved before rounds were kept shows its work as one round, its text as the answer', async ({
   page,
   app,

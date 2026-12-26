@@ -12844,8 +12844,10 @@ async fn a_long_tool_turn_clears_its_older_results_and_keeps_the_latest_two_roun
     assert_eq!(answers.len(), 6);
     let note = "was cleared to make room in the context. Call the tool again if you need it.)";
     let cleared = usize::try_from(cleared).unwrap();
+    // the skill's instructions stay: they hold for the rest of the turn
     for (i, answer) in answers.iter().enumerate() {
-        assert_eq!(answer.ends_with(note), i < cleared, "{i}: {answer}");
+        let old = (1..=cleared).contains(&i);
+        assert_eq!(answer.ends_with(note), old, "{i}: {answer}");
     }
     assert!(
         answers[1].starts_with(
@@ -12856,7 +12858,11 @@ async fn a_long_tool_turn_clears_its_older_results_and_keeps_the_latest_two_roun
     );
     // the latest two rounds whole, the last of which says it is, and the calls all there
     assert!(answers[5].ends_with(&format!("{}\n\n{LAST_CALL}", "n".repeat(12_000))));
-    assert!(answers[4].ends_with(&"n".repeat(12_000)));
+    let told = answers[4].split_once(&"n".repeat(12_000)).unwrap().1;
+    assert!(
+        told.is_empty() || told.starts_with("\n\n(Context: about "),
+        "{told}"
+    );
     let sent = last_with_tools(&nektar);
     let calls = sent["messages"]
         .as_array()
@@ -12951,12 +12957,11 @@ async fn when_clearing_isn_t_enough_the_earlier_messages_are_summarized_between_
     assert_eq!(reply["finish"], "stop", "{reply}");
     every_round_fit(&nektar, size);
 
-    // only the skill's loading was old enough to clear, which wasn't enough
+    // only the skill's loading was old, and its instructions still hold
     let compacted = steps_of(&reply, "compact");
     let how: Vec<&Value> = compacted.iter().map(|c| &c["how"]).collect();
-    assert_eq!(how, ["cleared", "summarized"], "{compacted:?}");
-    assert_eq!(compacted[0]["results"], 1);
-    assert_eq!(compacted[1]["state"], "ok");
+    assert_eq!(how, ["summarized"], "{compacted:?}");
+    assert_eq!(compacted[0]["state"], "ok");
     let summary = json!({"type": "summary", "message": "q2", "summary": "Hello there!"});
     assert!(events.contains(&summary), "{events:?}");
     assert!(events.contains(&json!({"type": "phase", "phase": "summarizing"})));
@@ -13389,6 +13394,83 @@ async fn a_reply_that_filled_the_context_goes_on_and_its_older_results_can_be_cl
     assert_eq!(reply["finish"], "stop", "{reply}");
     assert_eq!(steps_of(&reply, "compact")[0]["how"], "cleared");
     every_round_fit(&nektar, size);
+}
+
+/// Has the model make `count` calls of a sixteenth of the context each, whose results say little.
+async fn long_calls(nektar: &Nektar, count: usize) {
+    let size = usize::try_from(qwen_context(nektar).await).unwrap();
+    call(
+        nektar,
+        "PUT",
+        "/store/settings",
+        Some(json!({"webRounds": 90})),
+        &PAGE,
+    )
+    .await;
+    nektar.flm.count_prompts();
+    for n in 0..count {
+        let written = format!("{n} {}", "w".repeat(size * 3 / 16));
+        let args = json!({"url": format!("nowhere-{n}"), "why": written});
+        nektar.flm.call_tools(&[("open", args)]);
+    }
+}
+
+#[tokio::test]
+async fn a_turn_whose_calls_alone_fill_the_context_goes_on_from_a_note_of_its_work() {
+    let nektar = nektar().await;
+    let size = qwen_context(&nektar).await;
+    long_calls(&nektar, 20).await;
+    let reply = asked_with_web(&nektar, "q1", None, "r1").await;
+    assert_eq!(reply["finish"], "stop", "{}", reply["steps"]);
+    every_round_fit(&nektar, size);
+    assert_eq!(steps_of(&reply, "open").len(), 20);
+    let compacted = steps_of(&reply, "compact");
+    let noted: Vec<&Value> = compacted.iter().filter(|s| s["how"] == "noted").collect();
+    assert_eq!(noted.len(), 1, "{compacted:?}");
+    assert_eq!(noted[0]["note"], "Hello there!");
+
+    // asked for in the last result, with the tools there but not to be called
+    let requests = nektar.flm.requests();
+    let asks = |r: &Value| {
+        r["messages"]
+            .to_string()
+            .contains("Write a note of your progress")
+    };
+    let asked = requests.iter().position(asks).unwrap();
+    assert_eq!(requests[asked]["tool_choice"], "none");
+    let last = requests[asked]["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    assert_eq!(last["role"], "tool");
+    // then the question, the note, and the latest round whole
+    let sent = requests[asked + 1]["messages"].as_array().unwrap();
+    let own = sent
+        .iter()
+        .position(|m| m["content"] == "Find it.")
+        .unwrap();
+    let roles: Vec<&str> = sent[own..]
+        .iter()
+        .map(|m| m["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, ["user", "assistant", "user", "assistant", "tool"]);
+    assert_eq!(sent[own + 1]["content"], "Hello there!");
+    let before = requests[asked - 1]["messages"].as_array().unwrap();
+    assert_ne!(sent[own + 3], before[before.len() - 2]);
+}
+
+#[tokio::test]
+async fn a_turn_that_fills_the_context_again_and_again_ends_after_three_notes() {
+    let nektar = nektar().await;
+    let size = qwen_context(&nektar).await;
+    long_calls(&nektar, 80).await;
+    let reply = asked_with_web(&nektar, "q1", None, "r1").await;
+    assert_eq!(reply["finish"], "full", "{}", reply["steps"]);
+    every_round_fit(&nektar, size);
+    let compacted = steps_of(&reply, "compact");
+    let noted = compacted.iter().filter(|s| s["how"] == "noted").count();
+    assert_eq!(noted, 3, "{compacted:?}");
 }
 
 #[tokio::test]

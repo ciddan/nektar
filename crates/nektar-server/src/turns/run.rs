@@ -28,13 +28,15 @@ use super::circles::{self, Circles, looping};
 use super::context::{COMPACT_AT, cut_for, tokens_used};
 use super::going_on;
 use super::last_round;
+use super::progress;
 use super::reply::{Mark, Reply};
 use super::request::{
     InPaths, Sizes, api_messages, branch_pictures, sent_again, sent_from, system_split,
     system_text, with_system_prompt,
 };
 use super::room::{
-    Measure, Rounds, answer_reserve, fits, guess_request, guess_sent_messages, has_room, low_mark,
+    Level, Measure, Rounds, answer_reserve, fits, guess_request, guess_sent_messages, has_room,
+    low_mark,
 };
 use super::steer::{self, SteeredWith, Steers};
 use super::steps::{CompactStep, Compaction, State, Step};
@@ -145,15 +147,7 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         image_search,
     };
     let mut request = first_request(&app, &mut reply, asked).await;
-    let mut room = Room {
-        size: summarize.size,
-        max_tokens: settings.max_tokens,
-        measure: first_measure(&request, &branch, &summarize),
-        rounds: Rounds::of(request.own()),
-        branch: &mut branch,
-        summarize: &summarize,
-        last: None,
-    };
+    let mut room = Room::new(&request, &mut branch, &summarize, settings.max_tokens);
 
     reply.phase(Phase::Reading);
     let mut written = Written::starting_now();
@@ -496,8 +490,34 @@ pub(super) struct Room<'a> {
     /// request
     pub(super) branch: &'a mut Vec<Message>,
     summarize: &'a Summarize,
+    /// how many notes of its progress the turn has had written (progress.rs)
+    notes: usize,
+    /// what the model was told of how full the context is
+    level: Level,
     /// the last round's room, which its thinking was held to
     last: Option<reasoning::Room>,
+}
+
+impl<'a> Room<'a> {
+    /// That of a turn whose first `request` was made of `branch`.
+    fn new(
+        request: &Request,
+        branch: &'a mut Vec<Message>,
+        summarize: &'a Summarize,
+        max_tokens: Option<u64>,
+    ) -> Self {
+        Room {
+            size: summarize.size,
+            max_tokens,
+            measure: first_measure(request, branch, summarize),
+            rounds: Rounds::of(request.own()),
+            branch,
+            summarize,
+            notes: 0,
+            level: Level::default(),
+            last: None,
+        }
+    }
 }
 
 /// How a turn's first request is measured: as the page's meter counts the branch (with the
@@ -515,9 +535,10 @@ fn first_measure(request: &Request, branch: &[Message], summarize: &Summarize) -
 }
 
 /// Makes room for the next round, with Settings' Auto-compaction on: older tool results of the
-/// turn are cleared once the room gets short, and the messages before the question summarized
-/// when the prompt still wouldn't leave the reply its reserve. Each shows as a step of the
-/// reply. Answers whether the round fits.
+/// turn are cleared once the room gets short; when much of what is left is the turn's own work,
+/// the model writes a note of it, to go on from; and the messages before the question are
+/// summarized when the prompt still wouldn't leave the reply its reserve. Each shows as a step of
+/// the reply. Answers whether the round fits.
 async fn make_room(
     app: &Arc<App>,
     request: &mut Request,
@@ -545,52 +566,148 @@ async fn make_room(
     span.record("nektar.cleared", cleared);
     if cleared > 0 {
         let step = CompactStep {
-            how: Compaction::Cleared,
             results: Some(cleared),
-            state: State::Ok,
-            err: None,
+            ..CompactStep::new(Compaction::Cleared, State::Ok)
         };
         reply.add_step(Step::Compact(&step));
     }
-    if fits(measure.of(&request.body), size, max) {
+    if has_room(measure.of(&request.body), size, max) {
         return Ok(true);
     }
 
-    let branch = &mut *room.branch;
-    let Some(cut) = cut_for(branch, branch.len(), size, false, room.summarize.pictures) else {
+    let much = size / OWN_WORK;
+    let noted = note_progress(app, request, reply, room, stop, much);
+    let noted = noted.instrument(span.clone()).await?;
+    if fits(measure.of(&request.body), size, max) {
+        return Ok(true);
+    }
+    summarize_earlier(app, request, reply, room, stop)
+        .instrument(span.clone())
+        .await?;
+    if fits(measure.of(&request.body), size, max) {
+        return Ok(true);
+    }
+    if !noted {
+        note_progress(app, request, reply, room, stop, 0)
+            .instrument(span)
+            .await?;
+    }
+    Ok(fits(measure.of(&request.body), size, max))
+}
+
+/// The turn's own work is much of the context when it takes this share of it.
+const OWN_WORK: u64 = 4;
+
+/// Has the model write a note of the turn's work before its latest round, which the request then
+/// goes on from (progress.rs), when that takes the place of `least` tokens and of more than the
+/// note may be. Answers whether it was asked for.
+async fn note_progress(
+    app: &Arc<App>,
+    request: &mut Request,
+    reply: &mut Reply,
+    room: &mut Room<'_>,
+    stop: &mut Stop,
+    least: u64,
+) -> Result<bool, Stopped> {
+    let (Some(size), Some(latest)) = (room.size, progress::latest_round(request.own())) else {
         return Ok(false);
     };
-    let mut step = CompactStep {
-        how: Compaction::Summarized,
-        results: None,
-        state: State::Run,
-        err: None,
+    let least = least.max(progress::longest(size));
+    if room.notes >= progress::MOST || progress::takes(request.own(), latest, room.measure) <= least
+    {
+        return Ok(false);
+    }
+    let places = (request.start, request.start + latest);
+    let Some(asking) = progress::asking(&request.body, places, size, room.measure) else {
+        return Ok(false);
     };
+    room.notes += 1;
+    let mut step = CompactStep::new(Compaction::Noted, State::Run);
+    let at = reply.add_step(Step::Compact(&step));
+    let turn = reply.turn.clone();
+    let note = summary::written(app, &turn, stop, &asking).await;
+    reply.phase(Phase::Reading);
+    let stopped = match note {
+        Ok(note) => {
+            let own = progress::noted(&note, request.own(), latest);
+            room.rounds
+                .keep_latest(latest, progress::latest_round(&own).unwrap_or(0));
+            if let Some(messages) = request.body["messages"].as_array_mut() {
+                messages.truncate(request.start);
+                messages.extend(own);
+            }
+            step.note = Some(note);
+            step.state = State::Ok;
+            None
+        }
+        Err(why) => step.failed(why),
+    };
+    reply.set_step(at, Step::Compact(&step));
+    stopped.map_or(Ok(true), Err)
+}
+
+/// Summarizes the messages before the question, where there are any not summarized yet, and
+/// rebuilds the request on the summary.
+async fn summarize_earlier(
+    app: &Arc<App>,
+    request: &mut Request,
+    reply: &mut Reply,
+    room: &mut Room<'_>,
+    stop: &mut Stop,
+) -> Result<(), Stopped> {
+    let Some(size) = room.size else {
+        return Ok(());
+    };
+    let branch = &mut *room.branch;
+    let Some(cut) = cut_for(branch, branch.len(), size, false, room.summarize.pictures) else {
+        return Ok(());
+    };
+    let mut step = CompactStep::new(Compaction::Summarized, State::Run);
     let at = reply.add_step(Step::Compact(&step));
     let turn = reply.turn.clone();
     let summary = summary::write_summary(app, &turn, stop, branch, cut, room.summarize, size);
-    let summary = summary.instrument(span).await;
+    let summary = summary.await;
     reply.phase(Phase::Reading);
-    match summary {
+    let stopped = match summary {
         Ok(summary) => {
             let conversation = reply.conversation.clone();
             summary::keep_summary(app, &turn, &conversation, &mut branch[cut], &summary).await;
             let prompt = &room.summarize.prompt;
             summarized_from(app, request, branch, cut, prompt).await;
             step.state = State::Ok;
+            None
         }
-        Err(why @ (Stopped::ByUser | Stopped::ToSteer)) => {
-            step.state = State::Stopped;
-            reply.set_step(at, Step::Compact(&step));
-            return Err(why);
-        }
-        Err(Stopped::Failed(why) | Stopped::Unavailable { why, .. }) => {
-            step.state = State::Err;
-            step.err = Some(why);
+        Err(why) => step.failed(why),
+    };
+    reply.set_step(at, Step::Compact(&step));
+    stopped.map_or(Ok(()), Err)
+}
+
+impl CompactStep {
+    fn new(how: Compaction, state: State) -> Self {
+        CompactStep {
+            how,
+            results: None,
+            note: None,
+            state,
+            err: None,
         }
     }
-    reply.set_step(at, Step::Compact(&step));
-    Ok(fits(room.measure.of(&request.body), size, max))
+
+    /// What it was writing wasn't written, for `why`: answered when that ends the turn too.
+    fn failed(&mut self, why: Stopped) -> Option<Stopped> {
+        match why {
+            Stopped::ByUser | Stopped::ToSteer => {
+                self.state = State::Stopped;
+                Some(why)
+            }
+            Stopped::Failed(why) | Stopped::Unavailable { why, .. } => {
+                self.state = State::Err;
+                self.err = Some(why);
+                None
+            }
+        }
+    }
 }
 
 /// Rebuilds the request on the summary kept at `from` of `branch`: the messages before the
@@ -755,8 +872,7 @@ async fn write_rounds(
             continue;
         }
         let last_round = last_round::is_last(round, request.tools.max_rounds(), unread);
-        last_round::set(&mut request.body, request.start, last_round);
-        say_room(&mut request.body, room);
+        ready_round(request, room, last_round);
         if !reply.reasoning().is_empty() && !reply.reasoning().ends_with("\n\n") {
             reply.add_reasoning("\n\n");
         }
@@ -869,6 +985,19 @@ async fn second_chance(
     reply.phase(Phase::Reading);
     reply.save().await;
     Ok(())
+}
+
+/// Readies the request for its next round: the `last` is for answering, and in the others the
+/// model is told how full the context is, when that has passed another point.
+fn ready_round(request: &mut Request, room: &mut Room<'_>, last: bool) {
+    let (body, start) = (&mut request.body, request.start);
+    last_round::set(body, start, last);
+    if let Some(size) = room.size.filter(|_| !last) {
+        let used = room.measure.of(body);
+        room.level
+            .tell(body, start, (used, size), room.summarize.auto);
+    }
+    say_room(body, room);
 }
 
 /// Says in the request what its round may write: the chat request holds the thinking to it

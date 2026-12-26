@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::again::{self, Tries};
 use super::answer::{Stop, Stopped, answer_text};
@@ -93,7 +93,6 @@ async fn summarized(
     summarize: &Summarize,
     size: u64,
 ) -> Result<String, Stopped> {
-    turn.phase(Phase::Summarizing);
     let from = sent_from(&branch[..cut]);
     let system = system_text(&summarize.prompt, branch, from);
     let longest = (size as f64 / 10.0).round().min(2000.0);
@@ -139,11 +138,23 @@ async fn summarized(
         "stream": true,
         "max_completion_tokens": count(longest),
     });
+    written(app, turn, stop, &body).await
+}
+
+/// What the model writes to `body`, to go on from in place of what it stands for: a summary, or a
+/// note of its work (progress.rs). Asked again when the call fails for now.
+pub(super) async fn written(
+    app: &Arc<App>,
+    turn: &Turn,
+    stop: &mut Stop,
+    body: &Value,
+) -> Result<String, Stopped> {
+    turn.phase(Phase::Summarizing);
     let phases = Some((turn, Phase::Summarizing));
     let mut tries = Tries::default();
-    let summary = loop {
-        match answer_text(app, &body, false, phases, stop).await {
-            Ok(summary) => break summary,
+    let text = loop {
+        match answer_text(app, body, false, phases, stop).await {
+            Ok(text) => break text,
             Err(failed) => {
                 let wait = tries.next(failed, &app.config.retry_waits)?;
                 again::wait(turn, wait, stop).await?;
@@ -151,11 +162,11 @@ async fn summarized(
             }
         }
     };
-    let summary = summary.trim();
-    if summary.is_empty() {
+    let text = text.trim();
+    if text.is_empty() {
         return Err(Stopped::Failed("the model wrote nothing".into()));
     }
-    Ok(summary.to_owned())
+    Ok(text.to_owned())
 }
 
 /// Keeps a summary on its message, saved, and tells the pages following.

@@ -86,7 +86,9 @@ API client, or a phone on your tailnet.
   Before a turn that would fill more than 70% of it, the model summarizes the older messages
   and is sent the summary in their place; the messages stay on screen. Between the rounds of a
   long tool-calling answer, the context is checked again: older tool results are cleared from
-  what the model is sent (the reply's steps keep them), then the earlier messages are summarized.
+  what the model is sent (the reply's steps keep them), then the model writes itself a note of its
+  work so far to go on from, and the earlier messages are summarized. The model is told how full
+  the context gets.
   A click on the meter summarizes at any time. Settings turns the automatic compaction off, and
   then an answer that would overflow the context stops cleanly and says so.
 - **The message box**: `:` and the start of a shortcode lists emoji to put in its place
