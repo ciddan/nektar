@@ -19,13 +19,20 @@ const LOOP_CHARS: usize = 24;
 /// The most lines that repeat together as one loop. A model checking its answer over and over
 /// goes through all of it each time.
 const LOOP_LINES: usize = 16;
+/// How far the same few words may go on within one line of a model's thinking, in bytes. A model
+/// stuck on "unk, unk, unk" never ends the line.
+const LOOP_RUN: usize = 2000;
+/// The same in what it writes for the user: a drawing's rule, data with nothing in it.
+const TEXT_RUN: usize = 8000;
+/// The most bytes of the words that repeat within a line.
+const RUN_WORDS: usize = 64;
 /// How many times lines come before they are a loop when the user wrote them: "write this line a
 /// hundred times" is no loop, though a model may not know when to end it either.
 const ASKED_REPEATS: usize = 500;
 
 /// What the model is told after its first loop. It isn't said in the chat.
-const TOLD: &str = "(From Nektar, not the user: you wrote the same lines several times in a row, \
-    so that was removed. Don't repeat them. Go on with the next step, or answer now.)";
+const TOLD: &str = "(From Nektar, not the user: you wrote the same thing several times in a row, \
+    so that was removed. Don't repeat it. Go on with the next step, or answer now.)";
 
 /// Lines a model says over and over.
 #[derive(Debug, PartialEq)]
@@ -74,10 +81,43 @@ impl Circles {
     }
 }
 
+/// What the end of `text` repeats, just after `piece` came: its lines, or words within the last.
+pub(super) fn seen(text: &str, piece: &str, in_text: bool) -> Option<Circles> {
+    let lines = piece.contains('\n').then(|| looping(text, in_text));
+    lines.flatten().or_else(|| within_a_line(text, in_text))
+}
+
+/// The words the last line of `text` ends in, over and over for [`LOOP_RUN`] bytes or more, or
+/// [`TEXT_RUN`] `in_text`.
+fn within_a_line(text: &str, in_text: bool) -> Option<Circles> {
+    let enough = if in_text { TEXT_RUN } else { LOOP_RUN };
+    let bytes = text.as_bytes();
+    let tail = &bytes[bytes.len().checked_sub(enough)?..];
+    let size = (1..=RUN_WORDS).find(|size| tail[*size..] == tail[..enough - size])?;
+    if tail[..size].contains(&b'\n') {
+        return None;
+    }
+    let mut start = bytes.len() - enough;
+    while start > 0 && bytes[start - 1] == bytes[start - 1 + size] {
+        start -= 1;
+    }
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    // what follows a whole time begins as the first did, so it is a character's start too
+    let first = start + size;
+    Some(Circles {
+        block: vec![text[start..first].trim().to_owned()],
+        first,
+        times: (bytes.len() - start) / size,
+        in_text,
+    })
+}
+
 /// The lines the end of `text` repeats: a block of one to [`LOOP_LINES`] lines, the same
 /// [`LOOP_REPEATS`] times or more in a row, or [`TEXT_REPEATS`] `in_text`. Blank lines don't count; the last line counts once
 /// it ends.
-pub(super) fn looping(text: &str, in_text: bool) -> Option<Circles> {
+fn looping(text: &str, in_text: bool) -> Option<Circles> {
     let enough = if in_text { TEXT_REPEATS } else { LOOP_REPEATS };
     let ended = text.ends_with('\n');
     let mut lines: Vec<&str> = text
@@ -141,7 +181,7 @@ pub(super) fn tell(body: &mut Value) {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{TOLD, looping, tell};
+    use super::{LOOP_RUN, TEXT_RUN, TOLD, looping, seen, tell};
 
     fn said(text: &str) -> Option<String> {
         looping(text, false).map(|circles| circles.block.join(" "))
@@ -178,6 +218,24 @@ mod tests {
             .map(|i| format!("Step {i}: call the tool once more.\n"))
             .collect();
         assert_eq!(said(&steps), None);
+    }
+
+    #[test]
+    fn the_same_words_on_and_on_within_a_line_are_a_loop() {
+        let stuck = |times: usize| format!("The animal is unknown: {}", "unk, ".repeat(times));
+        let text = stuck(LOOP_RUN / 5 + 1);
+        let circles = seen(&text, "unk, ", false).unwrap();
+        assert_eq!(circles.block, ["unk,"]);
+        assert_eq!(&text[..circles.first], stuck(1).trim_end());
+        assert!(seen(&stuck(LOOP_RUN / 5 - 1), "unk, ", false).is_none());
+        // what is written for the user may go on for longer
+        assert!(seen(&text, "unk, ", true).is_none());
+        assert!(seen(&stuck(TEXT_RUN / 5 + 1), "unk, ", true).is_some());
+        // whole characters, whatever their bytes
+        let text = format!("så: {}", "å–".repeat(LOOP_RUN));
+        assert_eq!(seen(&text, "–", false).unwrap().block, ["å–"]);
+        // blank or short lines that repeat aren't one line
+        assert!(seen(&"-\n".repeat(LOOP_RUN), "\n", false).is_none());
     }
 
     #[test]

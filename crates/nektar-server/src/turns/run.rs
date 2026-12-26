@@ -24,7 +24,7 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use super::again::{self, Tries};
 use super::answer::{Answer, Said, Stop, Stopped};
-use super::circles::{self, Circles, looping};
+use super::circles::{self, Circles};
 use super::context::{COMPACT_AT, cut_for, tokens_used};
 use super::going_on;
 use super::last_round;
@@ -1584,9 +1584,7 @@ fn read_chunk(
         clock.first.get_or_insert_with(Instant::now);
         clock.pieces += 1;
         round.reasoning.push_str(reasoning);
-        if reasoning.contains('\n') {
-            circles = looping(&round.reasoning, false);
-        }
+        circles = circles::seen(&round.reasoning, reasoning, false);
         reply.add_reasoning(reasoning);
         if reply.turn.phase_now() != Some(Phase::Writing) {
             reply.phase(Phase::Thinking);
@@ -1596,8 +1594,8 @@ fn read_chunk(
         clock.first.get_or_insert_with(Instant::now);
         clock.pieces += 1;
         round.text.push_str(text);
-        if circles.is_none() && text.contains('\n') {
-            circles = looping(&round.text, true);
+        if circles.is_none() {
+            circles = circles::seen(&round.text, text, true);
         }
         reply.add_content(text);
         reply.phase(Phase::Writing);

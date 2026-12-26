@@ -12388,7 +12388,7 @@ async fn a_summary_is_tried_again_too() {
 
 const CIRCLED: &str = "Wait, I'll call the tool for the first one.";
 /// The start of what Nektar tells a model that went in circles.
-const TOLD_OF_CIRCLES: &str = "(From Nektar, not the user: you wrote the same lines";
+const TOLD_OF_CIRCLES: &str = "(From Nektar, not the user: you wrote the same thing";
 
 /// A turn that asks the stand-in to go in circles, as `ask` says, followed to its end.
 async fn asked_to_circle(nektar: &Nektar, ask: &str, settings: Value) -> (Vec<Value>, Value) {
