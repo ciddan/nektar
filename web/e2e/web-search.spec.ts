@@ -44,6 +44,10 @@ test('a failed search shows its query and why, and the model is told', async ({
     'Error: ' + REFUSED + '\n\n9 of 10 rounds of searches and pages left in this answer.',
   )
   expect(flm.searches).toEqual([QUERY])
+  // the top bar counts the last round's prompt and answer (42 and 3), not the first round's words
+  // again, which that prompt holds
+  await expect(page.locator('.top')).toContainText('45 tokens')
+  await expect(lastReply(page).locator('.msg-stats')).toContainText('6 tokens written')
 })
 
 test('a search of one engine names it, and asks it alone', async ({

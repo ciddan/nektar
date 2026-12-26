@@ -40,7 +40,9 @@ export interface Stats {
   first?: number | null
   /** of which FLM's prefix cache already had */
   cached?: number
-  /** tokens written; an estimate (approx) when the reply stopped before FLM's usage came */
+  /** tokens the last round wrote: its prompt holds what the rounds before it wrote */
+  last?: number | null
+  /** tokens written, in all rounds; an estimate (approx) when the reply stopped before FLM's usage came */
   out?: number | null
   approx?: boolean
   /** seconds to the first token, a model load included */

@@ -13038,6 +13038,12 @@ async fn the_meter_falls_once_a_long_tool_turn_is_done() {
     // the reply's own stats say how full it got, and what it began with
     assert_eq!(reply["stats"]["first"], first);
     assert_eq!(reply["stats"]["prompt"], last);
+    // and the last round's own words apart from what the rounds before it wrote
+    let (own, out) = (&reply["stats"]["last"], &reply["stats"]["out"]);
+    assert!(
+        own.as_u64().unwrap() > 0 && own.as_u64() < out.as_u64(),
+        "{own} of {out}"
+    );
 
     // what it read isn't sent again, so the meter doesn't count it
     let told = "/turns/context?conversation=long&model=qwen3:0.6b";

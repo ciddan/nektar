@@ -18,6 +18,7 @@
   import ModelMenu from './ModelMenu.svelte'
   import { shortModelName } from './model-short-name'
   import PromptPicker from './PromptPicker.svelte'
+  import { tokensAtEnd } from './reply-tokens'
   import { route } from './router.svelte'
   import { settings } from './settings.svelte'
   import { fmt, nf } from './util'
@@ -92,7 +93,9 @@
     const elapsed = writingSeconds(now)
     return elapsed > 0.5 && clock.tokens > 1 ? (clock.tokens - 1) / elapsed : 0
   })
-  const last = $derived(store.cur?.messages.findLast((m) => m.role === 'assistant' && m.stats)?.stats)
+  const answered = $derived(store.cur?.messages.findLast((m) => m.role === 'assistant' && m.stats))
+  const last = $derived(answered?.stats)
+  const held = $derived(answered && tokensAtEnd(answered))
 </script>
 
 <!-- what the reply is doing, with its numbers: in the bar, or in the phone's sheet -->
@@ -113,7 +116,11 @@
       <span>reading the prompt · <b>{fmt((now - clock.reading) / 1000)} s</b></span>
     {/if}
   {:else if last}
-    <span><b>{nf((last.prompt ?? 0) + (last.out ?? 0))}</b> tokens</span>
+    {#if held}
+      <span title="What the model had read and written as the last reply ended"
+        ><b>{held.approx ? '~' : ''}{nf(held.tokens)}</b> tokens</span
+      >
+    {/if}
     {#if last.pps}<span><b>{fmt(last.pps)}</b> pp/s</span>{/if}
     <span><b>{last.tps ? (last.approx ? '~' : '') + fmt(last.tps) : '-'}</b> tok/s</span>
   {/if}

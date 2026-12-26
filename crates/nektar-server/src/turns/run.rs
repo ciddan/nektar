@@ -1628,7 +1628,8 @@ fn call_place(call: &Value, so_far: usize) -> Option<usize> {
 }
 
 /// The reply's stats, as the page made them: tokens, speeds, the time to the first token and
-/// the load, and where the request began (`from`).
+/// the load, and where the request began (`from`). `out` is what all rounds wrote, and `last` what
+/// the last did: its prompt holds the rest.
 fn stats(last: &Round, clock: &Clock, out_total: Option<u64>, from: usize) -> Value {
     let done = Instant::now();
     let usage = last.usage.as_ref();
@@ -1661,6 +1662,7 @@ fn stats(last: &Round, clock: &Clock, out_total: Option<u64>, from: usize) -> Va
     json!({
         "prompt": prompt,
         "cached": cached,
+        "last": usage.and_then(|u| u["completion_tokens"].as_u64()),
         "out": out,
         "approx": out_total.is_none() && clock.pieces > 0,
         "ttft": ttft,
