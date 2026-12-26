@@ -136,10 +136,22 @@ pub struct Runners {
 #[derive(Clone)]
 struct RecentRequest {
     prompt_tokens: u64,
+    /// how many tokens its slot held once it was answered, when known
+    held: Option<u64>,
     /// a round of a conversation's turn
     round: bool,
     path: String,
     body: Value,
+}
+
+/// What a chat request to a llama.cpp model came to.
+#[derive(Clone, Copy)]
+pub struct Answered {
+    pub prompt_tokens: u64,
+    /// the tokens of its reply, thinking and calls too, when the server told
+    pub reply_tokens: Option<u64>,
+    /// it is a round of a conversation's turn
+    pub round: bool,
 }
 
 impl Runners {
@@ -332,13 +344,12 @@ impl Runners {
         self.drop_kept(model);
     }
 
-    /// Notes a chat request `model` answered, as it went to llama-server, and how long its
-    /// prompt was: of the `keep` latest, a hand-over keeps one's cache (see [`Self::chats_request`]).
-    /// `round`: it is a round of a conversation's turn.
+    /// Notes a chat request `model` answered, as it went to llama-server, and what it came to: of
+    /// the `keep` latest, a hand-over keeps one's cache (see [`Self::chats_request`]).
     pub fn note_request(
         &self,
         model: &str,
-        (prompt_tokens, round): (u64, bool),
+        answered: Answered,
         path: &str,
         body: Value,
         keep: usize,
@@ -346,8 +357,12 @@ impl Runners {
         let mut recent = self.recent.lock();
         let requests = recent.entry(model.to_owned()).or_default();
         requests.push_back(RecentRequest {
-            prompt_tokens,
-            round,
+            prompt_tokens: answered.prompt_tokens,
+            // the reply's last token is never read
+            held: answered
+                .reply_tokens
+                .map(|reply| (answered.prompt_tokens + reply).saturating_sub(1)),
+            round: answered.round,
             path: path.to_owned(),
             body,
         });
@@ -379,48 +394,26 @@ impl Runners {
     /// chat's follow-up questions after its reply, and that cache goes with the model. So the
     /// chat's own among the model's latest requests is asked again first, for one token:
     /// llama-server takes its prompt back from RAM into a slot, which is then the one saved.
+    /// Not when a slot still holds it: asking again would cut off the reply written after the
+    /// prompt, which the chat's next request goes on from.
     async fn keep_slot(&self, model: &str) {
         self.drop_kept(None);
         let (Some(upstream), Some(_)) = (&self.llama, &self.slot_dir) else {
             return;
         };
-        if let Some(request) = self.chats_request(model) {
-            let mut body = request.body;
-            for key in [
-                "stream",
-                "stream_options",
-                "max_completion_tokens",
-                "n_predict",
-            ] {
-                body.as_object_mut().map(|b| b.remove(key));
-            }
-            body["max_tokens"] = json!(1);
-            let why = match upstream
-                .post_json(&request.path, &body, SLOT_TIMEOUT, None)
-                .await
-            {
-                Ok((status, _)) if status.is_success() => None,
-                Ok((status, answer)) => {
-                    Some(error_message(&answer).unwrap_or_else(|| format!("HTTP {status}")))
-                }
-                Err(why) => Some(why),
-            };
-            if let Some(why) = why {
-                tracing::warn!("couldn't bring {model}'s latest prompt back to keep it: {why}");
-            }
-        }
-        let query = reqwest::Url::parse_with_params("http://router/slots", [("model", model)])
-            .ok()
-            .and_then(|url| url.query().map(str::to_owned))
-            .unwrap_or_default();
-        let slots = match upstream
-            .get_json(&format!("/slots?{query}"), LIST_TIMEOUT, None)
-            .await
-        {
-            Ok((status, Value::Array(slots))) if status.is_success() => slots,
-            _ => return,
+        let request = self.chats_request(model);
+        let held = request.as_ref().and_then(|r| r.held);
+        let mut slot = match held {
+            Some(held) => slot_holding(&slots_of(upstream, model).await, held),
+            None => None,
         };
-        let Some(slot) = busiest_slot(&slots) else {
+        if slot.is_none() {
+            if let Some(request) = request {
+                bring_back(upstream, model, request).await;
+            }
+            slot = busiest_slot(&slots_of(upstream, model).await);
+        }
+        let Some(slot) = slot else {
             return;
         };
         let asked = json!({"model": model, "filename": KEPT_SLOT});
@@ -805,6 +798,57 @@ async fn log_load(
     );
 }
 
+/// Asks `request` again for one token, so that llama-server takes its prompt back into a slot.
+async fn bring_back(upstream: &Upstream, model: &str, request: RecentRequest) {
+    let mut body = request.body;
+    for key in [
+        "stream",
+        "stream_options",
+        "max_completion_tokens",
+        "n_predict",
+    ] {
+        body.as_object_mut().map(|b| b.remove(key));
+    }
+    body["max_tokens"] = json!(1);
+    let why = match upstream
+        .post_json(&request.path, &body, SLOT_TIMEOUT, None)
+        .await
+    {
+        Ok((status, _)) if status.is_success() => None,
+        Ok((status, answer)) => {
+            Some(error_message(&answer).unwrap_or_else(|| format!("HTTP {status}")))
+        }
+        Err(why) => Some(why),
+    };
+    if let Some(why) = why {
+        tracing::warn!("couldn't bring {model}'s latest prompt back to keep it: {why}");
+    }
+}
+
+/// `model`'s slots, as the router's `GET /slots` tells of them; none when it doesn't.
+async fn slots_of(upstream: &Upstream, model: &str) -> Vec<Value> {
+    let query = reqwest::Url::parse_with_params("http://router/slots", [("model", model)])
+        .ok()
+        .and_then(|url| url.query().map(str::to_owned))
+        .unwrap_or_default();
+    match upstream
+        .get_json(&format!("/slots?{query}"), LIST_TIMEOUT, None)
+        .await
+    {
+        Ok((status, Value::Array(slots))) if status.is_success() => slots,
+        _ => Vec::new(),
+    }
+}
+
+/// Of the router's slots (`GET /slots`), the one that holds just `tokens`: a request's prompt and
+/// the reply to it. Any later request in that slot would have changed the count.
+fn slot_holding(slots: &[Value], tokens: u64) -> Option<u64> {
+    slots
+        .iter()
+        .find(|slot| slot["n_prompt_tokens"].as_u64() == Some(tokens))
+        .and_then(|slot| slot["id"].as_u64())
+}
+
 /// Of the router's slots (`GET /slots`), the one with the longest prompt cached: the chat's.
 /// None when none has any.
 fn busiest_slot(slots: &[Value]) -> Option<u64> {
@@ -995,6 +1039,15 @@ mod tests {
 
     const CHAT: &str = "/v1/chat/completions";
 
+    /// A request whose prompt had `tokens`, and no more known of it.
+    fn prompt_of(tokens: u64) -> Answered {
+        Answered {
+            prompt_tokens: tokens,
+            reply_tokens: None,
+            round: false,
+        }
+    }
+
     /// Runners for the stand-in router, keeping slots in `dir`, with gemma loaded and a long
     /// prompt in its cache.
     async fn runners_keeping_slots(dir: &std::path::Path) -> (Runners, fake_flm::FakeLlama) {
@@ -1089,7 +1142,7 @@ mod tests {
                    "messages": [{"role": "user", "content": text}]})
         };
         let note = |tokens, text: &str| {
-            runners.note_request("gemma-4-26b-a4b", (tokens, false), CHAT, request(text), 5);
+            runners.note_request("gemma-4-26b-a4b", prompt_of(tokens), CHAT, request(text), 5);
         };
         note(20_000, "an old turn");
         note(13_000, "a turn before its history was cut");
@@ -1098,7 +1151,7 @@ mod tests {
         note(5_000, "a summary");
         note(1_800, "who is on stage");
         // another model's longer prompt counts only for it
-        runners.note_request("qwen3-4b", (50_000, false), CHAT, request("elsewhere"), 5);
+        runners.note_request("qwen3-4b", prompt_of(50_000), CHAT, request("elsewhere"), 5);
         // what the follow-ups left in the slots
         llama.set_cached("gemma-4-26b-a4b", 1_800);
 
@@ -1135,7 +1188,11 @@ mod tests {
         let note = |tokens, round, text: &str| {
             let request = json!({"model": "gemma-4-26b-a4b",
                                  "messages": [{"role": "user", "content": text}]});
-            runners.note_request("gemma-4-26b-a4b", (tokens, round), CHAT, request, 16);
+            let answered = Answered {
+                round,
+                ..prompt_of(tokens)
+            };
+            runners.note_request("gemma-4-26b-a4b", answered, CHAT, request, 16);
         };
         note(144_098, true, "the round before the note");
         note(140_431, false, "the note");
@@ -1145,6 +1202,39 @@ mod tests {
         runners.free_llama(true).await.unwrap();
         let asked = llama.requests().pop().unwrap();
         assert_eq!(asked["messages"][0]["content"], "the newest round");
+    }
+
+    /// Asked again, the slot would lose the reply after the prompt, which the next round reads.
+    #[tokio::test]
+    async fn a_slot_that_still_holds_the_chat_is_kept_as_it_is_with_its_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let (runners, llama) = runners_keeping_slots(dir.path()).await;
+        let model = "gemma-4-26b-a4b";
+        let answered = Answered {
+            reply_tokens: Some(6_550),
+            round: true,
+            ..prompt_of(37_415)
+        };
+        let request =
+            || json!({"model": model, "messages": [{"role": "user", "content": "Go on"}]});
+        runners.note_request(model, answered, CHAT, request(), 16);
+        llama.set_cached(model, 43_964);
+        runners.free_llama(true).await.unwrap();
+        assert!(llama.requests().is_empty(), "nothing asked again");
+        let kept = || std::fs::read_to_string(dir.path().join(KEPT_SLOT)).unwrap();
+        assert_eq!(kept(), "43964");
+
+        // another request took the slot since, such as follow-up questions or a stopped reply
+        runners.load_llama(model, Vec::new).await.unwrap();
+        llama.cache_prompts();
+        llama.set_cached(model, 38_020);
+        runners.free_llama(true).await.unwrap();
+        assert_eq!(llama.requests().len(), 1);
+        assert_eq!(
+            kept(),
+            request()["messages"].to_string().len().to_string(),
+            "the chat's prompt, brought back"
+        );
     }
 
     #[tokio::test]

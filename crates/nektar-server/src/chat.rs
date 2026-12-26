@@ -56,7 +56,7 @@ use crate::prompt_parts::{self, Prompt, Uncounted};
 use crate::pulls::ModelError;
 use crate::reasoning::{self, Effort};
 use crate::removal::Admission;
-use crate::runner::Runner;
+use crate::runner::{Answered, Runner};
 use crate::telemetry::metrics;
 use crate::upstream::{Upstream, relay};
 use crate::{App, json, speech, store_images};
@@ -939,10 +939,16 @@ impl Turn {
         let (Some(prompt_tokens), Ok(body)) = (prompt_tokens, serde_json::from_slice(&body)) else {
             return;
         };
+        let answered = Answered {
+            prompt_tokens,
+            reply_tokens: count(&measured.usage, "completion_tokens")
+                .or_else(|| count(&measured.timings, "predicted_n")),
+            round: self.round,
+        };
         let keep = self.app.llama_serve.settings().keep_cache_from as usize;
         self.app
             .runners
-            .note_request(model, (prompt_tokens, self.round), &path, body, keep);
+            .note_request(model, answered, &path, body, keep);
     }
 }
 
