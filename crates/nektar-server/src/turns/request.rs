@@ -1176,7 +1176,7 @@ pub fn web_tools(
         json!({
             "type": "function",
             "function": {
-                "name": "open",
+                "name": OPEN_TOOL,
                 "description": open,
                 "parameters": {
                     "type": "object",
@@ -1223,6 +1223,8 @@ fn engine_property(offered: Offered, engines: &SearchEngines) -> Option<Value> {
 }
 
 pub const MAP_TOOL: &str = "show_map";
+/// The tool that reads a page.
+pub const OPEN_TOOL: &str = "open";
 
 /// The tool that shows places on a map in the reply: offered with web search, as it looks the
 /// places up on the web and the page fetches the map from it. Data drawn on a map is for code

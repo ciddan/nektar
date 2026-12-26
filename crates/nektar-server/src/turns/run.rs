@@ -14,12 +14,12 @@
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use opentelemetry::trace::SpanContext;
 use serde_json::{Value, json};
-use tracing::Instrument;
 use tracing::field::Empty;
+use tracing::{Instrument, Span};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use super::again::{self, Tries};
@@ -1035,7 +1035,8 @@ struct Answered {
 /// Answers a round's calls, each with a result after the round in the request. Before each, a
 /// message that steers the reply is looked for: it is read before any more is done, so the rest
 /// are left out. So are those after a call that a message sent now cut short. A call that can't
-/// be read is answered with why, and not run (unread.rs).
+/// be read is answered with why, and not run (unread.rs). Pages opened next to each other are
+/// fetched side by side, and count as one call here: a message waits for all of them.
 async fn answer_calls(
     app: &Arc<App>,
     request: &mut Request,
@@ -1054,32 +1055,50 @@ async fn answer_calls(
     let mut answered = Answered::default();
     let mut run: Vec<Call> = Vec::new();
     let mut cut_short = false;
-    for (i, call) in live.iter().enumerate() {
+    let unread = |i: usize| unread::unread(&live[i], cut_off && i + 1 == live.len());
+    let mut next = 0;
+    while let Some(call) = live.get(next) {
         let skipped = cut_short || answered.left_out > 0 || steer::waits(app, reply).await;
-        let unread = unread::unread(call, cut_off && i + 1 == live.len());
-        let ran = !skipped && unread.is_none();
-        let result = if skipped {
+        let why = unread(next).filter(|_| !skipped);
+        let ran = !skipped && why.is_none();
+        let results = if skipped {
             answered.left_out += 1;
-            steer::NOT_RUN.to_owned()
-        } else if let Some(why) = unread {
+            vec![steer::NOT_RUN.to_owned()]
+        } else if let Some(why) = why {
             answered.unread += 1;
-            refused_call(call, &why, reply)
+            vec![refused_call(call, &why, reply)]
         } else {
-            run.push(call.clone());
-            match traced_call(tools, app, call, reply, stop).await {
-                Err(Stopped::ToSteer) => {
-                    cut_short = true;
-                    steer::interrupted(&call.name)
+            let read = (next..live.len()).take_while(|&i| unread(i).is_none());
+            let opens = tools.opens(&live[next..next + read.count()]);
+            let calls = &live[next..next + opens.max(1)];
+            run.extend_from_slice(calls);
+            let (results, ended) = if opens > 0 {
+                traced_opens(tools, app, calls, reply, stop).await
+            } else {
+                match traced_call(tools, app, call, reply, stop).await {
+                    Ok(result) => (vec![Some(result)], None),
+                    Err(why) => (vec![None], Some(why)),
                 }
-                result => result?,
+            };
+            match ended {
+                Some(Stopped::ToSteer) => cut_short = true,
+                Some(why) => return Err(why),
+                None => {}
             }
+            let interrupted = || steer::interrupted(&call.name);
+            let results = results.into_iter();
+            results.map(|r| r.unwrap_or_else(interrupted)).collect()
         };
-        let id = call_id(call, round, i);
-        let answer =
-            json!({"role": "tool", "tool_call_id": id, "name": call.name, "content": result});
-        let at = push_message(body, answer) - request.start;
-        if ran {
-            room.rounds.result(at, &call.name, &call.args);
+        for result in results {
+            let call = &live[next];
+            let id = call_id(call, round, next);
+            let answer =
+                json!({"role": "tool", "tool_call_id": id, "name": call.name, "content": result});
+            let at = push_message(body, answer) - request.start;
+            if ran {
+                room.rounds.result(at, &call.name, &call.args);
+            }
+            next += 1;
         }
     }
     if let Some(shown) = tools.round_done(&run, request.pictures) {
@@ -1098,7 +1117,7 @@ fn refused_call(call: &Call, why: &Unread, reply: &mut Reply) -> String {
         gen_ai.tool.name = call.name.as_str(),
         nektar.outcome = UNREADABLE,
     );
-    metrics::tool(&call.name, UNREADABLE, std::time::Duration::ZERO);
+    metrics::tool(&call.name, UNREADABLE, Duration::ZERO);
     span.in_scope(|| unread::refuse(call, why, reply))
 }
 
@@ -1187,10 +1206,7 @@ fn trace_turn(model: &str, runner: Runner, reply: &serde_json::Map<String, Value
     }
     let stats = reply.get("stats");
     let stat = |key: &str| stats.and_then(|s| s[key].as_f64());
-    let took = stat("took").map_or(
-        std::time::Duration::ZERO,
-        std::time::Duration::from_secs_f64,
-    );
+    let took = stat("took").map_or(Duration::ZERO, Duration::from_secs_f64);
     metrics::turn(model, runner.id(), outcome, took, stat("ttft"), stat("tps"));
 }
 
@@ -1203,6 +1219,37 @@ async fn traced_call(
     reply: &mut Reply,
     stop: &mut Stop,
 ) -> Result<String, Stopped> {
+    let span = call_span(call);
+    let started = Instant::now();
+    let result = tools
+        .call(app, call, reply, stop)
+        .instrument(span.clone())
+        .await;
+    call_ended(&span, call, result.as_ref().err(), started.elapsed());
+    result
+}
+
+/// Calls that open pages answered side by side, each in its span as [`traced_call`]'s: what the
+/// model is given of each, none for those the user ended, and why they did.
+async fn traced_opens(
+    tools: &Tools,
+    app: &Arc<App>,
+    calls: &[Call],
+    reply: &mut Reply,
+    stop: &mut Stop,
+) -> (Vec<Option<String>>, Option<Stopped>) {
+    let spanned: Vec<(&Call, Span)> = calls.iter().map(|call| (call, call_span(call))).collect();
+    let (opened, ended) = tools.open(app, &spanned, reply, stop).await;
+    let results = spanned.iter().zip(opened).map(|((call, span), opened)| {
+        let why = ended.as_ref().filter(|_| opened.answer.is_none());
+        call_ended(span, call, why, opened.took);
+        opened.answer
+    });
+    (results.collect(), ended)
+}
+
+/// The span of a tool call: the tool's name, and for one that opens a page, the page's host.
+fn call_span(call: &Call) -> Span {
     let span = tracing::info_span!(
         "tool call",
         otel.name = format!("execute_tool {}", call.name).as_str(),
@@ -1214,23 +1261,22 @@ async fn traced_call(
     if let Some(host) = host_of(&call.args) {
         span.record("server.address", host.as_str());
     }
-    let started = Instant::now();
-    let result = tools
-        .call(app, call, reply, stop)
-        .instrument(span.clone())
-        .await;
-    let outcome = match &result {
-        Ok(_) => "ok",
-        Err(Stopped::ByUser) => "stopped",
-        Err(Stopped::ToSteer) => "steered",
-        Err(Stopped::Failed(_) | Stopped::Unavailable { .. }) => "failed",
+    span
+}
+
+/// Tells telemetry how a call ended, after `took`: `why` it was, when it has no answer.
+fn call_ended(span: &Span, call: &Call, why: Option<&Stopped>, took: Duration) {
+    let outcome = match why {
+        None => "ok",
+        Some(Stopped::ByUser) => "stopped",
+        Some(Stopped::ToSteer) => "steered",
+        Some(Stopped::Failed(_) | Stopped::Unavailable { .. }) => "failed",
     };
     span.record("nektar.outcome", outcome);
     if outcome == "failed" {
-        crate::telemetry::fail(&span, "the tool call failed");
+        crate::telemetry::fail(span, "the tool call failed");
     }
-    metrics::tool(&call.name, outcome, started.elapsed());
-    result
+    metrics::tool(&call.name, outcome, took);
 }
 
 /// The host of the page a tool call's arguments name, if they name one: `url`, as `open` and

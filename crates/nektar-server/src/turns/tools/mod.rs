@@ -26,6 +26,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+use tracing::Span;
 
 use self::code::Coding;
 pub use self::code::{Attached, CodeLimits, Sandboxed};
@@ -46,15 +47,17 @@ use self::repo::CLONES;
 pub use self::view::VIEW_TOOL;
 use self::view::Viewed;
 pub(crate) use self::view::earlier_view;
+pub(super) use self::web::Opened;
 pub(crate) use self::web::web_rounds;
 use super::answer::{Stop, Stopped, stopped};
 use super::reply::Reply;
 use super::request::{
     CLONE_TOOL, DOWNLOAD_TOOL, IMAGE_TOOL, INSTALL_TOOL, InPaths, LORAS_TOOL, MAP_TOOL, NODES_TOOL,
-    RUN_TOOL, SKILL_FILE_TOOL, SKILL_TOOL, UsedSkill, WORKFLOW_FOR_IMAGES, branch_pictures,
-    changed_skill_exchange, clone_tool, download_tool, image_tool, install_tool, load_skill,
-    loras_tool, map_tool, nodes_tool, run_system, run_tool, skill_exchange, skill_file_tool,
-    skill_tool, skills_in, skills_system, today, used_skill, web_system, web_tools,
+    OPEN_TOOL, RUN_TOOL, SKILL_FILE_TOOL, SKILL_TOOL, UsedSkill, WORKFLOW_FOR_IMAGES,
+    branch_pictures, changed_skill_exchange, clone_tool, download_tool, image_tool, install_tool,
+    load_skill, loras_tool, map_tool, nodes_tool, run_system, run_tool, skill_exchange,
+    skill_file_tool, skill_tool, skills_in, skills_system, today, used_skill, web_system,
+    web_tools,
 };
 use super::{Phase, TurnSettings};
 use crate::App;
@@ -707,8 +710,36 @@ impl Tools {
             result = web::web_tool(app, call, reply, offered, rounds, images, &self.engines) => Ok(result),
             why = stopped(stop) => Err(why),
         };
-        // a search, or a page being read
-        found.map_err(|why| stop_step(reply, &["search", "open"], why))
+        found.map_err(|why| stop_step(reply, &["search"], why))
+    }
+
+    /// How many of `calls`, from the first, open pages that are fetched side by side: none when
+    /// the answer has no round of them left, which [`Tools::call`] says.
+    pub(super) fn opens(&self, calls: &[Call]) -> usize {
+        if !self.web || self.searches >= self.web_rounds {
+            return 0;
+        }
+        let opens = calls.iter().take_while(|call| call.name == OPEN_TOOL);
+        opens.take(web::PAGES_AT_ONCE).count()
+    }
+
+    /// Opens the pages that `calls` name, as many as [`Tools::opens`] said, each in its span.
+    /// Answers how each went, and why the user ended the work, if they did.
+    pub(super) async fn open(
+        &self,
+        app: &Arc<App>,
+        calls: &[(&Call, Span)],
+        reply: &mut Reply,
+        stop: &mut Stop,
+    ) -> (Vec<Opened>, Option<Stopped>) {
+        // this round is one of them
+        let left = self.web_rounds.saturating_sub(self.searches + 1);
+        let offered = Offered {
+            web: true,
+            ..self.offered()
+        };
+        reply.phase(Phase::Searching);
+        web::open_pages(app, calls, reply, offered, (left, self.web_rounds), stop).await
     }
 
     /// Shows the model the picture a call names, after the round: one in the sandbox, or one an

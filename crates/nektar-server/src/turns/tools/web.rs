@@ -1,14 +1,21 @@
 //! The web tools: a search, and opening a page, with a step in the reply for each and the
-//! pages read among its sources.
+//! pages read among its sources. Pages the model opens together are fetched side by side.
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use futures_util::StreamExt as _;
+use futures_util::stream::FuturesUnordered;
 use serde_json::{Value, json};
+use tokio::sync::Semaphore;
+use tracing::{Instrument as _, Span};
 
 use super::download::{file_type, name_from};
 use super::image_search::{ImageSearching, Next, search_images};
 use super::{Call, Offered};
 use crate::App;
+use crate::turns::answer::{Stop, Stopped, stopped};
 use crate::turns::reply::Reply;
 use crate::turns::request::{DOWNLOAD_TOOL, size_text};
 use crate::turns::steps::{ImageSearchStep, PageLink, State, Step, WebKind, WebStep};
@@ -29,6 +36,11 @@ pub(crate) fn web_rounds(settings: &serde_json::Map<String, Value>) -> usize {
         .and_then(|n| usize::try_from(n).ok())
         .map_or(WEB_ROUNDS, |n| n.clamp(1, MOST_WEB_ROUNDS))
 }
+
+/// How many pages are fetched at once.
+pub(crate) const PAGES_AT_ONCE: usize = 4;
+/// How many of them from one host, as a browser would, and not as a crawler.
+const PAGES_OF_A_HOST: usize = 2;
 
 /// How many results of a web search the model is given, on each page of them.
 const WEB_RESULTS: i64 = 6;
@@ -91,8 +103,8 @@ impl<'a> Asked<'a> {
     }
 }
 
-/// Runs a web search or reads a page, with a step in the reply for it, and the results cited by
-/// number among the reply's sources; answers what the model is given.
+/// Runs a web search, with a step in the reply for it, and the results cited by number among the
+/// reply's sources; answers what the model is given.
 pub(super) async fn web_tool(
     app: &Arc<App>,
     call: &Call,
@@ -111,55 +123,31 @@ pub(super) async fn web_tool(
         &call.args
     })
     .unwrap_or(Value::Null);
-    let opens = call.name == "open";
     let asked = Asked::from_args(&args);
     // an engine for pictures alone finds them, whether or not the call says so
     let pictures = args["kind"] == "images"
         || asked
             .engine
             .is_some_and(|name| engines.finds_pictures_alone(name));
-    if !opens && pictures {
+    if pictures {
         let answer = image_search(app, asked, reply, offered, images).await;
-        return format!(
-            "{answer}\n\n{left} of {most} rounds of searches and pages left in this answer."
-        );
+        return with_rounds_left(&answer, (left, most));
     }
-    let url = args["url"].as_str().unwrap_or("");
     let mut step = WebStep {
-        kind: if opens {
-            WebKind::Open
-        } else {
-            WebKind::Search
-        },
         q: asked.q.to_owned(),
-        engine: asked.engine.filter(|_| !opens).map(str::to_owned),
-        page: asked.later_page().filter(|_| !opens),
-        url: url.to_owned(),
-        title: None,
-        state: State::Run,
-        err: None,
-        results: Vec::new(),
-        mime: None,
-        size: None,
-        links: None,
+        engine: asked.engine.map(str::to_owned),
+        page: asked.later_page(),
+        ..WebStep::begun(WebKind::Search)
     };
     let at = reply.add_step(Step::Web(&step));
     let mut sources = reply.field("sources");
-    let result = if opens {
-        open_page(app, url, &mut step, &mut sources, offered, left).await
-    } else {
-        search(app, asked, &mut step, &mut sources)
-            .await
-            .map_err(|why| (why, String::new()))
-    };
-    let answer = match result {
+    let answer = match search(app, asked, &mut step, &mut sources).await {
         Ok(text) => {
             step.state = State::Ok;
             text
         }
-        // the step keeps the reason alone: the next step is for this answer, with its tools
-        Err((why, next)) => {
-            let answer = format!("Error: {why}{next}");
+        Err(why) => {
+            let answer = format!("Error: {why}");
             step.state = State::Err;
             step.err = Some(why);
             answer
@@ -167,7 +155,32 @@ pub(super) async fn web_tool(
     };
     reply.set("sources", json!(sources));
     reply.set_step(at, Step::Web(&step));
+    with_rounds_left(&answer, (left, most))
+}
+
+/// A web tool's `answer`, with the rounds left for more.
+fn with_rounds_left(answer: &str, (left, most): (usize, usize)) -> String {
     format!("{answer}\n\n{left} of {most} rounds of searches and pages left in this answer.")
+}
+
+impl WebStep {
+    /// A step that has just begun.
+    fn begun(kind: WebKind) -> Self {
+        WebStep {
+            kind,
+            q: String::new(),
+            engine: None,
+            page: None,
+            url: String::new(),
+            title: None,
+            state: State::Run,
+            err: None,
+            results: Vec::new(),
+            mime: None,
+            size: None,
+            links: None,
+        }
+    }
 }
 
 /// Searches for pictures, with a step in the reply for it, when SearXNG answers: answers what
@@ -227,42 +240,157 @@ fn cite(sources: &mut Vec<Value>, url: &str, title: &str) -> usize {
     }
 }
 
-/// Opens a page, or a file: its text for the model, cited as one of the reply's sources; or,
-/// for a file that isn't text, what it is, and which tool fetches it. Refused: why, and the
-/// next step, when this answer has one (`left` rounds of searches and pages).
-async fn open_page(
+/// How a call to open a page went.
+pub(in crate::turns) struct Opened {
+    /// what the model is given; none when the user ended the work before the page came
+    pub(in crate::turns) answer: Option<String>,
+    /// how long it took
+    pub(in crate::turns) took: Duration,
+}
+
+/// A page being opened: its step in the reply, and what came of it.
+struct Opening {
+    at: usize,
+    step: WebStep,
+    came: Option<(Fetched, Duration)>,
+}
+
+/// A page or a file read; or why it couldn't be, and what to do next.
+type Fetched = Result<Page, (String, String)>;
+
+/// Opens the pages or files that `calls` name, side by side, each in its span. Each has a step
+/// in the reply, done as its page comes; the pages are cited among the reply's sources in the
+/// order of the calls once all are there, so that a page's number doesn't depend on which site
+/// was fastest. When the user ends the work, those that had come are kept: answers why, too.
+pub(in crate::turns) async fn open_pages(
     app: &Arc<App>,
-    url: &str,
-    step: &mut WebStep,
-    sources: &mut Vec<Value>,
+    calls: &[(&Call, Span)],
+    reply: &mut Reply,
     offered: Offered,
-    left: usize,
-) -> Result<String, (String, String)> {
+    // the rounds of searches and pages left after this one, and all the answer has
+    rounds: (usize, usize),
+    stop: &mut Stop,
+) -> (Vec<Opened>, Option<Stopped>) {
+    let began = Instant::now();
+    let mut pages: Vec<Opening> = Vec::new();
+    let mut hosts: HashMap<String, Arc<Semaphore>> = HashMap::new();
+    let mut fetching = FuturesUnordered::new();
+    for (i, (call, span)) in calls.iter().enumerate() {
+        let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
+        let url = args["url"].as_str().unwrap_or("").to_owned();
+        let step = WebStep {
+            url: url.clone(),
+            ..WebStep::begun(WebKind::Open)
+        };
+        pages.push(Opening {
+            at: reply.add_step(Step::Web(&step)),
+            step,
+            came: None,
+        });
+        let host = reqwest::Url::parse(&url).ok();
+        let host = host.and_then(|url| url.host_str().map(str::to_owned));
+        let of_host = hosts.entry(host.unwrap_or_default());
+        let turns = of_host.or_insert_with(|| Arc::new(Semaphore::new(PAGES_OF_A_HOST)));
+        let turns = turns.clone();
+        let fetch = async move {
+            // (never closed)
+            let _turn = turns.acquire().await;
+            (i, fetch_page(app, &url, rounds.0).await)
+        };
+        fetching.push(fetch.instrument(span.clone()));
+    }
+    let ended = loop {
+        let (i, fetched) = tokio::select! {
+            came = fetching.next() => match came {
+                Some(came) => came,
+                None => break None,
+            },
+            why = stopped(stop) => break Some(why),
+        };
+        let page = &mut pages[i];
+        page.step.read(&fetched);
+        reply.set_step(page.at, Step::Web(&page.step));
+        page.came = Some((fetched, began.elapsed()));
+    };
+    drop(fetching);
+
+    let mut sources = reply.field("sources");
+    let mut opened = Vec::new();
+    for mut page in pages {
+        let (answer, took) = match page.came {
+            Some((Ok(read), took)) => (
+                Some(page.step.answer(&read, &mut sources, offered)),
+                Some(took),
+            ),
+            // the step keeps the reason alone: the next step is for this answer, with its tools
+            Some((Err((why, next)), took)) => (Some(format!("Error: {why}{next}")), Some(took)),
+            None => {
+                page.step.state = State::Stopped;
+                (None, None)
+            }
+        };
+        reply.set_step(page.at, Step::Web(&page.step));
+        opened.push(Opened {
+            answer: answer.map(|answer| with_rounds_left(&answer, rounds)),
+            took: took.unwrap_or_else(|| began.elapsed()),
+        });
+    }
+    reply.set("sources", json!(sources));
+    (opened, ended)
+}
+
+/// Fetches a page, or a file. Refused: why, and the next step, when this answer has one (`left`
+/// rounds of searches and pages).
+async fn fetch_page(app: &Arc<App>, url: &str, left: usize) -> Fetched {
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err(("invalid link".into(), String::new()));
     }
-    let page = match app.web.page(url, READ_LIMITS).await {
-        Ok(page) => page,
-        Err(WebError::Missing(why)) => return Err(missing_page(&why, left)),
-        Err(error) => return Err((web_error(error), String::new())),
-    };
-    if let Read::File {
-        content_type,
-        size,
-        head,
-    } = &page.read
-    {
-        let mime = file_type(content_type, &name_from(None, "", &page.url), head);
-        step.mime = Some(mime.to_owned());
-        step.size = *size;
-        return Ok(not_text(&page.url, mime, *size, offered));
+    app.web
+        .page(url, READ_LIMITS)
+        .await
+        .map_err(|error| match error {
+            WebError::Missing(why) => missing_page(&why, left),
+            error => (web_error(error), String::new()),
+        })
+}
+
+impl WebStep {
+    /// What was opened has come, or can't be read.
+    fn read(&mut self, fetched: &Fetched) {
+        let page = match fetched {
+            Ok(page) => page,
+            Err((why, _)) => {
+                self.state = State::Err;
+                self.err = Some(why.clone());
+                return;
+            }
+        };
+        self.state = State::Ok;
+        if let Read::File {
+            content_type,
+            size,
+            head,
+        } = &page.read
+        {
+            let mime = file_type(content_type, &name_from(None, "", &page.url), head);
+            self.mime = Some(mime.to_owned());
+            self.size = *size;
+        } else {
+            self.title = Some(page.title.clone());
+            self.links = (!page.links.is_empty()).then(|| step_links(page));
+        }
     }
-    let title = page.title.as_str();
-    let n = cite(sources, &page.url, title);
-    step.results = vec![n];
-    step.title = Some(title.to_owned());
-    step.links = (!page.links.is_empty()).then(|| step_links(&page));
-    Ok(page_answer(n, &page, offered))
+
+    /// What the model is given of the page this step read: its text, cited as one of the reply's
+    /// sources; or, for a file that isn't text, what it is, and which tool fetches it.
+    fn answer(&mut self, page: &Page, sources: &mut Vec<Value>, offered: Offered) -> String {
+        if let Some(mime) = &self.mime {
+            return not_text(&page.url, mime, self.size, offered);
+        }
+        let n = cite(sources, &page.url, &page.title);
+        self.results = vec![n];
+        page_answer(n, page, offered)
+    }
 }
 
 /// What the model is given of a page or a text file opened: its number among the sources, its

@@ -139,6 +139,12 @@ The model's `open` tool reads what is at an address, whatever it is:
 - **Nothing there** (404 or 410) is an error that says so and, while the answer has a round of
   searches left, points the model to `search`.
 
+**Pages the model opens together are fetched side by side**: up to four at once, two of them from
+one host. Each step shows its page as it comes; the model gets them, with their source numbers, in
+the order it asked. A message that steers the reply waits for the pages under way, and one sent at
+once, or Stop, keeps those that had come. Searches go one at a time, as search engines refuse
+bursts of them.
+
 Pages and text files are read for at most 10 seconds and 3 MB. A page whose elements nest more
 than 512 deep isn't read: the parser's time grows with the square of the depth, and no real
 page nests nearly as deep. A cut text says how long it was; for a text file, `download_file`
