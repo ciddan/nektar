@@ -11882,6 +11882,32 @@ async fn suggestions_on_llama_cpp_keep_the_turns_prompt_and_do_not_think() {
 }
 
 #[tokio::test]
+async fn a_llama_cpp_model_told_to_write_no_calls_has_their_token_forbidden() {
+    let (nektar, llama) = llama_with_levels().await;
+    let mut body = json!({"model": "gemma-4-26b-a4b", "stream": false,
+        "messages": [{"role": "user", "content": "Write a note."}],
+        "tools": [{"type": "function", "function": {"name": "run", "parameters": {}}}],
+        "tool_choice": "none", "forbid_calls": true});
+    let sent = async |body: &Value| {
+        let path = "/v1/chat/completions";
+        let reply = call(&nektar, "POST", path, Some(body.clone()), &PAGE).await;
+        assert_eq!(reply.status, 200, "{}", reply.text());
+        llama.requests().pop().unwrap()
+    };
+    let asked = sent(&body).await;
+    // only the mark that is one token: the pieces of the other are in other words too
+    let forbidden = json!([[fake_flm::CALL_TOKEN, false]]);
+    assert_eq!(asked["logit_bias"], forbidden);
+    assert!(asked.get("forbid_calls").is_none());
+    // the prompt is made of the same, for the runner's cache
+    assert_eq!(asked["tools"], body["tools"]);
+
+    body["forbid_calls"] = json!(false);
+    let asked = sent(&body).await;
+    assert!(asked.get("logit_bias").is_none() && asked.get("forbid_calls").is_none());
+}
+
+#[tokio::test]
 async fn a_remote_api_gets_the_level_as_reasoning_effort() {
     let (nektar, api) = nektar_with_remote().await;
     let mut body = remote_chat("reasoner-fake");

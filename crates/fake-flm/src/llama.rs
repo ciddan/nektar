@@ -113,6 +113,9 @@ fn default_models() -> Vec<(String, String)> {
         .collect()
 }
 
+/// The token that opens a tool call, to the stand-in's tokenizer.
+pub const CALL_TOKEN: u64 = 77;
+
 /// A preset file's models, each with its section: as llama-server reads `--models-preset`,
 /// less the `[*]` section for all of them.
 pub fn presets_from(text: &str) -> Vec<(String, String)> {
@@ -730,6 +733,15 @@ async fn tokenize(State(state): State<Shared>, body: Bytes) -> Response {
     let mut state = state.lock().unwrap();
     if state.status.get(model) != Some(&Status::Loaded) {
         return refuse("model is not loaded");
+    }
+    if request["parse_special"] == true {
+        // the marks of its models' templates: Qwen's is one token to them, Gemma's is plain text
+        let tokens = if content == "<tool_call>" {
+            json!([CALL_TOKEN])
+        } else {
+            json!([1, 2, 3])
+        };
+        return axum::Json(json!({"tokens": tokens})).into_response();
     }
     let tokens: Vec<usize> = (0..content.split_whitespace().count()).collect();
     state.tokenized.push(content);

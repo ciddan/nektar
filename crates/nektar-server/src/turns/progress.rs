@@ -9,9 +9,11 @@
 //! Gemma wrote the call they would have made next, as text, in four notes of five. In a message,
 //! Qwen still does in one of four, but never without tools. The tools are left in at first all the
 //! same: they are at the start of the prompt, so without them the runner reads all of a full
-//! context again. Only when a call was written is the note asked for again without them. For the
-//! same reason a llama.cpp model thinks at the turn's level, but briefly: templates say at the start
-//! of the prompt whether, or how much, the model is to think.
+//! context again, which takes over a minute for a large one. A llama.cpp model can't write a call
+//! then, as the token that opens one is forbidden (`forbid_calls`, chat.rs). When a call was written
+//! all the same, the note is asked for again without the tools. A llama.cpp model also thinks at the
+//! turn's level, but briefly: templates say at the start of the prompt whether, or how much, the
+//! model is to think.
 
 use serde_json::{Value, json};
 
@@ -113,6 +115,7 @@ pub(super) fn asking(
             reserve: longest,
         };
         fields.insert("reasoning_room".into(), json!(room));
+        fields.insert("forbid_calls".into(), json!(true));
     } else {
         // the least the model reasons, as for a summary
         fields.insert("reasoning".into(), json!("none"));
@@ -136,6 +139,7 @@ pub(super) fn ask_again(mut asking: Value, wrote: &str) -> Option<Value> {
     let fields = asking.as_object_mut()?;
     fields.remove("tools")?;
     fields.remove("tool_choice");
+    fields.remove("forbid_calls");
     // the runner reads all of it again as it is
     fields.remove("reasoning_room");
     fields.insert("reasoning".into(), json!("none"));
@@ -321,6 +325,7 @@ mod tests {
             asked["reasoning_room"],
             json!({"room": 5040, "reserve": 4000})
         );
+        assert_eq!(asked["forbid_calls"], true);
     }
 
     #[test]

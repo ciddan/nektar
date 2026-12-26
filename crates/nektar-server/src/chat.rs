@@ -58,7 +58,7 @@ use crate::reasoning::{self, Effort};
 use crate::removal::Admission;
 use crate::runner::Runner;
 use crate::telemetry::metrics;
-use crate::upstream::relay;
+use crate::upstream::{Upstream, relay};
 use crate::{App, json, speech, store_images};
 
 /// A chat request with pictures and documents in it.
@@ -294,6 +294,8 @@ struct Call {
     /// Nektar's own `reasoning_room`: the room a turn's round has, which llama.cpp's thinking
     /// is held to
     room: Option<reasoning::Room>,
+    /// Nektar's own `forbid_calls`: a llama.cpp model can't write a tool call in its reply
+    forbid_calls: bool,
     /// the model call's span, from the model's load to the reply's end
     span: tracing::Span,
 }
@@ -342,6 +344,7 @@ impl Call {
         let room = request
             .remove("reasoning_room")
             .and_then(|room| serde_json::from_value(room).ok());
+        let forbid_calls = request.remove("forbid_calls") == Some(Value::Bool(true));
         if let Some(model) = model.as_str() {
             app.sampling.of(model).fill(&mut request, runner);
         }
@@ -373,6 +376,7 @@ impl Call {
             without_pictures,
             reasoning,
             room,
+            forbid_calls,
             span,
         })
     }
@@ -422,6 +426,9 @@ impl Call {
                 room: self.room,
             };
             body = with_reasoning(&self.app, self.runner, model, asked, &body).await;
+        }
+        if self.runner == Runner::Llama && self.forbid_calls {
+            body = without_calls(&upstream, &self.model, &body).await;
         }
         if self.runner == Runner::Llama {
             turn.sent = Some((self.path.clone(), body.clone()));
@@ -474,6 +481,39 @@ impl Call {
                 stream: record_turn(stream, turn, false),
             });
         }
+    }
+}
+
+/// What opens a tool call in the replies of models that have a token of its own for it.
+const CALL_MARKS: [&str; 2] = ["<tool_call>", "<|tool_call>"];
+/// How long llama-server may take to say which token a mark is.
+const TOKENIZE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The request `body` with the token that opens a tool call forbidden: `tool_choice` "none" only
+/// keeps llama.cpp from reading a call, not the model from writing one. The prompt stays as it is,
+/// tools and all, for the runner's cache. Asked once `model` is loaded, whose tokenizer knows the
+/// token; without an answer the request goes as it was.
+async fn without_calls(upstream: &Upstream, model: &Value, body: &Bytes) -> Bytes {
+    let mut forbidden = Vec::new();
+    for mark in CALL_MARKS {
+        let asked =
+            json!({"model": model, "content": mark, "add_special": false, "parse_special": true});
+        let told = upstream
+            .post_json("/tokenize", &asked, TOKENIZE_TIMEOUT, None)
+            .await;
+        // more than one: plain text to this model, whose pieces other words need
+        if let Ok((StatusCode::OK, told)) = told
+            && let Some([token]) = told["tokens"].as_array().map(Vec::as_slice)
+        {
+            forbidden.push(json!([token, false]));
+        }
+    }
+    match serde_json::from_slice::<Map<String, Value>>(body) {
+        Ok(mut request) if !forbidden.is_empty() => {
+            request.insert("logit_bias".into(), json!(forbidden));
+            Bytes::from(serde_json::to_vec(&request).expect("a JSON object serializes"))
+        }
+        _ => body.clone(),
     }
 }
 
