@@ -14,10 +14,20 @@ const TOLD: &str = "\n\nThat was the last tool call of this answer: answer now. 
                     don't hold all of it, don't guess the rest: say what you found and what is \
                     left to do, and that the user can ask you to go on.";
 
+/// The most a model thinks before it answers, in tokens. There is nothing left to plan, and one
+/// that wants another call may go over it again and again: Gemma 4 did for 20,000 tokens.
+const MOST_THOUGHT: u64 = 8192;
+
 /// Whether the round about to be written, number `round` from 0, is the last, for an answer with
 /// `most` rounds of calls; `unread`: the rounds just before it with no call that could be read.
 pub(super) fn is_last(round: usize, most: usize, unread: usize) -> bool {
     round >= most || unread >= MOST_UNREAD_ROUNDS
+}
+
+/// What of the `left` tokens is kept for the answer, at least `reserve`: all that isn't for
+/// thinking.
+pub(super) fn reserve(left: u64, reserve: u64) -> u64 {
+    reserve.max(left.saturating_sub(MOST_THOUGHT))
 }
 
 /// Readies the request for a round, whose own messages begin at `start`: in the `last` the model
@@ -59,7 +69,7 @@ pub(super) fn set(body: &mut Value, start: usize, last: bool) {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{TOLD, is_last, set};
+    use super::{TOLD, is_last, reserve, set};
 
     fn request() -> Value {
         json!({"tools": [{}], "tool_choice": "auto", "messages": [
@@ -69,6 +79,13 @@ mod tests {
             {"role": "tool", "content": "second"},
             {"role": "user", "content": "The pictures you made."},
         ]})
+    }
+
+    #[test]
+    fn the_last_round_thinks_for_some_of_a_large_room_and_answers_in_the_rest() {
+        assert_eq!(reserve(100_000, 8192), 91_808);
+        // where room is short, the answer has its reserve as in any round
+        assert_eq!(reserve(9000, 2250), 2250);
     }
 
     #[test]

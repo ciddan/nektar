@@ -1043,19 +1043,24 @@ fn ready_round(request: &mut Request, room: &mut Room<'_>, last: bool) {
         room.level
             .tell(body, start, (used, size), room.summarize.auto);
     }
-    say_room(body, room);
+    say_room(body, room, last);
 }
 
 /// Says in the request what its round may write: the chat request holds the thinking to it
-/// (reasoning.rs).
-fn say_room(body: &mut Value, room: &mut Room<'_>) {
+/// (reasoning.rs). The `last` round has less to think about.
+fn say_room(body: &mut Value, room: &mut Room<'_>, last: bool) {
     let Some(size) = room.size else {
         return;
     };
     let left = size.saturating_sub(room.measure.of(body));
+    let reserve = answer_reserve(left, room.max_tokens);
     let round_room = reasoning::Room {
         room: left,
-        reserve: answer_reserve(left, room.max_tokens),
+        reserve: if last {
+            last_round::reserve(left, reserve)
+        } else {
+            reserve
+        },
     };
     body["reasoning_room"] = json!(round_room);
     room.last = Some(round_room);
