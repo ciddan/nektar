@@ -640,7 +640,11 @@ async fn note_progress(
     let mut step = CompactStep::new(Compaction::Noted, State::Run);
     let at = reply.add_step(Step::Compact(&step));
     let turn = reply.turn.clone();
-    let note = summary::written(app, &turn, stop, &asking).await;
+    let wrote = summary::written(app, &turn, stop, &asking).await;
+    let note = wrote.and_then(|wrote| {
+        let note = progress::note_of(&wrote).map(str::to_owned);
+        note.ok_or_else(|| Stopped::Failed("the model called a tool instead".into()))
+    });
     reply.phase(Phase::Reading);
     let stopped = match note {
         Ok(note) => {
@@ -941,13 +945,16 @@ async fn write_rounds(
         }
         let said = round_written(last, &live, round);
         push_message(&mut request.body, said);
-        room.measure
-            .counted_with_reply(last.usage.as_ref(), &request.body);
         let called = Called {
             live: &live,
             round,
             cut_off: last.finish.as_deref() == Some("length"),
         };
+        // (a call that can't be read isn't sent again as it was written)
+        if (0..live.len()).all(|i| called.unread(i).is_none()) {
+            room.measure
+                .counted_with_reply(last.usage.as_ref(), &request.body);
+        }
         let answered = answer_calls(app, request, reply, room, called, &mut now).await?;
         steers.skipped += answered.left_out;
         unread = if answered.unread == live.len() {
@@ -1043,6 +1050,13 @@ struct Called<'a> {
     cut_off: bool,
 }
 
+impl Called<'_> {
+    /// Why call `i` can't be read, if it can't.
+    fn unread(&self, i: usize) -> Option<Unread> {
+        unread::unread(&self.live[i], self.cut_off && i + 1 == self.live.len())
+    }
+}
+
 /// How a round's calls were answered.
 #[derive(Default)]
 struct Answered {
@@ -1065,17 +1079,13 @@ async fn answer_calls(
     called: Called<'_>,
     stop: &mut Stop,
 ) -> Result<Answered, Stopped> {
-    let Called {
-        live,
-        round,
-        cut_off,
-    } = called;
+    let Called { live, round, .. } = called;
     let (body, tools) = (&mut request.body, &mut request.tools);
     room.rounds.begin();
     let mut answered = Answered::default();
     let mut run: Vec<Call> = Vec::new();
     let mut cut_short = false;
-    let unread = |i: usize| unread::unread(&live[i], cut_off && i + 1 == live.len());
+    let unread = |i: usize| called.unread(i);
     let mut next = 0;
     while let Some(call) = live.get(next) {
         let skipped = cut_short || answered.left_out > 0 || steer::waits(app, reply).await;

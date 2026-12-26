@@ -13576,7 +13576,7 @@ async fn a_turn_whose_calls_alone_fill_the_context_goes_on_from_a_note_of_its_wo
     assert_eq!(noted.len(), 1, "{compacted:?}");
     assert_eq!(noted[0]["note"], "Hello there!");
 
-    // asked for in the last result, with the tools there but not to be called
+    // asked for after all the work, without tools: with them, models call one instead
     let requests = nektar.flm.requests();
     let asks = |r: &Value| {
         r["messages"]
@@ -13584,13 +13584,7 @@ async fn a_turn_whose_calls_alone_fill_the_context_goes_on_from_a_note_of_its_wo
             .contains("Write a note of your progress")
     };
     let asked = requests.iter().position(asks).unwrap();
-    assert_eq!(requests[asked]["tool_choice"], "none");
-    let last = requests[asked]["messages"]
-        .as_array()
-        .unwrap()
-        .last()
-        .unwrap();
-    assert_eq!(last["role"], "tool");
+    assert!(requests[asked].get("tools").is_none());
     // then the question, the note, and the latest round whole
     let sent = requests[asked + 1]["messages"].as_array().unwrap();
     let own = sent

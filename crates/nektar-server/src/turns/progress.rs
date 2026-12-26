@@ -6,13 +6,13 @@
 //! and the latest round whole. The note is kept on the step that shows it was written, so a reply
 //! that goes on (going_on.rs) begins from it too.
 //!
-//! The note is asked for in the last result the model is shown, not in a message after it: chat
-//! templates leave out what a model thought before the latest message from the user, and its
-//! thinking is where it keeps count.
+//! The note is asked for in a message from the user, without tools. Asked at the end of the last
+//! result, with tools that weren't to be called, Qwen and Gemma wrote the call they would have
+//! made next, as text, in four notes of five.
 
 use serde_json::{Value, json};
 
-use super::request::{SKILL_TOOL, cut, list};
+use super::request::{SKILL_TOOL, cut, join_neighbours, list};
 use super::room::{Measure, guess_sent_messages};
 use super::steps::RoundEnd;
 use crate::store::Message;
@@ -29,7 +29,7 @@ const LONGEST: u64 = 4000;
 const SHORTENED: usize = 400;
 
 /// Asks for the note.
-const ASK: &str = "(From Nektar: the context is full. Write a note of your progress now, without \
+const ASK: &str = "(From Nektar, not the user: the context is full. Write a note of your progress now, without \
     calling a tool. It takes the place of all your work so far: you go on from the note and your \
     latest tool call alone, so what isn't in it is lost. Write it for yourself, in this order:\n\
     1. The task, with every condition the user set, and anything the user wrote since.\n\
@@ -66,8 +66,7 @@ pub(super) fn takes(own: &[Value], latest: usize, measure: Measure) -> u64 {
 }
 
 /// The request that asks for the note: `body` up to the latest round, at `end` in its messages.
-/// The turn's own begin at `start`. It keeps its tools, which the runner has read, but they aren't
-/// to be called. When it wouldn't leave the note its room in a context of `size`, the long parts
+/// The turn's own begin at `start`. When it wouldn't leave the note its room in a context of `size`, the long parts
 /// of the oldest calls, then thoughts, then results are shortened. None when that isn't enough.
 pub(super) fn asking(
     body: &Value,
@@ -79,7 +78,9 @@ pub(super) fn asking(
     let mut asking = body.clone();
     let messages = asking["messages"].as_array_mut()?;
     messages.truncate(end);
-    ask(messages);
+    let asked = json!({"role": "user", "content": ASK});
+    let last = messages.pop_if(|last| last["role"] == "user");
+    messages.extend(join_neighbours(last.into_iter().chain([asked]).collect()));
     // the guess at a prompt is about right, not exact
     let most = size.saturating_sub(longest + size / 32);
     let shorter: [fn(&mut Value); 3] = [shorten_calls, forget_thoughts, shorten_result];
@@ -88,14 +89,12 @@ pub(super) fn asking(
         .flat_map(|shorten| (start..end).map(move |at| (shorten, at)));
     while measure.of(&asking) > most {
         let (shorten, at) = steps.next()?;
-        // the last holds what is asked
-        if at + 1 < end {
-            shorten(&mut asking["messages"][at]);
-        }
+        shorten(&mut asking["messages"][at]);
     }
     let fields = asking.as_object_mut()?;
-    fields.remove("reasoning_room");
-    fields.insert("tool_choice".into(), json!("none"));
+    for field in ["reasoning_room", "tools", "tool_choice"] {
+        fields.remove(field);
+    }
     fields.insert("temperature".into(), json!(0.2));
     // the least the model reasons, as for a summary
     fields.insert("reasoning".into(), json!("none"));
@@ -103,15 +102,15 @@ pub(super) fn asking(
     Some(asking)
 }
 
-/// Puts [`ASK`] at the end of the last message, when that is a result or the user's, or after it.
-fn ask(messages: &mut Vec<Value>) {
-    match messages.last_mut() {
-        Some(last) if last["role"] == "tool" => {
-            let result = last["content"].as_str().unwrap_or_default();
-            last["content"] = json!(format!("{result}\n\n{ASK}"));
-        }
-        _ => messages.push(json!({"role": "user", "content": ASK})),
-    }
+/// How models write a tool call, when it is left in their text.
+const CALLS: [&str; 3] = ["<tool_call>", "<|tool_call>", "<function="];
+
+/// What the model `wrote` for a note, without a call it went on to write as text. None when that
+/// was all.
+pub(super) fn note_of(wrote: &str) -> Option<&str> {
+    let call = CALLS.iter().filter_map(|call| wrote.find(call)).min();
+    let note = wrote[..call.unwrap_or(wrote.len())].trim();
+    (!note.is_empty()).then_some(note)
 }
 
 /// Shortens the long texts among the arguments of a message's calls: the code it wrote, mostly.
@@ -199,7 +198,7 @@ pub(super) fn note_on<'a>(m: &'a Message, ends: &[RoundEnd]) -> Option<(&'a str,
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{ASK, GO_ON, asking, latest_round, longest, note_on, noted};
+    use super::{ASK, GO_ON, asking, latest_round, longest, note_of, note_on, noted};
     use crate::store::Message;
     use crate::turns::room::Measure;
     use crate::turns::steps::RoundEnd;
@@ -244,17 +243,27 @@ mod tests {
     }
 
     #[test]
-    fn the_note_is_asked_for_in_the_last_result_with_all_the_work_there() {
-        let body = body(&[
+    fn a_call_written_as_text_is_no_part_of_a_note() {
+        assert_eq!(note_of(" Read a.\n"), Some("Read a."));
+        let qwen = "Read a.\n<tool_call>\n<function=run>";
+        assert_eq!(note_of(qwen), Some("Read a."));
+        assert_eq!(note_of("<|tool_call>call:run{}<tool_call|>"), None);
+    }
+
+    #[test]
+    fn the_note_is_asked_for_after_all_the_work_there_without_tools() {
+        let mut body = body(&[
             round("a", "run", "ls", "one"),
             round("b", "run", "cat", "two"),
         ]);
+        body["tools"] = json!([{}]);
+        body["tool_choice"] = json!("auto");
         let asked = asking(&body, (1, 3), 100_000, Measure::new()).unwrap();
         let messages = asked["messages"].as_array().unwrap();
-        assert_eq!(messages.len(), 3);
-        assert_eq!(messages[1], body["messages"][1]);
-        assert_eq!(messages[2]["content"], format!("one\n\n{ASK}"));
-        assert_eq!(asked["tool_choice"], "none");
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[..3], body["messages"].as_array().unwrap()[..3]);
+        assert_eq!(messages[3], json!({"role": "user", "content": ASK}));
+        assert!(asked.get("tools").is_none() && asked.get("tool_choice").is_none());
         assert_eq!(asked["max_completion_tokens"], 4000);
         assert!(asked.get("reasoning_room").is_none());
     }
