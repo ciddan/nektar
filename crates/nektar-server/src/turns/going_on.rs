@@ -27,8 +27,8 @@ const SANDBOX_NEW: &str = "(The answer stopped here and goes on now, in a new sa
     variables and imports, the shell's folder and exports, /tmp and background processes are gone.)";
 
 /// Readies a saved reply to go on, being written again: a call that never ended has stopped, the
-/// calls after its last round's end are a round of their own, and the space its text ends with
-/// goes, where it is the text that goes on.
+/// calls after its last round's end are a round of their own, and what it says next is a new
+/// paragraph, unless it is the text that goes on.
 pub fn take_up(m: &mut Message) {
     m.body.remove("error");
     m.body.insert("finish".into(), json!("running"));
@@ -70,9 +70,12 @@ pub fn take_up(m: &mut Message) {
         m.body.insert("rounds".into(), json!(rounds));
     }
 
-    if text == 0 || !m.content[text..].trim().is_empty() {
-        m.content.truncate(m.content.trim_end().len());
-    } else if !m.content.is_empty() && !m.content.ends_with('\n') {
+    // the text that goes on keeps the space or the line's end it was cut off at: a model doesn't
+    // begin a message with one
+    let goes_on = text == 0 || !m.content[text..].trim().is_empty();
+    if m.content.trim().is_empty() {
+        m.content.clear();
+    } else if !goes_on && !m.content.ends_with('\n') {
         m.content.push_str("\n\n");
     }
 }
@@ -116,7 +119,7 @@ pub(super) fn own_messages(
         work.splice(..0, from_note(note));
     }
     if !replayed.answer.trim().is_empty() {
-        let mut said = json!({"role": "assistant", "content": replayed.answer});
+        let mut said = json!({"role": "assistant", "content": replayed.answer.trim_end()});
         if !replayed.thought.trim().is_empty() {
             said["reasoning_content"] = json!(replayed.thought);
         }
@@ -224,7 +227,7 @@ mod tests {
         let sent = sent(&mut m);
         assert_eq!(sent[2], r#""assistant": The answer is (b) 0"#);
         assert_eq!(sent[3], format!(r#""user": {CONTINUE} () 0"#));
-        assert_eq!(m.content, "Look.\n\nThe answer is");
+        assert_eq!(m.content, "Look.\n\nThe answer is ");
     }
 
     #[test]
