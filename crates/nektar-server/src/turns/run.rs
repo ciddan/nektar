@@ -896,8 +896,8 @@ async fn write_rounds(
     // the model and the tools give way to a message sent now
     let mut now = stop.or_steered();
     let mut steers = Steers::default();
-    // the rounds just before this one with no call that could be read
-    let mut unread = 0;
+    // the rounds just before this one whose calls did nothing
+    let mut idle = 0;
     let mut loops = 0;
     for round in 0.. {
         if !make_room(app, request, reply, room, stop).await? {
@@ -906,10 +906,10 @@ async fn write_rounds(
         if matches!(now.asked(), Some(Stopped::ToSteer))
             && steers.take(app, request, reply, room, written).await
         {
-            unread = 0;
+            idle = 0;
             continue;
         }
-        let last_round = last_round::is_last(round, request.tools.max_rounds(), unread);
+        let last_round = last_round::is_last(round, request.tools.max_rounds(), idle);
         ready_round(request, room, last_round);
         if !reply.reasoning().is_empty() && !reply.reasoning().ends_with("\n\n") {
             reply.add_reasoning("\n\n");
@@ -938,7 +938,7 @@ async fn write_rounds(
                 written.last = said;
                 if steers.take(app, request, reply, room, written).await {
                     reply.phase(Phase::Reading);
-                    unread = 0;
+                    idle = 0;
                     continue;
                 }
                 // taken out of the queue as it was sent: only the stop is left of it
@@ -976,8 +976,8 @@ async fn write_rounds(
         }
         let answered = answer_calls(app, request, reply, room, called, &mut now).await?;
         steers.skipped += answered.left_out;
-        unread = if answered.unread == live.len() {
-            unread + 1
+        idle = if answered.idle == live.len() {
+            idle + 1
         } else {
             0
         };
@@ -986,7 +986,7 @@ async fn write_rounds(
             reply.add_content("\n\n");
         }
         if steers.take(app, request, reply, room, written).await {
-            unread = 0;
+            idle = 0;
         }
         reply.phase(Phase::Reading);
     }
@@ -1086,8 +1086,8 @@ impl Called<'_> {
 struct Answered {
     /// how many were left out, for a message that steers the reply
     left_out: usize,
-    /// how many couldn't be read
-    unread: usize,
+    /// how many did nothing: they couldn't be read, or were past their tool's limit
+    idle: usize,
 }
 
 /// Answers a round's calls, each with a result after the round in the request. Before each, a
@@ -1119,7 +1119,7 @@ async fn answer_calls(
             answered.left_out += 1;
             vec![steer::NOT_RUN.to_owned()]
         } else if let Some(why) = why {
-            answered.unread += 1;
+            answered.idle += 1;
             vec![refused_call(call, &why, reply)]
         } else {
             let read = (next..live.len()).take_while(|&i| unread(i).is_none());
@@ -1145,12 +1145,14 @@ async fn answer_calls(
         };
         for result in results {
             let call = &live[next];
+            let past = last_round::past_limit(&result);
             let id = call_id(call, round, next);
             let answer =
                 json!({"role": "tool", "tool_call_id": id, "name": call.name, "content": result});
             let at = push_message(body, answer) - request.start;
             if ran {
                 room.rounds.result(at, &call.name, &call.args);
+                answered.idle += usize::from(past);
             }
             next += 1;
         }

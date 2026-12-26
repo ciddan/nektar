@@ -8416,6 +8416,24 @@ async fn after_three_rounds_of_calls_it_can_t_read_the_model_is_asked_to_answer(
 }
 
 #[tokio::test]
+async fn after_three_rounds_of_calls_past_their_limit_the_model_is_asked_to_answer() {
+    let nektar = nektar().await;
+    let settings = json!({"webRounds": 2});
+    call(&nektar, "PUT", "/store/settings", Some(settings), &PAGE).await;
+    for _ in 0..20 {
+        nektar.flm.call_tool("open", json!({"url": "nowhere"}));
+    }
+    let reply = asked_with_web(&nektar, "q1", None, "r1").await;
+    assert_eq!(reply["finish"], "stop", "{reply}");
+    let requests = round_requests(&nektar);
+    assert_eq!(requests.len(), 6);
+    assert_eq!(requests[4]["tool_choice"], "auto");
+    assert_eq!(requests[5]["tool_choice"], "none");
+    let told = tool_answers(&nektar);
+    assert!(told.last().unwrap().ends_with(LAST_CALL), "{told:?}");
+}
+
+#[tokio::test]
 async fn open_tells_a_pdf_is_a_file_for_code_to_read() {
     let dir = tempfile::tempdir().unwrap();
     let (nektar, port, _files) = fetching(dir.path()).await;
