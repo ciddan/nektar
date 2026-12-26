@@ -83,6 +83,7 @@ API client, or a phone on your tailnet.
   sends the message after the reply instead. Each waiting message says which it does and can be
   changed; its Send button has the model leave what it is doing and read it at once.
 - **Long conversations**: a meter shows how much of the model's context the conversation fills.
+  While an answer is written, it counts all of that answer's work so far.
   Before a turn that would fill more than 70% of it, the model summarizes the older messages
   and is sent the summary in their place; the messages stay on screen. Between the rounds of a
   long tool-calling answer, the context is checked again: the model writes itself a note of its

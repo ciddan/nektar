@@ -917,7 +917,7 @@ async fn write_rounds(
             continue;
         }
         let last_round = last_round::is_last(round, request.tools.max_rounds(), idle);
-        ready_round(request, room, last_round);
+        ready_round(request, room, last_round, &reply.turn);
         if !reply.reasoning().is_empty() && !reply.reasoning().ends_with("\n\n") {
             reply.add_reasoning("\n\n");
         }
@@ -954,8 +954,10 @@ async fn write_rounds(
             Err(why) => return Err(why),
         }
         if let Some(usage) = &written.last.usage {
-            *written.out_total.get_or_insert(0) += usage["completion_tokens"].as_u64().unwrap_or(0);
+            let wrote = usage["completion_tokens"].as_u64().unwrap_or(0);
+            *written.out_total.get_or_insert(0) += wrote;
             if let Some(prompt) = usage["prompt_tokens"].as_u64() {
+                reply.turn.now_has(prompt + wrote);
                 room.measure.counted(prompt, guessed);
                 written.counted(prompt, request.from);
             }
@@ -1042,7 +1044,7 @@ async fn second_chance(
 
 /// Readies the request for its next round: the `last` is for answering, and in the others the
 /// model is told how full the context is, when that has passed another point.
-fn ready_round(request: &mut Request, room: &mut Room<'_>, last: bool) {
+fn ready_round(request: &mut Request, room: &mut Room<'_>, last: bool, turn: &Turn) {
     let (body, start) = (&mut request.body, request.start);
     last_round::set(body, start, last);
     if let Some(size) = room.size.filter(|_| !last) {
@@ -1051,6 +1053,7 @@ fn ready_round(request: &mut Request, room: &mut Room<'_>, last: bool) {
             .tell(body, start, (used, size), room.summarize.auto);
     }
     say_room(body, room, last);
+    turn.now_has(room.measure.of(body));
 }
 
 /// Says in the request what its round may write: the chat request holds the thinking to it

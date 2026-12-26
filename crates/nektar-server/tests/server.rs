@@ -13082,6 +13082,42 @@ async fn the_meter_falls_once_a_long_tool_turn_is_done() {
 }
 
 #[tokio::test]
+async fn while_a_reply_is_written_the_meter_shows_all_that_its_turn_has_in_the_context() {
+    let nektar = nektar().await;
+    reading_notes(&nektar, 4).await;
+    nektar.flm.set_delay(Duration::from_millis(20));
+    let settings = json!({"model": "qwen3:0.6b"});
+    let start = turn_request(
+        "chat",
+        question("q1", None, "Read them, slowly."),
+        "r1",
+        settings,
+    );
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    assert_eq!(started.status, 200, "{}", started.text());
+
+    let used = async |model: &str| {
+        let path = format!("/turns/context?conversation=chat&model={model}");
+        let told = call(&nektar, "GET", &path, None, &PAGE).await.json();
+        told["used"].as_u64().unwrap()
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    // four results of 3,000 tokens each
+    while used("qwen3:0.6b").await < 12_000 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the meter never showed the work"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // of another model's context the turn says nothing
+    assert!(used("nobody").await < 6_000);
+    // and once it has ended, what a later turn would be sent
+    finished_reply(&nektar, "chat", "r1").await;
+    assert!(used("qwen3:0.6b").await < 6_000);
+}
+
+#[tokio::test]
 async fn older_results_are_cleared_before_the_context_is_nearly_full() {
     let nektar = nektar().await;
     let size = qwen_context(&nektar).await;

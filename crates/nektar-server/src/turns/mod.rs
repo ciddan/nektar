@@ -45,7 +45,7 @@ pub(crate) mod tools;
 mod unread;
 
 use std::convert::Infallible;
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -130,6 +130,9 @@ pub struct Turn {
     steering: tokio::sync::Mutex<()>,
     /// how many model calls were made again (again.rs), for telemetry
     retries: AtomicU32,
+    /// the tokens its latest round has in the model's context, the turn's own work whole; 0 before
+    /// that is known. Later turns are sent less of it, which is what [`context`] counts.
+    in_context: AtomicU64,
 }
 
 /// What the user asked of a running turn.
@@ -152,6 +155,11 @@ struct Log {
 }
 
 impl Turn {
+    /// Its latest round has `tokens` in the model's context.
+    fn now_has(&self, tokens: u64) {
+        self.in_context.store(tokens, Ordering::Relaxed);
+    }
+
     fn new(kind: Kind, conversation: &str, reply: &str) -> Self {
         Self {
             id: crate::random_hex(32),
@@ -167,6 +175,7 @@ impl Turn {
             with: OnceLock::new(),
             steering: tokio::sync::Mutex::default(),
             retries: AtomicU32::new(0),
+            in_context: AtomicU64::new(0),
         }
     }
 
@@ -326,6 +335,16 @@ impl Turns {
             .lock()
             .iter()
             .any(|t| t.conversation == conversation && t.is_running())
+    }
+
+    /// How many tokens the running turn that writes `reply` with `model` has in the context, once
+    /// it knows.
+    fn in_context(&self, reply: &str, model: &str) -> Option<u64> {
+        let turn = self.running()?;
+        let writes =
+            *turn.reply.lock() == reply && turn.with.get().is_some_and(|with| with.model == model);
+        let tokens = turn.in_context.load(Ordering::Relaxed);
+        (writes && tokens > 0).then_some(tokens)
     }
 
     fn get(&self, id: &str) -> Option<Arc<Turn>> {
@@ -1041,8 +1060,8 @@ struct Counted {
 }
 
 /// `GET /turns/context?conversation=&model=&prompt=`: how full the conversation's shown branch
-/// leaves the model's context, as a turn in it would count it ([`context::Use`]). A conversation
-/// not saved yet has no messages.
+/// leaves the model's context, as a turn in it would count it ([`context::Use`]); while its reply is
+/// written, how full that turn has it now. A conversation not saved yet has no messages.
 async fn context_use(State(app): State<Arc<App>>, Query(counted): Query<Counted>) -> Response {
     let Counted {
         conversation,
@@ -1068,7 +1087,14 @@ async fn context_use(State(app): State<Arc<App>>, Query(counted): Query<Counted>
         Err(error) => return failure(error),
     };
     let (pictures, size) = model_facts(&app, &model).await;
-    let told = context::Use::of(&branch, &prompt, size, pictures);
+    let mut told = context::Use::of(&branch, &prompt, size, pictures);
+    // while a reply is written, what the model has before it now
+    if let Some(now) = branch
+        .last()
+        .and_then(|m| app.turns.in_context(&m.id, &model))
+    {
+        told.used = now;
+    }
     reply(StatusCode::OK, json!(told))
 }
 
