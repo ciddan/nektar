@@ -1299,7 +1299,8 @@ async fn stream_round(
                 clock.load_s = Some(load_s);
             }
             Said::Chunk(chunk) => {
-                if let Some(circles) = read_chunk(&chunk, round, reply, clock) {
+                let circles = read_chunk(&chunk, round, reply, clock);
+                if let Some(circles) = circles.filter(|circles| !circles.asked_for(body)) {
                     return Ok(Some(circles));
                 }
             }
