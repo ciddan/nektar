@@ -11839,17 +11839,46 @@ async fn a_round_left_too_little_room_to_think_answers_without_thinking() {
     let reply = finished_reply(&nektar, "long", "a2").await;
     assert_eq!(reply["finish"], "stop", "{reply}");
     let sent = llama.requests()[0].clone();
-    assert_eq!(
-        sent["chat_template_kwargs"]["enable_thinking"], false,
-        "{sent}"
-    );
-    assert!(
-        sent.get("reasoning_effort").is_none() && sent.get("reasoning_budget_tokens").is_none()
-    );
+    // the prompt begins as the rounds before it did, so the runner's cache still matches
+    assert_eq!(sent["reasoning_budget_tokens"], 0, "{sent}");
+    assert_eq!(sent["reasoning_effort"], "high");
+    assert_eq!(sent["chat_template_kwargs"]["enable_thinking"], true);
     assert_eq!(
         reply["stats"]["reasoning"],
         json!({"level": "high", "skipped": true})
     );
+}
+
+#[tokio::test]
+async fn suggestions_on_llama_cpp_keep_the_turns_prompt_and_do_not_think() {
+    let (nektar, llama) = llama_with_levels().await;
+    let prompt = json!({"name": "Suggesting", "text": "Be brief.", "updated": 5, "suggest": true});
+    call(&nektar, "PUT", "/store/prompts/s", Some(prompt), &PAGE).await;
+    let mut start = turn_request(
+        "chat",
+        question("q1", None, "Hi"),
+        "r1",
+        json!({"model": "gemma-4-26b-a4b"}),
+    );
+    start["conversation"]["promptId"] = json!("s");
+    start["conversation"]["reasoning"] = json!("high");
+    let events = whole_turn(&nektar, start).await;
+    assert!(events.last().unwrap()["fields"]["suggestions"].is_array());
+
+    let requests = llama.requests();
+    let (turn, asked) = (&requests[0], requests.last().unwrap());
+    // what a template writes the prompt from: the level, whether to think, the tools
+    for field in ["reasoning_effort", "chat_template_kwargs", "tools"] {
+        assert_eq!(asked.get(field), turn.get(field), "{field}");
+    }
+    let sent = turn["messages"].as_array().unwrap();
+    let messages = asked["messages"].as_array().unwrap();
+    assert_eq!(&messages[..sent.len()], &sent[..]);
+    let thought = &finished_reply(&nektar, "chat", "r1").await["reasoning"];
+    assert!(thought.is_string());
+    assert_eq!(&messages[sent.len()]["reasoning_content"], thought);
+    assert_eq!(asked["reasoning_budget_tokens"], 0);
+    assert_eq!(asked["max_tokens"], 1024);
 }
 
 #[tokio::test]

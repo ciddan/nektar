@@ -548,14 +548,11 @@ pub fn apply_room(thinking: Thinking, room: Room, request: &mut Map<String, Valu
             request.insert("reasoning_budget_message".into(), json!(CLOSING_LINE));
             budget + CLOSING_TOKENS + room.reserve
         }
+        // The thinking ends as it begins. Turned off, the prompt would begin differently (the
+        // templates of Qwen 4 and Gemma 4 say there whether to think), and llama.cpp would read
+        // all of it again.
         Thinking::Skipped => {
-            let kwargs = request
-                .entry("chat_template_kwargs")
-                .or_insert_with(|| Value::Object(Map::new()));
-            if let Value::Object(kwargs) = kwargs {
-                kwargs.insert("enable_thinking".into(), json!(false));
-            }
-            request.remove("reasoning_effort");
+            request.insert("reasoning_budget_tokens".into(), json!(0));
             limit.unwrap_or(room.room)
         }
         Thinking::Free => limit.unwrap_or(room.room),
@@ -867,7 +864,9 @@ mod tests {
         assert_eq!(held(Thinking::Free, None)["max_tokens"], 20_000);
         assert_eq!(held(Thinking::Free, Some(512))["max_tokens"], 512);
         let skipped = held(Thinking::Skipped, Some(30_000));
-        assert_eq!(skipped["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(skipped["reasoning_budget_tokens"], 0);
+        // the prompt stays as it was, for the runner's cache
+        assert!(skipped.get("chat_template_kwargs").is_none());
         assert_eq!(skipped["max_tokens"], 20_000);
     }
 

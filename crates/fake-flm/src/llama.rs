@@ -758,7 +758,9 @@ async fn chat(State(state): State<Shared>, body: Bytes) -> Response {
             state.cached.insert(model.clone(), tokens);
         }
     }
-    let thinks = request.pointer("/chat_template_kwargs/enable_thinking") != Some(&json!(false));
+    // a budget of nothing ends the thinking as it begins
+    let thinks = request.pointer("/chat_template_kwargs/enable_thinking") != Some(&json!(false))
+        && request["reasoning_budget_tokens"] != 0;
     if request["stream"] != true {
         let mut message = json!({"role": "assistant", "content": "Hello there"});
         if thinks {

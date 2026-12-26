@@ -3,7 +3,8 @@
 //! (`suggestions`), and the page shows them under the latest one.
 //!
 //! The request is the turn's last, with the reply and the ask after it, so the runner's cache of
-//! that prompt spares reading the conversation again. A message waiting in the queue goes first:
+//! that prompt spares reading the conversation again. For that llama.cpp is asked at the turn's own
+//! reasoning level, with no room to think in: a prompt with thinking turned off begins differently. A message waiting in the queue goes first:
 //! then there are none. A turn that starts meanwhile stops them, as it does a title being named.
 
 use std::sync::Arc;
@@ -13,6 +14,8 @@ use serde_json::{Map, Value, json};
 use super::answer::{Stop, answer_text};
 use super::{Turn, TurnEvent};
 use crate::App;
+use crate::reasoning;
+use crate::runner::Runner;
 use crate::store::Prompt;
 
 /// What steers the suggestions when the prompt doesn't say.
@@ -47,6 +50,8 @@ pub(super) struct Suggesting<'a> {
     pub(super) request: &'a Value,
     /// the text the reply's last round wrote, which the request doesn't have
     pub(super) answer: &'a str,
+    /// what that round thought
+    pub(super) thought: &'a str,
     /// what steers them
     pub(super) steering: &'a str,
 }
@@ -63,7 +68,8 @@ pub(super) async fn suggest_replies(
     if !matches!(waiting, Ok(None)) {
         return;
     }
-    let body = request(suggesting.request, suggesting.answer, suggesting.steering);
+    let runner = app.runner_for(suggesting.request["model"].as_str()).await;
+    let body = request(&suggesting, runner == Runner::Llama);
     let Ok(text) = answer_text(app, &body, true, None, stop).await else {
         return;
     };
@@ -96,13 +102,19 @@ pub(super) async fn suggest_replies(
     }
 }
 
-/// The turn's last request `last`, with the reply's last text `answer` and the ask for
-/// suggestions after it: written without reasoning or tools, and short.
-fn request(last: &Value, answer: &str, steering: &str) -> Value {
-    let mut body = last.clone();
+/// The turn's last request, with the reply's last round and the ask for suggestions after it:
+/// written without reasoning or tools, and short. `llama`: it goes to llama.cpp.
+fn request(suggesting: &Suggesting<'_>, llama: bool) -> Value {
+    let mut body = suggesting.request.clone();
     if let Some(messages) = body["messages"].as_array_mut() {
-        messages.push(json!({"role": "assistant", "content": answer}));
-        messages.push(json!({"role": "user", "content": format!("{steering}\n\n{FORMAT}")}));
+        let mut said = json!({"role": "assistant", "content": suggesting.answer});
+        if llama && !suggesting.thought.trim().is_empty() {
+            // as the runner's cache has it
+            said["reasoning_content"] = json!(suggesting.thought);
+        }
+        messages.push(said);
+        let ask = format!("{}\n\n{FORMAT}", suggesting.steering);
+        messages.push(json!({"role": "user", "content": ask}));
     }
     if let Some(body) = body.as_object_mut() {
         body.remove("reasoning_room");
@@ -111,7 +123,15 @@ fn request(last: &Value, answer: &str, steering: &str) -> Value {
         if body.contains_key("tools") {
             body.insert("tool_choice".into(), json!("none"));
         }
-        body.insert("reasoning".into(), json!("none"));
+        if llama {
+            let room = reasoning::Room {
+                room: MAX_TOKENS,
+                reserve: MAX_TOKENS,
+            };
+            body.insert("reasoning_room".into(), json!(room));
+        } else {
+            body.insert("reasoning".into(), json!("none"));
+        }
         body.insert("max_completion_tokens".into(), json!(MAX_TOKENS));
     }
     body
@@ -146,7 +166,7 @@ pub fn read_suggestions(text: &str) -> Vec<String> {
 mod tests {
     use serde_json::json;
 
-    use super::{read_suggestions, request, steering};
+    use super::{Suggesting, read_suggestions, request, steering};
     use crate::store::Prompt;
 
     #[test]
@@ -177,7 +197,15 @@ mod tests {
             "tools": [{"type": "function"}],
             "tool_choice": "auto",
         });
-        let body = request(&last, "Hello!", "Two, please.");
+        let suggesting = Suggesting {
+            conversation: "c",
+            reply: "r",
+            request: &last,
+            answer: "Hello!",
+            thought: "A greeting.",
+            steering: "Two, please.",
+        };
+        let body = request(&suggesting, false);
         let messages = body["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 3);
         assert_eq!(
@@ -195,6 +223,15 @@ mod tests {
         assert_eq!(body["tools"], last["tools"]);
         assert!(body.get("reasoning_room").is_none());
         assert!(body.get("stream_options").is_none());
+
+        // llama.cpp's prompt stays the turn's: its level and thoughts, but no room to think
+        let body = request(&suggesting, true);
+        assert_eq!(body["messages"][1]["reasoning_content"], "A greeting.");
+        assert_eq!(body["reasoning"], "high");
+        assert_eq!(
+            body["reasoning_room"],
+            json!({"room": 1024, "reserve": 1024})
+        );
     }
 
     #[test]

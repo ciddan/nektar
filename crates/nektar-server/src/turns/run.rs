@@ -186,8 +186,14 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     }
     // then what the user could send next, when the prompt asks for that
     if let Some(steering) = suggest.as_deref() {
-        let last = (&request.body, written.last.text.as_str());
-        suggest_after(&app, &mut stop, &reply, last, steering).await;
+        suggest_after(
+            &app,
+            &mut stop,
+            &reply,
+            (&request.body, &written.last),
+            steering,
+        )
+        .await;
     }
     // the log is closed by `watch_turn`, once it has said what runs next
 }
@@ -207,24 +213,25 @@ fn names(kind: Kind, branch: &[Message], given: &str) -> bool {
 }
 
 /// Has the model suggest what the user could send next, after a reply that ended as it should
-/// and says something: `last` is the turn's last request and the text its round wrote.
+/// and says something: `last` is the turn's last request and the round it was answered with.
 async fn suggest_after(
     app: &Arc<App>,
     stop: &mut Stop,
     reply: &Reply,
-    last: (&Value, &str),
+    last: (&Value, &Round),
     steering: &str,
 ) {
     let finished = reply.message.body.get("finish") == Some(&json!("stop"));
     if !finished || reply.content().trim().is_empty() {
         return;
     }
-    let (request, answer) = last;
+    let (request, round) = last;
     let suggesting = Suggesting {
         conversation: &reply.conversation,
         reply: &reply.message.id,
         request,
-        answer,
+        answer: &round.text,
+        thought: &round.reasoning,
         steering,
     };
     suggest::suggest_replies(app, &reply.turn, stop, suggesting).await;
