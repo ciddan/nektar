@@ -267,6 +267,18 @@ impl Measure {
         }
     }
 
+    /// The runner's count of a round, its prompt and what it wrote (`usage`), for `body`, which
+    /// ends with what was written. The guess at a long call may be far off by itself: a story is
+    /// written in fewer tokens than Nektar guesses, and numbers in more.
+    pub(super) fn counted_with_reply(&mut self, usage: Option<&Value>, body: &Value) {
+        let tokens = |key: &str| usage.and_then(|usage| usage[key].as_u64());
+        if let (Some(prompt), Some(written)) =
+            (tokens("prompt_tokens"), tokens("completion_tokens"))
+        {
+            self.counted(prompt + written, guess_request(body));
+        }
+    }
+
     /// About how many tokens sending `body` takes.
     pub(super) fn of(&self, body: &Value) -> u64 {
         self.scaled(guess_request(body))
@@ -522,6 +534,22 @@ mod tests {
             .filter_map(|m| m["reasoning_content"].as_str())
             .collect();
         assert_eq!(thoughts, ["earlier", "think 2", "think 3"]);
+    }
+
+    #[test]
+    fn what_a_round_wrote_is_measured_by_the_runner_s_count_of_it() {
+        let mut body = json!({"messages": [{"role": "user", "content": "x".repeat(3000)}]});
+        let mut measure = Measure::new();
+        measure.counted(1000, guess_request(&body));
+        let story = json!({"role": "assistant", "content": "y".repeat(36_000)});
+        body["messages"].as_array_mut().unwrap().push(story);
+        assert!(measure.of(&body) > 12_500);
+        let usage = json!({"prompt_tokens": 1000, "completion_tokens": 8000});
+        measure.counted_with_reply(Some(&usage), &body);
+        assert_eq!(measure.of(&body), 9000);
+        // a runner that doesn't count leaves it as it was
+        measure.counted_with_reply(None, &body);
+        assert_eq!(measure.of(&body), 9000);
     }
 
     #[test]

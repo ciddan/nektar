@@ -932,12 +932,7 @@ async fn write_rounds(
         }
         reply.save().await;
         let last = &written.last;
-        let live: Vec<Call> = last
-            .calls
-            .iter()
-            .filter(|c| !c.name.is_empty())
-            .cloned()
-            .collect();
+        let live = last.live_calls();
         if live.is_empty() || !request.tools.any() {
             break;
         }
@@ -946,6 +941,8 @@ async fn write_rounds(
         }
         let said = round_written(last, &live, round);
         push_message(&mut request.body, said);
+        room.measure
+            .counted_with_reply(last.usage.as_ref(), &request.body);
         let called = Called {
             live: &live,
             round,
@@ -968,6 +965,14 @@ async fn write_rounds(
         reply.phase(Phase::Reading);
     }
     Ok(Ended::Done)
+}
+
+impl Round {
+    /// Its tool calls, but for pieces of one without a name.
+    fn live_calls(&self) -> Vec<Call> {
+        let named = self.calls.iter().filter(|c| !c.name.is_empty());
+        named.cloned().collect()
+    }
 }
 
 /// Takes back a round, begun at `mark`, that went round in circles, and tells the model: all of

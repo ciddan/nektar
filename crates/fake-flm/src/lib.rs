@@ -388,8 +388,8 @@ impl FakeFlm {
         self.shared.state.lock().unwrap().faults.extend(faults);
     }
 
-    /// Has the usage of later replies count their prompt's tokens ([`prompt_count`]), as a real
-    /// runner does, in place of the made-up 42.
+    /// Has the usage of later replies count their prompt's tokens ([`prompt_count`]) and those of
+    /// the calls they make, as a real runner does, in place of the made-up 42 and 3.
     pub fn count_prompts(&self) {
         self.shared.state.lock().unwrap().counting = true;
     }
@@ -451,6 +451,10 @@ async fn chat(
     if counting {
         usage["prompt_tokens"] = json!(prompt_count(&request));
         usage["prompt_tokens_details"]["cached_tokens"] = json!(0);
+        if let Some(calls) = &calls {
+            let args = calls.calls.iter().map(|(_, args)| args.chars().count());
+            usage["completion_tokens"] = json!((args.sum::<usize>() / 4).max(3));
+        }
     }
 
     if !request
