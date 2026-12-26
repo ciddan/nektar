@@ -8326,8 +8326,9 @@ fn round_requests(nektar: &Nektar) -> Vec<Value> {
 }
 
 /// What the last tool result says in the last round.
-const LAST_CALL: &str = "That was the last tool call of this answer: answer now with what you \
-                         have, and say what is left to do.";
+const LAST_CALL: &str = "That was the last tool call of this answer: answer now. If the results \
+                         don't hold all of it, don't guess the rest: say what you found and what \
+                         is left to do, and that the user can ask you to go on.";
 
 #[tokio::test]
 async fn in_its_last_round_an_answer_is_asked_for_and_told_to_call_nothing() {

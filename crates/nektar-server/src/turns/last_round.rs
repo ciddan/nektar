@@ -10,8 +10,9 @@ use serde_json::{Value, json};
 const MOST_UNREAD_ROUNDS: usize = 3;
 
 /// What the last tool result of an answer ends with.
-const TOLD: &str = "\n\nThat was the last tool call of this answer: answer now with what you \
-                    have, and say what is left to do.";
+const TOLD: &str = "\n\nThat was the last tool call of this answer: answer now. If the results \
+                    don't hold all of it, don't guess the rest: say what you found and what is \
+                    left to do, and that the user can ask you to go on.";
 
 /// Whether the round about to be written, number `round` from 0, is the last, for an answer with
 /// `most` rounds of calls; `unread`: the rounds just before it with no call that could be read.
