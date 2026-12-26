@@ -25,6 +25,7 @@ mod answer;
 mod circles;
 pub(crate) mod context;
 mod events;
+pub(crate) mod going_on;
 pub mod jobs;
 mod last_round;
 pub mod queue;
@@ -771,7 +772,7 @@ fn stored_from(
     })
 }
 
-/// The sandbox, for a reply written anew with Running code on, once it's built: with
+/// The sandbox, for a reply written with Running code on, once it's built: with
 /// the files attached, the conversation's repositories and packages, and the hosts the
 /// repositories may be cloned from. An image that isn't there is built, for a later reply.
 async fn sandbox_for(
@@ -782,8 +783,7 @@ async fn sandbox_for(
     git_hosts: Vec<String>,
     limits: tools::CodeLimits,
 ) -> Option<tools::Sandboxed> {
-    let anew = matches!(turn.kind, Kind::Send | Kind::Again | Kind::Event);
-    if !anew || !advanced || !app.sandbox.ready_or_build().await {
+    if !advanced || !app.sandbox.ready_or_build().await {
         return None;
     }
     let inventory = app.sandbox.inventory().await?;
@@ -905,7 +905,8 @@ impl Begun {
                 Some(answer),
             ),
             Begun::Continue(reply) => {
-                let (branch, reply) = store.start_continue(&conversation, &reply)?;
+                let (branch, reply) =
+                    store.start_continue(&conversation, &reply, going_on::take_up)?;
                 (branch, Some(reply))
             }
             Begun::Summary => {

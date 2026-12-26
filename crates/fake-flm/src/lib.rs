@@ -373,6 +373,11 @@ impl FakeFlm {
         self.shared.state.lock().unwrap().calls.push_back(calls);
     }
 
+    /// Makes none of the queued calls that are left.
+    pub fn forget_calls(&self) {
+        self.shared.state.lock().unwrap().calls.clear();
+    }
+
     /// Has only the next `times` replies asked to go "in circles" do so; those after answer.
     pub fn circle_times(&self, times: usize) {
         self.shared.state.lock().unwrap().circles = Some(times);

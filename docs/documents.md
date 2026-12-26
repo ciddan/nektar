@@ -92,8 +92,8 @@ path that names nothing, with the keys there are.
 
 The model may search and read 20 times in one answer by default; then it is told to answer
 with what it read. A reply shows each search and read as a step of its work, and a read's step
-opens the document on the Documents page. The tools aren't offered when there are no documents,
-nor to **Continue** a reply. The model needs to handle tool calls, as it does for web search.
+opens the document on the Documents page. The tools aren't offered when there are no documents.
+The model needs to handle tool calls, as it does for web search.
 
 A document's files are named, with their descriptions, when the model reads it. When the model
 can run code ([sandbox.md](sandbox.md)), the files of the documents it read in the answer are in

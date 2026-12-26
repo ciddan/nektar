@@ -6,7 +6,8 @@
 //! round's end, and at its end with its stats; each change is an event for the pages following
 //! (reply.rs). A model call that fails for now is made again (again.rs), and a model that goes
 //! round in circles is told so once (circles.rs). A message that steers the reply is taken up
-//! between its tool calls, and another reply goes on from it (steer.rs). A conversation's first
+//! between its tool calls, and another reply goes on from it (steer.rs). A reply that stopped
+//! before it was done goes on with its work (going_on.rs). A conversation's first
 //! reply then has the model name it (title.rs), and a prompt that asks for them has it suggest
 //! what the user could send next (suggest.rs).
 
@@ -25,6 +26,7 @@ use super::again::{self, Tries};
 use super::answer::{Answer, Said, Stop, Stopped};
 use super::circles::{self, Circles, looping};
 use super::context::{COMPACT_AT, cut_for, tokens_used};
+use super::going_on;
 use super::last_round;
 use super::reply::{Mark, Reply};
 use super::request::{
@@ -48,10 +50,6 @@ use crate::reasoning::{self, Effort};
 use crate::runner::Runner;
 use crate::store::{Message, Role, Skill};
 use crate::telemetry::metrics;
-
-/// Sent after a reply that was cut off, to have it go on.
-const CONTINUE: &str = "Your last reply was cut off. Continue it from exactly where it stopped, \
-    without repeating anything.";
 
 /// A turn's work, in its span: a child of the span it starts in, the request's that asked for it.
 /// A turn sent from the queue, `queued`, begins a trace of its own instead, linked to the
@@ -91,11 +89,6 @@ pub fn run(
     write(app, turn, setup).instrument(span)
 }
 
-/// Whether the turn searches the web: a reply going on does so without tools.
-fn searches(kind: Kind, settings: &TurnSettings) -> bool {
-    settings.web && kind != Kind::Continue
-}
-
 async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     let Setup {
         kind,
@@ -118,7 +111,7 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     let mut stop = turn.stopping();
     // a reply going on suggests again once it's done
     reply.body.remove("suggestions");
-    let web = searches(kind, &settings);
+    let web = settings.web;
     turn.emit(TurnEvent::Start {
         reply: &reply,
         model: &settings.model,
@@ -133,11 +126,13 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
 
     compact_first(&app, &turn, &mut stop, &mut branch, &summarize, &mut reply).await;
 
-    // a first reply names the conversation, unless the user already has
-    let first = kind == Kind::Send && branch.len() == 1 && branch[0].parent.is_none();
+    // a reply that goes on ends the branch as it was: from here on it is the turn's own
+    let going_on = branch.pop_if(|_| kind == Kind::Continue);
+    let first = names(kind, &branch, &given);
     let asked = Asked {
         kind,
         branch: &branch,
+        going_on: going_on.as_ref(),
         skills,
         chosen,
         settings: &settings,
@@ -154,7 +149,7 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         size: summarize.size,
         max_tokens: settings.max_tokens,
         measure: first_measure(&request, &branch, &summarize),
-        rounds: Rounds::default(),
+        rounds: Rounds::of(request.own()),
         branch: &mut branch,
         summarize: &summarize,
         last: None,
@@ -162,7 +157,7 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
 
     reply.phase(Phase::Reading);
     let mut written = Written::starting_now();
-    if kind == Kind::Continue {
+    if going_on.is_some() && !request.is_fresh() {
         written.first = First::GoingOn;
     }
     let rounds = write_rounds(
@@ -203,6 +198,20 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     // the log is closed by `watch_turn`, once it has said what runs next
 }
 
+/// Whether the reply to `branch` names the conversation, once it ends as it should: its first
+/// does, unless the user already has. One that goes on may have before, when it had ended then.
+fn names(kind: Kind, branch: &[Message], given: &str) -> bool {
+    let [question] = branch else {
+        return false;
+    };
+    question.parent.is_none()
+        && match kind {
+            Kind::Send => true,
+            Kind::Continue => title::given_by_the_page(given, question),
+            _ => false,
+        }
+}
+
 /// Has the model suggest what the user could send next, after a reply that ended as it should
 /// and says something: `last` is the turn's last request and the text its round wrote.
 async fn suggest_after(
@@ -230,8 +239,10 @@ async fn suggest_after(
 /// What a turn's first request is made of.
 struct Asked<'a> {
     kind: Kind,
-    /// the shown branch, summarized where it had to be
+    /// the shown branch to the question, summarized where it had to be
     branch: &'a [Message],
+    /// the reply after it, when that goes on
+    going_on: Option<&'a Message>,
     skills: Vec<Skill>,
     chosen: Option<Skill>,
     settings: &'a TurnSettings,
@@ -263,14 +274,20 @@ pub(super) struct Request {
     tool_system: String,
     /// the model reads pictures, so it is shown the ones its tools make
     pub(super) pictures: bool,
-    /// the reply goes on: the branch ends with it
-    cont: bool,
 }
 
 impl Request {
     /// Whether it has nothing of the turn's own yet: only what it sends of the branch.
     pub(super) fn is_fresh(&self) -> bool {
-        self.body["messages"].as_array().map(Vec::len) == Some(self.start)
+        self.own().is_empty()
+    }
+
+    /// The turn's own messages, after the branch's.
+    fn own(&self) -> &[Value] {
+        self.body["messages"]
+            .as_array()
+            .and_then(|sent| sent.get(self.start..))
+            .unwrap_or_default()
     }
 
     /// Sends the branch as it is now, from its message at `from` on.
@@ -284,8 +301,6 @@ struct History<'a> {
     branch: &'a [Message],
     /// where its latest summary is
     from: usize,
-    /// the branch ends with the reply going on
-    cont: bool,
     pictures: bool,
     /// the conversation's system prompt
     prompt: &'a str,
@@ -299,19 +314,14 @@ async fn sent_history(app: &Arc<App>, history: History<'_>, in_paths: &InPaths) 
     let History {
         branch,
         from,
-        cont,
         pictures,
         prompt,
         tool_system,
     } = history;
-    let end = branch.len();
-    // (the reply going on is sent as it is)
-    let going_on = |k: usize| cont && from + k == end - 1;
     let mut shown: Vec<Message> = branch[from..]
         .iter()
-        .enumerate()
-        .filter(|(k, m)| going_on(*k) || sent_again(m))
-        .map(|(_, m)| m.clone())
+        .filter(|m| sent_again(m))
+        .cloned()
         .collect();
     tell_settled(app, &mut shown).await;
     let sizes = picture_sizes(app, &shown).await;
@@ -376,12 +386,13 @@ pub(super) async fn picture_sizes(app: &Arc<App>, messages: &[Message]) -> Sizes
 }
 
 /// Makes the turn's first request: the branch from its latest summary on, what the tools add to
-/// the system message, the skills the answer starts with, and the tools themselves. The reply is
-/// given the fields the tools fill in.
+/// the system message, the skills the answer starts with, what a reply that goes on did before,
+/// and the tools themselves. The reply is given the fields the tools fill in, unless it has them.
 async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> Request {
     let Asked {
         kind,
         branch,
+        going_on,
         skills,
         chosen,
         settings,
@@ -393,52 +404,53 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
         web_rounds,
         image_search,
     } = asked;
-    // a reply going on: as it was, without tools
-    let cont = kind == Kind::Continue;
-    let (skills, chosen) = if cont {
-        (Vec::new(), None)
-    } else {
-        (skills, chosen)
-    };
-    let web = searches(kind, settings).then_some(web_rounds);
+    let web = settings.web.then_some(web_rounds);
+    let end = branch.len();
+    // Nektar's look at pictures stays one as it goes on
+    let looked = going_on.is_some() && branch[end - 1].body.contains_key("event");
     let picturing = Picturing {
-        comfy: app.comfy_address().filter(|_| !cont),
+        comfy: app.comfy_address(),
         settings: settings.clone(),
-        looking: kind == Kind::Event,
+        looking: kind == Kind::Event || looked,
         most: image_runs,
         sees: pictures,
         image_search,
     };
-    let sandboxed = sandboxed.filter(|_| !cont);
+    // the skill chosen for the message is loaded already in a reply that goes on
+    let chosen = chosen.filter(|_| going_on.is_none());
     let chosen_now = chosen.as_ref();
-    let mut tools = Tools::new(app, web, skills, chosen_now, sandboxed, picturing, branch).await;
-    if !cont {
-        tools.offer_documents(app).await;
-    }
+    // with what a reply that goes on loaded, made and found
+    let known: Vec<Message> = branch.iter().chain(going_on).cloned().collect();
+    let mut tools = Tools::new(app, web, skills, chosen_now, sandboxed, picturing, &known).await;
+    tools.offer_documents(app).await;
 
-    let end = branch.len();
     let from = sent_from(branch);
     let tool_system = tools.system().join("\n\n");
     let history = History {
         branch,
         from,
-        cont,
         pictures,
         prompt,
         tool_system: &tool_system,
     };
-    let mut messages = sent_history(app, history, &tools.in_paths()).await;
-    if tools.has_steps() {
-        reply.set("steps", json!([]));
-    }
-    if web.is_some() {
-        reply.set("sources", json!([]));
+    let in_paths = tools.in_paths();
+    let mut messages = sent_history(app, history, &in_paths).await;
+    for (field, filled) in [("steps", tools.has_steps()), ("sources", web.is_some())] {
+        if filled && !reply.message.body.contains_key(field) {
+            reply.set(field, json!([]));
+        }
     }
     let start = messages.len();
-    if cont {
-        messages.push(json!({"role": "user", "content": CONTINUE}));
-    }
+    let own = match going_on {
+        Some(reply) => {
+            let sizes = picture_sizes(app, std::slice::from_ref(reply)).await;
+            going_on::own_messages(reply, &end.to_string(), &in_paths, &sizes, tools.output())
+        }
+        None => going_on::Own::default(),
+    };
+    messages.extend(own.skills);
     messages.extend(tools.start_with(chosen, reply, end - 1));
+    messages.extend(own.work);
 
     let mut body = json!({
         "model": settings.model,
@@ -467,7 +479,6 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
         tools,
         tool_system,
         pictures,
-        cont,
     }
 }
 
@@ -594,7 +605,6 @@ async fn summarized_from(
     let history = History {
         branch,
         from,
-        cont: request.cont,
         pictures: request.pictures,
         prompt,
         tool_system: &request.tool_system,
@@ -632,7 +642,7 @@ enum First {
     /// the first round had more than the conversation: the rounds before a message that steered
     /// the turn, which later turns are sent shorter
     Unknown,
-    /// the reply went on from its own text, which the count has too: it isn't said
+    /// the reply went on from its own work, which the count has too: it isn't said
     GoingOn,
 }
 
@@ -747,7 +757,7 @@ async fn write_rounds(
         let last_round = last_round::is_last(round, request.tools.max_rounds(), unread);
         last_round::set(&mut request.body, request.start, last_round);
         say_room(&mut request.body, room);
-        if round > 0 && !reply.reasoning().is_empty() && !reply.reasoning().ends_with("\n\n") {
+        if !reply.reasoning().is_empty() && !reply.reasoning().ends_with("\n\n") {
             reply.add_reasoning("\n\n");
         }
         let guessed = guess_request(&request.body);

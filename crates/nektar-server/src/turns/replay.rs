@@ -6,6 +6,9 @@
 //! what was read is only named. The reply said what mattered of them, and the model can call the
 //! tool again. Its thinking isn't sent.
 //!
+//! A reply that goes on (going_on.rs) is sent the same way in its own turn, but as whole as its
+//! steps have it, and with what the model thought before each round ([`Telling::Whole`]).
+//!
 //! A reply saved before round ends were kept, or whose text was edited since, has its steps in
 //! order, one call to a message, and then its text.
 
@@ -41,51 +44,100 @@ struct Told {
     note: String,
 }
 
+/// How much is told of a reply's work.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Telling {
+    /// to a later turn: shortened, without what the model thought
+    Short,
+    /// to the reply's own turn as it goes on: the code whole, and as much of its output as a run's
+    /// result has, in characters
+    Whole { output: usize },
+}
+
 /// An earlier reply's work, and what it said after it.
 pub(super) struct Replayed {
     /// its calls, with what it said before them, and their results
     pub(super) work: Vec<Value>,
     /// what it said last: its answer, or nothing when it stopped among its calls
     pub(super) answer: String,
+    /// what it thought before that
+    pub(super) thought: String,
 }
 
 /// What reply `m` did and said, as later turns send it; `key` names its calls.
 pub(super) fn replayed(m: &Message, key: &str, in_paths: &InPaths, sizes: &Sizes) -> Replayed {
-    let mut told = told_steps(m, in_paths, sizes).into_iter().peekable();
+    replayed_as(m, key, in_paths, sizes, Telling::Short)
+}
+
+/// What reply `m` did and said, told as `telling` says; `key` names its calls.
+pub(super) fn replayed_as(
+    m: &Message,
+    key: &str,
+    in_paths: &InPaths,
+    sizes: &Sizes,
+    telling: Telling,
+) -> Replayed {
+    let mut told = told_steps(m, in_paths, sizes, telling)
+        .into_iter()
+        .peekable();
     let mut work = Vec::new();
+    let reasoning = field_text(m, "reasoning");
     let ends = round_ends(m);
     if ends.is_empty() {
         for step in told {
-            add_round(&mut work, "", key, &[step]);
+            add_round(&mut work, Before::default(), key, &[step]);
         }
         let answer = m.content.clone();
-        return Replayed { work, answer };
+        return Replayed {
+            work,
+            answer,
+            thought: reasoning.to_owned(),
+        };
     }
-    // what was said and not yet sent: of a round none of whose steps are told, it goes with what
-    // was said next, as chat templates expect no two answers in a row
-    let mut said = String::new();
-    let mut from = 0;
+    // what was said and thought and not yet sent: of a round none of whose steps are told, it
+    // goes with what was said next, as chat templates expect no two answers in a row
+    let mut before = Before::default();
+    let (mut text_from, mut thought_from) = (0, 0);
     for end in &ends {
-        say(&mut said, m.content[from..end.content].trim());
-        from = end.content;
+        say(&mut before.said, m.content[text_from..end.content].trim());
+        if telling != Telling::Short {
+            let thought = reasoning[thought_from..end.reasoning].trim();
+            say(&mut before.thought, thought);
+        }
+        (text_from, thought_from) = (end.content, end.reasoning);
         let steps: Vec<Told> =
             std::iter::from_fn(|| told.next_if(|step| step.at < end.steps)).collect();
         if !steps.is_empty() {
-            add_round(&mut work, &std::mem::take(&mut said), key, &steps);
+            add_round(&mut work, std::mem::take(&mut before), key, &steps);
         }
     }
-    say(&mut said, m.content[from..].trim_start());
+    say(&mut before.said, m.content[text_from..].trim_start());
+    say(&mut before.thought, reasoning[thought_from..].trim());
     let rest: Vec<Told> = told.collect();
     if !rest.is_empty() {
         // stopped among the calls of its last round
-        add_round(&mut work, &std::mem::take(&mut said), key, &rest);
+        if telling == Telling::Short {
+            before.thought.clear();
+        }
+        add_round(&mut work, std::mem::take(&mut before), key, &rest);
     }
-    Replayed { work, answer: said }
+    Replayed {
+        work,
+        answer: before.said,
+        thought: before.thought,
+    }
+}
+
+/// What the model said and thought before a round's calls.
+#[derive(Default)]
+struct Before {
+    said: String,
+    thought: String,
 }
 
 /// What a reply's calls add to what is sent, for guessing its size; empty when they add nothing.
 pub fn calls_text(m: &Message) -> String {
-    told_steps(m, &InPaths::new(), &Sizes::new())
+    told_steps(m, &InPaths::new(), &Sizes::new(), Telling::Short)
         .into_iter()
         .map(|step| step.args.to_string() + &step.note)
         .collect()
@@ -99,8 +151,8 @@ fn say(said: &mut String, more: &str) {
     said.push_str(more);
 }
 
-/// Adds a round: what the model `said` with its calls, and then their results.
-fn add_round(work: &mut Vec<Value>, said: &str, key: &str, steps: &[Told]) {
+/// Adds a round: what the model said with its calls, and then their results.
+fn add_round(work: &mut Vec<Value>, before: Before, key: &str, steps: &[Told]) {
     // not as a turn names the calls its runner gave no id (`call_id` in run.rs)
     let id = |step: &Told| format!("call_step_{key}_{}", step.at);
     let calls: Vec<Value> = steps
@@ -112,7 +164,11 @@ fn add_round(work: &mut Vec<Value>, said: &str, key: &str, steps: &[Told]) {
             })
         })
         .collect();
-    work.push(json!({"role": "assistant", "content": said, "tool_calls": calls}));
+    let mut said = json!({"role": "assistant", "content": before.said, "tool_calls": calls});
+    if !before.thought.is_empty() {
+        said["reasoning_content"] = json!(before.thought);
+    }
+    work.push(said);
     work.extend(steps.iter().map(|step| {
         json!({
             "role": "tool", "tool_call_id": id(step), "name": step.tool, "content": step.note,
@@ -120,52 +176,73 @@ fn add_round(work: &mut Vec<Value>, said: &str, key: &str, steps: &[Told]) {
     }));
 }
 
-/// Where the reply's rounds ended, its text counted in bytes here. None when one doesn't fit the
-/// reply as it is, as `fittingEnds` has it on the page (turn-work.ts).
-fn round_ends(m: &Message) -> Vec<RoundEnd> {
+/// Where the reply's rounds ended, its text and reasoning counted in bytes here. None when one
+/// doesn't fit the reply as it is, as `fittingEnds` has it on the page (turn-work.ts).
+pub(super) fn round_ends(m: &Message) -> Vec<RoundEnd> {
     let kept = m.body.get("rounds").cloned().unwrap_or_default();
     let ends: Vec<RoundEnd> = serde_json::from_value(kept).unwrap_or_default();
-    let most = RoundEnd {
-        reasoning: field_text(m, "reasoning").encode_utf16().count(),
-        // as far as the text goes: found while it is counted
-        content: usize::MAX,
-        steps: list(m, "steps").len(),
-    };
-    in_bytes(&m.content, most, ends).unwrap_or_default()
+    let steps = list(m, "steps").len();
+    in_bytes(&m.content, field_text(m, "reasoning"), steps, ends).unwrap_or_default()
 }
 
-/// Round ends whose text is counted in UTF-16 units, counted in bytes of `text`; none when they
-/// aren't in order, go past `most` or the text, or fall inside a character.
-fn in_bytes(text: &str, most: RoundEnd, ends: Vec<RoundEnd>) -> Option<Vec<RoundEnd>> {
-    let mut chars = text.chars();
-    let (mut units, mut bytes) = (0, 0);
-    let (mut reasoning, mut steps) = (0, 0);
+/// Round ends counted in UTF-16 units, counted in bytes of `text` and `reasoning`; none when they
+/// aren't in order, go past those or the reply's `steps`, or fall inside a character.
+fn in_bytes(
+    text: &str,
+    reasoning: &str,
+    steps: usize,
+    ends: Vec<RoundEnd>,
+) -> Option<Vec<RoundEnd>> {
+    let (mut text, mut reasoning) = (Counted::new(text), Counted::new(reasoning));
+    let mut before = 0;
     ends.into_iter()
         .map(|end| {
-            while units < end.content {
-                let c = chars.next()?;
-                units += c.len_utf16();
-                bytes += c.len_utf8();
-            }
-            let fits = units == end.content
-                && (reasoning..=most.reasoning).contains(&end.reasoning)
-                && (steps..=most.steps).contains(&end.steps);
-            (reasoning, steps) = (end.reasoning, end.steps);
+            let fits = (before..=steps).contains(&end.steps);
+            before = end.steps;
             fits.then_some(RoundEnd {
-                content: bytes,
-                ..end
+                reasoning: reasoning.bytes_at(end.reasoning)?,
+                content: text.bytes_at(end.content)?,
+                steps: end.steps,
             })
         })
         .collect()
 }
 
-/// The steps of reply `m` that later turns are told of, in order.
-fn told_steps(m: &Message, in_paths: &InPaths, sizes: &Sizes) -> Vec<Told> {
+/// A text counted from its start in UTF-16 units and in bytes.
+struct Counted<'a> {
+    chars: std::str::Chars<'a>,
+    units: usize,
+    bytes: usize,
+}
+
+impl<'a> Counted<'a> {
+    fn new(text: &'a str) -> Self {
+        Counted {
+            chars: text.chars(),
+            units: 0,
+            bytes: 0,
+        }
+    }
+
+    /// Where `units` UTF-16 units end, in bytes; none when that is before what was counted, past
+    /// the end or inside a character.
+    fn bytes_at(&mut self, units: usize) -> Option<usize> {
+        while self.units < units {
+            let c = self.chars.next()?;
+            self.units += c.len_utf16();
+            self.bytes += c.len_utf8();
+        }
+        (self.units == units).then_some(self.bytes)
+    }
+}
+
+/// The steps of reply `m` that the model is told of, in order.
+fn told_steps(m: &Message, in_paths: &InPaths, sizes: &Sizes, telling: Telling) -> Vec<Told> {
     list(m, "steps")
         .iter()
         .enumerate()
         .filter_map(|(at, s)| {
-            let (tool, (args, note)) = told(m, s, in_paths, sizes)?;
+            let (tool, (args, note)) = told(m, s, in_paths, sizes, telling)?;
             Some(Told {
                 at,
                 tool,
@@ -184,21 +261,24 @@ fn told(
     s: &Value,
     in_paths: &InPaths,
     sizes: &Sizes,
+    telling: Telling,
 ) -> Option<(&'static str, (Value, String))> {
     let state = s["state"].as_str().unwrap_or_default();
     Some(match s["kind"].as_str()? {
         "image" if state == "ok" || s["background"] == true => (IMAGE_TOOL, image(m, s, sizes)),
+        // the reply's own turn is to know that it tried
+        "image" if telling != Telling::Short => (IMAGE_TOOL, not_made(s)),
         "proposal" if state == "ok" => (PROPOSE_TOOL, earlier_proposal(s)),
         "image" | "proposal" => return None,
         _ if state == "run" => return None,
-        "search" => ("search", search(m, s)),
+        "search" => ("search", search(m, s, telling)),
         "imagesearch" => ("search", image_search(s)),
-        "open" => ("open", open(m, s)),
+        "open" => ("open", open(m, s, telling)),
         "map" => (MAP_TOOL, map(s)),
         "clone" => (CLONE_TOOL, clone(s, in_paths)),
         "install" => (INSTALL_TOOL, install(s, in_paths)),
         "download" => (DOWNLOAD_TOOL, download(m, s, in_paths)),
-        "run" => (RUN_TOOL, run(s)),
+        "run" => (RUN_TOOL, run(s, telling)),
         "view" => (VIEW_TOOL, earlier_view(s)),
         "read" => (SKILL_FILE_TOOL, read_file(s)),
         "document" if s["action"] == "find" => (FIND_TOOL, find_documents(s)),
@@ -207,8 +287,8 @@ fn told(
     })
 }
 
-/// The sources that step `s` of `m` found: their titles and addresses.
-fn found<'a>(m: &'a Message, s: &'a Value) -> Vec<(&'a str, &'a str)> {
+/// The sources that step `s` of `m` found: their numbers among the reply's, titles and addresses.
+fn found<'a>(m: &'a Message, s: &'a Value) -> Vec<(usize, &'a str, &'a str)> {
     let sources = list(m, "sources");
     let source = |n: &Value| {
         let k = n
@@ -216,7 +296,7 @@ fn found<'a>(m: &'a Message, s: &'a Value) -> Vec<(&'a str, &'a str)> {
             .and_then(|n| usize::try_from(n).ok())?
             .checked_sub(1)?;
         let s = sources.get(k)?;
-        Some((s["title"].as_str()?, s["url"].as_str()?))
+        Some((k + 1, s["title"].as_str()?, s["url"].as_str()?))
     };
     s["results"]
         .as_array()
@@ -227,8 +307,9 @@ fn found<'a>(m: &'a Message, s: &'a Value) -> Vec<(&'a str, &'a str)> {
 }
 
 /// A web search, and its results by title and address: so an address found in one answer can be
-/// used in the next. Not the snippets: the reply said what mattered of those.
-fn search(m: &Message, s: &Value) -> (Value, String) {
+/// used in the next. Not the snippets: the reply said what mattered of those. A reply that goes on
+/// cites them by the numbers they have.
+fn search(m: &Message, s: &Value, telling: Telling) -> (Value, String) {
     let text = |key: &str| s[key].as_str().unwrap_or_default();
     let note = if !text("err").is_empty() {
         format!("Error: {}", text("err"))
@@ -237,7 +318,10 @@ fn search(m: &Message, s: &Value) -> (Value, String) {
     } else {
         let lines: Vec<String> = found(m, s)
             .iter()
-            .map(|(title, url)| format!("- {title}: {url}"))
+            .map(|(n, title, url)| match telling {
+                Telling::Short => format!("- {title}: {url}"),
+                Telling::Whole { .. } => format!("[{n}] {title}: {url}"),
+            })
             .collect();
         if lines.is_empty() {
             format!("No results for \"{}\" then.", text("q"))
@@ -249,7 +333,7 @@ fn search(m: &Message, s: &Value) -> (Value, String) {
 }
 
 /// A page opened, and its title and links, not its text; or what the file there was.
-fn open(m: &Message, s: &Value) -> (Value, String) {
+fn open(m: &Message, s: &Value, telling: Telling) -> (Value, String) {
     let text = |key: &str| s[key].as_str().unwrap_or_default();
     // what open said of a file before it read text of any kind
     let unread = text("err")
@@ -275,11 +359,18 @@ fn open(m: &Message, s: &Value) -> (Value, String) {
             text("mime")
         )
     } else {
-        let (title, url) = found(m, s).first().copied().unwrap_or(("", text("url")));
-        let mut note = if title.is_empty() || title == url {
-            format!("Read {url} then.")
+        let (n, title, url) = found(m, s).first().copied().unwrap_or((0, "", text("url")));
+        let page = if title.is_empty() || title == url {
+            url.to_owned()
         } else {
-            format!("Read \"{title}\", {url}, then.")
+            format!("\"{title}\", {url},")
+        };
+        let mut note = match telling {
+            Telling::Short => format!("Read {page} then."),
+            Telling::Whole { .. } => format!(
+                "[{n}] Read {page} before the answer stopped. Its text wasn't kept: open it again \
+                 if you still need something from it."
+            ),
         };
         let links: Vec<String> = s["links"]
             .as_array()
@@ -449,11 +540,15 @@ fn download(m: &Message, s: &Value, in_paths: &InPaths) -> (Value, String) {
 }
 
 /// Code run, and how it ended, with its output.
-fn run(s: &Value) -> (Value, String) {
+fn run(s: &Value, telling: Telling) -> (Value, String) {
     let text = |key: &str| s[key].as_str().unwrap_or_default();
+    let (code, output) = match telling {
+        Telling::Short => (EARLIER_CODE, EARLIER_OUTPUT),
+        Telling::Whole { output } => (usize::MAX, output),
+    };
     let args = json!({
         "language": text("language"),
-        "code": cut(text("code"), EARLIER_CODE),
+        "code": cut(text("code"), code),
     });
     let mut note = vec![if !text("err").is_empty() {
         format!("It couldn't run: {}", text("err"))
@@ -469,7 +564,7 @@ fn run(s: &Value) -> (Value, String) {
     }];
     for (key, title) in [("stdout", "Output"), ("stderr", "Errors")] {
         if !text(key).is_empty() {
-            note.push(format!("{title}:\n{}", cut(text(key), EARLIER_OUTPUT)));
+            note.push(format!("{title}:\n{}", cut(text(key), output)));
         }
     }
     let files: Vec<&str> = s["files"]
@@ -482,6 +577,16 @@ fn run(s: &Value) -> (Value, String) {
         note.push(format!("It wrote: {}.", files.join(", ")));
     }
     (args, note.join("\n\n"))
+}
+
+/// A workflow run that made no pictures: why.
+fn not_made(s: &Value) -> (Value, String) {
+    let args = json!({"skill": s["skill"], "file": s["file"], "slots": s["slots"]});
+    let note = match s["err"].as_str() {
+        Some(why) => format!("Error: {why}"),
+        None => STOPPED.to_owned(),
+    };
+    (args, note)
 }
 
 /// A workflow run that made pictures, and what it was told: the slots as set, seed included, and

@@ -170,8 +170,8 @@ pub(super) struct Tools {
 impl Tools {
     /// The tools of an answer to `branch`: web search for as many rounds as `web` says, when it's
     /// on, the `skills` to load and the one the user `chosen`, the sandbox and ComfyUI
-    /// (`picturing`) where there are any. An answer going on from a reply that was cut off is
-    /// given none of them.
+    /// (`picturing`) where there are any. An answer that goes on ends the branch as it was, and
+    /// has their limits anew.
     pub(super) async fn new(
         app: &Arc<App>,
         web: Option<usize>,
@@ -321,6 +321,12 @@ impl Tools {
             repos: Some(coding.sandboxed.repos.iter().cloned().collect()),
             packages: Some(coding.sandboxed.packages.iter().cloned().collect()),
         }
+    }
+
+    /// How much of what a run prints its result has, in characters.
+    pub(super) fn output(&self) -> usize {
+        let limits = self.coding.as_ref().map(|c| c.sandboxed.limits);
+        limits.unwrap_or_default().output
     }
 
     /// What the tools add to the system message, each its part.

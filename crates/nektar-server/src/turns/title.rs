@@ -5,7 +5,7 @@ use std::sync::Arc;
 use serde_json::json;
 
 use super::answer::{Stop, answer_text};
-use super::request::{InPaths, Sizes, api_message, system_text, with_system_prompt};
+use super::request::{InPaths, Sizes, api_message, list, system_text, with_system_prompt};
 use crate::App;
 use crate::store::Message;
 
@@ -57,8 +57,8 @@ pub(super) async fn name_conversation(
         return None;
     }
     let messages = vec![
-        api_message(question, false, &InPaths::new(), &Sizes::new(), false),
-        api_message(reply, false, &InPaths::new(), &Sizes::new(), false),
+        api_message(question, false, &InPaths::new(), &Sizes::new()),
+        api_message(reply, false, &InPaths::new(), &Sizes::new()),
         json!({"role": "user", "content": TITLE}),
     ];
     let system = system_text(prompt, std::slice::from_ref(question), 0);
@@ -82,6 +82,21 @@ pub(super) async fn name_conversation(
         .run(move |store| store.rename_unless_renamed(&id, &given, &named))
         .await;
     renamed.ok().filter(|&renamed| renamed).map(|_| title)
+}
+
+/// Whether `title` is the one the page gave a conversation as it began, after its first
+/// `question` or the document sent with it (`keepCur` in convs.svelte.ts): not the model's, nor
+/// the user's.
+pub(super) fn given_by_the_page(title: &str, question: &Message) -> bool {
+    let start = title.strip_suffix("...").unwrap_or(title);
+    let document = list(question, "docs")
+        .first()
+        .and_then(|doc| doc["name"].as_str())
+        .unwrap_or_default();
+    [question.content.as_str(), document]
+        .iter()
+        .any(|from| !start.is_empty() && from.starts_with(start))
+        || matches!(title, "Image" | "New chat")
 }
 
 /// A title as a model may write it, made plain: its first line, without a "Title:" label,

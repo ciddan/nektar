@@ -349,14 +349,7 @@ fn in_names_of<'a>(m: &Message, in_paths: &'a InPaths) -> Vec<&'a str> {
 /// names them, with their sizes (`sizes`), for the model to hand one to a workflow. A question's files are named as the
 /// sandbox has them (`in_paths`): here, where they came, and not in the run tool, whose
 /// description goes at the top of the prompt, where a change makes the model read it all again.
-/// An answer's reasoning goes with it only when `reasoning`: see [`api_messages`].
-pub fn api_message(
-    m: &Message,
-    pictures: bool,
-    in_paths: &InPaths,
-    sizes: &Sizes,
-    reasoning: bool,
-) -> Value {
+pub fn api_message(m: &Message, pictures: bool, in_paths: &InPaths, sizes: &Sizes) -> Value {
     let images: Vec<&str> = list(m, "images").iter().filter_map(Value::as_str).collect();
     let mut text = message_text(m);
     let mut add = |line: String| {
@@ -397,12 +390,7 @@ pub fn api_message(
     } else {
         Value::String(text)
     };
-    let mut out = json!({"role": m.role, "content": content});
-    let thought = field_text(m, "reasoning");
-    if reasoning && m.role == Role::Assistant && !thought.trim().is_empty() {
-        out["reasoning_content"] = json!(thought);
-    }
-    out
+    json!({"role": m.role, "content": content})
 }
 
 /// What loading a skill gives the model: its instructions, then the files it carries.
@@ -508,11 +496,11 @@ pub fn sent_again(m: &Message) -> bool {
 /// A reply stopped before it wrote its answer is sent as its tool calls alone, with no empty
 /// answer after them.
 ///
-/// The model's reasoning goes back only for an answer after the last question, one that is being
-/// continued: the model reads earlier answers as they were said, not thought. So every model
-/// sees the same, whatever its chat template keeps, old reasoning doesn't fill the context or
-/// steer the model to the same conclusions again, and what Nektar counts is what is sent. Within
-/// a turn, each round's reasoning goes back with its tool calls (see `run.rs`).
+/// The model's reasoning doesn't go back: it reads earlier answers as they were said, not thought.
+/// So every model sees the same, whatever its chat template keeps, old reasoning doesn't fill the
+/// context or steer the model to the same conclusions again, and what Nektar counts is what is
+/// sent. Within a turn, each round's reasoning goes back with its tool calls (see `run.rs`, and
+/// `going_on.rs` for a reply that goes on).
 pub fn api_messages(
     messages: &[Message],
     first: usize,
@@ -521,7 +509,6 @@ pub fn api_messages(
     sizes: &Sizes,
 ) -> Vec<Value> {
     let mut out = Vec::new();
-    let last_question = messages.iter().rposition(|m| m.role == Role::User);
     for (k, m) in messages.iter().enumerate() {
         let before = out.len();
         let skills = skills_of(m);
@@ -534,23 +521,12 @@ pub fn api_messages(
         let mut answer = None;
         if m.role == Role::Assistant {
             let mut replayed = replayed(m, &(first + k).to_string(), in_paths, sizes);
-            let names = in_names_of(m, in_paths);
-            if let Some(last) = replayed.work.last_mut()
-                && !names.is_empty()
-            {
-                let content = last["content"].as_str().unwrap_or_default();
-                last["content"] = json!(format!(
-                    "{content}\n\nLater code finds them in /work/in: {}.",
-                    names.join(", ")
-                ));
-            }
+            tell_files(&mut replayed.work, m, in_paths);
             out.extend(replayed.work);
             answer = Some(replayed.answer);
         }
-        let after_question = last_question.is_none_or(|q| k > q);
-        let mut sent = api_message(m, pictures, in_paths, sizes, after_question);
-        let unsaid = answer.as_ref().is_some_and(|a| a.trim().is_empty())
-            && sent.get("reasoning_content").is_none();
+        let mut sent = api_message(m, pictures, in_paths, sizes);
+        let unsaid = answer.as_ref().is_some_and(|a| a.trim().is_empty());
         if let Some(answer) = answer
             && sent["content"].is_string()
         {
@@ -561,6 +537,20 @@ pub fn api_messages(
         }
     }
     join_neighbours(out)
+}
+
+/// Has the last result of reply `m`'s `work` say where later code finds the files the reply gave.
+pub(super) fn tell_files(work: &mut [Value], m: &Message, in_paths: &InPaths) {
+    let names = in_names_of(m, in_paths);
+    if let Some(last) = work.last_mut()
+        && !names.is_empty()
+    {
+        let content = last["content"].as_str().unwrap_or_default();
+        last["content"] = json!(format!(
+            "{content}\n\nLater code finds them in /work/in: {}.",
+            names.join(", ")
+        ));
+    }
 }
 
 /// A question or an answer, not a tool call or its result.
@@ -1817,28 +1807,18 @@ mod tests {
             sent[2]["content"],
             "Skill \"S\". Follow these instructions:\n\ndo it"
         );
-        assert_eq!(
-            sent[3],
-            json!({"role": "assistant", "content": "done", "reasoning_content": "hm"})
-        );
+        assert_eq!(sent[3], json!({"role": "assistant", "content": "done"}));
     }
 
     #[test]
-    fn an_answer_s_reasoning_goes_back_only_after_the_last_question() {
+    fn an_answer_s_reasoning_doesn_t_go_back() {
         let branch = [
             message("user", "one", json!({})),
             message("assistant", "first", json!({"reasoning": "thought one"})),
             message("user", "two", json!({})),
-            message("assistant", "going on", json!({"reasoning": "thought two"})),
         ];
         let sent = api_messages(&branch, 0, false, &InPaths::new(), &Sizes::new());
-        // an earlier answer as it was said
         assert_eq!(sent[1], json!({"role": "assistant", "content": "first"}));
-        // the answer being continued, with its reasoning
-        assert_eq!(sent[3]["reasoning_content"], "thought two");
-        // a new question: no answer keeps its reasoning
-        let asked = [&branch[..], &[message("user", "three", json!({}))]].concat();
-        let sent = api_messages(&asked, 0, false, &InPaths::new(), &Sizes::new());
         assert!(
             sent.iter().all(|m| m.get("reasoning_content").is_none()),
             "{sent:?}"
@@ -1863,10 +1843,6 @@ mod tests {
         assert_eq!(roles, ["user", "assistant", "tool", "user"]);
         assert_eq!(sent[1]["tool_calls"][0]["function"]["name"], "run");
         assert_eq!(sent[2]["content"], "Exit code 0.\n\nOutput:\n1\n");
-
-        // going on, it has its reasoning, which nothing else says
-        let sent = api_messages(&branch[..2], 0, false, &InPaths::new(), &Sizes::new());
-        assert_eq!(sent[3]["reasoning_content"], "hm");
 
         // a skill it loaded, or a map it showed, counts as well
         let skill = json!({"skills": [{"name": "S", "text": "do it"}]});

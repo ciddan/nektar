@@ -75,6 +75,9 @@ API client, or a phone on your tailnet.
   had written is taken back. A reply whose model goes round in circles, thinking or
   writing the same lines six times in a row, is told so once and goes on without them; the second
   time it is stopped and says so.
+- **Going on with a reply**: a reply that was stopped, cut off or failed, or that ran out of tool
+  calls or of context, has a Continue button. The model goes on from where it was, with its tools
+  and what they gave it so far.
 - **Steering a reply**: write while the model works, and Enter has it read the message at its
   next step, between two tool calls, with all it has done so far. Ctrl+Enter (⌘Enter on a Mac)
   sends the message after the reply instead. Each waiting message says which it does and can be

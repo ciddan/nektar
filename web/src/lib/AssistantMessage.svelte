@@ -44,6 +44,23 @@
     onfork: () => void
   } = $props()
 
+  /** the ways a reply ends before it is done, which Continue goes on from: some are named beside
+      it, with why; the others are said in a line of their own, or by the error */
+  const CUT_SHORT: Record<string, { name: string; why: string } | null> = {
+    length: {
+      name: 'Cut off',
+      why: "The reply reached the output limit (or the end of the model's context) and was cut off.",
+    },
+    full: {
+      name: 'Context full',
+      why: "The next round wouldn't have fit in the model's context, so the reply stopped there.",
+    },
+    limit: null,
+    aborted: null,
+    error: null,
+    incomplete: null,
+  }
+
   const waiting = $derived(streaming && !msg.content && !msg.reasoning && !msg.steps?.length)
   const s = $derived(msg.stats)
 
@@ -195,51 +212,38 @@
     </div>
   {/each}
 
-  {#if msg.finish === 'length'}
-    <div class="cut-off">
-      <span class="trunc" title="The reply reached the output limit (or the end of the model's context) and was cut off."
-        >Cut off</span
-      >
-      {#if last && !streaming}
-        <button
-          class="sbtn"
-          disabled={chat.busy}
-          title="Go on from where the reply stopped. When the context is full, the earlier messages are summarized first."
-          onclick={continueReply}><Icon name="cont" size="sm" />Continue</button
-        >
-      {/if}
-    </div>
-  {:else if msg.finish === 'full'}
+  {#if msg.finish === 'full'}
     <!-- the next round wouldn't have fit in the model's context, and no room could be made -->
-    <div class="cut-off">
-      <span class="trunc" title="The next round wouldn't have fit in the model's context, so the reply stopped there."
-        >Context full</span
-      >
-      {#if last && !streaming}
-        <button class="sbtn" disabled={chat.busy} onclick={() => compactNow()}>Summarize now</button>
-        <button
-          class="sbtn"
-          disabled={chat.busy}
-          title="Go on from where the reply stopped, without tools."
-          onclick={continueReply}><Icon name="cont" size="sm" />Continue</button
-        >
-      {/if}
-    </div>
-    <p class="muted" style="font-size:13.5px;margin:0">
-      The context is full. Summarize the earlier messages (Summarize now) and continue, or start a new chat.
-    </p>
+    <p class="ended">The context is full. Summarize the earlier messages, or continue: older tool results make room.</p>
   {:else if msg.finish === 'limit'}
     <!-- it went on calling tools in the round it was asked to answer in -->
-    <p class="muted" style="font-size:13.5px;margin:0">
-      The answer used all its tool calls before it was done. Ask it to go on for more.
-    </p>
+    <p class="ended">The answer used all its tool calls before it was done. Continue gives it more.</p>
   {:else if msg.finish === 'aborted'}
-    <p class="muted" style="font-size:13.5px;margin:0">Stopped.</p>
+    <p class="ended">Stopped.</p>
   {:else if msg.finish === 'incomplete'}
-    <p class="muted" style="font-size:13.5px;margin:0">The stream ended before the reply was finished.</p>
+    <p class="ended">The stream ended before the reply was finished.</p>
   {/if}
   {#if msg.error}
     <div class="notice failure">{msg.error}</div>
+  {/if}
+  {#if msg.finish && msg.finish in CUT_SHORT}
+    {@const cut = CUT_SHORT[msg.finish]}
+    {#if cut || (last && !streaming)}
+      <div class="cut-off">
+        {#if cut}<span class="trunc" title={cut.why}>{cut.name}</span>{/if}
+        {#if last && !streaming}
+          {#if msg.finish === 'full'}
+            <button class="sbtn" disabled={chat.busy} onclick={() => compactNow()}>Summarize now</button>
+          {/if}
+          <button
+            class="sbtn"
+            disabled={chat.busy}
+            title="Go on from where the reply stopped."
+            onclick={continueReply}><Icon name="cont" size="sm" />Continue</button
+          >
+        {/if}
+      </div>
+    {/if}
   {/if}
 
   {#if msg.sources?.length}
@@ -318,6 +322,12 @@
 </div>
 
 <style>
+  .ended {
+    color: var(--muted);
+    font-size: 13.5px;
+    margin: 0;
+  }
+
   /* an error may run over lines: a model that failed to load has the log's lines that say why */
   .failure {
     border-color: var(--del);

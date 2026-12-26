@@ -161,6 +161,26 @@ pub(super) struct Rounds {
 }
 
 impl Rounds {
+    /// The rounds in messages of a turn's own, as a reply that goes on begins with them.
+    pub(super) fn of(own: &[Value]) -> Self {
+        let mut rounds = Rounds::default();
+        let mut calls: &[Value] = &[];
+        for (at, message) in own.iter().enumerate() {
+            if let Some(called) = message["tool_calls"].as_array() {
+                calls = called;
+                rounds.begin();
+            }
+            let call = calls
+                .iter()
+                .find(|call| message["role"] == "tool" && call["id"] == message["tool_call_id"]);
+            if let Some(call) = call {
+                let text = |key: &str| call["function"][key].as_str().unwrap_or_default();
+                rounds.result(at, text("name"), text("arguments"));
+            }
+        }
+        rounds
+    }
+
     /// Begins a round: its clearables follow.
     pub(super) fn begin(&mut self) {
         self.rounds.push(Vec::new());

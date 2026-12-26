@@ -123,6 +123,51 @@ test('the work shows in order in a panel while written, and closes above the ans
   await expect(parts(lastReply(page)).head).toContainText('2 steps')
 })
 
+test('Continue goes on with a stopped reply’s work, in the same reply', async ({
+  page,
+  app,
+  flm,
+}) => {
+  writeFileSync(state('image'), '')
+  await storeRequest(app, '/settings', 'PUT', { model: TEXT_MODEL, advancedTools: true })
+  await seedConversations(app, [
+    {
+      id: 'stopped',
+      title: 'Stopped turn',
+      created: 1,
+      messages: [
+        { role: 'user', content: 'Count the files.' },
+        {
+          role: 'assistant',
+          reasoning: 'List them first.',
+          content: 'Let me list them.\n\n',
+          steps: [
+            { kind: 'run', language: 'bash', code: 'ls', state: 'ok', exit: 0, stdout: 'a b c' },
+          ],
+          rounds: [{ reasoning: 16, content: 17, steps: 1 }],
+          finish: 'aborted',
+        },
+      ],
+    },
+  ])
+  await page.goto(app)
+  await openConversation(page, 'Stopped turn')
+  const reply = lastReply(page)
+  await expect(reply).toContainText('Stopped.')
+  await reply.getByRole('button', { name: 'Continue' }).click()
+
+  const { head, answer } = parts(reply)
+  await expect(answer).toHaveText('Hello there!')
+  await expect(reply).not.toContainText('Stopped.')
+  await expect(reply.getByRole('button', { name: 'Continue' })).toHaveCount(0)
+  await expect(page.locator('.msg-asst')).toHaveCount(1)
+  await expect(head).toContainText('1 step')
+  // the model had its work so far, ending with what the call gave, and the tools it had
+  const turn = flm.requests.find((r) => r.tools)!
+  expect(turn.messages.map((m) => m.role).slice(-3)).toEqual(['user', 'assistant', 'tool'])
+  expect(String(turn.messages.at(-1)!.content)).toContain('a b c')
+})
+
 test('a reply saved before rounds were kept shows its work as one round, its text as the answer', async ({
   page,
   app,

@@ -437,12 +437,13 @@ impl Store {
         self.lead_to(&entry.id, &reply_id, &question)
     }
 
-    /// The reply ending the shown branch, cut off, to go on: its text without the space at its
-    /// end, no longer finished, saved so. Answers the branch to it, and it.
+    /// The reply ending the shown branch, stopped before it was done, to go on: saved as
+    /// `take_up` readies it (`turns::going_on`). Answers the branch to it, and it.
     pub fn start_continue(
         &self,
         entry: &Conversation,
         reply: &str,
+        take_up: impl FnOnce(&mut Message),
     ) -> Result<(Vec<Message>, Message)> {
         self.set_prompt(entry)?;
         let (conversation, messages) = self.conversation(&entry.id)?;
@@ -455,9 +456,7 @@ impl Store {
         else {
             return Err(Error::Invalid("Only a reply can go on."));
         };
-        message.content.truncate(message.content.trim_end().len());
-        message.body.remove("error");
-        message.body.insert("finish".into(), "running".into());
+        take_up(&mut message);
         self.save_reply(&entry.id, &message)?;
         let branch = self.lead_to(&entry.id, reply, reply)?;
         Ok((branch, message))
