@@ -655,7 +655,8 @@ async fn note_progress(
         return Ok(false);
     }
     let places = (request.start, request.start + latest);
-    let Some(asking) = progress::asking(&request.body, places, size, room.measure) else {
+    let llama = app.runner_for(request.body["model"].as_str()).await == Runner::Llama;
+    let Some(asking) = progress::asking(&request.body, places, size, room.measure, llama) else {
         return Ok(false);
     };
     room.notes += 1;

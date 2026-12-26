@@ -9,13 +9,16 @@
 //! Gemma wrote the call they would have made next, as text, in four notes of five. In a message,
 //! Qwen still does in one of four, but never without tools. The tools are left in at first all the
 //! same: they are at the start of the prompt, so without them the runner reads all of a full
-//! context again. Only when a call was written is the note asked for again without them.
+//! context again. Only when a call was written is the note asked for again without them. For the
+//! same reason a llama.cpp model thinks at the turn's level, but briefly: templates say at the start
+//! of the prompt whether, or how much, the model is to think.
 
 use serde_json::{Value, json};
 
 use super::request::{SKILL_TOOL, cut, join_neighbours, list};
 use super::room::{Measure, guess_sent_messages};
 use super::steps::RoundEnd;
+use crate::reasoning;
 use crate::store::Message;
 
 /// The most notes a turn has: one that fills the context again and again isn't getting on. A long
@@ -25,6 +28,9 @@ pub(super) const MOST: usize = 6;
 /// How long a note may be: this share of the context, and no more than [`LONGEST`] tokens.
 const SHARE: u64 = 10;
 const LONGEST: u64 = 4000;
+/// How much a llama.cpp model may think before it writes its note, in tokens, with the line that
+/// closes its thinking.
+const THINKS: u64 = 1024 + 16;
 
 /// How much of each long part of a call or a result is shown to the model writing its note, when
 /// all of them don't fit, in characters.
@@ -75,8 +81,10 @@ pub(super) fn asking(
     (start, end): (usize, usize),
     size: u64,
     measure: Measure,
+    llama: bool,
 ) -> Option<Value> {
     let longest = longest(size);
+    let thinks = if llama { THINKS } else { 0 };
     let mut asking = body.clone();
     let messages = asking["messages"].as_array_mut()?;
     messages.truncate(end);
@@ -84,7 +92,7 @@ pub(super) fn asking(
     let last = messages.pop_if(|last| last["role"] == "user");
     messages.extend(join_neighbours(last.into_iter().chain([asked]).collect()));
     // the guess at a prompt is about right, not exact
-    let most = size.saturating_sub(longest + size / 32);
+    let most = size.saturating_sub(longest + thinks + size / 32);
     let shorter: [fn(&mut Value); 3] = [shorten_calls, forget_thoughts, shorten_result];
     let mut steps = shorter
         .into_iter()
@@ -99,8 +107,16 @@ pub(super) fn asking(
         fields.insert("tool_choice".into(), json!("none"));
     }
     fields.insert("temperature".into(), json!(0.2));
-    // the least the model reasons, as for a summary
-    fields.insert("reasoning".into(), json!("none"));
+    if llama {
+        let room = reasoning::Room {
+            room: longest + THINKS,
+            reserve: longest,
+        };
+        fields.insert("reasoning_room".into(), json!(room));
+    } else {
+        // the least the model reasons, as for a summary
+        fields.insert("reasoning".into(), json!("none"));
+    }
     fields.insert("max_completion_tokens".into(), json!(longest));
     Some(asking)
 }
@@ -118,8 +134,12 @@ fn call_in(wrote: &str) -> Option<usize> {
 pub(super) fn ask_again(mut asking: Value, wrote: &str) -> Option<Value> {
     call_in(wrote)?;
     let fields = asking.as_object_mut()?;
+    fields.remove("tools")?;
     fields.remove("tool_choice");
-    fields.remove("tools").map(|_| asking)
+    // the runner reads all of it again as it is
+    fields.remove("reasoning_room");
+    fields.insert("reasoning".into(), json!("none"));
+    Some(asking)
 }
 
 /// What the model `wrote` for a note, without a call it went on to write. None when that was all.
@@ -270,7 +290,7 @@ mod tests {
         let asking = json!({"messages": [], "tools": [{}], "tool_choice": "none"});
         assert_eq!(ask_again(asking.clone(), "Read a."), None);
         let again = ask_again(asking, "Read a.<tool_call>").unwrap();
-        assert_eq!(again, json!({"messages": []}));
+        assert_eq!(again, json!({"messages": [], "reasoning": "none"}));
         assert_eq!(ask_again(again, "Read a.<tool_call>"), None);
     }
 
@@ -282,7 +302,7 @@ mod tests {
         ]);
         body["tools"] = json!([{}]);
         body["tool_choice"] = json!("auto");
-        let asked = asking(&body, (1, 3), 100_000, Measure::new()).unwrap();
+        let asked = asking(&body, (1, 3), 100_000, Measure::new(), false).unwrap();
         let messages = asked["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 4);
         assert_eq!(messages[..3], body["messages"].as_array().unwrap()[..3]);
@@ -292,6 +312,15 @@ mod tests {
         assert_eq!(asked["tool_choice"], "none");
         assert_eq!(asked["max_completion_tokens"], 4000);
         assert!(asked.get("reasoning_room").is_none());
+        assert_eq!(asked["reasoning"], "none");
+        // and a llama.cpp model thinks at the turn's level, for the same cache, but not for long
+        body["reasoning"] = json!("high");
+        let asked = asking(&body, (1, 3), 100_000, Measure::new(), true).unwrap();
+        assert_eq!(asked["reasoning"], "high");
+        assert_eq!(
+            asked["reasoning_room"],
+            json!({"room": 5040, "reserve": 4000})
+        );
     }
 
     #[test]
@@ -305,7 +334,7 @@ mod tests {
         let body = body(&rounds);
         let measure = Measure::new();
         let size = 4096;
-        let asked = asking(&body, (1, 5), size, measure).unwrap();
+        let asked = asking(&body, (1, 5), size, measure, false).unwrap();
         assert!(measure.of(&asked) + longest(size) < size);
         let code = |at: usize| {
             let args = &asked["messages"][at]["tool_calls"][0]["function"]["arguments"];
@@ -316,7 +345,7 @@ mod tests {
         assert_eq!(code(3), 6000);
         assert_eq!(asked["messages"][1]["reasoning_content"], "think a");
         // and when nothing is left to shorten, there is no note
-        assert!(asking(&body, (1, 5), 256, measure).is_none());
+        assert!(asking(&body, (1, 5), 256, measure, false).is_none());
     }
 
     #[test]
