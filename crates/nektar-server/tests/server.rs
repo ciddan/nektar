@@ -13518,6 +13518,31 @@ async fn a_reply_that_filled_the_context_goes_on_and_its_older_results_can_be_cl
     every_round_fit(&nektar, size);
 }
 
+#[tokio::test]
+async fn results_that_don_t_fit_in_the_context_are_shortened_for_the_turn_to_go_on() {
+    let nektar = nektar().await;
+    let size = qwen_context(&nektar).await;
+    reading_notes(&nektar, 0).await;
+    let read = json!({"skill": "Notes", "file": "notes.txt"});
+    let count = usize::try_from(size / 3000).unwrap() + 2;
+    nektar
+        .flm
+        .call_tools(&vec![("read_skill_file", read); count]);
+    let settings = json!({"model": "qwen3:0.6b"});
+    let start = turn_request("chat", question("q1", None, "Read them."), "r1", settings);
+    let events = whole_turn(&nektar, start).await;
+    let reply = ended_reply(&events);
+    assert_eq!(reply["finish"], "stop", "{}", reply["steps"]);
+    every_round_fit(&nektar, size);
+    let compacted = steps_of(&reply, "compact");
+    assert_eq!(compacted.len(), 1, "{compacted:?}");
+    assert_eq!(compacted[0]["how"], "shortened");
+    assert_eq!(compacted[0]["results"], count);
+    let answers = tool_answers(&nektar);
+    let shortened = answers.iter().filter(|a| a.contains("are left out here"));
+    assert_eq!(shortened.count(), count);
+}
+
 /// Has the model make `count` calls of a sixteenth of the context each, whose results say little.
 async fn long_calls(nektar: &Nektar, count: usize) {
     let size = usize::try_from(qwen_context(nektar).await).unwrap();

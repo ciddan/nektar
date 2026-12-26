@@ -168,6 +168,8 @@
     <span>
       {#if step.how === 'cleared'}
         Cleared <b>{step.results} older tool {step.results === 1 ? 'result' : 'results'}</b>
+      {:else if step.how === 'shortened'}
+        Shortened <b>the latest {step.results === 1 ? 'result' : `${step.results} results`}</b>, too long
       {:else if step.how === 'noted'}
         {step.state === 'run'
           ? 'Writes'

@@ -343,6 +343,8 @@ pub struct MapPlace {
 pub enum Compaction {
     /// older tool results of the turn are no longer sent: the steps keep them
     Cleared,
+    /// the latest tool results didn't fit whole: the middle of the longest was left out
+    Shortened,
     /// the messages before the question were summarized
     Summarized,
     /// the model wrote a note of the turn's work so far, which it goes on from

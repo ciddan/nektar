@@ -36,7 +36,7 @@ use super::request::{
 };
 use super::room::{
     Level, Measure, Rounds, answer_reserve, fits, guess_request, guess_sent_messages, has_room,
-    low_mark,
+    low_mark, shorten_latest,
 };
 use super::steer::{self, SteeredWith, Steers};
 use super::steps::{CompactStep, Compaction, State, Step};
@@ -535,7 +535,8 @@ fn first_measure(request: &Request, branch: &[Message], summarize: &Summarize) -
 }
 
 /// Makes room for the next round, with Settings' Auto-compaction on: older tool results of the
-/// turn are cleared once the room gets short; when much of what is left is the turn's own work,
+/// turn are cleared once the room gets short; the latest are shortened when they alone don't fit;
+/// when much of what is left is the turn's own work,
 /// the model writes a note of it, to go on from; and the messages before the question are
 /// summarized when the prompt still wouldn't leave the reply its reserve. Each shows as a step of
 /// the reply. Answers whether the round fits.
@@ -573,6 +574,20 @@ async fn make_room(
     }
     if has_room(measure.of(&request.body), size, max) {
         return Ok(true);
+    }
+
+    if !fits(measure.of(&request.body), size, max) {
+        let shortened = shorten_latest(&mut request.body, request.start, (size, low), measure);
+        if shortened > 0 {
+            let step = CompactStep {
+                results: Some(shortened),
+                ..CompactStep::new(Compaction::Shortened, State::Ok)
+            };
+            reply.add_step(Step::Compact(&step));
+        }
+        if has_room(measure.of(&request.body), size, max) {
+            return Ok(true);
+        }
     }
 
     let much = size / OWN_WORK;

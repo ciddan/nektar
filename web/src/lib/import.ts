@@ -56,7 +56,8 @@ const isStep = (s: Record<string, unknown>) =>
   ((s.kind === 'search' || s.kind === 'open') && Array.isArray(s.results)) ||
   (s.kind === 'imagesearch' && typeof s.q === 'string' && Array.isArray(s.pictures)) ||
   (s.kind === 'unread' && typeof s.tool === 'string' && typeof s.chars === 'number') ||
-  (s.kind === 'compact' && ['cleared', 'summarized', 'noted'].includes(String(s.how))) ||
+  (s.kind === 'compact' &&
+    ['cleared', 'shortened', 'summarized', 'noted'].includes(String(s.how))) ||
   ((s.kind === 'read' || s.kind === 'image') &&
     typeof s.file === 'string' &&
     typeof s.skill === 'string')

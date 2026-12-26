@@ -558,7 +558,7 @@ pictures: Array<FoundPicture>, };
 /**
  * How a turn made room in the context between its rounds.
  */
-export type Compaction = "cleared" | "summarized" | "noted";
+export type Compaction = "cleared" | "shortened" | "summarized" | "noted";
 
 /**
  * Room made in the context between a turn's rounds, so that the next round fits.

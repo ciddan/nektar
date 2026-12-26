@@ -2,7 +2,8 @@
 //! larger, so before every round the turn checks how much room is left. The room is made cheapest
 //! first (run.rs does it). Once less than an eighth of the context is left, older tool results of
 //! the turn are cleared, with what the model thought in those rounds: a model works worse in a context nearly full, and the round may need to
-//! think, or to write a long call. When that isn't enough and the turn's own work is much of what
+//! think, or to write a long call. When the latest results alone don't fit, they lose their middle:
+//! one call may print more than is left. When that isn't enough and the turn's own work is much of what
 //! is left, the model writes a note of it to go on from (progress.rs). Once the reply no longer
 //! has its reserve, the messages before the question are summarized too. When none is possible, or
 //! Settings' Auto-compaction is off, the turn goes on until that reserve is gone, and then ends
@@ -109,6 +110,82 @@ fn guess_sent(message: &Value) -> u64 {
         text.push_str(call["function"]["arguments"].as_str().unwrap_or(""));
     }
     guess_tokens(&text) + pictures * IMAGE_TOKENS + MESSAGE_TOKENS
+}
+
+/// The share of the context the latest round's results may take when they don't fit whole.
+const LATEST_SHARE: u64 = 4;
+
+/// Shortens the results of the latest round in `body`, whose turn's own messages begin at `start`,
+/// when they are what doesn't fit in a context of `size`: one call may print more than all that is
+/// left of it. The longest lose their middle, until the prompt is down to `low` or they take no
+/// more than a quarter of the context together. Answers how many were shortened.
+pub(super) fn shorten_latest(
+    body: &mut Value,
+    start: usize,
+    (size, low): (u64, u64),
+    measure: Measure,
+) -> usize {
+    let used = measure.of(body);
+    let messages = body["messages"].as_array_mut();
+    let Some(own) = messages.and_then(|messages| messages.get_mut(start..)) else {
+        return 0;
+    };
+    let latest = own.iter().rposition(|m| m["tool_calls"].is_array());
+    let results: Vec<(&mut Value, u64)> = own[latest.unwrap_or(0)..]
+        .iter_mut()
+        .filter(|m| m["role"] == "tool" && m["name"] != SKILL_TOOL && m["content"].is_string())
+        .map(|m| {
+            let takes = measure.scaled(guess_sent(m));
+            (m, takes)
+        })
+        .collect();
+    let take: u64 = results.iter().map(|(_, takes)| takes).sum();
+    let most = (size / LATEST_SHARE).max(low.saturating_sub(used.saturating_sub(take)));
+    if take <= most {
+        return 0;
+    }
+    let each = fair_share(results.iter().map(|&(_, takes)| takes).collect(), most);
+    let mut shortened = 0;
+    for (result, takes) in results {
+        if takes > each
+            && let Some(text) = result["content"].as_str()
+        {
+            let chars = text.chars().count() as u64;
+            let keep = usize::try_from(chars * each / takes).unwrap_or(usize::MAX);
+            result["content"] = json!(without_middle(text, keep));
+            shortened += 1;
+        }
+    }
+    shortened
+}
+
+/// The most each of `takes` may have for them to take `most` together, the small ones whole.
+fn fair_share(mut takes: Vec<u64>, most: u64) -> u64 {
+    takes.sort_unstable();
+    let mut left = most;
+    for (i, &take) in takes.iter().enumerate() {
+        let share = left / (takes.len() - i) as u64;
+        if take > share {
+            return share;
+        }
+        left -= take;
+    }
+    left
+}
+
+/// `text` with about `keep` of its characters: its beginning and, half as long, its end.
+fn without_middle(text: &str, keep: usize) -> String {
+    let chars = text.chars().count();
+    let head = keep * 2 / 3;
+    let tail = keep - head;
+    let place = |n: usize| text.char_indices().nth(n).map_or(text.len(), |(at, _)| at);
+    format!(
+        "{}\n\n(From Nektar: {} characters are left out here, as the whole result doesn't fit in \
+         the context. If you need them, get them in smaller parts.)\n\n{}",
+        &text[..place(head)],
+        grouped((chars - keep) as u64),
+        &text[place(chars - tail)..],
+    )
 }
 
 /// How full the context is when the model is told so, in hundredths: at each only the first time
@@ -445,6 +522,35 @@ mod tests {
             .filter_map(|m| m["reasoning_content"].as_str())
             .collect();
         assert_eq!(thoughts, ["earlier", "think 2", "think 3"]);
+    }
+
+    #[test]
+    fn the_latest_results_lose_their_middle_when_they_alone_don_t_fit() {
+        let call = json!({"role": "assistant", "content": "", "tool_calls": [{}]});
+        let result = |text: String| json!({"role": "tool", "name": "run", "content": text});
+        let long = format!("BEGIN{}END", "é".repeat(30_000));
+        let mut body = json!({"messages": [
+            {"role": "user", "content": "Go"},
+            call, result("x".repeat(3000)),
+            call, result(long.clone()), result("short".into()),
+        ]});
+        let before = body.clone();
+        let measure = Measure::new();
+        // they fit in a larger context, at its low mark
+        assert_eq!(shorten_latest(&mut body, 1, (40_000, 20_000), measure), 0);
+        assert_eq!(body, before);
+        assert_eq!(shorten_latest(&mut body, 1, (8192, 5000), measure), 1);
+        let left = measure.of(&body);
+        assert!((4900..=5100).contains(&left), "{left}");
+        let text = body["messages"][4]["content"].as_str().unwrap();
+        assert!(text.starts_with("BEGINé") && text.ends_with("éEND"));
+        assert!(text.contains(" characters are left out here"), "{text}");
+        // the other results, and earlier rounds, are as they were
+        for at in [0, 1, 2, 3, 5] {
+            assert_eq!(body["messages"][at], before["messages"][at]);
+        }
+        assert_eq!(fair_share(vec![10, 500, 300], 610), 300);
+        assert_eq!(fair_share(vec![10, 500, 500], 610), 300);
     }
 
     #[test]
