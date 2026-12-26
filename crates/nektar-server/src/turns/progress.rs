@@ -1,14 +1,15 @@
-//! A turn's own work, in a note: when what a turn has done fills the context, and clearing its
-//! older results isn't enough, the model writes down where it is, and goes on from that. What it
+//! A turn's own work, in a note: when what a turn has done fills the context, the model writes down where it is, and goes on from that. What it
 //! called and thought until then is no longer sent; the reply's steps keep it.
 //!
 //! The request becomes the question, the note as something the model said, a word from Nektar,
 //! and the latest round whole. The note is kept on the step that shows it was written, so a reply
 //! that goes on (going_on.rs) begins from it too.
 //!
-//! The note is asked for in a message from the user, without tools. Asked at the end of the last
-//! result, with tools that weren't to be called, Qwen and Gemma wrote the call they would have
-//! made next, as text, in four notes of five.
+//! The note is asked for in a message from the user. Asked at the end of the last result, Qwen and
+//! Gemma wrote the call they would have made next, as text, in four notes of five. In a message,
+//! Qwen still does in one of four, but never without tools. The tools are left in at first all the
+//! same: they are at the start of the prompt, so without them the runner reads all of a full
+//! context again. Only when a call was written is the note asked for again without them.
 
 use serde_json::{Value, json};
 
@@ -17,8 +18,9 @@ use super::room::{Measure, guess_sent_messages};
 use super::steps::RoundEnd;
 use crate::store::Message;
 
-/// The most notes a turn has: one that fills the context again and again isn't getting on.
-pub(super) const MOST: usize = 3;
+/// The most notes a turn has: one that fills the context again and again isn't getting on. A long
+/// job in a small context needs several.
+pub(super) const MOST: usize = 6;
 
 /// How long a note may be: this share of the context, and no more than [`LONGEST`] tokens.
 const SHARE: u64 = 10;
@@ -92,8 +94,9 @@ pub(super) fn asking(
         shorten(&mut asking["messages"][at]);
     }
     let fields = asking.as_object_mut()?;
-    for field in ["reasoning_room", "tools", "tool_choice"] {
-        fields.remove(field);
+    fields.remove("reasoning_room");
+    if fields.contains_key("tools") {
+        fields.insert("tool_choice".into(), json!("none"));
     }
     fields.insert("temperature".into(), json!(0.2));
     // the least the model reasons, as for a summary
@@ -105,11 +108,23 @@ pub(super) fn asking(
 /// How models write a tool call, when it is left in their text.
 const CALLS: [&str; 3] = ["<tool_call>", "<|tool_call>", "<function="];
 
-/// What the model `wrote` for a note, without a call it went on to write as text. None when that
-/// was all.
+/// Where in what the model `wrote` for a note it went on to a tool call, as text.
+fn call_in(wrote: &str) -> Option<usize> {
+    CALLS.iter().filter_map(|call| wrote.find(call)).min()
+}
+
+/// The request to ask for the note with again, `asking` without its tools, when the model `wrote`
+/// a call.
+pub(super) fn ask_again(mut asking: Value, wrote: &str) -> Option<Value> {
+    call_in(wrote)?;
+    let fields = asking.as_object_mut()?;
+    fields.remove("tool_choice");
+    fields.remove("tools").map(|_| asking)
+}
+
+/// What the model `wrote` for a note, without a call it went on to write. None when that was all.
 pub(super) fn note_of(wrote: &str) -> Option<&str> {
-    let call = CALLS.iter().filter_map(|call| wrote.find(call)).min();
-    let note = wrote[..call.unwrap_or(wrote.len())].trim();
+    let note = wrote[..call_in(wrote).unwrap_or(wrote.len())].trim();
     (!note.is_empty()).then_some(note)
 }
 
@@ -198,7 +213,7 @@ pub(super) fn note_on<'a>(m: &'a Message, ends: &[RoundEnd]) -> Option<(&'a str,
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{ASK, GO_ON, asking, latest_round, longest, note_of, note_on, noted};
+    use super::{ASK, GO_ON, ask_again, asking, latest_round, longest, note_of, note_on, noted};
     use crate::store::Message;
     use crate::turns::room::Measure;
     use crate::turns::steps::RoundEnd;
@@ -251,7 +266,16 @@ mod tests {
     }
 
     #[test]
-    fn the_note_is_asked_for_after_all_the_work_there_without_tools() {
+    fn a_note_with_a_call_in_it_is_asked_for_again_without_tools_once() {
+        let asking = json!({"messages": [], "tools": [{}], "tool_choice": "none"});
+        assert_eq!(ask_again(asking.clone(), "Read a."), None);
+        let again = ask_again(asking, "Read a.<tool_call>").unwrap();
+        assert_eq!(again, json!({"messages": []}));
+        assert_eq!(ask_again(again, "Read a.<tool_call>"), None);
+    }
+
+    #[test]
+    fn the_note_is_asked_for_after_all_the_work_there() {
         let mut body = body(&[
             round("a", "run", "ls", "one"),
             round("b", "run", "cat", "two"),
@@ -263,7 +287,9 @@ mod tests {
         assert_eq!(messages.len(), 4);
         assert_eq!(messages[..3], body["messages"].as_array().unwrap()[..3]);
         assert_eq!(messages[3], json!({"role": "user", "content": ASK}));
-        assert!(asked.get("tools").is_none() && asked.get("tool_choice").is_none());
+        // the tools are left in, for the runner's prompt cache, but aren't to be called
+        assert_eq!(asked["tools"], body["tools"]);
+        assert_eq!(asked["tool_choice"], "none");
         assert_eq!(asked["max_completion_tokens"], 4000);
         assert!(asked.get("reasoning_room").is_none());
     }

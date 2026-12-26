@@ -13480,7 +13480,7 @@ async fn a_reply_out_of_rounds_goes_on_with_rounds_anew_and_its_sources_numbered
 }
 
 #[tokio::test]
-async fn a_reply_that_filled_the_context_goes_on_and_its_older_results_can_be_cleared() {
+async fn a_reply_that_filled_the_context_goes_on_from_a_note_of_its_work() {
     let nektar = nektar().await;
     let size = qwen_context(&nektar).await;
     let ran = |n: usize| {
@@ -13514,7 +13514,7 @@ async fn a_reply_that_filled_the_context_goes_on_and_its_older_results_can_be_cl
     let settings = json!({"model": "qwen3:0.6b"});
     let reply = gone_on(&nektar, "r1", settings).await;
     assert_eq!(reply["finish"], "stop", "{reply}");
-    assert_eq!(steps_of(&reply, "compact")[0]["how"], "cleared");
+    assert_eq!(steps_of(&reply, "compact")[0]["how"], "noted");
     every_round_fit(&nektar, size);
 }
 
@@ -13543,8 +13543,9 @@ async fn results_that_don_t_fit_in_the_context_are_shortened_for_the_turn_to_go_
     assert_eq!(shortened.count(), count);
 }
 
-/// Has the model make `count` calls of a sixteenth of the context each, whose results say little.
-async fn long_calls(nektar: &Nektar, count: usize) {
+/// Has the model make `count` calls of about `share` sixteenths of the context each, whose results
+/// say little.
+async fn long_calls(nektar: &Nektar, count: usize, share: usize) {
     let size = usize::try_from(qwen_context(nektar).await).unwrap();
     call(
         nektar,
@@ -13556,7 +13557,7 @@ async fn long_calls(nektar: &Nektar, count: usize) {
     .await;
     nektar.flm.count_prompts();
     for n in 0..count {
-        let written = format!("{n} {}", "w".repeat(size * 3 / 16));
+        let written = format!("{n} {}", "w".repeat(size * 3 * share / 16));
         let args = json!({"url": format!("nowhere-{n}"), "why": written});
         nektar.flm.call_tools(&[("open", args)]);
     }
@@ -13566,7 +13567,7 @@ async fn long_calls(nektar: &Nektar, count: usize) {
 async fn a_turn_whose_calls_alone_fill_the_context_goes_on_from_a_note_of_its_work() {
     let nektar = nektar().await;
     let size = qwen_context(&nektar).await;
-    long_calls(&nektar, 20).await;
+    long_calls(&nektar, 20, 1).await;
     let reply = asked_with_web(&nektar, "q1", None, "r1").await;
     assert_eq!(reply["finish"], "stop", "{}", reply["steps"]);
     every_round_fit(&nektar, size);
@@ -13576,7 +13577,7 @@ async fn a_turn_whose_calls_alone_fill_the_context_goes_on_from_a_note_of_its_wo
     assert_eq!(noted.len(), 1, "{compacted:?}");
     assert_eq!(noted[0]["note"], "Hello there!");
 
-    // asked for after all the work, without tools: with them, models call one instead
+    // asked for after all the work, with the tools there but not to be called
     let requests = nektar.flm.requests();
     let asks = |r: &Value| {
         r["messages"]
@@ -13584,7 +13585,9 @@ async fn a_turn_whose_calls_alone_fill_the_context_goes_on_from_a_note_of_its_wo
             .contains("Write a note of your progress")
     };
     let asked = requests.iter().position(asks).unwrap();
-    assert!(requests[asked].get("tools").is_none());
+    assert_eq!(requests[asked]["tool_choice"], "none");
+    let last = &requests[asked]["messages"].as_array().unwrap().last();
+    assert_eq!(last.unwrap()["role"], "user");
     // then the question, the note, and the latest round whole
     let sent = requests[asked + 1]["messages"].as_array().unwrap();
     let own = sent
@@ -13602,16 +13605,16 @@ async fn a_turn_whose_calls_alone_fill_the_context_goes_on_from_a_note_of_its_wo
 }
 
 #[tokio::test]
-async fn a_turn_that_fills_the_context_again_and_again_ends_after_three_notes() {
+async fn a_turn_that_fills_the_context_again_and_again_ends_after_six_notes() {
     let nektar = nektar().await;
     let size = qwen_context(&nektar).await;
-    long_calls(&nektar, 80).await;
+    long_calls(&nektar, 80, 3).await;
     let reply = asked_with_web(&nektar, "q1", None, "r1").await;
     assert_eq!(reply["finish"], "full", "{}", reply["steps"]);
     every_round_fit(&nektar, size);
     let compacted = steps_of(&reply, "compact");
     let noted = compacted.iter().filter(|s| s["how"] == "noted").count();
-    assert_eq!(noted, 3, "{compacted:?}");
+    assert_eq!(noted, 6, "{compacted:?}");
 }
 
 #[tokio::test]

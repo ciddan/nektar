@@ -35,8 +35,8 @@ use super::request::{
     system_text, with_system_prompt,
 };
 use super::room::{
-    Level, Measure, Rounds, answer_reserve, fits, guess_request, guess_sent_messages, has_room,
-    low_mark, shorten_latest,
+    Level, Measure, Rounds, answer_reserve, fits, forget_thoughts, guess_request,
+    guess_sent_messages, has_room, low_mark, shorten_latest,
 };
 use super::steer::{self, SteeredWith, Steers};
 use super::steps::{CompactStep, Compaction, State, Step};
@@ -534,12 +534,12 @@ fn first_measure(request: &Request, branch: &[Message], summarize: &Summarize) -
     measure
 }
 
-/// Makes room for the next round, with Settings' Auto-compaction on: older tool results of the
-/// turn are cleared once the room gets short; the latest are shortened when they alone don't fit;
-/// when much of what is left is the turn's own work,
-/// the model writes a note of it, to go on from; and the messages before the question are
-/// summarized when the prompt still wouldn't leave the reply its reserve. Each shows as a step of
-/// the reply. Answers whether the round fits.
+/// Makes room for the next round, with Settings' Auto-compaction on. Once the room gets short and
+/// much of the context is the turn's own work, the model writes a note of it, to go on from.
+/// Otherwise, or when that isn't enough, older tool results of the turn are cleared; the latest are
+/// shortened when they alone don't fit; and the messages before the question are summarized when
+/// the prompt still wouldn't leave the reply its reserve. Each shows as a step of the reply.
+/// Answers whether the round fits.
 async fn make_room(
     app: &Arc<App>,
     request: &mut Request,
@@ -563,6 +563,12 @@ async fn make_room(
     let low = low_mark(size, max);
     let enough = |body: &Value| measure.of(body) <= low;
     let span = tracing::info_span!("make room", nektar.cleared = Empty);
+    let much = size / OWN_WORK;
+    let noted = note_progress(app, request, reply, room, stop, much);
+    let noted = noted.instrument(span.clone()).await?;
+    if has_room(measure.of(&request.body), size, max) {
+        return Ok(true);
+    }
     let cleared = room.rounds.clear(&mut request.body, request.start, enough);
     span.record("nektar.cleared", cleared);
     if cleared > 0 {
@@ -590,9 +596,6 @@ async fn make_room(
         }
     }
 
-    let much = size / OWN_WORK;
-    let noted = note_progress(app, request, reply, room, stop, much);
-    let noted = noted.instrument(span.clone()).await?;
     if fits(measure.of(&request.body), size, max) {
         return Ok(true);
     }
@@ -607,7 +610,26 @@ async fn make_room(
             .instrument(span)
             .await?;
     }
+    if !fits(measure.of(&request.body), size, max) {
+        // the latest round alone is too much: it may have thought for most of the context
+        forget_thoughts(&mut request.body, request.start, 0);
+    }
     Ok(fits(measure.of(&request.body), size, max))
+}
+
+/// The note `asking` asks for, asked for again when the model called a tool instead.
+async fn written_note(
+    app: &Arc<App>,
+    turn: &Turn,
+    stop: &mut Stop,
+    asking: Value,
+) -> Result<String, Stopped> {
+    let mut wrote = summary::written(app, turn, stop, &asking).await?;
+    if let Some(again) = progress::ask_again(asking, &wrote) {
+        wrote = summary::written(app, turn, stop, &again).await?;
+    }
+    let note = progress::note_of(&wrote).map(str::to_owned);
+    note.ok_or_else(|| Stopped::Failed("the model called a tool instead".into()))
 }
 
 /// The turn's own work is much of the context when it takes this share of it.
@@ -640,11 +662,7 @@ async fn note_progress(
     let mut step = CompactStep::new(Compaction::Noted, State::Run);
     let at = reply.add_step(Step::Compact(&step));
     let turn = reply.turn.clone();
-    let wrote = summary::written(app, &turn, stop, &asking).await;
-    let note = wrote.and_then(|wrote| {
-        let note = progress::note_of(&wrote).map(str::to_owned);
-        note.ok_or_else(|| Stopped::Failed("the model called a tool instead".into()))
-    });
+    let note = written_note(app, &turn, stop, asking).await;
     reply.phase(Phase::Reading);
     let stopped = match note {
         Ok(note) => {

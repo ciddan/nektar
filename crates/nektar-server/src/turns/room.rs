@@ -1,13 +1,15 @@
 //! Room in the context between a turn's rounds. Each round of tool calls makes the next request
-//! larger, so before every round the turn checks how much room is left. The room is made cheapest
-//! first (run.rs does it). Once less than an eighth of the context is left, older tool results of
-//! the turn are cleared, with what the model thought in those rounds: a model works worse in a context nearly full, and the round may need to
-//! think, or to write a long call. When the latest results alone don't fit, they lose their middle:
-//! one call may print more than is left. When that isn't enough and the turn's own work is much of what
-//! is left, the model writes a note of it to go on from (progress.rs). Once the reply no longer
-//! has its reserve, the messages before the question are summarized too. When none is possible, or
-//! Settings' Auto-compaction is off, the turn goes on until that reserve is gone, and then ends
-//! cleanly instead of sending a round the runner would refuse.
+//! larger, so before every round the turn checks how much room is left (run.rs does it). Room is
+//! made once less than an eighth of the context is left: a model works worse in a context nearly
+//! full, and the round may need to think, or to write a long call. When much of the context is the
+//! turn's own work, the model writes a note of it to go on from (progress.rs): what it found is
+//! kept, where clearing results made models read them again. Otherwise, or when the notes are used
+//! up, older tool results are cleared, with what the model thought in those rounds. When the latest
+//! results alone don't fit, they lose their middle: one call may print more than is left. Once the
+//! reply no longer has its reserve, the messages before the question are summarized too, and what
+//! the model thought in the latest rounds goes last. When none is possible, or Settings'
+//! Auto-compaction is off, the turn goes on until that reserve is gone, and then ends cleanly
+//! instead of sending a round the runner would refuse.
 
 use serde_json::{Value, json};
 
@@ -413,7 +415,7 @@ impl Rounds {
         enough: impl Fn(&Value) -> bool,
     ) -> usize {
         if !enough(body) {
-            forget_older_thoughts(body, start);
+            forget_thoughts(body, start, KEEP_ROUNDS);
         }
         let older = self.rounds.len().saturating_sub(KEEP_ROUNDS);
         let mut cleared = 0;
@@ -439,14 +441,14 @@ impl Rounds {
     }
 }
 
-/// Takes off what the model thought in the rounds before the latest [`KEEP_ROUNDS`] of a turn
-/// whose own messages begin at `start`.
-fn forget_older_thoughts(body: &mut Value, start: usize) {
+/// Takes off what the model thought in all but the latest `keep` rounds of a turn whose own
+/// messages begin at `start`.
+pub(super) fn forget_thoughts(body: &mut Value, start: usize, keep: usize) {
     let messages = body["messages"].as_array_mut();
     let own = messages.and_then(|messages| messages.get_mut(start..));
     let rounds = own.into_iter().flatten().rev();
     let rounds = rounds.filter(|m| m["tool_calls"].is_array());
-    for message in rounds.skip(KEEP_ROUNDS) {
+    for message in rounds.skip(keep) {
         if let Some(message) = message.as_object_mut() {
             message.remove("reasoning_content");
         }
@@ -534,6 +536,10 @@ mod tests {
             .filter_map(|m| m["reasoning_content"].as_str())
             .collect();
         assert_eq!(thoughts, ["earlier", "think 2", "think 3"]);
+        // and all of the turn's own, when nothing else is left to clear
+        forget_thoughts(&mut body, 2, 0);
+        let left = body.to_string();
+        assert!(left.contains("earlier") && !left.contains("think "));
     }
 
     #[test]
