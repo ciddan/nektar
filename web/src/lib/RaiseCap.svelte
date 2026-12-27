@@ -1,7 +1,7 @@
 <script lang="ts">
   // Lets the pod there is cost more than the user approved at first.
   import { raiseCap, runpod } from './runpod.svelte'
-  import { dollars, estimate, livePod, roomyCap, stepsLeft } from './runpod-rental'
+  import { dollars, estimate, livePod, roomyCap } from './runpod-rental'
   import type { RunPodRental } from './server-types'
 
   let { rental }: { rental: RunPodRental } = $props()
@@ -10,7 +10,9 @@
   const suggested = $derived.by(() => {
     const pod = livePod(rental)
     const pace = runpod.paces.find((p) => p.gpu === pod?.gpu)
-    const more = pod && estimate(stepsLeft(runpod.trainings), pod.price, pace)
+    // those that wait for the user's approval have a card of their own
+    const queue = runpod.trainings.filter((t) => t.state !== 'asked')
+    const more = pod && estimate(queue, pod.price, pace, pod.state !== 'ready')
     const likely = more ? roomyCap(rental.spent + more.cost) : 0
     return likely > rental.cap_usd ? likely : roomyCap(rental.cap_usd)
   })

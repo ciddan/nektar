@@ -48,7 +48,7 @@ use self::set::{Set, Zip};
 use crate::App;
 use crate::json::reply;
 use crate::random_hex;
-use crate::runpod::{Approval, Room, room_for};
+use crate::runpod::{Approval, More, Room, room_for};
 use crate::serve_settings::RunPodLimits;
 use crate::store::{Approve, Ask, Error, Files, NewTraining, Store, Training, TrainingState};
 use crate::store_routes::{failure, json_body, parse, result};
@@ -172,7 +172,11 @@ pub async fn add(
     });
     let (checked, asked) = checked.await.map_err(Error::from)??;
     let steps = checked.iter().map(|new| new.steps);
-    let room = room_for(app, steps.fold(0, u32::saturating_add)).await?;
+    let more = More {
+        trainings: u32::try_from(checked.len()).unwrap_or(u32::MAX),
+        steps: steps.fold(0, u32::saturating_add),
+    };
+    let room = room_for(app, more).await?;
     let state = match room {
         Room::Joins => TrainingState::Waiting,
         _ if ask.is_none() => TrainingState::Waiting,

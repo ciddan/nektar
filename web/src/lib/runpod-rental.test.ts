@@ -9,7 +9,6 @@ import {
   roomyCap,
   samplesText,
   shownTrainings,
-  stepsLeft,
   timeText,
   trainingText,
 } from './runpod-rental'
@@ -172,16 +171,24 @@ test('a time is told roughly', () => {
 })
 
 test('what a pod is likely to cost is told by what trainings took there before', () => {
-  const left = stepsLeft([
-    training({ step: 400, state: 'training' }),
+  const minute = 60_000
+  const pace = { gpu: 'gpu', start_ms: 13 * minute, load_ms: 2 * minute, step_ms: 6000 }
+  const none = { ...pace, step_ms: null }
+  const two = [training({}), training({})]
+  expect(estimate(two, 3, undefined, true)).toBeUndefined()
+  expect(estimate(two, 3, none, true)).toBeUndefined()
+  // on a new pod: 13 minutes to begin, 2 to load the second, 200 to train, 5 to end
+  expect(estimate(two, 3, pace, true)).toEqual({ ms: 220 * minute, cost: 11 })
+  // how long one loads isn't known of those from before it was kept
+  expect(estimate(two, 3, { ...pace, load_ms: null }, true)?.ms).toBe(218 * minute)
+  // on one that trains: one goes on, one is to load, and one is over
+  const there = [
+    training({ step: 470, state: 'training' }),
     training({}),
     training({ state: 'done', step: 1000 }),
-  ])
-  expect(left).toBe(1600)
-  expect(estimate(left, 3, undefined)).toBeUndefined()
-  const pace = { gpu: 'gpu', start_ms: 15 * 60_000, step_ms: 6000 }
-  // 15 minutes to begin, 160 to train, 5 to end
-  expect(estimate(left, 3, pace)).toEqual({ ms: 3 * 3_600_000, cost: 9 })
+  ]
+  expect(estimate(there, 3, pace, false)).toEqual({ ms: 160 * minute, cost: 8 })
+  expect(estimate([], 3, pace, true)).toEqual({ ms: 5 * minute, cost: 0.25 })
   expect(roomyCap(9)).toBe(15)
   expect(roomyCap(900)).toBe(1000)
 })

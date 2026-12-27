@@ -9,7 +9,6 @@
     livePod,
     longest,
     roomyCap,
-    stepsLeft,
     STOCK,
     timeText,
   } from './runpod-rental'
@@ -47,19 +46,18 @@
   const dearest = $derived(tried.toSorted((a, b) => b.price - a.price)[0])
 
   /** what the pod is to train: these, and what waits already */
-  const steps = $derived(
-    stepsLeft(
-      runpod.trainings.filter(
-        (t) => t.state !== 'asked' && !trainings.some((mine) => mine.id === t.id),
-      ),
-    ) + stepsLeft(trainings),
-  )
+  const queue = $derived([
+    ...runpod.trainings.filter(
+      (t) => t.state !== 'asked' && !trainings.some((mine) => mine.id === t.id),
+    ),
+    ...trainings,
+  ])
   const likely = $derived.by(() => {
     const pod = rental && livePod(rental)
     const on = pod ?? (dearest && { gpu: dearest.id, price: dearest.price })
     if (!on) return undefined
     const pace = runpod.paces.find((p) => p.gpu === on.gpu)
-    const more = estimate(steps, on.price, pace)
+    const more = estimate(queue, on.price, pace, pod?.state !== 'ready')
     return more && { ...more, cost: more.cost + (rental?.spent ?? 0) }
   })
 
@@ -143,7 +141,7 @@
       All there is to train is likely to take {timeText(likely.ms)}{rental ? ' more' : ''}, and to cost about
       {dollars(likely.cost)}{rental ? ' in all' : ''}.
     {:else}
-      How long the training takes isn't known yet, as none has run on this GPU.
+      How long the training takes isn't known yet: none has run long enough on this GPU.
     {/if}
   </p>
   {#if likely && valid && likely.cost > cap}

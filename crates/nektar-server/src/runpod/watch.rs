@@ -32,6 +32,7 @@ use tokio::task::JoinHandle;
 
 use super::client::{Failed, Gpu, NewPod, RunPod, Stock};
 use super::fetch::{Fetched, Fetcher, Fetching};
+use super::room::{More, outlook};
 use super::tell::tell;
 use super::toolkit::{Answers, Job, Toolkit, is_running};
 use super::train::{Look, Trainer};
@@ -46,8 +47,6 @@ const LEASE_STEP: i64 = 15 * MINUTE;
 /// How many looks in a row AI Toolkit must miss, over the time in Settings, to be given up: one after a
 /// night's sleep isn't enough.
 const MISSES: u32 = 20;
-/// The steps a training's speed is measured over, at least.
-const PACE_STEPS: u32 = 5;
 /// A pod ends this long before its money is spent, to have the time to.
 pub(super) const WRAP_UP: i64 = 5 * MINUTE;
 /// How long after a start RunPod may still say the pod is stopped, and AI Toolkit find nothing.
@@ -114,7 +113,6 @@ pub struct Seen {
     since: i64,
     /// the looks AI Toolkit has missed in a row, and since when
     missed: Option<(u32, i64)>,
-    pub(super) pace: Pace,
     /// AI Toolkit answered there
     pub(super) toolkit: bool,
     pub download: Option<Download>,
@@ -177,47 +175,6 @@ impl Pods {
             };
         }
     }
-}
-
-/// How long a step takes, of the trainings on a pod: its samples and checkpoints counted in.
-#[derive(Clone, Debug, Default)]
-pub(super) struct Pace {
-    /// the training measured now, and when it was at which step
-    of: Option<(String, i64, u32)>,
-    /// ms
-    per_step: Option<f64>,
-}
-
-impl Pace {
-    fn look(&mut self, running: Option<(String, u32)>, now: i64) {
-        let Some((id, step)) = running else { return };
-        match &self.of {
-            Some((of, at, from)) if *of == id && step >= *from => {
-                if step - from >= PACE_STEPS {
-                    self.per_step = Some(as_f64(now - at) / f64::from(step - from));
-                }
-            }
-            // the last one's pace is the best guess of this one's
-            _ => self.of = Some((id, now, step)),
-        }
-    }
-
-    /// How long `steps` take, in ms.
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "a float cast to an integer saturates, and a time past the end is far enough"
-    )]
-    pub(super) fn takes(&self, steps: u32) -> Option<i64> {
-        self.per_step.map(|ms| (ms * f64::from(steps)) as i64)
-    }
-}
-
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "milliseconds far below what a double counts exactly"
-)]
-fn as_f64(ms: i64) -> f64 {
-    ms as f64
 }
 
 /// A base model on its way to a pod.
@@ -583,10 +540,7 @@ impl Step<'_> {
         let look = trainer.look().await?;
         let mut seen = self.app.pods.seen.lock();
         match &look {
-            Ok(look) => {
-                seen.missed = None;
-                seen.pace.look(look.running.clone(), self.now);
-            }
+            Ok(_) => seen.missed = None,
             Err(_) => {
                 let (misses, since) = seen.missed.unwrap_or((0, self.now));
                 seen.missed = Some((misses + 1, since));
@@ -710,7 +664,10 @@ impl Step<'_> {
                 .run(move |store| store.pod_idle(&name, idle_since))
                 .await?;
         }
-        let takes = look.and_then(|look| seen.pace.takes(look.steps_left));
+        let takes = match look {
+            Some(_) => outlook(self.app, rental, More::NONE).await?.takes,
+            None => None,
+        };
         let ahead = takes.map_or(minutes(limits.off_unknown_minutes), |takes| {
             takes.saturating_add(minutes(limits.off_minutes))
         });
@@ -967,22 +924,6 @@ mod tests {
         };
         let slow = download(5 * MINUTE, 40);
         assert_eq!(judge(5 * MINUTE, Some(&slow), &limits), Wait);
-    }
-
-    #[test]
-    fn the_pace_of_one_training_is_the_first_guess_of_the_next() {
-        let mut pace = Pace::default();
-        let at = |id: &str, step| Some((id.to_owned(), step));
-        pace.look(at("a", 10), 0);
-        pace.look(at("a", 12), 4000);
-        assert_eq!(pace.takes(100), None, "too few steps to say");
-        pace.look(at("a", 20), 20_000);
-        assert_eq!(pace.takes(100), Some(200_000));
-        pace.look(None, 30_000);
-        pace.look(at("b", 0), 90_000);
-        assert_eq!(pace.takes(100), Some(200_000));
-        pace.look(at("b", 10), 100_000);
-        assert_eq!(pace.takes(100), Some(100_000));
     }
 
     #[test]

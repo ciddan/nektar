@@ -51,7 +51,7 @@ mod toolkit;
 mod train;
 pub mod watch;
 
-pub use room::{Room, outlook, room_for};
+pub use room::{More, Room, outlook, room_for};
 pub use tell::{log_end, time_text, told_of_pod, up_key};
 
 /// RunPod's API.

@@ -167,6 +167,8 @@ export interface Msg {
   training?: string
   /** the one checkpoint the note tells of */
   checkpoint?: { run: number; step: number }
+  /** how long its training still takes from there, and what that costs, in words */
+  left?: string
   /** the files deleted from it, in the order they went */
   deleted?: DeletedFile[]
 }

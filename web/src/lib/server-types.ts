@@ -1481,7 +1481,8 @@ export type ComfySaved = { notice: string | null, files: Array<TrainingFile>,
 prompts: Array<string>, };
 
 /**
- * How long trainings have taken on a GPU, by the latest of them.
+ * How long trainings take on a GPU, by the latest of them: on the pod there is, by those on it
+ * where they say.
  */
 export type TrainingPace = { 
 /**
@@ -1489,9 +1490,13 @@ export type TrainingPace = {
  */
 gpu: string, 
 /**
- * from asking for a pod to its first training, in ms
+ * from asking for a pod to the first step of its first training, in ms
  */
 start_ms: number | null, 
+/**
+ * from the start of a later training to its first step, in ms
+ */
+load_ms: number | null, 
 /**
  * a step, its samples and checkpoints counted in, in ms
  */

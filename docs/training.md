@@ -66,7 +66,8 @@ With RunPod set up and [running code](sandbox.md) on, the model has these tools:
 **Only you spend money.** What the model asks for waits on a card under its reply, with the pictures
 and steps of each, what was changed in the configs, and the hourly price. You choose the GPU and the
 most the pod may cost, and see how long it can run for that. Once a training has run on a GPU, the
-card also says what these are likely to take and cost. Neither the model nor an app can approve it.
+card also says [what these are likely to take and cost](#what-it-is-likely-to-cost). Neither the
+model nor an app can approve it.
 
 One approval is for one pod. What is asked for later, in any chat, joins the pod that runs without
 asking again, unless it would then likely cost more than you approved: then its card asks for a
@@ -87,7 +88,9 @@ The call answers at once, and the chat goes on. Notes come in it later, and mark
 - **A training is at a checkpoint**, once Nektar has fetched it and its sample pictures, which the
   note shows. The model says so, and goes no further by itself. Tell it beforehand what you want,
   as "stop it when the likeness is there" or "look at the samples at each checkpoint", and it can
-  look at them and stop that training there; or say so when you see them. What was made by then is
+  look at them and stop that training there; or say so when you see them. The note says how long the
+  training still takes and what that costs, which is what stopping it saves, and the model is told
+  that of all there is to train as well. What was made by then is
   kept, but a stopped training can't go on. When several checkpoints came since the last look, only
   the latest is told of, and the last one comes with the note that the training is done. Each note
   is an answer of the model's: "Tell the chat at each checkpoint" in Settings turns them off.
@@ -135,6 +138,22 @@ The times below are the defaults, which [Limits](#limits) in Settings change.
 Nektar only ends pods it made. Settings names a pod called `nektar-…` that it doesn't know, for you
 to look at. The API key can't be replaced by another account's, or forgotten, while a pod is left
 that it takes to end.
+
+### What it is likely to cost
+
+Nektar reckons it, not the model, and again each time it looks at the pod, every ten seconds:
+
+- **A step** takes what those of the training that runs have, from its first step on, with the
+  samples and checkpoints made between them. Its first minute of steps says too little: until then
+  it is the training before it on that pod, or else the latest ones on that GPU, that say.
+- **Loading** comes before the first step, and is counted once for each training yet to load. The
+  first on a pod takes longer, as it downloads the base model. Until another has loaded, that is
+  what each is reckoned to take, so the first estimates are rather too high than too low.
+- **The cost** is what the pod has cost so far, and the time for all that is left at its hourly
+  price, with five minutes to end it. What you stop is no longer counted.
+
+By this Nektar tells whether more trainings fit under what you approved, and when to say that the cap
+comes too early. `training_status` gives the model the time and the cost for all there is to train.
 
 ## The trainings
 

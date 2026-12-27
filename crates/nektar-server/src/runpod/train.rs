@@ -29,10 +29,6 @@ pub struct Look {
     pub model: Option<String>,
     /// all it was given has failed, and nothing else waits
     pub all_failed: bool,
-    /// the one that runs, and its step
-    pub running: Option<(String, u32)>,
-    /// the steps left, of all that wait too
-    pub steps_left: u32,
     /// what stands in the way
     pub trouble: Option<String>,
     /// all AI Toolkit has, as it said
@@ -124,17 +120,12 @@ impl Trainer<'_> {
             .run(|store| store.trainings_waiting(u32::MAX))
             .await?;
         let on_pod: Vec<&Training> = given.iter().filter(|t| t.state.is_on_pod()).collect();
-        let running = on_pod.iter().find(|t| t.state == TrainingState::Training);
-        let left = on_pod.iter().map(|t| t.steps.saturating_sub(t.step));
-        let left = left.chain(waiting.iter().map(|t| t.steps));
         Ok(Look {
             busy: on_pod.iter().any(|t| t.state != TrainingState::Sending),
             model: on_pod.first().and_then(|t| t.model.clone()),
             all_failed: !given.is_empty()
                 && waiting.is_empty()
                 && given.iter().all(|t| t.state == TrainingState::Failed),
-            running: running.map(|t| (t.id.clone(), t.step)),
-            steps_left: left.fold(0, u32::saturating_add),
             trouble,
             jobs: Vec::new(),
         })

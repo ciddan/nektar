@@ -26,6 +26,8 @@ mod checkpoint_notes;
 mod runpod_limits;
 #[path = "server/save_lora.rs"]
 mod save_lora;
+#[path = "server/training_outlook.rs"]
+mod training_outlook;
 #[path = "server/training_samples.rs"]
 mod training_samples;
 

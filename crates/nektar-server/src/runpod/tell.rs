@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::room::{hours, outlook};
+use super::room::{More, hours, outlook};
 use super::toolkit_address;
 use crate::App;
 use crate::store::{Ask, Error, FileKind, Files, Pod, PodState, Rental, Training, TrainingState};
@@ -37,7 +37,7 @@ pub async fn tell(app: &Arc<App>) -> Result<(), Error> {
         // one whose pod is stopped or ends doesn't go on
         let live = rental.live().filter(|_| rental.closed.is_none());
         if live.is_some_and(|pod| pod.state == PodState::Ready) {
-            checkpoint::tell(app, now).await?;
+            checkpoint::tell(app, rental, now).await?;
         }
         tell_cap(app, rental).await?;
         tell_stuck(app, rental).await?;
@@ -239,7 +239,7 @@ async fn tell_cap(app: &Arc<App>, rental: &Rental) -> Result<(), Error> {
     if rental.closed.is_some() || rental.live().is_none() {
         return Ok(());
     }
-    let outlook = outlook(app, rental, 0).await?;
+    let outlook = outlook(app, rental, More::NONE).await?;
     let Some(cost) = outlook.cost.filter(|_| outlook.past_cap()) else {
         return Ok(());
     };

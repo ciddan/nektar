@@ -115,17 +115,6 @@ impl Training {
     }
 }
 
-/// How long trainings have taken on a GPU, by the latest of them.
-#[derive(Clone, Debug, PartialEq, Serialize, ts_rs::TS)]
-pub struct TrainingPace {
-    /// RunPod's id for it
-    pub gpu: String,
-    /// from asking for a pod to its first training, in ms
-    pub start_ms: Option<f64>,
-    /// a step, its samples and checkpoints counted in, in ms
-    pub step_ms: Option<f64>,
-}
-
 const COLUMNS: &str = "id, name, state, model, pictures, excluded, steps, step, info, job,
      created, started, changed, ended, stop, why, ask, run, files, keep_optimizer,
      (SELECT COUNT(*) FROM training_files f
@@ -297,42 +286,6 @@ impl Store {
             .flatten())
     }
 
-    /// How long trainings have taken on each GPU there were some on, by the latest twenty.
-    pub fn training_paces(&self) -> Result<Vec<TrainingPace>> {
-        let db = self.connect()?;
-        let mut paces: Vec<TrainingPace> = db
-            .prepare(
-                "SELECT p.gpu, AVG(t.first - p.created) FROM pods p JOIN
-                     (SELECT pod, MIN(started) AS first FROM trainings
-                      WHERE pod IS NOT NULL AND started IS NOT NULL
-                      GROUP BY pod ORDER BY first DESC LIMIT 20) t ON t.pod = p.name
-                 GROUP BY p.gpu",
-            )?
-            .query_map([], |row| {
-                Ok(TrainingPace {
-                    gpu: row.get(0)?,
-                    start_ms: row.get(1)?,
-                    step_ms: None,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        let steps: Vec<(String, f64)> = db
-            .prepare(
-                "SELECT p.gpu, CAST(SUM(t.ended - t.started) AS REAL) / SUM(t.steps) FROM pods p
-                 JOIN (SELECT pod, started, ended, steps FROM trainings
-                       WHERE state = 'done' AND started IS NOT NULL AND steps > 0
-                       ORDER BY ended DESC LIMIT 20) t ON t.pod = p.name
-                 GROUP BY p.gpu",
-            )?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        for pace in &mut paces {
-            let of = steps.iter().find(|(gpu, _)| *gpu == pace.gpu);
-            pace.step_ms = of.map(|(_, ms)| *ms);
-        }
-        Ok(paces)
-    }
-
     fn trainings_where(&self, which: &str, with: impl rusqlite::Params) -> Result<Vec<Training>> {
         Ok(self
             .connect()?
@@ -374,7 +327,8 @@ impl Store {
     /// The pod doesn't have it after all: it is to be sent again.
     pub fn training_lost(&self, id: &str) -> Result<()> {
         self.connect()?.execute(
-            "UPDATE trainings SET state = 'sending', job = NULL, run = run + (step > 0)
+            "UPDATE trainings SET state = 'sending', job = NULL, run = run + (step > 0),
+                 started = NULL, first_at = NULL, first_step = NULL
              WHERE id = ?1 AND state IN ('queued', 'training')",
             [id],
         )?;
@@ -385,7 +339,11 @@ impl Store {
     pub fn training_seen(&self, id: &str, step: u32, info: &str, now: i64) -> Result<()> {
         self.connect()?.execute(
             "UPDATE trainings SET state = 'training', step = ?2, info = ?3, changed = ?4,
-                 started = COALESCE(started, ?4)
+                 started = COALESCE(started, ?4),
+                 first_at = CASE WHEN ?2 = 0 THEN NULL
+                     WHEN first_step IS NULL OR ?2 < first_step THEN ?4 ELSE first_at END,
+                 first_step = CASE WHEN ?2 = 0 THEN NULL
+                     WHEN first_step IS NULL OR ?2 < first_step THEN ?2 ELSE first_step END
              WHERE id = ?1 AND (state = 'queued'
                  OR state = 'training' AND (step <> ?2 OR info <> ?3))",
             params![id, step, info, now],
@@ -455,7 +413,7 @@ pub(super) fn back_in_the_queue(db: &Connection, pod: &str, now: i64) -> Result<
     db.execute(
         &format!(
             "UPDATE trainings SET state = 'waiting', pod = NULL, job = NULL, step = 0, info = '',
-                 started = NULL, changed = NULL, files = '',
+                 started = NULL, changed = NULL, files = '', first_at = NULL, first_step = NULL,
                  run = run + (step > 0 OR EXISTS (SELECT 1 FROM training_files f
                      WHERE f.training = trainings.id AND f.run = trainings.run))
              WHERE pod = ?1 AND state IN {ON_POD}"

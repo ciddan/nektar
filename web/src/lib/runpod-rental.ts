@@ -170,24 +170,27 @@ export function timeText(ms: number): string {
 /** How long a pod runs before it has cost `cap` dollars. */
 export const longest = (cap: number, price: number): string => timeText((cap / price) * HOUR)
 
-/** The steps still to train, of the trainings that aren't over. */
-export const stepsLeft = (trainings: Training[]): number =>
-  trainings.filter(isLive).reduce((sum, t) => sum + Math.max(0, t.steps - t.step), 0)
-
 export interface Estimate {
   ms: number
   cost: number
 }
 
-/** What so many steps take on a pod with this GPU, from asking for it to its end, as trainings
- * before did; none when none has run on it. */
+/** What the trainings still take on a pod with this GPU, to its end, by how long those before took:
+ * their steps, and the time each needs to load. `begins`: the pod isn't up yet, which the first of
+ * them waits for. None when none has run long enough on that GPU. */
 export function estimate(
-  steps: number,
+  trainings: Training[],
   price: number,
   pace: TrainingPace | undefined,
+  begins: boolean,
 ): Estimate | undefined {
   if (!pace?.step_ms) return undefined
-  const ms = (pace.start_ms ?? 0) + steps * pace.step_ms + WRAP_UP
+  const left = trainings.filter(isLive)
+  const steps = left.reduce((sum, t) => sum + Math.max(0, t.steps - t.step), 0)
+  const load = pace.load_ms ?? 0
+  const toLoad = left.filter((t) => t.step === 0).length
+  const loads = begins && toLoad ? (pace.start_ms ?? 0) + (toLoad - 1) * load : toLoad * load
+  const ms = loads + steps * pace.step_ms + WRAP_UP
   return { ms, cost: (ms / HOUR) * price }
 }
 

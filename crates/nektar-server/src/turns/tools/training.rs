@@ -21,7 +21,7 @@ pub use self::save::SAVE_TOOL;
 use super::code::{self, Coding};
 use super::{Call, UsedSkill};
 use crate::App;
-use crate::runpod::{Room, log_end, outlook, time_text, told_of_pod, up_key};
+use crate::runpod::{More, Room, log_end, outlook, time_text, told_of_pod, up_key};
 use crate::serve_settings::RunPodLimits;
 use crate::store::{Ask, AskNews, Files, Pod, PodState, Rental, Training, TrainingState};
 use crate::training::{self, Asked, AskedTraining, NotAdded, too_large};
@@ -105,8 +105,8 @@ pub(super) fn tools(offer: &Offer) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": STATUS_TOOL,
-                "description": "How the LoRA trainings and the pod they run on are doing: steps, \
-                    cost, AI Toolkit's address and password. When the user asks; notes come by \
+                "description": "How the LoRA trainings and the pod they run on are doing: steps, time left, \
+                    cost so far and likely, AI Toolkit's address and password. When the user asks; notes come by \
                     themselves. With name, that training alone, with the end of its log if it \
                     failed. The user can raise the pod's cap on the card this shows.",
                 "parameters": {
@@ -493,18 +493,19 @@ async fn pod_text(app: &Arc<App>, rental: &Rental) -> Result<String, String> {
          ${cap}."
     );
     if rental.closed.is_none() {
-        let outlook = outlook(app, rental, 0)
+        let outlook = outlook(app, rental, More::NONE)
             .await
             .map_err(|error| error.to_string())?;
         let ends = time_text(outlook.ends_at - now);
         text.push_str(&format!(" At that cap it ends in {ends}."));
-        match outlook.done_at {
-            Some(done) if done > now => text.push_str(&format!(
-                " All there is to train takes about {} more.",
-                time_text(done - now)
+        match (outlook.takes, outlook.cost) {
+            (Some(takes), Some(cost)) if takes > 0 => text.push_str(&format!(
+                " All there is to train takes about {} more, by when the pod has cost about \
+                 ${cost:.2}.",
+                time_text(takes)
             )),
-            Some(_) => {}
-            None => text.push_str(" How long the trainings take isn't known yet."),
+            (Some(_), _) => {}
+            (None, _) => text.push_str(" How long the trainings take isn't known yet."),
         }
     }
     if let Some((_, connect)) = told_of_pod(app, rental) {

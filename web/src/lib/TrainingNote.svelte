@@ -47,6 +47,7 @@
       <button class="note__go" onclick={goTo}><Icon name="up" size="xs" />Go to it</button>
     {/if}
   </p>
+  {#if note.left}<p>{note.left}</p>{/if}
   {#if note.why}<p class="note__why">{note.why}</p>{/if}
   {#if note.toolkit}
     {#if gone}

@@ -33,6 +33,7 @@ mod skill_import;
 mod skills;
 mod training_asks;
 mod training_files;
+mod training_paces;
 mod trainings;
 
 use std::io;
@@ -68,8 +69,7 @@ pub use self::rentals::{Approved, NewRental, POD_PREFIX, Pod, PodState, Rental};
 pub use self::skills::{Skill, SkillFile};
 pub use self::training_asks::{Approve, Ask, AskNews, NOT_APPROVED, TrainingNote};
 pub use self::training_files::{FileKind, Files, TrainingFile};
-#[cfg(test)]
-pub use self::trainings::TrainingPace;
+pub use self::training_paces::TrainingPace;
 pub use self::trainings::{NewTraining, STOPPED, Training, TrainingState, checkpoint_key};
 
 #[derive(Debug)]

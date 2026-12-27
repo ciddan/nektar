@@ -59,11 +59,15 @@ async function checkAccount() {
   runpod.checking = false
 }
 
-/** Asks again for the rental and the trainings. What can't be had stays as it was last seen. */
+/** Asks again for the rental, the trainings, and how long they take. What can't be had stays as it was last seen. */
 export async function loadRental() {
   const wasOpen = runpod.rental?.open
   try {
-    ;[runpod.rental, runpod.trainings] = await Promise.all([api.runpodRental(), api.trainings()])
+    ;[runpod.rental, runpod.trainings, runpod.paces] = await Promise.all([
+      api.runpodRental(),
+      api.trainings(),
+      api.trainingPaces(),
+    ])
   } catch {
     return
   }
