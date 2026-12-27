@@ -11,14 +11,12 @@ use axum::http::StatusCode;
 use super::client::{Answer, Failed};
 use super::toolkit::{Job, Toolkit, is_running, refused};
 use crate::App;
-use crate::serve_settings::read_runpod;
+use crate::serve_settings::RunPodSettings;
 use crate::store::{Error, Pod, STOPPED, Training, TrainingState};
 use crate::training;
 
 /// How many sets are sent in one look, which has more to do.
 const SENT_AT_ONCE: usize = 2;
-/// How long a training may go without a step, or a word of what it does, before it is given up.
-pub const STUCK: i64 = 30 * 60_000;
 /// The most kept of what AI Toolkit says a training is doing.
 const MAX_INFO: usize = 200;
 
@@ -45,6 +43,7 @@ pub struct Trainer<'a> {
     pub app: &'a Arc<App>,
     pub toolkit: &'a Toolkit,
     pub pod: &'a Pod,
+    pub settings: &'a RunPodSettings,
     pub now: i64,
     /// since when this server has watched the pod: what came before says nothing of a standstill
     pub watched_since: i64,
@@ -74,8 +73,8 @@ impl Trainer<'_> {
             let done = match jobs.iter().find(|job| job.id == *id) {
                 Some(job) => {
                     // one in the queue can't move while another runs
-                    let still = self.now - moved >= STUCK && (is_running(&job.status) || !one_runs);
-                    let still = still && !self.ending;
+                    let still = is_running(&job.status) || !one_runs;
+                    let still = still && self.now - moved >= self.stuck() && !self.ending;
                     self.follow(training, job, still).await?
                 }
                 None => {
@@ -102,6 +101,11 @@ impl Trainer<'_> {
         let mut look = self.sum_up(trouble).await?;
         look.jobs = jobs;
         Ok(Ok(look))
+    }
+
+    /// How long a training may go without a step, or a word of what it does, before it is given up.
+    fn stuck(&self) -> i64 {
+        i64::from(self.settings.limits.stuck_minutes) * 60_000
     }
 
     async fn given(&self) -> Result<Vec<Training>, Error> {
@@ -138,12 +142,10 @@ impl Trainer<'_> {
 
     /// Gives the pod trainings that wait, as many as Settings lets it have.
     async fn take_more(&self) -> Result<(), Error> {
-        let (pod, file) = (self.pod.name.clone(), self.app.config.config_file.clone());
+        let (pod, at_once) = (self.pod.name.clone(), self.settings.at_once);
         self.app
             .store
             .run(move |store| {
-                let settings = file.as_deref().map(read_runpod).and_then(Result::ok);
-                let at_once = settings.unwrap_or_default().at_once;
                 let given = store.trainings_on(&pod)?;
                 let has = given.iter().filter(|t| t.state.is_on_pod()).count();
                 let more = at_once.saturating_sub(u32::try_from(has).unwrap_or(u32::MAX));
@@ -275,7 +277,10 @@ impl Trainer<'_> {
             };
             if stopped.is_ok() && stuck && !training.stop {
                 let log = self.toolkit.log(&job.id).await.ok();
-                let why = format!("Nothing came of it for {} minutes.", STUCK / 60_000);
+                let why = format!(
+                    "Nothing came of it for {} minutes.",
+                    self.settings.limits.stuck_minutes
+                );
                 self.end(training, TrainingState::Failed, &why, log).await?;
             } else if stopped.is_ok() && !runs {
                 self.end(training, TrainingState::Stopped, STOPPED, None)

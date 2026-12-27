@@ -43,17 +43,16 @@ use serde_json::{Map, Value, json};
 
 pub use self::config::{TRAINING_FOLDER, for_pod};
 pub use self::files::{clear_folders, run_folder};
-pub use self::set::MAX_ZIP;
+pub use self::set::too_large;
 use self::set::{Set, Zip};
 use crate::App;
 use crate::json::reply;
 use crate::random_hex;
 use crate::runpod::{Approval, Room, room_for};
+use crate::serve_settings::RunPodLimits;
 use crate::store::{Approve, Ask, Error, Files, NewTraining, Store, Training, TrainingState};
 use crate::store_routes::{failure, json_body, parse, result};
 
-/// The most trainings asked for at once.
-const MAX_ASKED: usize = 20;
 /// How many `GET /trainings` answers.
 const LISTED: u32 = 50;
 
@@ -167,7 +166,8 @@ pub async fn add(
 ) -> Result<(Vec<Added>, Room), NotAdded> {
     let checking = app.clone();
     let checked = tokio::task::spawn_blocking(move || {
-        let checked = check_all(&checking.store, &asked)?;
+        let limits = crate::runpod::settings(&checking.config).limits;
+        let checked = check_all(&checking.store, &asked, &limits)?;
         Ok::<_, NotAdded>((checked, asked))
     });
     let (checked, asked) = checked.await.map_err(Error::from)??;
@@ -206,15 +206,20 @@ pub async fn add(
     Ok((added, room))
 }
 
-fn check_all(store: &Store, asked: &Asked) -> Result<Vec<NewTraining>, NotAdded> {
-    if asked.trainings.is_empty() || asked.trainings.len() > MAX_ASKED {
-        let why = format!("Ask for 1 to {MAX_ASKED} trainings at a time.");
+fn check_all(
+    store: &Store,
+    asked: &Asked,
+    limits: &RunPodLimits,
+) -> Result<Vec<NewTraining>, NotAdded> {
+    let most = limits.trainings_asked;
+    if asked.trainings.is_empty() || asked.trainings.len() > most as usize {
+        let why = format!("Ask for 1 to {most} trainings at a time.");
         return Err(NotAdded::Problems(vec![why]));
     }
     let mut checked = Vec::new();
     let mut problems = Vec::new();
     for (i, training) in asked.trainings.iter().enumerate() {
-        match check(store, training, &asked.overrides) {
+        match check(store, training, &asked.overrides, limits) {
             Ok(new) => checked.push(new),
             Err(whys) => {
                 // with more than one asked for, whose problem it is
@@ -239,12 +244,13 @@ fn check(
     store: &Store,
     asked: &AskedTraining,
     overrides: &Map<String, Value>,
+    limits: &RunPodLimits,
 ) -> Result<NewTraining, Vec<String>> {
     let one = |why: String| vec![why];
     let (_, file) = store
         .open_attachment(&asked.file)
         .map_err(|error| one(error.to_string()))?;
-    let zip = read_most(file).map_err(one)?;
+    let zip = read_most(file, limits).map_err(one)?;
     let zip = Zip::open(&zip).map_err(one)?;
     let text = zip.config().map_err(one)?;
     let name = asked.name.as_deref();
@@ -254,7 +260,7 @@ fn check(
         Ok(config) => (config.caption_ext.as_str(), config.has_default_caption),
         Err(_) => ("txt", false),
     };
-    match (zip.set(ext, default), config) {
+    match (zip.set(ext, default, limits), config) {
         (Ok(set), Ok(config)) => Ok(NewTraining {
             id: random_hex(16),
             name: config.name,
@@ -273,12 +279,12 @@ fn check(
     }
 }
 
-fn read_most(file: fs::File) -> Result<Vec<u8>, String> {
+fn read_most(file: fs::File, limits: &RunPodLimits) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
-    let read = file.take(MAX_ZIP + 1).read_to_end(&mut bytes);
+    let read = file.take(limits.set_bytes() + 1).read_to_end(&mut bytes);
     read.map_err(|error| format!("The zip can't be read: {error}"))?;
-    if bytes.len() as u64 > MAX_ZIP {
-        return Err("The zip holds more than Nektar takes.".to_owned());
+    if bytes.len() as u64 > limits.set_bytes() {
+        return Err(too_large("The zip", limits.set_mb));
     }
     Ok(bytes)
 }
@@ -302,9 +308,10 @@ fn keep_set(store: &Store, data_dir: &Path, id: &str, hash: &str) -> Result<(), 
 pub fn kept_set(data_dir: &Path, id: &str, config: &Value) -> Result<Set, String> {
     let file = fs::File::open(folder(data_dir, id).join("set.zip"))
         .map_err(|error| format!("Its set is no longer there: {error}"))?;
-    let zip = read_most(file)?;
+    let limits = RunPodLimits::most();
+    let zip = read_most(file, &limits)?;
     let (ext, default) = config::captions(config);
-    let set = Zip::open(&zip)?.set(&ext, default);
+    let set = Zip::open(&zip)?.set(&ext, default, &limits);
     set.map_err(|problems| problems.join(" "))
 }
 

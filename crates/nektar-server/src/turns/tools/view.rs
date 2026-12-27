@@ -33,7 +33,7 @@ const MOST_BYTES: u64 = 20 << 20;
 const MOST_SIDE: u32 = 16_384;
 
 /// What the model is told of the pictures it looked at, in the message that shows them.
-const VIEWED: &str = "This message is from Nektar, not from the user: the pictures your \
+pub(super) const VIEWED: &str = "This message is from Nektar, not from the user: the pictures your \
                       view_image calls asked for, for you alone. The user doesn't see them here.";
 
 /// What the model is told when it can't see pictures, and asks to.
@@ -112,9 +112,20 @@ pub(super) struct Viewed {
     pub(super) url: String,
 }
 
-/// The pictures looked at in a round, as the message after its results has them.
-pub(super) fn viewed_parts(viewed: &[Viewed]) -> Vec<Value> {
-    let mut parts = vec![json!({"type": "text", "text": VIEWED})];
+/// A picture that another tool shows the model, with what it is; none when it can't be read.
+pub(super) async fn shown(label: String, bytes: Vec<u8>) -> Option<Viewed> {
+    let read = tokio::task::spawn_blocking(move || Picture::of(&bytes)).await;
+    let picture = read.ok()?.ok()?;
+    Some(Viewed {
+        label: picture.label(&label),
+        url: picture.url,
+    })
+}
+
+/// The pictures looked at in a round, as the message after its results has them: said to be what
+/// `why` says.
+pub(super) fn viewed_parts(why: &str, viewed: &[Viewed]) -> Vec<Value> {
+    let mut parts = vec![json!({"type": "text", "text": why})];
     for picture in viewed {
         parts.push(json!({"type": "text", "text": picture.label}));
         parts.push(json!({"type": "image_url", "image_url": {"url": picture.url}}));
@@ -713,10 +724,13 @@ mod tests {
 
     #[test]
     fn the_pictures_go_in_one_message_each_named() {
-        let parts = viewed_parts(&[Viewed {
-            label: "/work/out/a.png (4×4)".into(),
-            url: "data:image/png;base64,AAAA".into(),
-        }]);
+        let parts = viewed_parts(
+            VIEWED,
+            &[Viewed {
+                label: "/work/out/a.png (4×4)".into(),
+                url: "data:image/png;base64,AAAA".into(),
+            }],
+        );
         assert_eq!(
             parts,
             vec![

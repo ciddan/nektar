@@ -198,6 +198,15 @@ fn status_of(app: &App) -> Value {
     })
 }
 
+/// The settings as they are now, for what is under way; the defaults while they can't be read.
+pub fn settings(config: &Config) -> RunPodSettings {
+    let settings = config
+        .config_file
+        .as_deref()
+        .map(serve_settings::read_runpod);
+    settings.and_then(Result::ok).unwrap_or_default()
+}
+
 /// Where AI Toolkit answers on the pod `id`: RunPod's proxy, or the stand-in's own.
 fn toolkit_address(config: &Config, id: &str) -> String {
     if config.runpod_url == RUNPOD {
@@ -270,6 +279,8 @@ pub(crate) struct RentalView {
     stuck: bool,
     /// the first one first: more than one when some were too slow
     pods: Vec<PodView>,
+    /// how many may be tried
+    pods_tried: u32,
 }
 
 /// AI Toolkit's own page on a pod, for the user to open.
@@ -353,6 +364,7 @@ fn rental_view(app: &App, rental: Rental) -> RentalView {
         trouble: seen.trouble.filter(|_| open),
         stuck: live && seen.stuck.is_some(),
         pods,
+        pods_tried: settings(config).limits.pods_tried,
     }
 }
 
@@ -496,11 +508,11 @@ pub async fn raise_cap(
     pods(State(app)).await
 }
 
-/// What the model may be offered to train with: the GPUs the settings name. None when they don't
-/// have all a pod takes, or say that chats train nothing.
-pub fn offered_in_chats(app: &App) -> Option<Vec<String>> {
+/// The settings the model may be offered to train with. None when they don't have all a pod takes,
+/// or say that chats train nothing.
+pub fn offered_in_chats(app: &App) -> Option<RunPodSettings> {
     let (_, settings) = rental_settings(app).ok()?;
-    settings.in_chats.then_some(settings.gpus)
+    settings.in_chats.then_some(settings)
 }
 
 #[derive(Deserialize)]

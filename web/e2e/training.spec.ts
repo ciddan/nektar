@@ -243,6 +243,15 @@ test.describe('a training that is soon done', () => {
     await made.getByRole('button', { name: 'Delete', exact: true }).click()
     await expect(steps).toHaveCount(2)
 
+    // asked how it looks, the model puts samples in its reply
+    flm.sampleCalls = [{ name: 'mira', steps: [0], prompt: 2 }]
+    await send(page, 'How did mira look at first?')
+    const reply = lastReply(page)
+    await expect(reply.locator('.outfiles img')).toHaveCount(1)
+    await openWork(reply)
+    await expect(reply).toContainText('Gets samples of mira')
+    await expect(reply).toContainText('before the training')
+
     // the card lists it with what is left
     await card.getByRole('button', { name: 'Files of mira' }).click()
     await expect(card.getByRole('region')).toHaveCount(2)

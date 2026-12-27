@@ -25,7 +25,6 @@ use serde_json::{Value, json};
 use super::files::{Named, TrainingFiles, mime, run_folder, whats_there};
 use crate::App;
 use crate::json::reply;
-use crate::serve_settings::read_runpod;
 use crate::store::{FileKind, Training, TrainingFile};
 use crate::store_routes::{failure, json_body, parse, result};
 
@@ -111,8 +110,7 @@ pub(crate) async fn lora_places(app: &Arc<App>) -> LoraPlaces {
 }
 
 fn default_folder(app: &App) -> String {
-    let settings = app.config.config_file.as_deref().map(read_runpod);
-    let settings = settings.and_then(Result::ok).unwrap_or_default();
+    let settings = crate::runpod::settings(&app.config);
     settings.lora_folder.unwrap_or_default()
 }
 

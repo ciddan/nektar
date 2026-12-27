@@ -350,7 +350,7 @@ replaces: boolean, state: StepState, err?: string, };
 /**
  * What a call of the training tools did.
  */
-export type TrainingAction = "train" | "status" | "stop" | "save";
+export type TrainingAction = "train" | "status" | "stop" | "save" | "samples";
 
 /**
  * A LoRA asked for.
@@ -395,6 +395,23 @@ folder: string,
 preview: number, };
 
 /**
+ * The sample pictures of a training the model got.
+ */
+export type SamplesGot = { 
+/**
+ * the steps they are of; 0: from before the training
+ */
+steps: Array<number>, 
+/**
+ * the number of the one prompt asked for, from 1
+ */
+prompt?: number, 
+/**
+ * their hashes in the store
+ */
+pictures: Array<string>, };
+
+/**
  * LoRAs the model asked to train, or a look at those there are, or one stopped
  * (turns/tools/training.rs). How they go on is in the store: the step names the call.
  */
@@ -414,7 +431,7 @@ gpu?: string,
 /**
  * the LoRA put into ComfyUI
  */
-lora?: LoraSaved, 
+lora?: LoraSaved, samples?: SamplesGot, 
 /**
  * the training looked at, stopped or saved from; none: all, or the pod
  */
@@ -1105,6 +1122,60 @@ name?: string,
 models?: Array<string>, };
 
 /**
+ * When Nektar gives up on a pod or a training, and how much is asked for at once.
+ */
+export type RunPodLimits = { 
+/**
+ * a new pod is judged after this many minutes: ready, or as good as, or given up
+ */
+judged_minutes: number, 
+/**
+ * the most minutes a new pod gets to be ready
+ */
+ready_minutes: number, 
+/**
+ * how many pods are tried under one approval, when they are too slow or fail to start
+ */
+pods_tried: number, 
+/**
+ * how many minutes an approval waits for a GPU to be free
+ */
+gpu_wait_minutes: number, 
+/**
+ * a training that gets no further for this many minutes is given up, and so is a pod where AI
+ * Toolkit doesn't answer for as long
+ */
+stuck_minutes: number, 
+/**
+ * how many minutes a pod that ends has to give what was trained on it
+ */
+fetch_minutes: number, 
+/**
+ * with nektar off, RunPod stops a pod this many minutes after its trainings should be done
+ */
+off_minutes: number, 
+/**
+ * the same, from now, while it can't be told when they will be done
+ */
+off_unknown_minutes: number, 
+/**
+ * how many hours before a pod reaches its cap the chats are told again
+ */
+cap_notice_hours: number, 
+/**
+ * how many trainings may be asked for in one go
+ */
+trainings_asked: number, 
+/**
+ * what a file of a training set may be, in MB; a larger one couldn't be sent to a pod
+ */
+file_mb: number, 
+/**
+ * what a training set may be in all, in MB
+ */
+set_mb: number, };
+
+/**
  * How nektar rents GPUs from RunPod to train LoRAs. Always from its Secure Cloud, which is
  * therefore not a setting.
  */
@@ -1141,7 +1212,7 @@ in_chats: boolean,
 /**
  * the folder in ComfyUI's LoRAs where trained ones go to begin with; none: right in it
  */
-lora_folder: string | null, };
+lora_folder: string | null, limits: RunPodLimits, };
 
 /**
  * The settings as saved, for Settings.
@@ -1301,7 +1372,11 @@ stuck: boolean,
 /**
  * the first one first: more than one when some were too slow
  */
-pods: Array<RunPodPod>, };
+pods: Array<RunPodPod>, 
+/**
+ * how many may be tried
+ */
+pods_tried: number, };
 
 export type TrainingState = "asked" | "waiting" | "sending" | "queued" | "training" | "done" | "failed" | "stopped";
 

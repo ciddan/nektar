@@ -16,8 +16,6 @@ use crate::App;
 use crate::store::{Ask, Error, FileKind, Files, Pod, PodState, Rental, Training, TrainingState};
 use crate::turns::jobs::post_waiting;
 
-/// How long before the cap a chat is asked again.
-const NEAR: i64 = 2 * 3_600_000;
 /// How much of a failed training's log the model is given, in characters.
 const LOG_TEXT: usize = 1500;
 
@@ -223,7 +221,7 @@ async fn tell_stuck(app: &Arc<App>, rental: &Rental) -> Result<(), Error> {
 }
 
 /// The queue is likely to cost more than the user approved: once when that is seen, and again
-/// two hours before the end.
+/// some hours before the end.
 async fn tell_cap(app: &Arc<App>, rental: &Rental) -> Result<(), Error> {
     if rental.closed.is_some() || rental.live().is_none() {
         return Ok(());
@@ -233,7 +231,12 @@ async fn tell_cap(app: &Arc<App>, rental: &Rental) -> Result<(), Error> {
         return Ok(());
     };
     let left = outlook.ends_at - app.clock.now_ms();
-    let when = if left <= NEAR { "near" } else { "likely" };
+    let near = super::settings(&app.config).limits.cap_notice_hours;
+    let when = if left <= i64::from(near) * 3_600_000 {
+        "near"
+    } else {
+        "likely"
+    };
     let cap = rental.approved.cap_usd;
     let in_time = time_text(left.max(0));
     let text = format!(

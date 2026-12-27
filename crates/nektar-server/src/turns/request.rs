@@ -279,10 +279,15 @@ pub(super) fn made_pictures(m: &Message) -> Vec<(String, Option<String>)> {
             .map(str::to_owned)
             .collect()
     };
+    // those a workflow made, and a training's samples
+    let pictures_of = |kind: &str, s: &Value| match kind {
+        "training" => strings(&s["samples"], "pictures"),
+        _ => strings(s, "pictures"),
+    };
     list(m, "steps")
         .iter()
         .flat_map(|s| match s["kind"].as_str() {
-            Some("image") => strings(s, "pictures")
+            Some(kind @ ("image" | "training")) => pictures_of(kind, s)
                 .into_iter()
                 .map(|hash| {
                     let name = name_of(&hash);

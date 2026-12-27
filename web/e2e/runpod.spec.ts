@@ -70,6 +70,23 @@ test('RunPod is set up in Settings, and says what the account has', async ({
   await atOnce.press('Tab')
   await expect.poll(() => readFileSync(`${backend}/config.toml`, 'utf8')).toContain('at_once = 4')
 
+  // the limits, folded away; what is wrong with one is said beside them
+  await card.locator('summary', { hasText: 'Limits' }).click()
+  const tries = card.getByLabel('Pods to try')
+  await expect(tries).toHaveValue('3')
+  await tries.fill('50')
+  await tries.press('Tab')
+  await expect(card.locator('.limits').getByRole('alert')).toHaveText(
+    'The pods tried for one approval must be between 1 and 10.',
+  )
+  await expect(tries).toHaveValue('3')
+  await tries.fill('2')
+  await tries.press('Tab')
+  await expect
+    .poll(() => readFileSync(`${backend}/config.toml`, 'utf8'))
+    .toContain('pods_tried = 2')
+  await expect(card.getByRole('alert')).toHaveCount(0)
+
   // where trained LoRAs go in ComfyUI
   const folder = card.getByLabel('LoRA subfolder')
   await folder.fill('../elsewhere')
@@ -181,4 +198,41 @@ test('trainings are shown in their turn, and one can be stopped', async ({
   await card.getByRole('button', { name: 'Stop orla' }).click()
   await expect(listed.nth(2)).toContainText('You stopped it.', { timeout: 20_000 })
   await expect(card.getByRole('button', { name: 'Stop orla' })).toHaveCount(0)
+})
+
+test('a training with buttons of its own is readable on a phone', async ({
+  page,
+  appWithRunPod: app,
+}) => {
+  const training = {
+    id: 'a',
+    name: 'a_training_with_quite_a_long_name',
+    state: 'training',
+    step: 281,
+    steps: 1000,
+    pictures: 20,
+    excluded: 0,
+    info: '',
+    stopping: false,
+    created: 1,
+    started: 1,
+    ended: null,
+    why: null,
+    ask: null,
+    loras: 1,
+    samples: 4,
+    bytes: 229_218_714,
+    coming: false,
+    lost: false,
+  }
+  await page.route('**/trainings', (route) => route.fulfill({ json: [training] }))
+  await page.setViewportSize({ width: 390, height: 860 })
+  await page.goto(app + '#settings/runpod')
+  const listed = page.getByRole('list', { name: 'Trainings' }).getByRole('listitem')
+  const lines = (text: string) =>
+    listed.getByText(text).evaluate((el) => el.getClientRects().length + el.scrollHeight / 24)
+  // on one line each, and not a letter below the other
+  expect(await lines('Step 281 of 1,000')).toBeLessThan(3)
+  expect(await lines('Files · 218.6 MB')).toBeLessThan(3)
+  await expect(listed.getByRole('button', { name: 'Stop' })).toBeVisible()
 })

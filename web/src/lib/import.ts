@@ -50,7 +50,7 @@ const isStep = (s: Record<string, unknown>) =>
   (s.kind === 'document' && (s.action === 'find' || s.action === 'read')) ||
   (s.kind === 'proposal' && typeof s.document_type === 'string' && typeof s.topic === 'string') ||
   (s.kind === 'training' &&
-    ['train', 'status', 'stop', 'save'].includes(String(s.action)) &&
+    ['train', 'status', 'stop', 'save', 'samples'].includes(String(s.action)) &&
     Array.isArray(s.jobs) &&
     isRecord(s.overrides)) ||
   (s.kind === 'map' &&

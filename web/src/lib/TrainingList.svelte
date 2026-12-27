@@ -18,19 +18,23 @@
   {#each trainings as training (training.id)}
     <li>
       <div class="training__line">
-        <span class="training__name">{training.name}</span>
-        <span class="sub">{trainingText(training, aheadOf(training, runpod.trainings, runpod.rental))}</span>
-        {#if isLive(training) && training.state !== 'asked' && !training.stopping}
-          <button class="sbtn" aria-label="Stop {training.name}" onclick={() => stopTraining(training.id)}>Stop</button>
-        {/if}
-        {#if training.bytes}
-          <button
-            class="sbtn"
-            aria-expanded={open.includes(training.id)}
-            aria-label="Files of {training.name}"
-            onclick={() => toggle(training.id)}>Files · {byteSize(training.bytes)}</button
-          >
-        {/if}
+        <div class="training__text">
+          <span class="training__name">{training.name}</span>
+          <span class="sub">{trainingText(training, aheadOf(training, runpod.trainings, runpod.rental))}</span>
+        </div>
+        <div class="training__buttons">
+          {#if isLive(training) && training.state !== 'asked' && !training.stopping}
+            <button class="sbtn" aria-label="Stop {training.name}" onclick={() => stopTraining(training.id)}>Stop</button>
+          {/if}
+          {#if training.bytes}
+            <button
+              class="sbtn"
+              aria-expanded={open.includes(training.id)}
+              aria-label="Files of {training.name}"
+              onclick={() => toggle(training.id)}>Files · {byteSize(training.bytes)}</button
+            >
+          {/if}
+        </div>
       </div>
       {#if training.bytes && open.includes(training.id)}
         <TrainingFiles id={training.id} name={training.name} />
@@ -53,18 +57,30 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 8px;
   }
+  /* the buttons go under the text where there is no room for both, as on a phone */
   .training__line {
     display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+  }
+  .training__text {
+    display: flex;
+    flex: 1 1 240px;
+    flex-wrap: wrap;
     align-items: baseline;
-    gap: 8px;
+    gap: 0 8px;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .training__name {
     font-weight: 500;
-    overflow-wrap: anywhere;
   }
-  .trainings .sub {
-    flex: 1;
-    min-width: 0;
-    overflow-wrap: anywhere;
+  .training__buttons {
+    display: flex;
+    gap: 8px;
+  }
+  .training__buttons .sbtn {
+    white-space: nowrap;
   }
 </style>

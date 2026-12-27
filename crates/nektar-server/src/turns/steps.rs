@@ -476,6 +476,8 @@ pub enum TrainingAction {
     Stop,
     /// a LoRA put into ComfyUI
     Save,
+    /// the sample pictures it made put in the reply
+    Samples,
 }
 
 /// A LoRA asked for.
@@ -510,6 +512,19 @@ pub struct LoraSaved {
     pub preview: u32,
 }
 
+/// The sample pictures of a training the model got.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
+pub struct SamplesGot {
+    /// the steps they are of; 0: from before the training
+    pub steps: Vec<u32>,
+    /// the number of the one prompt asked for, from 1
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<u32>,
+    /// their hashes in the store
+    pub pictures: Vec<String>,
+}
+
 /// LoRAs the model asked to train, or a look at those there are, or one stopped
 /// (turns/tools/training.rs). How they go on is in the store: the step names the call.
 #[derive(Serialize, TS)]
@@ -529,6 +544,8 @@ pub struct TrainingStep {
     /// the LoRA put into ComfyUI
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lora: Option<LoraSaved>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub samples: Option<SamplesGot>,
     /// the training looked at, stopped or saved from; none: all, or the pod
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -539,6 +556,25 @@ pub struct TrainingStep {
     /// what went wrong; of a LoRA that was saved, what is still to be done about it
     #[serde(skip_serializing_if = "Option::is_none")]
     pub err: Option<String>,
+}
+
+impl TrainingStep {
+    /// A call that did `action`, to the training `name` when it named one.
+    pub fn new(action: TrainingAction, name: Option<String>) -> Self {
+        Self {
+            action,
+            ask: None,
+            jobs: Vec::new(),
+            overrides: Map::new(),
+            gpu: None,
+            lora: None,
+            samples: None,
+            name,
+            joined: false,
+            state: State::Ok,
+            err: None,
+        }
+    }
 }
 
 #[expect(

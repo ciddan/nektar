@@ -46,7 +46,7 @@ pub(crate) use self::proposals::{PROPOSE_TOOL, earlier_proposal};
 pub use self::proposals::{Settled, settled_notes};
 use self::repo::CLONES;
 pub(crate) use self::training::earlier_training;
-use self::training::{Offer, SAVE_TOOL, STATUS_TOOL, STOP_TOOL, TRAIN_TOOL};
+use self::training::{Offer, SAMPLES_TOOL, SAVE_TOOL, STATUS_TOOL, STOP_TOOL, TRAIN_TOOL};
 pub use self::training::{asks_in, told};
 pub use self::view::VIEW_TOOL;
 use self::view::Viewed;
@@ -67,6 +67,7 @@ use super::{Phase, TurnSettings};
 use crate::App;
 use crate::sandbox;
 use crate::store::{DocumentLimits, Message, Skill};
+use crate::turns::request::Picture;
 use crate::turns::steps::FoundPicture;
 use crate::web::SearchEngines;
 
@@ -165,6 +166,8 @@ pub(super) struct Tools {
     found: Vec<FoundPicture>,
     /// those it looked at in this round
     viewed: Vec<Viewed>,
+    /// a training's sample pictures it got in this round
+    samples: Vec<Viewed>,
     /// the user's documents, when there are any to read
     documents: Option<Documents>,
     /// the skills only the user chooses: not offered to the model, but known as loaded
@@ -269,6 +272,7 @@ impl Tools {
             sees,
             views: 0,
             viewed: Vec::new(),
+            samples: Vec::new(),
             searches_images,
             engines,
             image_search,
@@ -288,8 +292,9 @@ impl Tools {
         if self.coding.is_none() {
             return;
         }
-        self.training = crate::runpod::offered_in_chats(app).map(|gpus| Offer {
-            gpus,
+        self.training = crate::runpod::offered_in_chats(app).map(|offered| Offer {
+            gpus: offered.gpus,
+            limits: offered.limits,
             settings: self.images.settings.clone(),
             looking: self.images.looking,
             comfy: app.comfy_address().is_some(),
@@ -691,6 +696,9 @@ impl Tools {
             {
                 Ok(training::training_call(app, call, reply, coding, loaded, offer).await)
             }
+            (SAMPLES_TOOL, Some(_), _) if training.is_some() => {
+                Ok(self.training_samples(app, call, reply).await)
+            }
             (VIEW_TOOL, coding, _) if coding.is_some() || self.searches_images => {
                 Ok(self.view_image(app, call, reply).await)
             }
@@ -807,6 +815,25 @@ impl Tools {
         answer
     }
 
+    /// Gets the sample pictures of a training a call names: in the reply, in the sandbox, and for
+    /// the model to see after the round. A workflow may be handed them too.
+    async fn training_samples(&mut self, app: &Arc<App>, call: &Call, reply: &mut Reply) -> String {
+        let (Some(offer), Some(coding)) = (&self.training, &mut self.coding) else {
+            return format!("There is no tool named {}.", call.name);
+        };
+        let seeing = (self.sees, &mut self.views);
+        let got =
+            training::samples::training_samples(app, call, reply, coding, offer.looking, seeing);
+        let (answer, hashes, viewed) = got.await;
+        self.samples.extend(viewed);
+        for hash in hashes {
+            if !self.images.in_chat.iter().any(|p| p.hash == hash) {
+                self.images.in_chat.push(Picture { hash, name: None });
+            }
+        }
+        answer
+    }
+
     /// Shows the places a call names on a map, while the answer has a map left.
     async fn show_map(
         &mut self,
@@ -865,6 +892,7 @@ impl Tools {
         }
         let made = std::mem::take(&mut self.made);
         let viewed = std::mem::take(&mut self.viewed);
+        let samples = std::mem::take(&mut self.samples);
         if !reads_pictures {
             return None;
         }
@@ -873,7 +901,11 @@ impl Tools {
             content.extend(image::pictures_parts(&made));
         }
         if !viewed.is_empty() {
-            content.extend(view::viewed_parts(&viewed));
+            content.extend(view::viewed_parts(view::VIEWED, &viewed));
+        }
+        if !samples.is_empty() {
+            let why = training::samples::SAMPLES_SHOWN;
+            content.extend(view::viewed_parts(why, &samples));
         }
         (!content.is_empty()).then(|| json!({"role": "user", "content": content}))
     }
@@ -934,6 +966,7 @@ fn searching_tool(name: &str) -> bool {
         STATUS_TOOL,
         STOP_TOOL,
         SAVE_TOOL,
+        SAMPLES_TOOL,
     ]
     .contains(&name)
 }

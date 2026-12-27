@@ -53,7 +53,10 @@ export function rentalText(rental: RunPodRental, trains = false): string {
   const pod = livePod(rental)
   if (!pod) return rental.open ? 'Looking for a free GPU' : 'Ended'
   // the first is nothing to remark on
-  const nth = rental.pods.length > 1 ? `, pod ${rental.pods.length} of 3` : ''
+  const nth =
+    rental.pods.length > 1
+      ? `, pod ${rental.pods.length} of ${Math.max(rental.pods_tried, rental.pods.length)}`
+      : ''
   switch (pod.state) {
     case 'creating':
       return `Asking RunPod for a pod${nth}`
@@ -67,6 +70,16 @@ export function rentalText(rental: RunPodRental, trains = false): string {
       if (rental.stuck) return 'Stopped, with files on it'
       return pod.fetching ? 'Ending, once what it trained is fetched' : 'Ending'
   }
+}
+
+/** Which steps sample pictures are of: `steps 250 and 500` */
+export function samplesText(steps: number[]): string {
+  const named = steps.map((step) => (step ? step.toLocaleString('en-US') : ''))
+  const numbered = named.filter(Boolean)
+  const last = numbered.pop()
+  const after =
+    last && (numbered.length ? `steps ${numbered.join(', ')} and ${last}` : `step ${last}`)
+  return [steps.includes(0) && 'before the training', after].filter(Boolean).join(', ')
 }
 
 /** A training that isn't over. */

@@ -70,6 +70,8 @@
 //! programs or write somewhere, are set in the file alone: what the page saves leaves them as they are
 //! (`config_only.rs`).
 
+mod runpod_limits;
+
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -77,6 +79,8 @@ use std::path::Path;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use toml_edit::{DocumentMut, Item, TableLike, value};
+
+pub use self::runpod_limits::RunPodLimits;
 
 /// FLM's power modes (`--pmode`).
 pub const POWER_MODES: [&str; 4] = ["powersaver", "balanced", "performance", "turbo"];
@@ -857,6 +861,7 @@ pub struct RunPodSettings {
     pub in_chats: bool,
     /// the folder in ComfyUI's LoRAs where trained ones go to begin with; none: right in it
     pub lora_folder: Option<String>,
+    pub limits: RunPodLimits,
 }
 
 /// The pod's disk: the models of one base model take some 36 GB.
@@ -895,6 +900,7 @@ impl Default for RunPodSettings {
             at_once: RUNPOD_AT_ONCE.default,
             in_chats: true,
             lora_folder: None,
+            limits: RunPodLimits::default(),
         }
     }
 }
@@ -914,6 +920,13 @@ impl RunPodSettings {
             ],
             fields.flag("in_chats", true)?,
             fields.text("lora_folder")?,
+            match json.get("limits") {
+                None => RunPodLimits::default(),
+                Some(limits) => {
+                    let fields = JsonFields::of(limits)?;
+                    RunPodLimits::read(|key| fields.number(key))?
+                }
+            },
         )
     }
 
@@ -924,6 +937,7 @@ impl RunPodSettings {
         [disk_gb, cap_usd, idle_minutes, at_once]: [Option<u32>; 4],
         in_chats: bool,
         lora_folder: Option<String>,
+        limits: RunPodLimits,
     ) -> Result<Self, String> {
         let defaults = Self::default();
         let settings = Self {
@@ -935,6 +949,7 @@ impl RunPodSettings {
             at_once: at_once.unwrap_or(defaults.at_once),
             in_chats,
             lora_folder,
+            limits,
         };
         settings.check()?;
         Ok(settings)
@@ -956,6 +971,7 @@ impl RunPodSettings {
         if let Some(folder) = &self.lora_folder {
             crate::training::comfy::check_folder(folder)?;
         }
+        self.limits.check()?;
         if self.gpus.len() > MAX_RUNPOD_GPUS {
             return Err(format!("At most {MAX_RUNPOD_GPUS} GPUs can be named."));
         }
@@ -993,6 +1009,7 @@ pub fn read_runpod(path: &Path) -> Result<RunPodSettings, String> {
             ],
             fields.flag("in_chats", true)?,
             fields.text("lora_folder")?,
+            RunPodLimits::read(|key| fields.number(key))?,
         )
         .map_err(|why| format!("{}: {why}", fields.at))
     })?;
@@ -1008,21 +1025,20 @@ pub fn write_runpod(path: &Path, settings: &RunPodSettings) -> Result<(), String
         list.extend(settings.gpus.iter().map(String::as_str));
         value(list)
     });
-    write_table(
-        path,
-        RUNPOD_TABLE,
-        &RUNPOD_KEYS,
-        vec![
-            ("template", settings.template.as_deref().map(value)),
-            ("gpus", gpus),
-            ("disk_gb", number(settings.disk_gb, RUNPOD_DISK)),
-            ("cap_usd", number(settings.cap_usd, RUNPOD_CAP)),
-            ("idle_minutes", number(settings.idle_minutes, RUNPOD_IDLE)),
-            ("at_once", number(settings.at_once, RUNPOD_AT_ONCE)),
-            ("in_chats", (!settings.in_chats).then(|| value(false))),
-            ("lora_folder", settings.lora_folder.as_deref().map(value)),
-        ],
-    )
+    let mut values = vec![
+        ("template", settings.template.as_deref().map(value)),
+        ("gpus", gpus),
+        ("disk_gb", number(settings.disk_gb, RUNPOD_DISK)),
+        ("cap_usd", number(settings.cap_usd, RUNPOD_CAP)),
+        ("idle_minutes", number(settings.idle_minutes, RUNPOD_IDLE)),
+        ("at_once", number(settings.at_once, RUNPOD_AT_ONCE)),
+        ("in_chats", (!settings.in_chats).then(|| value(false))),
+        ("lora_folder", settings.lora_folder.as_deref().map(value)),
+    ];
+    let limits = settings.limits.all().into_iter();
+    values.extend(limits.map(|(key, n, bounds, _)| (key, number(n, bounds))));
+    let keys = [&RUNPOD_KEYS, RunPodLimits::KEYS].concat();
+    write_table(path, RUNPOD_TABLE, &keys, values)
 }
 
 /// Where telemetry goes, and how much of it waits: `[telemetry]`, read at start.

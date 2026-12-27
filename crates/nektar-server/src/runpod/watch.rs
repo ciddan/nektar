@@ -17,7 +17,8 @@
 //! What is trained on a pod is in train.rs. It is given its first training as soon as AI Toolkit
 //! answers, and must have that one's base model downloaded within minutes ([`judge`]): RunPod's
 //! machines are now and then very slow. One that isn't ready is given up and another rented under
-//! the same approval, [`MOST_PODS`] at most.
+//! the same approval, as many as Settings allows. How long each thing may take is set there too
+//! ([`RunPodLimits`]), and read anew at each step.
 
 mod ending;
 
@@ -33,24 +34,16 @@ use super::client::{Failed, Gpu, NewPod, RunPod, Stock};
 use super::fetch::{Fetched, Fetcher, Fetching};
 use super::tell::tell;
 use super::toolkit::{Answers, Job, Toolkit, is_running};
-use super::train::{Look, STUCK, Trainer};
+use super::train::{Look, Trainer};
+use crate::serve_settings::{RunPodLimits, RunPodSettings};
 use crate::store::{Approved, Error, FileKind, Files, POD_PREFIX, Pod, PodState, Rental, Training};
 use crate::{App, random_hex, serve_settings};
 
 const MINUTE: i64 = 60_000;
 
-/// When a new pod is judged, from the request for it: ready by then, or as good as.
-const JUDGED_AFTER: i64 = 5 * MINUTE;
-/// The longest it gets.
-const READY_WITHIN: i64 = 10 * MINUTE;
-/// The pods asked for under one approval, at most, but for those RunPod refused.
-pub const MOST_PODS: usize = 3;
-/// How far ahead a pod's lease goes while it can't be told when it will be done; then, how long
-/// after that. It is moved on once it can be by [`LEASE_STEP`].
-const LEASE: i64 = 180 * MINUTE;
-const LEASE_AFTER: i64 = 120 * MINUTE;
+/// A pod's lease is moved on once it can be by this much.
 const LEASE_STEP: i64 = 15 * MINUTE;
-/// How many looks in a row AI Toolkit must miss, over [`STUCK`], to be given up: one after a
+/// How many looks in a row AI Toolkit must miss, over the time in Settings, to be given up: one after a
 /// night's sleep isn't enough.
 const MISSES: u32 = 20;
 /// The steps a training's speed is measured over, at least.
@@ -61,13 +54,16 @@ pub(super) const WRAP_UP: i64 = 5 * MINUTE;
 const SETTLED_AFTER: i64 = 2 * MINUTE;
 /// How long a pod whose create request had no answer is looked for.
 const LOST_AFTER: i64 = 3 * MINUTE;
-/// How long an approval waits for a GPU to be free.
-const GPU_WITHIN: i64 = 10 * MINUTE;
 /// What the speed of a download is measured over, and the least that says anything.
 const SPEED_OVER: i64 = MINUTE;
 const SPEED_AFTER: i64 = 20_000;
 /// How much dearer than approved a pod may be: what rounding makes.
 const PRICE_SLACK: f64 = 0.005;
+
+/// So many minutes, in ms.
+fn minutes(n: u32) -> i64 {
+    i64::from(n) * MINUTE
+}
 
 /// A base model a pod has to download, by its Hugging Face repository.
 struct BaseModel {
@@ -270,20 +266,21 @@ enum Verdict {
 }
 
 /// What to make of a pod asked for `elapsed` ms ago, where AI Toolkit is up and `download` is the
-/// base model it needs. At five minutes it stays only when it has it, or will by ten at the speed
-/// it downloads; at ten it goes.
+/// base model it needs. When it is judged it stays only when it has it, or will in time at the
+/// speed it downloads; when its time is up it goes.
 #[expect(
     clippy::cast_precision_loss,
     reason = "bytes and milliseconds far below what a double counts exactly"
 )]
-fn judge(elapsed: i64, download: Option<&Download>) -> Verdict {
+fn judge(elapsed: i64, download: Option<&Download>, limits: &RunPodLimits) -> Verdict {
     let Some(download) = download.filter(|d| !d.whole) else {
         return Verdict::Ready;
     };
-    if elapsed >= READY_WITHIN {
+    let ready_within = minutes(limits.ready_minutes);
+    if elapsed >= ready_within {
         return Verdict::Slow;
     }
-    if elapsed < JUDGED_AFTER {
+    if elapsed < minutes(limits.judged_minutes) {
         return Verdict::Wait;
     }
     // not measured yet, as when Nektar has just started: a little longer
@@ -292,7 +289,7 @@ fn judge(elapsed: i64, download: Option<&Download>) -> Verdict {
     };
     let left = download.total.saturating_sub(download.done) as f64;
     let ready_at = elapsed as f64 + left / speed.max(1.0) * 1000.0;
-    if ready_at <= READY_WITHIN as f64 {
+    if ready_at <= ready_within as f64 {
         Verdict::Wait
     } else {
         Verdict::Slow
@@ -361,6 +358,7 @@ async fn tend(app: &Arc<App>) -> Result<bool, Error> {
                 return Ok(true);
             }
         },
+        settings: super::settings(&app.config),
         now: app.clock.now_ms(),
     };
     let done = match (live.into_iter().next(), rental) {
@@ -383,6 +381,7 @@ type Done = Result<Result<(), String>, Error>;
 struct Step<'a> {
     app: &'a Arc<App>,
     runpod: RunPod,
+    settings: RunPodSettings,
     now: i64,
 }
 
@@ -576,6 +575,7 @@ impl Step<'_> {
             app: self.app,
             toolkit,
             pod,
+            settings: &self.settings,
             now: self.now,
             watched_since: self.app.pods.seen(Some(&pod.name)).since,
             ending: pod.state == PodState::Ending,
@@ -602,13 +602,14 @@ impl Step<'_> {
 
     async fn starting(&self, pod: &Pod, id: &str, rental: &Rental) -> Done {
         let elapsed = self.now - pod.created;
+        let limits = &self.settings.limits;
         let toolkit = match self.toolkit(pod, id) {
             Ok(toolkit) => toolkit,
             Err(why) => return Ok(Err(why)),
         };
         if !self.app.pods.seen(Some(&pod.name)).toolkit {
             match toolkit.answers().await {
-                Answers::NotYet if elapsed >= JUDGED_AFTER => {
+                Answers::NotYet if elapsed >= minutes(limits.judged_minutes) => {
                     return self.give_up(pod, "AI Toolkit wasn't up in time.").await;
                 }
                 Answers::NotYet => return Ok(Ok(())),
@@ -622,7 +623,7 @@ impl Step<'_> {
         }
         let look = match self.look(pod, &toolkit).await? {
             Ok(look) => look,
-            Err(_) if elapsed >= READY_WITHIN => {
+            Err(_) if elapsed >= minutes(limits.ready_minutes) => {
                 return self.give_up(pod, "AI Toolkit stopped answering.").await;
             }
             Err(failed) => return Ok(Err(failed.why)),
@@ -634,7 +635,7 @@ impl Step<'_> {
             Some(model) => Some(self.measure(id, model).await),
             None => None,
         };
-        match judge(elapsed, download.as_ref()) {
+        match judge(elapsed, download.as_ref(), limits) {
             Verdict::Wait => {}
             Verdict::Slow => {
                 let why = "The base model downloaded too slowly.";
@@ -681,7 +682,9 @@ impl Step<'_> {
             Err(failed) => (None, Some(failed.why)),
         };
         let seen = self.app.pods.seen(Some(&pod.name));
-        let given_up = |(misses, since)| misses >= MISSES && self.now - since >= STUCK;
+        let limits = &self.settings.limits;
+        let stuck = minutes(limits.stuck_minutes);
+        let given_up = |(misses, since)| misses >= MISSES && self.now - since >= stuck;
         if seen.missed.is_some_and(given_up) {
             let why = "AI Toolkit stopped answering.";
             return self.end(rental, why.to_owned()).await;
@@ -695,7 +698,7 @@ impl Step<'_> {
             Some(_) => pod.idle_since.or(Some(self.now)),
             None => pod.idle_since,
         };
-        let idle = i64::from(rental.approved.idle_minutes) * MINUTE;
+        let idle = minutes(rental.approved.idle_minutes);
         if idle_since.is_some_and(|since| self.now - since >= idle) {
             let why = "It had nothing to train.";
             return self.end(rental, why.to_owned()).await;
@@ -708,7 +711,9 @@ impl Step<'_> {
                 .await?;
         }
         let takes = look.and_then(|look| seen.pace.takes(look.steps_left));
-        let ahead = takes.map_or(LEASE, |takes| takes.saturating_add(LEASE_AFTER));
+        let ahead = takes.map_or(minutes(limits.off_unknown_minutes), |takes| {
+            takes.saturating_add(minutes(limits.off_minutes))
+        });
         if let Err(why) = self.lease(pod, id, rental, ahead).await? {
             return Ok(Err(why));
         }
@@ -735,8 +740,12 @@ impl Step<'_> {
 
     /// Rents a pod for an approval that has none: its first, or the one after a slow one.
     async fn rent(&self, rental: Rental) -> Done {
-        if rental.pods.len() >= MOST_PODS {
-            let why = format!("{MOST_PODS} pods were tried, and none got ready.");
+        let limits = &self.settings.limits;
+        if rental.pods.len() >= limits.pods_tried as usize {
+            let why = match rental.pods.len() {
+                1 => "The one pod tried didn't get ready.".to_owned(),
+                tried => format!("{tried} pods were tried, and none got ready."),
+            };
             return self.end(&rental, why).await;
         }
         let since = rental
@@ -754,7 +763,7 @@ impl Step<'_> {
         match stop {
             Stop::ForGood(why) => self.end(&rental, why).await,
             // an approval isn't for a pod that comes hours later
-            Stop::ForNow(why) if self.now - since >= GPU_WITHIN => {
+            Stop::ForNow(why) if self.now - since >= minutes(limits.gpu_wait_minutes) => {
                 self.end(&rental, format!("No pod could be rented. {why}"))
                     .await
             }
@@ -777,7 +786,8 @@ impl Step<'_> {
                 Err(Unfit::NotFree) => continue,
             };
             let cap = rental.cap_reached(gpu.price, self.now);
-            if cap - self.now <= READY_WITHIN + WRAP_UP {
+            let ready_within = minutes(self.settings.limits.ready_minutes);
+            if cap - self.now <= ready_within + WRAP_UP {
                 let why = "What is left of the cap doesn't pay for another pod.";
                 return Ok(Some(Stop::ForGood(why.to_owned())));
             }
@@ -810,7 +820,7 @@ impl Step<'_> {
             data_center: None,
             created: self.now,
             idle_since: None,
-            stop_at: (self.now + LEASE).min(cap),
+            stop_at: (self.now + minutes(self.settings.limits.off_unknown_minutes)).min(cap),
             ended: None,
             slow: false,
             why: None,
@@ -936,7 +946,7 @@ mod tests {
         use Verdict::{Ready, Slow, Wait};
         let at = |minutes: i64, speed| {
             let now = minutes * MINUTE;
-            judge(now, Some(&download(now, speed)))
+            judge(now, Some(&download(now, speed)), &RunPodLimits::default())
         };
         // 26 GB at 200 MB/s take 130 s
         assert_eq!(at(2, 200), Wait);
@@ -950,6 +960,13 @@ mod tests {
         assert_eq!(at(5, 40), Slow);
         // and one that stands still
         assert_eq!(at(5, 0), Slow);
+        // unless Settings gives it longer
+        let limits = RunPodLimits {
+            ready_minutes: 12,
+            ..RunPodLimits::default()
+        };
+        let slow = download(5 * MINUTE, 40);
+        assert_eq!(judge(5 * MINUTE, Some(&slow), &limits), Wait);
     }
 
     #[test]
@@ -975,11 +992,14 @@ mod tests {
             ..Download::default()
         };
         fresh.look(6 * MINUTE, 20 * GB, false);
-        assert_eq!(judge(6 * MINUTE, Some(&fresh)), Verdict::Wait);
-        assert_eq!(judge(READY_WITHIN, Some(&fresh)), Verdict::Slow);
+        let judge = |minutes: i64, download: &Download| {
+            super::judge(minutes * MINUTE, Some(download), &RunPodLimits::default())
+        };
+        assert_eq!(judge(6, &fresh), Verdict::Wait);
+        assert_eq!(judge(10, &fresh), Verdict::Slow);
         // and one that finished while Nektar was off is ready, however late that is seen
         fresh.look(60 * MINUTE, 26 * GB, true);
-        assert_eq!(judge(60 * MINUTE, Some(&fresh)), Verdict::Ready);
+        assert_eq!(judge(60, &fresh), Verdict::Ready);
     }
 
     #[test]

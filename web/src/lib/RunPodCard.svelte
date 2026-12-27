@@ -5,6 +5,7 @@
   import LoraFolder from './LoraFolder.svelte'
   import { runpod, runpodReady, runpodText, saveRunPod } from './runpod.svelte'
   import { dollars, STOCK } from './runpod-rental'
+  import RunPodLimits from './RunPodLimits.svelte'
   import RunPodRental from './RunPodRental.svelte'
   import Switch from './Switch.svelte'
   import { textOrNull } from './util'
@@ -212,6 +213,7 @@
         onchange={(folder) => saveRunPod({ lora_folder: folder || null })}
       />
     </div>
+    <RunPodLimits limits={settings.limits} {locked} />
     <label class="row">
       <Switch
         on={settings.in_chats}

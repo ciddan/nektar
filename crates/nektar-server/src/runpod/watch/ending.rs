@@ -4,8 +4,6 @@
 
 use super::*;
 
-/// How long a pod that is to end has to give what was trained on it, before RunPod stops it.
-const FETCH_WITHIN: i64 = 60 * MINUTE;
 /// How long a pod to end may go without AI Toolkit answering, before it is stopped and started
 /// again.
 const SILENT_FOR: i64 = 5 * MINUTE;
@@ -41,6 +39,11 @@ impl Step<'_> {
             }
             Ok(Some(_)) => self.empty(pod, id, &rental).await,
         }
+    }
+
+    /// How long a pod that is to end has to give what was trained on it, before RunPod stops it.
+    fn fetch_within(&self) -> i64 {
+        minutes(self.settings.limits.fetch_minutes)
     }
 
     /// The trainings that may have left something on the pod that isn't here.
@@ -97,7 +100,7 @@ impl Step<'_> {
             self.app.pods.seen.lock().stuck = Some(why);
             return Ok(Err(trouble));
         }
-        let stop_at = (self.now + FETCH_WITHIN).min(cap);
+        let stop_at = (self.now + self.fetch_within()).min(cap);
         if let Err(failed) = self.runpod.start(id, stop_at).await {
             self.app.pods.seen.lock().wont_start.get_or_insert(self.now);
             return Ok(Err(format!(
@@ -117,7 +120,7 @@ impl Step<'_> {
 
     /// Fetches what is on a pod that is to end, and writes down once that is all.
     async fn empty(&self, pod: &Pod, id: &str, rental: &Rental) -> Done {
-        let within = self.now + FETCH_WITHIN;
+        let within = self.now + self.fetch_within();
         // one started by other means than Nektar's may have no time to stop at
         if pod.stop_at > within || pod.stop_at <= self.now {
             let within = within.min(rental.cap_reached(pod.price, self.now));

@@ -13,16 +13,13 @@ use std::collections::HashMap;
 
 use image::ImageFormat;
 
+use crate::serve_settings::RunPodLimits;
 use crate::zip::{Listed, ReadError, list};
 
 const CONFIG: &str = "ostris_config.yml";
-/// The most files a zip may list, and the most a file and all of them may hold.
+/// The most files a zip may list. How much they may hold is set in Settings.
 const MAX_FILES: usize = 5000;
-const MAX_FILE: u64 = 50 << 20;
-const MAX_ALL: u64 = 500 << 20;
 const MAX_CONFIG: u64 = 1 << 20;
-/// The largest zip taken.
-pub const MAX_ZIP: u64 = MAX_ALL;
 /// How many files a problem names.
 const NAMED: usize = 5;
 
@@ -70,7 +67,12 @@ impl<'a> Zip<'a> {
 
     /// The set, with its captions in files that end in `.{caption_ext}`: one for each picture,
     /// unless the config has a caption for those `without`. Answers all that is wrong with it.
-    pub fn set(&self, caption_ext: &str, without: bool) -> Result<Set, Vec<String>> {
+    pub fn set(
+        &self,
+        caption_ext: &str,
+        without: bool,
+        limits: &RunPodLimits,
+    ) -> Result<Set, Vec<String>> {
         let folder = format!("{}images/", self.root);
         let excluded = format!("{}excluded/", self.root);
         let mut problems = Vec::new();
@@ -98,8 +100,17 @@ impl<'a> Zip<'a> {
                 ));
                 continue;
             }
-            let bytes = match file.read(MAX_FILE.min(MAX_ALL - all)) {
+            let left = limits.set_bytes() - all;
+            let bytes = match file.read(limits.file_bytes().min(left)) {
                 Ok(bytes) => bytes,
+                Err(ReadError::TooLarge) if left < limits.file_bytes() => {
+                    problems.push(too_large("The set", limits.set_mb));
+                    break;
+                }
+                Err(ReadError::TooLarge) => {
+                    problems.push(too_large(&format!("images/{name}"), limits.file_mb));
+                    continue;
+                }
                 Err(error) => {
                     problems.push(why(&error, &format!("images/{name}")));
                     continue;
@@ -189,6 +200,11 @@ fn some_of(names: &[&str]) -> String {
     }
 }
 
+/// That something is more than the `most` MB it may be.
+pub fn too_large(what: &str, most: u32) -> String {
+    format!("{what} is more than the {most} MB Settings allows, in RunPod's limits.")
+}
+
 fn why(error: &ReadError, what: &str) -> String {
     match error {
         ReadError::NotZip => format!("{what} isn't a zip file."),
@@ -218,7 +234,12 @@ pub(super) mod tests {
     fn set(files: &[(&str, &[u8])]) -> Result<Set, Vec<String>> {
         let mut files = files.to_vec();
         files.push((CONFIG, b"job: extension"));
-        Zip::open(&zip(&files)).unwrap().set("txt", false)
+        let limits = RunPodLimits {
+            file_mb: 1,
+            set_mb: 2,
+            ..RunPodLimits::default()
+        };
+        Zip::open(&zip(&files)).unwrap().set("txt", false, &limits)
     }
 
     #[test]
@@ -233,7 +254,7 @@ pub(super) mod tests {
         ]);
         let zip = Zip::open(&zip).unwrap();
         assert_eq!(zip.config().unwrap(), "job: extension");
-        let set = zip.set("txt", false).unwrap();
+        let set = zip.set("txt", false, &RunPodLimits::default()).unwrap();
         let names: Vec<&str> = set.files.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["mira__-01.jpg", "mira__-01.txt"]);
         assert_eq!((set.pictures, set.excluded), (1, 1));
@@ -264,6 +285,29 @@ pub(super) mod tests {
         assert!(fake.contains("a.jpg isn't a JPEG"), "{fake}");
         let deep = one(&[("images/more/a.jpg", JPEG)]);
         assert!(deep.contains("isn't a plain file"), "{deep}");
+    }
+
+    #[test]
+    fn a_set_is_no_larger_than_settings_allows() {
+        let picture = |bytes: usize| [JPEG, &vec![0; bytes]].concat();
+        let (large, most) = (picture(1 << 20), picture((1 << 20) - 100));
+        let caption: &[u8] = b"a caption";
+        let one = set(&[("images/a.jpg", &large), ("images/a.txt", caption)]);
+        assert_eq!(
+            one.unwrap_err()[0],
+            "images/a.jpg is more than the 1 MB Settings allows, in RunPod's limits."
+        );
+        let two = [("images/a.jpg", &most[..]), ("images/a.txt", caption)];
+        assert_eq!(set(&two).unwrap().pictures, 1);
+        let all = set(&[
+            ("images/a.jpg", &most),
+            ("images/b.jpg", &most),
+            ("images/c.jpg", &most),
+        ]);
+        assert_eq!(
+            all.unwrap_err()[0],
+            "The set is more than the 2 MB Settings allows, in RunPod's limits."
+        );
     }
 
     #[test]

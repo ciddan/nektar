@@ -38,9 +38,9 @@ pub fn run_folder(data_dir: &Path, id: &str, run: u32) -> PathBuf {
 
 #[derive(Serialize, ts_rs::TS)]
 pub(crate) struct TrainingFiles {
-    files: Vec<TrainingFile>,
+    pub files: Vec<TrainingFile>,
     /// what its samples were made with, in the order of their numbers
-    prompts: Vec<String>,
+    pub prompts: Vec<String>,
 }
 
 /// `GET /trainings/{id}/files`.
@@ -48,8 +48,8 @@ pub async fn files(State(app): State<Arc<App>>, UrlPath(id): UrlPath<String>) ->
     result(app.store.run(move |store| whats_there(store, &id)).await)
 }
 
-/// A training's files, for the page.
-pub(super) fn whats_there(store: &Store, id: &str) -> Result<TrainingFiles, Error> {
+/// A training's files, and the prompts of its samples.
+pub(crate) fn whats_there(store: &Store, id: &str) -> Result<TrainingFiles, Error> {
     let mut files = store.training_files(id)?;
     for file in &mut files {
         // it may have been moved or deleted there since

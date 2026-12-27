@@ -7,6 +7,7 @@ import {
   longest,
   rentalText,
   roomyCap,
+  samplesText,
   shownTrainings,
   stepsLeft,
   timeText,
@@ -38,6 +39,7 @@ const rental = (pods: RunPodPod[], open = true): RunPodRental => ({
   trouble: null,
   stuck: false,
   pods,
+  pods_tried: 3,
 })
 
 test('a rental says what it is doing', () => {
@@ -107,6 +109,12 @@ const training = (change: Partial<Training>): Training => ({
   why: null,
   ask: null,
   ...change,
+})
+
+test('samples say which steps they are of', () => {
+  expect(samplesText([250])).toBe('step 250')
+  expect(samplesText([0])).toBe('before the training')
+  expect(samplesText([0, 250, 500, 1000])).toBe('before the training, steps 250, 500 and 1,000')
 })
 
 test('a training that waits says how many go before it on the pod there is', () => {

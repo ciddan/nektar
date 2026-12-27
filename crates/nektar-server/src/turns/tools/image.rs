@@ -359,13 +359,13 @@ async fn follow_comfy(
 
 /// Pictures made, kept in the store: as the reply names them (`files`), their hashes, and a line
 /// for each to tell the model.
-struct Kept {
-    files: Vec<Value>,
-    hashes: Vec<String>,
-    lines: Vec<String>,
+pub(super) struct Kept {
+    pub(super) files: Vec<Value>,
+    pub(super) hashes: Vec<String>,
+    pub(super) lines: Vec<String>,
 }
 
-async fn keep_pictures(app: &Arc<App>, made: Vec<comfy::Made>) -> Kept {
+pub(super) async fn keep_pictures(app: &Arc<App>, made: Vec<comfy::Made>) -> Kept {
     let mut kept = Kept {
         files: Vec::new(),
         hashes: Vec::new(),
@@ -391,7 +391,7 @@ async fn keep_pictures(app: &Arc<App>, made: Vec<comfy::Made>) -> Kept {
             Ok(hash) => hash,
             Err(error) => {
                 tracing::warn!(target: crate::telemetry::LOCAL,
-                    "keeping {}, from ComfyUI: {error}",
+                    "keeping {}: {error}",
                     picture.filename
                 );
                 continue;

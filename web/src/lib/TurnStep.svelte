@@ -15,6 +15,7 @@
   import MapStep from './MapStep.svelte'
   import Markdown from './Markdown.svelte'
   import RunStep from './RunStep.svelte'
+  import { samplesText } from './runpod-rental'
   import { storedPreview } from './stored-image'
   import { byteSize, host, nf, webUrl } from './util'
 
@@ -305,11 +306,13 @@
       {#if step.action === 'train'}Asks to train <b>{step.jobs.map((job) => job.name || job.dataset).join(', ')}</b>
       {:else if step.action === 'stop'}Stops <b>{step.name ?? 'the pod'}</b>
       {:else if step.action === 'save'}Saves <b>{step.lora?.as ?? step.name}</b> to ComfyUI
+      {:else if step.action === 'samples'}Gets samples{#if step.name}{' '}of <b>{step.name}</b>{/if}
       {:else}Looks at the training{#if step.name}{' '}of <b>{step.name}</b>{/if}{/if}
     </span>
     <small>
       {#if step.err}{step.err}
       {:else if step.lora}{step.lora.folder && `in ${step.lora.folder}, `}from step {step.lora.step}
+      {:else if step.samples}{samplesText(step.samples.steps)}
       {:else if step.action === 'train'}{step.joined ? 'on the pod there is' : 'waits for you'}{/if}
     </small>
   </div>

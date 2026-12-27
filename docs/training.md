@@ -55,6 +55,10 @@ With RunPod set up and [running code](sandbox.md) on, the model has these tools:
   wrote in the sandbox or that you attached, with settings to change in the configs. The zips are
   checked first, and the model is told all that is wrong with them.
 - `training_status` says how the trainings and the pod are doing.
+- `training_samples` gets the sample pictures a training has made so far, while it still goes on too:
+  the latest, or those of the steps and the prompt you ask for. They are shown in the reply, the
+  model's code finds them in `/work/in`, and a model that reads pictures sees them, as many as
+  "Pictures the model looks at" in Settings → Running code allows.
 - `stop_training` stops one, or ends the pod. What was made by then is fetched first.
 - `save_lora`, with ComfyUI set, puts a checkpoint into it: see [Into ComfyUI](#into-comfyui).
 
@@ -94,6 +98,8 @@ A note waits until no reply is being written, and through a restart of Nektar.
 
 A pod is only rented when you approve it: the GPUs, each at no more than the price you saw, and the
 most it may cost in all. One is rented at a time.
+
+The times below are the defaults, which [Limits](#limits) in Settings change.
 
 - **Starting.** The GPUs are asked for in order, and for ten minutes when none is free. A pod has
   five minutes to have AI Toolkit up and the base model downloaded, which its first training
@@ -143,10 +149,34 @@ setting it doesn't know, so one the config doesn't have is refused, with those m
 training folder, the dataset's folder and uploading to Hugging Face are Nektar's to set.
 
 Trainings wait in a queue of Nektar's own, and are trained one after another on the pod there is.
-More can be added while it runs. The pod is given the one that runs and the next. When a pod goes
+More can be added while it runs. The pod is given as many at once as Settings says. When a pod goes
 before a training is done, that one starts again from the beginning on the next pod, and what it had
 made stays beside what it makes then. A training
-without a step, or a new word from AI Toolkit, for half an hour is stopped, and has failed.
+without a step, or a new word from AI Toolkit, for half an hour ([a limit](#limits)) is stopped, and has failed.
+
+## Limits
+
+"Limits" on the RunPod card in Settings, under `[runpod]` in the config file. They are read at each
+look at the pod, so a change holds for the pod there is too. A training is checked against those
+there are when it is asked for.
+
+| Key | What | Default | Bounds |
+|---|---|---|---|
+| `gpu_wait_minutes` | how long an approval waits for a GPU to be free | 10 | 1–1440 |
+| `judged_minutes` | when a new pod is given up if it won't be ready in time | 5 | 1–120 |
+| `ready_minutes` | the longest a new pod gets to be ready | 10 | 1–120 |
+| `pods_tried` | the pods tried for one approval | 3 | 1–10 |
+| `stuck_minutes` | when a training without progress, or a pod where AI Toolkit doesn't answer, is given up | 30 | 5–720 |
+| `fetch_minutes` | the time to fetch files from a pod that ends | 60 | 10–720 |
+| `cap_notice_hours` | how long before the cap the chats are told again | 2 | 1–48 |
+| `off_minutes` | with Nektar off, how long after all should be trained RunPod stops the pod | 120 | 30–1440 |
+| `off_unknown_minutes` | the same, from Nektar's last look, while the speed isn't known: at least 30 more than `ready_minutes` | 180 | 60–1440 |
+| `trainings_asked` | the trainings in one request | 20 | 1–100 |
+| `file_mb` | a file of a training set, in MB | 50 | 1–95 |
+| `set_mb` | a training set in all, in MB | 500 | 1–2000 |
+
+A set attached to a chat is an upload like any other, which is at most 100 MB whatever `set_mb` says.
+One the model's code writes isn't held to that.
 
 ## What a training made
 

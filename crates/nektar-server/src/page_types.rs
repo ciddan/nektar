@@ -20,7 +20,8 @@ use crate::flm::Scheduler;
 use crate::routes::{Answering, Health, SystemUse};
 use crate::runner::Runner;
 use crate::serve_settings::{
-    KokoroSettings, LlamaSettings, RemoteSettings, RunPodSettings, ServeSettings, TelemetrySettings,
+    KokoroSettings, LlamaSettings, RemoteSettings, RunPodLimits, RunPodSettings, ServeSettings,
+    TelemetrySettings,
 };
 use crate::store::{
     BinnedChat, FileChat, FileCounts, FileFilter, FileKind, FileOrigin, FilesPage, KeptFile,
@@ -31,8 +32,8 @@ use crate::turns::context::{COMPACT_AT, Use};
 use crate::turns::steps::{
     CloneStep, CompactStep, Compaction, DocumentAction, DocumentStep, DownloadStep, FoundPicture,
     ImageSearchStep, ImageStep, InstallStep, LoraSaved, MapPlace, MapStep, PageLink, ProposalStep,
-    ReadStep, RoundEnd, RunStep, State, Step, TrainingAction, TrainingAsked, TrainingStep,
-    UnreadStep, ViewStep, WebKind, WebStep,
+    ReadStep, RoundEnd, RunStep, SamplesGot, State, Step, TrainingAction, TrainingAsked,
+    TrainingStep, UnreadStep, ViewStep, WebKind, WebStep,
 };
 use crate::turns::{End, Kind, Phase, TurnEvent};
 use crate::{
@@ -79,6 +80,7 @@ fn declarations() -> String {
         declaration::<TrainingAction>(config),
         declaration::<TrainingAsked>(config),
         declaration::<LoraSaved>(config),
+        declaration::<SamplesGot>(config),
         declaration::<TrainingStep>(config),
         declaration::<ImageStep>(config),
         declaration::<ViewStep>(config),
@@ -109,6 +111,7 @@ fn declarations() -> String {
         declaration::<kokoro_serve::Status>(config),
         declaration::<RemoteSettings>(config),
         declaration::<remote::Status>(config),
+        declaration::<RunPodLimits>(config),
         declaration::<RunPodSettings>(config),
         declaration::<runpod::Status>(config),
         declaration::<runpod::client::Stock>(config),

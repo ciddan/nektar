@@ -20,8 +20,12 @@ use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+#[path = "server/runpod_limits.rs"]
+mod runpod_limits;
 #[path = "server/save_lora.rs"]
 mod save_lora;
+#[path = "server/training_samples.rs"]
+mod training_samples;
 
 // ------------------------------------------------------------------ setup
 

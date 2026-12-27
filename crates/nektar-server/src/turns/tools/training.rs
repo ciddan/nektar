@@ -1,11 +1,13 @@
 //! The tools that train LoRAs on a rented pod (`training/`, `runpod/`): `train_loras` asks for
 //! trainings, `training_status` says how far they are, `stop_training` stops one, or ends the pod,
-//! and `save_lora` puts what one made into ComfyUI ([`save`]).
+//! `training_samples` gets the pictures one has made so far ([`samples`]), and `save_lora` puts what
+//! one made into ComfyUI ([`save`]).
 //!
 //! Only the user spends money. What the model asks for waits on a card in the reply until they
 //! approve it, or joins the pod they approved before, while it fits under that pod's cap. The
 //! model never waits for a training: notes come in the chat (`runpod/tell.rs`).
 
+pub(super) mod samples;
 mod save;
 
 use std::io::Read;
@@ -14,24 +16,24 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
+pub use self::samples::SAMPLES_TOOL;
 pub use self::save::SAVE_TOOL;
 use super::code::{self, Coding};
 use super::{Call, UsedSkill};
 use crate::App;
 use crate::runpod::{Room, log_end, outlook, time_text, told_of_pod, up_key};
+use crate::serve_settings::RunPodLimits;
 use crate::store::{Ask, AskNews, Files, Pod, PodState, Rental, Training, TrainingState};
-use crate::training::{self, Asked, AskedTraining, MAX_ZIP, NotAdded};
+use crate::training::{self, Asked, AskedTraining, NotAdded, too_large};
 use crate::turns::TurnSettings;
 use crate::turns::reply::Reply;
-use crate::turns::request::{RUN_TOOL, size_text};
+use crate::turns::request::RUN_TOOL;
 use crate::turns::steps::{State, Step, TrainingAction, TrainingAsked, TrainingStep};
 
 pub const TRAIN_TOOL: &str = "train_loras";
 pub const STATUS_TOOL: &str = "training_status";
 pub const STOP_TOOL: &str = "stop_training";
 
-/// The most trainings one call asks for.
-const MOST_JOBS: usize = 20;
 /// How many trainings that are over the status lists.
 const LISTED_OVER: usize = 10;
 
@@ -39,6 +41,7 @@ const LISTED_OVER: usize = 10;
 pub(super) struct Offer {
     /// the GPUs Settings names, by RunPod's ids
     pub(super) gpus: Vec<String>,
+    pub(super) limits: RunPodLimits,
     /// what the reply is written with: the answers to its notes are written with them too
     pub(super) settings: TurnSettings,
     /// the answer is one to a note of Nektar's, which no one asked for: it only looks
@@ -76,7 +79,7 @@ pub(super) fn tools(offer: &Offer) -> Vec<Value> {
                     "properties": {
                         "jobs": {
                             "type": "array",
-                            "description": format!("the LoRAs to train, in order, at most {MOST_JOBS}"),
+                            "description": format!("the LoRAs to train, in order, at most {}", offer.limits.trainings_asked),
                             "items": {
                                 "type": "object",
                                 "properties": {
@@ -124,6 +127,7 @@ pub(super) fn tools(offer: &Offer) -> Vec<Value> {
                 },
             },
         }),
+        samples::tool(),
     ];
     if offer.comfy {
         tools.push(save::tool());
@@ -131,7 +135,11 @@ pub(super) fn tools(offer: &Offer) -> Vec<Value> {
     tools
 }
 
-/// Answers a call of one of the tools, with its step in the reply.
+/// What the model is told when it does more than look in an answer to a note.
+const NOT_ASKED: &str =
+    "no one asked for this: only tell the user what the note says, and what they could do.";
+
+/// Answers a call of one of the tools, but for the samples', with its step in the reply.
 pub(super) async fn training_call(
     app: &Arc<App>,
     call: &Call,
@@ -141,30 +149,17 @@ pub(super) async fn training_call(
     offer: &Offer,
 ) -> String {
     let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
-    let mut step = TrainingStep {
-        action: match call.name.as_str() {
-            TRAIN_TOOL => TrainingAction::Train,
-            STOP_TOOL => TrainingAction::Stop,
-            SAVE_TOOL => TrainingAction::Save,
-            _ => TrainingAction::Status,
-        },
-        ask: None,
-        jobs: Vec::new(),
-        overrides: Map::new(),
-        gpu: None,
-        lora: None,
-        name: named(&args, "name"),
-        joined: false,
-        state: State::Ok,
-        err: None,
+    let action = match call.name.as_str() {
+        TRAIN_TOOL => TrainingAction::Train,
+        STOP_TOOL => TrainingAction::Stop,
+        SAVE_TOOL => TrainingAction::Save,
+        _ => TrainingAction::Status,
     };
+    let mut step = TrainingStep::new(action, named(&args, "name"));
     let answer = match step.action {
-        _ if offer.looking && step.action != TrainingAction::Status => Err(
-            "no one asked for this: only tell the user what the note says, and what they could do."
-                .to_owned(),
-        ),
+        _ if offer.looking && step.action != TrainingAction::Status => Err(NOT_ASKED.to_owned()),
         TrainingAction::Train => train(app, &args, reply, (coding, loaded), offer, &mut step).await,
-        TrainingAction::Status => status(app, step.name.as_deref()).await,
+        TrainingAction::Status | TrainingAction::Samples => status(app, step.name.as_deref()).await,
         TrainingAction::Stop => stop(app, &args, &mut step).await,
         TrainingAction::Save => save::save_lora(app, &args, &mut step).await,
     };
@@ -204,10 +199,10 @@ async fn train(
     step: &mut TrainingStep,
 ) -> Result<String, String> {
     let jobs = args["jobs"].as_array().map_or(&[][..], Vec::as_slice);
-    if jobs.is_empty() || jobs.len() > MOST_JOBS {
-        return Err(format!(
-            "give 1 to {MOST_JOBS} jobs, each with its dataset."
-        ));
+    let limits = offer.limits;
+    let most = limits.trainings_asked;
+    if jobs.is_empty() || jobs.len() > most as usize {
+        return Err(format!("give 1 to {most} jobs, each with its dataset."));
     }
     if let Some(gpu) = named(args, "gpu") {
         if !offer.gpus.contains(&gpu) {
@@ -227,7 +222,7 @@ async fn train(
             .ok_or("each job needs its dataset: a zip's path, as /work/out/mira.zip.")?;
         let own = overrides(&job["overrides"])?;
         let (from, given) = (root.clone(), dataset.clone());
-        let zip = tokio::task::spawn_blocking(move || read_zip(&from, &given));
+        let zip = tokio::task::spawn_blocking(move || read_zip(&from, &given, &limits));
         let zip = zip.await.map_err(|error| error.to_string())??;
         let kept = app
             .store
@@ -341,7 +336,7 @@ fn asked_text(jobs: &[TrainingAsked], joined: bool) -> String {
 
 /// The zip at `given`, read from the turn's folder at `root`: a file of `/work/out`,
 /// `/work/scratch` or `/work/in`, and not a link out of them.
-fn read_zip(root: &Path, given: &str) -> Result<Vec<u8>, String> {
+fn read_zip(root: &Path, given: &str, limits: &RunPodLimits) -> Result<Vec<u8>, String> {
     let within = given
         .strip_prefix("/work/")
         .or_else(|| given.strip_prefix("work/"))
@@ -372,14 +367,11 @@ fn read_zip(root: &Path, given: &str) -> Result<Vec<u8>, String> {
     let read = |error: std::io::Error| format!("{given} can't be read: {error}");
     let mut bytes = Vec::new();
     let file = std::fs::File::open(&real).map_err(read)?;
-    file.take(MAX_ZIP + 1)
+    file.take(limits.set_bytes() + 1)
         .read_to_end(&mut bytes)
         .map_err(read)?;
-    if bytes.len() as u64 > MAX_ZIP {
-        return Err(format!(
-            "{given} is more than the {} a set may be.",
-            size_text(MAX_ZIP)
-        ));
+    if bytes.len() as u64 > limits.set_bytes() {
+        return Err(too_large(given, limits.set_mb));
     }
     Ok(bytes)
 }
@@ -454,9 +446,20 @@ fn training_line(training: &Training) -> String {
     let files = match (training.loras, training.files) {
         _ if training.is_coming() => " What it made is being fetched from the pod.".to_owned(),
         (0, Files::Lost) => " What it made was lost with its pod.".to_owned(),
-        (0, _) => String::new(),
-        (1, _) => " Nektar has a checkpoint of it.".to_owned(),
-        (n, _) => format!(" Nektar has {n} checkpoints of it."),
+        (0, _) if training.samples == 0 => String::new(),
+        (loras, _) => {
+            let count = |n: u32, what: &str| match n {
+                0 => None,
+                1 => Some(format!("1 {what}")),
+                n => Some(format!("{n} {what}s")),
+            };
+            let there = [
+                count(loras, "checkpoint"),
+                count(training.samples, "sample picture"),
+            ];
+            let there: Vec<String> = there.into_iter().flatten().collect();
+            format!(" Nektar has {} of it.", there.join(" and "))
+        }
     };
     format!("- {name} {how}.{files}").replace("..", ".")
 }
@@ -587,6 +590,11 @@ pub(crate) fn earlier_training(s: &Value) -> (&'static str, (Value, String)) {
             };
             (SAVE_TOOL, (args, note))
         }
+        "samples" => {
+            let got = serde_json::from_value(s["samples"].clone()).ok();
+            let (args, note) = samples::earlier(name, got);
+            (SAMPLES_TOOL, (args, err.unwrap_or(note)))
+        }
         _ => {
             let args = match name {
                 Value::Null => json!({}),
@@ -632,7 +640,11 @@ mod tests {
         std::os::unix::fs::symlink(dir.path().join("secret.zip"), root.join("out/link.zip"))
             .unwrap();
         for path in ["/work/out/sets/mira.zip", "out/sets/mira.zip"] {
-            assert_eq!(read_zip(&root, path).unwrap(), b"zip", "{path}");
+            assert_eq!(
+                read_zip(&root, path, &RunPodLimits::default()).unwrap(),
+                b"zip",
+                "{path}"
+            );
         }
         for path in [
             "/work/out/link.zip",
@@ -643,7 +655,10 @@ mod tests {
             "mira.zip",
             "",
         ] {
-            assert!(read_zip(&root, path).is_err(), "{path}");
+            assert!(
+                read_zip(&root, path, &RunPodLimits::default()).is_err(),
+                "{path}"
+            );
         }
     }
 
