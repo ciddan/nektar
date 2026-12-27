@@ -112,12 +112,30 @@ test('a chat asks to train a LoRA, the user approves it, and is told how to conn
   await expect(card.getByTestId('rental')).toContainText('of at most $45.00')
   await note.getByRole('button', { name: 'Go to it' }).click()
 
+  // two more join it without asking: the first is sent, and the second waits for its turn here
+  flm.trainCalls = [
+    {
+      jobs: [{ dataset: '/work/in/nova.zip' }, { dataset: '/work/in/orla.zip' }],
+      overrides: { 'train.steps': 1000 },
+    },
+  ]
+  await attachSet(page, 'nova')
+  await attachSet(page, 'orla')
+  await send(page, 'Add these to the pod, please.')
+  const joined = page.getByRole('article', { name: 'Training nova, orla' })
+  await expect(joined).toContainText(
+    'Added to the pod you approved, without asking: they fit under',
+  )
+  const second = joined.getByRole('list', { name: 'Trainings' }).getByRole('listitem').last()
+  await expect(second).toContainText('orla In line for the pod, after 2 others · 1,000 steps')
+
   await card.getByRole('button', { name: 'End', exact: true }).click()
   await card.getByRole('button', { name: 'End the pod' }).click()
   await expect(page.getByRole('note').last()).toContainText('The pod is over, and cost about', {
     timeout: 20_000,
   })
   await expect(note.first()).toContainText('That pod is over.')
+  await expect(second).toContainText('Waiting for a pod')
 })
 
 /** Saves two checkpoints of mira to ComfyUI, then gives one another preview. */

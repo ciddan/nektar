@@ -1,7 +1,7 @@
 <script lang="ts">
   // Trainings, each with how far it is, a button to stop it, and what it made.
-  import { stopTraining } from './runpod.svelte'
-  import { isLive, trainingText } from './runpod-rental'
+  import { runpod, stopTraining } from './runpod.svelte'
+  import { aheadOf, isLive, trainingText } from './runpod-rental'
   import type { Training } from './server-types'
   import TrainingFiles from './TrainingFiles.svelte'
   import { byteSize } from './util'
@@ -19,7 +19,7 @@
     <li>
       <div class="training__line">
         <span class="training__name">{training.name}</span>
-        <span class="sub">{trainingText(training)}</span>
+        <span class="sub">{trainingText(training, aheadOf(training, runpod.trainings, runpod.rental))}</span>
         {#if isLive(training) && training.state !== 'asked' && !training.stopping}
           <button class="sbtn" aria-label="Stop {training.name}" onclick={() => stopTraining(training.id)}>Stop</button>
         {/if}

@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
 import {
+  aheadOf,
   capToFetch,
   costText,
   estimate,
@@ -106,6 +107,27 @@ const training = (change: Partial<Training>): Training => ({
   why: null,
   ask: null,
   ...change,
+})
+
+test('a training that waits says how many go before it on the pod there is', () => {
+  const of = (id: string, state: Training['state']) => training({ id, state })
+  const all = [
+    of('last', 'waiting'),
+    of('unasked', 'asked'),
+    of('second', 'waiting'),
+    of('next', 'queued'),
+    of('runs', 'training'),
+    of('over', 'done'),
+  ]
+  const ready = rental([pod({ state: 'ready' })])
+  expect(aheadOf(all[0], all, ready)).toBe(3)
+  expect(aheadOf(all[2], all, ready)).toBe(2)
+  expect(aheadOf(all[0], all, null)).toBeUndefined()
+  expect(aheadOf(all[0], all, rental([]))).toBeUndefined()
+  expect(aheadOf(all[0], all, rental([pod({ state: 'ending' })]))).toBeUndefined()
+  expect(trainingText(all[0], 3)).toBe('In line for the pod, after 3 others · 1,000 steps')
+  expect(trainingText(all[0], 1)).toBe('In line for the pod, after 1 other · 1,000 steps')
+  expect(trainingText(all[0], 0)).toBe('In line for the pod · 1,000 steps')
 })
 
 test('a training says how far it is', () => {

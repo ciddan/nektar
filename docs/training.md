@@ -65,6 +65,9 @@ One approval is for one pod. What is asked for later, in any chat, joins the pod
 asking again, unless it would then likely cost more than you approved: then its card asks for a
 higher cap. The cap can be raised on the card and in Settings at any time while the pod is there.
 
+AI Toolkit has two trainings at a time: the one that runs, and the next. The others are **in line** in
+Nektar, and aren't on AI Toolkit's page yet. Each is sent when one before it is over.
+
 The call answers at once, and the chat goes on. Notes come in it later, and mark it unread:
 
 - **The pod is up**, with AI Toolkit's address and password. The model tells you both. The note and

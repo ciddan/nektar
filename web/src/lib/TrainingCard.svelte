@@ -85,6 +85,13 @@
   {#if waiting.length && step.ask}
     <TrainingApproval ask={step.ask} trainings={waiting} gpu={step.gpu} onsettled={settled} />
   {/if}
+  {#if step.joined && rental && mine.some(isLive)}
+    <p class="sub">
+      Added to the pod you approved, without asking: {mine.length > 1 ? 'they fit' : 'it fits'} under its cap of {dollars(
+        rental.cap_usd,
+      )}.
+    </p>
+  {/if}
   {#if rental && onPod}
     <PodBox {rental} />
   {:else if !step.ask && runpod.rental}

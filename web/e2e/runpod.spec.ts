@@ -168,7 +168,7 @@ test('trainings are shown in their turn, and one can be stopped', async ({
   await expect(listed.nth(0)).toContainText(/Step \d+ of 1,000|Starting job|Next on the pod/, {
     timeout: 20_000,
   })
-  await expect(listed.nth(2)).toContainText('Waiting for a pod')
+  await expect(listed.nth(2)).toContainText('In line for the pod, after 2 others')
   await card.getByRole('button', { name: 'Stop orla' }).click()
   await expect(listed.nth(2)).toContainText('You stopped it.')
   await expect(card.getByRole('button', { name: 'Stop orla' })).toHaveCount(0)

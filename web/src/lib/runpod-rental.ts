@@ -81,8 +81,23 @@ export function shownTrainings(newestFirst: Training[], over = 3, made = false):
   return [...live, ...past.filter((t, i) => i < over || (made && t.bytes > 0))]
 }
 
-/** How far a training is, in words, and what became of what it made. */
-export function trainingText(training: Training): string {
+/** How many trainings go before one that waits for the pod there is: those on it, and those that
+ * wait longer. None when there is no pod to give it. */
+export function aheadOf(
+  { id }: Training,
+  newestFirst: Training[],
+  rental: RunPodRental | null,
+): number | undefined {
+  const pod = rental?.open ? livePod(rental) : undefined
+  if (!pod || pod.state === 'ending') return undefined
+  const at = newestFirst.findIndex((t) => t.id === id)
+  if (at < 0) return undefined
+  return newestFirst.slice(at + 1).filter((t) => isLive(t) && t.state !== 'asked').length
+}
+
+/** How far a training is, in words, and what became of what it made. `ahead`: how many go before
+ * it on the pod there is (aheadOf). */
+export function trainingText(training: Training, ahead?: number): string {
   const files = training.coming
     ? 'being fetched'
     : !training.lost
@@ -90,10 +105,10 @@ export function trainingText(training: Training): string {
       : training.loras
         ? 'some of it was lost with its pod'
         : 'lost with its pod'
-  return [progressText(training), files].filter(Boolean).join(' · ')
+  return [progressText(training, ahead), files].filter(Boolean).join(' · ')
 }
 
-function progressText(training: Training): string {
+function progressText(training: Training, ahead?: number): string {
   const { state, step, steps, stopping, info, why } = training
   const n = (steps: number) => steps.toLocaleString('en-US')
   if (stopping) return 'Stopping'
@@ -101,7 +116,9 @@ function progressText(training: Training): string {
     case 'asked':
       return `Waits for your approval · ${n(steps)} steps`
     case 'waiting':
-      return `Waiting for a pod · ${n(steps)} steps`
+      return ahead === undefined
+        ? `Waiting for a pod · ${n(steps)} steps`
+        : `In line for the pod${ahead ? `, after ${ahead} other${ahead > 1 ? 's' : ''}` : ''} · ${n(steps)} steps`
     case 'sending':
       return 'Being sent to the pod'
     case 'queued':
