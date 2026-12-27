@@ -10583,6 +10583,13 @@ async fn nektar_to_rent() -> (Nektar, FakeRunPod) {
     (nektar, runpod)
 }
 
+/// Has a pod given this many trainings at once.
+async fn give_at_once(nektar: &Nektar, trainings: u32) {
+    let settings = json!({"template": RUNPOD_TEMPLATE, "at_once": trainings});
+    let saved = call(nektar, "POST", "/runpod/settings", Some(settings), &CHANGE).await;
+    assert_eq!(saved.status, 200, "{}", saved.text());
+}
+
 async fn rent(nektar: &Nektar, approval: Value) -> Value {
     let reply = call(nektar, "POST", "/runpod/pods", Some(approval), &CHANGE).await;
     assert_eq!(reply.status, 200, "{}", reply.text());
@@ -11035,6 +11042,7 @@ async fn stop_training(nektar: &Nektar, training: &Value) {
 async fn trainings_wait_for_a_pod_and_are_trained_one_after_another() {
     let (nektar, runpod) = nektar_to_rent().await;
     runpod.downloaded(26_300_000_000, true);
+    give_at_once(&nektar, 2).await;
     train(&nektar, &["mira", "nova", "orla"]).await;
     a_few_looks().await;
     assert_eq!(runpod.requests(), Vec::<String>::new(), "they rent nothing");
@@ -11073,8 +11081,22 @@ async fn trainings_wait_for_a_pod_and_are_trained_one_after_another() {
     training_is(&nektar, "nova", "training").await;
     training_is(&nektar, "orla", "queued").await;
 
-    // the rest by themselves, and one more of a name there is already
+    // the rest by themselves, and one more of a name there is already: sent when Settings lets a
+    // pod have more
     train(&nektar, &["Mira"]).await;
+    a_few_looks().await;
+    training_is(&nektar, "Mira_2", "waiting").await;
+    give_at_once(&nektar, 3).await;
+    // through a restart, as with a newer Nektar: the pod and what it trains are taken up again
+    let had = runpod.pods().remove(0);
+    let nektar = nektar.restart().await;
+    training_is(&nektar, "Mira_2", "queued").await;
+    training_is(&nektar, "nova", "training").await;
+    training_is(&nektar, "orla", "queued").await;
+    let pods = runpod.pods();
+    assert_eq!((pods.len(), &pods[0].id), (1, &had.id));
+    let jobs: Vec<&str> = pods[0].jobs.iter().map(|job| job.name.as_str()).collect();
+    assert_eq!(jobs, ["nova", "orla", "Mira_2"], "each once, in its turn");
     runpod.train(true);
     training_is(&nektar, "Mira_2", "done").await;
     training_is(&nektar, "orla", "done").await;
@@ -11174,6 +11196,7 @@ async fn a_failed_training_says_why_and_a_pod_where_all_failed_ends() {
 async fn a_training_is_stopped_wherever_it_is() {
     let (nektar, runpod) = nektar_to_rent().await;
     runpod.downloaded(26_300_000_000, true);
+    give_at_once(&nektar, 2).await;
     train(&nektar, &["mira", "nova", "orla"]).await;
     rent(&nektar, approval()).await;
     let running = training_is(&nektar, "mira", "training").await;
@@ -11732,7 +11755,7 @@ async fn more_trainings_join_the_pod_until_they_would_cost_more_than_approved() 
     training_is(&nektar, "orla", "asked").await;
     // the user takes it all the same, without more money: the chats are asked
     assert_eq!(approve_ask(&nektar, &third, json!({})).await.status, 200);
-    training_is(&nektar, "orla", "waiting").await;
+    training_is(&nektar, "orla", "queued").await;
     for chat in ["one", "two", "three"] {
         let mut last = Value::Null;
         for _ in 0..200 {

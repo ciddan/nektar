@@ -11,12 +11,12 @@ use axum::http::StatusCode;
 use super::client::{Answer, Failed};
 use super::toolkit::{Job, Toolkit, is_running, refused};
 use crate::App;
+use crate::serve_settings::read_runpod;
 use crate::store::{Error, Pod, STOPPED, Training, TrainingState};
 use crate::training;
 
-/// How many trainings a pod has at once: the one that runs, and the next, for the GPU not to wait
-/// for its set. The rest wait here, where they can still be stopped or go to another pod.
-const AT_ONCE: usize = 2;
+/// How many sets are sent in one look, which has more to do.
+const SENT_AT_ONCE: usize = 2;
 /// How long a training may go without a step, or a word of what it does, before it is given up.
 pub const STUCK: i64 = 30 * 60_000;
 /// The most kept of what AI Toolkit says a training is doing.
@@ -92,7 +92,8 @@ impl Trainer<'_> {
         if !self.ending {
             self.take_more().await?;
             let given = self.given().await?;
-            for training in given.iter().filter(|t| t.state == TrainingState::Sending) {
+            let to_send = given.iter().filter(|t| t.state == TrainingState::Sending);
+            for training in to_send.take(SENT_AT_ONCE) {
                 if let Err(failed) = self.send(training, &jobs).await? {
                     trouble = Some(format!("{} isn't sent yet: {}", training.name, failed.why));
                 }
@@ -135,15 +136,17 @@ impl Trainer<'_> {
         })
     }
 
-    /// Gives the pod trainings that wait, as many as it may have.
+    /// Gives the pod trainings that wait, as many as Settings lets it have.
     async fn take_more(&self) -> Result<(), Error> {
-        let pod = self.pod.name.clone();
+        let (pod, file) = (self.pod.name.clone(), self.app.config.config_file.clone());
         self.app
             .store
             .run(move |store| {
+                let settings = file.as_deref().map(read_runpod).and_then(Result::ok);
+                let at_once = settings.unwrap_or_default().at_once;
                 let given = store.trainings_on(&pod)?;
                 let has = given.iter().filter(|t| t.state.is_on_pod()).count();
-                let more = u32::try_from(AT_ONCE.saturating_sub(has)).unwrap_or_default();
+                let more = at_once.saturating_sub(u32::try_from(has).unwrap_or(u32::MAX));
                 for training in store.trainings_waiting(more)? {
                     store.give_training(&training.id, &pod)?;
                 }

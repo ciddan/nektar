@@ -47,7 +47,7 @@
   }
 
   /** saves a whole number, or puts the saved one back in the field */
-  async function saveNumber(field: HTMLInputElement, name: 'disk_gb' | 'cap_usd' | 'idle_minutes') {
+  async function saveNumber(field: HTMLInputElement, name: 'disk_gb' | 'cap_usd' | 'idle_minutes' | 'at_once') {
     const n = Number(field.value)
     if (field.value.trim() && Number.isInteger(n) && n > 0) await saveRunPod({ [name]: n })
     field.value = String(runpod.status?.settings[name] ?? '')
@@ -172,6 +172,18 @@
           value={settings.idle_minutes}
           disabled={locked}
           onchange={(e) => saveNumber(e.currentTarget, 'idle_minutes')}
+        />
+      </div>
+      <div class="field">
+        <label for="runpod-at-once">Trainings on a pod at once <small>the others wait here</small></label>
+        <input
+          id="runpod-at-once"
+          class="input"
+          type="number"
+          min="1"
+          value={settings.at_once}
+          disabled={locked}
+          onchange={(e) => saveNumber(e.currentTarget, 'at_once')}
         />
       </div>
       <div class="field">

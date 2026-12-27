@@ -63,6 +63,13 @@ test('RunPod is set up in Settings, and says what the account has', async ({
   await cap.press('Tab')
   await expect(card.locator('.serve-problem')).toHaveCount(0)
 
+  // how many trainings the pod gets at once
+  const atOnce = card.getByLabel('Trainings on a pod at once')
+  await expect(atOnce).toHaveValue('10')
+  await atOnce.fill('4')
+  await atOnce.press('Tab')
+  await expect.poll(() => readFileSync(`${backend}/config.toml`, 'utf8')).toContain('at_once = 4')
+
   // where trained LoRAs go in ComfyUI
   const folder = card.getByLabel('LoRA subfolder')
   await folder.fill('../elsewhere')
@@ -71,9 +78,9 @@ test('RunPod is set up in Settings, and says what the account has', async ({
   await folder.fill('krea 2/characters')
   await folder.press('Tab')
   await expect(card.locator('.serve-problem')).toHaveCount(0)
-  expect(readFileSync(`${backend}/config.toml`, 'utf8')).toContain(
-    'lora_folder = "krea 2/characters"',
-  )
+  await expect
+    .poll(() => readFileSync(`${backend}/config.toml`, 'utf8'))
+    .toContain('lora_folder = "krea 2/characters"')
 
   // and it is all there again on a new visit
   await page.reload()
@@ -130,7 +137,7 @@ test('trainings are shown in their turn, and one can be stopped', async ({
   page,
   appWithRunPod: app,
 }) => {
-  test.setTimeout(40_000)
+  test.setTimeout(70_000)
   const post = async (path: string, body: string | Uint8Array<ArrayBuffer>, type: string) => {
     const headers = { 'X-Nektar-UI': '1', 'Content-Type': type }
     const response = await fetch(app + path, { method: 'POST', headers, body })
@@ -168,8 +175,10 @@ test('trainings are shown in their turn, and one can be stopped', async ({
   await expect(listed.nth(0)).toContainText(/Step \d+ of 1,000|Starting job|Next on the pod/, {
     timeout: 20_000,
   })
-  await expect(listed.nth(2)).toContainText('In line for the pod, after 2 others')
+  await expect(listed.nth(2)).toContainText('In line on the pod, after 2 others', {
+    timeout: 20_000,
+  })
   await card.getByRole('button', { name: 'Stop orla' }).click()
-  await expect(listed.nth(2)).toContainText('You stopped it.')
+  await expect(listed.nth(2)).toContainText('You stopped it.', { timeout: 20_000 })
   await expect(card.getByRole('button', { name: 'Stop orla' })).toHaveCount(0)
 })

@@ -122,7 +122,7 @@ function progressText(training: Training, ahead?: number): string {
     case 'sending':
       return 'Being sent to the pod'
     case 'queued':
-      return `Next on the pod · ${n(steps)} steps`
+      return `${(ahead ?? 0) > 1 ? `In line on the pod, after ${ahead} others` : 'Next on the pod'} · ${n(steps)} steps`
     case 'training':
       // before the first step, AI Toolkit's word for what it is doing says more
       return step || !info ? `Step ${n(step)} of ${n(steps)}` : info

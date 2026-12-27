@@ -445,7 +445,7 @@ fn training_line(training: &Training) -> String {
         TrainingState::Asked => "waits for the user's approval, on its card".to_owned(),
         TrainingState::Waiting => format!("waits for its turn, or for a pod: {steps} steps"),
         TrainingState::Sending => "is being sent to the pod".to_owned(),
-        TrainingState::Queued => format!("is next on the pod: {steps} steps"),
+        TrainingState::Queued => format!("waits its turn on the pod: {steps} steps"),
         TrainingState::Training => format!("is trained now: step {step} of {steps} ({info})"),
         TrainingState::Done => format!("is done: {steps} steps"),
         TrainingState::Failed => format!("failed: {why}"),

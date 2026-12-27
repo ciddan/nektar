@@ -115,12 +115,13 @@ const REMOTE_KEYS: [&str; 5] = ["url", "name", "models", "context", "pictures"];
 /// The remote API's key file, beside the config file.
 const REMOTE_KEY_FILE: &str = "remote-api-key";
 const RUNPOD_TABLE: &str = "runpod";
-const RUNPOD_KEYS: [&str; 7] = [
+const RUNPOD_KEYS: [&str; 8] = [
     "template",
     "gpus",
     "disk_gb",
     "cap_usd",
     "idle_minutes",
+    "at_once",
     "in_chats",
     "lora_folder",
 ];
@@ -849,6 +850,9 @@ pub struct RunPodSettings {
     pub cap_usd: u32,
     /// a pod with nothing to train ends after this many minutes
     pub idle_minutes: u32,
+    /// how many trainings a pod is given at once: the one that runs, and those next in AI Toolkit's
+    /// queue; the others wait in nektar's
+    pub at_once: u32,
     /// the chat's model may ask to train LoRAs
     pub in_chats: bool,
     /// the folder in ComfyUI's LoRAs where trained ones go to begin with; none: right in it
@@ -872,6 +876,14 @@ pub const RUNPOD_IDLE: Bounded = Bounded {
     max: 240,
 };
 
+/// What a pod has at once goes on being trained while nektar is off. The volume disk of 20 GB holds
+/// what some 18 trainings make.
+pub const RUNPOD_AT_ONCE: Bounded = Bounded {
+    default: 10,
+    min: 1,
+    max: 100,
+};
+
 impl Default for RunPodSettings {
     fn default() -> Self {
         Self {
@@ -880,6 +892,7 @@ impl Default for RunPodSettings {
             disk_gb: RUNPOD_DISK.default,
             cap_usd: RUNPOD_CAP.default,
             idle_minutes: RUNPOD_IDLE.default,
+            at_once: RUNPOD_AT_ONCE.default,
             in_chats: true,
             lora_folder: None,
         }
@@ -897,6 +910,7 @@ impl RunPodSettings {
                 fields.number("disk_gb")?,
                 fields.number("cap_usd")?,
                 fields.number("idle_minutes")?,
+                fields.number("at_once")?,
             ],
             fields.flag("in_chats", true)?,
             fields.text("lora_folder")?,
@@ -907,7 +921,7 @@ impl RunPodSettings {
     fn checked(
         template: Option<String>,
         gpus: Vec<String>,
-        [disk_gb, cap_usd, idle_minutes]: [Option<u32>; 3],
+        [disk_gb, cap_usd, idle_minutes, at_once]: [Option<u32>; 4],
         in_chats: bool,
         lora_folder: Option<String>,
     ) -> Result<Self, String> {
@@ -918,6 +932,7 @@ impl RunPodSettings {
             disk_gb: disk_gb.unwrap_or(defaults.disk_gb),
             cap_usd: cap_usd.unwrap_or(defaults.cap_usd),
             idle_minutes: idle_minutes.unwrap_or(defaults.idle_minutes),
+            at_once: at_once.unwrap_or(defaults.at_once),
             in_chats,
             lora_folder,
         };
@@ -951,6 +966,7 @@ impl RunPodSettings {
             ("The disk, in GB,", self.disk_gb, RUNPOD_DISK),
             ("The cap, in dollars,", self.cap_usd, RUNPOD_CAP),
             ("The idle minutes", self.idle_minutes, RUNPOD_IDLE),
+            ("The trainings at once", self.at_once, RUNPOD_AT_ONCE),
         ] {
             if !(bounds.min..=bounds.max).contains(&value) {
                 return Err(format!(
@@ -973,6 +989,7 @@ pub fn read_runpod(path: &Path) -> Result<RunPodSettings, String> {
                 fields.number("disk_gb")?,
                 fields.number("cap_usd")?,
                 fields.number("idle_minutes")?,
+                fields.number("at_once")?,
             ],
             fields.flag("in_chats", true)?,
             fields.text("lora_folder")?,
@@ -1001,6 +1018,7 @@ pub fn write_runpod(path: &Path, settings: &RunPodSettings) -> Result<(), String
             ("disk_gb", number(settings.disk_gb, RUNPOD_DISK)),
             ("cap_usd", number(settings.cap_usd, RUNPOD_CAP)),
             ("idle_minutes", number(settings.idle_minutes, RUNPOD_IDLE)),
+            ("at_once", number(settings.at_once, RUNPOD_AT_ONCE)),
             ("in_chats", (!settings.in_chats).then(|| value(false))),
             ("lora_folder", settings.lora_folder.as_deref().map(value)),
         ],

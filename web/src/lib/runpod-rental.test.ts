@@ -127,6 +127,8 @@ test('a training that waits says how many go before it on the pod there is', () 
   expect(aheadOf(all[0], all, rental([pod({ state: 'ending' })]))).toBeUndefined()
   expect(trainingText(all[0], 3)).toBe('In line for the pod, after 3 others · 1,000 steps')
   expect(trainingText(all[0], 1)).toBe('In line for the pod, after 1 other · 1,000 steps')
+  expect(trainingText(all[3], 1)).toBe('Next on the pod · 1,000 steps')
+  expect(trainingText(all[3], 2)).toBe('In line on the pod, after 2 others · 1,000 steps')
   expect(trainingText(all[0], 0)).toBe('In line for the pod · 1,000 steps')
 })
 

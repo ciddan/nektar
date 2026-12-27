@@ -1130,6 +1130,11 @@ cap_usd: number,
  */
 idle_minutes: number, 
 /**
+ * how many trainings a pod is given at once: the one that runs, and those next in AI Toolkit's
+ * queue; the others wait in nektar's
+ */
+at_once: number, 
+/**
  * the chat's model may ask to train LoRAs
  */
 in_chats: boolean, 

@@ -112,7 +112,7 @@ test('a chat asks to train a LoRA, the user approves it, and is told how to conn
   await expect(card.getByTestId('rental')).toContainText('of at most $45.00')
   await note.getByRole('button', { name: 'Go to it' }).click()
 
-  // two more join it without asking: the first is sent, and the second waits for its turn here
+  // two more join it without asking: each has its place in line
   flm.trainCalls = [
     {
       jobs: [{ dataset: '/work/in/nova.zip' }, { dataset: '/work/in/orla.zip' }],
@@ -127,7 +127,9 @@ test('a chat asks to train a LoRA, the user approves it, and is told how to conn
     'Added to the pod you approved, without asking: they fit under',
   )
   const second = joined.getByRole('list', { name: 'Trainings' }).getByRole('listitem').last()
-  await expect(second).toContainText('orla In line for the pod, after 2 others · 1,000 steps')
+  await expect(second).toContainText('orla In line on the pod, after 2 others · 1,000 steps', {
+    timeout: 25_000,
+  })
 
   await card.getByRole('button', { name: 'End', exact: true }).click()
   await card.getByRole('button', { name: 'End the pod' }).click()

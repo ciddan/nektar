@@ -36,6 +36,8 @@ gpus = ["NVIDIA RTX PRO 6000 Blackwell Server Edition"]  # RunPod's ids, the fir
 disk_gb = 80                       # the pod's own disk, for the models: some 36 GB for Krea 2 Raw
 cap_usd = 50                       # what a pod may cost before Nektar asks
 idle_minutes = 10                  # a pod with nothing to train ends after this long
+at_once = 10                       # how many trainings a pod is given at once; the others wait
+                                   # in Nektar. 20 GB of volume disk hold what some 18 make
 in_chats = true                    # a chat's model may ask to train
 lora_folder = "krea 2/characters"  # where in ComfyUI's LoRAs trained ones go, unless you say
                                    # otherwise; absent: right in its LoRAs folder
@@ -65,8 +67,10 @@ One approval is for one pod. What is asked for later, in any chat, joins the pod
 asking again, unless it would then likely cost more than you approved: then its card asks for a
 higher cap. The cap can be raised on the card and in Settings at any time while the pod is there.
 
-AI Toolkit has two trainings at a time: the one that runs, and the next. The others are **in line** in
-Nektar, and aren't on AI Toolkit's page yet. Each is sent when one before it is over.
+AI Toolkit has up to 10 trainings at a time: the one that runs, and those next in its queue, which it
+goes on with while Nektar is off. More than that are **in line** in Nektar, and aren't on AI Toolkit's
+page yet: each is sent when one before it is over. "Trainings on a pod at once" in Settings changes how
+many, for the pod there is too.
 
 The call answers at once, and the chat goes on. Notes come in it later, and mark it unread:
 
