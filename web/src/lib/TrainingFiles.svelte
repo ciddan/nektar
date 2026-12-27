@@ -87,7 +87,7 @@
   <div class="made" role="group" aria-label="What {name} made">
     <div class="made__steps">
       {#each all as one (one.key)}
-        <section class="made__step" class:is-kept={keep.has(one.key)} aria-label={nameOf(one)}>
+        <section class="made__step" class:is-only={!!only} class:is-kept={keep.has(one.key)} aria-label={nameOf(one)}>
           <div class="made__head">
             {#if one.step && !only}
               <label
@@ -229,6 +229,17 @@
     padding: 6px;
     border: 1px solid var(--line);
     border-radius: 8px;
+  }
+  /* the only one: its pictures side by side */
+  .made__step.is-only {
+    display: grid;
+    flex: 1 1 0;
+    min-width: 0;
+    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+    max-width: 640px;
+  }
+  .made__step.is-only > .made__head {
+    grid-column: 1 / -1;
   }
   .made__step.is-kept {
     border-color: var(--accent);

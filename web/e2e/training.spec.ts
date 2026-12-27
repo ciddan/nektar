@@ -281,6 +281,10 @@ test('a note at a checkpoint shows its samples, and nothing to choose from', asy
   await expect(note.getByRole('checkbox')).toHaveCount(0)
   await expect(note.getByRole('button', { name: /Delete/ })).toHaveCount(0)
   await expect(note.getByRole('button', { name: 'Save to ComfyUI…' })).toBeVisible()
+  // on a phone too, all of them without scrolling sideways
+  await page.setViewportSize({ width: 390, height: 844 })
+  const over = (el: Element) => el.parentElement!.scrollWidth - el.parentElement!.clientWidth
+  await expect.poll(() => shown.evaluate(over)).toBe(0)
 })
 
 test("a training the user doesn't want isn't trained", async ({
