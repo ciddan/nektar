@@ -1210,6 +1210,10 @@ at_once: number,
  */
 in_chats: boolean, 
 /**
+ * a chat is told of each checkpoint of the trainings it asked for, and its model answers
+ */
+checkpoint_notes: boolean, 
+/**
  * the folder in ComfyUI's LoRAs where trained ones go to begin with; none: right in it
  */
 lora_folder: string | null, limits: RunPodLimits, };

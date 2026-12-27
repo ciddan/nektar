@@ -58,17 +58,11 @@ pub(in crate::turns::tools) async fn training_samples(
     call: &Call,
     reply: &mut Reply,
     coding: &mut Coding,
-    looking: bool,
     (sees, views): (bool, &mut usize),
 ) -> (String, Vec<String>, Vec<Viewed>) {
     let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
     let mut step = TrainingStep::new(TrainingAction::Samples, super::named(&args, "name"));
-    let got = if looking {
-        Err(super::NOT_ASKED.to_owned())
-    } else {
-        get(app, &args, reply, &mut step).await
-    };
-    let answered = match got {
+    let answered = match get(app, &args, reply, &mut step).await {
         Ok(got) => {
             let most = coding.sandboxed.limits.views;
             let mut answer = got.answer;

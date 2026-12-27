@@ -258,6 +258,31 @@ test.describe('a training that is soon done', () => {
   })
 })
 
+test('a note at a checkpoint shows its samples, and nothing to choose from', async ({
+  page,
+  appWithRunPod: app,
+  flm,
+}) => {
+  test.setTimeout(90_000)
+  await readyToTrain(app)
+  flm.trainCalls = [{ jobs: [{ dataset: '/work/in/mira.zip' }] }]
+  await page.goto(app)
+  await attachSet(page, 'mira')
+  await send(page, 'Train this one, please.')
+  const card = page.getByRole('article', { name: 'Training mira' })
+  await card.getByRole('button', { name: 'Rent and train' }).click()
+
+  const note = page.getByRole('note').filter({ hasText: 'mira is at step' }).first()
+  await expect(note).toBeVisible({ timeout: 70_000 })
+  const shown = note.getByRole('region')
+  await expect(shown).toHaveCount(1)
+  await expect(shown).toContainText(/Step (250|500|750)/)
+  await expect(shown.getByRole('button').first().locator('img')).toHaveJSProperty('complete', true)
+  await expect(note.getByRole('checkbox')).toHaveCount(0)
+  await expect(note.getByRole('button', { name: /Delete/ })).toHaveCount(0)
+  await expect(note.getByRole('button', { name: 'Save to ComfyUI…' })).toBeVisible()
+})
+
 test("a training the user doesn't want isn't trained", async ({
   page,
   appWithRunPod: app,

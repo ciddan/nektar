@@ -1,6 +1,7 @@
 <script lang="ts">
   // A note from Nektar in the chat, not a message of the user's: news of LoRAs being trained. That
-  // the pod is up, with how to connect to it; that a training is over, with what it made;
+  // the pod is up, with how to connect to it; that a training is at a checkpoint, or
+  // over, with what it made;
   // that the pod is about to reach its cap, with a button to raise it; that it is stopped with files
   // on it, with what can be done; or that it is over.
   import type { Msg } from './convs.svelte'
@@ -56,7 +57,7 @@
   {/if}
   {#if note.what === 'cap' && rental?.open && rental.id === note.rental}<RaiseCap {rental} />{/if}
   {#if note.what === 'stuck' && rental?.stuck && rental.id === note.rental}<PodChoice {rental} />{/if}
-  {#if note.training}<TrainingFiles id={note.training} name={trained} />{/if}
+  {#if note.training}<TrainingFiles id={note.training} name={trained} only={note.checkpoint} />{/if}
 </div>
 
 <style>

@@ -11,7 +11,16 @@
   import { type Checkpoint, checkpoints, promptOf, toDelete, totalSize } from './training-files'
   import { byteSize } from './util'
 
-  let { id, name }: { id: string; name: string } = $props()
+  let {
+    id,
+    name,
+    only,
+  }: {
+    id: string
+    name: string
+    /** the one checkpoint to show, with nothing to choose from */
+    only?: { run: number; step: number }
+  } = $props()
 
   let made = $state<TrainingFiles | null>(null)
   let kept = $state<string[]>([])
@@ -27,10 +36,11 @@
 
   /** changes as files come and go */
   const bytes = $derived(runpod.trainings.find((t) => t.id === id)?.bytes)
-  const all = $derived(checkpoints(made?.files ?? []))
+  const every = $derived(checkpoints(made?.files ?? []))
+  const all = $derived(only ? every.filter((c) => c.run === only.run && c.step === only.step) : every)
   const hasLora = (c: Checkpoint): c is Checkpoint & { lora: TrainingFile } => !!c.lora
   const loras = $derived(all.filter(hasLora))
-  const runs = $derived(new Set(all.map((c) => c.run)).size)
+  const runs = $derived(new Set(every.map((c) => c.run)).size)
   const optimizer = $derived(made?.files.find((file) => file.kind === 'optimizer'))
   const keep = $derived(new Set(kept.filter((key) => all.some((c) => c.key === key))))
   const others = $derived(toDelete(made?.files ?? [], keep))
@@ -79,7 +89,7 @@
       {#each all as one (one.key)}
         <section class="made__step" class:is-kept={keep.has(one.key)} aria-label={nameOf(one)}>
           <div class="made__head">
-            {#if one.step}
+            {#if one.step && !only}
               <label
                 ><input type="checkbox" bind:group={kept} value={one.key} aria-label="Keep {nameOf(one)}" /><b
                   >{nameOf(one)}</b
@@ -113,7 +123,7 @@
         </section>
       {/each}
     </div>
-    {#if optimizer}
+    {#if optimizer && !only}
       <p class="sub">
         The optimizer's state:
         <a class="made__save" href="{path(optimizer)}?save=true" download={optimizer.name}
@@ -159,7 +169,7 @@
             {chosen.length && chosen.every((c) => c.lora.comfy) ? 'Change the preview…' : 'Save to ComfyUI…'}
           </button>
         {/if}
-        {#if others.length}
+        {#if others.length && !only}
           <button class="sbtn" disabled={busy} onclick={() => (confirming = true)}>
             {#if !keep.size}
               Delete all…

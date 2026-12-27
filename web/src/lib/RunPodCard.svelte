@@ -223,6 +223,15 @@
       />
       <span>Let a chat's model ask to train LoRAs</span>
     </label>
+    <label class="row">
+      <Switch
+        on={settings.checkpoint_notes}
+        label={settings.checkpoint_notes ? 'Turn off news of checkpoints' : 'Turn on news of checkpoints'}
+        disabled={locked}
+        onchange={(on) => saveRunPod({ checkpoint_notes: on })}
+      />
+      <span>Tell the chat at each checkpoint, with its samples; its model answers</span>
+    </label>
     <p class="sub" style="margin:0">
       From sets it made or you attached, with running code on. Nothing is rented until you approve it in the chat.
     </p>

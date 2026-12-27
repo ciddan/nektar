@@ -67,7 +67,8 @@ pub(crate) fn prompt_number(name: &str) -> Option<u32> {
     stem.rsplit_once('_')?.1.parse().ok()
 }
 
-fn prompts(config: &Value) -> Vec<String> {
+/// The prompts of a training's samples, by its config.
+pub(crate) fn prompts(config: &Value) -> Vec<String> {
     let sample = &config["config"]["process"][0]["sample"];
     let list = |key: &str| sample[key].as_array().filter(|list| !list.is_empty());
     let all = list("samples").or_else(|| list("prompts"));

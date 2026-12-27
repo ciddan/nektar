@@ -12,7 +12,7 @@
 //!   it lacks, and the GPUs with their prices. Each on its own: a key that may not read one of
 //!   them still gets the others.
 //! - `POST /runpod/settings {"template", "gpus", "disk_gb", "cap_usd", "idle_minutes", "at_once",
-//!   "in_chats", "lora_folder", "key"}`: saves them. A `key` left out keeps the one there is; null or `""` takes it away.
+//!   "in_chats", "checkpoint_notes", "lora_folder", "limits", "key"}`: saves them. A `key` left out keeps the one there is; null or `""` takes it away.
 //! - `GET /runpod/pods`: the latest approval, its pods and what they cost; null without one
 //! - `POST /runpod/pods {"gpus": [{"id", "price"}], "cap_usd"}`: the user approves
 //!   renting one of these GPUs, tried in order, each at no more than that price an hour, for no

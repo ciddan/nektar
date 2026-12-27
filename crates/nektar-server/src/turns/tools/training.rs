@@ -46,6 +46,9 @@ pub(super) struct Offer {
     pub(super) settings: TurnSettings,
     /// the answer is one to a note of Nektar's, which no one asked for: it only looks
     pub(super) looking: bool,
+    /// the training the note is of when it tells of a checkpoint: the user may have asked before to
+    /// have it stopped there
+    pub(super) may_stop: Option<String>,
     /// there is a ComfyUI to save LoRAs in
     pub(super) comfy: bool,
 }
@@ -157,6 +160,9 @@ pub(super) async fn training_call(
     };
     let mut step = TrainingStep::new(action, named(&args, "name"));
     let answer = match step.action {
+        TrainingAction::Stop if offer.looking => {
+            stop_at_checkpoint(app, &args, offer, &mut step).await
+        }
         _ if offer.looking && step.action != TrainingAction::Status => Err(NOT_ASKED.to_owned()),
         TrainingAction::Train => train(app, &args, reply, (coding, loaded), offer, &mut step).await,
         TrainingAction::Status | TrainingAction::Samples => status(app, step.name.as_deref()).await,
@@ -505,6 +511,33 @@ async fn pod_text(app: &Arc<App>, rental: &Rental) -> Result<String, String> {
         text.push_str(&format!(" {connect}."));
     }
     Ok(text)
+}
+
+/// The training a note tells a checkpoint of, by the note's fields.
+pub(super) fn at_checkpoint(note: &Map<String, Value>) -> Option<String> {
+    let of_one = note.get("what").is_some_and(|what| what == "checkpoint");
+    let training = note.get("training").filter(|_| of_one)?;
+    training.as_str().map(str::to_owned)
+}
+
+/// Stops the training whose checkpoint a note told of, in the answer to that note, and no other.
+async fn stop_at_checkpoint(
+    app: &Arc<App>,
+    args: &Value,
+    offer: &Offer,
+    step: &mut TrainingStep,
+) -> Result<String, String> {
+    let all = app.store.run(|store| store.trainings(200)).await;
+    let all = all.map_err(|error| error.to_string())?;
+    let named = step.name.as_deref().map(|name| find(&all, name));
+    let its_own = match named.transpose()? {
+        Some(training) => offer.may_stop.as_ref() == Some(&training.id),
+        None => false,
+    };
+    if args["pod"] == true || !its_own {
+        return Err(NOT_ASKED.to_owned());
+    }
+    stop(app, args, step).await
 }
 
 async fn stop(app: &Arc<App>, args: &Value, step: &mut TrainingStep) -> Result<String, String> {

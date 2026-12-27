@@ -286,9 +286,9 @@ impl Tools {
         }
     }
 
-    /// Lets the answer ask to train LoRAs, when Settings has what renting a pod takes, and the
+    /// Lets the answer to the message `answered` ask to train LoRAs, when Settings has what renting a pod takes, and the
     /// sandbox to take their sets from.
-    pub(super) fn offer_training(&mut self, app: &App) {
+    pub(super) fn offer_training(&mut self, app: &App, answered: &serde_json::Map<String, Value>) {
         if self.coding.is_none() {
             return;
         }
@@ -297,6 +297,7 @@ impl Tools {
             limits: offered.limits,
             settings: self.images.settings.clone(),
             looking: self.images.looking,
+            may_stop: training::at_checkpoint(answered),
             comfy: app.comfy_address().is_some(),
         });
     }
@@ -818,12 +819,11 @@ impl Tools {
     /// Gets the sample pictures of a training a call names: in the reply, in the sandbox, and for
     /// the model to see after the round. A workflow may be handed them too.
     async fn training_samples(&mut self, app: &Arc<App>, call: &Call, reply: &mut Reply) -> String {
-        let (Some(offer), Some(coding)) = (&self.training, &mut self.coding) else {
+        let Some(coding) = &mut self.coding else {
             return format!("There is no tool named {}.", call.name);
         };
         let seeing = (self.sees, &mut self.views);
-        let got =
-            training::samples::training_samples(app, call, reply, coding, offer.looking, seeing);
+        let got = training::samples::training_samples(app, call, reply, coding, seeing);
         let (answer, hashes, viewed) = got.await;
         self.samples.extend(viewed);
         for hash in hashes {

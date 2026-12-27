@@ -70,7 +70,7 @@ pub use self::training_asks::{Approve, Ask, AskNews, NOT_APPROVED, TrainingNote}
 pub use self::training_files::{FileKind, Files, TrainingFile};
 #[cfg(test)]
 pub use self::trainings::TrainingPace;
-pub use self::trainings::{NewTraining, STOPPED, Training, TrainingState};
+pub use self::trainings::{NewTraining, STOPPED, Training, TrainingState, checkpoint_key};
 
 #[derive(Debug)]
 pub enum Error {

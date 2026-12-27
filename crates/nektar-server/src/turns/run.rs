@@ -427,7 +427,7 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
     let known: Vec<Message> = branch.iter().chain(going_on).cloned().collect();
     let mut tools = Tools::new(app, web, skills, chosen_now, sandboxed, picturing, &known).await;
     tools.offer_documents(app).await;
-    tools.offer_training(app);
+    tools.offer_training(app, &branch[end - 1].body);
 
     let from = sent_from(branch);
     let tool_system = tools.system().join("\n\n");

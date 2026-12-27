@@ -1,10 +1,13 @@
 //! What the chats that asked for trainings are told of them: that the pod is up, with AI Toolkit's
-//! address and password for the model to print; that a training is over, and what it made is here;
+//! address and password for the model to print; that one has come to a checkpoint
+//! ([`checkpoint`]); that a training is over, and what it made is here;
 //! that the pod is about to reach its cap, has files only the user can have fetched, or is over.
 //!
 //! The watcher calls [`tell`] after each look. It goes by what the store has, and keeps each note
 //! there under a key of its own, so nothing is told twice, or missed when the server stops. The
 //! notes are put in their chats by `turns/notes.rs`.
+
+mod checkpoint;
 
 use std::sync::Arc;
 
@@ -31,6 +34,11 @@ pub async fn tell(app: &Arc<App>) -> Result<(), Error> {
     }
     if let Some(rental) = &rental {
         tell_up(app, rental).await?;
+        // one whose pod is stopped or ends doesn't go on
+        let live = rental.live().filter(|_| rental.closed.is_none());
+        if live.is_some_and(|pod| pod.state == PodState::Ready) {
+            checkpoint::tell(app, now).await?;
+        }
         tell_cap(app, rental).await?;
         tell_stuck(app, rental).await?;
         tell_closed(app, rental).await?;
@@ -94,11 +102,16 @@ async fn tell_up(app: &Arc<App>, rental: &Rental) -> Result<(), Error> {
     } else {
         ""
     };
+    let notes = if super::settings(&app.config).checkpoint_notes {
+        "at each checkpoint, and when one is over"
+    } else {
+        "when one is over"
+    };
     let text = format!(
         "the pod to train on is up, a {} at ${:.2} an hour.{again} AI Toolkit's page there:\n\n\
          {address}\n\nIts password:\n\n{}\n\nGive the user both now, each in a code block of its \
          own, copied exactly, so that they can connect. The training goes on by itself, and a \
-         note comes when one is over: don't wait for it, and don't ask for it again.",
+         note comes {notes}: don't wait for it, and don't ask for it again.",
         pod.gpu, pod.price, pod.password
     );
     let shown = json!({

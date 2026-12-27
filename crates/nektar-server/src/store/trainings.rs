@@ -137,6 +137,14 @@ const COLUMNS: &str = "id, name, state, model, pictures, excluded, steps, step, 
 /// How long the note that a training is done waits for its files, in ms.
 const NOTE_WAITS: i64 = 5 * 60_000;
 
+/// How long the note of a checkpoint waits for sample pictures that don't come.
+const SAMPLES_WAIT: i64 = 2 * 60_000;
+
+/// The key of the note of a checkpoint.
+pub fn checkpoint_key(training: &Training, step: u32) -> String {
+    format!("step:{}:{}:{step}", training.id, training.run)
+}
+
 impl Store {
     /// Puts trainings at the end of the queue, all or none, and answers their names. `ask`: the
     /// call in a chat they were asked for with. `state`: waiting, or asked when the user has yet
@@ -231,6 +239,51 @@ impl Store {
             ),
             params![NOT_APPROVED, now - NOTE_WAITS],
         )
+    }
+
+    /// The latest checkpoint of each training that goes on and that a chat asked for, where the chat
+    /// has no note of it: with its samples, unless those take longer than usual to come. The last
+    /// one isn't among them, as the training is done then.
+    pub fn checkpoints_to_tell(&self, now: i64) -> Result<Vec<(Training, u32)>> {
+        let on = self.trainings_where(
+            "ask IS NOT NULL AND state = 'training' AND NOT stop
+             AND ask IN (SELECT id FROM training_asks
+                 WHERE conversation IN (SELECT id FROM conversations))
+             ORDER BY created, rowid",
+            [],
+        )?;
+        let db = self.connect()?;
+        let mut latest = db.prepare(
+            "SELECT step, fetched FROM training_files
+             WHERE training = ?1 AND run = ?2 AND kind = 'lora' AND deleted IS NULL
+             ORDER BY step DESC LIMIT 1",
+        )?;
+        let mut told = db.prepare("SELECT 1 FROM training_notes WHERE key = ?1")?;
+        let mut sampled = db.prepare(
+            "SELECT COUNT(*) FROM training_files
+             WHERE training = ?1 AND run = ?2 AND step = ?3 AND kind = 'sample'",
+        )?;
+        let mut to_tell = Vec::new();
+        for training in on {
+            let found = latest.query_row(params![training.id, training.run], |row| {
+                Ok((row.get::<_, u32>(0)?, row.get::<_, i64>(1)?))
+            });
+            let Some((step, fetched)) = found.optional()? else {
+                continue;
+            };
+            if step >= training.steps || told.exists([checkpoint_key(&training, step)])? {
+                continue;
+            }
+            let config = self.training_config(&training.id)?;
+            let prompts = crate::training::files::prompts(&config).len();
+            let samples: i64 =
+                sampled.query_row(params![training.id, training.run, step], |row| row.get(0))?;
+            if usize::try_from(samples).is_ok_and(|n| n >= prompts) || fetched <= now - SAMPLES_WAIT
+            {
+                to_tell.push((training, step));
+            }
+        }
+        Ok(to_tell)
     }
 
     /// The end of a failed training's log.

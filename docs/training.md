@@ -39,6 +39,7 @@ idle_minutes = 10                  # a pod with nothing to train ends after this
 at_once = 10                       # how many trainings a pod is given at once; the others wait
                                    # in Nektar. 20 GB of volume disk hold what some 18 make
 in_chats = true                    # a chat's model may ask to train
+checkpoint_notes = true            # a chat is told of each checkpoint, and its model answers
 lora_folder = "krea 2/characters"  # where in ComfyUI's LoRAs trained ones go, unless you say
                                    # otherwise; absent: right in its LoRAs folder
 ```
@@ -83,6 +84,13 @@ The call answers at once, and the chat goes on. Notes come in it later, and mark
   a slow one's place has another password, and a note of its own. The password is then in the chat
   and what you export of it, and the API the chat's model is behind has read it. It is for that pod
   alone.
+- **A training is at a checkpoint**, once Nektar has fetched it and its sample pictures, which the
+  note shows. The model says so, and goes no further by itself. Tell it beforehand what you want,
+  as "stop it when the likeness is there" or "look at the samples at each checkpoint", and it can
+  look at them and stop that training there; or say so when you see them. What was made by then is
+  kept, but a stopped training can't go on. When several checkpoints came since the last look, only
+  the latest is told of, and the last one comes with the note that the training is done. Each note
+  is an answer of the model's: "Tell the chat at each checkpoint" in Settings turns them off.
 - **A training is done**, with [what it made](#what-a-training-made), was stopped, or failed. When it failed the model is given the end of its
   log, and says what went wrong. It starts nothing by itself.
 - **The pod is about to reach its cap** before all is trained: when that is first seen, and again two

@@ -119,7 +119,7 @@ const REMOTE_KEYS: [&str; 5] = ["url", "name", "models", "context", "pictures"];
 /// The remote API's key file, beside the config file.
 const REMOTE_KEY_FILE: &str = "remote-api-key";
 const RUNPOD_TABLE: &str = "runpod";
-const RUNPOD_KEYS: [&str; 8] = [
+const RUNPOD_KEYS: [&str; 9] = [
     "template",
     "gpus",
     "disk_gb",
@@ -127,6 +127,7 @@ const RUNPOD_KEYS: [&str; 8] = [
     "idle_minutes",
     "at_once",
     "in_chats",
+    "checkpoint_notes",
     "lora_folder",
 ];
 /// RunPod's key file, beside the config file.
@@ -859,6 +860,8 @@ pub struct RunPodSettings {
     pub at_once: u32,
     /// the chat's model may ask to train LoRAs
     pub in_chats: bool,
+    /// a chat is told of each checkpoint of the trainings it asked for, and its model answers
+    pub checkpoint_notes: bool,
     /// the folder in ComfyUI's LoRAs where trained ones go to begin with; none: right in it
     pub lora_folder: Option<String>,
     pub limits: RunPodLimits,
@@ -899,6 +902,7 @@ impl Default for RunPodSettings {
             idle_minutes: RUNPOD_IDLE.default,
             at_once: RUNPOD_AT_ONCE.default,
             in_chats: true,
+            checkpoint_notes: true,
             lora_folder: None,
             limits: RunPodLimits::default(),
         }
@@ -919,6 +923,7 @@ impl RunPodSettings {
                 fields.number("at_once")?,
             ],
             fields.flag("in_chats", true)?,
+            fields.flag("checkpoint_notes", true)?,
             fields.text("lora_folder")?,
             match json.get("limits") {
                 None => RunPodLimits::default(),
@@ -936,6 +941,7 @@ impl RunPodSettings {
         gpus: Vec<String>,
         [disk_gb, cap_usd, idle_minutes, at_once]: [Option<u32>; 4],
         in_chats: bool,
+        checkpoint_notes: bool,
         lora_folder: Option<String>,
         limits: RunPodLimits,
     ) -> Result<Self, String> {
@@ -948,6 +954,7 @@ impl RunPodSettings {
             idle_minutes: idle_minutes.unwrap_or(defaults.idle_minutes),
             at_once: at_once.unwrap_or(defaults.at_once),
             in_chats,
+            checkpoint_notes,
             lora_folder,
             limits,
         };
@@ -1008,6 +1015,7 @@ pub fn read_runpod(path: &Path) -> Result<RunPodSettings, String> {
                 fields.number("at_once")?,
             ],
             fields.flag("in_chats", true)?,
+            fields.flag("checkpoint_notes", true)?,
             fields.text("lora_folder")?,
             RunPodLimits::read(|key| fields.number(key))?,
         )
@@ -1033,6 +1041,10 @@ pub fn write_runpod(path: &Path, settings: &RunPodSettings) -> Result<(), String
         ("idle_minutes", number(settings.idle_minutes, RUNPOD_IDLE)),
         ("at_once", number(settings.at_once, RUNPOD_AT_ONCE)),
         ("in_chats", (!settings.in_chats).then(|| value(false))),
+        (
+            "checkpoint_notes",
+            (!settings.checkpoint_notes).then(|| value(false)),
+        ),
         ("lora_folder", settings.lora_folder.as_deref().map(value)),
     ];
     let limits = settings.limits.all().into_iter();
