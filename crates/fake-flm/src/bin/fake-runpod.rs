@@ -27,6 +27,9 @@ async fn main() {
         eprintln!("fake-runpod: could not listen on {port}: {error}");
         std::process::exit(1);
     });
+    // both are there at once, and a training takes ten looks
+    runpod.downloaded(26_300_000_000, true);
+    runpod.train(true);
     println!("fake runpod on {}", runpod.url());
     let _ = tokio::signal::ctrl_c().await;
 }

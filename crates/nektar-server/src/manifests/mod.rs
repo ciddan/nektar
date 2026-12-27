@@ -21,6 +21,8 @@ pub(crate) mod npm;
 mod python;
 mod yaml;
 
+pub use self::yaml::read as read_yaml;
+
 use std::path::{Component, Path, PathBuf};
 
 use crate::fetch::{Installer, Registries};

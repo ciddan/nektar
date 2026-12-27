@@ -8,8 +8,8 @@
 //! documents the user keeps for the model to read), document_export.rs (a type's documents
 //! as a zip file, and back), bin.rs (deleted chats, until they go for good), aliases.rs
 //! (the shortcuts typed after / in the message box), apps.rs (other apps, their keys, and
-//! the skills offered to them), rentals.rs (GPUs rented to train on, and their pods) and
-//! disk.rs (what each chat keeps, for Settings' "Disk use").
+//! the skills offered to them), rentals.rs (GPUs rented to train on, and their pods),
+//! trainings.rs (what is trained on them, in turn) and disk.rs (what each chat keeps, for Settings' "Disk use").
 
 mod aliases;
 mod apps;
@@ -31,6 +31,7 @@ mod schema;
 mod skill_export;
 mod skill_import;
 mod skills;
+mod trainings;
 
 use std::io;
 use std::path::PathBuf;
@@ -63,6 +64,7 @@ pub use self::proposals::{NewProposal, Proposal, changed_paths};
 pub use self::queue::{Queued, Steered, Steering};
 pub use self::rentals::{Approved, NewRental, POD_PREFIX, Pod, PodState, Rental};
 pub use self::skills::{Skill, SkillFile};
+pub use self::trainings::{NewTraining, STOPPED, Training, TrainingState};
 
 #[derive(Debug)]
 pub enum Error {

@@ -1,6 +1,8 @@
 // RunPod, set up in Settings: its key, the pod template, and the GPUs to rent. Against the
 // stand-in RunPod, never the real one.
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { strToU8, zipSync } from 'fflate'
 import { FAKE_RUNPOD_KEY, FAKE_RUNPOD_TEMPLATE } from './backend'
 import { expect, test } from './fixtures'
 
@@ -97,10 +99,64 @@ test('a rented pod is shown with what it costs, and ended', async ({
   await page.reload()
   const rental = card.getByTestId('rental')
   await expect(rental).toContainText('of at most $20.00 · $2.69 an hour · US-NC-1 · nektar-')
+  // AI Toolkit's own page there, with the password Nektar chose
+  await expect(rental.getByRole('link', { name: 'AI Toolkit' })).toHaveAttribute(
+    'href',
+    /\/proxy\/fakepod1$/,
+  )
+  await expect(rental.locator('code')).toHaveText(/^[0-9a-f]{32,}$/)
   await rental.getByRole('button', { name: 'End', exact: true }).click()
   await expect(rental).toContainText('not fetched yet is lost')
   await rental.getByRole('button', { name: 'Cancel' }).click()
   await rental.getByRole('button', { name: 'End', exact: true }).click()
   await rental.getByRole('button', { name: 'End the pod' }).click()
   await expect(rental).toHaveText('The last pod cost about $0.00. You ended it.')
+})
+
+test('trainings are shown in their turn, and one can be stopped', async ({
+  page,
+  appWithRunPod: app,
+}) => {
+  test.setTimeout(40_000)
+  const post = async (path: string, body: string | Uint8Array<ArrayBuffer>, type: string) => {
+    const headers = { 'X-Nektar-UI': '1', 'Content-Type': type }
+    const response = await fetch(app + path, { method: 'POST', headers, body })
+    expect(response.status, path).toBe(200)
+    return response.json()
+  }
+  const postJson = (path: string, body: unknown) =>
+    post(path, JSON.stringify(body), 'application/json')
+  await postJson('/runpod/settings', { template: FAKE_RUNPOD_TEMPLATE, key: FAKE_RUNPOD_KEY })
+
+  const template = join(import.meta.dirname, '../../crates/nektar-server/tests/ostris_config.yml')
+  const config = readFileSync(template, 'utf8').replaceAll(/<\w+>/g, 'mira')
+  const set = zipSync({
+    'ostris_config.yml': strToU8(config),
+    'images/mira-01.jpg': new Uint8Array([0xff, 0xd8, 0xff, 0xe0]),
+    'images/mira-01.txt': strToU8('mira at sea'),
+  })
+  const { hash } = await post('/store/files', new Uint8Array(set), 'application/zip')
+  const names = ['mira', 'nova', 'orla']
+  const trainings = names.map((name) => ({ file: hash, name }))
+  await postJson('/trainings', { trainings, overrides: { 'train.steps': 1000 } })
+
+  await page.goto(app + '#settings/runpod')
+  const card = page.locator('#runpod')
+  const listed = card.getByRole('list', { name: 'Trainings' }).getByRole('listitem')
+  await expect(listed).toHaveCount(3)
+  await expect(listed.nth(0)).toContainText('mira Waiting for a pod · 1,000 steps')
+
+  await postJson('/runpod/pods', {
+    cap_usd: 20,
+    gpus: [{ id: 'NVIDIA RTX PRO 6000 Blackwell Server Edition', price: 2.69 }],
+  })
+  await page.reload()
+  // the server looks at a pod every ten seconds
+  await expect(listed.nth(0)).toContainText(/Step \d+ of 1,000|Starting job|Next on the pod/, {
+    timeout: 20_000,
+  })
+  await expect(listed.nth(2)).toContainText('Waiting for a pod')
+  await card.getByRole('button', { name: 'Stop orla' }).click()
+  await expect(listed.nth(2)).toContainText('You stopped it.')
+  await expect(card.getByRole('button', { name: 'Stop orla' })).toHaveCount(0)
 })

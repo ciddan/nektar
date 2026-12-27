@@ -415,7 +415,7 @@ fn asked_words(text: &str) -> Vec<String> {
 }
 
 /// How alike two words are, 0 to 1, by the pairs of letters they share.
-fn alike(a: &str, b: &str) -> f64 {
+pub(crate) fn alike(a: &str, b: &str) -> f64 {
     let pairs = |word: &str| -> Vec<(char, char)> {
         let chars: Vec<char> = word.chars().collect();
         chars.windows(2).map(|w| (w[0], w[1])).collect()

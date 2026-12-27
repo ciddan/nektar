@@ -139,7 +139,7 @@ impl Store {
                     "The zip's files are compressed or encrypted. Nektar reads the zip files it \
                      exports, which aren't."
                 }
-                ReadError::Damaged => "The zip file is damaged.",
+                ReadError::Damaged | ReadError::TooLarge => "The zip file is damaged.",
             })
         })?;
         let manifest = manifest(&entries)?;

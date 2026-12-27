@@ -1022,6 +1022,7 @@ async fn every_page_only_route_is_closed_to_others() {
         "/runpod",
         "/runpod/account",
         "/runpod/pods",
+        "/trainings",
         "/llama/serve",
         "/llama/models",
         "/llama/files",
@@ -1051,6 +1052,8 @@ async fn every_page_only_route_is_closed_to_others() {
         "/runpod/settings",
         "/runpod/pods",
         "/runpod/pods/x/end",
+        "/trainings",
+        "/trainings/x/stop",
         "/llama/serve/settings",
         "/llama/serve/restart",
         "/llama/models/add",
@@ -10649,7 +10652,11 @@ async fn a_pod_is_rented_when_approved_and_ends_when_told() {
     assert!(pods[0].name.starts_with("nektar-"));
     let password = made["env"]["AI_TOOLKIT_AUTH"].as_str().unwrap();
     assert!(password.len() >= 32);
-    assert!(!ready.to_string().contains(password), "not for the page");
+    // for the user to open AI Toolkit's own page with
+    let toolkit = &ready["pods"][0]["toolkit"];
+    assert_eq!(toolkit["password"], password);
+    let address = toolkit["address"].as_str().unwrap();
+    assert!(address.ends_with(&format!("/proxy/{}", pods[0].id)));
 
     // one at a time
     let again = call(&nektar, "POST", "/runpod/pods", Some(approval()), &CHANGE).await;
@@ -10659,6 +10666,7 @@ async fn a_pod_is_rented_when_approved_and_ends_when_told() {
     let over = when_over(&nektar).await;
     assert_eq!(over["why"], "You ended it.");
     assert_eq!(state_of(&over), "gone");
+    assert_eq!(over["pods"][0]["toolkit"], Value::Null);
     assert!(runpod.pods().is_empty());
     // and then RunPod is left alone
     a_few_looks().await;
@@ -10679,7 +10687,6 @@ async fn an_approval_that_makes_no_sense_rents_nothing() {
         ("gpus", json!([{"id": "a", "price": 0}])),
         ("cap_usd", json!(0)),
         ("cap_usd", json!(5000)),
-        ("model", json!("someone/else")),
     ] {
         let mut approval = approval();
         approval[field] = bad;
@@ -10770,10 +10777,9 @@ async fn slow_pods_are_thrown_away_and_three_are_tried_under_one_approval() {
 #[tokio::test]
 async fn a_pod_for_a_base_model_is_ready_once_the_model_is_there() {
     let (nektar, runpod) = nektar_to_rent().await;
-    let mut approval = approval();
-    approval["model"] = json!("krea/Krea-2-Raw");
     runpod.downloaded(12_000_000_000, false);
-    rent(&nektar, approval).await;
+    train(&nektar, &["mira"]).await;
+    rent(&nektar, approval()).await;
     let seen = rental_when(&nektar, "downloading", |r| {
         r["pods"][0]["download"]["done_bytes"] == 12_000_000_000_u64
     })
@@ -10827,6 +10833,7 @@ async fn an_idle_pod_ends_after_the_minutes_in_settings() {
     let (nektar, runpod) = nektar_to_rent().await;
     rent(&nektar, approval()).await;
     when_ready(&nektar).await;
+    a_few_looks().await;
     nektar.server.pass_time(9 * MINUTE);
     a_few_looks().await;
     assert_eq!(runpod.pods().len(), 1);
@@ -10847,10 +10854,10 @@ async fn a_pod_is_leased_a_while_at_a_time_and_ends_at_its_cap() {
     rent(&nektar, approval).await;
     when_ready(&nektar).await;
     let first = runpod.pods()[0].stop_at.clone();
-    nektar.server.pass_time(50 * MINUTE);
+    nektar.server.pass_time(10 * MINUTE);
     a_few_looks().await;
-    assert_eq!(runpod.pods()[0].stop_at, first, "two hours are left of it");
-    nektar.server.pass_time(15 * MINUTE);
+    assert_eq!(runpod.pods()[0].stop_at, first, "not for a few minutes");
+    nektar.server.pass_time(55 * MINUTE);
     let moved = loop {
         let stop_at = runpod.pods()[0].stop_at.clone();
         if stop_at != first {
@@ -10931,6 +10938,329 @@ async fn the_key_that_can_end_a_pod_is_kept_while_there_is_one() {
     when_over(&nektar).await;
     assert!(runpod.pods().is_empty());
     assert_eq!(change(Value::Null).await, 200);
+}
+
+/// A zip as the user's skill makes it, of a training named `name`, with `files` besides.
+fn training_zip(name: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
+    const JPEG: &[u8] = b"\xFF\xD8\xFF\xE0 a picture";
+    let mut config = include_str!("ostris_config.yml")
+        .replace("<run_name>", name)
+        .replace("<trigger>", "mira");
+    for n in 1..=4 {
+        config = config.replace(&format!("<prompt_{n}>"), "a portrait of mira");
+    }
+    let mut all: Vec<(&str, &[u8])> = vec![
+        ("ostris_config.yml", config.as_bytes()),
+        ("excluded/blurred.jpg", JPEG),
+        ("images/mira-01.jpg", JPEG),
+        ("images/mira-01.txt", b"mira at sea"),
+        ("images/mira-02.jpg", JPEG),
+        ("images/mira-02.txt", b"mira in a red coat"),
+    ];
+    all.extend(files);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("set.zip");
+    let mut listed = Vec::new();
+    for (name, bytes) in all {
+        let file = dir.path().join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, bytes).unwrap();
+        listed.push(name.to_owned());
+    }
+    // as Python makes it, which is what the skill's code does: deflated
+    let script = "import sys, zipfile\n\
+                  with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:\n    \
+                  for name in sys.argv[2:]: z.write(name)";
+    let made = std::process::Command::new("python3")
+        .args(["-I", "-c", script])
+        .arg(&path)
+        .args(&listed)
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(made.success());
+    fs::read(path).unwrap()
+}
+
+async fn ask_to_train(nektar: &Nektar, asked: Value) -> Reply {
+    call(nektar, "POST", "/trainings", Some(asked), &CHANGE).await
+}
+
+/// Puts a training of each name in the queue.
+async fn train(nektar: &Nektar, names: &[&str]) {
+    let mut asked = Vec::new();
+    for name in names {
+        let zip = upload_file(nektar, "application/zip", &training_zip(name, &[])).await;
+        asked.push(json!({"file": zip}));
+    }
+    let asked = json!({"trainings": asked, "overrides": {"train.steps": 1000}});
+    let reply = ask_to_train(nektar, asked).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+}
+
+/// The training `name`, once `done` says so of it.
+async fn training_when(
+    nektar: &Nektar,
+    name: &str,
+    what: &str,
+    done: impl Fn(&Value) -> bool,
+) -> Value {
+    let mut last = Value::Null;
+    for _ in 0..500 {
+        let all = call(nektar, "GET", "/trainings", None, &PAGE).await.json();
+        let all = all.as_array().unwrap();
+        last = all.iter().find(|t| t["name"] == name).unwrap().clone();
+        if done(&last) {
+            return last;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{name} not {what}: {last}");
+}
+
+async fn training_is(nektar: &Nektar, name: &str, state: &str) -> Value {
+    training_when(nektar, name, state, |t| t["state"] == state).await
+}
+
+async fn stop_training(nektar: &Nektar, training: &Value) {
+    let path = format!("/trainings/{}/stop", training["id"].as_str().unwrap());
+    let reply = call(nektar, "POST", &path, Some(json!({})), &CHANGE).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+}
+
+#[tokio::test]
+async fn trainings_wait_for_a_pod_and_are_trained_one_after_another() {
+    let (nektar, runpod) = nektar_to_rent().await;
+    runpod.downloaded(26_300_000_000, true);
+    train(&nektar, &["mira", "nova", "orla"]).await;
+    a_few_looks().await;
+    assert_eq!(runpod.requests(), Vec::<String>::new(), "they rent nothing");
+    let waiting = training_is(&nektar, "mira", "waiting").await;
+    assert_eq!(waiting["pictures"], 2);
+    assert_eq!(waiting["excluded"], 1);
+    assert_eq!(waiting["steps"], 1000);
+
+    rent(&nektar, approval()).await;
+    training_is(&nektar, "mira", "training").await;
+    training_is(&nektar, "nova", "queued").await;
+    training_is(&nektar, "orla", "waiting").await;
+    let pod = runpod.pods().remove(0);
+    assert_eq!(pod.training_folder, "/workspace/output");
+    assert_eq!(pod.jobs.len(), 2, "one more than the one that runs");
+    let sent = ["mira-01.jpg", "mira-01.txt", "mira-02.jpg", "mira-02.txt"];
+    let mut there = pod.datasets["mira"].clone();
+    there.sort();
+    assert_eq!(there, sent, "and nothing of excluded/");
+    let config = &pod.jobs[0].config["config"];
+    assert_eq!(config["name"], "mira");
+    let process = &config["process"][0];
+    assert_eq!(process["train"]["steps"], 1000);
+    let folder = &process["datasets"][0]["folder_path"];
+    assert_eq!(folder, "/app/ai-toolkit/datasets/mira");
+
+    runpod.set_job("mira", |job| {
+        job.step = 430;
+        job.info = "Training".to_owned();
+    });
+    let seen = training_when(&nektar, "mira", "at 430", |t| t["step"] == 430).await;
+    assert_eq!(seen["info"], "Training");
+    runpod.set_job("mira", |job| job.status = "completed".to_owned());
+    let done = training_is(&nektar, "mira", "done").await;
+    assert_eq!(done["step"], 1000);
+    training_is(&nektar, "nova", "training").await;
+    training_is(&nektar, "orla", "queued").await;
+
+    // the rest by themselves, and one more of a name there is already
+    train(&nektar, &["Mira"]).await;
+    runpod.train(true);
+    training_is(&nektar, "Mira_2", "done").await;
+    training_is(&nektar, "orla", "done").await;
+    // and the pod isn't kept for nothing
+    when_ready(&nektar).await;
+    a_few_looks().await;
+    nektar.server.pass_time(10 * MINUTE);
+    assert_eq!(when_over(&nektar).await["why"], "It had nothing to train.");
+}
+
+#[tokio::test]
+async fn trainings_with_anything_wrong_are_all_refused_with_what_it_is() {
+    let (nektar, runpod) = nektar_to_rent().await;
+    let good = upload_file(&nektar, "application/zip", &training_zip("mira", &[])).await;
+    let bare = training_zip("nova", &[("images/nova-03.png", b"\x89PNG\r\n\x1a\n..")]);
+    let bare = upload_file(&nektar, "application/zip", &bare).await;
+    let asked = json!({"trainings": [
+        {"file": good, "name": "mira", "overrides": {"train.stesp": 10}},
+        {"file": bare},
+        {"file": "0".repeat(64)},
+    ]});
+    let reply = ask_to_train(&nektar, asked).await;
+    assert_eq!(reply.status, 400);
+    let problems = reply.json()["problems"].clone();
+    let problems: Vec<&str> = problems
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap())
+        .collect();
+    assert_eq!(problems.len(), 3, "{problems:?}");
+    assert!(problems[0].starts_with("mira: ") && problems[0].contains("Did you mean train.steps"));
+    assert_eq!(problems[1], "Training 2: No caption for nova-03.png.");
+    assert_eq!(problems[2], "Training 3: Attachment not found.");
+
+    let none = ask_to_train(&nektar, json!({"trainings": []})).await;
+    assert_eq!(none.status, 400);
+    let text = upload_file(&nektar, "text/plain", b"not a zip").await;
+    let reply = ask_to_train(&nektar, json!({"trainings": [{"file": text}]})).await;
+    assert_eq!(reply.json()["error"], "The zip isn't a zip file.");
+    let all = call(&nektar, "GET", "/trainings", None, &PAGE).await;
+    assert_eq!(all.json(), json!([]));
+    assert!(!nektar.dir.path().join("data/trainings").exists());
+    assert_eq!(runpod.requests(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_training_is_sent_once_however_unsteady_the_pod_or_nektar() {
+    let (nektar, runpod) = nektar_to_rent().await;
+    runpod.downloaded(26_300_000_000, true);
+    train(&nektar, &["mira"]).await;
+    // as AI Toolkit does at first; the two that see whether it is up come before
+    runpod.toolkit_answers([200, 404, 401, 404, 500]);
+    rent(&nektar, approval()).await;
+    training_is(&nektar, "mira", "training").await;
+    let nektar = nektar.restart().await;
+    runpod.set_job("mira", |job| job.step = 10);
+    training_when(&nektar, "mira", "at 10", |t| t["step"] == 10).await;
+    assert_eq!(runpod.pods()[0].jobs.len(), 1);
+    // refused for good, it doesn't keep the pod
+    end_rental(&nektar, &when_ready(&nektar).await).await;
+    when_over(&nektar).await;
+    training_is(&nektar, "mira", "waiting").await;
+}
+
+#[tokio::test]
+async fn a_failed_training_says_why_and_a_pod_where_all_failed_ends() {
+    let (nektar, runpod) = nektar_to_rent().await;
+    train(&nektar, &["mira", "nova"]).await;
+    rent(&nektar, approval()).await;
+    training_is(&nektar, "mira", "training").await;
+    runpod.set_job("mira", |job| {
+        job.status = "error".to_owned();
+        job.info = "Job failed".to_owned();
+        job.log = "huggingface_hub.errors.GatedRepoError: 403".to_owned();
+    });
+    let failed = training_is(&nektar, "mira", "failed").await;
+    let why = failed["why"].as_str().unwrap();
+    assert!(
+        why.contains("krea/Krea-2-Raw. Accept the model's terms"),
+        "{why}"
+    );
+    training_is(&nektar, "nova", "training").await;
+    runpod.set_job("nova", |job| {
+        job.status = "error".to_owned();
+        job.info = "No such optimizer".to_owned();
+    });
+    let failed = training_is(&nektar, "nova", "failed").await;
+    assert_eq!(failed["why"], "No such optimizer");
+    // though the base model never came: that isn't the pod's slowness
+    let over = when_over(&nektar).await;
+    assert_eq!(over["why"], "Every training on it failed.");
+    assert_eq!(over["pods"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_training_is_stopped_wherever_it_is() {
+    let (nektar, runpod) = nektar_to_rent().await;
+    runpod.downloaded(26_300_000_000, true);
+    train(&nektar, &["mira", "nova", "orla"]).await;
+    rent(&nektar, approval()).await;
+    let running = training_is(&nektar, "mira", "training").await;
+    let queued = training_is(&nektar, "nova", "queued").await;
+    let waiting = training_is(&nektar, "orla", "waiting").await;
+    stop_training(&nektar, &waiting).await;
+    training_is(&nektar, "orla", "stopped").await;
+    // one that is queued on the pod is taken away, as it would still get its turn
+    stop_training(&nektar, &queued).await;
+    training_is(&nektar, "nova", "stopped").await;
+    let names = |runpod: &FakeRunPod| -> Vec<String> {
+        let jobs = &runpod.pods()[0].jobs;
+        jobs.iter().map(|job| job.name.clone()).collect()
+    };
+    assert_eq!(names(&runpod), ["mira"]);
+    stop_training(&nektar, &running).await;
+    let stopped = training_is(&nektar, "mira", "stopped").await;
+    assert_eq!(stopped["why"], "You stopped it.");
+    // what it made is still there
+    assert_eq!(names(&runpod), ["mira"]);
+    let reply = call(
+        &nektar,
+        "POST",
+        "/trainings/x/stop",
+        Some(json!({})),
+        &CHANGE,
+    )
+    .await;
+    assert_eq!(reply.status, 404);
+    // the sets of those over go when the server starts, and only theirs
+    train(&nektar, &["pia"]).await;
+    let nektar = nektar.restart().await;
+    let sets = nektar.dir.path().join("data/trainings");
+    assert_eq!(fs::read_dir(sets).unwrap().count(), 1);
+    training_is(&nektar, "pia", "training").await;
+}
+
+#[tokio::test]
+async fn what_a_lost_pod_had_yet_to_train_goes_to_the_next() {
+    let (nektar, runpod) = nektar_to_rent().await;
+    runpod.downloaded(26_300_000_000, true);
+    train(&nektar, &["mira", "nova", "orla"]).await;
+    rent(&nektar, approval()).await;
+    training_is(&nektar, "mira", "training").await;
+    runpod.set_job("mira", |job| job.status = "completed".to_owned());
+    training_is(&nektar, "nova", "training").await;
+    let orla = training_is(&nektar, "orla", "queued").await;
+    stop_training(&nektar, &orla).await;
+    runpod.lose_pods();
+    when_over(&nektar).await;
+    training_is(&nektar, "mira", "done").await;
+    training_is(&nektar, "orla", "stopped").await;
+    let back = training_is(&nektar, "nova", "waiting").await;
+    assert_eq!(back["step"], 0);
+    rent(&nektar, approval()).await;
+    training_is(&nektar, "nova", "training").await;
+}
+
+#[tokio::test]
+async fn a_pod_that_trains_is_kept_until_nothing_comes_of_it() {
+    let (nektar, runpod) = nektar_to_rent().await;
+    runpod.downloaded(26_300_000_000, true);
+    train(&nektar, &["mira", "nova"]).await;
+    rent(&nektar, approval()).await;
+    when_ready(&nektar).await;
+    training_is(&nektar, "mira", "training").await;
+    let first = runpod.pods()[0].stop_at.clone();
+    for step in [100, 200, 300] {
+        nektar.server.pass_time(20 * MINUTE);
+        runpod.set_job("mira", |job| job.step = step);
+        training_when(&nektar, "mira", "further", |t| t["step"] == step).await;
+    }
+    // 12 s a step: 700 and nova's 1000 take 5.7 hours, and two more; the cap comes before
+    a_few_looks().await;
+    assert_eq!(runpod.pods().len(), 1, "it isn't idle");
+    let stop_at = runpod.pods()[0].stop_at.clone();
+    // the ISO times of one day or the next, in minutes
+    let minutes = |at: &str| {
+        let part = |from: usize| at[from..from + 2].parse::<i64>().unwrap();
+        part(11) * 60 + part(14)
+    };
+    let further = (minutes(&stop_at) - minutes(&first)).rem_euclid(24 * 60);
+    // 7 hours 26 minutes for $20, of which three were leased
+    assert!((260..=270).contains(&further), "{further} minutes");
+
+    nektar.server.pass_time(30 * MINUTE);
+    let failed = training_is(&nektar, "mira", "failed").await;
+    assert_eq!(failed["why"], "Nothing came of it for 30 minutes.");
+    // the one after it wasn't to blame
+    training_is(&nektar, "nova", "training").await;
 }
 
 // ------------------------------------------------------------------ turns run by the server

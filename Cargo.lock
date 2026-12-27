@@ -2742,6 +2742,7 @@ dependencies = [
  "clap",
  "encoding_rs",
  "fake-flm",
+ "flate2",
  "futures-util",
  "hex",
  "httpdate",

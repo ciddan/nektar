@@ -84,13 +84,17 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   [Speech](speech.md).
 - `/remote` and `/remote/settings` are the Remote API card's, for the page only: the settings,
   whether there is a key (never the key), and whether the API answers.
-- `/runpod`, `/runpod/account`, `/runpod/settings` and `/runpod/pods` are the RunPod card's, for the page only: the
-  settings and whether there is a key (never the key), and, asked of RunPod each time, the balance,
-  the template with what it lacks, the GPUs to rent, and pods named as Nektar's that it doesn't
-  know. `GET /runpod/pods` is the latest rental, null without one; `POST /runpod/pods` with `gpus`
-  (`[{"id", "price"}]`), `cap_usd` and `model` approves one, which costs money, and is a 409 while
-  another is open; `POST /runpod/pods/{id}/end` ends it and its pod. See
-  [Training LoRAs on RunPod](training.md).
+- `/runpod`, `/runpod/account`, `/runpod/settings` and `/runpod/pods` are the RunPod card's, for
+  the page only: the settings and whether there is a key (never the key), and, asked of RunPod each
+  time, the balance, the template with what it lacks, the GPUs to rent, and pods named as Nektar's
+  that it doesn't know. `GET /runpod/pods` is the latest rental, null without one, with the address
+  and password of AI Toolkit on its pod; `POST /runpod/pods` with `gpus` (`[{"id", "price"}]`) and
+  `cap_usd` approves one, which costs money, and is a 409 while another is open; `POST
+  /runpod/pods/{id}/end` ends it and its pod. See [Training LoRAs on RunPod](training.md).
+- `/trainings` is what is trained there, for the page only too. `GET` answers the latest 50, the
+  newest first. `POST` with `trainings` (`[{"file", "name", "overrides"}]`, `file` being a stored
+  zip's hash) and `overrides` for all of them puts them in the queue, all or none: a 400 has all
+  that is wrong in `problems`. It rents nothing. `POST /trainings/{id}/stop` stops one.
 - `GET /store/attachments/{hash}/download?name=...` is a stored file for the browser to save under
   that name, a picture too, sent as it is read from the disk. `GET
   /store/conversations/{id}/export?as=markdown|json` is a conversation's shown branch as one

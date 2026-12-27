@@ -1132,7 +1132,16 @@ export type RunPodDownload = { done_bytes: number, total_bytes: number,
 bytes_per_second: number | null, };
 
 /**
- * A rented pod, for the page. Never AI Toolkit's password.
+ * AI Toolkit's own page on a pod, for the user to open.
+ */
+export type RunPodToolkit = { address: string, 
+/**
+ * that Nektar chose, for this pod alone
+ */
+password: string, };
+
+/**
+ * A rented pod, for the page.
  */
 export type RunPodPod = { 
 /**
@@ -1154,7 +1163,11 @@ why: string | null,
 /**
  * the base model on its way there
  */
-download: RunPodDownload | null, };
+download: RunPodDownload | null, 
+/**
+ * while RunPod has the pod; it takes a moment to answer
+ */
+toolkit: RunPodToolkit | null, };
 
 /**
  * An approval to rent, and what came of it, for the page.
@@ -1180,6 +1193,29 @@ trouble: string | null,
  * the first one first: more than one when some were too slow
  */
 pods: Array<RunPodPod>, };
+
+export type TrainingState = "waiting" | "sending" | "queued" | "training" | "done" | "failed" | "stopped";
+
+/**
+ * A training, for the page.
+ */
+export type Training = { id: string, name: string, state: TrainingState, step: number, steps: number, pictures: number, 
+/**
+ * the pictures the set leaves out
+ */
+excluded: number, 
+/**
+ * what AI Toolkit says it is doing
+ */
+info: string, 
+/**
+ * told to stop, and not stopped yet
+ */
+stopping: boolean, created: number, started: number | null, ended: number | null, 
+/**
+ * why it failed or was stopped
+ */
+why: string | null, };
 
 /**
  * Where telemetry goes, and how much of it waits: `[telemetry]`, read at start.

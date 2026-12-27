@@ -10,9 +10,10 @@
 //!   there to do it, and never past the time the approval's money is spent.
 //! - A pod to end is terminated again and again until RunPod no longer has it.
 //!
-//! A new pod must have AI Toolkit up, and the base model downloaded where there is one to train
-//! on, within minutes ([`judge`]): RunPod's machines are now and then very slow. One that isn't
-//! ready is given up and another rented under the same approval, [`MOST_PODS`] at most.
+//! What is trained on a pod is in train.rs. It is given its first training as soon as AI Toolkit
+//! answers, and must have that one's base model downloaded within minutes ([`judge`]): RunPod's
+//! machines are now and then very slow. One that isn't ready is given up and another rented under
+//! the same approval, [`MOST_PODS`] at most.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -22,7 +23,9 @@ use parking_lot::Mutex;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
-use super::client::{Failed, Gpu, NewPod, RunPod, Stock, Toolkit};
+use super::client::{Failed, Gpu, NewPod, RunPod, Stock};
+use super::toolkit::{Answers, Toolkit};
+use super::train::{Look, STUCK, Trainer};
 use crate::store::{Approved, Error, POD_PREFIX, Pod, PodState, Rental};
 use crate::{App, random_hex, serve_settings};
 
@@ -34,9 +37,16 @@ const JUDGED_AFTER: i64 = 5 * MINUTE;
 const READY_WITHIN: i64 = 10 * MINUTE;
 /// The pods asked for under one approval, at most, but for those RunPod refused.
 pub const MOST_PODS: usize = 3;
-/// How far ahead a pod's lease goes, and how little may be left of it before it is moved on.
+/// How far ahead a pod's lease goes while it can't be told when it will be done; then, how long
+/// after that. It is moved on once it can be by [`LEASE_STEP`].
 const LEASE: i64 = 180 * MINUTE;
-const LEASE_LEFT: i64 = 120 * MINUTE;
+const LEASE_AFTER: i64 = 120 * MINUTE;
+const LEASE_STEP: i64 = 15 * MINUTE;
+/// How many looks in a row AI Toolkit must miss, over [`STUCK`], to be given up: one after a
+/// night's sleep isn't enough.
+const MISSES: u32 = 20;
+/// The steps a training's speed is measured over, at least.
+const PACE_STEPS: u32 = 5;
 /// A pod ends this long before its money is spent, to have the time to.
 const WRAP_UP: i64 = 5 * MINUTE;
 /// How long a pod whose create request had no answer is looked for.
@@ -50,8 +60,8 @@ const SPEED_AFTER: i64 = 20_000;
 const PRICE_SLACK: f64 = 0.005;
 
 /// A base model a pod has to download, by its Hugging Face repository.
-pub struct BaseModel {
-    pub repo: &'static str,
+struct BaseModel {
+    repo: &'static str,
     /// its one file, and that file's size
     file: &'static str,
     bytes: u64,
@@ -63,7 +73,7 @@ const BASE_MODELS: [BaseModel; 1] = [BaseModel {
     bytes: 26_300_000_000,
 }];
 
-pub fn base_model(repo: &str) -> Option<&'static BaseModel> {
+fn base_model(repo: &str) -> Option<&'static BaseModel> {
     BASE_MODELS.iter().find(|model| model.repo == repo)
 }
 
@@ -94,6 +104,11 @@ pub struct Pods {
 pub struct Seen {
     /// the pod the rest is of
     pod: String,
+    /// since when this server has watched it
+    since: i64,
+    /// the looks AI Toolkit has missed in a row, and since when
+    missed: Option<(u32, i64)>,
+    pace: Pace,
     /// AI Toolkit answered there
     toolkit: bool,
     pub download: Option<Download>,
@@ -127,16 +142,58 @@ impl Pods {
         seen.trouble = why;
     }
 
-    fn look_at(&self, pod: &str) {
+    fn look_at(&self, pod: &str, now: i64) {
         let mut seen = self.seen.lock();
         if seen.pod != pod {
             *seen = Seen {
                 pod: pod.to_owned(),
+                since: now,
                 trouble: seen.trouble.take(),
                 ..Seen::default()
             };
         }
     }
+}
+
+/// How long a step takes, of the trainings on a pod: its samples and checkpoints counted in.
+#[derive(Clone, Debug, Default)]
+struct Pace {
+    /// the training measured now, and when it was at which step
+    of: Option<(String, i64, u32)>,
+    /// ms
+    per_step: Option<f64>,
+}
+
+impl Pace {
+    fn look(&mut self, running: Option<(String, u32)>, now: i64) {
+        let Some((id, step)) = running else { return };
+        match &self.of {
+            Some((of, at, from)) if *of == id && step >= *from => {
+                if step - from >= PACE_STEPS {
+                    self.per_step = Some(as_f64(now - at) / f64::from(step - from));
+                }
+            }
+            // the last one's pace is the best guess of this one's
+            _ => self.of = Some((id, now, step)),
+        }
+    }
+
+    /// How long `steps` take, in ms.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a float cast to an integer saturates, and a time past the end is far enough"
+    )]
+    fn takes(&self, steps: u32) -> Option<i64> {
+        self.per_step.map(|ms| (ms * f64::from(steps)) as i64)
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "milliseconds far below what a double counts exactly"
+)]
+fn as_f64(ms: i64) -> f64 {
+    ms as f64
 }
 
 /// A base model on its way to a pod.
@@ -184,25 +241,23 @@ enum Verdict {
     Slow,
 }
 
-/// What to make of a pod asked for `elapsed` ms ago. At five minutes it stays only when it is
-/// ready, or will be by ten at the speed it downloads; at ten it goes.
+/// What to make of a pod asked for `elapsed` ms ago, where AI Toolkit is up and `download` is the
+/// base model it needs. At five minutes it stays only when it has it, or will by ten at the speed
+/// it downloads; at ten it goes.
 #[expect(
     clippy::cast_precision_loss,
     reason = "bytes and milliseconds far below what a double counts exactly"
 )]
-fn judge(elapsed: i64, toolkit: bool, download: Option<&Download>) -> Verdict {
-    if toolkit && download.is_none_or(|d| d.whole) {
+fn judge(elapsed: i64, download: Option<&Download>) -> Verdict {
+    let Some(download) = download.filter(|d| !d.whole) else {
         return Verdict::Ready;
-    }
+    };
     if elapsed >= READY_WITHIN {
         return Verdict::Slow;
     }
     if elapsed < JUDGED_AFTER {
         return Verdict::Wait;
     }
-    let Some(download) = download.filter(|_| toolkit) else {
-        return Verdict::Slow;
-    };
     // not measured yet, as when Nektar has just started: a little longer
     let Some(speed) = download.speed() else {
         return Verdict::Wait;
@@ -218,6 +273,9 @@ fn judge(elapsed: i64, toolkit: bool, download: Option<&Download>) -> Verdict {
 
 /// Tends the pods until the task is ended, with the server. With none, it asks RunPod nothing.
 pub fn watch(app: &Arc<App>) -> JoinHandle<()> {
+    if let Err(error) = crate::training::clear_sets(&app.store, &app.config.data_dir) {
+        tracing::warn!("old training sets: {error}");
+    }
     let app = app.clone();
     tokio::spawn(async move {
         loop {
@@ -274,7 +332,7 @@ async fn tend(app: &Arc<App>) -> Result<bool, Error> {
     };
     let done = match (live.into_iter().next(), open) {
         (Some(pod), rental) => {
-            app.pods.look_at(&pod.name);
+            app.pods.look_at(&pod.name, step.now);
             step.pod(pod, rental).await?
         }
         (None, Some(rental)) => step.rent(rental).await?,
@@ -283,6 +341,8 @@ async fn tend(app: &Arc<App>) -> Result<bool, Error> {
     app.pods.trouble(done.err());
     Ok(true)
 }
+
+const ALL_FAILED: &str = "Every training on it failed.";
 
 /// What a step came to: done, or what stands in the way until the next.
 type Done = Result<Result<(), String>, Error>;
@@ -420,75 +480,163 @@ impl Step<'_> {
         Ok(Ok(()))
     }
 
+    /// Sees how far the pod's trainings are, and gives it the next.
+    async fn look(&self, pod: &Pod, toolkit: &Toolkit) -> Result<Result<Look, Failed>, Error> {
+        let trainer = Trainer {
+            app: self.app,
+            toolkit,
+            pod,
+            now: self.now,
+            watched_since: self.app.pods.seen(Some(&pod.name)).since,
+        };
+        let look = trainer.look().await?;
+        let mut seen = self.app.pods.seen.lock();
+        match &look {
+            Ok(look) => {
+                seen.missed = None;
+                seen.pace.look(look.running.clone(), self.now);
+            }
+            Err(_) => {
+                let (misses, since) = seen.missed.unwrap_or((0, self.now));
+                seen.missed = Some((misses + 1, since));
+            }
+        }
+        Ok(look)
+    }
+
+    fn toolkit(&self, pod: &Pod, id: &str) -> Result<Toolkit, String> {
+        let address = super::toolkit_address(&self.app.config, id);
+        Toolkit::new(address, pod.password.clone())
+    }
+
     async fn starting(&self, pod: &Pod, id: &str, rental: &Rental) -> Done {
-        let answers = self.app.pods.seen(Some(&pod.name)).toolkit;
-        if !answers {
-            let address = super::toolkit_address(&self.app.config, id);
-            match self.runpod.toolkit(&address, &pod.password).await {
-                Toolkit::NotYet => {}
-                Toolkit::Up => self.app.pods.seen.lock().toolkit = true,
-                Toolkit::Open => {
+        let elapsed = self.now - pod.created;
+        let toolkit = match self.toolkit(pod, id) {
+            Ok(toolkit) => toolkit,
+            Err(why) => return Ok(Err(why)),
+        };
+        if !self.app.pods.seen(Some(&pod.name)).toolkit {
+            match toolkit.answers().await {
+                Answers::NotYet if elapsed >= JUDGED_AFTER => {
+                    return self.give_up(pod, "AI Toolkit wasn't up in time.").await;
+                }
+                Answers::NotYet => return Ok(Ok(())),
+                Answers::Yes => self.app.pods.seen.lock().toolkit = true,
+                Answers::Anyone => {
                     let why = "AI Toolkit let Nektar in without the password, as it would anyone. \
                                Its image is too old, or the template overrides it.";
                     return self.end(rental, why.to_owned()).await;
                 }
             }
         }
-        let model = rental.approved.model.as_deref().and_then(base_model);
-        if let Some(model) = model {
-            let written = self.runpod.run(id, &model.measure()).await;
-            let mut seen = self.app.pods.seen.lock();
-            let download = seen.download.get_or_insert_with(|| Download {
-                total: model.bytes,
-                ..Download::default()
-            });
-            if let Some(written) = written {
-                let mut lines = written.lines();
-                let done = lines.next().and_then(|n| n.trim().parse().ok());
-                let whole = written.lines().any(|line| line.trim() == "whole");
-                download.look(self.now, done.unwrap_or_default(), whole);
+        let look = match self.look(pod, &toolkit).await? {
+            Ok(look) => look,
+            Err(_) if elapsed >= READY_WITHIN => {
+                return self.give_up(pod, "AI Toolkit stopped answering.").await;
             }
+            Err(failed) => return Ok(Err(failed.why)),
+        };
+        if look.all_failed {
+            return self.end(rental, ALL_FAILED.to_owned()).await;
         }
-        let seen = self.app.pods.seen(Some(&pod.name));
-        match judge(self.now - pod.created, seen.toolkit, seen.download.as_ref()) {
-            Verdict::Wait => Ok(Ok(())),
+        let download = match look.model.as_deref().and_then(base_model) {
+            Some(model) => Some(self.measure(id, model).await),
+            None => None,
+        };
+        match judge(elapsed, download.as_ref()) {
+            Verdict::Wait => {}
             Verdict::Slow => {
-                let why = if seen.toolkit {
-                    "The base model downloaded too slowly."
-                } else {
-                    "AI Toolkit wasn't up in time."
-                };
-                self.give_up(pod, why).await
+                let why = "The base model downloaded too slowly.";
+                return self.give_up(pod, why).await;
             }
             Verdict::Ready => {
-                let (name, now) = (pod.name.clone(), self.now);
+                let name = pod.name.clone();
                 self.app
                     .store
-                    .run(move |store| store.pod_ready(&name, now))
+                    .run(move |store| store.pod_ready(&name))
                     .await?;
-                Ok(Ok(()))
             }
         }
+        Ok(look.trouble.map_or(Ok(()), Err))
+    }
+
+    /// Sees how much of a base model the pod has.
+    async fn measure(&self, id: &str, model: &BaseModel) -> Download {
+        let written = self.runpod.run(id, &model.measure()).await;
+        let mut seen = self.app.pods.seen.lock();
+        let download = seen.download.get_or_insert_with(|| Download {
+            total: model.bytes,
+            ..Download::default()
+        });
+        if let Some(written) = written {
+            let done = written.lines().next().and_then(|n| n.trim().parse().ok());
+            let whole = written.lines().any(|line| line.trim() == "whole");
+            download.look(self.now, done.unwrap_or_default(), whole);
+        }
+        download.clone()
     }
 
     async fn ready(&self, pod: &Pod, id: &str, rental: &Rental) -> Done {
-        let idle = i64::from(rental.approved.idle_minutes) * MINUTE;
-        if pod.idle_since.is_some_and(|since| self.now - since >= idle) {
-            return self
-                .end(rental, "It had nothing to train.".to_owned())
-                .await;
+        let toolkit = match self.toolkit(pod, id) {
+            Ok(toolkit) => toolkit,
+            Err(why) => return Ok(Err(why)),
+        };
+        let (look, trouble) = match self.look(pod, &toolkit).await? {
+            Ok(mut look) => {
+                let trouble = look.trouble.take();
+                (Some(look), trouble)
+            }
+            Err(failed) => (None, Some(failed.why)),
+        };
+        let seen = self.app.pods.seen(Some(&pod.name));
+        let given_up = |(misses, since)| misses >= MISSES && self.now - since >= STUCK;
+        if seen.missed.is_some_and(given_up) {
+            let why = "AI Toolkit stopped answering.";
+            return self.end(rental, why.to_owned()).await;
         }
-        let ahead = (self.now + LEASE).min(rental.cap_reached(pod.price, self.now));
-        if pod.stop_at - self.now >= LEASE_LEFT || ahead <= pod.stop_at + MINUTE {
+        if look.as_ref().is_some_and(|look| look.all_failed) {
+            return self.end(rental, ALL_FAILED.to_owned()).await;
+        }
+        // as it was, while it doesn't answer
+        let idle_since = match &look {
+            Some(look) if look.busy => None,
+            Some(_) => pod.idle_since.or(Some(self.now)),
+            None => pod.idle_since,
+        };
+        let idle = i64::from(rental.approved.idle_minutes) * MINUTE;
+        if idle_since.is_some_and(|since| self.now - since >= idle) {
+            let why = "It had nothing to train.";
+            return self.end(rental, why.to_owned()).await;
+        }
+        if idle_since != pod.idle_since {
+            let name = pod.name.clone();
+            self.app
+                .store
+                .run(move |store| store.pod_idle(&name, idle_since))
+                .await?;
+        }
+        let takes = look.and_then(|look| seen.pace.takes(look.steps_left));
+        let ahead = takes.map_or(LEASE, |takes| takes.saturating_add(LEASE_AFTER));
+        if let Err(why) = self.lease(pod, id, rental, ahead).await? {
+            return Ok(Err(why));
+        }
+        Ok(trouble.map_or(Ok(()), Err))
+    }
+
+    /// Has RunPod stop the pod by itself `ahead` ms from now, but not past the cap.
+    async fn lease(&self, pod: &Pod, id: &str, rental: &Rental, ahead: i64) -> Done {
+        let cap = rental.cap_reached(pod.price, self.now);
+        let stop_at = self.now.saturating_add(ahead).min(cap);
+        if stop_at < pod.stop_at + LEASE_STEP {
             return Ok(Ok(()));
         }
-        if let Err(failed) = self.runpod.lease(id, ahead).await {
+        if let Err(failed) = self.runpod.lease(id, stop_at).await {
             return Ok(Err(failed.why));
         }
         let name = pod.name.clone();
         self.app
             .store
-            .run(move |store| store.pod_leased(&name, ahead))
+            .run(move |store| store.pod_leased(&name, stop_at))
             .await?;
         Ok(Ok(()))
     }
@@ -691,7 +839,7 @@ mod tests {
         use Verdict::{Ready, Slow, Wait};
         let at = |minutes: i64, speed| {
             let now = minutes * MINUTE;
-            judge(now, true, Some(&download(now, speed)))
+            judge(now, Some(&download(now, speed)))
         };
         // 26 GB at 200 MB/s take 130 s
         assert_eq!(at(2, 200), Wait);
@@ -708,12 +856,19 @@ mod tests {
     }
 
     #[test]
-    fn a_pod_without_ai_toolkit_at_five_minutes_goes_whatever_it_downloaded() {
-        let (before, at) = (JUDGED_AFTER - 1, JUDGED_AFTER);
-        assert_eq!(judge(before, false, None), Verdict::Wait);
-        assert_eq!(judge(at, false, None), Verdict::Slow);
-        assert_eq!(judge(at, false, Some(&download(at, 200))), Verdict::Slow);
-        assert_eq!(judge(at, true, None), Verdict::Ready);
+    fn the_pace_of_one_training_is_the_first_guess_of_the_next() {
+        let mut pace = Pace::default();
+        let at = |id: &str, step| Some((id.to_owned(), step));
+        pace.look(at("a", 10), 0);
+        pace.look(at("a", 12), 4000);
+        assert_eq!(pace.takes(100), None, "too few steps to say");
+        pace.look(at("a", 20), 20_000);
+        assert_eq!(pace.takes(100), Some(200_000));
+        pace.look(None, 30_000);
+        pace.look(at("b", 0), 90_000);
+        assert_eq!(pace.takes(100), Some(200_000));
+        pace.look(at("b", 10), 100_000);
+        assert_eq!(pace.takes(100), Some(100_000));
     }
 
     #[test]
@@ -723,11 +878,11 @@ mod tests {
             ..Download::default()
         };
         fresh.look(6 * MINUTE, 20 * GB, false);
-        assert_eq!(judge(6 * MINUTE, true, Some(&fresh)), Verdict::Wait);
-        assert_eq!(judge(READY_WITHIN, true, Some(&fresh)), Verdict::Slow);
+        assert_eq!(judge(6 * MINUTE, Some(&fresh)), Verdict::Wait);
+        assert_eq!(judge(READY_WITHIN, Some(&fresh)), Verdict::Slow);
         // and one that finished while Nektar was off is ready, however late that is seen
         fresh.look(60 * MINUTE, 26 * GB, true);
-        assert_eq!(judge(60 * MINUTE, true, Some(&fresh)), Verdict::Ready);
+        assert_eq!(judge(60 * MINUTE, Some(&fresh)), Verdict::Ready);
     }
 
     #[test]

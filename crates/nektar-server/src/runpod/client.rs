@@ -1,5 +1,4 @@
-//! RunPod's REST API, version 2: what is asked of it and what of its answers is used; and AI
-//! Toolkit on a pod, as far as whether it answers, and only to who has its password.
+//! RunPod's REST API, version 2: what is asked of it and what of its answers is used.
 //!
 //! The key goes in the `Authorization` header and nowhere else, and never into a message. What
 //! an answer says that isn't used here isn't read, a template's variables above all: only their
@@ -55,7 +54,7 @@ impl Failed {
     }
 }
 
-type Answer<T> = Result<T, Failed>;
+pub type Answer<T> = Result<T, Failed>;
 
 /// A pod to be made.
 pub struct NewPod<'a> {
@@ -102,16 +101,6 @@ struct Ran {
     #[serde(default)]
     stdout: String,
     exit_code: Option<i32>,
-}
-
-/// Whether AI Toolkit answers on a pod.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Toolkit {
-    NotYet,
-    /// it does, to who has the password
-    Up,
-    /// it lets anyone in
-    Open,
 }
 
 /// The account's money.
@@ -340,30 +329,6 @@ impl RunPod {
         (ran.exit_code == Some(0)).then_some(ran.stdout)
     }
 
-    /// Whether AI Toolkit answers at `address`, first asked without the password.
-    pub async fn toolkit(&self, address: &str, password: &str) -> Toolkit {
-        let url = format!("{address}/api/settings");
-        let ask = async |password: Option<&str>| {
-            let mut request = self.http.get(&url);
-            if let Some(password) = password {
-                request = request.bearer_auth(password);
-            }
-            let response = request.send_traced().await.ok()?;
-            let status = response.status();
-            // the proxy has pages of its own: AI Toolkit's settings are JSON
-            let json = response.json_body().await.is_some_and(|b| b.is_object());
-            Some((status, json))
-        };
-        match ask(None).await {
-            Some((StatusCode::OK, true)) => Toolkit::Open,
-            Some((StatusCode::UNAUTHORIZED, _)) => match ask(Some(password)).await {
-                Some((StatusCode::OK, true)) => Toolkit::Up,
-                _ => Toolkit::NotYet,
-            },
-            _ => Toolkit::NotYet,
-        }
-    }
-
     fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
         self.http
             .request(method, format!("{}{path}", self.base))
@@ -406,8 +371,8 @@ fn read<T: DeserializeOwned>(body: Vec<u8>) -> Answer<T> {
     })
 }
 
-/// JSON to and from `reqwest`, whose own feature for it isn't built in.
-trait JsonBody {
+/// A JSON body for `reqwest`, whose own feature for it isn't built in.
+pub(super) trait JsonBody {
     fn json_body(self, body: &Value) -> Self;
 }
 
@@ -415,16 +380,6 @@ impl JsonBody for reqwest::RequestBuilder {
     fn json_body(self, body: &Value) -> Self {
         self.header(header::CONTENT_TYPE, "application/json")
             .body(body.to_string())
-    }
-}
-
-trait JsonAnswer {
-    async fn json_body(self) -> Option<Value>;
-}
-
-impl JsonAnswer for reqwest::Response {
-    async fn json_body(self) -> Option<Value> {
-        serde_json::from_slice(&self.bytes().await.ok()?).ok()
     }
 }
 

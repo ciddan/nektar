@@ -24,6 +24,7 @@ use crate::serve_settings::{
 };
 use crate::store::{
     BinnedChat, FileChat, FileCounts, FileFilter, FileOrigin, FilesPage, KeptFile, PodState, Role,
+    TrainingState,
 };
 use crate::supervisor::ServeState;
 use crate::turns::context::{COMPACT_AT, Use};
@@ -35,7 +36,7 @@ use crate::turns::steps::{
 use crate::turns::{End, Kind, Phase, TurnEvent};
 use crate::{
     disk_use, flm_serve, hf, kokoro_serve, llama_serve, pulls, reasoning, remote, runpod, sandbox,
-    telemetry,
+    telemetry, training,
 };
 
 const HEADER: &str = "\
@@ -111,8 +112,11 @@ fn declarations() -> String {
         declaration::<runpod::Account>(config),
         declaration::<PodState>(config),
         declaration::<runpod::PodDownload>(config),
+        declaration::<runpod::ToolkitView>(config),
         declaration::<runpod::PodView>(config),
         declaration::<runpod::RentalView>(config),
+        declaration::<TrainingState>(config),
+        declaration::<training::TrainingView>(config),
         declaration::<TelemetrySettings>(config),
         declaration::<telemetry::Status>(config),
         declaration::<sandbox::Status>(config),

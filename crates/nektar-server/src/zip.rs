@@ -2,6 +2,11 @@
 //! compressed, with a UTF-8 name. Enough for an export, which any unzip tool and file manager
 //! opens, and to import one, without a crate for it. Entries are small (a skill's files are at
 //! most 32 MB together), so there is no zip64.
+//!
+//! A zip other tools made is read too, entry by entry ([`list`]): stored or deflated, and never
+//! more of an entry than the caller allows, whatever the zip says of its size.
+
+use std::io::Read;
 
 /// The CRC-32 a zip keeps of each entry (the IEEE polynomial, reflected), by its table.
 const CRC_TABLE: [u32; 256] = {
@@ -167,16 +172,76 @@ pub enum ReadError {
     Unsupported,
     /// a part outside the file, or bytes that don't match their CRC
     Damaged,
+    /// more entries, or a larger one, than the caller takes
+    TooLarge,
 }
 
-/// The files a zip holds, in the order its directory lists them; folders are left out. Every
-/// offset and size is checked against the bytes there are, as the zip comes from outside.
+/// A file a zip lists, not read yet.
+pub struct Listed<'a> {
+    pub path: String,
+    /// a symbolic link, whose bytes are where it leads
+    pub link: bool,
+    /// its bytes in the zip, deflated or not
+    packed: &'a [u8],
+    deflated: bool,
+    size: u64,
+    crc: u32,
+}
+
+impl<'a> Listed<'a> {
+    /// Its bytes: refused past `most`, which is checked as they are inflated.
+    pub fn read(&self, most: u64) -> Result<Vec<u8>, ReadError> {
+        if self.size > most {
+            return Err(ReadError::TooLarge);
+        }
+        let mut bytes = Vec::new();
+        if self.deflated {
+            // one past what it says, to see that there is no more
+            flate2::read::DeflateDecoder::new(self.packed)
+                .take(self.size + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| ReadError::Damaged)?;
+        } else {
+            bytes.extend_from_slice(self.packed);
+        }
+        if bytes.len() as u64 != self.size || crc32(&bytes) != self.crc {
+            return Err(ReadError::Damaged);
+        }
+        Ok(bytes)
+    }
+
+    /// Its bytes as they are in the zip, of one that isn't compressed.
+    fn stored(self) -> Result<ZipEntry<'a>, ReadError> {
+        if self.deflated {
+            return Err(ReadError::Unsupported);
+        }
+        if crc32(self.packed) != self.crc {
+            return Err(ReadError::Damaged);
+        }
+        Ok(ZipEntry {
+            path: self.path,
+            bytes: self.packed,
+        })
+    }
+}
+
+/// The files of a zip as Nektar writes them, stored, in the order its directory lists them.
 pub fn read_zip(zip: &[u8]) -> Result<Vec<ZipEntry<'_>>, ReadError> {
+    let listed = list(zip, usize::from(u16::MAX))?;
+    listed.into_iter().map(Listed::stored).collect()
+}
+
+/// The files a zip lists, `most` at the most, in its directory's order; folders are left out.
+/// Every offset and size is checked against the bytes there are, as the zip comes from outside.
+pub fn list(zip: &[u8], most: usize) -> Result<Vec<Listed<'_>>, ReadError> {
     let end = directory_end(zip).ok_or(ReadError::NotZip)?;
     let count = read16(zip, end + 10).ok_or(ReadError::Damaged)?;
     let offset = read32(zip, end + 16).ok_or(ReadError::Damaged)?;
     if count == 0xFFFF || offset == 0xFFFF_FFFF {
         return Err(ReadError::Unsupported);
+    }
+    if usize::from(count) > most {
+        return Err(ReadError::TooLarge);
     }
     let mut at = usize::try_from(offset).map_err(|_| ReadError::Damaged)?;
     let mut entries = Vec::new();
@@ -199,7 +264,7 @@ fn directory_end(zip: &[u8]) -> Option<usize> {
 }
 
 /// The entry the directory lists at `at`, unless it is a folder, and where the next is listed.
-fn read_entry(zip: &[u8], at: usize) -> Result<(Option<ZipEntry<'_>>, usize), ReadError> {
+fn read_entry(zip: &[u8], at: usize) -> Result<(Option<Listed<'_>>, usize), ReadError> {
     use ReadError::{Damaged, Unsupported};
     let field16 = |offset| read16(zip, at + offset).map(usize::from).ok_or(Damaged);
     let field32 = |offset| read32(zip, at + offset).ok_or(Damaged);
@@ -216,10 +281,11 @@ fn read_entry(zip: &[u8], at: usize) -> Result<(Option<ZipEntry<'_>>, usize), Re
     if path.ends_with('/') {
         return Ok((None, next));
     }
-    if flags & 1 == 1 || method != 0 || size == 0xFFFF_FFFF {
+    let deflated = method == 8;
+    if flags & 1 == 1 || !(method == 0 || deflated) || size == 0xFFFF_FFFF {
         return Err(Unsupported);
     }
-    if stored != size {
+    if !deflated && stored != size {
         return Err(Damaged);
     }
     let local = usize::try_from(field32(42)?).map_err(|_| Damaged)?;
@@ -229,12 +295,17 @@ fn read_entry(zip: &[u8], at: usize) -> Result<(Option<ZipEntry<'_>>, usize), Re
     let local_name = read16(zip, local + 26).ok_or(Damaged)?;
     let local_extra = read16(zip, local + 28).ok_or(Damaged)?;
     let data = local + 30 + usize::from(local_name) + usize::from(local_extra);
-    let size = usize::try_from(size).map_err(|_| Damaged)?;
-    let bytes = part(zip, data, size).ok_or(Damaged)?;
-    if crc32(bytes) != crc {
-        return Err(Damaged);
-    }
-    Ok((Some(ZipEntry { path, bytes }), next))
+    let stored = usize::try_from(stored).map_err(|_| Damaged)?;
+    let listed = Listed {
+        path,
+        // the file's kind on Unix, which other systems leave out
+        link: field32(38)? >> 16 & 0o170_000 == 0o120_000,
+        packed: part(zip, data, stored).ok_or(Damaged)?,
+        deflated,
+        size: u64::from(size),
+        crc,
+    };
+    Ok((Some(listed), next))
 }
 
 fn part(zip: &[u8], at: usize, len: usize) -> Option<&[u8]> {
@@ -418,6 +489,38 @@ mod tests {
         let mut zip64 = zip;
         zip64[end + 10..end + 12].copy_from_slice(&[0xFF, 0xFF]);
         assert_eq!(read(&zip64).unwrap_err(), ReadError::Unsupported);
+    }
+
+    /// A zip with one deflated entry of `bytes`, that says it holds `size`.
+    fn deflated(path: &str, bytes: &[u8], size: usize) -> Vec<u8> {
+        let mut packed = Vec::new();
+        flate2::read::DeflateEncoder::new(bytes, flate2::Compression::default())
+            .read_to_end(&mut packed)
+            .unwrap();
+        // written as a stored one, then said to be deflated
+        let mut zip = written(&[(path, &packed)]);
+        let entry = zip.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        zip[entry + 10] = 8;
+        zip[entry + 16..entry + 20].copy_from_slice(&crc32(bytes).to_le_bytes());
+        zip[entry + 24..entry + 28].copy_from_slice(&u32::try_from(size).unwrap().to_le_bytes());
+        zip
+    }
+
+    #[test]
+    fn a_deflated_entry_is_read_and_never_past_what_is_allowed() {
+        let words = b"words ".repeat(1000);
+        let zip = deflated("a.txt", &words, words.len());
+        let listed = list(&zip, 10).unwrap();
+        assert_eq!(listed[0].path, "a.txt");
+        assert_eq!(listed[0].read(6000).unwrap(), words);
+        assert_eq!(listed[0].read(5999).unwrap_err(), ReadError::TooLarge);
+        assert_eq!(list(&zip, 0).err(), Some(ReadError::TooLarge));
+        // one that inflates to more than it says, or to less
+        for size in [10, 7000] {
+            let zip = deflated("a.txt", &words, size);
+            let listed = list(&zip, 10).unwrap();
+            assert_eq!(listed[0].read(1 << 20).unwrap_err(), ReadError::Damaged);
+        }
     }
 
     #[test]

@@ -66,6 +66,7 @@ mod store_routes;
 mod supervisor;
 mod system;
 pub mod telemetry;
+mod training;
 mod turns;
 mod upstream;
 mod web;

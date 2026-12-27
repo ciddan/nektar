@@ -18,6 +18,8 @@ export const runpod = $state({
   error: '',
   /** the GPU rented now, or the last one; null when none ever was, or before it is known */
   rental: null as api.RunPodRental | null,
+  /** the latest trainings, the newest first */
+  trainings: [] as api.Training[],
   /** the rental is being told to end */
   ending: false,
 })
@@ -55,11 +57,11 @@ async function checkAccount() {
   runpod.checking = false
 }
 
-/** Asks again for the rental. One that can't be had stays as it was last seen. */
+/** Asks again for the rental and the trainings. What can't be had stays as it was last seen. */
 export async function loadRental() {
   const wasOpen = runpod.rental?.open
   try {
-    runpod.rental = await api.runpodRental()
+    ;[runpod.rental, runpod.trainings] = await Promise.all([api.runpodRental(), api.trainings()])
   } catch {
     return
   }
@@ -77,6 +79,16 @@ export async function endRental(id: string) {
     runpod.error = e instanceof Error ? e.message : String(e)
   } finally {
     runpod.ending = false
+  }
+}
+
+/** Stops a training, or takes it from the queue. */
+export async function stopTraining(id: string) {
+  try {
+    runpod.trainings = await api.stopTraining(id)
+    runpod.error = ''
+  } catch (e) {
+    runpod.error = e instanceof Error ? e.message : String(e)
   }
 }
 

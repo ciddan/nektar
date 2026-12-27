@@ -11,6 +11,7 @@ mod progress;
 mod workflow;
 
 pub use self::client::{Comfy, JobState, Made};
+pub(crate) use self::lora::alike;
 pub use self::lora::{
     LoraInfo, NO_BASE_MODEL, Others, allow_loras, base_models, installed_loras, other_loras,
     search_names, wanted_loras,

@@ -1,8 +1,8 @@
 //! RunPod, which rents GPUs by the hour, to train LoRAs on with Ostris' AI Toolkit.
 //!
 //! So far this is its settings, what the account has to say of them, and renting: a pod is
-//! rented when the user approves it, tended (`watch.rs`) and ended, but not yet given anything to
-//! train.
+//! rented when the user approves it, tended (`watch.rs`), given what waits to be trained
+//! (`train.rs`, `toolkit.rs`) and ended.
 //!
 //! The settings are in nektar's config file, and the key in a file beside it that only its owner can read; the page reads and
 //! saves them, but never the key, only whether there is one:
@@ -14,10 +14,9 @@
 //! - `POST /runpod/settings {"template", "gpus", "disk_gb", "cap_usd", "idle_minutes", "key"}`:
 //!   saves them. A `key` left out keeps the one there is; null or `""` takes it away.
 //! - `GET /runpod/pods`: the latest approval, its pods and what they cost; null without one
-//! - `POST /runpod/pods {"gpus": [{"id", "price"}], "cap_usd", "model"}`: the user approves
+//! - `POST /runpod/pods {"gpus": [{"id", "price"}], "cap_usd"}`: the user approves
 //!   renting one of these GPUs, tried in order, each at no more than that price an hour, for no
-//!   more than the cap in all. It costs money. `model`: the base model it is for, which a pod
-//!   must have downloaded within minutes. A 409 while another is open.
+//!   more than the cap in all. It costs money. A pod trains what waits (`training/`). A 409 while another is open.
 //! - `POST /runpod/pods/{id}/end`: ends that approval, and its pod with whatever is on it
 //!
 //! All of them are for the page only: neither the model nor another app can approve or end one.
@@ -41,6 +40,8 @@ use crate::store_routes::{failure, json_body, parse, result};
 use client::{Gpu, RawTemplate, RunPod};
 
 pub mod client;
+mod toolkit;
+mod train;
 pub mod watch;
 
 /// RunPod's API.
@@ -258,7 +259,16 @@ pub(crate) struct RentalView {
     pods: Vec<PodView>,
 }
 
-/// A rented pod, for the page. Never AI Toolkit's password.
+/// AI Toolkit's own page on a pod, for the user to open.
+#[derive(serde::Serialize, ts_rs::TS)]
+#[ts(rename = "RunPodToolkit")]
+pub(crate) struct ToolkitView {
+    address: String,
+    /// that Nektar chose, for this pod alone
+    password: String,
+}
+
+/// A rented pod, for the page.
 #[derive(serde::Serialize, ts_rs::TS)]
 #[ts(rename = "RunPodPod")]
 pub(crate) struct PodView {
@@ -276,6 +286,8 @@ pub(crate) struct PodView {
     why: Option<String>,
     /// the base model on its way there
     download: Option<PodDownload>,
+    /// while RunPod has the pod; it takes a moment to answer
+    toolkit: Option<ToolkitView>,
 }
 
 #[derive(serde::Serialize, ts_rs::TS)]
@@ -297,7 +309,9 @@ fn rental_view(app: &App, rental: Rental) -> RentalView {
         total_bytes: download.total,
         bytes_per_second: download.speed(),
     });
-    let mut pods: Vec<PodView> = rental.pods.into_iter().map(pod_view).collect();
+    let config = &app.config;
+    let pods = rental.pods.into_iter();
+    let mut pods: Vec<PodView> = pods.map(|pod| pod_view(config, pod)).collect();
     if live && let Some(pod) = pods.last_mut() {
         pod.download = download;
     }
@@ -312,8 +326,13 @@ fn rental_view(app: &App, rental: Rental) -> RentalView {
     }
 }
 
-fn pod_view(pod: Pod) -> PodView {
+fn pod_view(config: &Config, pod: Pod) -> PodView {
+    let id = pod.runpod_id.filter(|_| pod.state != PodState::Gone);
     PodView {
+        toolkit: id.map(|id| ToolkitView {
+            address: toolkit_address(config, &id),
+            password: pod.password,
+        }),
         name: pod.name,
         state: pod.state,
         gpu: pod.gpu,
@@ -340,7 +359,6 @@ const MAX_PRICE: f64 = 100.0;
 struct Approval {
     gpus: Vec<Approved>,
     cap_usd: u32,
-    model: Option<String>,
 }
 
 impl Approval {
@@ -358,13 +376,6 @@ impl Approval {
             return Err(Error::Invalid(
                 "The cap must be between 1 and 1000 dollars.",
             ));
-        }
-        if self
-            .model
-            .as_deref()
-            .is_some_and(|m| watch::base_model(m).is_none())
-        {
-            return Err(Error::Invalid("Nektar doesn't know that base model."));
         }
         Ok(())
     }
@@ -393,7 +404,6 @@ pub async fn rent(State(app): State<Arc<App>>, request: Request) -> Response {
         disk_gb: settings.disk_gb,
         idle_minutes: settings.idle_minutes,
         cap_usd: approval.cap_usd,
-        model: approval.model,
     };
     let now = app.clock.now_ms();
     if let Err(error) = app

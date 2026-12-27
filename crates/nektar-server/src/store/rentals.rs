@@ -30,8 +30,6 @@ pub struct NewRental {
     pub disk_gb: u32,
     pub idle_minutes: u32,
     pub cap_usd: u32,
-    /// the base model a pod must have downloaded to be ready
-    pub model: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -166,8 +164,8 @@ impl Store {
         }
         let id = random_hex(16);
         tx.execute(
-            "INSERT INTO rentals (id, gpus, template, disk_gb, idle_minutes, cap_usd, model, created)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO rentals (id, gpus, template, disk_gb, idle_minutes, cap_usd, created)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 id,
                 serde_json::to_string(&new.gpus)?,
@@ -175,7 +173,6 @@ impl Store {
                 new.disk_gb,
                 new.idle_minutes,
                 new.cap_usd,
-                new.model,
                 now
             ],
         )?;
@@ -188,7 +185,7 @@ impl Store {
         let db = self.connect()?;
         let rental = db
             .query_row(
-                "SELECT id, gpus, template, disk_gb, idle_minutes, cap_usd, model, created,
+                "SELECT id, gpus, template, disk_gb, idle_minutes, cap_usd, created,
                      closed, why
                  FROM rentals ORDER BY closed IS NULL DESC, created DESC, rowid DESC LIMIT 1",
                 [],
@@ -204,11 +201,10 @@ impl Store {
                                 disk_gb: row.get(3)?,
                                 idle_minutes: row.get(4)?,
                                 cap_usd: row.get(5)?,
-                                model: row.get(6)?,
                             },
-                            created: row.get(7)?,
-                            closed: row.get(8)?,
-                            why: row.get(9)?,
+                            created: row.get(6)?,
+                            closed: row.get(7)?,
+                            why: row.get(8)?,
                             pods: Vec::new(),
                         },
                     ))
@@ -282,12 +278,20 @@ impl Store {
         Ok(())
     }
 
-    /// The pod can train, and has nothing to yet.
-    pub fn pod_ready(&self, name: &str, now: i64) -> Result<()> {
+    /// The pod can train.
+    pub fn pod_ready(&self, name: &str) -> Result<()> {
         self.connect()?.execute(
-            "UPDATE pods SET state = 'ready', idle_since = ?2
-             WHERE name = ?1 AND state = 'starting'",
-            params![name, now],
+            "UPDATE pods SET state = 'ready' WHERE name = ?1 AND state = 'starting'",
+            [name],
+        )?;
+        Ok(())
+    }
+
+    /// Since when the pod has had nothing to train; none while it trains.
+    pub fn pod_idle(&self, name: &str, since: Option<i64>) -> Result<()> {
+        self.connect()?.execute(
+            "UPDATE pods SET idle_since = ?2 WHERE name = ?1",
+            params![name, since],
         )?;
         Ok(())
     }
@@ -325,12 +329,16 @@ impl Store {
         Ok(())
     }
 
-    /// RunPod no longer has the pod.
+    /// RunPod no longer has the pod. What it had yet to train waits for another.
     pub fn pod_gone(&self, name: &str, now: i64) -> Result<()> {
-        self.connect()?.execute(
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
             "UPDATE pods SET state = 'gone', ended = ?2 WHERE name = ?1 AND state <> 'gone'",
             params![name, now],
         )?;
+        super::trainings::back_in_the_queue(&tx, name, now)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -430,7 +438,6 @@ mod tests {
             disk_gb: 80,
             idle_minutes: 10,
             cap_usd: 10,
-            model: None,
         }
     }
 
@@ -480,7 +487,7 @@ mod tests {
         store
             .pod_placed("nektar-a", "p1", 2.5, Some("EU-1"))
             .unwrap();
-        store.pod_ready("nektar-a", 2).unwrap();
+        store.pod_ready("nektar-a").unwrap();
         store.give_up_pod("nektar-a", "slow").unwrap();
         let rental = store.latest_rental().unwrap().unwrap();
         let pod = rental.live().unwrap();

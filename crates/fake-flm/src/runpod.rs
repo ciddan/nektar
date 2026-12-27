@@ -7,8 +7,10 @@
 //!   that is only in the Community Cloud among them
 //! - `/v2/pods`, `/v2/pods/{id}` and its `exec`: pods made, listed, given a later `stopAt` and
 //!   terminated. They cost nothing and run nothing.
-//! - `/v2/proxy/{id}/api/settings`: AI Toolkit on a pod, for which RunPod has an address of its
-//!   own (`https://{id}-8675.proxy.runpod.net`)
+//! - `/v2/proxy/{id}/api/...`: AI Toolkit on a pod, for which RunPod has an address of its own
+//!   (`https://{id}-8675.proxy.runpod.net`): its settings, datasets, jobs and queue. It trains
+//!   nothing: a job runs, and goes a tenth of its steps on each time it is asked after when
+//!   [`FakeRunPod::train`] is on, and otherwise as [`FakeRunPod::set_job`] says.
 //!
 //! What goes wrong with them is up to the test: [`FakeRunPod::creates`],
 //! [`FakeRunPod::toolkit`], [`FakeRunPod::downloaded`] and the rest.
@@ -16,12 +18,12 @@
 //! Every request to RunPod needs `Authorization: Bearer` [`RUNPOD_KEY`]. [`FakeRunPod::refuse`] takes a
 //! permission away, and each request's method and path are kept.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
-use axum::extract::{Path, Request, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -49,6 +51,9 @@ struct Account {
     /// the bytes of the model on every pod, and whether it is whole
     downloaded: (u64, bool),
     undying: bool,
+    training: bool,
+    /// what the next requests to AI Toolkit are answered with, whatever they ask
+    toolkit_answers: VecDeque<u16>,
     /// what the Server Edition costs an hour, when it isn't [`SERVER_PRICE`]
     price: Option<f64>,
 }
@@ -70,6 +75,25 @@ pub struct FakePod {
     pub stop_at: String,
     /// the request that made it
     pub request: Value,
+    /// AI Toolkit's folder for its trainings there
+    pub training_folder: String,
+    /// its datasets, by name, with the files of each
+    pub datasets: BTreeMap<String, Vec<String>>,
+    /// its jobs, the oldest first
+    pub jobs: Vec<FakeJob>,
+    queue_runs: bool,
+}
+
+/// A training AI Toolkit has.
+#[derive(Clone, Debug)]
+pub struct FakeJob {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+    pub step: u64,
+    pub info: String,
+    pub log: String,
+    pub config: Value,
 }
 
 /// What comes of a request to make a pod.
@@ -119,7 +143,7 @@ impl FakeRunPod {
             .route("/v2/pods", get(pods).post(create))
             .route("/v2/pods/{id}", get(pod).patch(lease).delete(terminate))
             .route("/v2/pods/{id}/exec", post(exec))
-            .route("/v2/proxy/{id}/api/settings", get(toolkit))
+            .nest("/v2/proxy/{id}/api", toolkit_routes(&state))
             .fallback(|| async { problem(StatusCode::NOT_FOUND, "Not Found", "no such route") })
             .layer(middleware::from_fn_with_state(state.clone(), check))
             .with_state(state.clone());
@@ -165,6 +189,23 @@ impl FakeRunPod {
     /// The bytes of the base model on every pod, from now on, and whether it is all there.
     pub fn downloaded(&self, bytes: u64, whole: bool) {
         self.state.lock().unwrap().downloaded = (bytes, whole);
+    }
+
+    /// Whether the jobs go on by themselves.
+    pub fn train(&self, on: bool) {
+        self.state.lock().unwrap().training = on;
+    }
+
+    /// Changes the job `name`, on whichever pod has it.
+    pub fn set_job(&self, name: &str, change: impl FnOnce(&mut FakeJob)) {
+        let mut account = self.state.lock().unwrap();
+        let mut jobs = account.pods.iter_mut().flat_map(|pod| &mut pod.jobs);
+        change(jobs.find(|job| job.name == name).expect("such a job"));
+    }
+
+    /// Answers the next requests to AI Toolkit with these statuses.
+    pub fn toolkit_answers(&self, next: impl IntoIterator<Item = u16>) {
+        self.state.lock().unwrap().toolkit_answers.extend(next);
     }
 
     /// Gives every pod this status.
@@ -290,6 +331,10 @@ impl Account {
             },
             stop_at: text(&request["stopAt"]),
             request: request.clone(),
+            training_folder: "/app/ai-toolkit/output".to_owned(),
+            datasets: BTreeMap::new(),
+            jobs: Vec::new(),
+            queue_runs: false,
         };
         self.pods.push(pod.clone());
         pod
@@ -404,25 +449,227 @@ async fn exec(State(state): State<Shared>, Path(id): Path<String>) -> Response {
     .into_response()
 }
 
-async fn toolkit(
+fn toolkit_routes(state: &Shared) -> Router<Shared> {
+    Router::new()
+        .route("/settings", get(settings).post(save_settings))
+        .route("/datasets/upload", post(upload))
+        .route("/jobs", get(jobs).post(make_job))
+        .route("/jobs/{job}/{what}", get(ask_job))
+        .route("/queue/{gpu}/start", get(start_queue))
+        .layer(DefaultBodyLimit::disable())
+        .layer(middleware::from_fn_with_state(state.clone(), at_toolkit))
+}
+
+/// Lets in who has the pod's password, once AI Toolkit is up.
+async fn at_toolkit(
+    State(state): State<Shared>,
+    Path(at): Path<BTreeMap<String, String>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    {
+        let mut account = state.lock().unwrap();
+        let toolkit = account.toolkit;
+        let Some(pod) = account
+            .pod(&at["id"])
+            .filter(|_| toolkit != FakeToolkit::Down)
+        else {
+            // as RunPod's proxy has it
+            return (StatusCode::NOT_FOUND, "<html>").into_response();
+        };
+        let password = pod.request["env"]["AI_TOOLKIT_AUTH"].as_str();
+        let given = request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "));
+        if toolkit != FakeToolkit::Open && (given.is_none() || given != password) {
+            return said(StatusCode::UNAUTHORIZED, "Unauthorized");
+        }
+        if let Some(status) = account.toolkit_answers.pop_front() {
+            return said(StatusCode::from_u16(status).expect("a status"), "as told");
+        }
+    }
+    next.run(request).await
+}
+
+/// An error, as AI Toolkit words one.
+fn said(status: StatusCode, error: &str) -> Response {
+    (status, axum::Json(json!({"error": error}))).into_response()
+}
+
+/// Has `with` answer for the pod, which [`at_toolkit`] saw.
+fn on_pod(state: &Shared, id: &str, with: impl FnOnce(&mut FakePod) -> Response) -> Response {
+    match state.lock().unwrap().pod(id) {
+        Some(pod) => with(pod),
+        None => no_pod(),
+    }
+}
+
+async fn settings(State(state): State<Shared>, Path(id): Path<String>) -> Response {
+    on_pod(&state, &id, |pod| {
+        axum::Json(json!({
+            "TRAINING_FOLDER": pod.training_folder, "MODELS_PATH": "/app/ai-toolkit/models",
+            "DATASETS_FOLDER": "/app/ai-toolkit/datasets",
+        }))
+        .into_response()
+    })
+}
+
+async fn save_settings(
     State(state): State<Shared>,
     Path(id): Path<String>,
-    headers: axum::http::HeaderMap,
+    body: axum::Json<Value>,
 ) -> Response {
-    let mut account = state.lock().unwrap();
-    let toolkit = account.toolkit;
-    let Some(pod) = account.pod(&id).filter(|_| toolkit != FakeToolkit::Down) else {
-        // as RunPod's proxy has it
-        return (StatusCode::NOT_FOUND, "<html>").into_response();
-    };
-    let password = pod.request["env"]["AI_TOOLKIT_AUTH"].as_str();
-    let given = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "));
-    if toolkit == FakeToolkit::Open || (given.is_some() && given == password) {
-        return axum::Json(json!({"TRAINING_FOLDER": "/app/ai-toolkit/output"})).into_response();
+    // it saves all four, and gives a token kept here to whoever asks
+    let whole = ["TRAINING_FOLDER", "DATASETS_FOLDER", "MODELS_PATH"]
+        .iter()
+        .all(|key| body[key].is_string());
+    if !whole || body["HF_TOKEN"] != "" {
+        return said(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to update settings",
+        );
     }
-    let error = json!({"error": "Unauthorized"});
-    (StatusCode::UNAUTHORIZED, axum::Json(error)).into_response()
+    on_pod(&state, &id, |pod| {
+        let folder = body["TRAINING_FOLDER"].as_str().unwrap_or_default();
+        folder.clone_into(&mut pod.training_folder);
+        axum::Json(json!({"success": true})).into_response()
+    })
+}
+
+async fn upload(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    mut form: Multipart,
+) -> Response {
+    let (mut dataset, mut files) = (String::new(), Vec::new());
+    while let Ok(Some(field)) = form.next_field().await {
+        match field.file_name().map(str::to_owned) {
+            Some(name) => {
+                let _ = field.bytes().await;
+                files.push(name);
+            }
+            None => dataset = field.text().await.unwrap_or_default(),
+        }
+    }
+    if dataset.is_empty() || files.is_empty() {
+        return said(StatusCode::BAD_REQUEST, "No files provided");
+    }
+    on_pod(&state, &id, |pod| {
+        let kept = pod.datasets.entry(dataset).or_default();
+        files.retain(|file| !kept.contains(file));
+        kept.append(&mut files);
+        axum::Json(json!({"message": "Files uploaded successfully"})).into_response()
+    })
+}
+
+impl FakeJob {
+    fn steps(&self) -> u64 {
+        self.config["config"]["process"][0]["train"]["steps"]
+            .as_u64()
+            .unwrap_or(1)
+    }
+
+    fn json(&self) -> Value {
+        json!({
+            "id": self.id, "name": self.name, "gpu_ids": "0", "status": self.status,
+            "step": self.step, "total_steps": self.steps(), "info": self.info,
+            "speed_string": "", "job_config": self.config.to_string(),
+        })
+    }
+}
+
+impl FakePod {
+    /// What its queue would have done by now.
+    fn go_on(&mut self, training: bool) {
+        if training && let Some(job) = self.jobs.iter_mut().find(|j| j.status == "running") {
+            job.step = (job.step + job.steps().div_ceil(10)).min(job.steps());
+            "Training".clone_into(&mut job.info);
+            if job.step == job.steps() {
+                "completed".clone_into(&mut job.status);
+                "Training completed".clone_into(&mut job.info);
+            }
+        }
+        if !self.queue_runs || self.jobs.iter().any(|job| job.status == "running") {
+            return;
+        }
+        match self.jobs.iter_mut().find(|job| job.status == "queued") {
+            Some(next) => {
+                "running".clone_into(&mut next.status);
+                "Starting job...".clone_into(&mut next.info);
+            }
+            None => self.queue_runs = false,
+        }
+    }
+}
+
+async fn jobs(State(state): State<Shared>, Path(id): Path<String>) -> Response {
+    let training = state.lock().unwrap().training;
+    on_pod(&state, &id, |pod| {
+        pod.go_on(training);
+        let jobs: Vec<Value> = pod.jobs.iter().rev().map(FakeJob::json).collect();
+        axum::Json(json!({"jobs": jobs})).into_response()
+    })
+}
+
+async fn make_job(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    body: axum::Json<Value>,
+) -> Response {
+    on_pod(&state, &id, |pod| {
+        let name = body["name"].as_str().unwrap_or_default().to_owned();
+        if pod.jobs.iter().any(|job| job.name == name) {
+            return said(StatusCode::CONFLICT, "Job name already exists");
+        }
+        let job = FakeJob {
+            id: format!("{}-job{}", pod.id, pod.jobs.len() + 1),
+            name,
+            status: "stopped".to_owned(),
+            step: 0,
+            info: String::new(),
+            log: String::new(),
+            config: body["job_config"].clone(),
+        };
+        pod.jobs.push(job.clone());
+        axum::Json(job.json()).into_response()
+    })
+}
+
+/// What its page asks of a job, each with a GET.
+async fn ask_job(
+    State(state): State<Shared>,
+    Path((id, job, what)): Path<(String, String, String)>,
+) -> Response {
+    on_pod(&state, &id, |pod| {
+        let Some(at) = pod.jobs.iter().position(|j| j.id == job) else {
+            return said(StatusCode::NOT_FOUND, "Job not found");
+        };
+        let job = &mut pod.jobs[at];
+        let answer = job.json();
+        match what.as_str() {
+            "start" => {
+                "queued".clone_into(&mut job.status);
+                "Job queued".clone_into(&mut job.info);
+            }
+            // one in the queue isn't stopped by it
+            "stop" if job.status == "running" => "stopped".clone_into(&mut job.status),
+            "stop" => {}
+            "delete" => drop(pod.jobs.remove(at)),
+            "log" => return axum::Json(json!({"log": job.log})).into_response(),
+            _ => return said(StatusCode::NOT_FOUND, "no such route"),
+        }
+        axum::Json(answer).into_response()
+    })
+}
+
+async fn start_queue(
+    State(state): State<Shared>,
+    Path((id, _gpu)): Path<(String, String)>,
+) -> Response {
+    on_pod(&state, &id, |pod| {
+        pod.queue_runs = true;
+        axum::Json(json!({"is_running": true})).into_response()
+    })
 }

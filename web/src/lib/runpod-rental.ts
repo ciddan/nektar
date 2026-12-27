@@ -1,5 +1,5 @@
 // What Settings says of a GPU rented from RunPod.
-import type { RunPodDownload, RunPodPod, RunPodRental } from './server-types'
+import type { RunPodDownload, RunPodPod, RunPodRental, Training } from './server-types'
 
 /** Dollars, with their cents. */
 export const dollars = (n: number): string =>
@@ -19,8 +19,8 @@ export function downloadText({ done_bytes, total_bytes, bytes_per_second }: RunP
   return `${gb(done_bytes)} of ${gb(total_bytes)} GB${speed}`
 }
 
-/** What the rental is doing, in words. */
-export function rentalText(rental: RunPodRental): string {
+/** What the rental is doing, in words. `trains`: a training runs on its pod. */
+export function rentalText(rental: RunPodRental, trains = false): string {
   const pod = livePod(rental)
   if (!pod) return rental.open ? 'Looking for a free GPU' : 'Ended'
   // the first is nothing to remark on
@@ -33,9 +33,43 @@ export function rentalText(rental: RunPodRental): string {
         ? `Downloading the base model${nth}: ${downloadText(pod.download)}`
         : `Starting${nth}`
     case 'ready':
-      return 'Ready to train'
+      return trains ? 'Training' : 'Ready to train'
     default:
       return 'Ending'
+  }
+}
+
+/** A training that isn't over. */
+export const isLive = ({ state }: Training): boolean =>
+  state !== 'done' && state !== 'failed' && state !== 'stopped'
+
+/** The trainings worth showing: those not over, in their turn, then the last few that are. */
+export function shownTrainings(newestFirst: Training[], over = 3): Training[] {
+  const live = newestFirst.filter(isLive).reverse()
+  return [...live, ...newestFirst.filter((t) => !isLive(t)).slice(0, over)]
+}
+
+/** How far a training is, in words. */
+export function trainingText(training: Training): string {
+  const { state, step, steps, stopping, info, why } = training
+  const n = (steps: number) => steps.toLocaleString('en-US')
+  if (stopping) return 'Stopping'
+  switch (state) {
+    case 'waiting':
+      return `Waiting for a pod · ${n(steps)} steps`
+    case 'sending':
+      return 'Being sent to the pod'
+    case 'queued':
+      return `Next on the pod · ${n(steps)} steps`
+    case 'training':
+      // before the first step, AI Toolkit's word for what it is doing says more
+      return step || !info ? `Step ${n(step)} of ${n(steps)}` : info
+    case 'done':
+      return `Done · ${n(steps)} steps`
+    case 'failed':
+      return `Failed: ${why ?? 'for no known reason'}`
+    default:
+      return why ?? 'Stopped'
   }
 }
 

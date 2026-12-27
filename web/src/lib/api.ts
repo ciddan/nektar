@@ -23,6 +23,7 @@ import type {
   ServeSettings,
   ServeStatus,
   TelemetryStatus,
+  Training,
 } from './server-types'
 
 /** What the server says of itself and of what it runs, in the server's own types
@@ -47,6 +48,7 @@ export type {
   SandboxStatus,
   ServeSettings,
   ServeStatus,
+  Training,
 } from './server-types'
 
 export interface Model {
@@ -455,6 +457,13 @@ export const runpodRental = () => getJson<RunPodRental | null>('/runpod/pods')
 /** Ends a rental, and its pod with whatever is on it. */
 export const endRunPodRental = (id: string) =>
   postJson<RunPodRental | null>(`/runpod/pods/${encodeURIComponent(id)}/end`, {})
+
+/** The latest trainings, the newest first. */
+export const trainings = () => getJson<Training[]>('/trainings')
+
+/** Stops a training, or takes it from the queue. */
+export const stopTraining = (id: string) =>
+  postJson<Training[]>(`/trainings/${encodeURIComponent(id)}/stop`, {})
 
 export const profile = async () => (await getJson<{ turns: Turn[] }>('/profile')).turns
 
