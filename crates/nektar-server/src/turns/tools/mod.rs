@@ -46,7 +46,7 @@ pub(crate) use self::proposals::{PROPOSE_TOOL, earlier_proposal};
 pub use self::proposals::{Settled, settled_notes};
 use self::repo::CLONES;
 pub(crate) use self::training::earlier_training;
-use self::training::{Offer, STATUS_TOOL, STOP_TOOL, TRAIN_TOOL};
+use self::training::{Offer, SAVE_TOOL, STATUS_TOOL, STOP_TOOL, TRAIN_TOOL};
 pub use self::training::{asks_in, told};
 pub use self::view::VIEW_TOOL;
 use self::view::Viewed;
@@ -292,6 +292,7 @@ impl Tools {
             gpus,
             settings: self.images.settings.clone(),
             looking: self.images.looking,
+            comfy: app.comfy_address().is_some(),
         });
     }
 
@@ -685,7 +686,7 @@ impl Tools {
                 };
                 downloaded.map_err(|why| stop_step(reply, &["download"], why))
             }
-            (TRAIN_TOOL | STATUS_TOOL | STOP_TOOL, Some(coding), _)
+            (TRAIN_TOOL | STATUS_TOOL | STOP_TOOL | SAVE_TOOL, Some(coding), _)
                 if let Some(offer) = training =>
             {
                 Ok(training::training_call(app, call, reply, coding, loaded, offer).await)
@@ -932,6 +933,7 @@ fn searching_tool(name: &str) -> bool {
         TRAIN_TOOL,
         STATUS_TOOL,
         STOP_TOOL,
+        SAVE_TOOL,
     ]
     .contains(&name)
 }

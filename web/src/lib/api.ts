@@ -4,6 +4,7 @@
 import type { Msg } from './convs.svelte'
 import { followEvents, getJson, postJson, request, type Follower } from './http'
 import type {
+  ComfySaved,
   ContextUse,
   Health,
   KokoroServeSettings,
@@ -11,6 +12,7 @@ import type {
   LlamaPull,
   LlamaServeSettings,
   LlamaServeStatus,
+  LoraPlaces,
   ModelPull,
   ReasoningCaps,
   RemoteSettings,
@@ -523,6 +525,24 @@ export const deleteTrainingFiles = (id: string, files: TrainingFile[]) =>
   postJson<Training[]>(`/trainings/${encodeURIComponent(id)}/files/delete`, {
     files: files.map(({ run, name }) => ({ run, name })),
   })
+
+/** Where in ComfyUI a trained LoRA can be put. */
+export const loraPlaces = () => getJson<LoraPlaces>('/trainings/comfyui')
+
+interface PickedFile {
+  run: number
+  name: string
+}
+
+/** Puts a checkpoint into ComfyUI, as `as`, with one of the training's samples as its preview. */
+export const saveToComfy = (
+  id: string,
+  how: PickedFile & { as: string; root: string; folder: string; preview: PickedFile | null },
+) => postJson<ComfySaved>(`/trainings/${encodeURIComponent(id)}/comfyui`, how)
+
+/** Gives a checkpoint that is in ComfyUI another preview. */
+export const changeComfyPreview = (id: string, how: PickedFile & { preview: PickedFile }) =>
+  postJson<void>(`/trainings/${encodeURIComponent(id)}/comfyui/preview`, how)
 
 export const profile = async () => (await getJson<{ turns: Turn[] }>('/profile')).turns
 

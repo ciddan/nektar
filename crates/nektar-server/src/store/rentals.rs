@@ -141,7 +141,8 @@ impl Rental {
 
     /// What it has cost by `now`, in dollars, as the hourly prices have it.
     pub fn spent(&self, now: i64) -> f64 {
-        self.pods.iter().map(|pod| pod.cost(now)).sum()
+        // from 0: a sum of nothing is -0
+        self.pods.iter().fold(0.0, |sum, pod| sum + pod.cost(now))
     }
 
     /// When what it has cost reaches the cap, with a pod at `price` running from `now` on.

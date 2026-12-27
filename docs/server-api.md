@@ -100,9 +100,15 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   that is wrong in `problems`. It rents nothing. `POST /trainings/{id}/stop` stops one. `GET
   /trainings/paces` is how long trainings have taken on each GPU.
 - `/trainings/{id}/files` is what a training made that is here, for the page only: its files (`run`,
-  `name`, `kind`, `step`, `size`) and the samples' prompts. `GET /trainings/{id}/files/{run}/{name}`
+  `name`, `kind`, `step`, `size`, and `comfy`, its path among ComfyUI's LoRAs) and the samples' prompts. `GET /trainings/{id}/files/{run}/{name}`
   is one of them, with `?save=true` to save it. `POST /trainings/{id}/files/delete` with `files`
   (`[{"run", "name"}]`) deletes these, all or none.
+- `GET /trainings/comfyui` is where in ComfyUI a trained LoRA can go, as LoraManager says: its LoRA
+  folders (`roots`), the `folders` in them, Settings' `folder`, and the `problem` when none can.
+  `POST /trainings/{id}/comfyui` with a checkpoint's `run` and `name`, `as`, `root`, `folder` and
+  `preview` (a sample's `run` and `name`, or null) copies it there: a 409 says why not, and `notice`
+  what is left to do. `POST /trainings/{id}/comfyui/preview` gives one there another `preview`. For
+  the page only.
 - `/trainings/asks/{id}/approve` and `/reject` settle what a chat's model asked to train, for the
   page only: `GET /trainings?ask=` lists it. Approving with `rent` (`gpus` and `cap_usd`, as above)
   rents a pod, which costs money; without it, they join the pod there is, with a higher cap if

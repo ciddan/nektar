@@ -37,6 +37,8 @@ disk_gb = 80                       # the pod's own disk, for the models: some 36
 cap_usd = 50                       # what a pod may cost before Nektar asks
 idle_minutes = 10                  # a pod with nothing to train ends after this long
 in_chats = true                    # a chat's model may ask to train
+lora_folder = "krea 2/characters"  # where in ComfyUI's LoRAs trained ones go, unless you say
+                                   # otherwise; absent: right in its LoRAs folder
 ```
 
 The GPUs offered are NVIDIA's in RunPod's Secure Cloud, with the hourly price and how many are free
@@ -45,13 +47,14 @@ used.
 
 ## In a chat
 
-With RunPod set up and [running code](sandbox.md) on, the model has three tools:
+With RunPod set up and [running code](sandbox.md) on, the model has these tools:
 
 - `train_loras` asks to train one LoRA or more, each from a zip (see [below](#the-trainings)) that it
   wrote in the sandbox or that you attached, with settings to change in the configs. The zips are
   checked first, and the model is told all that is wrong with them.
 - `training_status` says how the trainings and the pod are doing.
 - `stop_training` stops one, or ends the pod. What was made by then is fetched first.
+- `save_lora`, with ComfyUI set, puts a checkpoint into it: see [Into ComfyUI](#into-comfyui).
 
 **Only you spend money.** What the model asks for waits on a card under its reply, with the pictures
 and steps of each, what was changed in the configs, and the hourly price. You choose the GPU and the
@@ -153,5 +156,26 @@ you are asked once more. The same is behind **Files** at each training, on its c
 under RunPod, which lists every training with files left.
 
 They are in the data folder, under `trainings/<id>/run-<n>/`, by AI Toolkit's names. Nothing is
-deleted by itself. Settings' disk use counts them as "Trained LoRAs". They aren't put into ComfyUI
-yet: save the LoRA, and add it there yourself.
+deleted by itself. Settings' disk use counts them as "Trained LoRAs".
+
+## Into ComfyUI
+
+With ComfyUI's address in Settings, and [LoraManager](https://github.com/willmiao/ComfyUI-Lora-Manager)
+in it, **Save to ComfyUI…** puts the checkpoints you ticked among its LoRAs, or the only one there is.
+You choose:
+
+- **the name** of each: the training's, with the step when there are several. One that is taken in
+  that folder is said, and never written over
+- **the preview**: the checkpoint's first sample, another of the training's, or none
+- **the subfolder**: the one in Settings to begin with, any other that has LoRAs, or a new one
+
+Nektar copies the LoRA and has LoraManager look for it, and tells LoraManager its base model, its
+trigger word and the training it is from. A chat can make pictures with it at once: `find_loras`
+finds it by its base model. A checkpoint that is there says "in ComfyUI", and **Change the
+preview…** gives it another picture.
+
+The folder is LoraManager's own, so it has to be on the machine Nektar runs on, where Nektar may
+write. With ComfyUI elsewhere, save the LoRA and add it there yourself.
+
+A chat's model does the same with `save_lora`, when you ask it to. It can only name a subfolder that
+exists.

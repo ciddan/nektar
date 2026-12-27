@@ -58,10 +58,10 @@ pub struct Made {
 
 /// ComfyUI, as the server asks it: what it has, and the jobs it runs. Only these paths are asked:
 /// `/object_info`, `/prompt`, `/queue`, `/history/{id}`, `/view`, `/interrupt`, the websocket
-/// `/ws`, and LoraManager's `/api/lm/loras/list`; the address is the one in the settings, never
-/// the model's.
+/// `/ws`, and LoraManager's `/api/lm/loras/list`, with what a LoRA is added by in
+/// lora_manager.rs; the address is the one in the settings, never the model's.
 pub struct Comfy {
-    client: reqwest::Client,
+    pub(super) client: reqwest::Client,
     /// `/object_info`, by the address it came from, and when
     info: Kept<Value>,
     /// LoraManager's LoRAs, by the address they came from, and when
@@ -180,7 +180,11 @@ impl Comfy {
     }
 
     /// A page of LoraManager's list, as `params` ask.
-    async fn lora_list(&self, base: &str, params: &[(&str, &str)]) -> Result<Value, String> {
+    pub(super) async fn lora_list(
+        &self,
+        base: &str,
+        params: &[(&str, &str)],
+    ) -> Result<Value, String> {
         let address = reqwest::Url::parse_with_params(&url(base, LORA_LIST), params)
             .map_err(|e| e.to_string())?;
         let didnt = |why: String| format!("LoraManager didn't answer: {why}");

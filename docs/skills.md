@@ -232,7 +232,8 @@ told why. Without LoraManager's list (an older LoraManager, say), `find_loras` s
 of the LoRA files ComfyUI has, and says it couldn't tell which fit; any of them is taken.
 
 Nektar keeps ComfyUI's and LoraManager's lists for 10 minutes, but `find_loras` always asks
-LoraManager. A LoRA you add in ComfyUI is found and taken at once: a name Nektar doesn't know
+LoraManager. A LoRA you add in ComfyUI, or [save there from a training](training.md#into-comfyui),
+is found and taken at once: a name Nektar doesn't know
 has it ask both lists again before refusing.
 
 Nektar refuses a name it doesn't take, with the closest names it does; a strength past -5 or 5

@@ -30,9 +30,9 @@ use crate::supervisor::ServeState;
 use crate::turns::context::{COMPACT_AT, Use};
 use crate::turns::steps::{
     CloneStep, CompactStep, Compaction, DocumentAction, DocumentStep, DownloadStep, FoundPicture,
-    ImageSearchStep, ImageStep, InstallStep, MapPlace, MapStep, PageLink, ProposalStep, ReadStep,
-    RoundEnd, RunStep, State, Step, TrainingAction, TrainingAsked, TrainingStep, UnreadStep,
-    ViewStep, WebKind, WebStep,
+    ImageSearchStep, ImageStep, InstallStep, LoraSaved, MapPlace, MapStep, PageLink, ProposalStep,
+    ReadStep, RoundEnd, RunStep, State, Step, TrainingAction, TrainingAsked, TrainingStep,
+    UnreadStep, ViewStep, WebKind, WebStep,
 };
 use crate::turns::{End, Kind, Phase, TurnEvent};
 use crate::{
@@ -78,6 +78,7 @@ fn declarations() -> String {
         declaration::<ProposalStep>(config),
         declaration::<TrainingAction>(config),
         declaration::<TrainingAsked>(config),
+        declaration::<LoraSaved>(config),
         declaration::<TrainingStep>(config),
         declaration::<ImageStep>(config),
         declaration::<ViewStep>(config),
@@ -125,6 +126,8 @@ fn declarations() -> String {
         declaration::<FileKind>(config),
         declaration::<TrainingFile>(config),
         declaration::<training::files::TrainingFiles>(config),
+        declaration::<training::comfy::LoraPlaces>(config),
+        declaration::<training::comfy::ComfySaved>(config),
         declaration::<TrainingPace>(config),
         declaration::<TelemetrySettings>(config),
         declaration::<telemetry::Status>(config),

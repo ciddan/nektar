@@ -1,6 +1,8 @@
 <script lang="ts">
   // Settings' "RunPod": the account Nektar rents GPUs from to train LoRAs. Its key goes to the
   // server and is never shown again.
+  import { loraPlaces } from './api'
+  import LoraFolder from './LoraFolder.svelte'
   import { runpod, runpodReady, runpodText, saveRunPod } from './runpod.svelte'
   import { dollars, STOCK } from './runpod-rental'
   import RunPodRental from './RunPodRental.svelte'
@@ -11,6 +13,12 @@
   const account = $derived(runpod.account)
   /** nothing can be changed while a save is under way, or without a config file to save in */
   const locked = $derived(runpod.busy || !status?.can_save)
+
+  /** those ComfyUI has LoRAs in, to choose from; it may be off, and they are typed in then */
+  let folders = $state<string[]>([])
+  loraPlaces()
+    .then((places) => (folders = places.folders))
+    .catch(() => {})
 
   const chosen = $derived(status?.settings.gpus ?? [])
   const offered = $derived(account?.gpus ?? [])
@@ -178,6 +186,19 @@
           onchange={(e) => saveNumber(e.currentTarget, 'disk_gb')}
         />
       </div>
+    </div>
+    <div class="field">
+      <label for="runpod-lora-folder"
+        >LoRA subfolder <small>among ComfyUI's LoRAs, where trained ones are saved unless you say otherwise</small
+        ></label
+      >
+      <LoraFolder
+        id="runpod-lora-folder"
+        value={settings.lora_folder ?? ''}
+        {folders}
+        disabled={locked}
+        onchange={(folder) => saveRunPod({ lora_folder: folder || null })}
+      />
     </div>
     <label class="row">
       <Switch

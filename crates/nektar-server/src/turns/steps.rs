@@ -474,6 +474,8 @@ pub enum TrainingAction {
     Train,
     Status,
     Stop,
+    /// a LoRA put into ComfyUI
+    Save,
 }
 
 /// A LoRA asked for.
@@ -495,6 +497,19 @@ pub struct TrainingAsked {
     pub keep_optimizer: bool,
 }
 
+/// A checkpoint the model put into ComfyUI.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct LoraSaved {
+    pub step: u32,
+    /// its name there
+    #[serde(rename = "as")]
+    pub named: String,
+    /// its folder among ComfyUI's LoRAs; "": right in it
+    pub folder: String,
+    /// the number of the prompt whose sample is its preview, from 1; 0: none
+    pub preview: u32,
+}
+
 /// LoRAs the model asked to train, or a look at those there are, or one stopped
 /// (turns/tools/training.rs). How they go on is in the store: the step names the call.
 #[derive(Serialize, TS)]
@@ -511,13 +526,17 @@ pub struct TrainingStep {
     /// the GPU asked for, by RunPod's id
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpu: Option<String>,
-    /// the training looked at or stopped; none: all, or the pod
+    /// the LoRA put into ComfyUI
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lora: Option<LoraSaved>,
+    /// the training looked at, stopped or saved from; none: all, or the pod
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// they joined a pod approved before, without asking
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub joined: bool,
     pub state: State,
+    /// what went wrong; of a LoRA that was saved, what is still to be done about it
     #[serde(skip_serializing_if = "Option::is_none")]
     pub err: Option<String>,
 }

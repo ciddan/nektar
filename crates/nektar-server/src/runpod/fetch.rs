@@ -272,6 +272,7 @@ impl Fetcher<'_> {
             // the last ones have no number
             step: made.step.unwrap_or(training.steps),
             size,
+            comfy: None,
         };
         let (id, now) = (training.id.clone(), self.now);
         self.app

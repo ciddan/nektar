@@ -25,6 +25,7 @@
 //! A chat asks with the model's `train_loras` (`turns/tools/training.rs`). What it asks for waits
 //! for the user's approval, unless a pod is rented that they fit on ([`Room`]).
 
+pub mod comfy;
 mod config;
 pub mod files;
 mod set;

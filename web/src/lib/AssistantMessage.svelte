@@ -100,7 +100,9 @@
    * last look */
   const trainings = $derived.by(() => {
     const steps = (msg.steps ?? []).flatMap((step) =>
-      step.kind === 'training' && step.state === 'ok' && step.action !== 'stop' ? [step] : [],
+      step.kind === 'training' && step.state === 'ok' && (step.action === 'train' || step.action === 'status')
+        ? [step]
+        : [],
     )
     const asked = steps.filter((step) => step.ask)
     return asked.length ? asked : steps.slice(-1)

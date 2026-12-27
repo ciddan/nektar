@@ -115,13 +115,14 @@ const REMOTE_KEYS: [&str; 5] = ["url", "name", "models", "context", "pictures"];
 /// The remote API's key file, beside the config file.
 const REMOTE_KEY_FILE: &str = "remote-api-key";
 const RUNPOD_TABLE: &str = "runpod";
-const RUNPOD_KEYS: [&str; 6] = [
+const RUNPOD_KEYS: [&str; 7] = [
     "template",
     "gpus",
     "disk_gb",
     "cap_usd",
     "idle_minutes",
     "in_chats",
+    "lora_folder",
 ];
 /// RunPod's key file, beside the config file.
 const RUNPOD_KEY_FILE: &str = "runpod-api-key";
@@ -850,6 +851,8 @@ pub struct RunPodSettings {
     pub idle_minutes: u32,
     /// the chat's model may ask to train LoRAs
     pub in_chats: bool,
+    /// the folder in ComfyUI's LoRAs where trained ones go to begin with; none: right in it
+    pub lora_folder: Option<String>,
 }
 
 /// The pod's disk: the models of one base model take some 36 GB.
@@ -878,6 +881,7 @@ impl Default for RunPodSettings {
             cap_usd: RUNPOD_CAP.default,
             idle_minutes: RUNPOD_IDLE.default,
             in_chats: true,
+            lora_folder: None,
         }
     }
 }
@@ -895,6 +899,7 @@ impl RunPodSettings {
                 fields.number("idle_minutes")?,
             ],
             fields.flag("in_chats", true)?,
+            fields.text("lora_folder")?,
         )
     }
 
@@ -904,6 +909,7 @@ impl RunPodSettings {
         gpus: Vec<String>,
         [disk_gb, cap_usd, idle_minutes]: [Option<u32>; 3],
         in_chats: bool,
+        lora_folder: Option<String>,
     ) -> Result<Self, String> {
         let defaults = Self::default();
         let settings = Self {
@@ -913,6 +919,7 @@ impl RunPodSettings {
             cap_usd: cap_usd.unwrap_or(defaults.cap_usd),
             idle_minutes: idle_minutes.unwrap_or(defaults.idle_minutes),
             in_chats,
+            lora_folder,
         };
         settings.check()?;
         Ok(settings)
@@ -930,6 +937,9 @@ impl RunPodSettings {
             return Err(format!(
                 "{id:?} is not a template's id, which has only letters and digits."
             ));
+        }
+        if let Some(folder) = &self.lora_folder {
+            crate::training::comfy::check_folder(folder)?;
         }
         if self.gpus.len() > MAX_RUNPOD_GPUS {
             return Err(format!("At most {MAX_RUNPOD_GPUS} GPUs can be named."));
@@ -965,6 +975,7 @@ pub fn read_runpod(path: &Path) -> Result<RunPodSettings, String> {
                 fields.number("idle_minutes")?,
             ],
             fields.flag("in_chats", true)?,
+            fields.text("lora_folder")?,
         )
         .map_err(|why| format!("{}: {why}", fields.at))
     })?;
@@ -991,6 +1002,7 @@ pub fn write_runpod(path: &Path, settings: &RunPodSettings) -> Result<(), String
             ("cap_usd", number(settings.cap_usd, RUNPOD_CAP)),
             ("idle_minutes", number(settings.idle_minutes, RUNPOD_IDLE)),
             ("in_chats", (!settings.in_chats).then(|| value(false))),
+            ("lora_folder", settings.lora_folder.as_deref().map(value)),
         ],
     )
 }

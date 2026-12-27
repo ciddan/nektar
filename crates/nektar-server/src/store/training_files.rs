@@ -42,6 +42,8 @@ pub struct TrainingFile {
     /// the step it is of; 0: from before the training
     pub step: u32,
     pub size: u64,
+    /// where it was put among ComfyUI's LoRAs
+    pub comfy: Option<String>,
 }
 
 /// Which of a training's files are here.
@@ -71,7 +73,7 @@ impl Store {
         Ok(self
             .connect()?
             .prepare(
-                "SELECT run, name, kind, step, size FROM training_files
+                "SELECT run, name, kind, step, size, comfy FROM training_files
                  WHERE training = ?1 AND deleted IS NULL ORDER BY run, step, kind, name",
             )?
             .query_map([training], |row| {
@@ -86,6 +88,7 @@ impl Store {
                     },
                     step: row.get(3)?,
                     size: row.get::<_, i64>(4)?.cast_unsigned(),
+                    comfy: row.get(5)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)
@@ -115,6 +118,21 @@ impl Store {
                 file.size.cast_signed(),
                 now
             ],
+        )?;
+        Ok(())
+    }
+
+    /// A checkpoint was put into ComfyUI, at `path`.
+    pub fn training_file_in_comfy(
+        &self,
+        training: &str,
+        run: u32,
+        name: &str,
+        path: &str,
+    ) -> Result<()> {
+        self.connect()?.execute(
+            "UPDATE training_files SET comfy = ?4 WHERE training = ?1 AND run = ?2 AND name = ?3",
+            params![training, run, name, path],
         )?;
         Ok(())
     }

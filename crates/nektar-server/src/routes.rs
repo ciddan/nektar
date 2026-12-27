@@ -111,6 +111,15 @@ fn page_only(app: Arc<App>) -> Router<Arc<App>> {
         )
         .route("/trainings/paces", get(crate::training::paces))
         .route("/trainings/notes", get(crate::training::notes))
+        .route("/trainings/comfyui", get(crate::training::comfy::places))
+        .route(
+            "/trainings/{id}/comfyui",
+            post(crate::training::comfy::save_one),
+        )
+        .route(
+            "/trainings/{id}/comfyui/preview",
+            post(crate::training::comfy::change_preview),
+        )
         .route("/trainings/{id}/stop", post(crate::training::stop))
         .route("/trainings/{id}/files", get(crate::training::files::files))
         .route(

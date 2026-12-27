@@ -43,5 +43,16 @@ export function toDelete(files: TrainingFile[], kept: Set<string>): TrainingFile
   )
 }
 
+/** The pictures a checkpoint's preview is chosen from: its own first, then the training's others. */
+export const previewsFor = (one: Checkpoint, all: Checkpoint[]): TrainingFile[] => [
+  ...one.samples,
+  ...all.filter((other) => other.key !== one.key).flatMap((other) => other.samples),
+]
+
+/** The name a checkpoint gets in ComfyUI to begin with: the training's, with its step when it is
+ * one of several. */
+export const comfyName = (training: string, one: Checkpoint, of: number): string =>
+  of > 1 ? `${training}-${one.step}` : training
+
 export const totalSize = (files: TrainingFile[]): number =>
   files.reduce((sum, file) => sum + file.size, 0)

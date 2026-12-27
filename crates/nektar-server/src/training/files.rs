@@ -45,13 +45,26 @@ pub(crate) struct TrainingFiles {
 
 /// `GET /trainings/{id}/files`.
 pub async fn files(State(app): State<Arc<App>>, UrlPath(id): UrlPath<String>) -> Response {
-    let read = app.store.run(move |store| {
-        Ok(TrainingFiles {
-            prompts: prompts(&store.training_config(&id)?),
-            files: store.training_files(&id)?,
-        })
-    });
-    result(read.await)
+    result(app.store.run(move |store| whats_there(store, &id)).await)
+}
+
+/// A training's files, for the page.
+pub(super) fn whats_there(store: &Store, id: &str) -> Result<TrainingFiles, Error> {
+    let mut files = store.training_files(id)?;
+    for file in &mut files {
+        // it may have been moved or deleted there since
+        file.comfy.take_if(|path| !Path::new(path).exists());
+    }
+    Ok(TrainingFiles {
+        prompts: prompts(&store.training_config(id)?),
+        files,
+    })
+}
+
+/// Which of the training's prompts a sample is of, from 0: `<time>__<step>_<prompt>.jpg`.
+pub(crate) fn prompt_number(name: &str) -> Option<u32> {
+    let (stem, _) = name.rsplit_once('.')?;
+    stem.rsplit_once('_')?.1.parse().ok()
 }
 
 fn prompts(config: &Value) -> Vec<String> {
@@ -97,7 +110,7 @@ async fn file(
     }
 }
 
-fn mime(name: &str) -> &'static str {
+pub(super) fn mime(name: &str) -> &'static str {
     match name.rsplit_once('.').map(|(_, ending)| ending) {
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("png") => "image/png",
@@ -111,10 +124,11 @@ struct Deleting {
     files: Vec<Named>,
 }
 
+/// One of a training's files.
 #[derive(Deserialize)]
-struct Named {
-    run: u32,
-    name: String,
+pub(crate) struct Named {
+    pub run: u32,
+    pub name: String,
 }
 
 /// `POST /trainings/{id}/files/delete`.

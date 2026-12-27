@@ -1,10 +1,12 @@
 //! The tools that train LoRAs on a rented pod (`training/`, `runpod/`): `train_loras` asks for
-//! trainings, `training_status` says how far they are, and `stop_training` stops one, or ends the
-//! pod.
+//! trainings, `training_status` says how far they are, `stop_training` stops one, or ends the pod,
+//! and `save_lora` puts what one made into ComfyUI ([`save`]).
 //!
 //! Only the user spends money. What the model asks for waits on a card in the reply until they
 //! approve it, or joins the pod they approved before, while it fits under that pod's cap. The
 //! model never waits for a training: notes come in the chat (`runpod/tell.rs`).
+
+mod save;
 
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -12,6 +14,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
+pub use self::save::SAVE_TOOL;
 use super::code::{self, Coding};
 use super::{Call, UsedSkill};
 use crate::App;
@@ -40,10 +43,12 @@ pub(super) struct Offer {
     pub(super) settings: TurnSettings,
     /// the answer is one to a note of Nektar's, which no one asked for: it only looks
     pub(super) looking: bool,
+    /// there is a ComfyUI to save LoRAs in
+    pub(super) comfy: bool,
 }
 
 /// The tools, as the request describes them to the model.
-pub(super) fn tools(offer: &Offer) -> [Value; 3] {
+pub(super) fn tools(offer: &Offer) -> Vec<Value> {
     let overrides = |of: &str| {
         json!({
             "type": "object",
@@ -53,7 +58,7 @@ pub(super) fn tools(offer: &Offer) -> [Value; 3] {
             ),
         })
     };
-    [
+    let mut tools = vec![
         json!({
             "type": "function",
             "function": {
@@ -119,7 +124,11 @@ pub(super) fn tools(offer: &Offer) -> [Value; 3] {
                 },
             },
         }),
-    ]
+    ];
+    if offer.comfy {
+        tools.push(save::tool());
+    }
+    tools
 }
 
 /// Answers a call of one of the tools, with its step in the reply.
@@ -136,12 +145,14 @@ pub(super) async fn training_call(
         action: match call.name.as_str() {
             TRAIN_TOOL => TrainingAction::Train,
             STOP_TOOL => TrainingAction::Stop,
+            SAVE_TOOL => TrainingAction::Save,
             _ => TrainingAction::Status,
         },
         ask: None,
         jobs: Vec::new(),
         overrides: Map::new(),
         gpu: None,
+        lora: None,
         name: named(&args, "name"),
         joined: false,
         state: State::Ok,
@@ -155,6 +166,7 @@ pub(super) async fn training_call(
         TrainingAction::Train => train(app, &args, reply, (coding, loaded), offer, &mut step).await,
         TrainingAction::Status => status(app, step.name.as_deref()).await,
         TrainingAction::Stop => stop(app, &args, &mut step).await,
+        TrainingAction::Save => save::save_lora(app, &args, &mut step).await,
     };
     let answer = answer.unwrap_or_else(|why| {
         step.state = State::Err;
@@ -560,6 +572,20 @@ pub(crate) fn earlier_training(s: &Value) -> (&'static str, (Value, String)) {
             };
             let note = err.unwrap_or_else(|| "It was told to stop.".to_owned());
             (STOP_TOOL, (args, note))
+        }
+        "save" => {
+            let mut args = json!({"name": name});
+            let saved = serde_json::from_value(s["lora"].clone()).ok();
+            if saved.is_some() {
+                for key in ["step", "as", "folder", "preview"] {
+                    args[key] = s["lora"][key].clone();
+                }
+            }
+            let note = match saved {
+                Some(saved) if s["state"] == "ok" => save::saved_text(&saved),
+                _ => err.unwrap_or_default(),
+            };
+            (SAVE_TOOL, (args, note))
         }
         _ => {
             let args = match name {

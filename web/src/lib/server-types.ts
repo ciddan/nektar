@@ -350,7 +350,7 @@ replaces: boolean, state: StepState, err?: string, };
 /**
  * What a call of the training tools did.
  */
-export type TrainingAction = "train" | "status" | "stop";
+export type TrainingAction = "train" | "status" | "stop" | "save";
 
 /**
  * A LoRA asked for.
@@ -378,6 +378,23 @@ excluded: number,
 keep_optimizer?: boolean, };
 
 /**
+ * A checkpoint the model put into ComfyUI.
+ */
+export type LoraSaved = { step: number, 
+/**
+ * its name there
+ */
+as: string, 
+/**
+ * its folder among ComfyUI's LoRAs; "": right in it
+ */
+folder: string, 
+/**
+ * the number of the prompt whose sample is its preview, from 1; 0: none
+ */
+preview: number, };
+
+/**
  * LoRAs the model asked to train, or a look at those there are, or one stopped
  * (turns/tools/training.rs). How they go on is in the store: the step names the call.
  */
@@ -395,13 +412,21 @@ overrides: Record<string, unknown>,
  */
 gpu?: string, 
 /**
- * the training looked at or stopped; none: all, or the pod
+ * the LoRA put into ComfyUI
+ */
+lora?: LoraSaved, 
+/**
+ * the training looked at, stopped or saved from; none: all, or the pod
  */
 name?: string, 
 /**
  * they joined a pod approved before, without asking
  */
-joined: boolean, state: StepState, err?: string, };
+joined: boolean, state: StepState, 
+/**
+ * what went wrong; of a LoRA that was saved, what is still to be done about it
+ */
+err?: string, };
 
 /**
  * Pictures the model made with a ComfyUI workflow a loaded skill carries.
@@ -1107,7 +1132,11 @@ idle_minutes: number,
 /**
  * the chat's model may ask to train LoRAs
  */
-in_chats: boolean, };
+in_chats: boolean, 
+/**
+ * the folder in ComfyUI's LoRAs where trained ones go to begin with; none: right in it
+ */
+lora_folder: string | null, };
 
 /**
  * The settings as saved, for Settings.
@@ -1325,9 +1354,43 @@ run: number, name: string, kind: TrainingFileKind,
 /**
  * the step it is of; 0: from before the training
  */
-step: number, size: number, };
+step: number, size: number, 
+/**
+ * where it was put among ComfyUI's LoRAs
+ */
+comfy: string | null, };
 
 export type TrainingFiles = { files: Array<TrainingFile>, 
+/**
+ * what its samples were made with, in the order of their numbers
+ */
+prompts: Array<string>, };
+
+/**
+ * Where a LoRA can be put.
+ */
+export type LoraPlaces = { 
+/**
+ * the folders LoraManager has its LoRAs in, as full paths
+ */
+roots: Array<string>, 
+/**
+ * the folders in those that have LoRAs in them
+ */
+folders: Array<string>, 
+/**
+ * the one Settings has for trained LoRAs; "": none, right in the root
+ */
+folder: string, 
+/**
+ * why none can be put there now
+ */
+problem: string | null, };
+
+/**
+ * What the page is told once one was.
+ */
+export type ComfySaved = { notice: string | null, files: Array<TrainingFile>, 
 /**
  * what its samples were made with, in the order of their numbers
  */

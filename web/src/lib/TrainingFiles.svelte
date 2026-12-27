@@ -1,12 +1,14 @@
 <script lang="ts">
   // What a training made: its checkpoints side by side, each with the pictures made with it, so
-  // that the same prompt is in one row. Each LoRA can be saved, and those not kept deleted.
+  // that the same prompt is in one row. Each LoRA can be saved, or put into ComfyUI, and those not
+  // kept deleted.
   import { deleteTrainingFiles, trainingFilePath, trainingFiles } from './api'
   import Icon from './Icon.svelte'
   import Lightbox from './Lightbox.svelte'
   import { runpod } from './runpod.svelte'
+  import SaveToComfy from './SaveToComfy.svelte'
   import type { TrainingFile, TrainingFiles } from './server-types'
-  import { checkpoints, promptOf, toDelete, totalSize } from './training-files'
+  import { type Checkpoint, checkpoints, promptOf, toDelete, totalSize } from './training-files'
   import { byteSize } from './util'
 
   let { id, name }: { id: string; name: string } = $props()
@@ -16,6 +18,9 @@
   let confirming = $state(false)
   let busy = $state(false)
   let problem = $state('')
+  /** the form that saves to ComfyUI is open */
+  let saving = $state(false)
+  let notices = $state<string[]>([])
   /** the picture shown larger, by its place among all */
   let shown = $state(0)
   let showing = $state(false)
@@ -23,12 +28,15 @@
   /** changes as files come and go */
   const bytes = $derived(runpod.trainings.find((t) => t.id === id)?.bytes)
   const all = $derived(checkpoints(made?.files ?? []))
-  const loras = $derived(all.filter((c) => c.lora))
+  const hasLora = (c: Checkpoint): c is Checkpoint & { lora: TrainingFile } => !!c.lora
+  const loras = $derived(all.filter(hasLora))
   const runs = $derived(new Set(all.map((c) => c.run)).size)
   const optimizer = $derived(made?.files.find((file) => file.kind === 'optimizer'))
   const keep = $derived(new Set(kept.filter((key) => all.some((c) => c.key === key))))
   const others = $derived(toDelete(made?.files ?? [], keep))
   const otherLoras = $derived(others.filter((file) => file.kind === 'lora').length)
+  /** what goes to ComfyUI: the LoRAs ticked, or the only one there is */
+  const chosen = $derived(loras.length === 1 ? loras : loras.filter((c) => keep.has(c.key)))
   const pictures = $derived(all.flatMap((c) => c.samples))
 
   $effect(() => {
@@ -100,6 +108,8 @@
               onclick={() => show(sample)}><img src={path(sample)} alt="" loading="lazy" /></button
             >
           {/each}
+          <!-- under the pictures, which stay in their rows -->
+          {#if one.lora?.comfy}<span class="sub" title={one.lora.comfy}>in ComfyUI</span>{/if}
         </section>
       {/each}
     </div>
@@ -111,7 +121,22 @@
         >
       </p>
     {/if}
-    {#if confirming}
+    {#each notices as notice (notice)}<p class="sub" role="status">{notice}</p>{/each}
+    {#if saving && chosen.length}
+      <SaveToComfy
+        {id}
+        {name}
+        {chosen}
+        {all}
+        {nameOf}
+        {promptText}
+        onsaved={(files, notice) => {
+          made = files
+          if (notice) notices.push(notice)
+        }}
+        onclose={() => (saving = false)}
+      />
+    {:else if confirming}
       <div class="row made__confirm">
         <span class="sub">
           Delete {keep.size ? 'all but what is ticked' : `all that ${name} made`}? {byteSize(totalSize(others))}, and
@@ -120,18 +145,34 @@
         <button class="sbtn" onclick={deleteOthers}>Delete</button>
         <button class="sbtn" onclick={() => (confirming = false)}>Cancel</button>
       </div>
-    {:else if others.length}
+    {:else}
       <div class="row made__confirm">
-        <button class="sbtn" disabled={busy} onclick={() => (confirming = true)}>
-          {#if !keep.size}
-            Delete all…
-          {:else if otherLoras}
-            Delete the other {otherLoras === 1 ? 'one' : otherLoras}…
-          {:else}
-            Delete the other pictures…
-          {/if}
-        </button>
-        {#if !keep.size && loras.length > 1}<span class="sub">Tick those to keep, to delete the others.</span>{/if}
+        {#if loras.length}
+          <button
+            class="sbtn"
+            disabled={busy || !chosen.length}
+            onclick={() => {
+              notices = []
+              saving = true
+            }}
+          >
+            {chosen.length && chosen.every((c) => c.lora.comfy) ? 'Change the preview…' : 'Save to ComfyUI…'}
+          </button>
+        {/if}
+        {#if others.length}
+          <button class="sbtn" disabled={busy} onclick={() => (confirming = true)}>
+            {#if !keep.size}
+              Delete all…
+            {:else if otherLoras}
+              Delete the other {otherLoras === 1 ? 'one' : otherLoras}…
+            {:else}
+              Delete the other pictures…
+            {/if}
+          </button>
+        {/if}
+        {#if !keep.size && loras.length > 1}
+          <span class="sub">Tick those to keep: to save them to ComfyUI, or to delete the others.</span>
+        {/if}
       </div>
     {/if}
   </div>

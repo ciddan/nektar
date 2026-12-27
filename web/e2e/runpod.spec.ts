@@ -63,8 +63,21 @@ test('RunPod is set up in Settings, and says what the account has', async ({
   await cap.press('Tab')
   await expect(card.locator('.serve-problem')).toHaveCount(0)
 
+  // where trained LoRAs go in ComfyUI
+  const folder = card.getByLabel('LoRA subfolder')
+  await folder.fill('../elsewhere')
+  await folder.press('Tab')
+  await expect(card.locator('.serve-problem')).toContainText("can't be a folder of LoRAs")
+  await folder.fill('krea 2/characters')
+  await folder.press('Tab')
+  await expect(card.locator('.serve-problem')).toHaveCount(0)
+  expect(readFileSync(`${backend}/config.toml`, 'utf8')).toContain(
+    'lora_folder = "krea 2/characters"',
+  )
+
   // and it is all there again on a new visit
   await page.reload()
+  await expect(folder).toHaveValue('krea 2/characters')
   await expect(status).toHaveText('Ready · $42.18 left')
   await expect(cap).toHaveValue('20')
   await expect(gpus.nth(0)).toContainText('RTX 5090')

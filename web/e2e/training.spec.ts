@@ -1,10 +1,11 @@
 // LoRAs a chat's model asks to train: the card the user approves them on, and the notes of how
 // they go. Against the stand-in RunPod, never the real one.
-import { readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { strToU8, zipSync } from 'fflate'
 import { FAKE_RUNPOD_KEY, FAKE_RUNPOD_TEMPLATE, podmanState } from './backend'
+import { fakeLoraManager } from './fake-lora-manager'
 import { expect, test } from './fixtures'
 import { TEXT_MODEL, lastReply, openWork, send, storeRequest } from './helpers'
 
@@ -119,6 +120,62 @@ test('a chat asks to train a LoRA, the user approves it, and is told how to conn
   await expect(note.first()).toContainText('That pod is over.')
 })
 
+/** Saves two checkpoints of mira to ComfyUI, then gives one another preview. */
+async function savesToComfy(page: Page, app: string, made: Locator) {
+  const loras = test.info().outputPath('loras')
+  mkdirSync(join(loras, 'krea 2'), { recursive: true })
+  writeFileSync(join(loras, 'krea 2/mira-750.safetensors'), 'another')
+  const manager = await fakeLoraManager(loras)
+  try {
+    const save = made.getByRole('button', { name: 'Save to ComfyUI…' })
+    await expect(save).toBeDisabled()
+    await made.getByLabel('Keep Step 500').check()
+    await made.getByLabel('Keep Step 750').check()
+    // without a ComfyUI there is nowhere to
+    await save.click()
+    const form = made.getByRole('group', { name: 'Save mira to ComfyUI' })
+    await expect(form.getByRole('alert')).toContainText("ComfyUI's address isn't set in Settings")
+    await expect(form.getByRole('button', { name: 'Save 2 LoRAs' })).toBeDisabled()
+    await form.getByRole('button', { name: 'Cancel' }).click()
+    await post(app, '/llama/serve/settings', { comfyui: manager.url })
+
+    await save.click()
+    await expect(form.getByLabel('Step 500 its name')).toHaveValue('mira-500')
+    await expect(form.getByLabel('Step 750 its name')).toHaveValue('mira-750')
+    const previews = form.getByRole('radiogroup', { name: 'Preview of step 750' })
+    await expect(previews.getByRole('radio').nth(1)).toBeChecked()
+    await previews.getByRole('radio', { name: 'None' }).check({ force: true })
+    // its name is taken in that folder: the first is saved, and the other stays to be named
+    await form.getByLabel('Subfolder').fill('krea 2')
+    await form.getByRole('button', { name: 'Save 2 LoRAs' }).click()
+    await expect(form.getByRole('alert')).toContainText('already has mira-750.safetensors')
+    await expect(made.getByRole('region', { name: 'Step 500' })).toContainText('in ComfyUI')
+    await expect(form.getByRole('radiogroup')).toHaveCount(1)
+    await form.getByLabel('Step 750 its name').fill('mira')
+    await form.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(form).toHaveCount(0)
+    await expect(made.getByText('in ComfyUI', { exact: true })).toHaveCount(2)
+    expect(readdirSync(join(loras, 'krea 2')).toSorted()).toEqual([
+      'mira-500.jpg',
+      'mira-500.safetensors',
+      'mira-750.safetensors',
+      'mira.safetensors',
+    ])
+    expect(manager.told[1]).toMatchObject({
+      base_model: 'Krea 2',
+      civitai: { trainedWords: ['mira'] },
+    })
+
+    await made.getByRole('button', { name: 'Change the preview…' }).click()
+    await form.getByRole('button', { name: 'Use as its preview' }).last().click()
+    await expect(form.getByRole('status')).toContainText('has the new preview of mira.')
+    expect(manager.previews).toBe(1)
+    await form.getByRole('button', { name: 'Close' }).click()
+  } finally {
+    manager.close()
+  }
+}
+
 test.describe('a training that is soon done', () => {
   test.use({ trainingLooks: 1 })
 
@@ -158,7 +215,9 @@ test.describe('a training that is soon done', () => {
     await made.getByRole('link', { name: 'Save the LoRA of step 750' }).click()
     expect((await saving).suggestedFilename()).toBe('mira_000000750.safetensors')
 
-    await made.getByLabel('Keep Step 750').check()
+    await savesToComfy(page, app, made)
+
+    await made.getByLabel('Keep Step 500').uncheck()
     await made.getByRole('button', { name: 'Delete the other 3…' }).click()
     await expect(made).toContainText('there is no other copy')
     await made.getByRole('button', { name: 'Delete', exact: true }).click()

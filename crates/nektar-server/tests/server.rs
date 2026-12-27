@@ -20,6 +20,9 @@ use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+#[path = "server/save_lora.rs"]
+mod save_lora;
+
 // ------------------------------------------------------------------ setup
 
 /// A catalog and a models folder where hauhau and qwen3:0.6b are installed, and the 27b is half

@@ -1,6 +1,13 @@
 import { expect, test } from 'vitest'
 import type { TrainingFile } from './server-types'
-import { checkpoints, promptOf, toDelete, totalSize } from './training-files'
+import {
+  checkpoints,
+  comfyName,
+  previewsFor,
+  promptOf,
+  toDelete,
+  totalSize,
+} from './training-files'
 
 const lora = (step: number, run = 1): TrainingFile => ({
   run,
@@ -8,6 +15,7 @@ const lora = (step: number, run = 1): TrainingFile => ({
   kind: 'lora',
   step,
   size: 200,
+  comfy: null,
 })
 const sample = (step: number, prompt: number): TrainingFile => ({
   run: 1,
@@ -15,6 +23,7 @@ const sample = (step: number, prompt: number): TrainingFile => ({
   kind: 'sample',
   step,
   size: 10,
+  comfy: null,
 })
 const optimizer: TrainingFile = {
   run: 1,
@@ -22,6 +31,7 @@ const optimizer: TrainingFile = {
   kind: 'optimizer',
   step: 1000,
   size: 100,
+  comfy: null,
 }
 const files = [
   lora(1000),
@@ -50,4 +60,17 @@ test('what is not kept goes with its pictures, and the rest with the last LoRA',
   expect(others).toEqual([lora(250), sample(250, 2), lora(250, 2)])
   expect(totalSize(others)).toBe(410)
   expect(toDelete(files, new Set())).toEqual(files)
+})
+
+test("a checkpoint's preview is one of its own pictures first, and its name says which it is", () => {
+  const all = checkpoints(files)
+  const previews = previewsFor(all[2], all).map((s) => [s.step, promptOf(s.name)])
+  expect(previews).toEqual([
+    [1000, 2],
+    [1000, 10],
+    [0, 2],
+    [250, 2],
+  ])
+  expect(comfyName('mira', all[2], 1)).toBe('mira')
+  expect(comfyName('mira', all[2], 2)).toBe('mira-1000')
 })
