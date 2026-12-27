@@ -8,6 +8,7 @@ describe('disk use', () => {
       files: 200,
       repos: 100,
       code: 50,
+      trainings: 0,
       database: 50,
       other: 0,
     })
@@ -16,15 +17,17 @@ describe('disk use', () => {
       'files',
       'repos',
       'code',
+      'trainings',
       'database',
       'other',
     ])
-    expect(parts.map((p) => p.share)).toEqual([0.6, 0.2, 0.1, 0.05, 0.05, 0])
+    expect(parts.map((p) => p.share)).toEqual([0.6, 0.2, 0.1, 0.05, 0, 0.05, 0])
     expect(parts[1].bytes).toBe(200)
   })
 
   it('has no shares of nothing', () => {
-    const parts = diskParts({ models: 0, files: 0, repos: 0, code: 0, database: 0, other: 0 })
+    const none = { models: 0, files: 0, repos: 0, code: 0, trainings: 0, database: 0, other: 0 }
+    const parts = diskParts(none)
     expect(parts.every((p) => p.share === 0)).toBe(true)
   })
 

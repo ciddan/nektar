@@ -35,6 +35,8 @@ pub struct Parts {
     pub repos: u64,
     /// the packages installed for it, their download cache, and its scratch folders
     pub code: u64,
+    /// the LoRAs trained, their sample pictures, and the sets that wait to be trained
+    pub trainings: u64,
     /// the store's database, and the copies made before its migrations
     pub database: u64,
     /// the rest: pictures' previews, the sandbox's runs, the prompt cache kept for ComfyUI
@@ -43,7 +45,13 @@ pub struct Parts {
 
 impl Parts {
     pub fn total(&self) -> u64 {
-        self.models + self.files + self.repos + self.code + self.database + self.other
+        self.models
+            + self.files
+            + self.repos
+            + self.code
+            + self.trainings
+            + self.database
+            + self.other
     }
 }
 
@@ -188,6 +196,7 @@ pub fn measure(data: &Path, models: &Path) -> Folders {
             "attachments" => &mut parts.files,
             "repos" => &mut parts.repos,
             "packages" | "package-cache" | "scratch" => &mut parts.code,
+            "trainings" => &mut parts.trainings,
             database if database.starts_with("nektar.db") => &mut parts.database,
             _ => &mut parts.other,
         };

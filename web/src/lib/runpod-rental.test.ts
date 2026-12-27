@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
 import {
+  capToFetch,
   costText,
   estimate,
   longest,
@@ -22,6 +23,7 @@ const pod = (change: Partial<RunPodPod>): RunPodPod => ({
   ended: null,
   why: null,
   download: null,
+  fetching: null,
   toolkit: null,
   ...change,
 })
@@ -33,6 +35,7 @@ const rental = (pods: RunPodPod[], open = true): RunPodRental => ({
   spent: 0,
   why: null,
   trouble: null,
+  stuck: false,
   pods,
 })
 
@@ -44,6 +47,24 @@ test('a rental says what it is doing', () => {
   expect(rentalText(rental([pod({ state: 'ready' })]), true)).toBe('Training')
   expect(rentalText(rental([pod({ state: 'ending' })]))).toBe('Ending')
   expect(rentalText(rental([pod({ state: 'gone' })], false))).toBe('Ended')
+  const fetching = { training: 'mira', done_bytes: 0, total_bytes: 9 }
+  expect(rentalText(rental([pod({ state: 'ending', fetching })]))).toBe(
+    'Ending, once what it trained is fetched',
+  )
+  const stuck = { ...rental([pod({ state: 'ending' })]), stuck: true }
+  expect(rentalText(stuck)).toBe('Stopped, with files on it')
+  // starting it again is paid for by what is left of the cap, or by a dollar or three more
+  expect(capToFetch(stuck)).toBeUndefined()
+  expect(capToFetch({ ...stuck, spent: 49.5 })).toBe(53)
+})
+
+test('a training says what became of what it made', () => {
+  const done = { state: 'done' as const, ended: 1 }
+  expect(trainingText(training(done))).toBe('Done · 1,000 steps')
+  expect(trainingText(training({ ...done, coming: true }))).toContain('· being fetched')
+  expect(trainingText(training({ ...done, lost: true }))).toContain('· lost with its pod')
+  const some = training({ ...done, lost: true, loras: 2 })
+  expect(trainingText(some)).toContain('· some of it was lost with its pod')
 })
 
 test('a second pod is told as one, and a download with its speed once known', () => {
@@ -73,6 +94,11 @@ const training = (change: Partial<Training>): Training => ({
   pictures: 20,
   excluded: 0,
   info: '',
+  loras: 0,
+  samples: 0,
+  bytes: 0,
+  coming: false,
+  lost: false,
   stopping: false,
   created: 0,
   started: null,
@@ -102,6 +128,8 @@ test('trainings are shown in their turn, then the last few that are over', () =>
     training({ id: 'a', state: 'done' }),
   ]
   expect(shownTrainings(newestFirst, 2).map((t) => t.id)).toEqual(['d', 'e', 'c', 'b'])
+  const kept = newestFirst.map((t) => (t.id === 'a' ? { ...t, bytes: 5 } : t))
+  expect(shownTrainings(kept, 1, true).map((t) => t.id)).toEqual(['d', 'e', 'c', 'a'])
 })
 
 test('a time is told roughly', () => {

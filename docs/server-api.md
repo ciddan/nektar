@@ -91,12 +91,18 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   and password of AI Toolkit on its pod; `POST /runpod/pods` with `gpus` (`[{"id", "price"}]`) and
   `cap_usd` approves one, which costs money, and is a 409 while another is open; `POST
   /runpod/pods/{id}/cap` with `cap_usd` lets it cost more, never less; `POST
-  /runpod/pods/{id}/end` ends it and its pod. See [Training LoRAs on RunPod](training.md).
-- `/trainings` is what is trained there, for the page only too. `GET` answers the latest 50, the
-  newest first. `POST` with `trainings` (`[{"file", "name", "overrides"}]`, `file` being a stored
+  /runpod/pods/{id}/end` ends it, and its pod once what was trained is fetched, or at once with
+  `without_files`; `POST /runpod/pods/{id}/fetch` starts a pod that is `stuck`, stopped with files
+  on it, again for them, which costs money: up to `cap_usd` in all, if given. See [Training LoRAs on RunPod](training.md).
+- `/trainings` is what is trained there, for the page only too. `GET` answers the latest 50 and
+  every other with files here, the newest first. `POST` with `trainings` (`[{"file", "name", "overrides", "keep_optimizer"}]`, `file` being a stored
   zip's hash) and `overrides` for all of them puts them in the queue, all or none: a 400 has all
   that is wrong in `problems`. It rents nothing. `POST /trainings/{id}/stop` stops one. `GET
   /trainings/paces` is how long trainings have taken on each GPU.
+- `/trainings/{id}/files` is what a training made that is here, for the page only: its files (`run`,
+  `name`, `kind`, `step`, `size`) and the samples' prompts. `GET /trainings/{id}/files/{run}/{name}`
+  is one of them, with `?save=true` to save it. `POST /trainings/{id}/files/delete` with `files`
+  (`[{"run", "name"}]`) deletes these, all or none.
 - `/trainings/asks/{id}/approve` and `/reject` settle what a chat's model asked to train, for the
   page only: `GET /trainings?ask=` lists it. Approving with `rent` (`gpus` and `cap_usd`, as above)
   rents a pod, which costs money; without it, they join the pod there is, with a higher cap if

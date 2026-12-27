@@ -187,10 +187,12 @@ export async function startFakeOpenAi(): Promise<Backend> {
   }
 }
 
-/** The stand-in RunPod, on a free port; its key is `FAKE_RUNPOD_KEY`. */
-export async function startFakeRunPod(): Promise<Backend> {
+/** The stand-in RunPod, on a free port; its key is `FAKE_RUNPOD_KEY`. A training is done once the
+ * server has asked after it `looks` times. */
+export async function startFakeRunPod(looks = 10): Promise<Backend> {
   const command = join(REPO, 'target', 'debug', 'fake-runpod')
-  const runpod = spawn(command, ['--port', '0'], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const args = ['--port', '0', '--looks', String(looks)]
+  const runpod = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] })
   let output = ''
   const url = await new Promise<string>((found, reject) => {
     const timer = setTimeout(() => reject(new Error(`no fake runpod:\n${output}`)), READY_WITHIN_MS)

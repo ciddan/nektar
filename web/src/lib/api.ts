@@ -25,6 +25,8 @@ import type {
   ServeStatus,
   TelemetryStatus,
   Training,
+  TrainingFile,
+  TrainingFiles,
   TrainingPace,
 } from './server-types'
 
@@ -457,9 +459,13 @@ export const saveRunPodSettings = (settings: RunPodSettings & { key?: string | n
 /** The GPU rented now, or the last one; null when none ever was. */
 export const runpodRental = () => getJson<RunPodRental | null>('/runpod/pods')
 
-/** Ends a rental, and its pod with whatever is on it. */
-export const endRunPodRental = (id: string) =>
-  postJson<RunPodRental | null>(`/runpod/pods/${encodeURIComponent(id)}/end`, {})
+/** Ends a rental, and its pod once what was trained on it is here, or without it. */
+export const endRunPodRental = (id: string, without_files: boolean) =>
+  postJson<RunPodRental | null>(`/runpod/pods/${encodeURIComponent(id)}/end`, { without_files })
+
+/** Has a stopped pod started again for what is on it; `cap_usd`: what it may cost in all. */
+export const fetchFromRunPod = (id: string, cap_usd?: number) =>
+  postJson<RunPodRental | null>(`/runpod/pods/${encodeURIComponent(id)}/fetch`, { cap_usd })
 
 /** Lets the pod cost more. */
 export const raiseRunPodCap = (id: string, cap_usd: number) =>
@@ -504,6 +510,19 @@ export const trainingNotes = (after: number) =>
 /** Stops a training, or takes it from the queue. */
 export const stopTraining = (id: string) =>
   postJson<Training[]>(`/trainings/${encodeURIComponent(id)}/stop`, {})
+
+/** What a training made that is here. */
+export const trainingFiles = (id: string) =>
+  getJson<TrainingFiles>(`/trainings/${encodeURIComponent(id)}/files`)
+
+/** Where one of its files is; with `?save=true`, to save it. */
+export const trainingFilePath = (id: string, run: number, name: string) =>
+  `/trainings/${encodeURIComponent(id)}/files/${run}/${encodeURIComponent(name)}`
+
+export const deleteTrainingFiles = (id: string, files: TrainingFile[]) =>
+  postJson<Training[]>(`/trainings/${encodeURIComponent(id)}/files/delete`, {
+    files: files.map(({ run, name }) => ({ run, name })),
+  })
 
 export const profile = async () => (await getJson<{ turns: Turn[] }>('/profile')).turns
 

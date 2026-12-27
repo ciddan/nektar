@@ -156,13 +156,15 @@ export interface Msg {
   state?: 'ok' | 'err' | 'stopped'
   /** a training note's (crates/nektar-server/src/runpod/tell.rs): what it is about, in words for
    * the user, and why it came to that */
-  what?: 'up' | 'done' | 'failed' | 'stopped' | 'cap' | 'over'
+  what?: 'up' | 'done' | 'failed' | 'stopped' | 'cap' | 'stuck' | 'over'
   said?: string
   why?: string
   /** AI Toolkit's own page on the pod that is up, and its password */
   toolkit?: { address: string; password: string }
-  /** the approval whose cap is too low for all there is to train */
+  /** the approval whose cap is too low for all there is to train, or whose pod is stopped */
   rental?: string
+  /** the training that is done, whose files are shown */
+  training?: string
   /** the files deleted from it, in the order they went */
   deleted?: DeletedFile[]
 }

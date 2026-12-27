@@ -638,7 +638,7 @@ async fn thumbnail(State(app): State<Arc<App>>, Path(hash): Path<String>) -> Res
 /// A stored file's bytes, shown when it is a picture, else only to save. They never change, as
 /// the address is their hash; the browser keeps them a week, not for good, as a file can be
 /// deleted here. Another site's page can't show them, or tell whether they are there.
-fn stored_file(mime: String, bytes: Vec<u8>) -> Response {
+pub(crate) fn stored_file(mime: String, bytes: Vec<u8>) -> Response {
     let picture = PICTURE_TYPES.contains(&mime.as_str());
     let Ok(mime) = HeaderValue::from_str(&mime) else {
         return reply(
@@ -708,6 +708,11 @@ async fn download(
         Ok(opened) => opened,
         Err(error) => return failure(error),
     };
+    save_file(&name, &mime, file, size)
+}
+
+/// A file of `size` bytes, for the browser to save as `name`, read as it is sent.
+pub(crate) fn save_file(name: &str, mime: &str, file: std::fs::File, size: u64) -> Response {
     let pieces = futures_util::stream::try_unfold(
         tokio::fs::File::from_std(file),
         async |mut file| -> io::Result<_> {
@@ -723,7 +728,7 @@ async fn download(
             _ => '_',
         })
         .collect();
-    let mut response = file_to_save(&name, &ascii, &mime, Body::from_stream(pieces));
+    let mut response = file_to_save(name, &ascii, mime, Body::from_stream(pieces));
     response
         .headers_mut()
         .insert(header::CONTENT_LENGTH, HeaderValue::from(size));

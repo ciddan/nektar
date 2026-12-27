@@ -52,6 +52,8 @@ interface Fixtures {
   /** the backend has the stand-in Podman, so the model can run code, as it can by default
    * where Podman is installed; without it, a test's requests are those it makes */
   podman: boolean
+  /** how often a training on the stand-in RunPod is asked after before it is done */
+  trainingLooks: number
   /** the app with the stand-in RunPod behind it */
   appWithRunPod: string
   /** the stand-in OpenAI-compatible API's address, for Settings to set up */
@@ -64,6 +66,7 @@ export const test = base.extend<Fixtures>({
   hfPace: [0, { option: true }],
   nvidiaMemory: [0, { option: true }],
   podman: [false, { option: true }],
+  trainingLooks: [10, { option: true }],
 
   hf: async ({ hfBreakAfter, hfPace }, use, testInfo) => {
     const root = testInfo.outputPath('hf')
@@ -103,8 +106,8 @@ export const test = base.extend<Fixtures>({
     await backend.stop()
   },
 
-  appWithRunPod: async ({ flm, podman }, use, testInfo) => {
-    const runpod = await startFakeRunPod()
+  appWithRunPod: async ({ flm, podman, trainingLooks }, use, testInfo) => {
+    const runpod = await startFakeRunPod(trainingLooks)
     const backend = await startBackend(flm.url, testInfo.outputPath('backend'), {
       runpodUrl: runpod.url,
       podman,

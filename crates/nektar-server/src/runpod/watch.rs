@@ -10,10 +10,16 @@
 //!   there to do it, and never past the time the approval's money is spent.
 //! - A pod to end is terminated again and again until RunPod no longer has it.
 //!
+//! Nor may a pod be terminated with something on it that was trained and isn't here (fetch.rs): one
+//! that is to end gives it first, and one that RunPod stopped is started again for it, once. What
+//! can't be had like that stays on the stopped pod's disk until the user says what to do.
+//!
 //! What is trained on a pod is in train.rs. It is given its first training as soon as AI Toolkit
 //! answers, and must have that one's base model downloaded within minutes ([`judge`]): RunPod's
 //! machines are now and then very slow. One that isn't ready is given up and another rented under
 //! the same approval, [`MOST_PODS`] at most.
+
+mod ending;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -24,10 +30,11 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 use super::client::{Failed, Gpu, NewPod, RunPod, Stock};
+use super::fetch::{Fetched, Fetcher, Fetching};
 use super::tell::tell;
-use super::toolkit::{Answers, Toolkit};
+use super::toolkit::{Answers, Job, Toolkit, is_running};
 use super::train::{Look, STUCK, Trainer};
-use crate::store::{Approved, Error, POD_PREFIX, Pod, PodState, Rental};
+use crate::store::{Approved, Error, FileKind, Files, POD_PREFIX, Pod, PodState, Rental, Training};
 use crate::{App, random_hex, serve_settings};
 
 const MINUTE: i64 = 60_000;
@@ -50,6 +57,8 @@ const MISSES: u32 = 20;
 const PACE_STEPS: u32 = 5;
 /// A pod ends this long before its money is spent, to have the time to.
 pub(super) const WRAP_UP: i64 = 5 * MINUTE;
+/// How long after a start RunPod may still say the pod is stopped, and AI Toolkit find nothing.
+const SETTLED_AFTER: i64 = 2 * MINUTE;
 /// How long a pod whose create request had no answer is looked for.
 const LOST_AFTER: i64 = 3 * MINUTE;
 /// How long an approval waits for a GPU to be free.
@@ -113,6 +122,14 @@ pub struct Seen {
     /// AI Toolkit answered there
     pub(super) toolkit: bool,
     pub download: Option<Download>,
+    /// what is on its way here
+    pub fetching: Option<Fetching>,
+    /// the training asked to leave a checkpoint, at which step, and when
+    saving: Option<(String, u32, i64)>,
+    /// since when it couldn't be started again
+    wont_start: Option<i64>,
+    /// it is stopped with files on it that only the user can have fetched, or given up: why
+    pub stuck: Option<String>,
     /// what stands in the way now
     pub trouble: Option<String>,
 }
@@ -141,6 +158,16 @@ impl Pods {
             tracing::warn!("rented pods: {}", why.as_deref().unwrap_or_default());
         }
         seen.trouble = why;
+    }
+
+    pub(super) fn fetching(&self, what: Option<Fetching>) {
+        self.seen.lock().fetching = what;
+    }
+
+    /// The user wants it tried again.
+    pub fn try_again(&self) {
+        let mut seen = self.seen.lock();
+        (seen.stuck, seen.wont_start) = (None, None);
     }
 
     fn look_at(&self, pod: &str, now: i64) {
@@ -275,9 +302,9 @@ fn judge(elapsed: i64, download: Option<&Download>) -> Verdict {
 /// Tends the pods until the task is ended, with the server. With none, it asks RunPod nothing.
 pub fn watch(app: &Arc<App>) -> JoinHandle<()> {
     if let Err(error) =
-        crate::training::clear_sets(&app.store, &app.config.data_dir, app.clock.now_ms())
+        crate::training::clear_folders(&app.store, &app.config.data_dir, app.clock.now_ms())
     {
-        tracing::warn!("old training sets: {error}");
+        tracing::warn!("old trainings' folders: {error}");
     }
     let app = app.clone();
     tokio::spawn(async move {
@@ -321,8 +348,8 @@ async fn tend(app: &Arc<App>) -> Result<bool, Error> {
         .store
         .run(|store| Ok((store.live_pods()?, store.latest_rental()?)))
         .await?;
-    let open = rental.filter(|rental| rental.closed.is_none());
-    if live.is_empty() && open.is_none() {
+    let open = rental.as_ref().is_some_and(|r| r.closed.is_none());
+    if live.is_empty() && !open {
         return Ok(false);
     }
     let step = Step {
@@ -336,7 +363,7 @@ async fn tend(app: &Arc<App>) -> Result<bool, Error> {
         },
         now: app.clock.now_ms(),
     };
-    let done = match (live.into_iter().next(), open) {
+    let done = match (live.into_iter().next(), rental) {
         (Some(pod), rental) => {
             app.pods.look_at(&pod.name, step.now);
             step.pod(pod, rental).await?
@@ -364,9 +391,23 @@ impl Step<'_> {
         let Some(id) = pod.runpod_id.clone() else {
             return self.find(pod).await;
         };
+        let status = match self.runpod.pod(&id).await {
+            Ok(found) if found.is_gone() => Ok(None),
+            Ok(found) => Ok(Some(found.status)),
+            Err(failed) if failed.is(StatusCode::NOT_FOUND) => Ok(None),
+            Err(failed) => Err(failed.why),
+        };
+        if let Ok(Some(status)) = &status
+            && self.is_written_down(&pod, status).await?
+        {
+            return Ok(Ok(()));
+        }
+        let rental = rental.filter(|rental| rental.pods.iter().any(|p| p.name == pod.name));
+        let open = pod.state != PodState::Ending;
         // a pod whose approval is over has no business running
-        let Some(rental) = rental.filter(|_| pod.state != PodState::Ending) else {
-            return self.terminate(&pod, &id).await;
+        let rental = match rental {
+            Some(rental) if open && rental.closed.is_none() => rental,
+            rental => return self.wind_up(&pod, &id, status, rental).await,
         };
         if self.now >= rental.cap_reached(pod.price, self.now) - WRAP_UP {
             let why = format!("It reached its cap of ${}.", rental.approved.cap_usd);
@@ -380,11 +421,9 @@ impl Step<'_> {
             );
             return self.end(&rental, why).await;
         }
-        let status = match self.runpod.pod(&id).await {
-            Ok(found) if found.is_gone() => None,
-            Ok(found) => Some(found.status),
-            Err(failed) if failed.is(StatusCode::NOT_FOUND) => None,
-            Err(failed) => return Ok(Err(failed.why)),
+        let status = match status {
+            Ok(status) => status,
+            Err(why) => return Ok(Err(why)),
         };
         match (status.as_deref(), pod.state) {
             (None, _) => match self.is_gone(&id).await {
@@ -432,6 +471,51 @@ impl Step<'_> {
         self.gone(&pod).await
     }
 
+    /// Writes down that RunPod has stopped a pod, or that it runs again: what it costs hangs on it.
+    /// Whether there was something to write.
+    async fn is_written_down(&self, pod: &Pod, status: &str) -> Result<bool, Error> {
+        let (name, now) = (pod.name.clone(), self.now);
+        let just_started = pod.restarted.is_some_and(|at| now - at < SETTLED_AFTER);
+        match (status, pod.stopped) {
+            ("EXITED", None) if !just_started => {
+                // RunPod did it at the time it was given, unless something else did before
+                let at = now.min(pod.stop_at);
+                let store = &self.app.store;
+                store.run(move |store| store.pod_stopped(&name, at)).await?;
+            }
+            ("RUNNING", Some(_)) => {
+                let store = &self.app.store;
+                store
+                    .run(move |store| store.pod_restarted(&name, now, None))
+                    .await?;
+            }
+            _ => return Ok(false),
+        }
+        self.app.pods.nudge();
+        Ok(true)
+    }
+
+    async fn fetch(
+        &self,
+        pod: &Pod,
+        toolkit: &Toolkit,
+        jobs: &[Job],
+        ending: bool,
+    ) -> Result<Fetched, Error> {
+        let fetcher = Fetcher {
+            app: self.app,
+            toolkit,
+            pod,
+            now: self.now,
+            ending,
+        };
+        let fetched = fetcher.fetch(jobs).await?;
+        if fetched.go_on {
+            self.app.pods.nudge();
+        }
+        Ok(fetched)
+    }
+
     /// Terminates a pod, and believes it gone only when RunPod neither finds nor lists it.
     async fn terminate(&self, pod: &Pod, id: &str) -> Done {
         let asked = self.runpod.terminate(id).await;
@@ -465,7 +549,7 @@ impl Step<'_> {
         Ok(Ok(()))
     }
 
-    /// Closes the approval, and has its pod end at once.
+    /// Closes the approval, and has its pod end.
     async fn end(&self, rental: &Rental, why: String) -> Done {
         let (id, now) = (rental.id.clone(), self.now);
         self.app
@@ -494,6 +578,7 @@ impl Step<'_> {
             pod,
             now: self.now,
             watched_since: self.app.pods.seen(Some(&pod.name)).since,
+            ending: pod.state == PodState::Ending,
         };
         let look = trainer.look().await?;
         let mut seen = self.app.pods.seen.lock();
@@ -589,7 +674,8 @@ impl Step<'_> {
         };
         let (look, trouble) = match self.look(pod, &toolkit).await? {
             Ok(mut look) => {
-                let trouble = look.trouble.take();
+                let fetched = self.fetch(pod, &toolkit, &look.jobs, false).await?;
+                let trouble = look.trouble.take().or(fetched.trouble);
                 (Some(look), trouble)
             }
             Err(failed) => (None, Some(failed.why)),
@@ -728,6 +814,11 @@ impl Step<'_> {
             ended: None,
             slow: false,
             why: None,
+            stopped: None,
+            stopped_ms: 0,
+            restarted: None,
+            starts: 0,
+            leave_files: false,
         };
         let (id, row) = (rental.id.clone(), pod.clone());
         let store = &self.app.store;

@@ -26,6 +26,7 @@
 //! for the user's approval, unless a pod is rented that they fit on ([`Room`]).
 
 mod config;
+pub mod files;
 mod set;
 
 use std::fs;
@@ -40,13 +41,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 pub use self::config::{TRAINING_FOLDER, for_pod};
+pub use self::files::{clear_folders, run_folder};
 pub use self::set::MAX_ZIP;
 use self::set::{Set, Zip};
 use crate::App;
 use crate::json::reply;
 use crate::random_hex;
 use crate::runpod::{Approval, Room, room_for};
-use crate::store::{Approve, Ask, Error, NewTraining, Store, Training, TrainingState};
+use crate::store::{Approve, Ask, Error, Files, NewTraining, Store, Training, TrainingState};
 use crate::store_routes::{failure, json_body, parse, result};
 
 /// The most trainings asked for at once.
@@ -68,6 +70,9 @@ pub struct AskedTraining {
     pub name: Option<String>,
     #[serde(default)]
     pub overrides: Map<String, Value>,
+    /// what training goes on from is to be fetched too
+    #[serde(default)]
+    pub keep_optimizer: bool,
 }
 
 /// A training put in the queue.
@@ -102,12 +107,26 @@ pub(crate) struct TrainingView {
     why: Option<String>,
     /// the call in a chat it was asked for with
     ask: Option<String>,
+    /// the checkpoints that are here, and the sample pictures
+    loras: u32,
+    samples: u32,
+    /// what they and the optimizer take, in bytes
+    bytes: u64,
+    /// the training is over, and some of what it made is still on its pod
+    coming: bool,
+    /// the pod went with some of it
+    lost: bool,
 }
 
 impl From<Training> for TrainingView {
     fn from(training: Training) -> Self {
         Self {
             stopping: training.stop && training.state.is_on_pod(),
+            coming: training.is_coming(),
+            lost: training.files == Files::Lost,
+            loras: training.loras,
+            samples: training.samples,
+            bytes: training.bytes,
             id: training.id,
             name: training.name,
             state: training.state,
@@ -243,6 +262,7 @@ fn check(
             pictures: set.pictures,
             excluded: set.excluded,
             steps: config.steps,
+            keep_optimizer: asked.keep_optimizer,
         }),
         (set, config) => {
             let mut problems = config.err().unwrap_or_default();
@@ -274,25 +294,6 @@ fn keep_set(store: &Store, data_dir: &Path, id: &str, hash: &str) -> Result<(), 
     let mut kept = fs::File::create(folder.join("set.zip"))?;
     std::io::copy(&mut file, &mut kept)?;
     kept.sync_all()?;
-    Ok(())
-}
-
-/// Deletes the sets kept for trainings that are over, or never got into the queue. For when the
-/// server starts, as one being added has its set before it is in the store.
-pub fn clear_sets(store: &Store, data_dir: &Path, now: i64) -> Result<(), Error> {
-    store.end_orphan_asks(now)?;
-    let kept = match fs::read_dir(data_dir.join("trainings")) {
-        Ok(kept) => kept,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
-    };
-    let live = store.live_trainings()?;
-    for folder in kept {
-        let folder = folder?;
-        if !live.iter().any(|id| folder.file_name() == id.as_str()) {
-            fs::remove_dir_all(folder.path())?;
-        }
-    }
     Ok(())
 }
 

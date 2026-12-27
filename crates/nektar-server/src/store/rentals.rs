@@ -99,6 +99,16 @@ pub struct Pod {
     /// it was given up because it took too long to be ready
     pub slow: bool,
     pub why: Option<String>,
+    /// since when RunPod has it stopped, its volume disk kept
+    pub stopped: Option<i64>,
+    /// how long it was stopped before, in ms
+    pub stopped_ms: i64,
+    /// when it was last started again
+    pub restarted: Option<i64>,
+    /// how often it was, since the user last asked for it
+    pub starts: u32,
+    /// the user wants it ended without what is still on it
+    pub leave_files: bool,
 }
 
 impl Pod {
@@ -107,7 +117,9 @@ impl Pod {
         if self.runpod_id.is_none() && self.state == PodState::Gone {
             return 0.0; // RunPod never had it
         }
-        let ran = self.ended.unwrap_or(now).saturating_sub(self.created);
+        // a stopped one has no GPU to pay for
+        let until = self.stopped.or(self.ended).unwrap_or(now);
+        let ran = until.saturating_sub(self.created) - self.stopped_ms;
         self.price * hours(ran.max(0))
     }
 }
@@ -144,7 +156,7 @@ impl Rental {
 }
 
 const COLUMNS: &str = "name, runpod_id, password, state, gpu, price, data_center, created,
-     idle_since, stop_at, ended, slow, why";
+     idle_since, stop_at, ended, slow, why, stopped, stopped_ms, restarted, starts, leave_files";
 
 impl Store {
     /// Keeps what the user approved, open. Refused while another is, or its pod isn't gone.
@@ -281,6 +293,58 @@ impl Store {
         Ok(())
     }
 
+    /// RunPod has the pod stopped, since `at`.
+    pub fn pod_stopped(&self, name: &str, at: i64) -> Result<()> {
+        self.connect()?.execute(
+            "UPDATE pods SET stopped = MAX(?2, created) WHERE name = ?1 AND stopped IS NULL",
+            params![name, at],
+        )?;
+        Ok(())
+    }
+
+    /// The pod runs again, and RunPod stops it at `stop_at`, when that is known.
+    pub fn pod_restarted(&self, name: &str, now: i64, stop_at: Option<i64>) -> Result<()> {
+        self.connect()?.execute(
+            "UPDATE pods SET stopped_ms = stopped_ms + MAX(0, ?2 - stopped), stopped = NULL,
+                 restarted = ?2, starts = starts + 1, stop_at = COALESCE(?3, stop_at)
+             WHERE name = ?1 AND stopped IS NOT NULL",
+            params![name, now, stop_at],
+        )?;
+        Ok(())
+    }
+
+    /// The user wants what is on the stopped pod of a rental that is over, and lets it cost up to
+    /// `cap_usd` for that.
+    pub fn fetch_again(&self, rental: &str, cap_usd: Option<u32>) -> Result<()> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let asked = tx.execute(
+            "UPDATE pods SET starts = 0
+             WHERE rental_id = ?1 AND state = 'ending' AND stopped IS NOT NULL",
+            [rental],
+        )?;
+        if asked == 0 {
+            return Err(Error::Conflict(
+                "There is no stopped pod to fetch from.".to_owned(),
+            ));
+        }
+        tx.execute(
+            "UPDATE rentals SET cap_usd = MAX(cap_usd, COALESCE(?2, 0)) WHERE id = ?1",
+            params![rental, cap_usd],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The user wants the pod of a rental ended without what is still on it.
+    pub fn leave_files(&self, rental: &str) -> Result<()> {
+        self.connect()?.execute(
+            "UPDATE pods SET leave_files = 1 WHERE rental_id = ?1 AND state <> 'gone'",
+            [rental],
+        )?;
+        Ok(())
+    }
+
     /// Gives up a pod too slow to be ready. Its rental stays open, for another.
     pub fn give_up_pod(&self, name: &str, why: &str) -> Result<()> {
         self.connect()?.execute(
@@ -314,6 +378,7 @@ impl Store {
             params![name, now],
         )?;
         super::trainings::back_in_the_queue(&tx, name, now)?;
+        super::training_files::lose_files(&tx, name)?;
         tx.commit()?;
         Ok(())
     }
@@ -418,6 +483,11 @@ fn pod_row(row: &Row<'_>) -> rusqlite::Result<Pod> {
         ended: row.get(10)?,
         slow: row.get(11)?,
         why: row.get(12)?,
+        stopped: row.get(13)?,
+        stopped_ms: row.get(14)?,
+        restarted: row.get(15)?,
+        starts: row.get(16)?,
+        leave_files: row.get(17)?,
     })
 }
 
@@ -461,7 +531,30 @@ mod tests {
             ended: None,
             slow: false,
             why: None,
+            stopped: None,
+            stopped_ms: 0,
+            restarted: None,
+            starts: 0,
+            leave_files: false,
         }
+    }
+
+    #[test]
+    fn a_stopped_pod_costs_no_more_until_it_runs_again() {
+        let (_dir, store) = store();
+        let id = store.start_rental(&approved(), 0).unwrap();
+        store.add_pod(&id, &pod("nektar-1", 0)).unwrap();
+        store.pod_placed("nektar-1", "p", 2.0, None).unwrap();
+        let spent = |now| store.latest_rental().unwrap().unwrap().spent(now);
+        store.pod_stopped("nektar-1", HOUR).unwrap();
+        store.pod_stopped("nektar-1", 5 * HOUR).unwrap();
+        assert_eq!((spent(HOUR), spent(9 * HOUR)), (2.0, 2.0));
+        store
+            .pod_restarted("nektar-1", 9 * HOUR, Some(10 * HOUR))
+            .unwrap();
+        assert_eq!(spent(10 * HOUR), 4.0);
+        store.pod_gone("nektar-1", 10 * HOUR).unwrap();
+        assert_eq!(spent(20 * HOUR), 4.0);
     }
 
     #[test]

@@ -371,7 +371,11 @@ overrides: Record<string, unknown>, steps: number, pictures: number,
 /**
  * the pictures its set leaves out
  */
-excluded: number, };
+excluded: number, 
+/**
+ * the optimizer is fetched too
+ */
+keep_optimizer?: boolean, };
 
 /**
  * LoRAs the model asked to train, or a look at those there are, or one stopped
@@ -1187,6 +1191,12 @@ export type RunPodDownload = { done_bytes: number, total_bytes: number,
  */
 bytes_per_second: number | null, };
 
+export type RunPodFetching = { 
+/**
+ * the training the file is of
+ */
+training: string, done_bytes: number, total_bytes: number, };
+
 /**
  * AI Toolkit's own page on a pod, for the user to open.
  */
@@ -1221,6 +1231,10 @@ why: string | null,
  */
 download: RunPodDownload | null, 
 /**
+ * what was trained, on its way here
+ */
+fetching: RunPodFetching | null, 
+/**
  * while RunPod has the pod; it takes a moment to answer
  */
 toolkit: RunPodToolkit | null, };
@@ -1245,6 +1259,11 @@ why: string | null,
  * what stands in the way now
  */
 trouble: string | null, 
+/**
+ * the pod is stopped with files on it that aren't fetched: the user has them fetched, or ends
+ * it without them
+ */
+stuck: boolean, 
 /**
  * the first one first: more than one when some were too slow
  */
@@ -1275,7 +1294,44 @@ why: string | null,
 /**
  * the call in a chat it was asked for with
  */
-ask: string | null, };
+ask: string | null, 
+/**
+ * the checkpoints that are here, and the sample pictures
+ */
+loras: number, samples: number, 
+/**
+ * what they and the optimizer take, in bytes
+ */
+bytes: number, 
+/**
+ * the training is over, and some of what it made is still on its pod
+ */
+coming: boolean, 
+/**
+ * the pod went with some of it
+ */
+lost: boolean, };
+
+export type TrainingFileKind = "lora" | "sample" | "optimizer";
+
+/**
+ * A file a training made.
+ */
+export type TrainingFile = { 
+/**
+ * which time it was trained: more than the first when its pod ended before it was done
+ */
+run: number, name: string, kind: TrainingFileKind, 
+/**
+ * the step it is of; 0: from before the training
+ */
+step: number, size: number, };
+
+export type TrainingFiles = { files: Array<TrainingFile>, 
+/**
+ * what its samples were made with, in the order of their numbers
+ */
+prompts: Array<string>, };
 
 /**
  * How long trainings have taken on a GPU, by the latest of them.
@@ -1553,6 +1609,10 @@ repos: number,
  * the packages installed for it, their download cache, and its scratch folders
  */
 code: number, 
+/**
+ * the LoRAs trained, their sample pictures, and the sets that wait to be trained
+ */
+trainings: number, 
 /**
  * the store's database, and the copies made before its migrations
  */

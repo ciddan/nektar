@@ -1,14 +1,17 @@
 <script lang="ts">
   // A note from Nektar in the chat, not a message of the user's: news of LoRAs being trained. That
-  // the pod is up, with how to connect to it; that a training is over; that the pod is about to
-  // reach its cap, with a button to raise it; or that the pod is over.
+  // the pod is up, with how to connect to it; that a training is over, with what it made;
+  // that the pod is about to reach its cap, with a button to raise it; that it is stopped with files
+  // on it, with what can be done; or that it is over.
   import type { Msg } from './convs.svelte'
   import Icon from './Icon.svelte'
   import RaiseCap from './RaiseCap.svelte'
   import { goToStep } from './reveal'
   import { runpod } from './runpod.svelte'
   import { livePod } from './runpod-rental'
+  import PodChoice from './PodChoice.svelte'
   import ToolkitAccess from './ToolkitAccess.svelte'
+  import TrainingFiles from './TrainingFiles.svelte'
 
   let {
     note,
@@ -24,6 +27,10 @@
   /** the pod it tells of is over, as far as the page knows */
   const gone = $derived(
     !!note.toolkit && !!rental && pod?.toolkit?.password !== note.toolkit.password,
+  )
+
+  const trained = $derived(
+    runpod.trainings.find((training) => training.id === note.training)?.name ?? 'the training',
   )
 
   function goTo() {
@@ -48,6 +55,8 @@
     {/if}
   {/if}
   {#if note.what === 'cap' && rental?.open && rental.id === note.rental}<RaiseCap {rental} />{/if}
+  {#if note.what === 'stuck' && rental?.stuck && rental.id === note.rental}<PodChoice {rental} />{/if}
+  {#if note.training}<TrainingFiles id={note.training} name={trained} />{/if}
 </div>
 
 <style>

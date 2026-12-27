@@ -50,6 +50,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/profile", get(profile))
         .route("/gpu/free", post(free_gpu))
         .merge(page_only(app.clone()))
+        .merge(crate::training::files::linked(app.clone()))
         .nest("/store", crate::store_routes::router(app.clone()))
         .nest("/turns", crate::turns::router(app.clone()))
         .nest("/jobs", crate::turns::jobs::router(app.clone()))
@@ -102,6 +103,7 @@ fn page_only(app: Arc<App>) -> Router<Arc<App>> {
             get(crate::runpod::pods).post(crate::runpod::rent),
         )
         .route("/runpod/pods/{id}/end", post(crate::runpod::end))
+        .route("/runpod/pods/{id}/fetch", post(crate::runpod::fetch_again))
         .route("/runpod/pods/{id}/cap", post(crate::runpod::raise_cap))
         .route(
             "/trainings",
@@ -110,6 +112,11 @@ fn page_only(app: Arc<App>) -> Router<Arc<App>> {
         .route("/trainings/paces", get(crate::training::paces))
         .route("/trainings/notes", get(crate::training::notes))
         .route("/trainings/{id}/stop", post(crate::training::stop))
+        .route("/trainings/{id}/files", get(crate::training::files::files))
+        .route(
+            "/trainings/{id}/files/delete",
+            post(crate::training::files::delete),
+        )
         .route(
             "/trainings/asks/{id}/approve",
             post(crate::training::approve),

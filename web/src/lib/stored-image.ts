@@ -13,7 +13,7 @@ export const storedPreview = (node: HTMLImageElement, hash: string | undefined) 
 export const storedThumbnail = (node: HTMLImageElement, hash: string | undefined) =>
   showStored(node, hash, thumbnailPath)
 
-function showStored(
+export function showStored(
   node: HTMLImageElement,
   initial: string | undefined,
   pathOf: (hash: string) => string,

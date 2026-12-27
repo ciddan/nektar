@@ -1,12 +1,14 @@
 // What the page says of a GPU rented from RunPod, and of the trainings on it.
 import type {
   RunPodDownload,
+  RunPodFetching,
   RunPodPod,
   RunPodRental,
   RunPodStock,
   Training,
   TrainingPace,
 } from './server-types'
+import { byteSize } from './util'
 
 /** Dollars, with their cents. */
 export const dollars = (n: number): string =>
@@ -35,6 +37,17 @@ export function downloadText({ done_bytes, total_bytes, bytes_per_second }: RunP
   return `${gb(done_bytes)} of ${gb(total_bytes)} GB${speed}`
 }
 
+/** `Fetching mira: 120 MB of 218 MB` */
+export const fetchingText = ({ training, done_bytes, total_bytes }: RunPodFetching): string =>
+  `Fetching ${training}: ${byteSize(done_bytes)} of ${byteSize(total_bytes)}`
+
+/** What a stopped pod may cost in all when it is started again for the files on it: an hour more,
+ * when what is left of its cap doesn't pay for much; none when it does. */
+export function capToFetch(rental: RunPodRental): number | undefined {
+  const price = livePod(rental)?.price ?? 0
+  return rental.cap_usd - rental.spent < price / 2 ? Math.ceil(rental.spent + price) : undefined
+}
+
 /** What the rental is doing, in words. `trains`: a training runs on its pod. */
 export function rentalText(rental: RunPodRental, trains = false): string {
   const pod = livePod(rental)
@@ -51,7 +64,8 @@ export function rentalText(rental: RunPodRental, trains = false): string {
     case 'ready':
       return trains ? 'Training' : 'Ready to train'
     default:
-      return 'Ending'
+      if (rental.stuck) return 'Stopped, with files on it'
+      return pod.fetching ? 'Ending, once what it trained is fetched' : 'Ending'
   }
 }
 
@@ -59,14 +73,27 @@ export function rentalText(rental: RunPodRental, trains = false): string {
 export const isLive = ({ state }: Training): boolean =>
   state !== 'done' && state !== 'failed' && state !== 'stopped'
 
-/** The trainings worth showing: those not over, in their turn, then the last few that are. */
-export function shownTrainings(newestFirst: Training[], over = 3): Training[] {
+/** The trainings worth showing: those not over, in their turn, then the last few that are, and
+ * with `made` every other that has files here. */
+export function shownTrainings(newestFirst: Training[], over = 3, made = false): Training[] {
   const live = newestFirst.filter(isLive).reverse()
-  return [...live, ...newestFirst.filter((t) => !isLive(t)).slice(0, over)]
+  const past = newestFirst.filter((t) => !isLive(t))
+  return [...live, ...past.filter((t, i) => i < over || (made && t.bytes > 0))]
 }
 
-/** How far a training is, in words. */
+/** How far a training is, in words, and what became of what it made. */
 export function trainingText(training: Training): string {
+  const files = training.coming
+    ? 'being fetched'
+    : !training.lost
+      ? ''
+      : training.loras
+        ? 'some of it was lost with its pod'
+        : 'lost with its pod'
+  return [progressText(training), files].filter(Boolean).join(' · ')
+}
+
+function progressText(training: Training): string {
   const { state, step, steps, stopping, info, why } = training
   const n = (steps: number) => steps.toLocaleString('en-US')
   if (stopping) return 'Stopping'

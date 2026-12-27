@@ -9,7 +9,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 
 use super::client::{Answer, Failed};
-use super::toolkit::{Job, Toolkit, refused};
+use super::toolkit::{Job, Toolkit, is_running, refused};
 use crate::App;
 use crate::store::{Error, Pod, STOPPED, Training, TrainingState};
 use crate::training;
@@ -37,6 +37,8 @@ pub struct Look {
     pub steps_left: u32,
     /// what stands in the way
     pub trouble: Option<String>,
+    /// all AI Toolkit has, as it said
+    pub jobs: Vec<Job>,
 }
 
 pub struct Trainer<'a> {
@@ -46,6 +48,8 @@ pub struct Trainer<'a> {
     pub now: i64,
     /// since when this server has watched the pod: what came before says nothing of a standstill
     pub watched_since: i64,
+    /// the pod is to end: it is given nothing more
+    pub ending: bool,
 }
 
 impl Trainer<'_> {
@@ -64,10 +68,14 @@ impl Trainer<'_> {
         let mut trouble = None;
         for training in given.iter().filter(|t| t.state.is_on_pod()) {
             let Some(id) = &training.job else { continue };
+            if self.ending && !jobs.iter().any(|job| job.id == *id) {
+                continue; // it is known by its files, or not at all
+            }
             let done = match jobs.iter().find(|job| job.id == *id) {
                 Some(job) => {
                     // one in the queue can't move while another runs
                     let still = self.now - moved >= STUCK && (is_running(&job.status) || !one_runs);
+                    let still = still && !self.ending;
                     self.follow(training, job, still).await?
                 }
                 None => {
@@ -81,14 +89,18 @@ impl Trainer<'_> {
             };
             trouble = done.err().map(|failed| failed.why).or(trouble);
         }
-        self.take_more().await?;
-        let given = self.given().await?;
-        for training in given.iter().filter(|t| t.state == TrainingState::Sending) {
-            if let Err(failed) = self.send(training, &jobs).await? {
-                trouble = Some(format!("{} isn't sent yet: {}", training.name, failed.why));
+        if !self.ending {
+            self.take_more().await?;
+            let given = self.given().await?;
+            for training in given.iter().filter(|t| t.state == TrainingState::Sending) {
+                if let Err(failed) = self.send(training, &jobs).await? {
+                    trouble = Some(format!("{} isn't sent yet: {}", training.name, failed.why));
+                }
             }
         }
-        self.sum_up(trouble).await.map(Ok)
+        let mut look = self.sum_up(trouble).await?;
+        look.jobs = jobs;
+        Ok(Ok(look))
     }
 
     async fn given(&self) -> Result<Vec<Training>, Error> {
@@ -119,6 +131,7 @@ impl Trainer<'_> {
             running: running.map(|t| (t.id.clone(), t.step)),
             steps_left: left.fold(0, u32::saturating_add),
             trouble,
+            jobs: Vec::new(),
         })
     }
 
@@ -267,6 +280,9 @@ impl Trainer<'_> {
             }
             return Ok(stopped);
         }
+        if !runs && self.ending {
+            return Ok(Ok(()));
+        }
         if !runs {
             // it stops by itself between two trainings
             return Ok(self.toolkit.start_queue().await);
@@ -303,10 +319,6 @@ impl Trainer<'_> {
             .run(move |store| store.end_training(&id, state, why.as_deref(), log.as_deref(), now))
             .await
     }
-}
-
-fn is_running(status: &str) -> bool {
-    matches!(status, "running" | "stopping")
 }
 
 fn cut(info: &str) -> String {

@@ -75,7 +75,7 @@ test('a chat asks to train a LoRA, the user approves it, and is told how to conn
   await expect(card).toContainText('The RunPod account has $42.18 left, which is less.')
   await cap.fill('20')
   await expect(card).not.toContainText('which is less')
-  await expect(card).toContainText("Nektar doesn't fetch what is trained yet")
+  await expect(card).toContainText('Nektar fetches the checkpoints and their sample pictures')
   await card.getByLabel('GPU').selectOption({ label: 'RTX PRO 6000 · $2.69 an hour · few free' })
   await expect(card).toContainText('$2.69 an hour, so it ends after 7.4 hours at the latest.')
   await expect(card).toContainText("isn't known yet")
@@ -117,6 +117,57 @@ test('a chat asks to train a LoRA, the user approves it, and is told how to conn
     timeout: 20_000,
   })
   await expect(note.first()).toContainText('That pod is over.')
+})
+
+test.describe('a training that is soon done', () => {
+  test.use({ trainingLooks: 1 })
+
+  test('what a training made is shown side by side, and the user keeps what they like', async ({
+    page,
+    appWithRunPod: app,
+    flm,
+  }) => {
+    // the server looks at a pod every ten seconds
+    test.setTimeout(90_000)
+    await readyToTrain(app)
+    flm.trainCalls = [
+      { jobs: [{ dataset: '/work/in/mira.zip' }], overrides: { 'train.steps': 1000 } },
+    ]
+    await page.goto(app)
+    await attachSet(page, 'mira')
+    await send(page, 'Train this one, please.')
+    const card = page.getByRole('article', { name: 'Training mira' })
+    await card.getByRole('button', { name: 'Rent and train' }).click()
+
+    const note = page.getByRole('note').filter({ hasText: 'mira is trained' })
+    await expect(note).toBeVisible({ timeout: 70_000 })
+    const made = note.getByRole('group', { name: 'What mira made' })
+    const steps = made.getByRole('region')
+    await expect(steps).toHaveCount(5)
+    await expect(steps.first()).toContainText('Before')
+    await expect(steps.last()).toContainText('Step 1,000')
+    // the pictures are there, each with its prompt, and larger on a click
+    const picture = steps.nth(3).getByRole('button').first()
+    await expect(picture.locator('img')).toHaveJSProperty('complete', true)
+    expect(await picture.locator('img').evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(96)
+    await picture.click()
+    await expect(page.locator('.lightbox')).toContainText('Step 750 · mira')
+    await page.keyboard.press('Escape')
+
+    const saving = page.waitForEvent('download')
+    await made.getByRole('link', { name: 'Save the LoRA of step 750' }).click()
+    expect((await saving).suggestedFilename()).toBe('mira_000000750.safetensors')
+
+    await made.getByLabel('Keep Step 750').check()
+    await made.getByRole('button', { name: 'Delete the other 3…' }).click()
+    await expect(made).toContainText('there is no other copy')
+    await made.getByRole('button', { name: 'Delete', exact: true }).click()
+    await expect(steps).toHaveCount(2)
+
+    // the card lists it with what is left
+    await card.getByRole('button', { name: 'Files of mira' }).click()
+    await expect(card.getByRole('region')).toHaveCount(2)
+  })
 })
 
 test("a training the user doesn't want isn't trained", async ({

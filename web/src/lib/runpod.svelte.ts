@@ -22,7 +22,7 @@ export const runpod = $state({
   trainings: [] as api.Training[],
   /** how long trainings have taken, by GPU */
   paces: [] as api.TrainingPace[],
-  /** the rental is being told to end */
+  /** the server is being told what becomes of the pod */
   ending: false,
 })
 
@@ -71,11 +71,17 @@ export async function loadRental() {
   if (wasOpen && !runpod.rental?.open) await checkAccount()
 }
 
-/** Ends the rental, and its pod. */
-export async function endRental(id: string) {
+/** Ends the rental, and its pod, once what was trained on it is fetched, or without it. */
+export const endRental = (id: string, withoutFiles = false) =>
+  tell(() => api.endRunPodRental(id, withoutFiles))
+
+/** Has a stopped pod started again for what is on it, for at most `cap` dollars in all. */
+export const fetchAgain = (id: string, cap?: number) => tell(() => api.fetchFromRunPod(id, cap))
+
+async function tell(how: () => Promise<api.RunPodRental | null>) {
   runpod.ending = true
   try {
-    runpod.rental = await api.endRunPodRental(id)
+    runpod.rental = await how()
     runpod.error = ''
   } catch (e) {
     runpod.error = e instanceof Error ? e.message : String(e)

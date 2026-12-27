@@ -17,6 +17,7 @@ const PARTS: { key: keyof DiskParts; label: string; color: string }[] = [
   { key: 'files', label: 'Files in chats and documents', color: 'var(--cx-7)' },
   { key: 'repos', label: 'Repositories', color: 'var(--cx-3)' },
   { key: 'code', label: 'Packages, their cache and scratch', color: 'var(--cx-2)' },
+  { key: 'trainings', label: 'Trained LoRAs', color: 'var(--cx-4)' },
   { key: 'database', label: 'Database and backups', color: 'var(--cx-5)' },
   { key: 'other', label: 'Previews and other', color: 'var(--line)' },
 ]

@@ -5,12 +5,14 @@
 //! - `GET /v2/templates/{id}`: [`RUNPOD_TEMPLATE`], as the user's own is, or a 404
 //! - `GET /v2/catalog/gpus`: a few GPUs, in the shapes RunPod's list gives: one of AMD's and one
 //!   that is only in the Community Cloud among them
-//! - `/v2/pods`, `/v2/pods/{id}` and its `exec`: pods made, listed, given a later `stopAt` and
-//!   terminated. They cost nothing and run nothing.
+//! - `/v2/pods`, `/v2/pods/{id}`, its `exec` and its `action`: pods made, listed, given another
+//!   `stopAt`, stopped, started again and terminated. They cost nothing and run nothing. One that
+//!   stops keeps what is under `/workspace`, and nothing else.
 //! - `/v2/proxy/{id}/api/...`: AI Toolkit on a pod, for which RunPod has an address of its own
 //!   (`https://{id}-8675.proxy.runpod.net`): its settings, datasets, jobs and queue. It trains
 //!   nothing: a job runs, and goes a tenth of its steps on each time it is asked after when
-//!   [`FakeRunPod::train`] is on, and otherwise as [`FakeRunPod::set_job`] says.
+//!   [`FakeRunPod::train`] is on, and otherwise as [`FakeRunPod::set_job`] says. As it goes, it
+//!   leaves the checkpoints and samples its config asks for, small ones, to be fetched.
 //!
 //! What goes wrong with them is up to the test: [`FakeRunPod::creates`],
 //! [`FakeRunPod::toolkit`], [`FakeRunPod::downloaded`] and the rest.
@@ -24,7 +26,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Request, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -51,15 +53,20 @@ struct Account {
     /// the bytes of the model on every pod, and whether it is whole
     downloaded: (u64, bool),
     undying: bool,
-    training: bool,
+    /// in how many looks a training is done; none: it stays where it is
+    training: Option<u64>,
     /// what the next requests to AI Toolkit are answered with, whatever they ask
     toolkit_answers: VecDeque<u16>,
+    /// the size of each checkpoint, when it isn't [`CHECKPOINT`]
+    checkpoint: Option<usize>,
     /// what the Server Edition costs an hour, when it isn't [`SERVER_PRICE`]
     price: Option<f64>,
 }
 
 /// What an RTX PRO 6000 Server Edition costs an hour, in dollars.
 const SERVER_PRICE: f64 = 2.69;
+/// A checkpoint's size, in bytes.
+const CHECKPOINT: usize = 40_000;
 const SERVER: &str = "NVIDIA RTX PRO 6000 Blackwell Server Edition";
 const WORKSTATION: &str = "NVIDIA RTX PRO 6000 Blackwell Workstation Edition";
 
@@ -81,6 +88,12 @@ pub struct FakePod {
     pub datasets: BTreeMap<String, Vec<String>>,
     /// its jobs, the oldest first
     pub jobs: Vec<FakeJob>,
+    /// what its trainings made, by path
+    pub files: BTreeMap<String, Vec<u8>>,
+    /// how often it was started again
+    pub starts: usize,
+    /// how many jobs it was given, those deleted since among them
+    jobs_made: usize,
     queue_runs: bool,
 }
 
@@ -94,6 +107,10 @@ pub struct FakeJob {
     pub info: String,
     pub log: String,
     pub config: Value,
+    /// it is asked to leave a checkpoint now
+    pub save_now: bool,
+    /// the step up to which it has left what it is to; none before the first
+    left: Option<u64>,
 }
 
 /// What comes of a request to make a pod.
@@ -143,6 +160,7 @@ impl FakeRunPod {
             .route("/v2/pods", get(pods).post(create))
             .route("/v2/pods/{id}", get(pod).patch(lease).delete(terminate))
             .route("/v2/pods/{id}/exec", post(exec))
+            .route("/v2/pods/{id}/action", post(action))
             .nest("/v2/proxy/{id}/api", toolkit_routes(&state))
             .fallback(|| async { problem(StatusCode::NOT_FOUND, "Not Found", "no such route") })
             .layer(middleware::from_fn_with_state(state.clone(), check))
@@ -193,14 +211,38 @@ impl FakeRunPod {
 
     /// Whether the jobs go on by themselves.
     pub fn train(&self, on: bool) {
-        self.state.lock().unwrap().training = on;
+        self.state.lock().unwrap().training = on.then_some(10);
+    }
+
+    /// Has each job be done after it was looked at this often.
+    pub fn train_in(&self, looks: u64) {
+        self.state.lock().unwrap().training = Some(looks.max(1));
     }
 
     /// Changes the job `name`, on whichever pod has it.
     pub fn set_job(&self, name: &str, change: impl FnOnce(&mut FakeJob)) {
         let mut account = self.state.lock().unwrap();
-        let mut jobs = account.pods.iter_mut().flat_map(|pod| &mut pod.jobs);
+        let size = account.checkpoint.unwrap_or(CHECKPOINT);
+        let mut pods = account.pods.iter_mut();
+        let pod = pods.find(|pod| pod.jobs.iter().any(|job| job.name == name));
+        let pod = pod.expect("such a job");
+        let mut jobs = pod.jobs.iter_mut();
         change(jobs.find(|job| job.name == name).expect("such a job"));
+        pod.leave_files(size);
+    }
+
+    /// The size of the checkpoints made from now on.
+    pub fn checkpoint_size(&self, bytes: usize) {
+        self.state.lock().unwrap().checkpoint = Some(bytes);
+    }
+
+    /// Changes the file `name` that a training made, on whichever pod has it.
+    pub fn set_file(&self, name: &str, change: impl FnOnce(&mut Vec<u8>)) {
+        let mut account = self.state.lock().unwrap();
+        let mut files = account.pods.iter_mut().flat_map(|pod| &mut pod.files);
+        let end = format!("/{name}");
+        let file = files.find(|(path, _)| path.ends_with(&end));
+        change(file.expect("such a file").1);
     }
 
     /// Answers the next requests to AI Toolkit with these statuses.
@@ -208,9 +250,12 @@ impl FakeRunPod {
         self.state.lock().unwrap().toolkit_answers.extend(next);
     }
 
-    /// Gives every pod this status.
+    /// Gives every pod this status. One that isn't running has lost what isn't on its volume disk.
     pub fn set_status(&self, status: &str) {
         for pod in &mut self.state.lock().unwrap().pods {
+            if status != "RUNNING" {
+                pod.wipe();
+            }
             status.clone_into(&mut pod.status);
         }
     }
@@ -331,9 +376,12 @@ impl Account {
             },
             stop_at: text(&request["stopAt"]),
             request: request.clone(),
-            training_folder: "/app/ai-toolkit/output".to_owned(),
+            training_folder: OWN_FOLDER.to_owned(),
             datasets: BTreeMap::new(),
             jobs: Vec::new(),
+            files: BTreeMap::new(),
+            starts: 0,
+            jobs_made: 0,
             queue_runs: false,
         };
         self.pods.push(pod.clone());
@@ -345,7 +393,19 @@ impl Account {
     }
 }
 
+/// Where AI Toolkit keeps its trainings before it is told where to.
+const OWN_FOLDER: &str = "/app/ai-toolkit/output";
+
 impl FakePod {
+    /// The container's disk goes, and the volume disk stays.
+    fn wipe(&mut self) {
+        self.jobs.clear();
+        self.datasets.clear();
+        self.files.retain(|path, _| path.starts_with("/workspace/"));
+        OWN_FOLDER.clone_into(&mut self.training_folder);
+        self.queue_runs = false;
+    }
+
     fn json(&self) -> Value {
         json!({
             "id": self.id, "name": self.name, "status": self.status, "cloud": "SECURE",
@@ -434,6 +494,36 @@ async fn terminate(State(state): State<Shared>, Path(id): Path<String>) -> Respo
     StatusCode::NO_CONTENT.into_response()
 }
 
+/// Stops a pod, or starts one that is stopped.
+async fn action(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    body: axum::Json<Value>,
+) -> Response {
+    let mut account = state.lock().unwrap();
+    let Some(pod) = account.pod(&id) else {
+        return no_pod();
+    };
+    match (body["action"].as_str(), pod.status.as_str()) {
+        (Some("stop"), _) => {
+            pod.wipe();
+            "EXITED".clone_into(&mut pod.status);
+            pod.stop_at.clear();
+        }
+        // never without a time to stop at
+        (Some("start"), "EXITED") if body["stopAt"].is_string() => {
+            "RUNNING".clone_into(&mut pod.status);
+            body["stopAt"]
+                .as_str()
+                .unwrap_or_default()
+                .clone_into(&mut pod.stop_at);
+            pod.starts += 1;
+        }
+        _ => return problem(StatusCode::CONFLICT, "Conflict", "not in this state"),
+    }
+    axum::Json(pod.json()).into_response()
+}
+
 /// Answers the one command Nektar runs: how much of the base model is there.
 async fn exec(State(state): State<Shared>, Path(id): Path<String>) -> Response {
     let mut account = state.lock().unwrap();
@@ -453,6 +543,8 @@ fn toolkit_routes(state: &Shared) -> Router<Shared> {
     Router::new()
         .route("/settings", get(settings).post(save_settings))
         .route("/datasets/upload", post(upload))
+        .route("/datasets/delete", post(delete_dataset))
+        .route("/files/{*path}", get(file))
         .route("/jobs", get(jobs).post(make_job))
         .route("/jobs/{job}/{what}", get(ask_job))
         .route("/queue/{gpu}/start", get(start_queue))
@@ -472,7 +564,7 @@ async fn at_toolkit(
         let toolkit = account.toolkit;
         let Some(pod) = account
             .pod(&at["id"])
-            .filter(|_| toolkit != FakeToolkit::Down)
+            .filter(|pod| toolkit != FakeToolkit::Down && pod.status == "RUNNING")
         else {
             // as RunPod's proxy has it
             return (StatusCode::NOT_FOUND, "<html>").into_response();
@@ -564,7 +656,90 @@ async fn upload(
     })
 }
 
+async fn delete_dataset(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    body: axum::Json<Value>,
+) -> Response {
+    on_pod(&state, &id, |pod| {
+        pod.datasets
+            .remove(body["name"].as_str().unwrap_or_default());
+        axum::Json(json!({"success": true})).into_response()
+    })
+}
+
+/// A file a training made, or the part of it asked for.
+async fn file(
+    State(state): State<Shared>,
+    Path((id, path)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("bytes=")?.split_once('-'))
+        .and_then(|(from, to)| Some((from.parse::<usize>().ok()?, to.parse::<usize>().ok()?)));
+    on_pod(&state, &id, |pod| {
+        let Some(bytes) = pod.files.get(&path) else {
+            return (StatusCode::NOT_FOUND, "File not found").into_response();
+        };
+        let Some((from, to)) = range else {
+            return bytes.clone().into_response();
+        };
+        if from > to || from >= bytes.len() {
+            return StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+        }
+        let part = bytes[from..bytes.len().min(to + 1)].to_vec();
+        (StatusCode::PARTIAL_CONTENT, part).into_response()
+    })
+}
+
+/// A file of `bytes` as safetensors has them: the header's length, the header, and what it says
+/// follows.
+fn safetensors(step: u64, bytes: usize) -> Vec<u8> {
+    let header = |data: usize| {
+        json!({"lora.weight": {"dtype": "U8", "shape": [data], "data_offsets": [0, data]}})
+            .to_string()
+    };
+    let room = bytes.saturating_sub(8 + header(bytes).len());
+    let header = header(room);
+    let mut file = (header.len() as u64).to_le_bytes().to_vec();
+    file.extend(header.as_bytes());
+    file.extend(std::iter::repeat_n(step.to_le_bytes()[0], room));
+    file
+}
+
+/// A sample picture: one color, by the prompt, that grows stronger with the steps.
+fn picture(done: u64, of: u64, prompt: usize) -> Vec<u8> {
+    let strong = u8::try_from(60 + 180 * done.min(of) / of.max(1)).unwrap_or(u8::MAX);
+    let color = match prompt % 4 {
+        0 => [strong, 90, 90],
+        1 => [90, strong, 90],
+        2 => [90, 90, strong],
+        _ => [strong, strong, 90],
+    };
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(96, 96, image::Rgb(color))
+        .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+        .expect("a JPEG");
+    jpeg.into_inner()
+}
+
 impl FakeJob {
+    fn setting(&self, part: &str, name: &str) -> Option<u64> {
+        self.config["config"]["process"][0][part][name].as_u64()
+    }
+
+    /// The steps at which it is to leave something, as `every` says, of those it hasn't yet.
+    fn due(&self, every: u64) -> Vec<u64> {
+        let from = self.left.map_or(1, |left| left + 1);
+        let done = self.status == "completed";
+        let step = if done { u64::MAX } else { self.step };
+        (from..=step.min(self.steps() - 1))
+            .filter(|step| step % every == 0)
+            .collect()
+    }
+
     fn steps(&self) -> u64 {
         self.config["config"]["process"][0]["train"]["steps"]
             .as_u64()
@@ -581,10 +756,69 @@ impl FakeJob {
 }
 
 impl FakePod {
+    /// Has each job leave the files it would have by now, as its config says.
+    fn leave_files(&mut self, size: usize) {
+        for job in &mut self.jobs {
+            let done = job.status == "completed";
+            if job.step == 0 && !done {
+                continue;
+            }
+            let folder = format!("{}/{}", self.training_folder, job.name);
+            let config = &job.config["config"]["process"][0];
+            let prompts = config["sample"]["samples"].as_array().map_or(0, Vec::len);
+            let steps = job.steps();
+            let numbered = |step: u64| format!("{folder}/{}_{step:09}.safetensors", job.name);
+            let mut sample = |step: u64| {
+                for prompt in (0..prompts).filter(|_| config["train"]["disable_sampling"] != true) {
+                    let at = 1_798_000_000_000 + step * 1000 + prompt as u64;
+                    let path = format!("{folder}/samples/{at}__{step:09}_{prompt}.jpg");
+                    self.files.insert(path, picture(step, steps, prompt));
+                }
+            };
+            if job.left.is_none() && config["train"]["skip_first_sample"] != true {
+                sample(0);
+            }
+            for step in job.due(job.setting("sample", "sample_every").unwrap_or(250)) {
+                sample(step);
+            }
+            let finished = done && job.left != Some(steps);
+            if finished {
+                sample(steps);
+            }
+            for step in job.due(job.setting("save", "save_every").unwrap_or(250)) {
+                self.files.insert(numbered(step), safetensors(step, size));
+            }
+            if finished {
+                let last = format!("{folder}/{}.safetensors", job.name);
+                self.files.insert(last, safetensors(steps, size));
+                self.files
+                    .insert(format!("{folder}/optimizer.pt"), vec![7; size / 2]);
+            }
+            job.left = Some(if done { steps } else { job.step });
+            if job.save_now && job.status == "running" {
+                self.files
+                    .insert(numbered(job.step), safetensors(job.step, size));
+                job.save_now = false;
+                job.step = (job.step + 1).min(steps - 1);
+            }
+            // the oldest go once there are more than it keeps
+            let start = format!("{folder}/{}_", job.name);
+            let saves = self.files.keys().filter(|path| path.starts_with(&start));
+            let saves: Vec<String> = saves.cloned().collect();
+            let keep = job.setting("save", "max_step_saves_to_keep").unwrap_or(4);
+            let keep = usize::try_from(keep).unwrap_or(usize::MAX);
+            for path in saves.iter().take(saves.len().saturating_sub(keep)) {
+                self.files.remove(path);
+            }
+        }
+    }
+
     /// What its queue would have done by now.
-    fn go_on(&mut self, training: bool) {
-        if training && let Some(job) = self.jobs.iter_mut().find(|j| j.status == "running") {
-            job.step = (job.step + job.steps().div_ceil(10)).min(job.steps());
+    fn go_on(&mut self, training: Option<u64>) {
+        if let Some(looks) = training
+            && let Some(job) = self.jobs.iter_mut().find(|j| j.status == "running")
+        {
+            job.step = (job.step + job.steps().div_ceil(looks)).min(job.steps());
             "Training".clone_into(&mut job.info);
             if job.step == job.steps() {
                 "completed".clone_into(&mut job.status);
@@ -605,9 +839,13 @@ impl FakePod {
 }
 
 async fn jobs(State(state): State<Shared>, Path(id): Path<String>) -> Response {
-    let training = state.lock().unwrap().training;
+    let (training, size) = {
+        let account = state.lock().unwrap();
+        (account.training, account.checkpoint.unwrap_or(CHECKPOINT))
+    };
     on_pod(&state, &id, |pod| {
         pod.go_on(training);
+        pod.leave_files(size);
         let jobs: Vec<Value> = pod.jobs.iter().rev().map(FakeJob::json).collect();
         axum::Json(json!({"jobs": jobs})).into_response()
     })
@@ -623,14 +861,17 @@ async fn make_job(
         if pod.jobs.iter().any(|job| job.name == name) {
             return said(StatusCode::CONFLICT, "Job name already exists");
         }
+        pod.jobs_made += 1;
         let job = FakeJob {
-            id: format!("{}-job{}", pod.id, pod.jobs.len() + 1),
+            id: format!("{}-job{}", pod.id, pod.jobs_made),
             name,
             status: "stopped".to_owned(),
             step: 0,
             info: String::new(),
             log: String::new(),
             config: body["job_config"].clone(),
+            save_now: false,
+            left: None,
         };
         pod.jobs.push(job.clone());
         axum::Json(job.json()).into_response()
@@ -648,6 +889,9 @@ async fn ask_job(
         };
         let job = &mut pod.jobs[at];
         let answer = job.json();
+        // whatever is in the folder of its name is a job's
+        let folder = format!("{}/{}/", pod.training_folder, job.name);
+        let within = |path: &String| path.strip_prefix(&folder).map(str::to_owned);
         match what.as_str() {
             "start" => {
                 "queued".clone_into(&mut job.status);
@@ -656,7 +900,26 @@ async fn ask_job(
             // one in the queue isn't stopped by it
             "stop" if job.status == "running" => "stopped".clone_into(&mut job.status),
             "stop" => {}
-            "delete" => drop(pod.jobs.remove(at)),
+            "delete" => {
+                pod.files.retain(|path, _| within(path).is_none());
+                drop(pod.jobs.remove(at));
+            }
+            "save_now" => job.save_now = true,
+            "files" => {
+                let made = pod.files.iter().filter(|(path, _)| {
+                    let name = within(path);
+                    name.is_some_and(|n| n.ends_with(".safetensors") || n == "optimizer.pt")
+                });
+                let made = made.map(|(path, bytes)| json!({"path": path, "size": bytes.len()}));
+                let made: Vec<Value> = made.collect();
+                return axum::Json(json!({"files": made})).into_response();
+            }
+            "samples" => {
+                let made = pod.files.keys();
+                let made = made.filter(|p| within(p).is_some_and(|n| n.starts_with("samples/")));
+                let made: Vec<&String> = made.collect();
+                return axum::Json(json!({"samples": made})).into_response();
+            }
             "log" => return axum::Json(json!({"log": job.log})).into_response(),
             _ => return said(StatusCode::NOT_FOUND, "no such route"),
         }

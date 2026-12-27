@@ -19,7 +19,10 @@
 //!   renting one of these GPUs, tried in order, each at no more than that price an hour, for no
 //!   more than the cap in all. It costs money. A pod trains what waits (`training/`). A 409 while another is open.
 //! - `POST /runpod/pods/{id}/cap {"cap_usd"}`: the user lets that approval cost more
-//! - `POST /runpod/pods/{id}/end`: ends that approval, and its pod with whatever is on it
+//! - `POST /runpod/pods/{id}/end {"without_files"}`: ends that approval, and its pod once what was
+//!   trained is fetched, or without it
+//! - `POST /runpod/pods/{id}/fetch {"cap_usd"}`: starts a stopped pod again for what is on it, for
+//!   no more than that cap in all, when one is given
 //!
 //! All of them are for the page only: neither the model nor another app can approve or end one.
 
@@ -42,6 +45,7 @@ use crate::store_routes::{failure, json_body, parse, result};
 use client::{Gpu, RawTemplate, RunPod};
 
 pub mod client;
+mod fetch;
 mod room;
 mod tell;
 mod toolkit;
@@ -262,6 +266,9 @@ pub(crate) struct RentalView {
     why: Option<String>,
     /// what stands in the way now
     trouble: Option<String>,
+    /// the pod is stopped with files on it that aren't fetched: the user has them fetched, or ends
+    /// it without them
+    stuck: bool,
     /// the first one first: more than one when some were too slow
     pods: Vec<PodView>,
 }
@@ -293,8 +300,19 @@ pub(crate) struct PodView {
     why: Option<String>,
     /// the base model on its way there
     download: Option<PodDownload>,
+    /// what was trained, on its way here
+    fetching: Option<PodFetching>,
     /// while RunPod has the pod; it takes a moment to answer
     toolkit: Option<ToolkitView>,
+}
+
+#[derive(serde::Serialize, ts_rs::TS)]
+#[ts(rename = "RunPodFetching")]
+pub(crate) struct PodFetching {
+    /// the training the file is of
+    training: String,
+    done_bytes: u64,
+    total_bytes: u64,
 }
 
 #[derive(serde::Serialize, ts_rs::TS)]
@@ -321,6 +339,11 @@ fn rental_view(app: &App, rental: Rental) -> RentalView {
     let mut pods: Vec<PodView> = pods.map(|pod| pod_view(config, pod)).collect();
     if live && let Some(pod) = pods.last_mut() {
         pod.download = download;
+        pod.fetching = seen.fetching.map(|file| PodFetching {
+            training: file.training,
+            done_bytes: file.done,
+            total_bytes: file.total,
+        });
     }
     RentalView {
         id: rental.id,
@@ -329,6 +352,7 @@ fn rental_view(app: &App, rental: Rental) -> RentalView {
         spent,
         why: rental.why,
         trouble: seen.trouble.filter(|_| open),
+        stuck: live && seen.stuck.is_some(),
         pods,
     }
 }
@@ -349,6 +373,7 @@ fn pod_view(config: &Config, pod: Pod) -> PodView {
         ended: pod.ended,
         why: pod.why,
         download: None,
+        fetching: None,
     }
 }
 
@@ -479,16 +504,70 @@ pub fn offered_in_chats(app: &App) -> Option<Vec<String>> {
     settings.in_chats.then_some(settings.gpus)
 }
 
+#[derive(Deserialize)]
+struct Ending {
+    #[serde(default)]
+    without_files: bool,
+}
+
 /// `POST /runpod/pods/{id}/end`, by the approval's id.
-pub async fn end(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+pub async fn end(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let without_files = match json_body(request).await {
+        Ok(bytes) => match parse(&bytes) {
+            Ok(Ending { without_files }) => without_files,
+            Err(error) => return failure(error),
+        },
+        Err(response) => return response,
+    };
     let now = app.clock.now_ms();
     let ended = app
         .store
-        .run(move |store| store.end_rental(&id, "You ended it.", now))
+        .run(move |store| {
+            store.end_rental(&id, "You ended it.", now)?;
+            if without_files {
+                store.leave_files(&id)?;
+            }
+            Ok(())
+        })
         .await;
     if let Err(error) = ended {
         return failure(error);
     }
+    app.pods.nudge();
+    pods(State(app)).await
+}
+
+#[derive(Deserialize)]
+struct FetchingAgain {
+    cap_usd: Option<u32>,
+}
+
+/// `POST /runpod/pods/{id}/fetch`, by the approval's id.
+pub async fn fetch_again(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let cap = match json_body(request).await {
+        Ok(bytes) => parse(&bytes).and_then(|FetchingAgain { cap_usd }| {
+            cap_usd.map_or(Ok(()), check_cap)?;
+            Ok(cap_usd)
+        }),
+        Err(response) => return response,
+    };
+    let cap = match cap {
+        Ok(cap) => cap,
+        Err(error) => return failure(error),
+    };
+    let asked = app.store.run(move |store| store.fetch_again(&id, cap));
+    if let Err(error) = asked.await {
+        return failure(error);
+    }
+    app.pods.try_again();
     app.pods.nudge();
     pods(State(app)).await
 }

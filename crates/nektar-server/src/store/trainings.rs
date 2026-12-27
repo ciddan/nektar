@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::training_asks::insert_ask;
+use super::training_files::Files;
 use super::{Ask, Error, NOT_APPROVED, Result, Store};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
@@ -68,6 +69,8 @@ pub struct NewTraining {
     pub pictures: u32,
     pub excluded: u32,
     pub steps: u32,
+    /// what training goes on from is to be fetched too
+    pub keep_optimizer: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -93,8 +96,23 @@ pub struct Training {
     pub why: Option<String>,
     /// the call it was asked for with, in a chat
     pub ask: Option<String>,
-    /// the pod it was given to
-    pub pod: Option<String>,
+    /// which time it is trained, from 1
+    pub run: u32,
+    pub files: Files,
+    pub keep_optimizer: bool,
+    /// the checkpoints that are here, of any run
+    pub loras: u32,
+    /// the sample pictures
+    pub samples: u32,
+    /// what all that is here takes
+    pub bytes: u64,
+}
+
+impl Training {
+    /// It is over, and its pod still has some of what it made.
+    pub fn is_coming(&self) -> bool {
+        self.ended.is_some() && self.job.is_some() && self.files == Files::Some
+    }
 }
 
 /// How long trainings have taken on a GPU, by the latest of them.
@@ -109,7 +127,15 @@ pub struct TrainingPace {
 }
 
 const COLUMNS: &str = "id, name, state, model, pictures, excluded, steps, step, info, job,
-     created, started, changed, ended, stop, why, ask, pod";
+     created, started, changed, ended, stop, why, ask, run, files, keep_optimizer,
+     (SELECT COUNT(*) FROM training_files f
+      WHERE f.training = trainings.id AND f.deleted IS NULL AND f.kind = 'lora'),
+     (SELECT COUNT(*) FROM training_files f
+      WHERE f.training = trainings.id AND f.deleted IS NULL AND f.kind = 'sample'),
+     (SELECT COALESCE(SUM(f.size), 0) FROM training_files f
+      WHERE f.training = trainings.id AND f.deleted IS NULL)";
+/// How long the note that a training is done waits for its files, in ms.
+const NOTE_WAITS: i64 = 5 * 60_000;
 
 impl Store {
     /// Puts trainings at the end of the queue, all or none, and answers their names. `ask`: the
@@ -133,8 +159,8 @@ impl Store {
             tx.execute(
                 "INSERT INTO trainings
                      (id, name, config, model, pictures, excluded, steps, created,
-                      state, ask)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                      state, ask, keep_optimizer)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     training.id,
                     name,
@@ -145,7 +171,8 @@ impl Store {
                     training.steps,
                     now,
                     state.name(),
-                    ask.map(|ask| ask.id.as_str())
+                    ask.map(|ask| ask.id.as_str()),
+                    training.keep_optimizer
                 ],
             )?;
             names.push(name);
@@ -154,9 +181,14 @@ impl Store {
         Ok(names)
     }
 
-    /// The latest `most` trainings, the newest first.
+    /// The latest `most` trainings, and every other with a file here, the newest first.
     pub fn trainings(&self, most: u32) -> Result<Vec<Training>> {
-        self.trainings_where("1 ORDER BY created DESC, rowid DESC LIMIT ?1", [most])
+        self.trainings_where(
+            "rowid IN (SELECT rowid FROM trainings ORDER BY created DESC, rowid DESC LIMIT ?1)
+                 OR id IN (SELECT training FROM training_files WHERE deleted IS NULL)
+             ORDER BY created DESC, rowid DESC",
+            [most],
+        )
     }
 
     /// Every training a pod was given and still has, over or not, the oldest first.
@@ -174,15 +206,9 @@ impl Store {
         self.trainings_where(&format!("state = 'waiting' OR state IN {ON_POD}"), [])
     }
 
-    /// The ids of the trainings that aren't over.
-    pub fn live_trainings(&self) -> Result<Vec<String>> {
-        Ok(self
-            .connect()?
-            .prepare(&format!(
-                "SELECT id FROM trainings WHERE state IN ('asked', 'waiting') OR state IN {ON_POD}"
-            ))?
-            .query_map([], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?)
+    /// Every training there ever was.
+    pub fn all_trainings(&self) -> Result<Vec<Training>> {
+        self.trainings_where("1", [])
     }
 
     /// The trainings asked for with one call.
@@ -190,18 +216,20 @@ impl Store {
         self.trainings_where("ask = ?1 ORDER BY created, rowid", [ask])
     }
 
-    /// The trainings a chat asked for that are over by themselves, and that it has no note of.
-    pub fn trainings_to_tell(&self) -> Result<Vec<Training>> {
+    /// The trainings a chat asked for that are over by themselves, and that it has no note of. One
+    /// that is done has its files first, unless that takes long.
+    pub fn trainings_to_tell(&self, now: i64) -> Result<Vec<Training>> {
         self.trainings_where(
             &format!(
                 "ask IS NOT NULL AND state IN ('done', 'failed', 'stopped')
                  AND COALESCE(why, '') NOT IN (?1, '{STOPPED}')
+                 AND (state <> 'done' OR files <> '' OR ended <= ?2)
                  AND NOT EXISTS (SELECT 1 FROM training_notes WHERE key = 'over:' || trainings.id)
                  AND ask IN (SELECT id FROM training_asks
                      WHERE conversation IN (SELECT id FROM conversations))
                  ORDER BY ended, rowid"
             ),
-            [NOT_APPROVED],
+            params![NOT_APPROVED, now - NOTE_WAITS],
         )
     }
 
@@ -293,7 +321,7 @@ impl Store {
     /// The pod doesn't have it after all: it is to be sent again.
     pub fn training_lost(&self, id: &str) -> Result<()> {
         self.connect()?.execute(
-            "UPDATE trainings SET state = 'sending', job = NULL
+            "UPDATE trainings SET state = 'sending', job = NULL, run = run + (step > 0)
              WHERE id = ?1 AND state IN ('queued', 'training')",
             [id],
         )?;
@@ -362,7 +390,7 @@ impl Store {
 pub const STOPPED: &str = "You stopped it.";
 
 /// What a pod that is gone had yet to train waits again, from the start; or is over, when it was
-/// to be stopped.
+/// to be stopped. What was fetched of a training stays beside what it makes the next time.
 pub(super) fn back_in_the_queue(db: &Connection, pod: &str, now: i64) -> Result<()> {
     db.execute(
         &format!(
@@ -374,7 +402,9 @@ pub(super) fn back_in_the_queue(db: &Connection, pod: &str, now: i64) -> Result<
     db.execute(
         &format!(
             "UPDATE trainings SET state = 'waiting', pod = NULL, job = NULL, step = 0, info = '',
-                 started = NULL, changed = NULL
+                 started = NULL, changed = NULL, files = '',
+                 run = run + (step > 0 OR EXISTS (SELECT 1 FROM training_files f
+                     WHERE f.training = trainings.id AND f.run = trainings.run))
              WHERE pod = ?1 AND state IN {ON_POD}"
         ),
         [pod],
@@ -396,6 +426,7 @@ fn free_name(db: &Connection, name: &str) -> Result<String> {
 
 fn training_row(row: &Row<'_>) -> rusqlite::Result<Training> {
     let state: String = row.get(2)?;
+    let files: String = row.get(18)?;
     Ok(Training {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -417,6 +448,11 @@ fn training_row(row: &Row<'_>) -> rusqlite::Result<Training> {
         stop: row.get(14)?,
         why: row.get(15)?,
         ask: row.get(16)?,
-        pod: row.get(17)?,
+        run: row.get(17)?,
+        files: Files::named(&files),
+        keep_optimizer: row.get(19)?,
+        loras: row.get(20)?,
+        samples: row.get(21)?,
+        bytes: row.get::<_, i64>(22)?.cast_unsigned(),
     })
 }

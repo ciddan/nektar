@@ -352,7 +352,7 @@ pub fn folder_size(folder: &Path) -> Option<u64> {
 }
 
 /// The free bytes on the volume a folder is (or will be) on.
-fn free_space(folder: &Path) -> Option<u64> {
+pub(crate) fn free_space(folder: &Path) -> Option<u64> {
     // For a fresh install, the volume that will hold the new models directory.
     let existing = folder.ancestors().find(|f| f.exists())?;
     let path = CString::new(existing.as_os_str().as_bytes()).ok()?;

@@ -18,14 +18,26 @@
   // message's other pictures, and on a touch screen a swipe. Opened from the files rail, it says what each picture is and can go
   // to its message or save it.
   import Icon from './Icon.svelte'
-  import { storedImage } from './stored-image'
+  import { attachmentPath } from './store-api'
+  import { showStored } from './stored-image'
 
   let {
     images,
     index = $bindable(),
     details,
+    pathOf = attachmentPath,
     onclose,
-  }: { images: string[]; index: number; details?: PictureDetail[]; onclose: () => void } = $props()
+  }: {
+    images: string[]
+    index: number
+    details?: PictureDetail[]
+    /** where each of `images` is: stored pictures by their hash, unless it says otherwise */
+    pathOf?: (image: string) => string
+    onclose: () => void
+  } = $props()
+
+  const picture = (node: HTMLImageElement, image: string | undefined) =>
+    showStored(node, image, pathOf)
 
   const detail = $derived(details?.[index])
 
@@ -114,7 +126,7 @@
   {onpointercancel}
 >
   <img
-    use:storedImage={images[index]}
+    use:picture={images[index]}
     alt="Attached, {index + 1} of {images.length}"
     class:following={start !== null}
     style:translate="{across}px 0"

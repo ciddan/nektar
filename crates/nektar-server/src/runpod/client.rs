@@ -318,6 +318,26 @@ impl RunPod {
         self.answer(request, "pods:write").await.map(drop)
     }
 
+    /// Starts a pod that is stopped, to be stopped again at `stop_at`. It has its volume disk
+    /// still, and nothing else.
+    pub async fn start(&self, id: &str, stop_at: i64) -> Answer<()> {
+        let action = json!({"action": "start", "stopAt": iso_time(stop_at)});
+        self.act(id, &action).await
+    }
+
+    /// Stops a pod, whose volume disk stays.
+    pub async fn stop(&self, id: &str) -> Answer<()> {
+        self.act(id, &json!({"action": "stop"})).await
+    }
+
+    async fn act(&self, id: &str, action: &Value) -> Answer<()> {
+        let request = self
+            .request(Method::POST, &format!("/pods/{id}/action"))
+            .timeout(CREATE_TIMEOUT)
+            .json_body(action);
+        self.answer(request, "pods:write").await.map(drop)
+    }
+
     /// What a shell script writes, run on the pod; none when it couldn't be run, or failed.
     pub async fn run(&self, id: &str, script: &str) -> Option<String> {
         let body = json!({"command": ["sh", "-c", script], "timeoutSeconds": EXEC_SECONDS});

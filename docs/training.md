@@ -2,8 +2,8 @@
 
 Nektar can rent a GPU from [RunPod](https://www.runpod.io) to train LoRAs on, with
 [Ostris' AI Toolkit](https://github.com/ostris/ai-toolkit). You ask for it in a chat, and approve what
-it may cost. **What was trained isn't fetched yet: it is lost when the pod ends**, unless you
-download it from AI Toolkit's own page first.
+it may cost. The checkpoints and sample pictures are fetched as they are made, for you to choose
+from in the chat.
 
 ## Setting it up
 
@@ -51,8 +51,7 @@ With RunPod set up and [running code](sandbox.md) on, the model has three tools:
   wrote in the sandbox or that you attached, with settings to change in the configs. The zips are
   checked first, and the model is told all that is wrong with them.
 - `training_status` says how the trainings and the pod are doing.
-- `stop_training` stops one, or ends the pod. The model may not end a pod with a finished LoRA on it:
-  you do that, once you have it.
+- `stop_training` stops one, or ends the pod. What was made by then is fetched first.
 
 **Only you spend money.** What the model asks for waits on a card under its reply, with the pictures
 and steps of each, what was changed in the configs, and the hourly price. You choose the GPU and the
@@ -70,11 +69,14 @@ The call answers at once, and the chat goes on. Notes come in it later, and mark
   a slow one's place has another password, and a note of its own. The password is then in the chat
   and what you export of it, and the API the chat's model is behind has read it. It is for that pod
   alone.
-- **A training is done**, was stopped, or failed. When it failed the model is given the end of its
+- **A training is done**, with [what it made](#what-a-training-made), was stopped, or failed. When it failed the model is given the end of its
   log, and says what went wrong. It starts nothing by itself.
 - **The pod is about to reach its cap** before all is trained: when that is first seen, and again two
   hours before, with a button to raise it.
-- **The pod is over**, with why, what it cost, and what still waits for another.
+- **The pod is stopped with files on it** that Nektar couldn't fetch, for you to say what becomes of
+  them.
+- **The pod is over**, with why, what it cost, what still waits for another, and what was lost with
+  it, if anything was.
 
 A note waits until no reply is being written, and through a restart of Nektar.
 
@@ -89,15 +91,18 @@ most it may cost in all. One is rented at a time.
   download will be done by then. One that is too slow is terminated, and another rented under the
   same approval, in another data center where there is one: three pods at most.
 - **Ending.** A pod is terminated when it has had nothing to train for the idle minutes, five
-  minutes before its cost reaches the cap, or when you end it in Settings. Nektar goes on
-  terminating it until RunPod no longer has it, and says so in Settings meanwhile. Terminating
-  deletes the pod's volume disk too.
-  It also ends when every training on it failed, and when AI Toolkit hasn't answered for half an
-  hour.
+  minutes before its cost reaches the cap, or when you end it on the card or in Settings. It also
+  ends when every training on it failed, and when AI Toolkit hasn't answered for half an hour.
+  Terminating deletes the pod's volume disk too, so what was trained is fetched first, for an hour
+  at most. Near the cap, the training that runs is asked for one more checkpoint. Nektar goes on
+  terminating the pod until RunPod no longer has it, and says so in Settings meanwhile.
 - **With Nektar off.** RunPod stops a pod by itself two hours after its trainings should be done,
   or three hours from now while their speed isn't known, and never later than when the cap is
   reached. Nektar moves that time on as it goes. Nektar takes its pod up again when it is back. If
-  RunPod stopped it, Nektar terminates it: a stopped pod's volume disk still costs a little.
+  RunPod stopped it, what was trained is still on its volume disk: Nektar starts it again once,
+  within the cap, fetches that, and terminates it. When that doesn't work, or the cap doesn't pay
+  for it, the pod stays stopped, at some $0.13 a day for its disk, until you choose on its card:
+  start it again, for at most the amount on the button, or end it without the files.
 - **AI Toolkit's own page.** Settings links to it while there is a pod, with the password Nektar
   chose for that pod alone. Trainings started there by hand aren't Nektar's: a pod with only those
   counts as idle.
@@ -129,5 +134,24 @@ training folder, the dataset's folder and uploading to Hugging Face are Nektar's
 
 Trainings wait in a queue of Nektar's own, and are trained one after another on the pod there is.
 More can be added while it runs. The pod is given the one that runs and the next. When a pod goes
-before a training is done, that one starts again from the beginning on the next pod. A training
+before a training is done, that one starts again from the beginning on the next pod, and what it had
+made stays beside what it makes then. A training
 without a step, or a new word from AI Toolkit, for half an hour is stopped, and has failed.
+
+## What a training made
+
+Each checkpoint and each sample picture is fetched once it is whole on the pod, while the training
+goes on. When all of a training is here, its folder and its set are deleted from the pod, whose
+volume disk is small. A checkpoint that was cut short, as when its training was stopped while it was
+written, is left out. AI Toolkit's `optimizer.pt`, which training could go on from, is only fetched
+when you asked for it: the model sets `keep_optimizer` for that training.
+
+The note that a training is done shows its checkpoints side by side, those from before the training
+first, with the same prompt in the same row. A picture opens larger, and each LoRA can be saved.
+Tick the checkpoints to keep, and delete the others with their pictures: there is no other copy, so
+you are asked once more. The same is behind **Files** at each training, on its card and in Settings
+under RunPod, which lists every training with files left.
+
+They are in the data folder, under `trainings/<id>/run-<n>/`, by AI Toolkit's names. Nothing is
+deleted by itself. Settings' disk use counts them as "Trained LoRAs". They aren't put into ComfyUI
+yet: save the LoRA, and add it there yourself.

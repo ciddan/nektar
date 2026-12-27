@@ -8,7 +8,7 @@
   import { watchTrainings } from './training-watch.svelte'
 
   const rental = $derived(runpod.rental)
-  const trainings = $derived(shownTrainings(runpod.trainings))
+  const trainings = $derived(shownTrainings(runpod.trainings, 3, true))
   const strays = $derived(runpod.account?.strays ?? [])
 
   void watchTrainings()

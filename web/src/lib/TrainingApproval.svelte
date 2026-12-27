@@ -149,9 +149,9 @@
   {#if likely && valid && likely.cost > cap}
     <p class="notice">That is more than it may cost: what isn't trained by then waits for another pod.</p>
   {/if}
-  <p class="notice">
-    Nektar doesn't fetch what is trained yet. Download each LoRA from AI Toolkit's page: the pod ends {runpod.status
-      ?.settings.idle_minutes ?? 10} minutes after its last training, and all on it is lost.
+  <p class="sub">
+    Nektar fetches the checkpoints and their sample pictures, and ends the pod {runpod.status?.settings.idle_minutes ??
+      10} minutes after its last training.
   </p>
   {#if balance !== null && balance < cap - (rental?.spent ?? 0)}
     <p class="notice">The RunPod account has {dollars(balance)} left, which is less.</p>

@@ -7,18 +7,20 @@
 use std::time::Duration;
 
 use axum::http::{Method, StatusCode, header};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::client::{Answer, Failed, JsonBody};
+use crate::store::FileKind;
 use crate::telemetry::http::SendTraced;
 use crate::training::TRAINING_FOLDER;
 use crate::upstream::describe;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
-/// RunPod's proxy cuts a request off at 100 seconds.
-const UPLOAD_TIMEOUT: Duration = Duration::from_secs(95);
+/// For what takes a while to send: RunPod's proxy cuts a request off at 100 seconds.
+const LONG_TIMEOUT: Duration = Duration::from_secs(95);
 /// How much of a set goes in one request, but for a file larger than that: a slow line's worth
 /// of those seconds.
 const UPLOAD_BYTES: usize = 8 << 20;
@@ -57,6 +59,81 @@ pub struct Job {
     pub step: u32,
     #[serde(default)]
     pub info: String,
+}
+
+pub fn is_running(status: &str) -> bool {
+    matches!(status, "running" | "stopping")
+}
+
+/// A file a training left there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Made {
+    pub path: String,
+    pub name: String,
+    pub kind: FileKind,
+    /// the step it is of; none for the last checkpoint, which has no number
+    pub step: Option<u32>,
+    /// none for a sample, whose size it doesn't say
+    pub size: Option<u64>,
+}
+
+impl Made {
+    /// None for a file Nektar has no use for, or whose name wouldn't do here.
+    pub(super) fn new(path: String, size: Option<u64>) -> Option<Self> {
+        let name = path.rsplit('/').next()?.to_owned();
+        let plain = |c: char| c.is_ascii_alphanumeric() || "._- ".contains(c);
+        if name.starts_with('.') || name.len() > 200 || !name.chars().all(plain) {
+            return None;
+        }
+        let (stem, ending) = name.rsplit_once('.')?;
+        let number = |digits: &str| {
+            let whole = digits.len() == 9 && digits.bytes().all(|b| b.is_ascii_digit());
+            whole.then(|| digits.parse().ok()).flatten()
+        };
+        let (kind, step) = match ending {
+            "safetensors" => {
+                let number = stem.rsplit_once('_').and_then(|(_, digits)| number(digits));
+                (FileKind::Lora, number)
+            }
+            "pt" if name == "optimizer.pt" => (FileKind::Optimizer, None),
+            // <time>__<step>_<prompt>.jpg
+            "jpg" | "jpeg" | "png" | "webp" => {
+                let (_, of) = stem.rsplit_once("__")?;
+                let (step, _) = of.split_once('_')?;
+                (FileKind::Sample, Some(number(step)?))
+            }
+            _ => return None,
+        };
+        Some(Self {
+            path,
+            name,
+            kind,
+            step,
+            size,
+        })
+    }
+}
+
+/// Whether a file of this name is a training's last checkpoint, the LoRA itself.
+pub fn is_last(name: &str) -> bool {
+    Made::new(name.to_owned(), None)
+        .is_some_and(|made| made.kind == FileKind::Lora && made.step.is_none())
+}
+
+#[derive(Deserialize)]
+struct MadeFiles {
+    files: Vec<MadeFile>,
+}
+
+#[derive(Deserialize)]
+struct MadeFile {
+    path: String,
+    size: u64,
+}
+
+#[derive(Deserialize)]
+struct Samples {
+    samples: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -163,7 +240,7 @@ impl Toolkit {
         let Some(form) = form else { return Ok(()) };
         let request = self
             .request(Method::POST, "/api/datasets/upload")
-            .timeout(UPLOAD_TIMEOUT)
+            .timeout(LONG_TIMEOUT)
             .multipart(form);
         self.answer(request).await.map(drop)
     }
@@ -199,6 +276,51 @@ impl Toolkit {
     /// Takes a training away, with all it made.
     pub async fn delete(&self, job: &str) -> Answer<()> {
         self.ask(&format!("/api/jobs/{job}/delete")).await
+    }
+
+    /// Has a training that runs leave a checkpoint at its next step.
+    pub async fn save_now(&self, job: &str) -> Answer<()> {
+        self.ask(&format!("/api/jobs/{job}/save_now")).await
+    }
+
+    pub async fn delete_dataset(&self, name: &str) -> Answer<()> {
+        let request = self.request(Method::POST, "/api/datasets/delete");
+        let request = request.json_body(&json!({"name": name}));
+        self.answer(request).await.map(drop)
+    }
+
+    /// What a training has made so far: its checkpoints, the oldest first, then its samples.
+    pub async fn made(&self, job: &str) -> Answer<Vec<Made>> {
+        let MadeFiles { files } = self.get(&format!("/api/jobs/{job}/files")).await?;
+        let Samples { samples } = self.get(&format!("/api/jobs/{job}/samples")).await?;
+        let files = files
+            .into_iter()
+            .map(|file| (file.path, Some(file.size)))
+            .chain(samples.into_iter().map(|path| (path, None)));
+        let mut made: Vec<Made> = files.filter_map(|(p, size)| Made::new(p, size)).collect();
+        // it deletes its oldest checkpoints as it goes: those come first, and the last, which has
+        // no number, after them
+        made.sort_by_key(|made| (made.kind != FileKind::Lora, made.step.unwrap_or(u32::MAX)));
+        Ok(made)
+    }
+
+    /// The bytes of a file from `from` up to `to`.
+    pub async fn part(&self, path: &str, from: u64, to: u64) -> Answer<Vec<u8>> {
+        let request = self
+            .request(Method::GET, &file_route(path))
+            .timeout(LONG_TIMEOUT)
+            .header(header::RANGE, format!("bytes={from}-{}", to - 1));
+        let part = self.answer(request).await?;
+        if part.len() as u64 != to - from {
+            return Err(not_ready("AI Toolkit sent another part than asked for."));
+        }
+        Ok(part)
+    }
+
+    /// A small file.
+    pub async fn file(&self, path: &str) -> Answer<Vec<u8>> {
+        let request = self.request(Method::GET, &file_route(path));
+        self.answer(request.timeout(LONG_TIMEOUT)).await
     }
 
     /// The end of a training's log.
@@ -243,6 +365,12 @@ impl Toolkit {
     }
 }
 
+fn file_route(path: &str) -> String {
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let coded = |part| utf8_percent_encode(part, NON_ALPHANUMERIC);
+    format!("/api/files/{}/{}", coded(folder), coded(name))
+}
+
 fn not_ready(why: &str) -> Failed {
     Failed {
         status: None,
@@ -276,6 +404,34 @@ fn tail(log: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_training_made_is_known_by_its_name() {
+        let made = |name: &str| {
+            let made = Made::new(format!("/workspace/output/mira/{name}"), None);
+            made.map(|made| (made.kind, made.step))
+        };
+        let lora = |step| Some((FileKind::Lora, step));
+        assert_eq!(made("mira_000000250.safetensors"), lora(Some(250)));
+        assert_eq!(made("mira.safetensors"), lora(None));
+        // a name that ends in a number of its own
+        assert_eq!(made("mira_2.safetensors"), lora(None));
+        assert_eq!(made("optimizer.pt"), Some((FileKind::Optimizer, None)));
+        let sample = made("samples/1798327661471__000000250_3.jpg");
+        assert_eq!(sample, Some((FileKind::Sample, Some(250))));
+        for name in [
+            "config.yaml",
+            "samples/odd.jpg",
+            ".hidden.safetensors",
+            "a\\b.safetensors",
+        ] {
+            assert_eq!(made(name), None, "{name}");
+        }
+        assert_eq!(
+            file_route("/workspace/output/mi ra/mira_2.safetensors"),
+            "/api/files/%2Fworkspace%2Foutput%2Fmi%20ra/mira%5F2%2Esafetensors"
+        );
+    }
 
     #[test]
     fn a_log_is_kept_by_its_end_without_the_bars_that_were_drawn_over() {

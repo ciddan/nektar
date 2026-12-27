@@ -106,7 +106,7 @@ test('a rented pod is shown with what it costs, and ended', async ({
   )
   await expect(rental.locator('code')).toHaveText(/^[0-9a-f]{32,}$/)
   await rental.getByRole('button', { name: 'End', exact: true }).click()
-  await expect(rental).toContainText('not fetched yet is lost')
+  await expect(rental).toContainText('What was trained so far is fetched first')
   await rental.getByRole('button', { name: 'Cancel' }).click()
   await rental.getByRole('button', { name: 'End', exact: true }).click()
   await rental.getByRole('button', { name: 'End the pod' }).click()

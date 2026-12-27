@@ -490,6 +490,9 @@ pub struct TrainingAsked {
     pub pictures: u32,
     /// the pictures its set leaves out
     pub excluded: u32,
+    /// the optimizer is fetched too
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_optimizer: bool,
 }
 
 /// LoRAs the model asked to train, or a look at those there are, or one stopped

@@ -16,7 +16,7 @@ use super::code::{self, Coding};
 use super::{Call, UsedSkill};
 use crate::App;
 use crate::runpod::{Room, log_end, outlook, time_text, told_of_pod, up_key};
-use crate::store::{Ask, AskNews, Pod, PodState, Rental, Training, TrainingState};
+use crate::store::{Ask, AskNews, Files, Pod, PodState, Rental, Training, TrainingState};
 use crate::training::{self, Asked, AskedTraining, MAX_ZIP, NotAdded};
 use crate::turns::TurnSettings;
 use crate::turns::reply::Reply;
@@ -64,7 +64,8 @@ pub(super) fn tools(offer: &Offer) -> [Value; 3] {
                     is wrong is answered. Renting costs the user money: the jobs wait on a card in \
                     your reply until they approve it, or join the pod that runs already. It answers \
                     at once: notes come in the chat later, with the pod's address and password and \
-                    when a training is over. Give all the LoRAs of a request in one call.",
+                    when a training is over. Nektar fetches the checkpoints and sample pictures \
+                    itself. Give all the LoRAs of a request in one call.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -77,6 +78,7 @@ pub(super) fn tools(offer: &Offer) -> [Value; 3] {
                                     "dataset": {"type": "string", "description": "the zip's path, as /work/out/mira.zip, or /work/in/mira.zip for one the user attached"},
                                     "name": {"type": "string", "description": "the LoRA's name; left out, the config's"},
                                     "overrides": overrides("this job's config, over those for all"),
+                                    "keep_optimizer": {"type": "boolean", "description": "true to fetch the optimizer's state too, which takes half as much again as a checkpoint: only when the user asks for it"},
                                 },
                                 "required": ["dataset"],
                             },
@@ -106,8 +108,8 @@ pub(super) fn tools(offer: &Offer) -> [Value; 3] {
             "type": "function",
             "function": {
                 "name": STOP_TOOL,
-                "description": "Stop a LoRA training, or end the pod with all that is on it. Only \
-                    when the user asks for it.",
+                "description": "Stop a LoRA training, or end the pod. The checkpoints made by then \
+                    are kept. Only when the user asks for it.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -225,6 +227,7 @@ async fn train(
             file,
             name: named(job, "name"),
             overrides: own.clone(),
+            keep_optimizer: job["keep_optimizer"] == true,
         });
         step.jobs.push(TrainingAsked {
             dataset,
@@ -233,6 +236,7 @@ async fn train(
             steps: 0,
             pictures: 0,
             excluded: 0,
+            keep_optimizer: job["keep_optimizer"] == true,
         });
     }
     let ask = Ask {
@@ -435,7 +439,14 @@ fn training_line(training: &Training) -> String {
         TrainingState::Failed => format!("failed: {why}"),
         TrainingState::Stopped => format!("was stopped: {why}"),
     };
-    format!("- {name} {how}")
+    let files = match (training.loras, training.files) {
+        _ if training.is_coming() => " What it made is being fetched from the pod.".to_owned(),
+        (0, Files::Lost) => " What it made was lost with its pod.".to_owned(),
+        (0, _) => String::new(),
+        (1, _) => " Nektar has a checkpoint of it.".to_owned(),
+        (n, _) => format!(" Nektar has {n} checkpoints of it."),
+    };
+    format!("- {name} {how}.{files}").replace("..", ".")
 }
 
 async fn pod_text(app: &Arc<App>, rental: &Rental) -> Result<String, String> {
@@ -454,7 +465,7 @@ async fn pod_text(app: &Arc<App>, rental: &Rental) -> Result<String, String> {
     let state = match pod.state {
         PodState::Creating | PodState::Starting => "is starting",
         PodState::Ready => "is ready",
-        PodState::Ending | PodState::Gone => "is ending",
+        PodState::Ending | PodState::Gone => "is ending, once what was trained on it is fetched",
     };
     let mut text = format!(
         "The pod {state}: a {gpu} at ${price:.2} an hour. It cost ${spent:.2} so far, of at most \
@@ -492,32 +503,14 @@ async fn stop(app: &Arc<App>, args: &Value, step: &mut TrainingStep) -> Result<S
         let rental = rental
             .filter(|rental| rental.closed.is_none())
             .ok_or("no pod is rented now.")?;
-        let done: Vec<&str> = all
-            .iter()
-            .filter(|t| t.state == TrainingState::Done)
-            .filter(|t| {
-                rental
-                    .live()
-                    .is_some_and(|pod| t.pod.as_ref() == Some(&pod.name))
-            })
-            .map(|t| t.name.as_str())
-            .collect();
-        // what is lost is the user's to give up
-        if !done.is_empty() {
-            return Err(format!(
-                "{} finished on the pod, and Nektar doesn't fetch LoRAs from it yet: they are gone \
-                 once it ends. The user ends it, with the button on the card, once they have \
-                 downloaded them.",
-                done.join(", ")
-            ));
-        }
         let ended = app
             .store
             .run(move |store| store.end_rental(&rental.id, "It was ended in the chat.", now));
         ended.await.map_err(|error| error.to_string())?;
         app.pods.nudge();
         return Ok(
-            "The pod is ending. What wasn't trained waits for another, which the user approves."
+            "The pod ends once the checkpoints made so far are fetched. What wasn't trained waits \
+             for another, which the user approves."
                 .to_owned(),
         );
     }
@@ -546,7 +539,13 @@ pub(crate) fn earlier_training(s: &Value) -> (&'static str, (Value, String)) {
         "train" => {
             let jobs = s["jobs"].as_array().map_or(&[][..], Vec::as_slice);
             let sent = jobs.iter().map(|job| {
-                json!({"dataset": job["dataset"], "name": job["name"], "overrides": job["overrides"]})
+                let mut sent = json!({
+                    "dataset": job["dataset"], "name": job["name"], "overrides": job["overrides"],
+                });
+                if job["keep_optimizer"] == true {
+                    sent["keep_optimizer"] = json!(true);
+                }
+                sent
             });
             let args = json!({"jobs": sent.collect::<Vec<_>>(), "overrides": s["overrides"]});
             let jobs: Vec<TrainingAsked> =

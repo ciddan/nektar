@@ -1,9 +1,10 @@
 <script lang="ts">
   // The GPU rented from RunPod now: what it's doing, what it has cost and may cost, AI Toolkit's
-  // own page there, and a button to end it.
+  // own page there, what is fetched from it, and a button to end it.
+  import PodChoice from './PodChoice.svelte'
   import RaiseCap from './RaiseCap.svelte'
   import { endRental, runpod } from './runpod.svelte'
-  import { costText, livePod, rentalText } from './runpod-rental'
+  import { costText, fetchingText, livePod, rentalText } from './runpod-rental'
   import type { RunPodRental } from './server-types'
   import ToolkitAccess from './ToolkitAccess.svelte'
 
@@ -34,11 +35,14 @@
       >{/if}
   </p>
   {#if raising}<RaiseCap {rental} />{/if}
+  {#if pod?.fetching}<p class="sub">{fetchingText(pod.fetching)}</p>{/if}
   {#if pod?.toolkit}<ToolkitAccess address={pod.toolkit.address} password={pod.toolkit.password} />{/if}
   {#if rental.trouble}<p class="problem">{rental.trouble}</p>{/if}
-  {#if confirming}
+  {#if rental.stuck}
+    <PodChoice {rental} />
+  {:else if confirming}
     <div class="row">
-      <span class="sub">End it? What is on the pod and not fetched yet is lost.</span>
+      <span class="sub">End it? What was trained so far is fetched first; what isn't done waits for another pod.</span>
       <button class="sbtn" disabled={runpod.ending} onclick={end}>End the pod</button>
       <button class="sbtn" onclick={() => (confirming = false)}>Cancel</button>
     </div>

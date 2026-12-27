@@ -23,8 +23,8 @@ use crate::serve_settings::{
     KokoroSettings, LlamaSettings, RemoteSettings, RunPodSettings, ServeSettings, TelemetrySettings,
 };
 use crate::store::{
-    BinnedChat, FileChat, FileCounts, FileFilter, FileOrigin, FilesPage, KeptFile, PodState, Role,
-    TrainingPace, TrainingState,
+    BinnedChat, FileChat, FileCounts, FileFilter, FileKind, FileOrigin, FilesPage, KeptFile,
+    PodState, Role, TrainingFile, TrainingPace, TrainingState,
 };
 use crate::supervisor::ServeState;
 use crate::turns::context::{COMPACT_AT, Use};
@@ -116,11 +116,15 @@ fn declarations() -> String {
         declaration::<runpod::Account>(config),
         declaration::<PodState>(config),
         declaration::<runpod::PodDownload>(config),
+        declaration::<runpod::PodFetching>(config),
         declaration::<runpod::ToolkitView>(config),
         declaration::<runpod::PodView>(config),
         declaration::<runpod::RentalView>(config),
         declaration::<TrainingState>(config),
         declaration::<training::TrainingView>(config),
+        declaration::<FileKind>(config),
+        declaration::<TrainingFile>(config),
+        declaration::<training::files::TrainingFiles>(config),
         declaration::<TrainingPace>(config),
         declaration::<TelemetrySettings>(config),
         declaration::<telemetry::Status>(config),

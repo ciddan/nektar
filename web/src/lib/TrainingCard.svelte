@@ -44,6 +44,9 @@
     ...step.jobs.flatMap((job) =>
       Object.entries(job.overrides).map(([path, value]) => ({ path, value, of: job.name })),
     ),
+    ...step.jobs
+      .filter((job) => job.keep_optimizer)
+      .map((job) => ({ path: 'keep_optimizer', value: true, of: job.name })),
   ])
   const pictures = $derived(step.jobs.map((job) => `${job.pictures} for ${job.name}`).join(', '))
 
