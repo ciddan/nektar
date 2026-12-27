@@ -1,8 +1,9 @@
 # Training LoRAs on RunPod
 
 Nektar can rent a GPU from [RunPod](https://www.runpod.io) to train LoRAs on, with
-[Ostris' AI Toolkit](https://github.com/ostris/ai-toolkit). So far only its setup is there, in
-Settings under RunPod: the account's key, the pod template and the GPUs. Nothing is rented yet.
+[Ostris' AI Toolkit](https://github.com/ostris/ai-toolkit). So far its setup is there, in Settings
+under RunPod, and the server can rent, watch and end a pod. Nothing on the page or in a chat rents
+one yet, and a pod can't be given anything to train.
 
 ## Setting it up
 
@@ -40,3 +41,25 @@ idle_minutes = 10                  # a pod with nothing to train ends after this
 The GPUs offered are NVIDIA's in RunPod's Secure Cloud, with the hourly price and how many are free
 on machines with CUDA 13 or newer, which AI Toolkit's image needs. The Community Cloud is never
 used.
+
+## The pod
+
+A pod is only rented when you approve it: the GPUs, each at no more than the price you saw, and the
+most it may cost in all. One is rented at a time.
+
+- **Starting.** The GPUs are asked for in order, and for ten minutes when none is free. A pod has
+  five minutes to have AI Toolkit up and the base model downloaded. It gets up to ten when the
+  download will be done by then. One that is too slow is terminated, and another rented under the
+  same approval, in another data center where there is one: three pods at most.
+- **Ending.** A pod is terminated when it has had nothing to train for the idle minutes, five
+  minutes before its cost reaches the cap, or when you end it in Settings. Nektar goes on
+  terminating it until RunPod no longer has it, and says so in Settings meanwhile. Terminating
+  deletes the pod's volume disk too.
+- **With Nektar off.** RunPod stops a pod by itself three hours after Nektar last moved that time
+  on, and never later than when the cap is reached. Nektar takes its pod up again when it is back. If
+  RunPod stopped it, Nektar terminates it: a stopped pod's volume disk still costs a little.
+- **What it has cost** is reckoned from the hourly price. RunPod's own bill is the one that counts.
+
+Nektar only ends pods it made. Settings names a pod called `nektar-…` that it doesn't know, for you
+to look at. The API key can't be replaced by another account's, or forgotten, while a pod is left
+that it takes to end.

@@ -84,9 +84,12 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   [Speech](speech.md).
 - `/remote` and `/remote/settings` are the Remote API card's, for the page only: the settings,
   whether there is a key (never the key), and whether the API answers.
-- `/runpod`, `/runpod/account` and `/runpod/settings` are the RunPod card's, for the page only: the
+- `/runpod`, `/runpod/account`, `/runpod/settings` and `/runpod/pods` are the RunPod card's, for the page only: the
   settings and whether there is a key (never the key), and, asked of RunPod each time, the balance,
-  the template with what it lacks, and the GPUs to rent. None of them rents anything. See
+  the template with what it lacks, the GPUs to rent, and pods named as Nektar's that it doesn't
+  know. `GET /runpod/pods` is the latest rental, null without one; `POST /runpod/pods` with `gpus`
+  (`[{"id", "price"}]`), `cap_usd` and `model` approves one, which costs money, and is a 409 while
+  another is open; `POST /runpod/pods/{id}/end` ends it and its pod. See
   [Training LoRAs on RunPod](training.md).
 - `GET /store/attachments/{hash}/download?name=...` is a stored file for the browser to save under
   that name, a picture too, sent as it is read from the disk. `GET

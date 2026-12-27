@@ -11,8 +11,8 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use fake_flm::{
-    FakeFlm, FakeHf, FakeLlama, FakeOpenAi, FakeRunPod, Fault, HF_COMMIT, OPENAI_KEY, RUNPOD_KEY,
-    RUNPOD_TEMPLATE, prompt_count,
+    Create, FakeFlm, FakeHf, FakeLlama, FakeOpenAi, FakeRunPod, FakeToolkit, Fault, HF_COMMIT,
+    OPENAI_KEY, RUNPOD_KEY, RUNPOD_TEMPLATE, prompt_count,
 };
 use nektar_server::{Config, FlmPaths, Running};
 use serde_json::{Value, json};
@@ -44,9 +44,28 @@ struct Nektar {
     server: Running,
     flm: FakeFlm,
     dir: TempDir,
+    config: Config,
 }
 
 impl Nektar {
+    /// Ends the server where it is, as a crash would, and starts it again on the same data.
+    async fn restart(self) -> Self {
+        let Self {
+            server,
+            flm,
+            dir,
+            config,
+        } = self;
+        drop(server);
+        let server = nektar_server::start(config.clone()).await.unwrap();
+        Self {
+            server,
+            flm,
+            dir,
+            config,
+        }
+    }
+
     fn port(&self) -> u16 {
         self.server.addr.port()
     }
@@ -170,6 +189,7 @@ async fn nektar_with(options: Options) -> Nektar {
         runpod_url: options
             .runpod_url
             .unwrap_or_else(|| "http://127.0.0.1:9/v2".to_owned()),
+        runpod_every: Duration::from_millis(20),
         data_dir: dir.path().join("data"),
         podman: options.podman,
         git_ca: options.git_ca,
@@ -197,8 +217,13 @@ async fn nektar_with(options: Options) -> Nektar {
     if let Some(text) = options.config_file {
         fs::write(dir.path().join("config.toml"), text).unwrap();
     }
-    let server = nektar_server::start(config).await.unwrap();
-    Nektar { server, flm, dir }
+    let server = nektar_server::start(config.clone()).await.unwrap();
+    Nektar {
+        server,
+        flm,
+        dir,
+        config,
+    }
 }
 
 /// The stand-in `flm` command, built once.
@@ -996,6 +1021,7 @@ async fn every_page_only_route_is_closed_to_others() {
         "/remote",
         "/runpod",
         "/runpod/account",
+        "/runpod/pods",
         "/llama/serve",
         "/llama/models",
         "/llama/files",
@@ -1023,6 +1049,8 @@ async fn every_page_only_route_is_closed_to_others() {
         "/flm/serve/restart",
         "/remote/settings",
         "/runpod/settings",
+        "/runpod/pods",
+        "/runpod/pods/x/end",
         "/llama/serve/settings",
         "/llama/serve/restart",
         "/llama/models/add",
@@ -10530,6 +10558,379 @@ async fn runpod_settings_that_make_no_sense_are_refused_and_nothing_is_saved() {
     }
     assert!(!nektar.dir.path().join("config.toml").exists());
     assert!(!nektar.dir.path().join("runpod-api-key").exists());
+}
+
+/// The GPUs of an approval, as the page sends them, at the stand-in's prices.
+fn approval() -> Value {
+    json!({"cap_usd": 20, "gpus": [
+        {"id": "NVIDIA RTX PRO 6000 Blackwell Server Edition", "price": 2.69},
+        {"id": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition", "price": 2.79},
+    ]})
+}
+
+/// Nektar with RunPod set up, ready to rent.
+async fn nektar_to_rent() -> (Nektar, FakeRunPod) {
+    let (nektar, runpod) = nektar_with_runpod().await;
+    let settings = json!({"template": RUNPOD_TEMPLATE, "key": RUNPOD_KEY});
+    let saved = call(&nektar, "POST", "/runpod/settings", Some(settings), &CHANGE).await;
+    assert_eq!(saved.status, 200);
+    (nektar, runpod)
+}
+
+async fn rent(nektar: &Nektar, approval: Value) -> Value {
+    let reply = call(nektar, "POST", "/runpod/pods", Some(approval), &CHANGE).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    reply.json()
+}
+
+async fn end_rental(nektar: &Nektar, rental: &Value) {
+    let path = format!("/runpod/pods/{}/end", rental["id"].as_str().unwrap());
+    let reply = call(nektar, "POST", &path, Some(json!({})), &CHANGE).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+}
+
+/// The rental, once `done` says so of it.
+async fn rental_when(nektar: &Nektar, what: &str, done: impl Fn(&Value) -> bool) -> Value {
+    let mut last = Value::Null;
+    for _ in 0..500 {
+        last = call(nektar, "GET", "/runpod/pods", None, &PAGE)
+            .await
+            .json();
+        if done(&last) {
+            return last;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("not {what}: {last}");
+}
+
+async fn when_ready(nektar: &Nektar) -> Value {
+    rental_when(nektar, "ready", |r| state_of(r) == "ready").await
+}
+
+async fn when_over(nektar: &Nektar) -> Value {
+    rental_when(nektar, "over", |r| r["open"] == false).await
+}
+
+/// The state of the rental's latest pod.
+fn state_of(rental: &Value) -> &str {
+    let pods = rental["pods"].as_array().map_or(&[][..], Vec::as_slice);
+    pods.last()
+        .and_then(|pod| pod["state"].as_str())
+        .unwrap_or_default()
+}
+
+/// Lets the watcher look a few times.
+async fn a_few_looks() {
+    tokio::time::sleep(Duration::from_millis(200)).await;
+}
+
+const MINUTE: Duration = Duration::from_mins(1);
+
+#[tokio::test]
+async fn a_pod_is_rented_when_approved_and_ends_when_told() {
+    let (nektar, runpod) = nektar_to_rent().await;
+    let none = call(&nektar, "GET", "/runpod/pods", None, &PAGE).await;
+    assert_eq!(none.json(), Value::Null);
+    a_few_looks().await;
+    assert_eq!(runpod.requests(), Vec::<String>::new(), "nothing to tend");
+
+    rent(&nektar, approval()).await;
+    let ready = when_ready(&nektar).await;
+    assert_eq!(ready["open"], true);
+    assert_eq!(ready["pods"][0]["price"], 2.69);
+    assert_eq!(ready["pods"][0]["data_center"], "US-NC-1");
+    let pods = runpod.pods();
+    assert_eq!(pods.len(), 1);
+    let made = &pods[0].request;
+    assert_eq!(made["cloud"], "SECURE");
+    assert_eq!(made["disk"], 80);
+    assert_eq!(made["gpu"]["count"], 1);
+    assert!(pods[0].name.starts_with("nektar-"));
+    let password = made["env"]["AI_TOOLKIT_AUTH"].as_str().unwrap();
+    assert!(password.len() >= 32);
+    assert!(!ready.to_string().contains(password), "not for the page");
+
+    // one at a time
+    let again = call(&nektar, "POST", "/runpod/pods", Some(approval()), &CHANGE).await;
+    assert_eq!(again.status, 409);
+
+    end_rental(&nektar, &ready).await;
+    let over = when_over(&nektar).await;
+    assert_eq!(over["why"], "You ended it.");
+    assert_eq!(state_of(&over), "gone");
+    assert!(runpod.pods().is_empty());
+    // and then RunPod is left alone
+    a_few_looks().await;
+    let asked = runpod.requests().len();
+    a_few_looks().await;
+    assert_eq!(runpod.requests().len(), asked);
+}
+
+#[tokio::test]
+async fn an_approval_that_makes_no_sense_rents_nothing() {
+    let (nektar, _runpod) = nektar_with_runpod().await;
+    let reply = call(&nektar, "POST", "/runpod/pods", Some(approval()), &CHANGE).await;
+    assert_eq!(reply.status, 409, "no key yet: {}", reply.text());
+
+    let (nektar, runpod) = nektar_to_rent().await;
+    for (field, bad) in [
+        ("gpus", json!([])),
+        ("gpus", json!([{"id": "a", "price": 0}])),
+        ("cap_usd", json!(0)),
+        ("cap_usd", json!(5000)),
+        ("model", json!("someone/else")),
+    ] {
+        let mut approval = approval();
+        approval[field] = bad;
+        let reply = call(&nektar, "POST", "/runpod/pods", Some(approval), &CHANGE).await;
+        assert_eq!(reply.status, 400, "{field}: {}", reply.text());
+    }
+    a_few_looks().await;
+    assert_eq!(runpod.requests(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_pod_whose_answer_was_lost_is_found_by_its_name_and_not_made_twice() {
+    let (nektar, runpod) = nektar_to_rent().await;
+    runpod.creates([Create::MadeButLost]);
+    rent(&nektar, approval()).await;
+    when_ready(&nektar).await;
+    assert_eq!(runpod.pods().len(), 1);
+    let creates = |requests: Vec<String>| requests.iter().filter(|r| *r == "POST /v2/pods").count();
+    assert_eq!(creates(runpod.requests()), 1);
+}
+
+#[tokio::test]
+async fn a_pod_that_was_never_made_is_looked_for_a_while_and_then_asked_for_again() {
+    let (nektar, runpod) = nektar_to_rent().await;
+    runpod.creates([Create::Lost]);
+    rent(&nektar, approval()).await;
+    a_few_looks().await;
+    assert!(runpod.pods().is_empty(), "it may still come");
+    nektar.server.pass_time(3 * MINUTE);
+    let ready = when_ready(&nektar).await;
+    assert_eq!(ready["pods"].as_array().unwrap().len(), 2);
+    assert_eq!(runpod.pods().len(), 1);
+}
+
+#[tokio::test]
+async fn a_server_cut_off_while_making_a_pod_goes_on_with_it() {
+    let (nektar, runpod) = nektar_to_rent().await;
+    runpod.creates([Create::MadeAndSilent]);
+    rent(&nektar, approval()).await;
+    rental_when(&nektar, "asked for", |r| state_of(r) == "creating").await;
+    while runpod.pods().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let nektar = nektar.restart().await;
+    let ready = when_ready(&nektar).await;
+    assert_eq!(runpod.pods().len(), 1);
+
+    // cut off again with the pod told to end, which RunPod wouldn't do yet
+    runpod.undying(true);
+    end_rental(&nektar, &ready).await;
+    let ending = rental_when(&nektar, "in trouble", |r| r["trouble"].is_string()).await;
+    assert_eq!(state_of(&ending), "ending");
+    let name = runpod.pods()[0].name.clone();
+    assert!(ending["trouble"].as_str().unwrap().contains(&name));
+    let nektar = nektar.restart().await;
+    a_few_looks().await;
+    assert_eq!(runpod.pods().len(), 1);
+    runpod.undying(false);
+    when_over(&nektar).await;
+    assert!(runpod.pods().is_empty());
+}
+
+#[tokio::test]
+async fn slow_pods_are_thrown_away_and_three_are_tried_under_one_approval() {
+    let (nektar, runpod) = nektar_to_rent().await;
+    runpod.toolkit(FakeToolkit::Down);
+    rent(&nektar, approval()).await;
+    for tried in 1..=3 {
+        rental_when(&nektar, "starting", |r| {
+            state_of(r) == "starting" && r["pods"].as_array().unwrap().len() == tried
+        })
+        .await;
+        let pods = runpod.pods();
+        assert_eq!(pods.len(), 1, "one at a time");
+        // elsewhere than where the first was slow, while there is somewhere else
+        let center = if tried == 2 { "EU-RO-1" } else { "US-NC-1" };
+        assert_eq!(pods[0].data_center, center);
+        a_few_looks().await;
+        assert_eq!(runpod.pods()[0].id, pods[0].id, "it has its five minutes");
+        nektar.server.pass_time(5 * MINUTE);
+    }
+    let over = when_over(&nektar).await;
+    assert_eq!(over["why"], "3 pods were tried, and none got ready.");
+    assert_eq!(over["pods"][2]["why"], "AI Toolkit wasn't up in time.");
+    assert!(runpod.pods().is_empty());
+}
+
+#[tokio::test]
+async fn a_pod_for_a_base_model_is_ready_once_the_model_is_there() {
+    let (nektar, runpod) = nektar_to_rent().await;
+    let mut approval = approval();
+    approval["model"] = json!("krea/Krea-2-Raw");
+    runpod.downloaded(12_000_000_000, false);
+    rent(&nektar, approval).await;
+    let seen = rental_when(&nektar, "downloading", |r| {
+        r["pods"][0]["download"]["done_bytes"] == 12_000_000_000_u64
+    })
+    .await;
+    assert_eq!(state_of(&seen), "starting");
+    runpod.downloaded(26_300_000_000, true);
+    when_ready(&nektar).await;
+}
+
+#[tokio::test]
+async fn gpus_are_tried_in_order_and_never_above_the_price_approved() {
+    let (nektar, runpod) = nektar_to_rent().await;
+    runpod.creates([Create::Refused(400, "no capacity")]);
+    let rental = rent(&nektar, approval()).await;
+    let ready = when_ready(&nektar).await;
+    assert_eq!(ready["pods"].as_array().unwrap().len(), 1);
+    assert_eq!(ready["pods"][0]["price"], 2.79);
+    end_rental(&nektar, &rental).await;
+    when_over(&nektar).await;
+
+    // no money: the next GPU isn't asked for
+    runpod.creates([Create::Refused(402, "insufficient balance")]);
+    rent(&nektar, approval()).await;
+    let over = when_over(&nektar).await;
+    assert_eq!(over["why"], "The RunPod account hasn't enough money.");
+    assert_eq!(over["pods"], json!([]));
+
+    // dearer than when it was approved
+    runpod.set_price(3.5);
+    let mut one = approval();
+    one["gpus"].as_array_mut().unwrap().truncate(1);
+    rent(&nektar, one).await;
+    let over = when_over(&nektar).await;
+    let why = "RunPod's price has gone up since you approved it.";
+    assert_eq!(over["why"], why);
+    assert!(runpod.pods().is_empty());
+
+    // and none free: it waits, says so, and doesn't wait for ever
+    let mut busy = approval();
+    busy["gpus"] = json!([{"id": "NVIDIA GeForce RTX 5090", "price": 1.39}]);
+    rent(&nektar, busy).await;
+    let waiting = rental_when(&nektar, "waiting", |r| r["trouble"].is_string()).await;
+    assert_eq!(waiting["open"], true);
+    nektar.server.pass_time(10 * MINUTE);
+    let over = when_over(&nektar).await;
+    assert!(over["why"].as_str().unwrap().starts_with("No pod could"));
+}
+
+#[tokio::test]
+async fn an_idle_pod_ends_after_the_minutes_in_settings() {
+    let (nektar, runpod) = nektar_to_rent().await;
+    rent(&nektar, approval()).await;
+    when_ready(&nektar).await;
+    nektar.server.pass_time(9 * MINUTE);
+    a_few_looks().await;
+    assert_eq!(runpod.pods().len(), 1);
+    nektar.server.pass_time(MINUTE);
+    let over = when_over(&nektar).await;
+    assert_eq!(over["why"], "It had nothing to train.");
+    assert!(runpod.pods().is_empty());
+}
+
+#[tokio::test]
+async fn a_pod_is_leased_a_while_at_a_time_and_ends_at_its_cap() {
+    let (nektar, runpod) = nektar_with_runpod().await;
+    // no pod is idle for so long here
+    let settings = json!({"template": RUNPOD_TEMPLATE, "key": RUNPOD_KEY, "idle_minutes": 240});
+    call(&nektar, "POST", "/runpod/settings", Some(settings), &CHANGE).await;
+    let mut approval = approval();
+    approval["cap_usd"] = json!(10); // 3 hours 43 minutes of it
+    rent(&nektar, approval).await;
+    when_ready(&nektar).await;
+    let first = runpod.pods()[0].stop_at.clone();
+    nektar.server.pass_time(50 * MINUTE);
+    a_few_looks().await;
+    assert_eq!(runpod.pods()[0].stop_at, first, "two hours are left of it");
+    nektar.server.pass_time(15 * MINUTE);
+    let moved = loop {
+        let stop_at = runpod.pods()[0].stop_at.clone();
+        if stop_at != first {
+            break stop_at;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    // to the end of the cap, which is sooner than three hours on
+    assert!(moved > first);
+    nektar.server.pass_time(90 * MINUTE);
+    a_few_looks().await;
+    assert_eq!(runpod.pods()[0].stop_at, moved, "never past the cap");
+    nektar.server.pass_time(65 * MINUTE);
+    let over = when_over(&nektar).await;
+    assert_eq!(over["why"], "It reached its cap of $10.");
+    let spent = over["spent"].as_f64().unwrap();
+    assert!(spent > 9.0 && spent <= 10.0, "{spent}");
+    assert!(runpod.pods().is_empty());
+}
+
+#[tokio::test]
+async fn a_pod_runpod_ended_or_lets_anyone_into_is_not_kept() {
+    let (nektar, runpod) = nektar_to_rent().await;
+    rent(&nektar, approval()).await;
+    when_ready(&nektar).await;
+    runpod.lose_pods();
+    let over = when_over(&nektar).await;
+    assert_eq!(over["why"], "RunPod ended the pod.");
+    assert_eq!(over["pods"].as_array().unwrap().len(), 1, "no other");
+
+    // stopped at the end of its lease, as while Nektar was off: its disk still costs
+    rent(&nektar, approval()).await;
+    when_ready(&nektar).await;
+    runpod.set_status("EXITED");
+    let over = when_over(&nektar).await;
+    assert_eq!(over["why"], "RunPod stopped the pod.");
+    assert!(runpod.pods().is_empty());
+
+    runpod.toolkit(FakeToolkit::Open);
+    rent(&nektar, approval()).await;
+    let over = when_over(&nektar).await;
+    let why = over["why"].as_str().unwrap();
+    assert!(why.contains("without the password"), "{why}");
+    assert!(runpod.pods().is_empty());
+}
+
+#[tokio::test]
+async fn pods_nektar_did_not_make_are_shown_and_left_alone() {
+    let (nektar, runpod) = nektar_to_rent().await;
+    runpod.add_pod("nektar-from-elsewhere");
+    runpod.add_pod("the user's own");
+    let account = call(&nektar, "GET", "/runpod/account", None, &PAGE).await;
+    assert_eq!(account.json()["strays"], json!(["nektar-from-elsewhere"]));
+    let rental = rent(&nektar, approval()).await;
+    when_ready(&nektar).await;
+    end_rental(&nektar, &rental).await;
+    when_over(&nektar).await;
+    let left: Vec<String> = runpod.pods().into_iter().map(|pod| pod.name).collect();
+    assert_eq!(left, ["nektar-from-elsewhere", "the user's own"]);
+}
+
+#[tokio::test]
+async fn the_key_that_can_end_a_pod_is_kept_while_there_is_one() {
+    let (nektar, runpod) = nektar_to_rent().await;
+    let rental = rent(&nektar, approval()).await;
+    when_ready(&nektar).await;
+    let change = async |key: Value| {
+        let settings = json!({"template": RUNPOD_TEMPLATE, "key": key});
+        let path = "/runpod/settings";
+        call(&nektar, "POST", path, Some(settings), &CHANGE)
+            .await
+            .status
+    };
+    assert_eq!(change(Value::Null).await, 409);
+    assert_eq!(change(json!("rpa_wrong")).await, 409);
+    assert_eq!(change(json!(RUNPOD_KEY)).await, 200);
+    end_rental(&nektar, &rental).await;
+    when_over(&nektar).await;
+    assert!(runpod.pods().is_empty());
+    assert_eq!(change(Value::Null).await, 200);
 }
 
 // ------------------------------------------------------------------ turns run by the server

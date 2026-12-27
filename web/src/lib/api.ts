@@ -15,6 +15,7 @@ import type {
   RemoteSettings,
   RemoteStatus,
   RunPodAccount,
+  RunPodRental,
   RunPodSettings,
   RunPodStatus,
   Runner,
@@ -39,6 +40,7 @@ export type {
   RemoteSettings,
   RemoteStatus,
   RunPodAccount,
+  RunPodRental,
   RunPodSettings,
   RunPodStatus,
   Runner,
@@ -446,6 +448,13 @@ export const runpodAccount = () => getJson<RunPodAccount>('/runpod/account')
 /** Saves the settings; `key` left out keeps the saved key, null or '' takes it away. */
 export const saveRunPodSettings = (settings: RunPodSettings & { key?: string | null }) =>
   postJson<RunPodStatus>('/runpod/settings', settings)
+
+/** The GPU rented now, or the last one; null when none ever was. */
+export const runpodRental = () => getJson<RunPodRental | null>('/runpod/pods')
+
+/** Ends a rental, and its pod with whatever is on it. */
+export const endRunPodRental = (id: string) =>
+  postJson<RunPodRental | null>(`/runpod/pods/${encodeURIComponent(id)}/end`, {})
 
 export const profile = async () => (await getJson<{ turns: Turn[] }>('/profile')).turns
 

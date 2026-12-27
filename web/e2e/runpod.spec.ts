@@ -70,3 +70,37 @@ test('RunPod is set up in Settings, and says what the account has', async ({
   await card.getByRole('button', { name: 'Forget key' }).click()
   await expect(status).toHaveText('Not set up')
 })
+
+test('a rented pod is shown with what it costs, and ended', async ({
+  page,
+  appWithRunPod: app,
+}) => {
+  const post = async (path: string, body: unknown) => {
+    const response = await fetch(app + path, {
+      method: 'POST',
+      headers: { 'X-Nektar-UI': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    expect(response.status).toBe(200)
+  }
+  await post('/runpod/settings', { template: FAKE_RUNPOD_TEMPLATE, key: FAKE_RUNPOD_KEY })
+  await page.goto(app + '#settings/runpod')
+  const card = page.locator('#runpod')
+  await expect(card.locator('.status')).toHaveText('Ready · $42.18 left')
+  // nothing rented, and nothing on the card that would
+  await expect(card.getByTestId('rental')).toHaveCount(0)
+
+  await post('/runpod/pods', {
+    cap_usd: 20,
+    gpus: [{ id: 'NVIDIA RTX PRO 6000 Blackwell Server Edition', price: 2.69 }],
+  })
+  await page.reload()
+  const rental = card.getByTestId('rental')
+  await expect(rental).toContainText('of at most $20.00 · $2.69 an hour · US-NC-1 · nektar-')
+  await rental.getByRole('button', { name: 'End', exact: true }).click()
+  await expect(rental).toContainText('not fetched yet is lost')
+  await rental.getByRole('button', { name: 'Cancel' }).click()
+  await rental.getByRole('button', { name: 'End', exact: true }).click()
+  await rental.getByRole('button', { name: 'End the pod' }).click()
+  await expect(rental).toHaveText('The last pod cost about $0.00. You ended it.')
+})

@@ -2,7 +2,9 @@
   // Settings' "RunPod": the account Nektar rents GPUs from to train LoRAs. Its key goes to the
   // server and is never shown again.
   import type { RunPodStock } from './server-types'
-  import { dollars, runpod, runpodReady, runpodText, saveRunPod } from './runpod.svelte'
+  import { runpod, runpodReady, runpodText, saveRunPod } from './runpod.svelte'
+  import { dollars } from './runpod-rental'
+  import RunPodRental from './RunPodRental.svelte'
   import { textOrNull } from './util'
 
   const status = $derived(runpod.status)
@@ -66,6 +68,7 @@
     {#if runpod.error}<p class="serve-problem">{runpod.error}</p>{/if}
     {#if status.error}<p class="serve-problem">{status.error}</p>{/if}
     {#each account?.problems ?? [] as problem (problem)}<p class="serve-problem">{problem}</p>{/each}
+    <RunPodRental />
     {#if !status.can_save}
       <p class="sub" style="margin:0">Nektar has no config file, so these settings can't be saved.</p>
     {/if}

@@ -28,7 +28,7 @@ pub use llama::{
     CALL_TOKEN, FakeLlama, LLAMA_HELP, LLAMA_MODELS, llama_usage, presets_from, timings,
 };
 pub use openai::{FakeOpenAi, OPENAI_KEY, OPENAI_MODELS, OPENAI_REPLY};
-pub use runpod::{FakeRunPod, RUNPOD_KEY, RUNPOD_TEMPLATE};
+pub use runpod::{Create, FakePod, FakeRunPod, FakeToolkit, RUNPOD_KEY, RUNPOD_TEMPLATE};
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};

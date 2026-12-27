@@ -85,6 +85,7 @@ pub use catalog::{BUILTIN_MODEL_LIST, FlmPaths, default_model_lists, default_mod
 pub use fetch::Registries;
 pub use web::MapServices;
 
+#[derive(Clone)]
 pub struct Config {
     /// 0 takes a free port
     pub port: u16,
@@ -157,6 +158,8 @@ pub struct Config {
     pub remote_key: Option<String>,
     /// RunPod's API, which rents GPUs, or a stand-in
     pub runpod_url: String,
+    /// how often a pod rented there is looked at: short in the tests
+    pub runpod_every: Duration,
     /// Nektar's data: the page's database and its pictures, and llama.cpp's models unless
     /// `llama_store` names another folder
     pub data_dir: PathBuf,
@@ -319,6 +322,7 @@ impl Config {
             remote_url: var("NEKTAR_REMOTE_URL"),
             remote_key: var("NEKTAR_REMOTE_KEY"),
             runpod_url: var("NEKTAR_RUNPOD_URL").unwrap_or_else(|| runpod::RUNPOD.to_owned()),
+            runpod_every: runpod::EVERY,
             data_dir,
             // empty: none
             podman: match std::env::var("NEKTAR_PODMAN") {
@@ -482,6 +486,8 @@ pub struct App {
     repos: repos::Repos,
     /// the packages installed for that code, each conversation's
     packages: packages::Packages,
+    /// the pods rented from RunPod to train on
+    pods: runpod::watch::Pods,
     /// the code's own working files (`/work/scratch`), each conversation's
     scratch: scratch::Scratch,
     /// when Nominatim was last asked where a place is, to ask it at most once a second
@@ -588,6 +594,8 @@ pub struct Running {
     pub addr: SocketAddr,
     app: Arc<App>,
     task: JoinHandle<io::Result<()>>,
+    /// tends the pods rented from RunPod, those of the run before too
+    pods: JoinHandle<()>,
 }
 
 impl Running {
@@ -637,6 +645,7 @@ impl Drop for Running {
         self.app.flm_serve.stop_now();
         self.app.llama_serve.stop_now();
         self.app.kokoro_serve.stop_now();
+        self.pods.abort();
         self.task.abort();
     }
 }
@@ -746,6 +755,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
         )),
         repos: repos::Repos::new(config.data_dir.join("repos"), config.git_ca.clone()),
         packages: packages(&config),
+        pods: runpod::watch::Pods::default(),
         scratch: scratch::Scratch::new(config.data_dir.join("scratch")),
         geocoded: tokio::sync::Mutex::new(None),
         clock: chat_bin::Clock::default(),
@@ -764,7 +774,13 @@ pub async fn start(config: Config) -> io::Result<Running> {
     {
         tracing::warn!("{why}");
     }
-    Ok(Running { addr, app, task })
+    let pods = runpod::watch::watch(&app);
+    Ok(Running {
+        addr,
+        app,
+        task,
+        pods,
+    })
 }
 
 /// Where packages for the sandbox's code are kept, and how they are installed: with the

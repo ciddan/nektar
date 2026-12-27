@@ -206,7 +206,7 @@ fn file_name(title: &str, format: ExportFormat) -> String {
 }
 
 /// A time in milliseconds since 1970 as ISO 8601 has it, in UTC: `2026-12-25T09:30:00.000Z`.
-fn iso_time(millis: i64) -> String {
+pub fn iso_time(millis: i64) -> String {
     let seconds = millis.div_euclid(1000);
     let (year, month, day) = civil_date(seconds.div_euclid(86_400));
     let of_day = seconds.rem_euclid(86_400);

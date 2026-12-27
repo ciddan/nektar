@@ -1116,7 +1116,70 @@ gpus: Array<RunPodGpu> | null,
 /**
  * why something couldn't be read, or what stands in the way
  */
-problems: Array<string>, };
+problems: Array<string>, 
+/**
+ * pods there with a name as Nektar gives, that this Nektar doesn't know: another's, or left
+ * from a data folder since lost
+ */
+strays: Array<string>, };
+
+export type RunPodPodState = "creating" | "starting" | "ready" | "ending" | "gone";
+
+export type RunPodDownload = { done_bytes: number, total_bytes: number, 
+/**
+ * over the last minute; none before that can be said
+ */
+bytes_per_second: number | null, };
+
+/**
+ * A rented pod, for the page. Never AI Toolkit's password.
+ */
+export type RunPodPod = { 
+/**
+ * its name at RunPod
+ */
+name: string, state: RunPodPodState, 
+/**
+ * RunPod's id for its GPU
+ */
+gpu: string, 
+/**
+ * dollars an hour
+ */
+price: number, data_center: string | null, created: number, ended: number | null, 
+/**
+ * why it ended, or is to
+ */
+why: string | null, 
+/**
+ * the base model on its way there
+ */
+download: RunPodDownload | null, };
+
+/**
+ * An approval to rent, and what came of it, for the page.
+ */
+export type RunPodRental = { id: string, 
+/**
+ * it may rent, or has a pod
+ */
+open: boolean, cap_usd: number, 
+/**
+ * dollars so far, by the hourly prices
+ */
+spent: number, 
+/**
+ * how it ended
+ */
+why: string | null, 
+/**
+ * what stands in the way now
+ */
+trouble: string | null, 
+/**
+ * the first one first: more than one when some were too slow
+ */
+pods: Array<RunPodPod>, };
 
 /**
  * Where telemetry goes, and how much of it waits: `[telemetry]`, read at start.

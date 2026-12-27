@@ -1,7 +1,9 @@
 // RunPod, which rents GPUs to train LoRAs on, as Settings sets it up: the key, the pod template
 // and the GPUs. The settings are Nektar's own; what the account has to say of them is asked of
-// RunPod, which may take a while, so the two load apart.
+// RunPod, which may take a while, so the two load apart. The rental is what Nektar itself knows of
+// the pod it rents.
 import * as api from './api'
+import { dollars } from './runpod-rental'
 
 export const runpod = $state({
   /** null until the server answers, or when it doesn't */
@@ -14,12 +16,17 @@ export const runpod = $state({
   busy: false,
   /** why the last save failed */
   error: '',
+  /** the GPU rented now, or the last one; null when none ever was, or before it is known */
+  rental: null as api.RunPodRental | null,
+  /** the rental is being told to end */
+  ending: false,
 })
 
 /** the newest question to RunPod: an answer to an older one is of settings since changed */
 let asked = 0
 
 export async function loadRunPod() {
+  void loadRental()
   try {
     runpod.status = await api.runpodStatus()
   } catch {
@@ -41,16 +48,37 @@ async function checkAccount() {
     account = await api.runpodAccount()
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e)
-    account = { balance: null, template: null, gpus: null, problems: [why] }
+    account = { balance: null, template: null, gpus: null, problems: [why], strays: [] }
   }
   if (mine !== asked) return
   runpod.account = account
   runpod.checking = false
 }
 
-/** Dollars, with their cents. */
-export const dollars = (n: number): string =>
-  n.toLocaleString('en-US', { style: 'currency', currency: 'USD' })
+/** Asks again for the rental. One that can't be had stays as it was last seen. */
+export async function loadRental() {
+  const wasOpen = runpod.rental?.open
+  try {
+    runpod.rental = await api.runpodRental()
+  } catch {
+    return
+  }
+  // what it cost has gone from the balance
+  if (wasOpen && !runpod.rental?.open) await checkAccount()
+}
+
+/** Ends the rental, and its pod. */
+export async function endRental(id: string) {
+  runpod.ending = true
+  try {
+    runpod.rental = await api.endRunPodRental(id)
+    runpod.error = ''
+  } catch (e) {
+    runpod.error = e instanceof Error ? e.message : String(e)
+  } finally {
+    runpod.ending = false
+  }
+}
 
 /** How RunPod is set up, in words. */
 export function runpodText(): string {

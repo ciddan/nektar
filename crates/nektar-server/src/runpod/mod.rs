@@ -1,7 +1,10 @@
 //! RunPod, which rents GPUs by the hour, to train LoRAs on with Ostris' AI Toolkit.
 //!
-//! So far this is its settings, and what the account has to say of them. They are in nektar's
-//! config file, and the key in a file beside it that only its owner can read; the page reads and
+//! So far this is its settings, what the account has to say of them, and renting: a pod is
+//! rented when the user approves it, tended (`watch.rs`) and ended, but not yet given anything to
+//! train.
+//!
+//! The settings are in nektar's config file, and the key in a file beside it that only its owner can read; the page reads and
 //! saves them, but never the key, only whether there is one:
 //!
 //! - `GET /runpod`: the settings and whether there is a key, without asking RunPod
@@ -10,26 +13,40 @@
 //!   them still gets the others.
 //! - `POST /runpod/settings {"template", "gpus", "disk_gb", "cap_usd", "idle_minutes", "key"}`:
 //!   saves them. A `key` left out keeps the one there is; null or `""` takes it away.
+//! - `GET /runpod/pods`: the latest approval, its pods and what they cost; null without one
+//! - `POST /runpod/pods {"gpus": [{"id", "price"}], "cap_usd", "model"}`: the user approves
+//!   renting one of these GPUs, tried in order, each at no more than that price an hour, for no
+//!   more than the cap in all. It costs money. `model`: the base model it is for, which a pod
+//!   must have downloaded within minutes. A 409 while another is open.
+//! - `POST /runpod/pods/{id}/end`: ends that approval, and its pod with whatever is on it
 //!
-//! None of it rents anything.
+//! All of them are for the page only: neither the model nor another app can approve or end one.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::App;
+use crate::Config;
 use crate::json::reply;
-use crate::serve_settings::{self, RunPodSettings};
+use crate::serve_settings::{self, RUNPOD_CAP, RunPodSettings};
+use crate::store::{Approved, Error, NewRental, Pod, PodState, Rental};
+use crate::store_routes::{failure, json_body, parse, result};
 use client::{Gpu, RawTemplate, RunPod};
 
 pub mod client;
+pub mod watch;
 
 /// RunPod's API.
 pub const RUNPOD: &str = "https://api.runpod.io/v2";
+/// How often a rented pod is looked at.
+pub const EVERY: Duration = Duration::from_secs(10);
 
 /// AI Toolkit's port, as a template opens it.
 const AI_TOOLKIT_PORT: &str = "8675/http";
@@ -63,6 +80,9 @@ pub(crate) struct Account {
     gpus: Option<Vec<Gpu>>,
     /// why something couldn't be read, or what stands in the way
     problems: Vec<String>,
+    /// pods there with a name as Nektar gives, that this Nektar doesn't know: another's, or left
+    /// from a data folder since lost
+    strays: Vec<String>,
 }
 
 /// The user's template, without the values of its variables.
@@ -93,7 +113,16 @@ pub async fn account(State(app): State<Arc<App>>) -> Response {
         )
         .and_then(|settings| Ok((settings, RunPod::new(&app.config.runpod_url, key)?)));
     let account = match asked {
-        Ok((settings, runpod)) => account_of(&runpod, &settings).await,
+        Ok((settings, runpod)) => {
+            let (mut account, strays) =
+                tokio::join!(account_of(&runpod, &settings), strays(&app, &runpod));
+            match strays {
+                Ok(strays) => account.strays = strays,
+                Err(why) if !account.problems.contains(&why) => account.problems.push(why),
+                Err(_) => {}
+            }
+            account
+        }
         Err(why) => Account {
             problems: vec![why],
             ..Account::default()
@@ -129,6 +158,11 @@ pub async fn save(State(app): State<Arc<App>>, body: Bytes) -> Response {
             return error(StatusCode::BAD_REQUEST, why);
         }
     };
+    if let Some(key) = key
+        && let Err(why) = may_change_key(&app, key).await
+    {
+        return error(StatusCode::CONFLICT, why);
+    }
     let saved = serve_settings::write_runpod(file, &settings).and_then(|()| match key {
         Some(key) => serve_settings::write_runpod_key(file, key),
         None => Ok(()),
@@ -153,6 +187,251 @@ fn status_of(app: &App) -> Value {
     })
 }
 
+/// Where AI Toolkit answers on the pod `id`: RunPod's proxy, or the stand-in's own.
+fn toolkit_address(config: &Config, id: &str) -> String {
+    if config.runpod_url == RUNPOD {
+        format!("https://{id}-8675.proxy.runpod.net")
+    } else {
+        format!("{}/proxy/{id}", config.runpod_url)
+    }
+}
+
+/// The account's pods that Nektar should know and doesn't. One it took for gone is taken up
+/// again, to end.
+async fn strays(app: &Arc<App>, runpod: &RunPod) -> Result<Vec<String>, String> {
+    let pods = runpod.pods().await.map_err(|failed| failed.why)?;
+    let found: Vec<(String, String)> = pods
+        .into_iter()
+        .filter(|pod| !pod.is_gone())
+        .map(|pod| (pod.name, pod.id))
+        .collect();
+    let strays = app
+        .store
+        .run(move |store| store.stray_pods(&found))
+        .await
+        .map_err(|error| error.to_string())?;
+    app.pods.nudge();
+    Ok(strays)
+}
+
+/// Whether the key may be replaced by `key`, or taken away: not while a pod is left that only
+/// the old one can end. To a key of another account that pod would look gone.
+async fn may_change_key(app: &Arc<App>, key: Option<&str>) -> Result<(), String> {
+    let live = app
+        .store
+        .run(|store| store.live_pods())
+        .await
+        .map_err(|error| error.to_string())?;
+    let Some(pod) = live.first() else {
+        return Ok(());
+    };
+    let Some(key) = key.map(str::trim).filter(|key| !key.is_empty()) else {
+        return Err("A pod is still rented, and ending it takes the key. End it first.".to_owned());
+    };
+    let runpod = RunPod::new(&app.config.runpod_url, key.to_owned())?;
+    let pods = runpod.pods().await.map_err(|failed| failed.why)?;
+    if pods.iter().any(|found| found.name == pod.name) {
+        Ok(())
+    } else {
+        Err(format!(
+            "A pod is still rented, {}, and this key doesn't find it. End the pod first.",
+            pod.name
+        ))
+    }
+}
+
+/// An approval to rent, and what came of it, for the page.
+#[derive(serde::Serialize, ts_rs::TS)]
+#[ts(rename = "RunPodRental")]
+pub(crate) struct RentalView {
+    id: String,
+    /// it may rent, or has a pod
+    open: bool,
+    cap_usd: u32,
+    /// dollars so far, by the hourly prices
+    spent: f64,
+    /// how it ended
+    why: Option<String>,
+    /// what stands in the way now
+    trouble: Option<String>,
+    /// the first one first: more than one when some were too slow
+    pods: Vec<PodView>,
+}
+
+/// A rented pod, for the page. Never AI Toolkit's password.
+#[derive(serde::Serialize, ts_rs::TS)]
+#[ts(rename = "RunPodPod")]
+pub(crate) struct PodView {
+    /// its name at RunPod
+    name: String,
+    state: PodState,
+    /// RunPod's id for its GPU
+    gpu: String,
+    /// dollars an hour
+    price: f64,
+    data_center: Option<String>,
+    created: i64,
+    ended: Option<i64>,
+    /// why it ended, or is to
+    why: Option<String>,
+    /// the base model on its way there
+    download: Option<PodDownload>,
+}
+
+#[derive(serde::Serialize, ts_rs::TS)]
+#[ts(rename = "RunPodDownload")]
+pub(crate) struct PodDownload {
+    done_bytes: u64,
+    total_bytes: u64,
+    /// over the last minute; none before that can be said
+    bytes_per_second: Option<f64>,
+}
+
+fn rental_view(app: &App, rental: Rental) -> RentalView {
+    let live = rental.live().is_some();
+    let open = live || rental.closed.is_none();
+    let seen = app.pods.seen(rental.live().map(|pod| pod.name.as_str()));
+    let spent = rental.spent(app.clock.now_ms());
+    let download = seen.download.map(|download| PodDownload {
+        done_bytes: download.done,
+        total_bytes: download.total,
+        bytes_per_second: download.speed(),
+    });
+    let mut pods: Vec<PodView> = rental.pods.into_iter().map(pod_view).collect();
+    if live && let Some(pod) = pods.last_mut() {
+        pod.download = download;
+    }
+    RentalView {
+        id: rental.id,
+        open,
+        cap_usd: rental.approved.cap_usd,
+        spent,
+        why: rental.why,
+        trouble: seen.trouble.filter(|_| open),
+        pods,
+    }
+}
+
+fn pod_view(pod: Pod) -> PodView {
+    PodView {
+        name: pod.name,
+        state: pod.state,
+        gpu: pod.gpu,
+        price: pod.price,
+        data_center: pod.data_center,
+        created: pod.created,
+        ended: pod.ended,
+        why: pod.why,
+        download: None,
+    }
+}
+
+/// `GET /runpod/pods`.
+pub async fn pods(State(app): State<Arc<App>>) -> Response {
+    let latest = app.store.run(|store| store.latest_rental()).await;
+    result(latest.map(|rental| rental.map(|rental| rental_view(&app, rental))))
+}
+
+/// The longest list of GPUs approved, and the highest price an hour.
+const MAX_APPROVED: usize = 20;
+const MAX_PRICE: f64 = 100.0;
+
+#[derive(Deserialize)]
+struct Approval {
+    gpus: Vec<Approved>,
+    cap_usd: u32,
+    model: Option<String>,
+}
+
+impl Approval {
+    fn check(&self) -> Result<(), Error> {
+        let prices = self.gpus.iter().map(|gpu| gpu.price);
+        if self.gpus.is_empty() || self.gpus.len() > MAX_APPROVED {
+            return Err(Error::Invalid("Name the GPUs to rent one of."));
+        }
+        if !prices.into_iter().all(|p| p > 0.0 && p <= MAX_PRICE) {
+            return Err(Error::Invalid(
+                "Each GPU needs its price an hour, in dollars.",
+            ));
+        }
+        if !(RUNPOD_CAP.min..=RUNPOD_CAP.max).contains(&self.cap_usd) {
+            return Err(Error::Invalid(
+                "The cap must be between 1 and 1000 dollars.",
+            ));
+        }
+        if self
+            .model
+            .as_deref()
+            .is_some_and(|m| watch::base_model(m).is_none())
+        {
+            return Err(Error::Invalid("Nektar doesn't know that base model."));
+        }
+        Ok(())
+    }
+}
+
+/// `POST /runpod/pods`.
+pub async fn rent(State(app): State<Arc<App>>, request: Request) -> Response {
+    let approval: Approval = match json_body(request).await {
+        Ok(bytes) => match parse(&bytes) {
+            Ok(approval) => approval,
+            Err(error) => return failure(error),
+        },
+        Err(response) => return response,
+    };
+    let settings = match rental_settings(&app).and_then(|settings| {
+        approval.check()?;
+        Ok(settings)
+    }) {
+        Ok(settings) => settings,
+        Err(error) => return failure(error),
+    };
+    let (template, settings) = settings;
+    let new = NewRental {
+        gpus: approval.gpus,
+        template,
+        disk_gb: settings.disk_gb,
+        idle_minutes: settings.idle_minutes,
+        cap_usd: approval.cap_usd,
+        model: approval.model,
+    };
+    let now = app.clock.now_ms();
+    if let Err(error) = app
+        .store
+        .run(move |store| store.start_rental(&new, now))
+        .await
+    {
+        return failure(error);
+    }
+    app.pods.nudge();
+    pods(State(app)).await
+}
+
+/// The settings a pod is rented with, and their template, which there must be, and a key.
+fn rental_settings(app: &App) -> Result<(String, RunPodSettings), Error> {
+    let lacks = |what: &str| Error::Conflict(format!("Settings has no RunPod {what} yet."));
+    let file = app.config.config_file.as_deref();
+    let file = file.ok_or_else(|| lacks("API key"))?;
+    serve_settings::read_runpod_key(file).ok_or_else(|| lacks("API key"))?;
+    let settings = serve_settings::read_runpod(file).map_err(Error::Conflict)?;
+    let template = settings.template.clone();
+    Ok((template.ok_or_else(|| lacks("pod template"))?, settings))
+}
+
+/// `POST /runpod/pods/{id}/end`, by the approval's id.
+pub async fn end(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    let now = app.clock.now_ms();
+    let ended = app
+        .store
+        .run(move |store| store.end_rental(&id, "You ended it.", now))
+        .await;
+    if let Err(error) = ended {
+        return failure(error);
+    }
+    app.pods.nudge();
+    pods(State(app)).await
+}
+
 /// Asks RunPod for the account's parts, all at once.
 async fn account_of(runpod: &RunPod, settings: &RunPodSettings) -> Account {
     let template = async {
@@ -172,7 +451,7 @@ async fn account_of(runpod: &RunPod, settings: &RunPodSettings) -> Account {
     };
     match balance {
         Ok(balance) => account.balance = Some(balance.balance_amount),
-        Err(why) => problem(why),
+        Err(failed) => problem(failed.why),
     }
     match template {
         Some(Ok(raw)) => {
@@ -183,12 +462,12 @@ async fn account_of(runpod: &RunPod, settings: &RunPodSettings) -> Account {
                 volume_gb: raw.mounts.and_then(|m| m.persistent).map(|v| v.size),
             });
         }
-        Some(Err(why)) => problem(why),
+        Some(Err(failed)) => problem(failed.why),
         None => {}
     }
     match gpus {
         Ok(gpus) => account.gpus = Some(gpus),
-        Err(why) => problem(why),
+        Err(failed) => problem(failed.why),
     }
     account
 }

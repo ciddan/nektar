@@ -77,7 +77,8 @@ cargo run -p fake-flm --bin fake-openai -- --port 18090
 ```
 
 And a stand-in RunPod, `fake-runpod`, at `http://127.0.0.1:PORT/v2` with the key `rpa_fake_key` and
-the template `fake1template`: a balance, the template and a few GPUs. Point Nektar at it with
+the template `fake1template`: a balance, the template, a few GPUs, and pods that
+cost and run nothing, with as much of AI Toolkit as says it is up. Point Nektar at it with
 `NEKTAR_RUNPOD_URL`. No test may reach the real one, where a pod costs money.
 
 ```bash
