@@ -151,31 +151,7 @@ impl Store {
     pub fn start_rental(&self, new: &NewRental, now: i64) -> Result<String> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let busy: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM rentals WHERE closed IS NULL)
-                 OR EXISTS (SELECT 1 FROM pods WHERE state <> 'gone')",
-            [],
-            |row| row.get(0),
-        )?;
-        if busy {
-            return Err(Error::Conflict(
-                "A pod is rented already. End it before renting another.".to_owned(),
-            ));
-        }
-        let id = random_hex(16);
-        tx.execute(
-            "INSERT INTO rentals (id, gpus, template, disk_gb, idle_minutes, cap_usd, created)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                id,
-                serde_json::to_string(&new.gpus)?,
-                new.template,
-                new.disk_gb,
-                new.idle_minutes,
-                new.cap_usd,
-                now
-            ],
-        )?;
+        let id = insert_rental(&tx, new, now)?;
         tx.commit()?;
         Ok(id)
     }
@@ -383,6 +359,35 @@ impl Store {
             .query_map([], pod_row)?
             .collect::<rusqlite::Result<_>>()?)
     }
+}
+
+pub(super) fn insert_rental(db: &Connection, new: &NewRental, now: i64) -> Result<String> {
+    let busy: bool = db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM rentals WHERE closed IS NULL)
+             OR EXISTS (SELECT 1 FROM pods WHERE state <> 'gone')",
+        [],
+        |row| row.get(0),
+    )?;
+    if busy {
+        return Err(Error::Conflict(
+            "A pod is rented already. End it before renting another.".to_owned(),
+        ));
+    }
+    let id = random_hex(16);
+    db.execute(
+        "INSERT INTO rentals (id, gpus, template, disk_gb, idle_minutes, cap_usd, created)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            id,
+            serde_json::to_string(&new.gpus)?,
+            new.template,
+            new.disk_gb,
+            new.idle_minutes,
+            new.cap_usd,
+            now
+        ],
+    )?;
+    Ok(id)
 }
 
 fn close(db: &Connection, id: &str, why: &str, now: i64) -> Result<()> {

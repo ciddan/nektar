@@ -348,6 +348,58 @@ files: Array<string>,
 replaces: boolean, state: StepState, err?: string, };
 
 /**
+ * What a call of the training tools did.
+ */
+export type TrainingAction = "train" | "status" | "stop";
+
+/**
+ * A LoRA asked for.
+ */
+export type TrainingAsked = { 
+/**
+ * the zip's path in the sandbox
+ */
+dataset: string, 
+/**
+ * the name it got
+ */
+name: string, 
+/**
+ * what was changed in its config, besides what was for all
+ */
+overrides: Record<string, unknown>, steps: number, pictures: number, 
+/**
+ * the pictures its set leaves out
+ */
+excluded: number, };
+
+/**
+ * LoRAs the model asked to train, or a look at those there are, or one stopped
+ * (turns/tools/training.rs). How they go on is in the store: the step names the call.
+ */
+export type TrainingStep = { action: TrainingAction, 
+/**
+ * the call's id, which its trainings have (`Training.ask`); none when it was refused
+ */
+ask?: string, jobs: Array<TrainingAsked>, 
+/**
+ * what was changed in every config
+ */
+overrides: Record<string, unknown>, 
+/**
+ * the GPU asked for, by RunPod's id
+ */
+gpu?: string, 
+/**
+ * the training looked at or stopped; none: all, or the pod
+ */
+name?: string, 
+/**
+ * they joined a pod approved before, without asking
+ */
+joined: boolean, state: StepState, err?: string, };
+
+/**
  * Pictures the model made with a ComfyUI workflow a loaded skill carries.
  */
 export type ImageStep = { skill: string, file: string, 
@@ -597,7 +649,7 @@ err?: string, };
 /**
  * A step of a reply, as it is kept: one of the kinds below, which `kind` names.
  */
-export type Step = { "kind": "run" } & RunStep | { "kind": "clone" } & CloneStep | { "kind": "install" } & InstallStep | { "kind": "download" } & DownloadStep | { "kind": "read" } & ReadStep | { "kind": "document" } & DocumentStep | { "kind": "proposal" } & ProposalStep | { "kind": "image" } & ImageStep | { "kind": "view" } & ViewStep | { "kind": "map" } & MapStep | { "kind": "imagesearch" } & ImageSearchStep | { "kind": "compact" } & CompactStep | { "kind": "unread" } & UnreadStep | WebStep;
+export type Step = { "kind": "run" } & RunStep | { "kind": "clone" } & CloneStep | { "kind": "install" } & InstallStep | { "kind": "download" } & DownloadStep | { "kind": "read" } & ReadStep | { "kind": "document" } & DocumentStep | { "kind": "proposal" } & ProposalStep | { "kind": "training" } & TrainingStep | { "kind": "image" } & ImageStep | { "kind": "view" } & ViewStep | { "kind": "map" } & MapStep | { "kind": "imagesearch" } & ImageSearchStep | { "kind": "compact" } & CompactStep | { "kind": "unread" } & UnreadStep | WebStep;
 
 /**
  * Where one of a reply's rounds of tool calls ended: how much of the reply's reasoning and text
@@ -1047,7 +1099,11 @@ cap_usd: number,
 /**
  * a pod with nothing to train ends after this many minutes
  */
-idle_minutes: number, };
+idle_minutes: number, 
+/**
+ * the chat's model may ask to train LoRAs
+ */
+in_chats: boolean, };
 
 /**
  * The settings as saved, for Settings.
@@ -1194,7 +1250,7 @@ trouble: string | null,
  */
 pods: Array<RunPodPod>, };
 
-export type TrainingState = "waiting" | "sending" | "queued" | "training" | "done" | "failed" | "stopped";
+export type TrainingState = "asked" | "waiting" | "sending" | "queued" | "training" | "done" | "failed" | "stopped";
 
 /**
  * A training, for the page.
@@ -1215,7 +1271,28 @@ stopping: boolean, created: number, started: number | null, ended: number | null
 /**
  * why it failed or was stopped
  */
-why: string | null, };
+why: string | null, 
+/**
+ * the call in a chat it was asked for with
+ */
+ask: string | null, };
+
+/**
+ * How long trainings have taken on a GPU, by the latest of them.
+ */
+export type TrainingPace = { 
+/**
+ * RunPod's id for it
+ */
+gpu: string, 
+/**
+ * from asking for a pod to its first training, in ms
+ */
+start_ms: number | null, 
+/**
+ * a step, its samples and checkpoints counted in, in ms
+ */
+step_ms: number | null, };
 
 /**
  * Where telemetry goes, and how much of it waits: `[telemetry]`, read at start.

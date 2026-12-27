@@ -8,12 +8,22 @@
 //!
 //! The routes, for the page only:
 //!
-//! - `GET /trainings`: the latest, the newest first
+//! - `GET /trainings`: the latest, the newest first; `?ask=`: those one call in a chat asked for
+//! - `GET /trainings/paces`: how long trainings have taken on each GPU
 //! - `POST /trainings {"trainings": [{"file", "name", "overrides"}], "overrides"}`: puts them in
 //!   the queue, all or none. `file` is a zip in the store, by its hash; the outer `overrides` go
 //!   for each, and its own win. A 400 says all that is wrong, as `problems`. With a pod rented,
 //!   it takes them; without one they wait. They never rent one.
 //! - `POST /trainings/{id}/stop`
+//! - `POST /trainings/asks/{id}/approve {"rent": {"gpus", "cap_usd"}}`: the user approves what a
+//!   chat asked for, and renting a pod for it, as `POST /runpod/pods` has it. `{"cap_usd"}`: for
+//!   the pod there is, with a higher cap when one is given.
+//! - `POST /trainings/asks/{id}/reject`
+//! - `GET /trainings/notes?after=`: the notes put in chats since then, for the pages to show, and
+//!   the time to ask from next
+//!
+//! A chat asks with the model's `train_loras` (`turns/tools/training.rs`). What it asks for waits
+//! for the user's approval, unless a pod is rented that they fit on ([`Room`]).
 
 mod config;
 mod set;
@@ -23,18 +33,20 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use axum::extract::{Path as UrlPath, Request, State};
+use axum::extract::{Path as UrlPath, Query, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 pub use self::config::{TRAINING_FOLDER, for_pod};
-use self::set::{MAX_ZIP, Set, Zip};
+pub use self::set::MAX_ZIP;
+use self::set::{Set, Zip};
 use crate::App;
 use crate::json::reply;
 use crate::random_hex;
-use crate::store::{Error, NewTraining, Store, Training, TrainingState};
+use crate::runpod::{Approval, Room, room_for};
+use crate::store::{Approve, Ask, Error, NewTraining, Store, Training, TrainingState};
 use crate::store_routes::{failure, json_body, parse, result};
 
 /// The most trainings asked for at once.
@@ -44,18 +56,27 @@ const LISTED: u32 = 50;
 
 #[derive(Deserialize)]
 pub struct Asked {
-    trainings: Vec<AskedTraining>,
+    pub trainings: Vec<AskedTraining>,
     #[serde(default)]
-    overrides: Map<String, Value>,
+    pub overrides: Map<String, Value>,
 }
 
 #[derive(Deserialize)]
-struct AskedTraining {
+pub struct AskedTraining {
     /// the zip's hash in the store
-    file: String,
-    name: Option<String>,
+    pub file: String,
+    pub name: Option<String>,
     #[serde(default)]
-    overrides: Map<String, Value>,
+    pub overrides: Map<String, Value>,
+}
+
+/// A training put in the queue.
+pub struct Added {
+    /// as asked for, or with a number when another had it
+    pub name: String,
+    pub steps: u32,
+    pub pictures: u32,
+    pub excluded: u32,
 }
 
 /// A training, for the page.
@@ -79,6 +100,8 @@ pub(crate) struct TrainingView {
     ended: Option<i64>,
     /// why it failed or was stopped
     why: Option<String>,
+    /// the call in a chat it was asked for with
+    ask: Option<String>,
 }
 
 impl From<Training> for TrainingView {
@@ -97,6 +120,7 @@ impl From<Training> for TrainingView {
             started: training.started,
             ended: training.ended,
             why: training.why,
+            ask: training.ask,
         }
     }
 }
@@ -114,24 +138,55 @@ impl From<Error> for NotAdded {
     }
 }
 
-/// Checks trainings and puts them in the queue: all of them, or none. Answers their names.
-pub async fn add(app: &Arc<App>, asked: Asked) -> Result<Vec<String>, NotAdded> {
-    let now = app.clock.now_ms();
-    let adding = app.clone();
-    let added = tokio::task::spawn_blocking(move || {
-        add_to(&adding.store, &adding.config.data_dir, &asked, now)
+/// Checks trainings and puts them in the queue: all of them, or none. Those a chat asks for, by
+/// `ask`, wait for the user's approval unless there is room for them, which is answered too.
+pub async fn add(
+    app: &Arc<App>,
+    asked: Asked,
+    ask: Option<Ask>,
+) -> Result<(Vec<Added>, Room), NotAdded> {
+    let checking = app.clone();
+    let checked = tokio::task::spawn_blocking(move || {
+        let checked = check_all(&checking.store, &asked)?;
+        Ok::<_, NotAdded>((checked, asked))
     });
-    let names = added.await.map_err(Error::from)??;
+    let (checked, asked) = checked.await.map_err(Error::from)??;
+    let steps = checked.iter().map(|new| new.steps);
+    let room = room_for(app, steps.fold(0, u32::saturating_add)).await?;
+    let state = match room {
+        Room::Joins => TrainingState::Waiting,
+        _ if ask.is_none() => TrainingState::Waiting,
+        _ => TrainingState::Asked,
+    };
+    let (keeping, now) = (app.clone(), app.clock.now_ms());
+    let added = tokio::task::spawn_blocking(move || {
+        let files: Vec<&str> = asked.trainings.iter().map(|t| t.file.as_str()).collect();
+        let (store, data_dir) = (&keeping.store, &keeping.config.data_dir);
+        let keep = || {
+            for (new, file) in checked.iter().zip(&files) {
+                keep_set(store, data_dir, &new.id, file)?;
+            }
+            store.add_trainings(&checked, ask.as_ref(), state, now)
+        };
+        let names = keep().inspect_err(|_| {
+            for new in &checked {
+                let _ = fs::remove_dir_all(folder(data_dir, &new.id));
+            }
+        })?;
+        let added = names.into_iter().zip(&checked).map(|(name, new)| Added {
+            name,
+            steps: new.steps,
+            pictures: new.pictures,
+            excluded: new.excluded,
+        });
+        Ok::<_, Error>(added.collect())
+    });
+    let added = added.await.map_err(Error::from)??;
     app.pods.nudge();
-    Ok(names)
+    Ok((added, room))
 }
 
-fn add_to(
-    store: &Store,
-    data_dir: &Path,
-    asked: &Asked,
-    now: i64,
-) -> Result<Vec<String>, NotAdded> {
+fn check_all(store: &Store, asked: &Asked) -> Result<Vec<NewTraining>, NotAdded> {
     if asked.trainings.is_empty() || asked.trainings.len() > MAX_ASKED {
         let why = format!("Ask for 1 to {MAX_ASKED} trainings at a time.");
         return Err(NotAdded::Problems(vec![why]));
@@ -140,7 +195,7 @@ fn add_to(
     let mut problems = Vec::new();
     for (i, training) in asked.trainings.iter().enumerate() {
         match check(store, training, &asked.overrides) {
-            Ok(new) => checked.push((new, training)),
+            Ok(new) => checked.push(new),
             Err(whys) => {
                 // with more than one asked for, whose problem it is
                 let whose = match (&training.name, asked.trainings.len()) {
@@ -152,31 +207,10 @@ fn add_to(
             }
         }
     }
-    if !problems.is_empty() {
-        return Err(NotAdded::Problems(problems));
-    }
-    let keep = || {
-        for (new, training) in &checked {
-            keep_set(store, data_dir, &new.id, &training.file)?;
-        }
-        let new: Vec<NewTraining> = checked.iter().map(|(new, _)| copy(new)).collect();
-        store.add_trainings(&new, now)
-    };
-    keep().map_err(|error| {
-        for (new, _) in &checked {
-            let _ = fs::remove_dir_all(folder(data_dir, &new.id));
-        }
-        NotAdded::Store(error)
-    })
-}
-
-fn copy(new: &NewTraining) -> NewTraining {
-    NewTraining {
-        id: new.id.clone(),
-        name: new.name.clone(),
-        config: new.config.clone(),
-        model: new.model.clone(),
-        ..*new
+    if problems.is_empty() {
+        Ok(checked)
+    } else {
+        Err(NotAdded::Problems(problems))
     }
 }
 
@@ -245,7 +279,8 @@ fn keep_set(store: &Store, data_dir: &Path, id: &str, hash: &str) -> Result<(), 
 
 /// Deletes the sets kept for trainings that are over, or never got into the queue. For when the
 /// server starts, as one being added has its set before it is in the store.
-pub fn clear_sets(store: &Store, data_dir: &Path) -> Result<(), Error> {
+pub fn clear_sets(store: &Store, data_dir: &Path, now: i64) -> Result<(), Error> {
+    store.end_orphan_asks(now)?;
     let kept = match fs::read_dir(data_dir.join("trainings")) {
         Ok(kept) => kept,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -271,11 +306,92 @@ pub fn kept_set(data_dir: &Path, id: &str, config: &Value) -> Result<Set, String
     set.map_err(|problems| problems.join(" "))
 }
 
+#[derive(Deserialize)]
+pub struct Which {
+    ask: Option<String>,
+}
+
 /// `GET /trainings`.
-pub async fn trainings(State(app): State<Arc<App>>) -> Response {
-    let latest = app.store.run(|store| store.trainings(LISTED)).await;
+pub async fn trainings(State(app): State<Arc<App>>, Query(which): Query<Which>) -> Response {
+    listed(&app, which.ask).await
+}
+
+async fn listed(app: &Arc<App>, ask: Option<String>) -> Response {
+    let found = app.store.run(move |store| match ask {
+        Some(ask) => store.trainings_asked(&ask),
+        None => store.trainings(LISTED),
+    });
     let view = |all: Vec<Training>| all.into_iter().map(TrainingView::from).collect();
-    result(latest.map(|all| -> Vec<TrainingView> { view(all) }))
+    result(found.await.map(|all| -> Vec<TrainingView> { view(all) }))
+}
+
+/// `GET /trainings/paces`.
+pub async fn paces(State(app): State<Arc<App>>) -> Response {
+    result(app.store.run(|store| store.training_paces()).await)
+}
+
+#[derive(Deserialize)]
+struct Approving {
+    /// a pod for them; none: the one there is
+    rent: Option<Approval>,
+    cap_usd: Option<u32>,
+}
+
+/// `POST /trainings/asks/{id}/approve`.
+pub async fn approve(
+    State(app): State<Arc<App>>,
+    UrlPath(id): UrlPath<String>,
+    request: Request,
+) -> Response {
+    let approving: Approving = match json_body(request).await {
+        Ok(bytes) => match parse(&bytes) {
+            Ok(approving) => approving,
+            Err(error) => return failure(error),
+        },
+        Err(response) => return response,
+    };
+    let approve = match (approving.rent, approving.cap_usd) {
+        (Some(approval), _) => approval.rental(&app).map(Approve::Rent),
+        (None, cap) => cap
+            .map_or(Ok(()), crate::runpod::check_cap)
+            .map(|()| Approve::Join { cap_usd: cap }),
+    };
+    let approve = match approve {
+        Ok(approve) => approve,
+        Err(error) => return failure(error),
+    };
+    let now = app.clock.now_ms();
+    let approved = app
+        .store
+        .run(move |store| store.approve_ask(&id, &approve, now))
+        .await;
+    settled(&app, approved).await
+}
+
+/// `POST /trainings/asks/{id}/reject`.
+pub async fn reject(State(app): State<Arc<App>>, UrlPath(id): UrlPath<String>) -> Response {
+    let now = app.clock.now_ms();
+    let rejected = app.store.run(move |store| store.reject_ask(&id, now)).await;
+    settled(&app, rejected).await
+}
+
+async fn settled(app: &Arc<App>, done: Result<(), Error>) -> Response {
+    if let Err(error) = done {
+        return failure(error);
+    }
+    app.pods.nudge();
+    listed(app, None).await
+}
+
+#[derive(Deserialize)]
+pub struct After {
+    #[serde(default)]
+    after: u64,
+}
+
+/// `GET /trainings/notes`.
+pub async fn notes(State(app): State<Arc<App>>, Query(after): Query<After>) -> Response {
+    reply(StatusCode::OK, app.arrived.after(after.after))
 }
 
 /// `POST /trainings`.
@@ -287,8 +403,11 @@ pub async fn ask(State(app): State<Arc<App>>, request: Request) -> Response {
         },
         Err(response) => return response,
     };
-    match add(&app, asked).await {
-        Ok(names) => reply(StatusCode::OK, json!({"names": names})),
+    match add(&app, asked, None).await {
+        Ok((added, _)) => {
+            let names: Vec<String> = added.into_iter().map(|training| training.name).collect();
+            reply(StatusCode::OK, json!({"names": names}))
+        }
         Err(NotAdded::Problems(problems)) => reply(
             StatusCode::BAD_REQUEST,
             json!({"error": problems.join(" "), "problems": problems}),
@@ -304,9 +423,5 @@ pub async fn stop(State(app): State<Arc<App>>, UrlPath(id): UrlPath<String>) -> 
         .store
         .run(move |store| store.stop_training(&id, now))
         .await;
-    if let Err(error) = stopped {
-        return failure(error);
-    }
-    app.pods.nudge();
-    trainings(State(app)).await
+    settled(&app, stopped).await
 }

@@ -18,6 +18,7 @@
   import { loadQueue, queue, watchQueue } from '../lib/queue.svelte'
   import { settings } from '../lib/settings.svelte'
   import SummaryDivider from '../lib/SummaryDivider.svelte'
+  import TrainingNote from '../lib/TrainingNote.svelte'
   import UserMessage from '../lib/UserMessage.svelte'
   import { FollowEnd } from '../lib/follow-end.svelte'
   import { nextStep, threadWindow, type Placed } from '../lib/thread-window.svelte'
@@ -258,7 +259,9 @@
       {#each drawn as m, k (m.id)}
         {@const i = drawnRange[0] + k}
         {#if m.summary}<SummaryDivider summary={m.summary} />{/if}
-        {#if m.event}
+        {#if m.event === 'training'}
+          <TrainingNote note={m} asked={messages.find((n) => n.id === m.about)} />
+        {:else if m.event}
           <PictureNote
             note={m}
             asked={messages.find((n) => n.id === m.about)}

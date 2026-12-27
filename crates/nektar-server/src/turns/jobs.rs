@@ -4,8 +4,7 @@
 //! The job follows ComfyUI as the turn would have, and keeps the reply's step up to date, in the
 //! store and on its events.
 //!
-//! When the job ends, a note says so: a user message the model reads, put at the end of the
-//! branch the reply was written on, which marks the conversation unread. For pictures made, and
+//! When the job ends, a note says so ([`super::notes`]). For pictures made, and
 //! a model that reads pictures, the server then starts a turn of its own after the note: Nektar's
 //! look at them. Both wait for the runner: a turn being written, in any conversation, ends
 //! first (see `watch_turn`).
@@ -31,14 +30,14 @@ use axum::routing::{get, post};
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 
+use super::notes::{Note, Posted, post_training_notes, put_in_chat};
 use super::steps::{ImageStep, State as StepState, Step};
 use super::{
-    After, Begun, End, KEPT_FOR, Kind, Turn, TurnEvent, TurnSettings, Which, empty_reply,
-    event_stream, model_facts, reply_setup, run, stored_for, watch_turn,
+    After, End, KEPT_FOR, Kind, Turn, TurnEvent, TurnSettings, Which, event_stream, model_facts,
 };
 use crate::App;
 use crate::json::reply;
-use crate::store::{Message, Role, now_ms};
+use crate::store::Message;
 use crate::store_routes::check_page;
 
 /// Most pictures a conversation may have being made in the background at once.
@@ -260,7 +259,7 @@ impl Jobs {
     }
 }
 
-/// Posts the notes that wait, while the runner is free: each with Nektar's look, if it has one,
+/// Posts the notes that wait, while the runner is free, and then those of trainings: each with Nektar's look, if it has one,
 /// which takes the runner until it ends (and then posts the next). (Boxed: the look's turn may
 /// make pictures whose jobs post notes in turn.)
 pub fn post_waiting(app: Arc<App>) -> futures_util::future::BoxFuture<'static, ()> {
@@ -271,6 +270,7 @@ pub fn post_waiting(app: Arc<App>) -> futures_util::future::BoxFuture<'static, (
                 return;
             }
         }
+        post_training_notes(&app).await;
     })
 }
 
@@ -288,35 +288,8 @@ async fn post_note(app: &Arc<App>, job: &Arc<Job>) -> bool {
             now.skip_look,
         )
     };
-    let conversation = job.feed.conversation.clone();
     let look =
         state == StepState::Ok && !skip_look && model_facts(app, &job.settings.model).await.0;
-    let answer_id = look.then(|| crate::random_hex(32));
-    // the runner, held while the note goes in, so no question goes in beside it
-    let Ok(turn) = app.turns.begin(
-        Kind::Event,
-        &conversation,
-        answer_id.as_deref().unwrap_or(""),
-    ) else {
-        return false;
-    };
-
-    let (id, from) = (conversation.clone(), job.feed.first.clone());
-    let end = app
-        .store
-        .run(move |store| {
-            // with the runner held: a chat binned since doesn't hear of its pictures
-            store.refuse_binned(&id)?;
-            store.branch_end_from(&id, &from)
-        })
-        .await;
-    let Ok(Some(end)) = end else {
-        // the reply is gone, or its chat is in the bin, and the note with it
-        app.turns.forget(&turn);
-        finish(job, End::default());
-        return true;
-    };
-    let created = now_ms();
     let mut body = Map::new();
     body.insert("event".into(), json!("picture"));
     body.insert("about".into(), json!(job.feed.first));
@@ -325,56 +298,21 @@ async fn post_note(app: &Arc<App>, job: &Arc<Job>) -> bool {
     if !pictures.is_empty() {
         body.insert("images".into(), json!(pictures));
     }
-    let note = Message {
-        id: crate::random_hex(32),
-        parent: Some(end),
-        created,
-        role: Role::User,
-        content: note_text,
+    let note = Note {
+        conversation: job.feed.conversation.clone(),
+        about: job.feed.first.clone(),
+        text: note_text,
         body,
+        // as the reply that asked for the pictures was
+        answered: look.then(|| job.settings.clone()),
     };
-
-    let Some(answer_id) = answer_id else {
-        let (id, saved) = (conversation.clone(), note.clone());
-        let posted = app
-            .store
-            .run(move |store| store.add_event(&id, saved, None))
-            .await;
-        app.turns.forget(&turn);
-        match posted {
-            Ok(_) => finish(job, End::note(&note)),
-            Err(error) => {
-                tracing::warn!("saving the note of a picture made: {error}");
-                finish(job, End::default());
-            }
-        }
-        return true;
-    };
-
-    // the look: a reply to the note, written as the reply that asked for the pictures was
-    let answer = empty_reply(answer_id, &note.id, created + 1);
-    let begun = Begun::Event(note.clone(), answer.clone());
-    let stored = app
-        .store
-        .run(move |store| {
-            let (entry, _) = store.conversation(&conversation)?;
-            stored_for(store, begun, entry, None)
-        })
-        .await;
-    let stored = match stored {
-        Ok(stored) => stored,
-        Err(error) => {
-            tracing::warn!("starting the look at a picture made: {error}");
-            app.turns.forget(&turn);
-            finish(job, End::default());
-            return true;
-        }
-    };
-    let settings = job.settings.clone();
-    let setup = reply_setup(app, &turn, String::new(), stored, answer.clone(), settings).await;
-    let work = tokio::spawn(run::run(app.clone(), turn.clone(), setup, None));
-    tokio::spawn(watch_turn(app.clone(), turn.clone(), work));
-    finish(job, End::look(&note, &answer, &turn.id));
+    match put_in_chat(app, note).await {
+        Posted::Busy => return false,
+        // the reply is gone, or its chat is in the bin, and the note with it
+        Posted::Nowhere | Posted::Failed => finish(job, End::default()),
+        Posted::Quiet(note) => finish(job, End::note(&note)),
+        Posted::Answered { note, answer, turn } => finish(job, End::look(&note, &answer, &turn)),
+    }
     true
 }
 

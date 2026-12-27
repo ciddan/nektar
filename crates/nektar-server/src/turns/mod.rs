@@ -28,6 +28,7 @@ mod events;
 pub(crate) mod going_on;
 pub mod jobs;
 mod last_round;
+pub mod notes;
 mod progress;
 pub mod queue;
 mod replay;
@@ -96,8 +97,8 @@ pub enum Kind {
     Compact,
     /// a summary of what comes before a message, for a conversation forked from it
     Summary,
-    /// Nektar's look at pictures it made in the background, after the note that they are done:
-    /// started by the server, not a page
+    /// Nektar's look at pictures it made in the background, after the note that they are done, or
+    /// its answer to a note of a training: started by the server, not a page
     Event,
     /// pictures being made in the background: not a turn, but followed as one (see [`jobs`])
     Picture,
@@ -400,7 +401,7 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
 }
 
 /// What the reply is written with, as the page had them when it asked.
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnSettings {
     pub model: String,

@@ -392,11 +392,30 @@ pub(crate) fn earlier_proposal(s: &Value) -> (Value, String) {
     (args, note)
 }
 
-/// What each question is told of the proposals the user settled since the question before it:
-/// for each of `messages` that is a question, the note it ends with, if any. Each proposal is
-/// told once, by the first question after it was settled, so earlier questions read the same in
+/// Something a reply asked for that the user settled: a proposal, or trainings.
+pub struct Settled {
+    /// the reply
+    pub message: String,
+    pub at: i64,
+    /// how, as the model is told
+    pub said: String,
+}
+
+impl Settled {
+    /// A proposal, once it is settled.
+    pub fn of(proposal: &Proposal) -> Option<Self> {
+        Some(Self {
+            message: proposal.message.clone(),
+            at: proposal.settled?,
+            said: settled_line(proposal),
+        })
+    }
+}
+
+/// What each question is told of what the user settled since the question before it: for each of
+/// `messages` that is a question, the note it ends with, if any. Each thing settled is told once, by the first question after it was settled, so earlier questions read the same in
 /// every request.
-pub fn settled_notes(messages: &[Message], settled: &[Proposal]) -> Vec<Option<String>> {
+pub fn settled_notes(messages: &[Message], settled: &[Settled]) -> Vec<Option<String>> {
     let mut previous: Option<i64> = None;
     let mut seen_replies: Vec<&str> = Vec::new();
     messages
@@ -411,11 +430,8 @@ pub fn settled_notes(messages: &[Message], settled: &[Proposal]) -> Vec<Option<S
             let told: Vec<String> = settled
                 .iter()
                 .filter(|p| seen_replies.contains(&p.message.as_str()))
-                .filter(|p| {
-                    p.settled
-                        .is_some_and(|t| t <= m.created && since.is_none_or(|s| t > s))
-                })
-                .map(settled_line)
+                .filter(|p| p.at <= m.created && since.is_none_or(|s| p.at > s))
+                .map(|p| p.said.clone())
                 .collect();
             (!told.is_empty())
                 .then(|| format!("(Nektar: since your last answer, {}.)", told.join("; ")))

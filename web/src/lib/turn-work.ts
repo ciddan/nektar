@@ -194,6 +194,8 @@ export function stepDetail(step: Step): string {
       return step.url
     case 'proposal':
       return `${step.document_type} ${step.topic}`
+    case 'training':
+      return step.jobs.map((job) => job.name).join(', ') || (step.name ?? '')
     default:
       return ''
   }

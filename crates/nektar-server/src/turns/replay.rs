@@ -22,8 +22,8 @@ use super::request::{
 };
 use super::steps::{MapPlace, RoundEnd};
 use super::tools::{
-    FIND_TOOL, PROPOSE_TOOL, READ_TOOL, VIEW_TOOL, earlier_proposal, earlier_view, found_then,
-    place_line, step_pictures,
+    FIND_TOOL, PROPOSE_TOOL, READ_TOOL, VIEW_TOOL, earlier_proposal, earlier_training,
+    earlier_view, found_then, place_line, step_pictures,
 };
 use crate::store::Message;
 use crate::web::markdown_link;
@@ -286,7 +286,8 @@ fn told(
         // the reply's own turn is to know that it tried
         "image" if telling != Telling::Short => (IMAGE_TOOL, not_made(s)),
         "proposal" if state == "ok" => (PROPOSE_TOOL, earlier_proposal(s)),
-        "image" | "proposal" => return None,
+        "training" if state == "ok" || telling != Telling::Short => earlier_training(s),
+        "image" | "proposal" | "training" => return None,
         _ if state == "run" => return None,
         "search" => ("search", search(m, s, telling)),
         "imagesearch" => ("search", image_search(s)),

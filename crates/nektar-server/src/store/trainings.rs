@@ -8,12 +8,15 @@ use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{Error, Result, Store};
+use super::training_asks::insert_ask;
+use super::{Ask, Error, NOT_APPROVED, Result, Store};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
 #[serde(rename_all = "lowercase")]
 #[ts(rename_all = "lowercase")]
 pub enum TrainingState {
+    /// for the user to approve it
+    Asked,
     /// for a pod
     Waiting,
     /// its set is on its way to one
@@ -27,7 +30,8 @@ pub enum TrainingState {
 }
 
 impl TrainingState {
-    const ALL: [(Self, &'static str); 7] = [
+    const ALL: [(Self, &'static str); 8] = [
+        (Self::Asked, "asked"),
         (Self::Waiting, "waiting"),
         (Self::Sending, "sending"),
         (Self::Queued, "queued"),
@@ -51,7 +55,7 @@ impl TrainingState {
 }
 
 /// The states of [`TrainingState::is_on_pod`].
-const ON_POD: &str = "('sending', 'queued', 'training')";
+pub(super) const ON_POD: &str = "('sending', 'queued', 'training')";
 
 /// A training to be, checked.
 pub struct NewTraining {
@@ -87,23 +91,50 @@ pub struct Training {
     /// the user wants it stopped
     pub stop: bool,
     pub why: Option<String>,
+    /// the call it was asked for with, in a chat
+    pub ask: Option<String>,
+    /// the pod it was given to
+    pub pod: Option<String>,
+}
+
+/// How long trainings have taken on a GPU, by the latest of them.
+#[derive(Clone, Debug, PartialEq, Serialize, ts_rs::TS)]
+pub struct TrainingPace {
+    /// RunPod's id for it
+    pub gpu: String,
+    /// from asking for a pod to its first training, in ms
+    pub start_ms: Option<f64>,
+    /// a step, its samples and checkpoints counted in, in ms
+    pub step_ms: Option<f64>,
 }
 
 const COLUMNS: &str = "id, name, state, model, pictures, excluded, steps, step, info, job,
-     created, started, changed, ended, stop, why";
+     created, started, changed, ended, stop, why, ask, pod";
 
 impl Store {
-    /// Puts trainings at the end of the queue, all or none, and answers their names.
-    pub fn add_trainings(&self, new: &[NewTraining], now: i64) -> Result<Vec<String>> {
+    /// Puts trainings at the end of the queue, all or none, and answers their names. `ask`: the
+    /// call in a chat they were asked for with. `state`: waiting, or asked when the user has yet
+    /// to approve them.
+    pub fn add_trainings(
+        &self,
+        new: &[NewTraining],
+        ask: Option<&Ask>,
+        state: TrainingState,
+        now: i64,
+    ) -> Result<Vec<String>> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(ask) = ask {
+            insert_ask(&tx, ask, now)?;
+        }
         let mut names = Vec::with_capacity(new.len());
         for training in new {
             let name = free_name(&tx, &training.name)?;
             tx.execute(
                 "INSERT INTO trainings
-                     (id, name, state, config, model, pictures, excluded, steps, created)
-                 VALUES (?1, ?2, 'waiting', ?3, ?4, ?5, ?6, ?7, ?8)",
+                     (id, name, config, model, pictures, excluded, steps, created,
+                      state, ask)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     training.id,
                     name,
@@ -112,7 +143,9 @@ impl Store {
                     training.pictures,
                     training.excluded,
                     training.steps,
-                    now
+                    now,
+                    state.name(),
+                    ask.map(|ask| ask.id.as_str())
                 ],
             )?;
             names.push(name);
@@ -123,17 +156,22 @@ impl Store {
 
     /// The latest `most` trainings, the newest first.
     pub fn trainings(&self, most: u32) -> Result<Vec<Training>> {
-        self.trainings_where("1 ORDER BY created DESC, rowid DESC LIMIT ?1", most)
+        self.trainings_where("1 ORDER BY created DESC, rowid DESC LIMIT ?1", [most])
     }
 
     /// Every training a pod was given and still has, over or not, the oldest first.
     pub fn trainings_on(&self, pod: &str) -> Result<Vec<Training>> {
-        self.trainings_where("pod = ?1 ORDER BY created, rowid", pod)
+        self.trainings_where("pod = ?1 ORDER BY created, rowid", [pod])
     }
 
     /// The trainings that wait for a pod, the oldest first, `most` of them.
     pub fn trainings_waiting(&self, most: u32) -> Result<Vec<Training>> {
-        self.trainings_where("state = 'waiting' ORDER BY created, rowid LIMIT ?1", most)
+        self.trainings_where("state = 'waiting' ORDER BY created, rowid LIMIT ?1", [most])
+    }
+
+    /// The trainings for the pod there is: waiting for it, or on it.
+    pub fn trainings_live(&self) -> Result<Vec<Training>> {
+        self.trainings_where(&format!("state = 'waiting' OR state IN {ON_POD}"), [])
     }
 
     /// The ids of the trainings that aren't over.
@@ -141,17 +179,84 @@ impl Store {
         Ok(self
             .connect()?
             .prepare(&format!(
-                "SELECT id FROM trainings WHERE state = 'waiting' OR state IN {ON_POD}"
+                "SELECT id FROM trainings WHERE state IN ('asked', 'waiting') OR state IN {ON_POD}"
             ))?
             .query_map([], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    fn trainings_where(&self, which: &str, with: impl rusqlite::ToSql) -> Result<Vec<Training>> {
+    /// The trainings asked for with one call.
+    pub fn trainings_asked(&self, ask: &str) -> Result<Vec<Training>> {
+        self.trainings_where("ask = ?1 ORDER BY created, rowid", [ask])
+    }
+
+    /// The trainings a chat asked for that are over by themselves, and that it has no note of.
+    pub fn trainings_to_tell(&self) -> Result<Vec<Training>> {
+        self.trainings_where(
+            &format!(
+                "ask IS NOT NULL AND state IN ('done', 'failed', 'stopped')
+                 AND COALESCE(why, '') NOT IN (?1, '{STOPPED}')
+                 AND NOT EXISTS (SELECT 1 FROM training_notes WHERE key = 'over:' || trainings.id)
+                 AND ask IN (SELECT id FROM training_asks
+                     WHERE conversation IN (SELECT id FROM conversations))
+                 ORDER BY ended, rowid"
+            ),
+            [NOT_APPROVED],
+        )
+    }
+
+    /// The end of a failed training's log.
+    pub fn training_log(&self, id: &str) -> Result<Option<String>> {
+        Ok(self
+            .connect()?
+            .query_row("SELECT log FROM trainings WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .flatten())
+    }
+
+    /// How long trainings have taken on each GPU there were some on, by the latest twenty.
+    pub fn training_paces(&self) -> Result<Vec<TrainingPace>> {
+        let db = self.connect()?;
+        let mut paces: Vec<TrainingPace> = db
+            .prepare(
+                "SELECT p.gpu, AVG(t.first - p.created) FROM pods p JOIN
+                     (SELECT pod, MIN(started) AS first FROM trainings
+                      WHERE pod IS NOT NULL AND started IS NOT NULL
+                      GROUP BY pod ORDER BY first DESC LIMIT 20) t ON t.pod = p.name
+                 GROUP BY p.gpu",
+            )?
+            .query_map([], |row| {
+                Ok(TrainingPace {
+                    gpu: row.get(0)?,
+                    start_ms: row.get(1)?,
+                    step_ms: None,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let steps: Vec<(String, f64)> = db
+            .prepare(
+                "SELECT p.gpu, CAST(SUM(t.ended - t.started) AS REAL) / SUM(t.steps) FROM pods p
+                 JOIN (SELECT pod, started, ended, steps FROM trainings
+                       WHERE state = 'done' AND started IS NOT NULL AND steps > 0
+                       ORDER BY ended DESC LIMIT 20) t ON t.pod = p.name
+                 GROUP BY p.gpu",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for pace in &mut paces {
+            let of = steps.iter().find(|(gpu, _)| *gpu == pace.gpu);
+            pace.step_ms = of.map(|(_, ms)| *ms);
+        }
+        Ok(paces)
+    }
+
+    fn trainings_where(&self, which: &str, with: impl rusqlite::Params) -> Result<Vec<Training>> {
         Ok(self
             .connect()?
             .prepare(&format!("SELECT {COLUMNS} FROM trainings WHERE {which}"))?
-            .query_map([with], training_row)?
+            .query_map(with, training_row)?
             .collect::<rusqlite::Result<_>>()?)
     }
 
@@ -245,7 +350,7 @@ impl Store {
         )?;
         tx.execute(
             "UPDATE trainings SET state = 'stopped', why = ?2, ended = ?3
-             WHERE id = ?1 AND state = 'waiting'",
+             WHERE id = ?1 AND state IN ('asked', 'waiting')",
             params![id, STOPPED, now],
         )?;
         tx.commit()?;
@@ -311,5 +416,7 @@ fn training_row(row: &Row<'_>) -> rusqlite::Result<Training> {
         ended: row.get(13)?,
         stop: row.get(14)?,
         why: row.get(15)?,
+        ask: row.get(16)?,
+        pod: row.get(17)?,
     })
 }

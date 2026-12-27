@@ -477,6 +477,8 @@ pub struct App {
     turns: turns::Turns,
     /// pictures ComfyUI makes in the background, for a turn that is over
     jobs: turns::jobs::Jobs,
+    /// the notes of trainings that came into chats
+    arrived: turns::notes::Arrived,
     /// workflows other apps run (see [`apps`])
     app_runs: apps::Runs,
     /// pictures other apps give those workflows
@@ -748,6 +750,7 @@ pub async fn start(config: Config) -> io::Result<Running> {
         store,
         turns: turns::Turns::default(),
         jobs: turns::jobs::Jobs::default(),
+        arrived: turns::notes::Arrived::default(),
         app_runs: apps::Runs::default(),
         app_pictures: app_pictures::AppPictures::new(config.data_dir.join("app-pictures")),
         sandbox: Arc::new(sandbox::Sandbox::new(

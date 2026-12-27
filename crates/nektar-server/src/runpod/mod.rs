@@ -11,12 +11,14 @@
 //! - `GET /runpod/account`: what RunPod says with that key: the balance, the template and what
 //!   it lacks, and the GPUs with their prices. Each on its own: a key that may not read one of
 //!   them still gets the others.
-//! - `POST /runpod/settings {"template", "gpus", "disk_gb", "cap_usd", "idle_minutes", "key"}`:
+//! - `POST /runpod/settings {"template", "gpus", "disk_gb", "cap_usd", "idle_minutes", "in_chats",
+//!   "key"}`:
 //!   saves them. A `key` left out keeps the one there is; null or `""` takes it away.
 //! - `GET /runpod/pods`: the latest approval, its pods and what they cost; null without one
 //! - `POST /runpod/pods {"gpus": [{"id", "price"}], "cap_usd"}`: the user approves
 //!   renting one of these GPUs, tried in order, each at no more than that price an hour, for no
 //!   more than the cap in all. It costs money. A pod trains what waits (`training/`). A 409 while another is open.
+//! - `POST /runpod/pods/{id}/cap {"cap_usd"}`: the user lets that approval cost more
 //! - `POST /runpod/pods/{id}/end`: ends that approval, and its pod with whatever is on it
 //!
 //! All of them are for the page only: neither the model nor another app can approve or end one.
@@ -40,9 +42,14 @@ use crate::store_routes::{failure, json_body, parse, result};
 use client::{Gpu, RawTemplate, RunPod};
 
 pub mod client;
+mod room;
+mod tell;
 mod toolkit;
 mod train;
 pub mod watch;
+
+pub use room::{Room, outlook, room_for};
+pub use tell::{log_end, time_text, told_of_pod, up_key};
 
 /// RunPod's API.
 pub const RUNPOD: &str = "https://api.runpod.io/v2";
@@ -356,7 +363,7 @@ const MAX_APPROVED: usize = 20;
 const MAX_PRICE: f64 = 100.0;
 
 #[derive(Deserialize)]
-struct Approval {
+pub struct Approval {
     gpus: Vec<Approved>,
     cap_usd: u32,
 }
@@ -372,12 +379,30 @@ impl Approval {
                 "Each GPU needs its price an hour, in dollars.",
             ));
         }
-        if !(RUNPOD_CAP.min..=RUNPOD_CAP.max).contains(&self.cap_usd) {
-            return Err(Error::Invalid(
-                "The cap must be between 1 and 1000 dollars.",
-            ));
-        }
+        check_cap(self.cap_usd)
+    }
+
+    /// What is rented with it, by the settings as they are now.
+    pub fn rental(self, app: &App) -> Result<NewRental, Error> {
+        let (template, settings) = rental_settings(app)?;
+        self.check()?;
+        Ok(NewRental {
+            gpus: self.gpus,
+            template,
+            disk_gb: settings.disk_gb,
+            idle_minutes: settings.idle_minutes,
+            cap_usd: self.cap_usd,
+        })
+    }
+}
+
+pub fn check_cap(cap_usd: u32) -> Result<(), Error> {
+    if (RUNPOD_CAP.min..=RUNPOD_CAP.max).contains(&cap_usd) {
         Ok(())
+    } else {
+        Err(Error::Invalid(
+            "The cap must be between 1 and 1000 dollars.",
+        ))
     }
 }
 
@@ -390,20 +415,9 @@ pub async fn rent(State(app): State<Arc<App>>, request: Request) -> Response {
         },
         Err(response) => return response,
     };
-    let settings = match rental_settings(&app).and_then(|settings| {
-        approval.check()?;
-        Ok(settings)
-    }) {
-        Ok(settings) => settings,
+    let new = match approval.rental(&app) {
+        Ok(new) => new,
         Err(error) => return failure(error),
-    };
-    let (template, settings) = settings;
-    let new = NewRental {
-        gpus: approval.gpus,
-        template,
-        disk_gb: settings.disk_gb,
-        idle_minutes: settings.idle_minutes,
-        cap_usd: approval.cap_usd,
     };
     let now = app.clock.now_ms();
     if let Err(error) = app
@@ -426,6 +440,43 @@ fn rental_settings(app: &App) -> Result<(String, RunPodSettings), Error> {
     let settings = serve_settings::read_runpod(file).map_err(Error::Conflict)?;
     let template = settings.template.clone();
     Ok((template.ok_or_else(|| lacks("pod template"))?, settings))
+}
+
+#[derive(Deserialize)]
+struct NewCap {
+    cap_usd: u32,
+}
+
+/// `POST /runpod/pods/{id}/cap`, by the approval's id.
+pub async fn raise_cap(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let cap = match json_body(request).await {
+        Ok(bytes) => parse(&bytes).and_then(|NewCap { cap_usd }| {
+            check_cap(cap_usd)?;
+            Ok(cap_usd)
+        }),
+        Err(response) => return response,
+    };
+    let cap = match cap {
+        Ok(cap) => cap,
+        Err(error) => return failure(error),
+    };
+    let raised = app.store.run(move |store| store.raise_cap(&id, cap)).await;
+    if let Err(error) = raised {
+        return failure(error);
+    }
+    app.pods.nudge();
+    pods(State(app)).await
+}
+
+/// What the model may be offered to train with: the GPUs the settings name. None when they don't
+/// have all a pod takes, or say that chats train nothing.
+pub fn offered_in_chats(app: &App) -> Option<Vec<String>> {
+    let (_, settings) = rental_settings(app).ok()?;
+    settings.in_chats.then_some(settings.gpus)
 }
 
 /// `POST /runpod/pods/{id}/end`, by the approval's id.

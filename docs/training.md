@@ -1,10 +1,9 @@
 # Training LoRAs on RunPod
 
 Nektar can rent a GPU from [RunPod](https://www.runpod.io) to train LoRAs on, with
-[Ostris' AI Toolkit](https://github.com/ostris/ai-toolkit). So far its setup is there, in Settings
-under RunPod, and the server can rent a pod, train on it and end it. Nothing on the page or in a
-chat asks for that yet. **What was trained isn't fetched yet either: it is lost when the pod ends**,
-unless you download it from AI Toolkit's own page first.
+[Ostris' AI Toolkit](https://github.com/ostris/ai-toolkit). You ask for it in a chat, and approve what
+it may cost. **What was trained isn't fetched yet: it is lost when the pod ends**, unless you
+download it from AI Toolkit's own page first.
 
 ## Setting it up
 
@@ -37,11 +36,47 @@ gpus = ["NVIDIA RTX PRO 6000 Blackwell Server Edition"]  # RunPod's ids, the fir
 disk_gb = 80                       # the pod's own disk, for the models: some 36 GB for Krea 2 Raw
 cap_usd = 50                       # what a pod may cost before Nektar asks
 idle_minutes = 10                  # a pod with nothing to train ends after this long
+in_chats = true                    # a chat's model may ask to train
 ```
 
 The GPUs offered are NVIDIA's in RunPod's Secure Cloud, with the hourly price and how many are free
 on machines with CUDA 13 or newer, which AI Toolkit's image needs. The Community Cloud is never
 used.
+
+## In a chat
+
+With RunPod set up and [running code](sandbox.md) on, the model has three tools:
+
+- `train_loras` asks to train one LoRA or more, each from a zip (see [below](#the-trainings)) that it
+  wrote in the sandbox or that you attached, with settings to change in the configs. The zips are
+  checked first, and the model is told all that is wrong with them.
+- `training_status` says how the trainings and the pod are doing.
+- `stop_training` stops one, or ends the pod. The model may not end a pod with a finished LoRA on it:
+  you do that, once you have it.
+
+**Only you spend money.** What the model asks for waits on a card under its reply, with the pictures
+and steps of each, what was changed in the configs, and the hourly price. You choose the GPU and the
+most the pod may cost, and see how long it can run for that. Once a training has run on a GPU, the
+card also says what these are likely to take and cost. Neither the model nor an app can approve it.
+
+One approval is for one pod. What is asked for later, in any chat, joins the pod that runs without
+asking again, unless it would then likely cost more than you approved: then its card asks for a
+higher cap. The cap can be raised on the card and in Settings at any time while the pod is there.
+
+The call answers at once, and the chat goes on. Notes come in it later, and mark it unread:
+
+- **The pod is up**, with AI Toolkit's address and password. The model tells you both. The note and
+  the card show them too, from Nektar itself, as a model can copy a password wrong. A pod that takes
+  a slow one's place has another password, and a note of its own. The password is then in the chat
+  and what you export of it, and the API the chat's model is behind has read it. It is for that pod
+  alone.
+- **A training is done**, was stopped, or failed. When it failed the model is given the end of its
+  log, and says what went wrong. It starts nothing by itself.
+- **The pod is about to reach its cap** before all is trained: when that is first seen, and again two
+  hours before, with a button to raise it.
+- **The pod is over**, with why, what it cost, and what still waits for another.
+
+A note waits until no reply is being written, and through a restart of Nektar.
 
 ## The pod
 

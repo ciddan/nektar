@@ -19,6 +19,7 @@ mod pictures;
 mod proposals;
 mod repo;
 mod skills;
+mod training;
 mod view;
 mod web;
 
@@ -40,10 +41,13 @@ use self::image_search::Next;
 pub(crate) use self::image_search::{found_then, step_pictures};
 use self::install::INSTALLS;
 pub(crate) use self::map::{MAPS, MOST_PLACES, place_line};
-pub use self::proposals::settled_notes;
 use self::proposals::{Described, Proposing, Sources};
 pub(crate) use self::proposals::{PROPOSE_TOOL, earlier_proposal};
+pub use self::proposals::{Settled, settled_notes};
 use self::repo::CLONES;
+pub(crate) use self::training::earlier_training;
+use self::training::{Offer, STATUS_TOOL, STOP_TOOL, TRAIN_TOOL};
+pub use self::training::{asks_in, told};
 pub use self::view::VIEW_TOOL;
 use self::view::Viewed;
 pub(crate) use self::view::earlier_view;
@@ -81,6 +85,9 @@ const LORA_ROUNDS: usize = 2;
 
 /// How many more rounds an answer that may look up ComfyUI's nodes has, to look them up in.
 const NODE_ROUNDS: usize = 10;
+
+/// How many more rounds an answer that may train LoRAs has, to ask for them and look at them in.
+const TRAINING_ROUNDS: usize = 4;
 
 /// How an answer makes pictures.
 pub(super) struct Picturing {
@@ -168,6 +175,8 @@ pub(super) struct Tools {
     chosen: Option<String>,
     /// the documents the answer may propose, once the answer is given the documents' tools
     proposing: Option<Proposing>,
+    /// what LoRAs may be trained with, when RunPod is set up
+    training: Option<Offer>,
 }
 
 impl Tools {
@@ -269,7 +278,21 @@ impl Tools {
             described,
             chosen: chosen.map(|s| s.name.trim().to_owned()),
             proposing: None,
+            training: None,
         }
+    }
+
+    /// Lets the answer ask to train LoRAs, when Settings has what renting a pod takes, and the
+    /// sandbox to take their sets from.
+    pub(super) fn offer_training(&mut self, app: &App) {
+        if self.coding.is_none() {
+            return;
+        }
+        self.training = crate::runpod::offered_in_chats(app).map(|gpus| Offer {
+            gpus,
+            settings: self.images.settings.clone(),
+            looking: self.images.looking,
+        });
     }
 
     /// Lets the answer search and read the user's documents, when there are any, within
@@ -503,6 +526,9 @@ impl Tools {
         } else if self.sees && offered.images {
             tools.push(view::view_tool(self.image_search.views, false, true));
         }
+        if let Some(offer) = &self.training {
+            tools.extend(training::tools(offer));
+        }
         tools
     }
 
@@ -531,7 +557,8 @@ impl Tools {
         };
         let documents = self.documents.as_ref().map_or(0, |d| d.limits.reads);
         let proposals = self.proposing.as_ref().map_or(0, |p| p.limits.proposals);
-        let own = runs + images + nodes + maps + looks + documents + proposals;
+        let trains = self.training.as_ref().map_or(0, |_| TRAINING_ROUNDS);
+        let own = runs + images + nodes + maps + looks + documents + proposals + trains;
         (OWN_ROUNDS + self.web_rounds).max(LEAST_ROUNDS) + own + self.extra_rounds
     }
 
@@ -594,27 +621,14 @@ impl Tools {
             coding,
             comfy,
             images,
+            training,
             ..
         } = self;
         match (call.name.as_str(), coding, comfy.as_deref()) {
             (SKILL_TOOL, _, _) if !skills.is_empty() => {
                 Ok(skills::use_skill(call, reply, loaded, skills, what))
             }
-            (IMAGE_TOOL, coding, Some(base)) => {
-                let made = image::generate_image(app, call, reply, loaded, base, stop, images);
-                let (answer, made) = made.await?;
-                let switched_on = image::loras_switched_on(call);
-                let mut answer =
-                    with_lora_notes(app, answer, &switched_on, self.documents.as_ref()).await;
-                // the code that runs after it finds the pictures beside the conversation's files
-                if let Some(coding) = coding
-                    && let Some(given) = code::give_pictures(app, reply, coding, &made)
-                {
-                    answer = format!("{answer}\n\n{given}");
-                }
-                self.made.extend(made);
-                Ok(answer)
-            }
+            (IMAGE_TOOL, _, Some(_)) => self.make_pictures(app, call, reply, stop).await,
             (LORAS_TOOL, _, Some(base)) if self.workflows => {
                 let documents = self.documents.as_ref();
                 tokio::select! {
@@ -671,6 +685,11 @@ impl Tools {
                 };
                 downloaded.map_err(|why| stop_step(reply, &["download"], why))
             }
+            (TRAIN_TOOL | STATUS_TOOL | STOP_TOOL, Some(coding), _)
+                if let Some(offer) = training =>
+            {
+                Ok(training::training_call(app, call, reply, coding, loaded, offer).await)
+            }
             (VIEW_TOOL, coding, _) if coding.is_some() || self.searches_images => {
                 Ok(self.view_image(app, call, reply).await)
             }
@@ -680,6 +699,30 @@ impl Tools {
             }
             _ => self.web_call(app, call, reply, stop, offered).await,
         }
+    }
+
+    /// Pictures made with a workflow, with ComfyUI.
+    async fn make_pictures(
+        &mut self,
+        app: &Arc<App>,
+        call: &Call,
+        reply: &mut Reply,
+        stop: &mut Stop,
+    ) -> Result<String, Stopped> {
+        let base = self.comfy.as_deref().unwrap_or_default();
+        let images = &mut self.images;
+        let made = image::generate_image(app, call, reply, &self.loaded, base, stop, images);
+        let (answer, made) = made.await?;
+        let switched_on = image::loras_switched_on(call);
+        let mut answer = with_lora_notes(app, answer, &switched_on, self.documents.as_ref()).await;
+        // the code that runs after it finds the pictures beside the conversation's files
+        if let Some(coding) = &mut self.coding
+            && let Some(given) = code::give_pictures(app, reply, coding, &made)
+        {
+            answer = format!("{answer}\n\n{given}");
+        }
+        self.made.extend(made);
+        Ok(answer)
     }
 
     /// A search of the web or for pictures, or a page read, while a round of them is left.
@@ -886,6 +929,9 @@ fn searching_tool(name: &str) -> bool {
         VIEW_TOOL,
         FIND_TOOL,
         READ_TOOL,
+        TRAIN_TOOL,
+        STATUS_TOOL,
+        STOP_TOOL,
     ]
     .contains(&name)
 }

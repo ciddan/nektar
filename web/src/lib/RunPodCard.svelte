@@ -1,24 +1,16 @@
 <script lang="ts">
   // Settings' "RunPod": the account Nektar rents GPUs from to train LoRAs. Its key goes to the
   // server and is never shown again.
-  import type { RunPodStock } from './server-types'
   import { runpod, runpodReady, runpodText, saveRunPod } from './runpod.svelte'
-  import { dollars } from './runpod-rental'
+  import { dollars, STOCK } from './runpod-rental'
   import RunPodRental from './RunPodRental.svelte'
+  import Switch from './Switch.svelte'
   import { textOrNull } from './util'
 
   const status = $derived(runpod.status)
   const account = $derived(runpod.account)
   /** nothing can be changed while a save is under way, or without a config file to save in */
   const locked = $derived(runpod.busy || !status?.can_save)
-
-  const STOCK: Record<RunPodStock, string> = {
-    high: 'many free',
-    medium: 'some free',
-    low: 'few free',
-    none: 'none free now',
-    unknown: '',
-  }
 
   const chosen = $derived(status?.settings.gpus ?? [])
   const offered = $derived(account?.gpus ?? [])
@@ -187,6 +179,18 @@
         />
       </div>
     </div>
+    <label class="row">
+      <Switch
+        on={settings.in_chats}
+        label={settings.in_chats ? 'Turn off training in chats' : 'Turn on training in chats'}
+        disabled={locked}
+        onchange={(on) => saveRunPod({ in_chats: on })}
+      />
+      <span>Let a chat's model ask to train LoRAs</span>
+    </label>
+    <p class="sub" style="margin:0">
+      From sets it made or you attached, with running code on. Nothing is rented until you approve it in the chat.
+    </p>
   </div>
 {/if}
 

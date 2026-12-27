@@ -102,11 +102,19 @@ fn page_only(app: Arc<App>) -> Router<Arc<App>> {
             get(crate::runpod::pods).post(crate::runpod::rent),
         )
         .route("/runpod/pods/{id}/end", post(crate::runpod::end))
+        .route("/runpod/pods/{id}/cap", post(crate::runpod::raise_cap))
         .route(
             "/trainings",
             get(crate::training::trainings).post(crate::training::ask),
         )
+        .route("/trainings/paces", get(crate::training::paces))
+        .route("/trainings/notes", get(crate::training::notes))
         .route("/trainings/{id}/stop", post(crate::training::stop))
+        .route(
+            "/trainings/asks/{id}/approve",
+            post(crate::training::approve),
+        )
+        .route("/trainings/asks/{id}/reject", post(crate::training::reject))
         .route("/kokoro/serve", get(crate::speech::serve_status))
         .route(
             "/kokoro/serve/settings",

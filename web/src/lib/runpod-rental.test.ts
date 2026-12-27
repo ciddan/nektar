@@ -1,5 +1,15 @@
 import { expect, test } from 'vitest'
-import { costText, rentalText, shownTrainings, trainingText } from './runpod-rental'
+import {
+  costText,
+  estimate,
+  longest,
+  rentalText,
+  roomyCap,
+  shownTrainings,
+  stepsLeft,
+  timeText,
+  trainingText,
+} from './runpod-rental'
 import type { RunPodPod, RunPodRental, Training } from './server-types'
 
 const pod = (change: Partial<RunPodPod>): RunPodPod => ({
@@ -68,6 +78,7 @@ const training = (change: Partial<Training>): Training => ({
   started: null,
   ended: null,
   why: null,
+  ask: null,
   ...change,
 })
 
@@ -91,4 +102,26 @@ test('trainings are shown in their turn, then the last few that are over', () =>
     training({ id: 'a', state: 'done' }),
   ]
   expect(shownTrainings(newestFirst, 2).map((t) => t.id)).toEqual(['d', 'e', 'c', 'b'])
+})
+
+test('a time is told roughly', () => {
+  expect(timeText(20_000)).toBe('a minute')
+  expect(timeText(40 * 60_000)).toBe('40 minutes')
+  expect(timeText(3.5 * 3_600_000)).toBe('3.5 hours')
+  expect(longest(50, 2.5)).toBe('20.0 hours')
+})
+
+test('what a pod is likely to cost is told by what trainings took there before', () => {
+  const left = stepsLeft([
+    training({ step: 400, state: 'training' }),
+    training({}),
+    training({ state: 'done', step: 1000 }),
+  ])
+  expect(left).toBe(1600)
+  expect(estimate(left, 3, undefined)).toBeUndefined()
+  const pace = { gpu: 'gpu', start_ms: 15 * 60_000, step_ms: 6000 }
+  // 15 minutes to begin, 160 to train, 5 to end
+  expect(estimate(left, 3, pace)).toEqual({ ms: 3 * 3_600_000, cost: 9 })
+  expect(roomyCap(9)).toBe(15)
+  expect(roomyCap(900)).toBe(1000)
 })

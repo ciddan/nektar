@@ -19,6 +19,7 @@
   import ImageSearchStep from './ImageSearchStep.svelte'
   import MapStep from './MapStep.svelte'
   import ProposalCards from './documents/ProposalCards.svelte'
+  import TrainingCard from './TrainingCard.svelte'
   import ReplySuggestions from './ReplySuggestions.svelte'
   import { storedPreview } from './stored-image'
   import { settings } from './settings.svelte'
@@ -94,6 +95,15 @@
       failed: steps.filter(({ step }) => stepGoes(step) === 'err').length,
       thought: thoughtLength(parts.work),
     }
+  })
+  /** what it asked to train, each with its card; or, when it only looked at how that goes, the
+   * last look */
+  const trainings = $derived.by(() => {
+    const steps = (msg.steps ?? []).flatMap((step) =>
+      step.kind === 'training' && step.state === 'ok' && step.action !== 'stop' ? [step] : [],
+    )
+    const asked = steps.filter((step) => step.ask)
+    return asked.length ? asked : steps.slice(-1)
   })
   /** the changes to documents it proposed, for the user to settle under the answer */
   const proposed = $derived(
@@ -172,6 +182,7 @@
   {#if proposed.length}
     <ProposalCards ids={proposed} />
   {/if}
+  {#each trainings as step (step.ask ?? '')}<TrainingCard {step} />{/each}
 
   {#if msg.files?.length}
     <div class="outfiles">

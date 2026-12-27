@@ -24,14 +24,15 @@ use crate::serve_settings::{
 };
 use crate::store::{
     BinnedChat, FileChat, FileCounts, FileFilter, FileOrigin, FilesPage, KeptFile, PodState, Role,
-    TrainingState,
+    TrainingPace, TrainingState,
 };
 use crate::supervisor::ServeState;
 use crate::turns::context::{COMPACT_AT, Use};
 use crate::turns::steps::{
     CloneStep, CompactStep, Compaction, DocumentAction, DocumentStep, DownloadStep, FoundPicture,
     ImageSearchStep, ImageStep, InstallStep, MapPlace, MapStep, PageLink, ProposalStep, ReadStep,
-    RoundEnd, RunStep, State, Step, UnreadStep, ViewStep, WebKind, WebStep,
+    RoundEnd, RunStep, State, Step, TrainingAction, TrainingAsked, TrainingStep, UnreadStep,
+    ViewStep, WebKind, WebStep,
 };
 use crate::turns::{End, Kind, Phase, TurnEvent};
 use crate::{
@@ -75,6 +76,9 @@ fn declarations() -> String {
         declaration::<DocumentAction>(config),
         declaration::<DocumentStep>(config),
         declaration::<ProposalStep>(config),
+        declaration::<TrainingAction>(config),
+        declaration::<TrainingAsked>(config),
+        declaration::<TrainingStep>(config),
         declaration::<ImageStep>(config),
         declaration::<ViewStep>(config),
         declaration::<MapPlace>(config),
@@ -117,6 +121,7 @@ fn declarations() -> String {
         declaration::<runpod::RentalView>(config),
         declaration::<TrainingState>(config),
         declaration::<training::TrainingView>(config),
+        declaration::<TrainingPace>(config),
         declaration::<TelemetrySettings>(config),
         declaration::<telemetry::Status>(config),
         declaration::<sandbox::Status>(config),

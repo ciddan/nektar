@@ -103,10 +103,11 @@ export const test = base.extend<Fixtures>({
     await backend.stop()
   },
 
-  appWithRunPod: async ({ flm }, use, testInfo) => {
+  appWithRunPod: async ({ flm, podman }, use, testInfo) => {
     const runpod = await startFakeRunPod()
     const backend = await startBackend(flm.url, testInfo.outputPath('backend'), {
       runpodUrl: runpod.url,
+      podman,
     })
     await use(backend.url)
     await backend.stop()

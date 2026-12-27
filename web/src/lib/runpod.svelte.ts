@@ -20,6 +20,8 @@ export const runpod = $state({
   rental: null as api.RunPodRental | null,
   /** the latest trainings, the newest first */
   trainings: [] as api.Training[],
+  /** how long trainings have taken, by GPU */
+  paces: [] as api.TrainingPace[],
   /** the rental is being told to end */
   ending: false,
 })
@@ -80,6 +82,17 @@ export async function endRental(id: string) {
   } finally {
     runpod.ending = false
   }
+}
+
+/** Lets the pod there is cost more. Throws when it can't. */
+export async function raiseCap(id: string, cap: number) {
+  runpod.rental = await api.raiseRunPodCap(id, cap)
+}
+
+/** What a card that asks for a pod needs to know, unless it is known already. */
+export async function loadForApproval() {
+  if (!runpod.status) await loadRunPod()
+  runpod.paces = await api.trainingPaces().catch(() => runpod.paces)
 }
 
 /** Stops a training, or takes it from the queue. */

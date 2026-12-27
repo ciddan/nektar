@@ -297,6 +297,20 @@
       {:else}{proposalSize(step)}{/if}
     </small>
   </div>
+{:else if step.kind === 'training'}
+  <!-- LoRAs asked for: their card, under the answer, is where the user approves them -->
+  <div class="wstep is-{step.state}">
+    <Icon name="layers" size="sm" />
+    <span>
+      {#if step.action === 'train'}Asks to train <b>{step.jobs.map((job) => job.name || job.dataset).join(', ')}</b>
+      {:else if step.action === 'stop'}Stops <b>{step.name ?? 'the pod'}</b>
+      {:else}Looks at the training{#if step.name}{' '}of <b>{step.name}</b>{/if}{/if}
+    </span>
+    <small>
+      {#if step.state === 'err'}{step.err}
+      {:else if step.action === 'train'}{step.joined ? 'on the pod there is' : 'waits for you'}{/if}
+    </small>
+  </div>
 {:else if step.kind === 'open' && step.mime}
   <!-- a file opened that isn't text: not read, only told what it is -->
   <div class="wstep is-{step.state}">

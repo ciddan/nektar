@@ -620,9 +620,9 @@ function place(conv: Conv, m: Msg, edit = false) {
   conv.messages.push(m)
 }
 
-/** Pictures made in the background are done: the note that says so is in conversation `id`, and
- * Nektar's look at them, `reply`, is written by turn `turn`, if there is one. The page shows
- * them where it has the conversation, and follows the look, from wherever it is. */
+/** Pictures made in the background are done, or there is news of a training (training-watch.svelte.ts):
+ * the note that says so is in conversation `id`, and Nektar's answer to it, `reply`, is written by turn `turn`, if there is one. The page shows
+ * them where it has the conversation, and follows the answer, from wherever it is. */
 export async function noteArrived(id: string, note: Msg, reply?: Msg, turn?: string) {
   const here = [store.cur, store.answering].find((c) => c?.id === id) ?? null
   if (here) {

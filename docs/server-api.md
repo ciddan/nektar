@@ -90,11 +90,18 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   that it doesn't know. `GET /runpod/pods` is the latest rental, null without one, with the address
   and password of AI Toolkit on its pod; `POST /runpod/pods` with `gpus` (`[{"id", "price"}]`) and
   `cap_usd` approves one, which costs money, and is a 409 while another is open; `POST
+  /runpod/pods/{id}/cap` with `cap_usd` lets it cost more, never less; `POST
   /runpod/pods/{id}/end` ends it and its pod. See [Training LoRAs on RunPod](training.md).
 - `/trainings` is what is trained there, for the page only too. `GET` answers the latest 50, the
   newest first. `POST` with `trainings` (`[{"file", "name", "overrides"}]`, `file` being a stored
   zip's hash) and `overrides` for all of them puts them in the queue, all or none: a 400 has all
-  that is wrong in `problems`. It rents nothing. `POST /trainings/{id}/stop` stops one.
+  that is wrong in `problems`. It rents nothing. `POST /trainings/{id}/stop` stops one. `GET
+  /trainings/paces` is how long trainings have taken on each GPU.
+- `/trainings/asks/{id}/approve` and `/reject` settle what a chat's model asked to train, for the
+  page only: `GET /trainings?ask=` lists it. Approving with `rent` (`gpus` and `cap_usd`, as above)
+  rents a pod, which costs money; without it, they join the pod there is, with a higher cap if
+  `cap_usd` is given. `GET /trainings/notes?after=` is the notes of trainings put in chats since the
+  `after` it last answered; `missed` says that older ones are no longer listed.
 - `GET /store/attachments/{hash}/download?name=...` is a stored file for the browser to save under
   that name, a picture too, sent as it is read from the disk. `GET
   /store/conversations/{id}/export?as=markdown|json` is a conversation's shown branch as one

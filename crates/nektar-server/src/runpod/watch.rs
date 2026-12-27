@@ -24,6 +24,7 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 use super::client::{Failed, Gpu, NewPod, RunPod, Stock};
+use super::tell::tell;
 use super::toolkit::{Answers, Toolkit};
 use super::train::{Look, STUCK, Trainer};
 use crate::store::{Approved, Error, POD_PREFIX, Pod, PodState, Rental};
@@ -48,7 +49,7 @@ const MISSES: u32 = 20;
 /// The steps a training's speed is measured over, at least.
 const PACE_STEPS: u32 = 5;
 /// A pod ends this long before its money is spent, to have the time to.
-const WRAP_UP: i64 = 5 * MINUTE;
+pub(super) const WRAP_UP: i64 = 5 * MINUTE;
 /// How long a pod whose create request had no answer is looked for.
 const LOST_AFTER: i64 = 3 * MINUTE;
 /// How long an approval waits for a GPU to be free.
@@ -108,9 +109,9 @@ pub struct Seen {
     since: i64,
     /// the looks AI Toolkit has missed in a row, and since when
     missed: Option<(u32, i64)>,
-    pace: Pace,
+    pub(super) pace: Pace,
     /// AI Toolkit answered there
-    toolkit: bool,
+    pub(super) toolkit: bool,
     pub download: Option<Download>,
     /// what stands in the way now
     pub trouble: Option<String>,
@@ -157,7 +158,7 @@ impl Pods {
 
 /// How long a step takes, of the trainings on a pod: its samples and checkpoints counted in.
 #[derive(Clone, Debug, Default)]
-struct Pace {
+pub(super) struct Pace {
     /// the training measured now, and when it was at which step
     of: Option<(String, i64, u32)>,
     /// ms
@@ -183,7 +184,7 @@ impl Pace {
         clippy::cast_possible_truncation,
         reason = "a float cast to an integer saturates, and a time past the end is far enough"
     )]
-    fn takes(&self, steps: u32) -> Option<i64> {
+    pub(super) fn takes(&self, steps: u32) -> Option<i64> {
         self.per_step.map(|ms| (ms * f64::from(steps)) as i64)
     }
 }
@@ -273,7 +274,9 @@ fn judge(elapsed: i64, download: Option<&Download>) -> Verdict {
 
 /// Tends the pods until the task is ended, with the server. With none, it asks RunPod nothing.
 pub fn watch(app: &Arc<App>) -> JoinHandle<()> {
-    if let Err(error) = crate::training::clear_sets(&app.store, &app.config.data_dir) {
+    if let Err(error) =
+        crate::training::clear_sets(&app.store, &app.config.data_dir, app.clock.now_ms())
+    {
         tracing::warn!("old training sets: {error}");
     }
     let app = app.clone();
@@ -287,6 +290,9 @@ pub fn watch(app: &Arc<App>) -> JoinHandle<()> {
                     true
                 }
             };
+            if let Err(error) = tell(&app).await {
+                tracing::warn!("the notes of trainings: {error}");
+            }
             if more {
                 tokio::select! {
                     () = tokio::time::sleep(app.config.runpod_every) => {}

@@ -19,6 +19,7 @@ pub enum Step<'a> {
     Read(&'a ReadStep),
     Document(&'a DocumentStep),
     Proposal(&'a ProposalStep),
+    Training(&'a TrainingStep),
     Image(&'a ImageStep),
     View(&'a ViewStep),
     Map(&'a MapStep),
@@ -461,6 +462,58 @@ pub struct ProposalStep {
     /// it took the place of an earlier proposal of the same document in the chat
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub replaces: bool,
+    pub state: State,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub err: Option<String>,
+}
+
+/// What a call of the training tools did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum TrainingAction {
+    Train,
+    Status,
+    Stop,
+}
+
+/// A LoRA asked for.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct TrainingAsked {
+    /// the zip's path in the sandbox
+    pub dataset: String,
+    /// the name it got
+    pub name: String,
+    /// what was changed in its config, besides what was for all
+    #[ts(type = "Record<string, unknown>")]
+    pub overrides: Map<String, Value>,
+    pub steps: u32,
+    pub pictures: u32,
+    /// the pictures its set leaves out
+    pub excluded: u32,
+}
+
+/// LoRAs the model asked to train, or a look at those there are, or one stopped
+/// (turns/tools/training.rs). How they go on is in the store: the step names the call.
+#[derive(Serialize, TS)]
+#[ts(optional_fields)]
+pub struct TrainingStep {
+    pub action: TrainingAction,
+    /// the call's id, which its trainings have (`Training.ask`); none when it was refused
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask: Option<String>,
+    pub jobs: Vec<TrainingAsked>,
+    /// what was changed in every config
+    #[ts(type = "Record<string, unknown>")]
+    pub overrides: Map<String, Value>,
+    /// the GPU asked for, by RunPod's id
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<String>,
+    /// the training looked at or stopped; none: all, or the pod
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// they joined a pod approved before, without asking
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub joined: bool,
     pub state: State,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub err: Option<String>,

@@ -31,6 +31,7 @@ mod schema;
 mod skill_export;
 mod skill_import;
 mod skills;
+mod training_asks;
 mod trainings;
 
 use std::io;
@@ -64,6 +65,9 @@ pub use self::proposals::{NewProposal, Proposal, changed_paths};
 pub use self::queue::{Queued, Steered, Steering};
 pub use self::rentals::{Approved, NewRental, POD_PREFIX, Pod, PodState, Rental};
 pub use self::skills::{Skill, SkillFile};
+pub use self::training_asks::{Approve, Ask, AskNews, NOT_APPROVED, TrainingNote};
+#[cfg(test)]
+pub use self::trainings::TrainingPace;
 pub use self::trainings::{NewTraining, STOPPED, Training, TrainingState};
 
 #[derive(Debug)]

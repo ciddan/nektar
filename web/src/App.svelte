@@ -32,6 +32,7 @@
   import Skills from './views/Skills.svelte'
   import Settings from './views/Settings.svelte'
   import { shownQueue } from './lib/queue.svelte'
+  import { watchTrainings } from './lib/training-watch.svelte'
 
   let navOpen = $state(false)
   const toggleNav = () => (navOpen = !navOpen)
@@ -89,6 +90,7 @@
     void loadServe() // the app may be starting flm serve
     void loadKokoroServe() // whether replies can be read aloud
     void resumePull()
+    void watchTrainings() // a pod may be rented, with notes to come
     // every 8 s, but not while a reply streams: FLM serves one request at a time
     const timer = setInterval(() => {
       if (!chat.busy) refresh()
@@ -115,7 +117,12 @@
     navOpen = false
   }}
 />
-<svelte:document onvisibilitychange={() => document.hidden && flushWrites()} />
+<svelte:document
+  onvisibilitychange={() => {
+    if (document.hidden) flushWrites()
+    else void watchTrainings()
+  }}
+/>
 
 <Sprite />
 <ChatSwitcher />

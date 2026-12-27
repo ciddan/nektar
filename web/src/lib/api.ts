@@ -1,6 +1,7 @@
 // What the page asks its server about the models and what runs them, with the shapes of the
 // answers. The requests themselves are http.ts's.
 
+import type { Msg } from './convs.svelte'
 import { followEvents, getJson, postJson, request, type Follower } from './http'
 import type {
   ContextUse,
@@ -24,6 +25,7 @@ import type {
   ServeStatus,
   TelemetryStatus,
   Training,
+  TrainingPace,
 } from './server-types'
 
 /** What the server says of itself and of what it runs, in the server's own types
@@ -49,6 +51,7 @@ export type {
   ServeSettings,
   ServeStatus,
   Training,
+  TrainingPace,
 } from './server-types'
 
 export interface Model {
@@ -458,8 +461,45 @@ export const runpodRental = () => getJson<RunPodRental | null>('/runpod/pods')
 export const endRunPodRental = (id: string) =>
   postJson<RunPodRental | null>(`/runpod/pods/${encodeURIComponent(id)}/end`, {})
 
-/** The latest trainings, the newest first. */
-export const trainings = () => getJson<Training[]>('/trainings')
+/** Lets the pod cost more. */
+export const raiseRunPodCap = (id: string, cap_usd: number) =>
+  postJson<RunPodRental | null>(`/runpod/pods/${encodeURIComponent(id)}/cap`, { cap_usd })
+
+/** The latest trainings, the newest first; with `ask`, those one call in a chat asked for. */
+export const trainings = (ask?: string) =>
+  getJson<Training[]>(ask ? `/trainings?ask=${encodeURIComponent(ask)}` : '/trainings')
+
+/** How long trainings have taken, on each GPU that has trained any. */
+export const trainingPaces = () => getJson<TrainingPace[]>('/trainings/paces')
+
+/** The GPUs a pod may be rented with, at their prices now at most, and what it may cost. */
+export interface PodApproval {
+  gpus: { id: string; price: number }[]
+  cap_usd: number
+}
+
+/** Approves the trainings a chat asked for: with a pod rented for them, or for the pod there is,
+ * with a higher cap if one is given. */
+export const approveTrainings = (ask: string, how: { rent: PodApproval } | { cap_usd?: number }) =>
+  postJson<Training[]>(`/trainings/asks/${encodeURIComponent(ask)}/approve`, how)
+
+export const rejectTrainings = (ask: string) =>
+  postJson<Training[]>(`/trainings/asks/${encodeURIComponent(ask)}/reject`, {})
+
+export interface ArrivedNote {
+  conversation: string
+  note: Msg
+  /** the model's answer to it, which turn `turn` writes */
+  reply?: Msg
+  turn?: string
+}
+
+/** The notes of trainings put in chats since `after`; none with 0, which asks where to begin.
+ * `missed`: others came that the server no longer lists. */
+export const trainingNotes = (after: number) =>
+  getJson<{ notes: ArrivedNote[]; after: number; missed: boolean }>(
+    `/trainings/notes?after=${after}`,
+  )
 
 /** Stops a training, or takes it from the queue. */
 export const stopTraining = (id: string) =>

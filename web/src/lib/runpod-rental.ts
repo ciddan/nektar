@@ -1,9 +1,25 @@
-// What Settings says of a GPU rented from RunPod.
-import type { RunPodDownload, RunPodPod, RunPodRental, Training } from './server-types'
+// What the page says of a GPU rented from RunPod, and of the trainings on it.
+import type {
+  RunPodDownload,
+  RunPodPod,
+  RunPodRental,
+  RunPodStock,
+  Training,
+  TrainingPace,
+} from './server-types'
 
 /** Dollars, with their cents. */
 export const dollars = (n: number): string =>
   n.toLocaleString('en-US', { style: 'currency', currency: 'USD' })
+
+/** How many of a GPU RunPod has free. */
+export const STOCK: Record<RunPodStock, string> = {
+  high: 'many free',
+  medium: 'some free',
+  low: 'few free',
+  none: 'none free now',
+  unknown: '',
+}
 
 /** The pod RunPod may still have. */
 export const livePod = (rental: RunPodRental): RunPodPod | undefined =>
@@ -55,6 +71,8 @@ export function trainingText(training: Training): string {
   const n = (steps: number) => steps.toLocaleString('en-US')
   if (stopping) return 'Stopping'
   switch (state) {
+    case 'asked':
+      return `Waits for your approval · ${n(steps)} steps`
     case 'waiting':
       return `Waiting for a pod · ${n(steps)} steps`
     case 'sending':
@@ -80,3 +98,41 @@ export function costText(rental: RunPodRental): string {
   const of = pod ? [`${dollars(pod.price)} an hour`, pod.data_center, pod.name] : []
   return [cost, ...of].filter(Boolean).join(' · ')
 }
+
+const HOUR = 3_600_000
+/** what the server keeps of a pod's time to end it in (runpod/watch.rs) */
+const WRAP_UP = 5 * 60_000
+
+/** A time, roughly: `40 minutes`, `3.5 hours`. */
+export function timeText(ms: number): string {
+  const minutes = Math.max(1, Math.round(ms / 60_000))
+  if (minutes < 100) return minutes === 1 ? 'a minute' : `${minutes} minutes`
+  return `${(ms / HOUR).toFixed(1)} hours`
+}
+
+/** How long a pod runs before it has cost `cap` dollars. */
+export const longest = (cap: number, price: number): string => timeText((cap / price) * HOUR)
+
+/** The steps still to train, of the trainings that aren't over. */
+export const stepsLeft = (trainings: Training[]): number =>
+  trainings.filter(isLive).reduce((sum, t) => sum + Math.max(0, t.steps - t.step), 0)
+
+export interface Estimate {
+  ms: number
+  cost: number
+}
+
+/** What so many steps take on a pod with this GPU, from asking for it to its end, as trainings
+ * before did; none when none has run on it. */
+export function estimate(
+  steps: number,
+  price: number,
+  pace: TrainingPace | undefined,
+): Estimate | undefined {
+  if (!pace?.step_ms) return undefined
+  const ms = (pace.start_ms ?? 0) + steps * pace.step_ms + WRAP_UP
+  return { ms, cost: (ms / HOUR) * price }
+}
+
+/** A cap that leaves room above what is likely: half as much again, in whole fives. */
+export const roomyCap = (cost: number): number => Math.min(1000, Math.ceil((cost * 1.5) / 5) * 5)

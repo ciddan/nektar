@@ -115,7 +115,14 @@ const REMOTE_KEYS: [&str; 5] = ["url", "name", "models", "context", "pictures"];
 /// The remote API's key file, beside the config file.
 const REMOTE_KEY_FILE: &str = "remote-api-key";
 const RUNPOD_TABLE: &str = "runpod";
-const RUNPOD_KEYS: [&str; 5] = ["template", "gpus", "disk_gb", "cap_usd", "idle_minutes"];
+const RUNPOD_KEYS: [&str; 6] = [
+    "template",
+    "gpus",
+    "disk_gb",
+    "cap_usd",
+    "idle_minutes",
+    "in_chats",
+];
 /// RunPod's key file, beside the config file.
 const RUNPOD_KEY_FILE: &str = "runpod-api-key";
 /// The GPUs tried when the settings name none, by RunPod's ids: 96 GB each, which the training
@@ -841,6 +848,8 @@ pub struct RunPodSettings {
     pub cap_usd: u32,
     /// a pod with nothing to train ends after this many minutes
     pub idle_minutes: u32,
+    /// the chat's model may ask to train LoRAs
+    pub in_chats: bool,
 }
 
 /// The pod's disk: the models of one base model take some 36 GB.
@@ -868,6 +877,7 @@ impl Default for RunPodSettings {
             disk_gb: RUNPOD_DISK.default,
             cap_usd: RUNPOD_CAP.default,
             idle_minutes: RUNPOD_IDLE.default,
+            in_chats: true,
         }
     }
 }
@@ -884,6 +894,7 @@ impl RunPodSettings {
                 fields.number("cap_usd")?,
                 fields.number("idle_minutes")?,
             ],
+            fields.flag("in_chats", true)?,
         )
     }
 
@@ -892,6 +903,7 @@ impl RunPodSettings {
         template: Option<String>,
         gpus: Vec<String>,
         [disk_gb, cap_usd, idle_minutes]: [Option<u32>; 3],
+        in_chats: bool,
     ) -> Result<Self, String> {
         let defaults = Self::default();
         let settings = Self {
@@ -900,6 +912,7 @@ impl RunPodSettings {
             disk_gb: disk_gb.unwrap_or(defaults.disk_gb),
             cap_usd: cap_usd.unwrap_or(defaults.cap_usd),
             idle_minutes: idle_minutes.unwrap_or(defaults.idle_minutes),
+            in_chats,
         };
         settings.check()?;
         Ok(settings)
@@ -951,6 +964,7 @@ pub fn read_runpod(path: &Path) -> Result<RunPodSettings, String> {
                 fields.number("cap_usd")?,
                 fields.number("idle_minutes")?,
             ],
+            fields.flag("in_chats", true)?,
         )
         .map_err(|why| format!("{}: {why}", fields.at))
     })?;
@@ -976,6 +990,7 @@ pub fn write_runpod(path: &Path, settings: &RunPodSettings) -> Result<(), String
             ("disk_gb", number(settings.disk_gb, RUNPOD_DISK)),
             ("cap_usd", number(settings.cap_usd, RUNPOD_CAP)),
             ("idle_minutes", number(settings.idle_minutes, RUNPOD_IDLE)),
+            ("in_chats", (!settings.in_chats).then(|| value(false))),
         ],
     )
 }

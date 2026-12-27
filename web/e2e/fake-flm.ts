@@ -215,6 +215,9 @@ export class FakeFlm {
   /** changes to documents to propose, in order: a request that offers propose_document and ends
    * with the user's message or a tool's answer gets the next of them */
   proposeCalls: object[] = []
+  /** LoRAs to train, in order: a request that offers train_loras and ends with the user's message
+   * gets the next of these calls */
+  trainCalls: object[] = []
   /** after loading a skill, the model makes a picture with its workflow (generate_image) */
   imageCall: { skill: string; file: string; slots?: object; wait?: boolean } | null = null
   /** words the model thinks before it calls a tool, 150 ms apart */
@@ -388,6 +391,10 @@ export class FakeFlm {
     const offersDocuments = body.tools?.some((t) => t.function.name === 'read_document')
     if (this.documentCall && offersDocuments && fromUser) {
       return this.callTool(res, body, 'read_document', this.documentCall)
+    }
+    const offersTraining = body.tools?.some((t) => t.function.name === 'train_loras')
+    if (this.trainCalls.length && offersTraining && fromUser) {
+      return this.callTool(res, body, 'train_loras', this.trainCalls.shift()!)
     }
     const offersRun = body.tools?.some((t) => t.function.name === 'run')
     if (this.runCall && offersRun && fromUser) {

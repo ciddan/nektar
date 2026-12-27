@@ -146,13 +146,23 @@ export interface Msg {
   /** On a reply, when the system prompt asks for them: what the user could send next, as the
    * model suggested after the reply. The page shows them under the latest reply. */
   suggestions?: string[]
-  /** A note from Nektar, not the user: pictures made in the background are done ("picture"). The
-   * model reads it; the page shows it as a line of its own. */
-  event?: 'picture'
-  /** the note's: the reply that asked for the pictures, its step, and how it went */
+  /** A note from Nektar, not the user: pictures made in the background are done ("picture"), or
+   * there is news of LoRAs being trained ("training"). The model reads it; the page shows it as a
+   * line of its own. */
+  event?: 'picture' | 'training'
+  /** the note's: the reply that asked for them, its step, and how it went */
   about?: string
   step?: number
   state?: 'ok' | 'err' | 'stopped'
+  /** a training note's (crates/nektar-server/src/runpod/tell.rs): what it is about, in words for
+   * the user, and why it came to that */
+  what?: 'up' | 'done' | 'failed' | 'stopped' | 'cap' | 'over'
+  said?: string
+  why?: string
+  /** AI Toolkit's own page on the pod that is up, and its password */
+  toolkit?: { address: string; password: string }
+  /** the approval whose cap is too low for all there is to train */
+  rental?: string
   /** the files deleted from it, in the order they went */
   deleted?: DeletedFile[]
 }

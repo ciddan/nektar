@@ -43,7 +43,9 @@ use super::steps::{CompactStep, Compaction, State, Step};
 use super::suggest::{self, Suggesting};
 use super::summary::{self, Summarize};
 use super::title::{self, Naming};
-use super::tools::{Call, ImageSearching, Picturing, Sandboxed, Tools, settled_notes};
+use super::tools::{
+    Call, ImageSearching, Picturing, Sandboxed, Settled, Tools, asks_in, settled_notes, told,
+};
 use super::unread::{self, Unread, sent_args};
 use super::{End, Kind, Phase, Turn, TurnEvent, TurnSettings};
 use crate::App;
@@ -333,33 +335,34 @@ async fn sent_history(app: &Arc<App>, history: History<'_>, in_paths: &InPaths) 
     with_system_prompt(messages, &system_text(prompt, branch, from))
 }
 
-/// Ends each question with a note of the model's proposals the user approved or rejected since
-/// the question before it (see `tools::settled_notes`).
+/// Ends each question with a note of the model's proposals and trainings the user approved or
+/// rejected since the question before it (see `tools::settled_notes`).
 pub(super) async fn tell_settled(app: &Arc<App>, messages: &mut [Message]) {
-    let ids: Vec<String> = messages
-        .iter()
-        .filter(|m| m.role == Role::Assistant)
-        .flat_map(|m| {
-            m.body
-                .get("steps")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
+    let steps = || {
+        let replies = messages.iter().filter(|m| m.role == Role::Assistant);
+        replies.flat_map(|m| {
+            let steps = m.body.get("steps").and_then(Value::as_array);
+            steps.into_iter().flatten()
         })
+    };
+    let ids: Vec<String> = steps()
         .filter(|s| s["kind"] == "proposal")
         .filter_map(|s| s["proposal"].as_str().map(str::to_owned))
         .collect();
-    if ids.is_empty() {
+    let asks = asks_in(steps());
+    if ids.is_empty() && asks.is_empty() {
         return;
     }
-    let settled = match app
-        .store
-        .run(move |store| store.settled_proposals(&ids))
-        .await
-    {
+    let read = app.store.run(move |store| {
+        let proposals = store.settled_proposals(&ids)?;
+        let mut settled: Vec<Settled> = proposals.iter().filter_map(Settled::of).collect();
+        settled.extend(store.ask_news(&asks)?.into_iter().map(told));
+        Ok(settled)
+    });
+    let settled = match read.await {
         Ok(settled) => settled,
         Err(error) => {
-            tracing::warn!("the proposals couldn't be read: {error}");
+            tracing::warn!("what the user settled couldn't be read: {error}");
             return;
         }
     };
@@ -424,6 +427,7 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
     let known: Vec<Message> = branch.iter().chain(going_on).cloned().collect();
     let mut tools = Tools::new(app, web, skills, chosen_now, sandboxed, picturing, &known).await;
     tools.offer_documents(app).await;
+    tools.offer_training(app);
 
     let from = sent_from(branch);
     let tool_system = tools.system().join("\n\n");

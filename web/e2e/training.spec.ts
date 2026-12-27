@@ -1,0 +1,137 @@
+// LoRAs a chat's model asks to train: the card the user approves them on, and the notes of how
+// they go. Against the stand-in RunPod, never the real one.
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { Page } from '@playwright/test'
+import { strToU8, zipSync } from 'fflate'
+import { FAKE_RUNPOD_KEY, FAKE_RUNPOD_TEMPLATE, podmanState } from './backend'
+import { expect, test } from './fixtures'
+import { TEXT_MODEL, lastReply, openWork, send, storeRequest } from './helpers'
+
+test.use({ podman: true })
+
+/** A training set as the user's skills zip it. */
+function trainingSet(name: string): Buffer {
+  const template = join(import.meta.dirname, '../../crates/nektar-server/tests/ostris_config.yml')
+  const config = readFileSync(template, 'utf8').replaceAll(/<\w+>/g, name)
+  return Buffer.from(
+    zipSync({
+      'ostris_config.yml': strToU8(config),
+      [`images/${name}-01.jpg`]: new Uint8Array([0xff, 0xd8, 0xff, 0xe0]),
+      [`images/${name}-01.txt`]: strToU8(`${name} at sea`),
+    }),
+  )
+}
+
+async function attachSet(page: Page, name: string) {
+  const picker = page.locator('input[type=file]:not([accept])')
+  const file = { name: `${name}.zip`, mimeType: 'application/zip', buffer: trainingSet(name) }
+  await picker.setInputFiles(file)
+  await expect(page.locator('.cchip', { hasText: file.name })).toContainText('for code')
+}
+
+async function post(app: string, path: string, body: unknown) {
+  const response = await fetch(app + path, {
+    method: 'POST',
+    headers: { 'X-Nektar-UI': '1', 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  expect(response.status, path).toBe(200)
+}
+
+/** RunPod set up, and the sandbox, which a chat's training sets come from. */
+async function readyToTrain(app: string) {
+  writeFileSync(join(podmanState(test.info().outputPath('backend')), 'image'), '')
+  await storeRequest(app, '/settings', 'PUT', { model: TEXT_MODEL, advancedTools: true })
+  await post(app, '/runpod/settings', { template: FAKE_RUNPOD_TEMPLATE, key: FAKE_RUNPOD_KEY })
+}
+
+test('a chat asks to train a LoRA, the user approves it, and is told how to connect', async ({
+  page,
+  appWithRunPod: app,
+  flm,
+}) => {
+  // the server looks at a pod every ten seconds
+  test.setTimeout(60_000)
+  await readyToTrain(app)
+  flm.trainCalls = [
+    { jobs: [{ dataset: '/work/in/mira.zip' }], overrides: { 'train.steps': 1000 } },
+  ]
+  await page.goto(app)
+  await attachSet(page, 'mira')
+  await send(page, 'Train this one, please.')
+
+  const card = page.getByRole('article', { name: 'Training mira' })
+  await expect(card).toContainText('Waiting for you')
+  await expect(card).toContainText('Waits for your approval · 1,000 steps')
+  await expect(card).toContainText('Pictures: 1 for mira')
+  await expect(card).toContainText('train.steps 1000')
+  await openWork(lastReply(page))
+  await expect(page.locator('.wstep').first()).toContainText('Asks to train mira')
+
+  // what it may cost is the user's to say
+  const cap = card.getByLabel('It may cost')
+  await expect(cap).toHaveValue('50')
+  await expect(card).toContainText('The RunPod account has $42.18 left, which is less.')
+  await cap.fill('20')
+  await expect(card).not.toContainText('which is less')
+  await expect(card).toContainText("Nektar doesn't fetch what is trained yet")
+  await card.getByLabel('GPU').selectOption({ label: 'RTX PRO 6000 · $2.69 an hour · few free' })
+  await expect(card).toContainText('$2.69 an hour, so it ends after 7.4 hours at the latest.')
+  await expect(card).toContainText("isn't known yet")
+  await card.getByRole('button', { name: 'Rent and train' }).click()
+  await expect(card).toContainText('Under way')
+
+  // once AI Toolkit answers: the note, with its password, and the model's answer to it
+  const note = page.getByRole('note')
+  await expect(note).toContainText('The pod is up', { timeout: 30_000 })
+  await expect(note.getByRole('link', { name: 'AI Toolkit' })).toHaveAttribute(
+    'href',
+    /\/proxy\/fakepod1$/,
+  )
+  const password = await note.locator('code').textContent()
+  expect(password).toMatch(/^[0-9a-f]{32,}$/)
+  await expect(page.locator('.msg-asst')).toHaveCount(2)
+  await expect(lastReply(page)).toContainText('Hello there!')
+  // the model was told both, to print them
+  const told = flm.requests.map((r) => JSON.stringify(r.messages.at(-1))).join('\n')
+  expect(told).toContain(password)
+
+  // the pod on the card, which may cost more when the user says so
+  const pod = card.getByTestId('rental')
+  await expect(pod).toContainText('of at most $20.00')
+  await pod.getByRole('button', { name: 'Raise the cap…' }).click()
+  await pod.getByLabel('Let it cost up to').fill('45')
+  await pod.getByRole('button', { name: 'Raise the cap', exact: true }).click()
+  await expect(pod).toContainText('of at most $45.00')
+
+  // and all of it is there on a new visit
+  await page.reload()
+  await expect(note).toContainText('The pod is up')
+  await expect(card.getByTestId('rental')).toContainText('of at most $45.00')
+  await note.getByRole('button', { name: 'Go to it' }).click()
+
+  await card.getByRole('button', { name: 'End', exact: true }).click()
+  await card.getByRole('button', { name: 'End the pod' }).click()
+  await expect(page.getByRole('note').last()).toContainText('The pod is over, and cost about', {
+    timeout: 20_000,
+  })
+  await expect(note.first()).toContainText('That pod is over.')
+})
+
+test("a training the user doesn't want isn't trained", async ({
+  page,
+  appWithRunPod: app,
+  flm,
+}) => {
+  await readyToTrain(app)
+  flm.trainCalls = [{ jobs: [{ dataset: '/work/in/nova.zip' }] }]
+  await page.goto(app)
+  await attachSet(page, 'nova')
+  await send(page, 'Is this one ready?')
+  const card = page.getByRole('article', { name: 'Training nova' })
+  await card.getByRole('button', { name: "Don't train" }).click()
+  await expect(card).toContainText("You didn't approve it.")
+  await expect(card).toContainText('Over')
+  await expect(card.getByRole('button')).toHaveCount(0)
+})
