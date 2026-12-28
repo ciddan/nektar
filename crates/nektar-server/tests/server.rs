@@ -50,6 +50,8 @@ mod training_outlook;
 mod training_samples;
 #[path = "server/turn_start.rs"]
 mod turn_start;
+#[path = "server/unknown_statuses.rs"]
+mod unknown_statuses;
 
 use memories::without_memories;
 

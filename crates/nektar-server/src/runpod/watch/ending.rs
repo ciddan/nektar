@@ -20,7 +20,7 @@ impl Step<'_> {
         &self,
         pod: &Pod,
         id: &str,
-        status: Result<Option<String>, String>,
+        status: Result<Option<PodStatus>, String>,
         rental: Option<Rental>,
     ) -> Done {
         let left = self.left_on(pod).await?;
@@ -34,7 +34,7 @@ impl Step<'_> {
                 Ok(false) => Ok(Err("RunPod doesn't find the pod it lists.".to_owned())),
                 Err(why) => Ok(Err(why)),
             },
-            Ok(Some(status)) if status == "EXITED" || status == "ERROR" => {
+            Ok(Some(PodStatus::Exited | PodStatus::Error)) => {
                 self.start_again(pod, id, &rental, &left).await
             }
             Ok(Some(_)) => self.empty(pod, id, &rental).await,
@@ -174,7 +174,7 @@ impl Step<'_> {
     /// Has the training that runs leave a checkpoint of how far it is, as its pod ends for its
     /// cap. Whether that is still to come.
     async fn last_save(&self, pod: &Pod, toolkit: &Toolkit, jobs: &[Job]) -> Result<bool, Error> {
-        let running = jobs.iter().find(|job| is_running(&job.status));
+        let running = jobs.iter().find(|job| job.status.runs());
         let Some(job) = running.filter(|job| job.step > 0) else {
             return Ok(false);
         };

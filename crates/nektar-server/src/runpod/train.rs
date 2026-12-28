@@ -9,7 +9,8 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 
 use super::client::{Answer, Failed};
-use super::toolkit::{Job, Toolkit, is_running, refused};
+use super::statuses::JobStatus;
+use super::toolkit::{Job, Toolkit, refused};
 use crate::App;
 use crate::serve_settings::RunPodSettings;
 use crate::store::{Error, Pod, STOPPED, Training, TrainingState};
@@ -59,7 +60,7 @@ impl Trainer<'_> {
         // any of them moving on is a sign of life for the others, which wait for it
         let moved = given.iter().filter_map(|t| t.ended.or(t.changed));
         let moved = moved.fold(self.watched_since, i64::max);
-        let one_runs = jobs.iter().any(|job| is_running(&job.status));
+        let one_runs = jobs.iter().any(|job| job.status.runs());
         let mut trouble = None;
         for training in given.iter().filter(|t| t.state.is_on_pod()) {
             let Some(id) = &training.job else { continue };
@@ -69,7 +70,7 @@ impl Trainer<'_> {
             let done = match jobs.iter().find(|job| job.id == *id) {
                 Some(job) => {
                     // one in the queue can't move while another runs
-                    let still = is_running(&job.status) || !one_runs;
+                    let still = job.status.runs() || !one_runs;
                     let still = still && self.now - moved >= self.stuck() && !self.ending;
                     self.follow(training, job, still).await?
                 }
@@ -189,7 +190,7 @@ impl Trainer<'_> {
             },
         };
         // one started already isn't again: it would go back in the queue as it runs
-        let started = job.status != "stopped" || job.step > 0;
+        let started = job.status != JobStatus::Stopped || job.step > 0;
         let start = async || {
             if !started {
                 self.toolkit.start(&job.id).await?;
@@ -232,20 +233,20 @@ impl Trainer<'_> {
         job: &Job,
         still: bool,
     ) -> Result<Answer<()>, Error> {
-        match job.status.as_str() {
-            "completed" => {
+        match &job.status {
+            JobStatus::Completed => {
                 self.end_as(training, TrainingState::Done, None, None)
                     .await?;
                 return Ok(Ok(()));
             }
-            "error" => {
+            JobStatus::Error => {
                 let log = self.toolkit.log(&job.id).await.unwrap_or_default();
                 let why = reason(training, &job.info, &log);
                 self.end(training, TrainingState::Failed, &why, Some(log))
                     .await?;
                 return Ok(Ok(()));
             }
-            "stopped" => {
+            JobStatus::Stopped => {
                 let why = if training.stop {
                     STOPPED
                 } else {
@@ -255,9 +256,12 @@ impl Trainer<'_> {
                     .await?;
                 return Ok(Ok(()));
             }
-            _ => {}
+            JobStatus::Queued
+            | JobStatus::Running
+            | JobStatus::Stopping
+            | JobStatus::Unknown(_) => {}
         }
-        let runs = is_running(&job.status);
+        let runs = job.status.runs();
         let stuck = still
             && (!runs || (job.step, cut(&job.info)) == (training.step, training.info.clone()));
         if training.stop || stuck {
@@ -269,8 +273,9 @@ impl Trainer<'_> {
             if stopped.is_ok() && stuck && !training.stop {
                 let log = self.toolkit.log(&job.id).await.ok();
                 let why = format!(
-                    "Nothing came of it for {} minutes.",
-                    self.settings.limits.stuck_minutes
+                    "Nothing came of it for {} minutes.{}",
+                    self.settings.limits.stuck_minutes,
+                    job.status.unknown()
                 );
                 self.end(training, TrainingState::Failed, &why, log).await?;
             } else if stopped.is_ok() && !runs {

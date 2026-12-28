@@ -185,7 +185,10 @@ pub(super) async fn run_code(
         None => Err("The language must be python, bash, node, bun or deno.".to_owned()),
         Some(_) if code.trim().is_empty() => Err("There is no code to run.".to_owned()),
         Some(language) => match folder(app, reply, coding, loaded).await {
-            Ok(folder) => app.sandbox.run_with(folder, language, code, fresh).await,
+            Ok(folder) => {
+                let ran = app.sandbox.run_with(folder, language, code, fresh).await;
+                ran.map_err(|why| why.to_string())
+            }
             Err(why) => Err(why),
         },
     };

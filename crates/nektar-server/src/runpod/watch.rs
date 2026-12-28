@@ -35,8 +35,9 @@ use tokio::task::JoinHandle;
 use super::client::{Failed, Gpu, NewPod, RunPod, Stock};
 use super::fetch::{Fetched, Fetcher, Fetching};
 use super::room::{More, outlook};
+use super::statuses::PodStatus;
 use super::tell::tell;
-use super::toolkit::{Answers, Job, Toolkit, is_running};
+use super::toolkit::{Answers, Job, Toolkit};
 use super::train::{Look, Trainer};
 use crate::serve_settings::{RunPodLimits, RunPodSettings};
 use crate::store::{Approved, Error, FileKind, Files, POD_PREFIX, Pod, PodState, Rental, Training};
@@ -387,7 +388,7 @@ impl Step<'_> {
             Ok(status) => status,
             Err(why) => return Ok(Err(why)),
         };
-        match (status.as_deref(), pod.state) {
+        match (status, pod.state) {
             (None, _) => match self.is_gone(&id).await {
                 Ok(true) => {
                     self.end(&rental, "RunPod ended the pod.".to_owned())
@@ -398,16 +399,16 @@ impl Step<'_> {
                 Ok(false) => Ok(Err("RunPod doesn't find the pod it lists.".to_owned())),
                 Err(why) => Ok(Err(why)),
             },
-            (Some("EXITED"), _) => {
+            (Some(PodStatus::Exited), _) => {
                 self.end(&rental, "RunPod stopped the pod.".to_owned())
                     .await
             }
-            (Some("ERROR"), PodState::Ready) => {
+            (Some(PodStatus::Error), PodState::Ready) => {
                 self.end(&rental, "The pod failed.".to_owned()).await
             }
-            (Some("ERROR"), _) => self.give_up(&pod, "It failed to start.").await,
+            (Some(PodStatus::Error), _) => self.give_up(&pod, "It failed to start.").await,
             (Some(_), PodState::Ready) => self.ready(&pod, &id, &rental).await,
-            (Some(_), _) => self.starting(&pod, &id, &rental).await,
+            (Some(status), _) => self.starting(&pod, &id, &rental, &status).await,
         }
     }
 
@@ -435,17 +436,17 @@ impl Step<'_> {
 
     /// Writes down that RunPod has stopped a pod, or that it runs again: what it costs hangs on it.
     /// Whether there was something to write.
-    async fn is_written_down(&self, pod: &Pod, status: &str) -> Result<bool, Error> {
+    async fn is_written_down(&self, pod: &Pod, status: &PodStatus) -> Result<bool, Error> {
         let (name, now) = (pod.name.clone(), self.now);
         let just_started = pod.restarted.is_some_and(|at| now - at < SETTLED_AFTER);
         match (status, pod.stopped) {
-            ("EXITED", None) if !just_started => {
+            (PodStatus::Exited, None) if !just_started => {
                 // RunPod did it at the time it was given, unless something else did before
                 let at = now.min(pod.stop_at);
                 let store = &self.app.store;
                 store.run(move |store| store.pod_stopped(&name, at)).await?;
             }
-            ("RUNNING", Some(_)) => {
+            (PodStatus::Running, Some(_)) => {
                 let store = &self.app.store;
                 store
                     .run(move |store| store.pod_restarted(&name, now, None))
@@ -522,11 +523,11 @@ impl Step<'_> {
         Ok(Ok(()))
     }
 
-    async fn give_up(&self, pod: &Pod, why: &'static str) -> Done {
-        let name = pod.name.clone();
+    async fn give_up(&self, pod: &Pod, why: &str) -> Done {
+        let (name, why) = (pod.name.clone(), why.to_owned());
         self.app
             .store
-            .run(move |store| store.give_up_pod(&name, why))
+            .run(move |store| store.give_up_pod(&name, &why))
             .await?;
         self.app.pods.nudge();
         Ok(Ok(()))
@@ -560,7 +561,7 @@ impl Step<'_> {
         Toolkit::new(address, pod.password.clone())
     }
 
-    async fn starting(&self, pod: &Pod, id: &str, rental: &Rental) -> Done {
+    async fn starting(&self, pod: &Pod, id: &str, rental: &Rental, status: &PodStatus) -> Done {
         let elapsed = self.now - pod.created;
         let limits = &self.settings.limits;
         let toolkit = match self.toolkit(pod, id) {
@@ -570,7 +571,8 @@ impl Step<'_> {
         if !self.app.pods.seen(Some(&pod.name)).toolkit {
             match toolkit.answers().await {
                 Answers::NotYet if elapsed >= minutes(limits.judged_minutes) => {
-                    return self.give_up(pod, "AI Toolkit wasn't up in time.").await;
+                    let why = format!("AI Toolkit wasn't up in time.{}", status.unknown());
+                    return self.give_up(pod, &why).await;
                 }
                 Answers::NotYet => return Ok(Ok(())),
                 Answers::Yes => self.app.pods.seen.lock().toolkit = true,

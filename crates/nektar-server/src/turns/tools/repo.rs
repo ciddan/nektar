@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::code::Coding;
 use super::{Call, Offered};
 use crate::App;
-use crate::repos::{self, At, Cloned, RepoPage, Source};
+use crate::repos::{self, At, CloneError, Cloned, RepoPage, Source};
 use crate::sandbox::REPOS_FOLDER;
 use crate::turns::reply::Reply;
 use crate::turns::request::{DOWNLOAD_TOOL, size_text};
@@ -70,7 +70,7 @@ pub(super) async fn clone_repo(
             if !url.is_empty() && !repos::host_allowed(url, own_hosts) {
                 next = elsewhere();
             }
-            Err(why)
+            Err(CloneError::Failed(why))
         }
         Ok(source) => {
             place = match (given, page.as_mut()) {
@@ -89,7 +89,7 @@ pub(super) async fn clone_repo(
                 .clone(&reply.conversation, &source, &place, most_mb)
                 .await
                 .inspect_err(|why| {
-                    if repos::is_too_large(why) {
+                    if matches!(why, CloneError::TooLarge(_)) {
                         next = too_large(page.as_ref(), offered);
                     }
                 })
@@ -120,7 +120,7 @@ pub(super) async fn clone_repo(
         Err(why) => {
             let answer = format!("Error: {why}{next}\n\n{left}");
             step.state = State::Err;
-            step.err = Some(why);
+            step.err = Some(why.to_string());
             answer
         }
     };

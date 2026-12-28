@@ -46,6 +46,7 @@ use client::{Gpu, RawTemplate, RunPod};
 pub mod client;
 mod fetch;
 mod room;
+mod statuses;
 mod tell;
 mod toolkit;
 mod train;

@@ -13,6 +13,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::client::{Answer, Failed, JsonBody};
+use super::statuses::JobStatus;
 use crate::store::FileKind;
 use crate::telemetry::http::SendTraced;
 use crate::training::TRAINING_FOLDER;
@@ -51,18 +52,13 @@ pub enum Answers {
 pub struct Job {
     pub id: String,
     pub name: String,
-    /// `stopped` before it is started, then `queued`, `running`, and `completed`, `error` or
-    /// `stopped`
+    /// stopped before it is started, then queued, running, and completed, failed or stopped
     #[serde(default)]
-    pub status: String,
+    pub status: JobStatus,
     #[serde(default)]
     pub step: u32,
     #[serde(default)]
     pub info: String,
-}
-
-pub fn is_running(status: &str) -> bool {
-    matches!(status, "running" | "stopping")
 }
 
 /// A file a training left there.

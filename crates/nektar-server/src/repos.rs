@@ -15,6 +15,8 @@
 //! A conversation's repositories are kept in a folder of its own (`repos/<conversation>` in the
 //! data folder), so its later replies find them without cloning again. They go with it.
 
+mod error;
+
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -23,6 +25,7 @@ use std::time::{Duration, Instant};
 use tokio::process::Command;
 use url::{Host, Url};
 
+pub use self::error::CloneError;
 use crate::sandbox::{folder_size, link_tree, read_at_most};
 
 /// How long a clone may take.
@@ -583,7 +586,7 @@ impl Repos {
         source: &Source,
         at: &At,
         most_mb: u64,
-    ) -> Result<Cloned, String> {
+    ) -> Result<Cloned, CloneError> {
         // its host only: the rest of its address may say what the chat is about
         let host = reqwest::Url::parse(&source.url)
             .ok()
@@ -616,11 +619,11 @@ impl Repos {
         source: &Source,
         at: &At,
         most_mb: u64,
-    ) -> Result<Cloned, String> {
+    ) -> Result<Cloned, CloneError> {
         let most = most_mb << 20;
         let folder = self
             .folder(conversation)
-            .ok_or("The conversation can't keep repositories.")?;
+            .ok_or_else(|| "The conversation can't keep repositories.".to_owned())?;
         let home = self.root.join(".home");
         let name = {
             let (folder, home) = (folder.clone(), home.clone());
@@ -640,7 +643,7 @@ impl Repos {
         self.fetch_into(&staging.0, source, at, &home, most).await?;
         let size = size_of(&staging.0).await;
         if size > most {
-            return Err(too_large(most_mb));
+            return Err(CloneError::TooLarge(most_mb));
         }
 
         let mut command = self.git(&home);
@@ -686,7 +689,7 @@ impl Repos {
         at: &At,
         home: &Path,
         most: u64,
-    ) -> Result<(), String> {
+    ) -> Result<(), CloneError> {
         let started = Instant::now();
         if let At::Commit(commit) = at {
             // a clone takes branches and tags alone: a commit is fetched on its own
@@ -701,7 +704,9 @@ impl Repos {
             for mut command in [init, remote] {
                 let done = command.status().await;
                 if !done.is_ok_and(|status| status.success()) {
-                    return Err("Couldn't make a folder for the repository.".to_owned());
+                    return Err("Couldn't make a folder for the repository."
+                        .to_owned()
+                        .into());
                 }
             }
             let mut fetch = self.git_for(source, home);
@@ -750,7 +755,7 @@ impl Repos {
         staging: &Path,
         started: Instant,
         most: u64,
-    ) -> Result<(), String> {
+    ) -> Result<(), CloneError> {
         command.stderr(Stdio::piped());
         let mut child = command
             .spawn()
@@ -765,13 +770,12 @@ impl Repos {
                 () = tokio::time::sleep(CHECK_EVERY) => {}
             }
             if started.elapsed() > TIME_LIMIT {
-                return Err(format!(
-                    "The clone took more than {} seconds, and was stopped.",
-                    TIME_LIMIT.as_secs()
-                ));
+                let most = TIME_LIMIT.as_secs();
+                let why = format!("The clone took more than {most} seconds, and was stopped.");
+                return Err(why.into());
             }
             if size_of(staging).await > most {
-                return Err(too_large(most >> 20));
+                return Err(CloneError::TooLarge(most >> 20));
             }
         };
         // it ended, and its helpers with it
@@ -780,7 +784,7 @@ impl Repos {
         if status.success() {
             Ok(())
         } else {
-            Err(git_failed(&String::from_utf8_lossy(&errors)))
+            Err(git_failed(&String::from_utf8_lossy(&errors)).into())
         }
     }
 
@@ -821,20 +825,6 @@ impl Repos {
         }
         command
     }
-}
-
-/// How [`too_large`] begins.
-const TOO_LARGE: &str = "The repository is larger than";
-
-/// Why a clone failed when the repository takes more than `most_mb` on disk, the most Settings
-/// lets one take.
-fn too_large(most_mb: u64) -> String {
-    format!("{TOO_LARGE} {most_mb} MB, the most that can be cloned.")
-}
-
-/// Whether `why` a clone failed is that the repository is too large.
-pub fn is_too_large(why: &str) -> bool {
-    why.starts_with(TOO_LARGE)
 }
 
 /// The folder in `folder` a clone of `url` goes to: the one cloned from it before, else one of

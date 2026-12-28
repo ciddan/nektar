@@ -25,6 +25,8 @@
 //! (`clean_up`). How long a container lasts is the folder's: keeping it longer than an answer
 //! would mean keeping it somewhere that outlives the folder.
 
+mod error;
+
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -39,6 +41,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufRead
 use tokio::process::Command;
 use tokio::sync::Semaphore;
 
+pub use self::error::RunError;
 use crate::packages::Mounts;
 
 /// The image, its number raised when deploy/sandbox changes.
@@ -122,8 +125,6 @@ const SERVER_MARGIN: Duration = Duration::from_secs(3);
 const PODMAN_FAILED: i32 = 125;
 /// nektar-run's exit code when it had no room to write the code (nektar-run)
 const NO_ROOM: i32 = 3;
-/// How a run that had no room for its code begins its answer.
-const NO_ROOM_SAID: &str = "The sandbox had no room for the code:";
 /// How long an answer's container may wait for its next run: past it the next run starts a new
 /// one, and the model is told. So an answer whose model thinks for long, or one a server that
 /// stopped left, doesn't hold its memory for long. The container stops itself a minute later
@@ -844,7 +845,7 @@ impl Sandbox {
         folder: &TurnFolder,
         language: Language,
         code: &str,
-    ) -> Result<Run, String> {
+    ) -> Result<Run, RunError> {
         self.run_with(folder, language, code, false).await
     }
 
@@ -857,7 +858,7 @@ impl Sandbox {
         language: Language,
         code: &str,
         fresh: bool,
-    ) -> Result<Run, String> {
+    ) -> Result<Run, RunError> {
         let span = tracing::info_span!(
             "sandbox run",
             nektar.language = language.as_str(),
@@ -875,8 +876,8 @@ impl Sandbox {
             Ok(run) if run.exit == Some(137) => ("stopped", Some("memory")),
             Ok(run) if run.exit == Some(0) => ("ok", None),
             Ok(_) => ("error", None),
-            Err(why) if why.starts_with(NO_ROOM_SAID) => ("stopped", Some("room")),
-            Err(_) => ("failed", None),
+            Err(RunError::NoRoom(_)) => ("stopped", Some("room")),
+            Err(RunError::Failed(_)) => ("failed", None),
         };
         if let Ok(Run {
             exit: Some(exit), ..
@@ -906,7 +907,7 @@ impl Sandbox {
         language: Language,
         code: &str,
         fresh: bool,
-    ) -> Result<Run, String> {
+    ) -> Result<Run, RunError> {
         // Podman is there, before waiting for a turn
         self.podman()?;
         // the turn's runs one at a time, then no more than RUNS_AT_ONCE over all turns
@@ -964,7 +965,7 @@ impl Sandbox {
                 Ok(ran) => ran,
                 Err(why) => {
                     *held = Some(container);
-                    return Err(why);
+                    return Err(why.into());
                 }
             };
             let Some((tar, errors, status)) = ran else {
@@ -988,10 +989,7 @@ impl Sandbox {
                     // the container is as it was: the model can make room, or start afresh
                     *held = Some(container);
                     let errors = String::from_utf8_lossy(&errors).trim().to_owned();
-                    return Err(format!(
-                        "{NO_ROOM_SAID} {errors}. Run with fresh: true to start a new sandbox, \
-                         with the files kept in /work/out."
-                    ));
+                    return Err(RunError::NoRoom(errors));
                 }
                 // the container is gone, or didn't run it: a new one for the next run, and for
                 // this one if the old one was simply gone
@@ -1004,7 +1002,7 @@ impl Sandbox {
                     continue;
                 }
                 let errors = String::from_utf8_lossy(&errors).trim().to_owned();
-                return Err(if errors.is_empty() {
+                return Err(RunError::Failed(if errors.is_empty() {
                     format!(
                         "The sandbox didn't run the code, and was restarted: {SANDBOX_RESTARTED}"
                     )
@@ -1013,7 +1011,7 @@ impl Sandbox {
                         "The sandbox didn't run the code, and was restarted: {errors}. \
                          {SANDBOX_RESTARTED}"
                     )
-                });
+                }));
             }
             *held = Some(container);
             break (tar, started.elapsed());
@@ -2271,6 +2269,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(began.elapsed() < Duration::from_secs(5));
+        let error = error.to_string();
         assert!(error.starts_with("The sandbox didn't start in"), "{error}");
         let removed = || {
             fake.log()
@@ -2364,11 +2363,16 @@ mod tests {
         // with no room for the code, it isn't run
         fs::write(fake.state("full-run"), "").unwrap();
         let error = run("x += 1").await.unwrap_err();
-        assert!(
-            error.starts_with("The sandbox had no room for the code:")
-                && error.contains("/work/run is full")
-                && error.contains("fresh: true"),
-            "{error}"
+        let RunError::NoRoom(why) = &error else {
+            panic!("{error}");
+        };
+        assert!(why.contains("/work/run is full"), "{why}");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "The sandbox had no room for the code: {why}. Run with fresh: true to start a new \
+                 sandbox, with the files kept in /work/out."
+            )
         );
         fs::remove_file(fake.state("full-run")).unwrap();
         assert_eq!(run("print(x)").await.unwrap().stdout, "6\n");
@@ -2782,7 +2786,7 @@ mod tests {
             .run(&folder, Language::Bash, "true")
             .await
             .unwrap_err();
-        assert!(error.contains("image not known"), "{error}");
+        assert!(error.to_string().contains("image not known"), "{error}");
         assert!(!fake.sandbox.ready().await);
 
         let none = Arc::new(Sandbox::new(None, fake.dir.path().join("none")));

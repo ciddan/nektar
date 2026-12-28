@@ -951,6 +951,14 @@ by a sub-reviewer
 **Change.** Enums where a caller branches (`RunError`, `CloneError`, `PodStatus`, `JobStatus`),
 following `HubError`, `StartError` and `Failed`, which do this already.
 
+**Partly done on `typed-reads`.** The four enums are there: `RunError` (`src/sandbox/error.rs`),
+`CloneError` (`src/repos/error.rs`), and `PodStatus` and `JobStatus` (`src/runpod/statuses.rs`),
+which keep a word Nektar doesn't know. It is treated as before, a pod as one that starts or runs
+and a training as one that waits, and is named in the log and in why the pod or the training was
+given up (`tests/server/unknown_statuses.rs`). Still standing: the look for `--no-build` in uv's
+output, which has no other sign of it; RunPod's nested `Done`; and the signatures with a `String`
+that no caller branches on.
+
 ### E15. Smaller points
 
 Residue · low · S each

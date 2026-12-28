@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::statuses::PodStatus;
 use crate::store::iso_time;
 use crate::telemetry::http::SendTraced;
 use crate::upstream::describe;
@@ -77,7 +78,7 @@ pub struct RunPodPod {
     pub id: String,
     pub name: String,
     #[serde(default)]
-    pub status: String,
+    pub status: PodStatus,
     /// dollars an hour
     pub cost: Option<f64>,
     pub data_center_id: Option<String>,
@@ -85,7 +86,7 @@ pub struct RunPodPod {
 
 impl RunPodPod {
     pub fn is_gone(&self) -> bool {
-        self.status == "TERMINATED"
+        self.status == PodStatus::Terminated
     }
 }
 

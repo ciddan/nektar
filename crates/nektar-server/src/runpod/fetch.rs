@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 
 use super::client::Failed;
-use super::toolkit::{Job, Made, Toolkit, is_last, is_running};
+use super::toolkit::{Job, Made, Toolkit, is_last};
 use crate::App;
 use crate::store::{Error, FileKind, Files, Pod, Training, TrainingFile, TrainingState};
 use crate::training;
@@ -147,7 +147,7 @@ impl Fetcher<'_> {
             Ok(all) => all,
             Err(failed) => return Ok(in_the_way(failed)),
         };
-        let runs = is_running(&job.status);
+        let runs = job.status.runs();
         let (id, run) = (training.id.clone(), training.run);
         let mut had = self
             .app
