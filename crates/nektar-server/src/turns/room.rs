@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use super::context::{IMAGE_TOKENS, guess_tokens};
 use super::request::SKILL_TOOL;
+use super::sent::Sent;
 use crate::num::{count, grouped};
 
 /// The least room a reply's answer is kept, when Settings sets no output limit.
@@ -75,11 +76,15 @@ pub(super) fn guess_request(body: &Value) -> u64 {
     let messages = body["messages"]
         .as_array()
         .map_or(0, |messages| guess_sent_messages(messages));
-    let tools = body
+    messages + guess_tools(body)
+}
+
+/// A guess at the tokens the tools of a request with these `fields` take.
+pub(super) fn guess_tools(fields: &Value) -> u64 {
+    fields
         .get("tools")
         .filter(|tools| !tools.is_null())
-        .map_or(0, |tools| guess_tokens(&tools.to_string()));
-    messages + tools
+        .map_or(0, |tools| guess_tokens(&tools.to_string()))
 }
 
 /// A guess at the tokens messages of a request take.
@@ -88,7 +93,7 @@ pub(super) fn guess_sent_messages(messages: &[Value]) -> u64 {
 }
 
 /// A guess at the tokens one message of a request takes.
-fn guess_sent(message: &Value) -> u64 {
+pub(super) fn guess_sent(message: &Value) -> u64 {
     let mut text = String::new();
     let mut pictures = 0;
     match &message["content"] {
@@ -117,21 +122,12 @@ fn guess_sent(message: &Value) -> u64 {
 /// The share of the context the latest round's results may take when they don't fit whole.
 const LATEST_SHARE: u64 = 4;
 
-/// Shortens the results of the latest round in `body`, whose turn's own messages begin at `start`,
-/// when they are what doesn't fit in a context of `size`: one call may print more than all that is
-/// left of it. The longest lose their middle, until the prompt is down to `low` or they take no
+/// Shortens the results of the turn's latest round in the request, when they are what doesn't fit
+/// in a context of `size`: one call may print more than all that is left of it. The longest lose their middle, until the prompt is down to `low` or they take no
 /// more than a quarter of the context together. Answers how many were shortened.
-pub(super) fn shorten_latest(
-    body: &mut Value,
-    start: usize,
-    (size, low): (u64, u64),
-    measure: Measure,
-) -> usize {
-    let used = measure.of(body);
-    let messages = body["messages"].as_array_mut();
-    let Some(own) = messages.and_then(|messages| messages.get_mut(start..)) else {
-        return 0;
-    };
+pub(super) fn shorten_latest(sent: &mut Sent, (size, low): (u64, u64), measure: Measure) -> usize {
+    let used = measure.scaled(sent.guess());
+    let own = sent.own_mut();
     let latest = own.iter().rposition(|m| m["tool_calls"].is_array());
     let results: Vec<(&mut Value, u64)> = own[latest.unwrap_or(0)..]
         .iter_mut()
@@ -202,15 +198,13 @@ pub(super) struct Level {
 }
 
 impl Level {
-    /// Tells the model how full the context is, in the newest of its results, when `used` tokens
-    /// of `size` are more than it was last told of: `body` begins the turn's own messages at
-    /// `start`. Older results stay as they were sent, so the runner's cached prompt still
+    /// Tells the model how full the context is, in `result`, the newest of the turn's, when `used`
+    /// tokens of `size` are more than it was last told of. Older results stay as they were sent, so the runner's cached prompt still
     /// matches. A point the context falls back under, once room is made, counts again. With
     /// `auto`, room is made when it fills up.
     pub(super) fn tell(
         &mut self,
-        body: &mut Value,
-        start: usize,
+        result: Option<&mut Value>,
         (used, size): (u64, u64),
         auto: bool,
     ) {
@@ -220,8 +214,7 @@ impl Level {
         if passed <= before {
             return;
         }
-        let own = body["messages"].as_array_mut().into_iter().flatten();
-        if let Some(result) = own.skip(start).filter(|m| m["role"] == "tool").last()
+        if let Some(result) = result
             && let Some(said) = result["content"].as_str()
         {
             let line = level_line(full, size.saturating_sub(used), auto);
@@ -269,15 +262,15 @@ impl Measure {
         }
     }
 
-    /// The runner's count of a round, its prompt and what it wrote (`usage`), for `body`, which
-    /// ends with what was written. The guess at a long call may be far off by itself: a story is
+    /// The runner's count of a round, its prompt and what it wrote (`usage`), for what Nektar
+    /// guessed at `guessed`: the request that ends with what was written. The guess at a long call may be far off by itself: a story is
     /// written in fewer tokens than Nektar guesses, and numbers in more.
-    pub(super) fn counted_with_reply(&mut self, usage: Option<&Value>, body: &Value) {
+    pub(super) fn counted_with_reply(&mut self, usage: Option<&Value>, guessed: u64) {
         let tokens = |key: &str| usage.and_then(|usage| usage[key].as_u64());
         if let (Some(prompt), Some(written)) =
             (tokens("prompt_tokens"), tokens("completion_tokens"))
         {
-            self.counted(prompt + written, guess_request(body));
+            self.counted(prompt + written, guessed);
         }
     }
 
@@ -293,9 +286,9 @@ impl Measure {
 }
 
 /// A message of the turn's own that clearing may empty: a tool's result, or the pictures a round
-/// showed the model. Where it is in the request is counted from where the turn's own messages
-/// begin, so it stays right when the messages before them are summarized.
+/// showed the model.
 struct Clearable {
+    /// where it is among them
     at: usize,
     /// the tool and its arguments, shortened; none for pictures
     call: Option<String>,
@@ -403,27 +396,22 @@ impl Rounds {
         }
     }
 
-    /// Clears the results of the oldest rounds in `body`, whose turn's own messages begin at
-    /// `start`, until `enough` says so or only the latest [`KEEP_ROUNDS`] are left. Their calls
+    /// Clears the results of the oldest rounds in the request, until `enough` says so or only the
+    /// latest [`KEEP_ROUNDS`] are left. Their calls
     /// stay, and each result is replaced by a note that the model may call the tool again. What
     /// the model thought in those rounds goes first: it can't be had again, but the results it
     /// led to can say more. Answers how many results it cleared.
-    pub(super) fn clear(
-        &mut self,
-        body: &mut Value,
-        start: usize,
-        enough: impl Fn(&Value) -> bool,
-    ) -> usize {
-        if !enough(body) {
-            forget_thoughts(body, start, KEEP_ROUNDS);
+    pub(super) fn clear(&mut self, sent: &mut Sent, enough: impl Fn(&Sent) -> bool) -> usize {
+        if !enough(sent) {
+            forget_thoughts(sent.own_mut(), KEEP_ROUNDS);
         }
         let older = self.rounds.len().saturating_sub(KEEP_ROUNDS);
         let mut cleared = 0;
         for c in self.rounds[..older].iter().flatten().skip(self.cleared) {
-            if enough(body) {
+            if enough(sent) {
                 break;
             }
-            if let Some(message) = body["messages"].get_mut(start + c.at) {
+            if let Some(message) = sent.own_mut().get_mut(c.at) {
                 let note = cleared_note(c.call.as_deref());
                 message["content"] = match (c.parts, message["content"].as_array()) {
                     (Some(pictures), Some(parts)) => {
@@ -441,13 +429,11 @@ impl Rounds {
     }
 }
 
-/// Takes off what the model thought in all but the latest `keep` rounds of a turn whose own
-/// messages begin at `start`.
-pub(super) fn forget_thoughts(body: &mut Value, start: usize, keep: usize) {
-    let messages = body["messages"].as_array_mut();
-    let own = messages.and_then(|messages| messages.get_mut(start..));
+/// Takes off what the model thought in all but the latest `keep` rounds of a turn's `own`
+/// messages.
+pub(super) fn forget_thoughts(own: &mut [Value], keep: usize) {
     let mut rounds = 0;
-    for message in own.into_iter().flatten().rev() {
+    for message in own.iter_mut().rev() {
         // (an answer that goes on is after them, and makes no call)
         let calls = message["tool_calls"].is_array();
         if rounds >= keep
@@ -527,13 +513,14 @@ mod tests {
         for n in 0..4 {
             messages.extend(round(n).as_array().unwrap().clone());
         }
-        let mut body = json!({ "messages": messages });
+        let mut sent = Sent::of(&json!({ "messages": messages }), 2);
         let mut rounds = Rounds::of(&messages[2..]);
         // with room enough, nothing goes
-        assert_eq!(rounds.clear(&mut body, 2, |_| true), 0);
-        assert_eq!(body["messages"], json!(messages));
-        assert_eq!(rounds.clear(&mut body, 2, |_| false), 2);
-        let thoughts: Vec<&str> = body["messages"]
+        assert_eq!(rounds.clear(&mut sent, |_| true), 0);
+        assert_eq!(sent.written()["messages"], json!(messages));
+        assert_eq!(rounds.clear(&mut sent, |_| false), 2);
+        let written = sent.written();
+        let thoughts: Vec<&str> = written["messages"]
             .as_array()
             .unwrap()
             .iter()
@@ -544,11 +531,11 @@ mod tests {
         // that goes on
         let answer =
             json!({"role": "assistant", "content": "So", "reasoning_content": "think of it"});
-        body["messages"].as_array_mut().unwrap().push(answer);
-        forget_thoughts(&mut body, 2, KEEP_ROUNDS);
-        assert!(body.to_string().contains("think of it"));
-        forget_thoughts(&mut body, 2, 0);
-        let left = body.to_string();
+        sent.push(answer);
+        forget_thoughts(sent.own_mut(), KEEP_ROUNDS);
+        assert!(sent.written().to_string().contains("think of it"));
+        forget_thoughts(sent.own_mut(), 0);
+        let left = sent.written().to_string();
         assert!(left.contains("earlier") && !left.contains("think "));
     }
 
@@ -561,10 +548,10 @@ mod tests {
         body["messages"].as_array_mut().unwrap().push(story);
         assert!(measure.of(&body) > 12_500);
         let usage = json!({"prompt_tokens": 1000, "completion_tokens": 8000});
-        measure.counted_with_reply(Some(&usage), &body);
+        measure.counted_with_reply(Some(&usage), guess_request(&body));
         assert_eq!(measure.of(&body), 9000);
         // a runner that doesn't count leaves it as it was
-        measure.counted_with_reply(None, &body);
+        measure.counted_with_reply(None, guess_request(&body));
         assert_eq!(measure.of(&body), 9000);
     }
 
@@ -573,17 +560,18 @@ mod tests {
         let call = json!({"role": "assistant", "content": "", "tool_calls": [{}]});
         let result = |text: String| json!({"role": "tool", "name": "run", "content": text});
         let long = format!("BEGIN{}END", "é".repeat(30_000));
-        let mut body = json!({"messages": [
+        let before = json!({"messages": [
             {"role": "user", "content": "Go"},
             call, result("x".repeat(3000)),
             call, result(long.clone()), result("short".into()),
         ]});
-        let before = body.clone();
+        let mut sent = Sent::of(&before, 1);
         let measure = Measure::new();
         // they fit in a larger context, at its low mark
-        assert_eq!(shorten_latest(&mut body, 1, (40_000, 20_000), measure), 0);
-        assert_eq!(body, before);
-        assert_eq!(shorten_latest(&mut body, 1, (8192, 5000), measure), 1);
+        assert_eq!(shorten_latest(&mut sent, (40_000, 20_000), measure), 0);
+        assert_eq!(sent.written(), before);
+        assert_eq!(shorten_latest(&mut sent, (8192, 5000), measure), 1);
+        let body = sent.written();
         let left = measure.of(&body);
         assert!((4900..=5100).contains(&left), "{left}");
         let text = body["messages"][4]["content"].as_str().unwrap();
@@ -599,39 +587,41 @@ mod tests {
 
     #[test]
     fn the_model_is_told_how_full_the_context_is_once_at_each_point() {
-        let mut body = json!({"messages": [
+        let body = json!({"messages": [
             {"role": "user", "content": "Go"},
             {"role": "tool", "content": "one"},
             {"role": "tool", "content": "two"},
         ]});
+        let mut sent = Sent::of(&body, 1);
         let mut level = Level::default();
-        let mut told = |body: &mut Value, used: u64, auto: bool| {
-            level.tell(body, 1, (used, 160_000), auto);
-            let last = body["messages"].as_array().unwrap().last().unwrap();
+        let mut told = |sent: &mut Sent, used: u64, auto: bool| {
+            level.tell(sent.last_tool_result_mut(), (used, 160_000), auto);
+            let last = sent.own().last().unwrap();
             last["content"].as_str().unwrap().to_owned()
         };
-        assert_eq!(told(&mut body, 79_000, true), "two");
+        assert_eq!(told(&mut sent, 79_000, true), "two");
         let line = "two\n\n(Context: about 70% full, 46,000 tokens left. When it fills up, older \
                     tool results are cleared: note what you still need from them, and keep output \
                     short.)";
-        assert_eq!(told(&mut body, 114_000, true), line);
-        assert_eq!(body["messages"][1]["content"], "one");
+        assert_eq!(told(&mut sent, 114_000, true), line);
+        assert_eq!(sent.own()[0]["content"], "one");
         // not again before the next point, and what was said stays as it is
-        assert_eq!(told(&mut body, 120_000, true), line);
+        assert_eq!(told(&mut sent, 120_000, true), line);
         let next = json!({"role": "tool", "content": "three"});
-        body["messages"].as_array_mut().unwrap().push(next);
-        assert_eq!(told(&mut body, 130_000, true), "three");
+        sent.push(next);
+        assert_eq!(told(&mut sent, 130_000, true), "three");
         // room was made: the points it fell under count again
-        assert_eq!(told(&mut body, 60_000, true), "three");
-        let last = told(&mut body, 81_000, false);
+        assert_eq!(told(&mut sent, 60_000, true), "three");
+        let last = told(&mut sent, 81_000, false);
         assert!(
             last.ends_with("the answer ends there: keep output short.)"),
             "{last}"
         );
         // no result of the turn's own yet: nothing to say it in
-        let mut fresh = json!({"messages": [{"role": "user", "content": "Go"}]});
-        Level::default().tell(&mut fresh, 1, (150_000, 160_000), true);
-        assert_eq!(fresh["messages"][0]["content"], "Go");
+        let fresh = json!({"messages": [{"role": "user", "content": "Go"}]});
+        let mut sent = Sent::of(&fresh, 1);
+        Level::default().tell(sent.last_tool_result_mut(), (150_000, 160_000), true);
+        assert_eq!(sent.written(), fresh);
     }
 
     #[test]
@@ -681,9 +671,11 @@ mod tests {
 
     #[test]
     fn clearing_empties_the_oldest_results_and_keeps_the_latest_two_rounds() {
-        let (mut body, mut rounds) = three_rounds();
-        let cleared = rounds.clear(&mut body, 0, |_| false);
+        let (body, mut rounds) = three_rounds();
+        let mut sent = Sent::of(&body, 0);
+        let cleared = rounds.clear(&mut sent, |_| false);
         assert_eq!(cleared, 1);
+        let body = sent.written();
         assert_eq!(
             body["messages"][2]["content"],
             "(This result of run {\"n\": 0} was cleared to make room in the context. Call the \
@@ -697,11 +689,11 @@ mod tests {
         assert_eq!(body["messages"][4]["content"], "x".repeat(300));
         assert_eq!(body["messages"][6]["content"], "x".repeat(300));
         // what is cleared isn't cleared again
-        assert_eq!(rounds.clear(&mut body, 0, |_| false), 0);
+        assert_eq!(rounds.clear(&mut sent, |_| false), 0);
         // a fourth round leaves the second one to clear
         rounds.begin();
-        assert_eq!(rounds.clear(&mut body, 0, |_| false), 1);
-        assert_ne!(body["messages"][4]["content"], "x".repeat(300));
+        assert_eq!(rounds.clear(&mut sent, |_| false), 1);
+        assert_ne!(sent.own()[4]["content"], "x".repeat(300));
     }
 
     #[test]
@@ -709,7 +701,7 @@ mod tests {
         let picture = json!({"type": "image_url", "image_url": {"url": "x"}});
         let said = json!({"type": "text", "text": "Make it blue"});
         let shown = json!({"type": "text", "text": "The pictures"});
-        let mut body = json!({"messages": [
+        let body = json!({"messages": [
             {"role": "tool", "content": "Made it"},
             {"role": "user", "content": [shown, picture, said]},
         ]});
@@ -723,8 +715,9 @@ mod tests {
         assert!(!rounds.said_after(1, 3));
         rounds.begin();
         rounds.begin();
-        assert_eq!(rounds.clear(&mut body, 0, |_| false), 2);
-        let content = body["messages"][1]["content"].as_array().unwrap();
+        let mut sent = Sent::of(&body, 0);
+        assert_eq!(rounds.clear(&mut sent, |_| false), 2);
+        let content = sent.own()[1]["content"].as_array().unwrap();
         assert_eq!(content.len(), 2);
         assert!(content[0]["text"].as_str().unwrap().contains("cleared"));
         assert_eq!(content[1], said);
@@ -732,21 +725,19 @@ mod tests {
 
     #[test]
     fn clearing_stops_once_there_is_room_enough() {
-        let (mut body, mut rounds) = three_rounds();
+        let (body, mut rounds) = three_rounds();
         rounds.begin();
         rounds.begin();
-        let before = guess_request(&body);
+        let mut sent = Sent::of(&body, 0);
+        let before = sent.guess();
         // the first result cleared is enough
-        let cleared = rounds.clear(&mut body, 0, |body| guess_request(body) < before);
+        let cleared = rounds.clear(&mut sent, |sent| sent.guess() < before);
         assert_eq!(cleared, 1);
-        assert_eq!(body["messages"][4]["content"], "x".repeat(300));
-        // the places count from where the turn's own messages begin
-        let mut moved = json!({"messages": [{"role": "system", "content": "S"}]});
-        moved["messages"]
-            .as_array_mut()
-            .unwrap()
-            .extend(body["messages"].as_array().unwrap().iter().cloned());
-        assert_eq!(rounds.clear(&mut moved, 1, |_| false), 2);
+        assert_eq!(sent.own()[4]["content"], "x".repeat(300));
+        // the places hold whatever is sent of the branch before the turn's own messages
+        sent.set_earlier(vec![json!({"role": "system", "content": "S"})]);
+        assert_eq!(rounds.clear(&mut sent, |_| false), 2);
+        let moved = sent.written();
         assert_ne!(moved["messages"][5]["content"], "x".repeat(300));
         assert_ne!(moved["messages"][7]["content"], "x".repeat(300));
     }

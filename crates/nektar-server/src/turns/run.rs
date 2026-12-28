@@ -37,9 +37,10 @@ use super::request::{
     system_text, with_system_prompt,
 };
 use super::room::{
-    Level, Measure, Rounds, answer_reserve, fits, forget_thoughts, guess_request,
-    guess_sent_messages, has_room, low_mark, shorten_latest,
+    Level, Measure, Rounds, answer_reserve, fits, forget_thoughts, has_room, low_mark,
+    shorten_latest,
 };
+use super::sent::Sent;
 use super::steer::{self, SteeredWith, Steers};
 use super::steps::{CompactStep, Compaction, State, Step, steps_of};
 use super::suggest::{self, Suggesting};
@@ -164,7 +165,7 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
 
     reply.phase(Phase::Reading);
     let mut written = Written::starting_now();
-    if going_on.is_some() && !request.is_fresh() {
+    if going_on.is_some() && !request.sent.is_fresh() {
         written.first = First::GoingOn;
     }
     let rounds = write_rounds(
@@ -200,14 +201,8 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     }
     // then what the user could send next, when the prompt asks for that
     if let Some(steering) = suggest.as_deref() {
-        suggest_after(
-            &app,
-            &mut stop,
-            &reply,
-            (&request.body, &written.last),
-            steering,
-        )
-        .await;
+        let last = (&request.sent, &written.last);
+        suggest_after(&app, &mut stop, &reply, last, steering).await;
     }
     // the log is closed by `watch_turn`, once it has said what runs next
 }
@@ -232,18 +227,18 @@ async fn suggest_after(
     app: &Arc<App>,
     stop: &mut Stop,
     reply: &Reply,
-    last: (&Value, &Round),
+    last: (&Sent, &Round),
     steering: &str,
 ) {
     let finished = Finish::of(&reply.message.body) == Some(Finish::Stop);
     if !finished || reply.content().trim().is_empty() {
         return;
     }
-    let (request, round) = last;
+    let (sent, round) = last;
     let suggesting = Suggesting {
         conversation: &reply.conversation,
         reply: &reply.message.id,
-        request,
+        request: &sent.written(),
         answer: &round.text,
         thought: &round.reasoning,
         steering,
@@ -276,13 +271,11 @@ struct Asked<'a> {
 
 /// A turn's request to the model, which grows with each round, and what goes with it.
 pub(super) struct Request {
-    pub(super) body: Value,
+    pub(super) sent: Sent,
     /// what the system message holds besides the conversation's prompt, for the Monitor
     split: Value,
     /// where the messages sent begin in the branch: at its latest summary
     pub(super) from: usize,
-    /// where the turn's own messages begin in the request's, after the branch's
-    pub(super) start: usize,
     pub(super) tools: Tools,
     /// what the tools add to the system message
     tool_system: String,
@@ -291,19 +284,6 @@ pub(super) struct Request {
 }
 
 impl Request {
-    /// Whether it has nothing of the turn's own yet: only what it sends of the branch.
-    pub(super) fn is_fresh(&self) -> bool {
-        self.own().is_empty()
-    }
-
-    /// The turn's own messages, after the branch's.
-    fn own(&self) -> &[Value] {
-        self.body["messages"]
-            .as_array()
-            .and_then(|sent| sent.get(self.start..))
-            .unwrap_or_default()
-    }
-
     /// Sends the branch as it is now, from its message at `from` on.
     pub(super) async fn sent_again_from(&mut self, app: &Arc<App>, room: &Room<'_>, from: usize) {
         summarized_from(app, self, room.branch, from, room.summarize).await;
@@ -461,34 +441,33 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
         tool_system: &tool_system,
     };
     let in_paths = tools.in_paths();
-    let mut messages = sent_history(app, history, &in_paths).await;
+    let earlier = sent_history(app, history, &in_paths).await;
     for (field, filled) in [("steps", tools.has_steps()), ("sources", web.is_some())] {
         if filled && !reply.message.body.contains_key(field) {
             reply.set(field, json!([]));
         }
     }
-    let start = messages.len();
-    let own = match going_on {
+    let done = match going_on {
         Some(reply) => {
             let sizes = picture_sizes(app, std::slice::from_ref(reply)).await;
             going_on::own_messages(reply, &end.to_string(), &in_paths, &sizes, tools.output())
         }
         None => going_on::Own::default(),
     };
-    messages.extend(own.skills);
-    messages.extend(tools.start_with(chosen, reply, end - 1));
-    messages.extend(own.work);
+    let mut own = done.skills;
+    own.extend(tools.start_with(chosen, reply, end - 1));
+    own.extend(done.work);
 
     let mut body = json!({
         "model": settings.model,
-        "messages": messages,
+        "messages": [],
         "reasoning": reasoning.name(),
         "stream": true,
         "stream_options": {"include_usage": true},
     });
     // the model's own temperature comes in place of the page's (see crate::sampling)
-    let own = app.sampling.of(&settings.model).temperature;
-    if let Some(temperature) = own.or(settings.temperature) {
+    let models_own = app.sampling.of(&settings.model).temperature;
+    if let Some(temperature) = models_own.or(settings.temperature) {
         body["temperature"] = json!(temperature);
     }
     if let Some(max) = settings.max_tokens.filter(|&max| max > 0) {
@@ -499,10 +478,9 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
         body["tool_choice"] = json!("auto");
     }
     Request {
-        body,
+        sent: Sent::new(body, earlier, own),
         split: system_split(&memories.text, branch, from, &tool_system),
         from,
-        start,
         tools,
         tool_system,
         pictures,
@@ -543,7 +521,7 @@ impl<'a> Room<'a> {
             size: summarize.size,
             max_tokens,
             measure: first_measure(request, branch, summarize),
-            rounds: Rounds::of(request.own()),
+            rounds: Rounds::of(request.sent.own()),
             branch,
             summarize,
             notes: 0,
@@ -557,11 +535,7 @@ impl<'a> Room<'a> {
 /// model's own count of the last reply, where it has one), and what the turn adds to it guessed.
 fn first_measure(request: &Request, branch: &[Message], summarize: &Summarize) -> Measure {
     let mut measure = Measure::new();
-    let sent = request.body["messages"]
-        .as_array()
-        .map_or(&[][..], Vec::as_slice);
-    let total = guess_request(&request.body);
-    let history = guess_sent_messages(&sent[..request.start.min(sent.len())]);
+    let (total, history) = (request.sent.guess(), request.sent.guess_earlier());
     let counted = tokens_used(
         branch,
         branch.len(),
@@ -589,7 +563,8 @@ async fn make_room(
         return Ok(true);
     };
     let (max, measure) = (room.max_tokens, room.measure);
-    let used = measure.of(&request.body);
+    let takes = |sent: &Sent| measure.scaled(sent.guess());
+    let used = takes(&request.sent);
     if has_room(used, size, max) {
         return Ok(true);
     }
@@ -599,15 +574,15 @@ async fn make_room(
 
     // down to the low mark, so that the runner's prompt cache isn't broken again next round
     let low = low_mark(size, max);
-    let enough = |body: &Value| measure.of(body) <= low;
+    let enough = |sent: &Sent| takes(sent) <= low;
     let span = tracing::info_span!("make room", nektar.cleared = Empty);
     let much = size / OWN_WORK;
     let noted = note_progress(app, request, reply, room, stop, much);
     let noted = noted.instrument(span.clone()).await?;
-    if has_room(measure.of(&request.body), size, max) {
+    if has_room(takes(&request.sent), size, max) {
         return Ok(true);
     }
-    let cleared = room.rounds.clear(&mut request.body, request.start, enough);
+    let cleared = room.rounds.clear(&mut request.sent, enough);
     span.record("nektar.cleared", cleared);
     if cleared > 0 {
         let step = CompactStep {
@@ -616,12 +591,12 @@ async fn make_room(
         };
         reply.add_step(Step::Compact(step.clone()));
     }
-    if has_room(measure.of(&request.body), size, max) {
+    if has_room(takes(&request.sent), size, max) {
         return Ok(true);
     }
 
-    if !fits(measure.of(&request.body), size, max) {
-        let shortened = shorten_latest(&mut request.body, request.start, (size, low), measure);
+    if !fits(takes(&request.sent), size, max) {
+        let shortened = shorten_latest(&mut request.sent, (size, low), measure);
         if shortened > 0 {
             let step = CompactStep {
                 results: Some(shortened),
@@ -629,18 +604,18 @@ async fn make_room(
             };
             reply.add_step(Step::Compact(step.clone()));
         }
-        if has_room(measure.of(&request.body), size, max) {
+        if has_room(takes(&request.sent), size, max) {
             return Ok(true);
         }
     }
 
-    if fits(measure.of(&request.body), size, max) {
+    if fits(takes(&request.sent), size, max) {
         return Ok(true);
     }
     summarize_earlier(app, request, reply, room, stop)
         .instrument(span.clone())
         .await?;
-    if fits(measure.of(&request.body), size, max) {
+    if fits(takes(&request.sent), size, max) {
         return Ok(true);
     }
     if !noted {
@@ -648,11 +623,11 @@ async fn make_room(
             .instrument(span)
             .await?;
     }
-    if !fits(measure.of(&request.body), size, max) {
+    if !fits(takes(&request.sent), size, max) {
         // the latest round alone is too much: it may have thought for most of the context
-        forget_thoughts(&mut request.body, request.start, 0);
+        forget_thoughts(request.sent.own_mut(), 0);
     }
-    Ok(fits(measure.of(&request.body), size, max))
+    Ok(fits(takes(&request.sent), size, max))
 }
 
 /// The note `asking` asks for, asked for again when the model called a tool instead.
@@ -684,17 +659,18 @@ async fn note_progress(
     stop: &mut Stop,
     least: u64,
 ) -> Result<bool, Stopped> {
-    let (Some(size), Some(latest)) = (room.size, progress::latest_round(request.own())) else {
+    let (Some(size), Some(latest)) = (room.size, progress::latest_round(request.sent.own())) else {
         return Ok(false);
     };
     let least = least.max(progress::longest(size));
-    if room.notes >= progress::MOST || progress::takes(request.own(), latest, room.measure) <= least
-    {
+    let takes = progress::takes(request.sent.own(), latest, room.measure);
+    if room.notes >= progress::MOST || takes <= least {
         return Ok(false);
     }
-    let places = (request.start, request.start + latest);
-    let llama = app.runner_for(request.body["model"].as_str()).await == Runner::Llama;
-    let Some(asking) = progress::asking(&request.body, places, size, room.measure, llama) else {
+    let start = request.sent.start();
+    let (body, places) = (request.sent.written(), (start, start + latest));
+    let llama = app.runner_for(Some(request.sent.model())).await == Runner::Llama;
+    let Some(asking) = progress::asking(&body, places, size, room.measure, llama) else {
         return Ok(false);
     };
     room.notes += 1;
@@ -705,13 +681,10 @@ async fn note_progress(
     reply.phase(Phase::Reading);
     let stopped = match note {
         Ok(note) => {
-            let own = progress::noted(&note, request.own(), latest);
+            let own = progress::noted(&note, request.sent.own(), latest);
             room.rounds
                 .keep_latest(latest, progress::latest_round(&own).unwrap_or(0));
-            if let Some(messages) = request.body["messages"].as_array_mut() {
-                messages.truncate(request.start);
-                messages.extend(own);
-            }
+            request.sent.set_own(own);
             step.note = Some(note);
             step.state = State::Ok;
             None
@@ -805,14 +778,9 @@ async fn summarized_from(
         memories,
         tool_system: &request.tool_system,
     };
-    let mut messages = sent_history(app, history, &request.tools.in_paths()).await;
-    let start = messages.len();
-    if let Some(sent) = request.body["messages"].as_array() {
-        messages.extend_from_slice(&sent[request.start.min(sent.len())..]);
-    }
-    request.body["messages"] = json!(messages);
+    let earlier = sent_history(app, history, &request.tools.in_paths()).await;
+    request.sent.set_earlier(earlier);
     request.split = system_split(memories, branch, from, &request.tool_system);
-    request.start = start;
     request.from = from;
 }
 
@@ -955,8 +923,8 @@ async fn write_rounds(
         if !reply.reasoning().is_empty() && !reply.reasoning().ends_with("\n\n") {
             reply.add_reasoning("\n\n");
         }
-        let guessed = guess_request(&request.body);
-        let (body, split) = (&request.body, &request.split);
+        let guessed = request.sent.guess();
+        let (body, split) = (&request.sent.written(), &request.split);
         tracing::Span::current().record("nektar.rounds", round + 1);
         let span = tracing::info_span!("round", nektar.round = round);
         let mut said = Round::default();
@@ -967,14 +935,14 @@ async fn write_rounds(
             Ok(None) => written.last = said,
             Ok(Some(circles)) => {
                 loops += 1;
-                second_chance(loops, &circles, &said, &mut request.body, reply, mark).await?;
+                second_chance(loops, &circles, &said, &mut request.sent, reply, mark).await?;
                 continue;
             }
             Err(Stopped::ToSteer) => {
                 // what it said stays; what it thought and the calls it was writing don't
                 if !said.text.trim().is_empty() {
                     let said = json!({"role": "assistant", "content": said.text});
-                    push_message(&mut request.body, said);
+                    request.sent.push(said);
                 }
                 written.last = said;
                 if steers.take(app, request, reply, room, written).await {
@@ -1006,7 +974,7 @@ async fn write_rounds(
             return Ok(Ended::Limit);
         }
         let said = round_written(last, &live, round);
-        push_message(&mut request.body, said);
+        request.sent.push(said);
         let called = Called {
             live: &live,
             round,
@@ -1015,7 +983,7 @@ async fn write_rounds(
         // (a call that can't be read isn't sent again as it was written)
         if (0..live.len()).all(|i| called.unread(i).is_none()) {
             room.measure
-                .counted_with_reply(last.usage.as_ref(), &request.body);
+                .counted_with_reply(last.usage.as_ref(), request.sent.guess());
         }
         let answered = answer_calls(app, request, reply, room, called, &mut now).await?;
         steers.skipped += answered.left_out;
@@ -1052,7 +1020,7 @@ async fn second_chance(
     loops: u32,
     circles: &Circles,
     said: &Round,
-    body: &mut Value,
+    sent: &mut Sent,
     reply: &mut Reply,
     mark: Mark,
 ) -> Result<(), Stopped> {
@@ -1066,11 +1034,11 @@ async fn second_chance(
             reply.add_content("\n");
         }
         let kept = said.text[..circles.first].trim_end();
-        push_message(body, json!({"role": "assistant", "content": kept}));
+        sent.push(json!({"role": "assistant", "content": kept}));
     } else {
         reply.cut_back(mark);
     }
-    circles::tell(body);
+    sent.say(circles::told());
     reply.phase(Phase::Reading);
     reply.save().await;
     Ok(())
@@ -1079,24 +1047,24 @@ async fn second_chance(
 /// Readies the request for its next round: the `last` is for answering, and in the others the
 /// model is told how full the context is, when that has passed another point.
 fn ready_round(request: &mut Request, room: &mut Room<'_>, last: bool, turn: &Turn) {
-    let (body, start) = (&mut request.body, request.start);
-    last_round::set(body, start, last);
+    let sent = &mut request.sent;
+    sent.set_last(last);
     if let Some(size) = room.size.filter(|_| !last) {
-        let used = room.measure.of(body);
-        room.level
-            .tell(body, start, (used, size), room.summarize.auto);
+        let used = room.measure.scaled(sent.guess());
+        let newest = sent.last_tool_result_mut();
+        room.level.tell(newest, (used, size), room.summarize.auto);
     }
-    say_room(body, room, last);
-    turn.now_has(room.measure.of(body));
+    say_room(sent, room, last);
+    turn.now_has(room.measure.scaled(sent.guess()));
 }
 
 /// Says in the request what its round may write: the chat request holds the thinking to it
 /// (reasoning.rs). The `last` round has less to think about.
-fn say_room(body: &mut Value, room: &mut Room<'_>, last: bool) {
+fn say_room(sent: &mut Sent, room: &mut Room<'_>, last: bool) {
     let Some(size) = room.size else {
         return;
     };
-    let left = size.saturating_sub(room.measure.of(body));
+    let left = size.saturating_sub(room.measure.scaled(sent.guess()));
     let reserve = answer_reserve(left, room.max_tokens);
     let round_room = reasoning::Room {
         room: left,
@@ -1106,7 +1074,7 @@ fn say_room(body: &mut Value, room: &mut Room<'_>, last: bool) {
             reserve
         },
     };
-    body["reasoning_room"] = json!(round_room);
+    sent.set("reasoning_room", json!(round_room));
     room.last = Some(round_room);
 }
 
@@ -1148,7 +1116,7 @@ async fn answer_calls(
     stop: &mut Stop,
 ) -> Result<Answered, Stopped> {
     let Called { live, round, .. } = called;
-    let (body, tools) = (&mut request.body, &mut request.tools);
+    let (sent, tools) = (&mut request.sent, &mut request.tools);
     room.rounds.begin();
     let mut answered = Answered::default();
     let mut run: Vec<Call> = Vec::new();
@@ -1196,7 +1164,7 @@ async fn answer_calls(
             let id = call_id(call, round, next);
             let answer =
                 json!({"role": "tool", "tool_call_id": id, "name": call.name, "content": result});
-            let at = push_message(body, answer) - request.start;
+            let at = sent.push(answer);
             if ran {
                 room.rounds.result(at, &call.name, &call.args);
                 answered.idle += usize::from(past);
@@ -1205,7 +1173,7 @@ async fn answer_calls(
         }
     }
     if let Some(shown) = tools.round_done(&run, request.pictures) {
-        let at = push_message(body, shown) - request.start;
+        let at = sent.push(shown);
         room.rounds.pictures(at);
     }
     Ok(answered)
@@ -1282,7 +1250,7 @@ async fn finish(
     }
     reply.message.body.insert("stats".into(), stats);
     reply.save().await;
-    let model = request.body["model"].as_str().unwrap_or_default();
+    let model = request.sent.model();
     let runner = reply.app.runners.runner_for(Some(model)).await;
     let retries = reply.turn.retries.load(Ordering::Relaxed);
     if retries > 0 {
@@ -1515,17 +1483,6 @@ fn call_id(call: &Call, round: usize, i: usize) -> String {
         format!("call_{round}_{i}")
     } else {
         call.id.clone()
-    }
-}
-
-/// Adds a message to the request; answers where it is.
-pub(super) fn push_message(body: &mut Value, message: Value) -> usize {
-    match body["messages"].as_array_mut() {
-        Some(messages) => {
-            messages.push(message);
-            messages.len() - 1
-        }
-        None => 0,
     }
 }
 

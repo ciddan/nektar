@@ -31,56 +31,20 @@ pub(super) fn reserve(left: u64, reserve: u64) -> u64 {
     reserve.max(left.saturating_sub(MOST_THOUGHT))
 }
 
-/// Readies the request for a round, whose own messages begin at `start`: in the `last` the model
-/// is told to answer. A message that steers the reply gives it more rounds, so what it was told
-/// before is taken back.
-pub(super) fn set(body: &mut Value, start: usize, last: bool) {
-    if body.get("tools").is_none() {
-        return;
+/// The `result` of the last call, as the last round has it: it says to answer.
+pub(super) fn told(result: &Value) -> Value {
+    let mut told = result.clone();
+    if let Some(said) = result["content"].as_str() {
+        told["content"] = json!(format!("{said}{TOLD}"));
     }
-    body["tool_choice"] = json!(if last { "none" } else { "auto" });
-    let Some(messages) = body["messages"].as_array_mut() else {
-        return;
-    };
-    let mut results = messages
-        .iter_mut()
-        .skip(start)
-        .rev()
-        .filter(|m| m["role"] == "tool");
-    if last {
-        if let Some(result) = results.next()
-            && let Some(told) = result["content"].as_str()
-            && !told.ends_with(TOLD)
-        {
-            result["content"] = json!(format!("{told}{TOLD}"));
-        }
-        return;
-    }
-    for result in results {
-        if let Some(before) = result["content"]
-            .as_str()
-            .and_then(|t| t.strip_suffix(TOLD))
-        {
-            result["content"] = json!(before);
-        }
-    }
+    told
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, json};
+    use serde_json::json;
 
-    use super::{TOLD, is_last, reserve, set};
-
-    fn request() -> Value {
-        json!({"tools": [{}], "tool_choice": "auto", "messages": [
-            {"role": "tool", "content": "an earlier answer's"},
-            {"role": "user", "content": "Find it."},
-            {"role": "tool", "content": "first"},
-            {"role": "tool", "content": "second"},
-            {"role": "user", "content": "The pictures you made."},
-        ]})
-    }
+    use super::{TOLD, is_last, reserve, told};
 
     #[test]
     fn the_last_round_thinks_for_some_of_a_large_room_and_answers_in_the_rest() {
@@ -98,28 +62,13 @@ mod tests {
     }
 
     #[test]
-    fn the_last_result_says_to_answer_until_the_reply_has_more_rounds() {
-        let before = request();
-        let mut body = request();
-        set(&mut body, 1, true);
-        // once, however often the round is readied
-        set(&mut body, 1, true);
-        assert_eq!(body["tool_choice"], "none");
-        assert_eq!(body["messages"][3]["content"], format!("second{TOLD}"));
-        assert_eq!(body["messages"][2]["content"], "first");
-        set(&mut body, 1, false);
-        assert_eq!(body, before);
-    }
-
-    #[test]
-    fn only_the_turn_s_own_results_are_told() {
-        let mut body = request();
-        set(&mut body, 4, true);
-        assert_eq!(body["tool_choice"], "none");
-        assert_eq!(body["messages"], request()["messages"]);
-        // a request without tools has nothing to choose
-        let mut plain = json!({"messages": []});
-        set(&mut plain, 0, true);
-        assert_eq!(plain, json!({"messages": []}));
+    fn a_result_is_told_to_be_the_last_after_what_it_says() {
+        let result = json!({"role": "tool", "name": "open", "content": "found"});
+        let last = told(&result);
+        assert_eq!(last["content"], format!("found{TOLD}"));
+        assert_eq!(last["name"], "open");
+        // one that isn't text has no place for it
+        let parts = json!({"role": "tool", "content": [{"type": "text", "text": "found"}]});
+        assert_eq!(told(&parts), parts);
     }
 }

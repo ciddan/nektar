@@ -5,8 +5,6 @@
 
 use serde_json::{Value, json};
 
-use super::request::join_neighbours;
-
 /// How many times in a row the same lines come in a model's thinking before Nektar stops it as
 /// a loop.
 const LOOP_REPEATS: usize = 6;
@@ -166,22 +164,17 @@ fn the_first(text: &str, size: usize) -> (usize, usize) {
     (lines[start + size - 1].1, (lines.len() - start) / size)
 }
 
-/// Tells the model of its loop, in the request: after the round's results or what it said, or
-/// in the user's message when that comes last, as chat templates expect the roles to take turns.
-pub(super) fn tell(body: &mut Value) {
-    let Some(messages) = body["messages"].as_array_mut() else {
-        return;
-    };
-    let told = json!({"role": "user", "content": TOLD});
-    let last = messages.pop_if(|last| last["role"] == "user");
-    messages.extend(join_neighbours(last.into_iter().chain([told]).collect()));
+/// What tells the model of its loop, as a message for the request.
+pub(super) fn told() -> Value {
+    json!({"role": "user", "content": TOLD})
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{LOOP_RUN, TEXT_RUN, TOLD, looping, seen, tell};
+    use super::{LOOP_RUN, TEXT_RUN, TOLD, looping, seen, told};
+    use crate::turns::sent::Sent;
 
     fn said(text: &str) -> Option<String> {
         looping(text, false).map(|circles| circles.block.join(" "))
@@ -292,28 +285,29 @@ mod tests {
 
     #[test]
     fn the_model_is_told_after_the_results_or_in_the_user_s_message() {
-        let mut after_results = json!({"messages": [{"role": "tool", "content": "found"}]});
-        tell(&mut after_results);
-        let told = json!([
+        let after = |last: Value, start: usize| {
+            let mut sent = Sent::of(&json!({ "messages": [last] }), start);
+            sent.say(told());
+            sent.written()["messages"].clone()
+        };
+        let messages = json!([
             {"role": "tool", "content": "found"},
             {"role": "user", "content": TOLD},
         ]);
-        assert_eq!(after_results["messages"], told);
+        assert_eq!(after(messages[0].clone(), 0), messages);
 
-        let mut asked = json!({"messages": [{"role": "user", "content": "Find it."}]});
-        tell(&mut asked);
+        // the question, before the turn has anything of its own
         let content = format!("Find it.\n\n{TOLD}");
         assert_eq!(
-            asked["messages"],
+            after(json!({"role": "user", "content": "Find it."}), 1),
             json!([{"role": "user", "content": content}])
         );
 
+        // the pictures a round made
         let picture = json!({"type": "image_url", "image_url": {"url": "data:,"}});
-        let mut shown = json!({"messages": [{"role": "user", "content": [picture]}]});
-        tell(&mut shown);
         let parts = json!([picture, {"type": "text", "text": TOLD}]);
         assert_eq!(
-            shown["messages"],
+            after(json!({"role": "user", "content": [picture]}), 0),
             json!([{"role": "user", "content": parts}])
         );
     }

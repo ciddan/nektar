@@ -52,6 +52,8 @@ mod training_samples;
 mod turn_start;
 #[path = "server/unknown_statuses.rs"]
 mod unknown_statuses;
+#[path = "server/whole_requests.rs"]
+mod whole_requests;
 
 use memories::without_memories;
 

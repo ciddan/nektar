@@ -266,6 +266,10 @@ counts by that (`src/turns/run.rs`). `past_limit` and its wording are gone from 
 (`tests/server/tool_rounds.rs`). Still standing: `last_round::set` adds and takes back its notice
 by the text's suffix, and a tool answers a string, not a typed outcome (C1).
 
+**Partly done on `typed-reads`.** The request knows that its round is the last, and the notice is
+only put after the latest result as the request is written out (`src/turns/sent.rs`), so nothing
+takes it back by its suffix any more. Still standing: a tool answers a string (C1).
+
 ### C4. Starting a turn in the store is several separate writes
 
 Brittleness · medium · S · the mechanism confirmed and re-read; how often it bites is suspected
@@ -357,6 +361,16 @@ shifts them, and what shows is the wrong result cleared or a broken prompt cache
 **Change.** A type that owns the messages from before the turn and the turn's own rounds (the
 call, its results, pictures shown), written out when it is sent. `own_mut()` and
 `last_tool_result_mut()` can come first.
+
+**Fixed on `typed-reads`.** `Sent` (`src/turns/sent.rs`) keeps the branch's messages and the
+turn's own apart, and is written out when it is sent. `start` is gone from `Request` and from
+every function that took it: a place among the turn's own is its place in that list, and a summary
+of the branch replaces the other. What a turn sends, of seven turns that make room, take up a
+message, go in circles and have their last round, is pinned to the byte in
+`tests/server/whole_requests.txt`, written before the change. Still standing: each message is a
+raw `Value`, whose text is edited in place for the context's level and when it is shortened, and
+the asks for a note (`progress.rs`) and for suggestions (`suggest.rs`) are made of the written
+request.
 
 ### C8. Three assemblies of "start a reply turn", and four structs that pass the same settings on
 

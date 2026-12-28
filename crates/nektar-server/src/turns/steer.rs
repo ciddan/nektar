@@ -21,7 +21,7 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 use super::finish::Finish;
 use super::reply::Reply;
 use super::request::{RUN_TOOL, api_messages, join_neighbours, parts as content_parts};
-use super::run::{Request, Room, Written, picture_sizes, push_message, tell_settled};
+use super::run::{Request, Room, Written, picture_sizes, tell_settled};
 use super::{TurnEvent, empty_reply, originals_in, queue};
 use crate::App;
 use crate::sandbox::SANDBOX_RESTARTED;
@@ -171,7 +171,7 @@ async fn steer(
         }
     }
     request.tools.steered(&ended, &messages, attached);
-    let fresh = request.is_fresh();
+    let fresh = request.sent.is_fresh();
     if fresh {
         // nothing of the turn's own yet: they are the branch's, after the question
         room.branch.push(ended.clone());
@@ -220,14 +220,12 @@ fn add_to_request(request: &mut Request, room: &mut Room<'_>, said: Option<Value
     let Some(said) = said else {
         return;
     };
-    let last = request.body["messages"]
-        .as_array_mut()
-        .and_then(|messages| Some((messages.len() - 1, messages.last_mut()?)))
-        .filter(|(_, last)| last["role"] == "user");
+    let own = request.sent.own_mut().iter_mut().enumerate();
+    let last = own.last().filter(|(_, last)| last["role"] == "user");
     match last {
         Some((at, last)) => {
             let mut parts = content_parts(&last["content"]);
-            if room.rounds.said_after(at - request.start, parts.len()) {
+            if room.rounds.said_after(at, parts.len()) {
                 parts.push(json!({"type": "text", "text": FROM_THE_USER}));
                 parts.extend(content_parts(&said["content"]));
                 last["content"] = json!(parts);
@@ -237,7 +235,7 @@ fn add_to_request(request: &mut Request, room: &mut Room<'_>, said: Option<Value
             }
         }
         None => {
-            push_message(&mut request.body, said);
+            request.sent.push(said);
         }
     }
 }
