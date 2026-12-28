@@ -185,7 +185,10 @@ without a step, or a new word from AI Toolkit, for half an hour ([a limit](#limi
 
 "Limits" on the RunPod card in Settings, under `[runpod]` in the config file. They are read at each
 look at the pod, so a change holds for the pod there is too. A training is checked against those
-there are when it is asked for.
+there are when it is asked for. While the config file can't be read, as with a mistake typed into
+it, the pod goes by the limits as they were last read, never by the defaults. If Nektar started
+with the file like that, it has none to go by: the pod is left as it is, as while Nektar is off,
+and the rental says why, until the file can be read.
 
 | Key | What | Default | Bounds |
 |---|---|---|---|

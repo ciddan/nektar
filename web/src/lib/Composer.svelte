@@ -17,10 +17,10 @@
     take,
   } from './attachments.svelte'
   import { answeringHere, chat, stop, submit } from './chat.svelte'
-  import { clickElsewhere } from './click-elsewhere'
   import ComposerPickers from './ComposerPickers.svelte'
   import { chatLevel, chatRemembers, chatSpeaks, chooseMemories, chooseReasoning, chooseSpeak, store } from './convs.svelte'
   import { inApp, onDroppedFiles, pastedFiles, pastesFileAddresses } from './desktop'
+  import { dismissable } from './dismissable'
   import { composer, draftKey, openDraft, saveDraftNow } from './drafts.svelte'
   import { NO_RUNNER, chosen, engine, readsImages, refresh } from './engine.svelte'
   import Icon from './Icon.svelte'
@@ -269,7 +269,7 @@
     {#if settings.mascot}<Mascot />{/if}
     {@render above?.()}
     <div class="composer">
-      <span class="popwrap" use:clickElsewhere={() => (plusOpen = false)}>
+      <span class="popwrap" use:dismissable={{ open: plusOpen, close: () => (plusOpen = false) }}>
         <button class="btn-icon" title="Options" onclick={() => (plusOpen = !plusOpen)}
           ><Icon name="plus" /></button
         >

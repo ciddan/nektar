@@ -354,53 +354,48 @@ impl Store {
 
     /// Starts a turn: the conversation made if it's new, else given `entry`'s prompt; the
     /// question saved, and the reply after it, empty, as the shown branch's end. Answers the
-    /// branch to the question, which the request is made of.
+    /// branch to the question, which the request is made of. All of it is saved, or none of it.
     pub fn start_turn(
         &self,
         entry: Conversation,
         question: Message,
         reply: Message,
     ) -> Result<Vec<Message>> {
-        {
-            let db = self.connect()?;
-            Self::not_binned(&db, &entry.id)?;
-            for id in [&question.id, &reply.id] {
-                if Self::has_message(&db, &entry.id, id)? {
-                    return Err(Error::Invalid("That message is already saved."));
-                }
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::not_binned(&tx, &entry.id)?;
+        for id in [&question.id, &reply.id] {
+            if Self::has_message(&tx, &entry.id, id)? {
+                return Err(Error::Invalid("That message is already saved."));
             }
-            db.execute(
-                "INSERT INTO conversations
-                     (id, title, created, updated, prompt_id, reasoning, project_id, speak,
-                      memories)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT id FROM projects WHERE id = ?7), ?8, ?9)
-                 ON CONFLICT(id) DO UPDATE SET prompt_id = excluded.prompt_id,
-                     reasoning = COALESCE(excluded.reasoning, conversations.reasoning),
-                     speak = COALESCE(excluded.speak, conversations.speak),
-                     memories = COALESCE(excluded.memories, conversations.memories)",
-                params![
-                    entry.id,
-                    entry.title,
-                    entry.created,
-                    entry.updated,
-                    entry.prompt_id,
-                    entry.reasoning.map(Effort::name),
-                    entry.project_id,
-                    entry.speak,
-                    entry.memories
-                ],
-            )?;
         }
-        let question_id = question.id.clone();
-        let reply_id = reply.id.clone();
-        self.save_message(&entry.id, question)?;
-        self.save_message(&entry.id, reply)?;
-        self.connect()?.execute(
-            "UPDATE conversations SET leaf_id = ?1 WHERE id = ?2",
-            params![reply_id, entry.id],
+        tx.execute(
+            "INSERT INTO conversations
+                 (id, title, created, updated, prompt_id, reasoning, project_id, speak,
+                  memories)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT id FROM projects WHERE id = ?7), ?8, ?9)
+             ON CONFLICT(id) DO UPDATE SET prompt_id = excluded.prompt_id,
+                 reasoning = COALESCE(excluded.reasoning, conversations.reasoning),
+                 speak = COALESCE(excluded.speak, conversations.speak),
+                 memories = COALESCE(excluded.memories, conversations.memories)",
+            params![
+                entry.id,
+                entry.title,
+                entry.created,
+                entry.updated,
+                entry.prompt_id,
+                entry.reasoning.map(Effort::name),
+                entry.project_id,
+                entry.speak,
+                entry.memories
+            ],
         )?;
-        let (_, mut messages) = self.conversation(&entry.id)?;
-        Ok(branch(&mut messages, Some(&question_id)))
+        let (question_id, reply_id) = (question.id.clone(), reply.id.clone());
+        Self::write_message(&tx, &entry.id, question)?;
+        Self::write_message(&tx, &entry.id, reply)?;
+        let branch = Self::lead_to(&tx, &entry.id, &reply_id, &question_id)?;
+        tx.commit()?;
+        Ok(branch)
     }
 
     /// Whether the conversation's replies are read aloud, as it's kept.
@@ -433,9 +428,8 @@ impl Store {
     /// Keeps the conversation's prompt, reasoning level, reading aloud and memories as the page
     /// has them when a turn starts in it. A page that doesn't send one of these leaves the one
     /// kept.
-    fn set_prompt(&self, entry: &Conversation) -> Result<()> {
-        let db = self.connect()?;
-        Self::not_binned(&db, &entry.id)?;
+    fn set_prompt(db: &Connection, entry: &Conversation) -> Result<()> {
+        Self::not_binned(db, &entry.id)?;
         let count = db.execute(
             "UPDATE conversations SET prompt_id = ?1, reasoning = COALESCE(?3, reasoning),
                  speak = COALESCE(?4, speak), memories = COALESCE(?5, memories)
@@ -454,21 +448,23 @@ impl Store {
         Ok(())
     }
 
-    /// Makes `leaf` the end of the conversation's shown branch; answers the branch to `to`.
-    fn lead_to(&self, id: &str, leaf: &str, to: &str) -> Result<Vec<Message>> {
-        self.connect()?.execute(
+    /// Makes `leaf` the end of the conversation's shown branch in `tx`; answers the branch to `to`.
+    fn lead_to(tx: &Connection, id: &str, leaf: &str, to: &str) -> Result<Vec<Message>> {
+        tx.execute(
             "UPDATE conversations SET leaf_id = ?1 WHERE id = ?2",
             params![leaf, id],
         )?;
-        let (_, mut messages) = self.conversation(id)?;
+        let mut messages = Self::messages(tx, id)?;
         Ok(branch(&mut messages, Some(to)))
     }
 
     /// A reply to be written again, beside the question's others: saved, empty, as the shown
-    /// branch's end. Answers the branch to the question.
+    /// branch's end, or not at all. Answers the branch to the question.
     pub fn start_again(&self, entry: &Conversation, reply: Message) -> Result<Vec<Message>> {
-        self.set_prompt(entry)?;
-        let (_, messages) = self.conversation(&entry.id)?;
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::set_prompt(&tx, entry)?;
+        let messages = Self::messages(&tx, &entry.id)?;
         if messages.iter().any(|m| m.id == reply.id) {
             return Err(Error::Invalid("That message is already saved."));
         }
@@ -482,32 +478,41 @@ impl Store {
             return Err(Error::Invalid("A reply answers a question."));
         }
         let reply_id = reply.id.clone();
-        self.save_message(&entry.id, reply)?;
-        self.lead_to(&entry.id, &reply_id, &question)
+        Self::write_message(&tx, &entry.id, reply)?;
+        let branch = Self::lead_to(&tx, &entry.id, &reply_id, &question)?;
+        tx.commit()?;
+        Ok(branch)
     }
 
     /// The reply ending the shown branch, stopped before it was done, to go on: saved as
-    /// `take_up` readies it (`turns::going_on`). Answers the branch to it, and it.
+    /// `take_up` readies it (`turns::going_on`), or not at all. Answers the branch to it, and it.
     pub fn start_continue(
         &self,
         entry: &Conversation,
         reply: &str,
         take_up: impl FnOnce(&mut Message),
     ) -> Result<(Vec<Message>, Message)> {
-        self.set_prompt(entry)?;
-        let (conversation, messages) = self.conversation(&entry.id)?;
-        if conversation.leaf.as_deref() != Some(reply) {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::set_prompt(&tx, entry)?;
+        let leaf: Option<String> = tx.query_row(
+            "SELECT leaf_id FROM conversations WHERE id = ?1",
+            [&entry.id],
+            |row| row.get(0),
+        )?;
+        if leaf.as_deref() != Some(reply) {
             return Err(Error::Invalid("Only the last reply can go on."));
         }
-        let Some(mut message) = messages
+        let Some(mut message) = Self::messages(&tx, &entry.id)?
             .into_iter()
             .find(|m| m.id == reply && m.role == Role::Assistant)
         else {
             return Err(Error::Invalid("Only a reply can go on."));
         };
         take_up(&mut message);
-        self.save_reply(&entry.id, &message)?;
-        let branch = self.lead_to(&entry.id, reply, reply)?;
+        Self::write_reply(&tx, &entry.id, &message)?;
+        let branch = Self::lead_to(&tx, &entry.id, reply, reply)?;
+        tx.commit()?;
         Ok((branch, message))
     }
 

@@ -38,7 +38,7 @@ use super::{
 };
 use crate::App;
 use crate::json::reply;
-use crate::store::{Conversation, Message, Queued};
+use crate::store::{Conversation, Error, Message, Queued};
 use crate::store_routes::{check_page, failure, json_body, parse};
 use crate::telemetry::{metrics, queued};
 
@@ -61,8 +61,29 @@ pub struct Next {
     pub reply: Message,
 }
 
+/// Why a queued message wasn't sent.
+#[derive(Debug, PartialEq)]
+enum NotSent {
+    /// it can't be: its settings, or what it follows, are wrong or gone
+    Never(String),
+    /// it couldn't be this time: the store failed, as a database that is busy does
+    NotNow(String),
+}
+
+impl From<Error> for NotSent {
+    fn from(error: Error) -> Self {
+        let why = error.to_string();
+        match error {
+            Error::Invalid(_) | Error::Missing(_) => Self::Never(why),
+            Error::Conflict(_) | Error::Internal(_) => Self::NotNow(why),
+        }
+    }
+}
+
 /// Sends the next queued message, if the runner is free and one waits. One that can't be sent
-/// (its settings or its conversation gone wrong) is dropped, and the next is tried.
+/// (its settings or its conversation gone wrong) is dropped, and the next is tried. One the
+/// store failed to start is kept, what the user wrote: its queue is held for them to resume,
+/// and no other is tried while the store fails.
 pub async fn start_next(app: &Arc<App>) -> Option<Next> {
     loop {
         let item = match app.store.run(|store| store.next_queued()).await {
@@ -77,13 +98,13 @@ pub async fn start_next(app: &Arc<App>) -> Option<Next> {
         let Ok(turn) = app.turns.begin(Kind::Send, &item.conversation, &reply_id) else {
             return None;
         };
-        let id = item.id.clone();
+        let (id, after) = (item.id.clone(), item.after.clone());
+        let chat = turn.conversation.clone();
         match send(app, &turn, item).await {
             Ok(next) => return Some(next),
-            Err(why) => {
+            Err(NotSent::Never(why)) => {
                 tracing::warn!("sending a queued message: {why}");
                 app.turns.forget(&turn);
-                let chat = turn.conversation.clone();
                 // a message that can't be sent is dropped, but one in a binned chat waits there
                 let _ = app
                     .store
@@ -93,15 +114,27 @@ pub async fn start_next(app: &Arc<App>) -> Option<Next> {
                     })
                     .await;
             }
+            Err(NotSent::NotNow(why)) => {
+                tracing::warn!("sending a queued message, which is kept: {why}");
+                app.turns.forget(&turn);
+                let held = app
+                    .store
+                    .run(move |store| store.hold_queue(&chat, after.as_deref(), true))
+                    .await;
+                if let Err(error) = held {
+                    tracing::warn!("holding a queue: {error}");
+                }
+                return None;
+            }
         }
     }
 }
 
 /// Sends queued message `item` as turn `turn`, which has the runner.
-async fn send(app: &Arc<App>, turn: &Arc<Turn>, item: Queued) -> Result<Next, String> {
-    let settings: TurnSettings =
-        serde_json::from_value(item.settings).map_err(|e| format!("its settings: {e}"))?;
-    settings.check()?;
+async fn send(app: &Arc<App>, turn: &Arc<Turn>, item: Queued) -> Result<Next, NotSent> {
+    let settings: TurnSettings = serde_json::from_value(item.settings)
+        .map_err(|e| NotSent::Never(format!("its settings: {e}")))?;
+    settings.check().map_err(|why| NotSent::Never(why.into()))?;
     let link = queued::take(&item.id);
     let (id, reply_id, skill) = (item.id, turn.reply(), item.skill);
     let stored = app
@@ -126,7 +159,7 @@ async fn send(app: &Arc<App>, turn: &Arc<Turn>, item: Queued) -> Result<Next, St
             ))
         })
         .await;
-    let (given, stored, question, answer) = stored.map_err(|e| e.to_string())?;
+    let (given, stored, question, answer) = stored?;
     let setup = reply_setup(app, turn, given, stored, answer.clone(), settings).await;
     let work = tokio::spawn(run::run(app.clone(), turn.clone(), setup, Some(link)));
     count_queued(app).await;
@@ -359,5 +392,29 @@ async fn clear(State(app): State<Arc<App>>, request: Request) -> Response {
             StatusCode::NO_CONTENT.into_response()
         }
         Err(error) => failure(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_is_dropped_only_when_it_can_never_be_sent() {
+        // what it follows is gone, or it is asked for wrongly: sending it again changes nothing
+        for gone in [Error::Missing("No such"), Error::Invalid("Not so")] {
+            assert!(matches!(NotSent::from(gone), NotSent::Never(_)));
+        }
+        // the database was busy, or the disk failed: what the user wrote is kept
+        let busy = Error::from(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            None,
+        ));
+        assert!(matches!(NotSent::from(busy), NotSent::NotNow(_)));
+        let clash = Error::Conflict("Nektar is answering in this conversation.".to_owned());
+        assert_eq!(
+            NotSent::from(clash),
+            NotSent::NotNow("Nektar is answering in this conversation.".to_owned()),
+        );
     }
 }

@@ -2,6 +2,7 @@
 //! following.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
@@ -32,6 +33,8 @@ pub(super) struct Reply {
     pub(super) speech: Option<crate::speech::Feed>,
     /// how many messages the user steering the turn added: theirs, and the replies after them
     pub(super) added: i64,
+    /// the call being answered did nothing, being past its tool's limit for the answer
+    past_limit: AtomicBool,
 }
 
 impl Reply {
@@ -51,7 +54,22 @@ impl Reply {
             saved: Instant::now(),
             speech,
             added: 0,
+            past_limit: AtomicBool::new(false),
         }
+    }
+
+    /// Notes that the call being answered does nothing, being past its tool's limit for the
+    /// answer, and gives back `told`, what the model is told of it. The turn counts such calls,
+    /// to end an answer whose model keeps making them (last_round.rs): it goes by this, and
+    /// not by how a tool words it.
+    pub(super) fn past_limit(&self, told: String) -> String {
+        self.past_limit.store(true, Ordering::Relaxed);
+        told
+    }
+
+    /// Whether a call answered since this was last asked was past its tool's limit.
+    pub(super) fn was_past_limit(&mut self) -> bool {
+        std::mem::take(self.past_limit.get_mut())
     }
 
     /// The turn goes on in another reply, saved already: the user steered this one with `said`

@@ -20,18 +20,34 @@ use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+#[path = "server/bin_leftovers.rs"]
+mod bin_leftovers;
 #[path = "server/checkpoint_notes.rs"]
 mod checkpoint_notes;
 #[path = "server/memories.rs"]
 mod memories;
+#[path = "server/one_download.rs"]
+mod one_download;
+#[path = "server/queue_kept.rs"]
+mod queue_kept;
+#[path = "server/runpod_config.rs"]
+mod runpod_config;
 #[path = "server/runpod_limits.rs"]
 mod runpod_limits;
 #[path = "server/save_lora.rs"]
 mod save_lora;
+#[path = "server/searx_status.rs"]
+mod searx_status;
+#[path = "server/settings_merge.rs"]
+mod settings_merge;
+#[path = "server/tool_rounds.rs"]
+mod tool_rounds;
 #[path = "server/training_outlook.rs"]
 mod training_outlook;
 #[path = "server/training_samples.rs"]
 mod training_samples;
+#[path = "server/turn_start.rs"]
+mod turn_start;
 
 use memories::without_memories;
 

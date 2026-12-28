@@ -404,7 +404,10 @@ export const postMemoryDiscard = (id: string) =>
 export const getSettings = async (): Promise<Partial<Settings>> =>
   (await request('/store/settings')).json()
 
-export const putSettings = (settings: Settings) => write('/store/settings', 'PUT', settings)
+/** Saves the settings a page changed, each with its whole new value. The server keeps the others
+ * as it has them, so a page doesn't put back what another page changed since it read them. */
+export const patchSettings = (changed: Partial<Settings>) =>
+  write('/store/settings', 'PATCH', changed)
 
 /** How much Nektar keeps on disk, and each chat: the folders as the server last measured them,
  * unless `again` asks it to measure them now. */

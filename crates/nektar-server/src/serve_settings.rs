@@ -64,13 +64,15 @@
 //! The remote API's key isn't in the file, which is easily shared, but in `remote-api-key`
 //! beside it, which only its owner can read; RunPod's is in `runpod-api-key`, the same way.
 //!
-//! Saving rewrites only the one table, so the file's other tables and comments stay.
+//! Saving rewrites only the one table, so the file's other tables and comments stay, and makes
+//! one change at a time, so that two made at once are both kept (`saving.rs`).
 //!
 //! The llama-server and Kokoro commands, and the extra arguments that could have a runner start
 //! programs or write somewhere, are set in the file alone: what the page saves leaves them as they are
 //! (`config_only.rs`).
 
 mod runpod_limits;
+mod saving;
 
 use std::fs;
 use std::io;
@@ -1482,6 +1484,8 @@ fn write_table(
     values: Vec<(&str, Option<Item>)>,
 ) -> Result<(), String> {
     let shown = path.display();
+    // the file is read and replaced with no other change between the two
+    let _turn = saving::turn();
     let mut doc = read_document(path)?.unwrap_or_default();
     let table = doc
         .entry(name)
@@ -1502,13 +1506,7 @@ fn write_table(
             .cmp(&rank(b).unwrap_or(keys.len()))
     });
 
-    let folder = path.parent().unwrap_or(Path::new("."));
-    fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    // a new file in place of the old, so a crash can't leave half of one
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(".new");
-    fs::write(&temporary, doc.to_string()).map_err(|e| format!("{shown}: {e}"))?;
-    fs::rename(&temporary, path).map_err(|e| format!("{shown}: {e}"))
+    saving::replace(path, &doc.to_string())
 }
 
 fn read_document(path: &Path) -> Result<Option<DocumentMut>, String> {

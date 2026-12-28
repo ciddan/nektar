@@ -3,6 +3,11 @@
 //! A chat deleted from the list goes to the bin, where it keeps everything; deleted for good,
 //! from the bin or once it has been there the days Settings give (`binDays`), it goes with its
 //! files, and the scratch folder, repositories and packages its code had are forgotten.
+//!
+//! The chat goes from the store first and its folders after: a store that fails then leaves a
+//! chat with all it had, not one without its folders. A server that stops between the two
+//! leaves the folders, so each sweep also looks for those of chats that are gone
+//! ([`forget_left_behind`]).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -76,7 +81,33 @@ pub async fn sweep(app: &Arc<App>) {
     }
 }
 
-/// Sweeps the bin now and then, as long as the server runs.
+/// Forgets the folders of chats the store has no more: those a server that stopped left, after
+/// it had deleted a chat for good and before it had removed what the chat's code had.
+pub async fn forget_left_behind(app: &Arc<App>) {
+    let stores = app.clone();
+    // The folders are listed before the store is asked: a chat is saved before it has any, so
+    // one that begins meanwhile isn't taken for one that is gone.
+    let listed = tokio::task::spawn_blocking(move || {
+        let mut chats = stores.repos.conversations();
+        chats.extend(stores.packages.conversations());
+        chats.extend(stores.scratch.conversations());
+        chats.sort_unstable();
+        chats.dedup();
+        chats
+    });
+    let Ok(chats) = listed.await else {
+        return;
+    };
+    if chats.is_empty() {
+        return;
+    }
+    match app.store.run(move |store| store.gone_chats(chats)).await {
+        Ok(gone) => forget(app, gone).await,
+        Err(error) => tracing::warn!("the folders of chats that are gone: {error}"),
+    }
+}
+
+/// Sweeps the bin at launch and now and then, as long as the server runs.
 pub fn watch(app: &Arc<App>) {
     let app = app.clone();
     tokio::spawn(async move {
@@ -84,6 +115,7 @@ pub fn watch(app: &Arc<App>) {
         loop {
             every.tick().await;
             sweep(&app).await;
+            forget_left_behind(&app).await;
         }
     });
 }

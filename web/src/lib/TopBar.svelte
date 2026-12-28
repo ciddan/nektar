@@ -2,13 +2,13 @@
   import { answeringHere, chat, type Phase } from './chat.svelte'
   import { clock, writingSeconds } from './turn-clock.svelte'
   import ChatSheet from './ChatSheet.svelte'
-  import { clickElsewhere } from './click-elsewhere'
   import { modelName, modelRunner } from './engine.svelte'
   import { contextUse, followContext } from './context.svelte'
   import ContextMeter from './ContextMeter.svelte'
   import ContextRing from './ContextRing.svelte'
   import ConversationTitle from './ConversationTitle.svelte'
   import { store } from './convs.svelte'
+  import { dismissable } from './dismissable'
   import ExportMenu from './ExportMenu.svelte'
   import { filesRailShown, openChatFileCount, toggleFilesRail } from './files-rail.svelte'
   import FilesSheet from './FilesSheet.svelte'
@@ -194,7 +194,7 @@
           aria-label={'Model: ' + (settings.model ? modelName(settings.model) : 'Choose a model')}
           aria-expanded={menuOpen}
           title={modelTitle}
-          use:clickElsewhere={() => (menuOpen = false)}
+          use:dismissable={{ open: menuOpen, close: () => (menuOpen = false) }}
           onclick={() => (menuOpen = !menuOpen)}
         >
           <Icon name="chip" size="sm" /><span

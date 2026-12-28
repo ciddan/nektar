@@ -3,9 +3,11 @@
   // message box. A new chat shows the model and prompt pickers in the thread's place.
   import AssistantMessage from '../lib/AssistantMessage.svelte'
   import { answeringHere, chat, joinTurn, stop } from '../lib/chat.svelte'
-  import { clickElsewhere } from '../lib/click-elsewhere'
+  import { NEAR_END, type Reader } from '../lib/chat-catch-up'
+  import { arrival, catchUpOpenChat } from '../lib/chat-catch-up.svelte'
   import Composer from '../lib/Composer.svelte'
   import { siblingsByParent, store, type Msg } from '../lib/convs.svelte'
+  import { dismissable } from '../lib/dismissable'
   import { modelName } from '../lib/engine.svelte'
   import FindBar from '../lib/FindBar.svelte'
   import ForkDialog from '../lib/ForkDialog.svelte'
@@ -169,6 +171,13 @@
         void tick().then(() => thread.toEnd())
         return
       }
+      // caught up from the server while the reader is elsewhere in the thread: it is drawn at
+      // the end, and what they read stays in place
+      if (arrival.still) {
+        seen.asked = asked?.id
+        thread.letGo()
+        return
+      }
       if (!asked || asked.id === seen.asked) return
       if (reply?.role !== 'assistant' || reply.parent !== asked.id) return
       seen.asked = asked.id
@@ -210,15 +219,26 @@
     thread.toEnd()
   }
 
+  // The page back in front: what another page added to the open chat meanwhile is shown, so that
+  // the next question follows the chat's real end (chat-catch-up.svelte.ts).
+  const reader = (): Reader => ({ editing: editing !== null, atEnd, fromEnd: thread.fromEnd })
+  const catchUpOnReturn = () => void catchUpOpenChat(reader)
+
   /** Escape stops the reply, unless it closes something: a picture shown large, a menu, the
-   * title being edited. Each of those marks its Escape as handled. */
+   * title being edited. Each of those marks its Escape as handled, a menu through
+   * dismissable.ts. */
   function stopOnEscape(e: KeyboardEvent) {
     if (e.key !== 'Escape' || e.defaultPrevented) return
     if (answeringHere()) stop()
   }
 </script>
 
-<svelte:window onkeydown={stopOnEscape} />
+<svelte:window onkeydown={stopOnEscape} onfocus={catchUpOnReturn} />
+<svelte:document
+  onvisibilitychange={() => {
+    if (!document.hidden) catchUpOnReturn()
+  }}
+/>
 
 <!-- what follows the newest message, shown with it when it is drawn -->
 {#snippet following()}
@@ -241,7 +261,7 @@
         <div class="picker">
           <button
             class="picker__btn"
-            use:clickElsewhere={() => (pickerOpen = false)}
+            use:dismissable={{ open: pickerOpen, close: () => (pickerOpen = false) }}
             onclick={() => (pickerOpen = !pickerOpen)}
           >
             <Icon name="chip" /><span>{settings.model ? modelName(settings.model) : 'Choose a model'}</span><Icon
@@ -296,7 +316,7 @@
 
 <Composer onneedmodel={() => (pickerOpen = true)}>
   {#snippet above()}
-    {#if messages.length && (thread.fromEnd > 160 || !atEnd)}
+    {#if messages.length && (thread.fromEnd > NEAR_END || !atEnd)}
       {@const writing = answeringHere()}
       <button
         class="jumpdown"

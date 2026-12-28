@@ -2,7 +2,7 @@
   // The top bar's menu for how replies show their work, in every chat: in one panel above the
   // answer, or between the text (settings.workView). On a phone it is in the chat's settings
   // sheet (ChatSheet.svelte).
-  import { clickElsewhere } from './click-elsewhere'
+  import { dismissable } from './dismissable'
   import Icon from './Icon.svelte'
   import { settings, WORK_VIEWS } from './settings.svelte'
 
@@ -15,7 +15,7 @@
     title="How replies show their work"
     aria-haspopup="menu"
     aria-expanded={open}
-    use:clickElsewhere={() => (open = false)}
+    use:dismissable={{ open, close: () => (open = false) }}
     onclick={() => (open = !open)}
   >
     <Icon name="layers" />

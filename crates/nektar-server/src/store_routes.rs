@@ -117,7 +117,10 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         .route("/proposals/{id}/approve", post(approve_proposal))
         .route("/proposals/{id}/reject", post(reject_proposal))
         .merge(crate::memory_routes::router())
-        .route("/settings", get(settings).put(save_settings))
+        .route(
+            "/settings",
+            get(settings).put(save_settings).patch(merge_settings),
+        )
         .route("/disk-use", get(disk_use))
         .layer(middleware::from_fn_with_state(
             InOrder::default(),
@@ -1212,4 +1215,9 @@ async fn settings(State(app): State<Arc<App>>) -> Response {
 
 async fn save_settings(State(app): State<Arc<App>>, request: Request) -> Response {
     write(&app, request, Store::save_settings).await
+}
+
+/// The settings a page changed, each with its whole new value; the others stay as they are stored.
+async fn merge_settings(State(app): State<Arc<App>>, request: Request) -> Response {
+    write(&app, request, Store::merge_settings).await
 }

@@ -14,6 +14,7 @@ mod apps;
 mod catalog;
 mod chat;
 mod chat_bin;
+mod chat_folders;
 mod comfy;
 mod commands;
 mod config_only;

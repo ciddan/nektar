@@ -1,0 +1,194 @@
+//! Waiting for a job ComfyUI runs: it is asked where the job is until the job has ended, and a
+//! question it leaves unanswered now and then is asked again.
+
+use std::time::{Duration, Instant};
+
+use serde_json::{Map, Value};
+
+use super::client::{Comfy, JobState, Made};
+
+/// How many questions in a row ComfyUI may leave unanswered before the job is given up. One
+/// that timed out, or met a broken connection, says nothing of a job that takes minutes.
+const MISSES: u32 = 5;
+
+impl Comfy {
+    /// Waits for job `id` to end, telling `progress` where it is as that changes, for at most
+    /// `limit`. Answers its pictures, or why it made none. `graph` is the workflow it runs, for
+    /// the node marked `@output` (`chosen`, in client.rs). A job given up, for its time or for
+    /// ComfyUI's silence, is stopped first, so that it doesn't keep the GPU for no one.
+    pub async fn wait(
+        &self,
+        base: &str,
+        id: &str,
+        graph: &Map<String, Value>,
+        limit: Duration,
+        mut progress: impl FnMut(&JobState),
+    ) -> Result<Vec<Made>, String> {
+        let start = Instant::now();
+        let mut last = None;
+        let mut missed = 0;
+        loop {
+            match self.state(base, id).await {
+                Ok(JobState::Done) => {
+                    let span = tracing::info_span!("collect pictures");
+                    let pictures = self.pictures(base, id, graph);
+                    return tracing::Instrument::instrument(pictures, span).await;
+                }
+                Ok(state) => {
+                    missed = 0;
+                    if last.as_ref() != Some(&state) {
+                        progress(&state);
+                        last = Some(state);
+                    }
+                }
+                Err(why) => {
+                    missed += 1;
+                    if missed >= MISSES {
+                        self.cancel(base, id).await;
+                        return Err(why);
+                    }
+                    tracing::warn!("where ComfyUI's job {id} is, to be asked again: {why}");
+                }
+            }
+            if start.elapsed() > limit {
+                self.cancel(base, id).await;
+                return Err(format!(
+                    "The picture took longer than {} minutes and was stopped.",
+                    limit.as_secs() / 60
+                ));
+            }
+            tokio::time::sleep(self.poll).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+
+    use axum::extract::State;
+    use axum::http::StatusCode;
+    use axum::routing::{get, post};
+    use parking_lot::Mutex;
+    use serde_json::json;
+
+    use super::*;
+
+    /// A stand-in ComfyUI that runs job-1: it leaves questions about the job unanswered when
+    /// told to, and stops the job when asked.
+    #[derive(Default)]
+    struct Fake {
+        /// whether each of the next questions about the job gets an answer, in turn
+        answers: VecDeque<bool>,
+        /// after those, the job has ended, with a picture
+        done: bool,
+        /// what it was told to stop
+        stopped: Vec<Value>,
+    }
+
+    type Shared = Arc<Mutex<Fake>>;
+
+    async fn history(State(fake): State<Shared>) -> Result<axum::Json<Value>, StatusCode> {
+        let mut fake = fake.lock();
+        let running = match fake.answers.pop_front() {
+            Some(false) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
+            Some(true) => true,
+            None => !fake.done,
+        };
+        Ok(axum::Json(if running {
+            json!({})
+        } else {
+            let image = json!({"filename": "fox.png", "subfolder": "", "type": "output"});
+            json!({"job-1": {"status": {"status_str": "success"},
+                             "outputs": {"9": {"images": [image]}}}})
+        }))
+    }
+
+    async fn queue(State(fake): State<Shared>) -> axum::Json<Value> {
+        let running = if fake.lock().stopped.is_empty() {
+            json!([[1, "job-1", {}, {}, []]])
+        } else {
+            json!([])
+        };
+        axum::Json(json!({"queue_running": running, "queue_pending": []}))
+    }
+
+    /// Starts the stand-in; answers it, a ComfyUI client that asks it often, and its address.
+    async fn start(fake: Fake) -> (Shared, Comfy, String) {
+        let fake = Arc::new(Mutex::new(fake));
+        let app = axum::Router::new()
+            .route("/history/{id}", get(history))
+            .route("/queue", get(queue))
+            .route("/view", get(|| async { "a fox" }))
+            .route(
+                "/interrupt",
+                post(|State(fake): State<Shared>, body: String| async move {
+                    let told = serde_json::from_str(&body).unwrap();
+                    fake.lock().stopped.push(told);
+                }),
+            )
+            .with_state(fake.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let mut comfy = Comfy::default();
+        comfy.poll = Duration::from_millis(5);
+        (fake, comfy, url)
+    }
+
+    /// As many questions unanswered as ComfyUI may leave in a row, or `more` than that.
+    fn unanswered(more: usize) -> Vec<bool> {
+        vec![false; MISSES as usize - 1 + more]
+    }
+
+    #[tokio::test]
+    async fn questions_comfyui_leaves_unanswered_are_asked_again_and_the_picture_still_comes() {
+        // twice as many as it may leave in a row, with one answered between them
+        let answers = [unanswered(0), vec![true], unanswered(0)].concat();
+        let (fake, comfy, url) = start(Fake {
+            answers: answers.into(),
+            done: true,
+            ..Fake::default()
+        })
+        .await;
+        let mut seen = Vec::new();
+        let made = comfy
+            .wait(
+                &url,
+                "job-1",
+                &Map::new(),
+                Duration::from_secs(5),
+                |state| {
+                    seen.push(state.clone());
+                },
+            )
+            .await;
+        assert_eq!(
+            made,
+            Ok(vec![Made {
+                filename: "fox.png".into(),
+                bytes: b"a fox".to_vec()
+            }])
+        );
+        assert_eq!(seen, [JobState::Running]);
+        assert!(fake.lock().stopped.is_empty(), "nothing was stopped");
+    }
+
+    #[tokio::test]
+    async fn a_job_given_up_because_comfyui_stopped_answering_is_stopped_first() {
+        // one question more than it may leave unanswered; after that ComfyUI answers again, and
+        // still runs the job
+        let (fake, comfy, url) = start(Fake {
+            answers: unanswered(1).into(),
+            ..Fake::default()
+        })
+        .await;
+        let why = comfy
+            .wait(&url, "job-1", &Map::new(), Duration::from_secs(5), |_| {})
+            .await
+            .unwrap_err();
+        assert!(why.starts_with("ComfyUI didn't answer"), "{why}");
+        assert_eq!(fake.lock().stopped, [json!({"prompt_id": "job-1"})]);
+    }
+}

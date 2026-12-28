@@ -902,18 +902,21 @@ impl WebSearch {
         Ok((data, unresponsive))
     }
 
-    /// SearXNG's answer to a search, as JSON.
+    /// SearXNG's answer to a search, as JSON; or the status it answered with in place of one.
     async fn searx_json(&self, url: Url) -> Result<Value, WebError> {
-        self.client
-            .get(url)
-            .timeout(Duration::from_secs(15))
-            .send_traced()
-            .await
-            .map_err(WebError::failed)?
-            .bytes()
-            .await
-            .map_err(WebError::failed)
-            .and_then(|body| serde_json::from_slice(&body).map_err(WebError::failed))
+        let request = self.client.get(url).timeout(Duration::from_secs(15));
+        let response = request.send_traced().await.map_err(WebError::failed)?;
+        let status = response.status();
+        if !status.is_success() {
+            let why = if status == StatusCode::TOO_MANY_REQUESTS {
+                ": it or one of its search engines limits how often it is asked"
+            } else {
+                ""
+            };
+            return Err(WebError::Failed(format!("SearXNG answered {status}{why}")));
+        }
+        let body = response.bytes().await.map_err(WebError::failed)?;
+        serde_json::from_slice(&body).map_err(WebError::failed)
     }
 
     /// What the same search found, less than CACHE_FOR ago.

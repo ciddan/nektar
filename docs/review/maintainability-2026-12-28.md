@@ -66,21 +66,24 @@ have no shared shape.
 
 Thirteen defects found on the way. Each is small, and each is described under the finding named.
 
-| # | What happens | Finding |
-|---|---|---|
-| 1 | Escape with a menu open stops the streaming reply; five menus don't mark it handled | U1 |
-| 2 | A queued message is deleted on any failure to send it, including a transient database error | C5 |
-| 3 | Settings are written back whole from a copy loaded once, so a page left open reverts a limit changed on another device | P1 |
-| 4 | A page left open on a chat goes stale, and sending from it silently forks the chat | P3 |
-| 5 | The guard against a model repeating a spent tool matches English text that five tools don't use | C3 |
-| 6 | A new tool not added to a list of 21 names is counted as a web-search round | C1 |
-| 7 | One failed poll during a picture ends the wait without cancelling: the turn fails and ComfyUI keeps the GPU | E10 |
-| 8 | Starting a turn is several separate writes; a failure between them leaves a question with no reply | C4 |
-| 9 | A typo anywhere in the config file silently puts the RunPod watcher on default limits, with a pod live | E2 |
-| 10 | The FLM and Hugging Face downloads each check the other's slot only before an await, so two can start | E7 |
-| 11 | The bin's sweep deletes database rows first and folders after; a stop in between orphans them | E8 |
-| 12 | Saves of the config file aren't locked and share one temporary name, so two at once lose one | E2 |
-| 13 | SearXNG's HTTP status is never checked, so a 429 surfaces as a JSON parse error | E3 |
+All thirteen are fixed on the branch `review-fixes` (28 December), each with a test that fails
+without the fix. The finding's section says what was done, and what of the finding still stands.
+
+| # | What happens | Finding | Status |
+|---|---|---|---|
+| 1 | Escape with a menu open stops the streaming reply; five menus don't mark it handled | U1 | Fixed |
+| 2 | A queued message is deleted on any failure to send it, including a transient database error | C5 | Fixed |
+| 3 | Settings are written back whole from a copy loaded once, so a page left open reverts a limit changed on another device | P1 | Fixed |
+| 4 | A page left open on a chat goes stale, and sending from it silently forks the chat | P3 | Fixed |
+| 5 | The guard against a model repeating a spent tool matches English text that five tools don't use | C3 | Fixed |
+| 6 | A new tool not added to a list of 21 names is counted as a web-search round | C1 | Fixed |
+| 7 | One failed poll during a picture ends the wait without cancelling: the turn fails and ComfyUI keeps the GPU | E10 | Fixed |
+| 8 | Starting a turn is several separate writes; a failure between them leaves a question with no reply | C4 | Fixed |
+| 9 | A typo anywhere in the config file silently puts the RunPod watcher on default limits, with a pod live | E2 | Fixed |
+| 10 | The FLM and Hugging Face downloads each check the other's slot only before an await, so two can start | E7 | Fixed |
+| 11 | The bin's sweep deletes database rows first and folders after; a stop in between orphans them | E8 | Fixed |
+| 12 | Saves of the config file aren't locked and share one temporary name, so two at once lose one | E2 | Fixed |
+| 13 | SearXNG's HTTP status is never checked, so a 429 surfaces as a JSON parse error | E3 | Fixed |
 
 ### All findings
 
@@ -189,6 +192,11 @@ text, its rounds and `call(cx, args) -> Outcome`; arguments typed with serde; on
 stopping and for the step's bookkeeping. `src/turns/tools/memories.rs` already has this shape
 (`Remembering::of`, `system`, `tools`, `rounds`, and `memory_call`).
 
+**Fixed on `review-fixes`.** Only the defect: `searching_tool` names web search's two tools,
+`search` and `open`, and no longer lists every other. `propose_document` was missing from the list,
+so a round that proposed a document used up a search. A name no tool has is now refused, where with
+web search on it was run as a search (`tests/server/tool_rounds.rs`). The finding itself stands.
+
 ### C2. Steps and the reply body are typed on write, read back by string key
 
 Brittleness · high · M, one kind at a time · confirmed · re-read (the derive, `FROM_OUTSIDE`, the
@@ -239,6 +247,12 @@ off for the rest.
 
 **Change.** A tool answers a typed outcome: its text, and whether the call was past its limit.
 
+**Fixed on `review-fixes`.** A tool that refuses a call for its limit says so on the reply
+(`Reply::past_limit`, `src/turns/reply.rs`), in each of the twelve places one does, and the loop
+counts by that (`src/turns/run.rs`). `past_limit` and its wording are gone from `last_round.rs`
+(`tests/server/tool_rounds.rs`). Still standing: `last_round::set` adds and takes back its notice
+by the text's suffix, and a tool answers a string, not a typed outcome (C1).
+
 ### C4. Starting a turn in the store is several separate writes
 
 Brittleness · medium · S · the mechanism confirmed and re-read; how often it bites is suspected
@@ -258,6 +272,11 @@ leaves a question without a reply, or a "running" reply that nobody writes.
 **Change.** One immediate transaction, with the `write_message(tx, …)` that exists; read what the
 turn needs before committing.
 
+**Fixed on `review-fixes`.** `start_turn`, `start_again` and `start_continue` each run in one
+immediate transaction (`src/store/conversations.rs`, `tests/server/turn_start.rs`). Still standing:
+`stored_for` in `src/turns/mod.rs` saves and then calls `stored_from`; if that fails, a reply stays
+saved as being written.
+
 ### C5. A queued message is deleted on any failure to send it
 
 Brittleness · medium · S · confirmed · re-read
@@ -271,6 +290,10 @@ passing `Error::Internal` (SQLite busy, the disk) deletes text the user typed.
 
 **Change.** Keep the store's `Error`. Drop the message on `Invalid` and `Missing`; hold it on
 `Internal`.
+
+**Fixed on `review-fixes`.** `start_next` drops a message only on `Invalid` and `Missing`. On
+`Internal` or `Conflict` it keeps the message, holds its queue for the user to resume, and tries no
+other while the store fails (`src/turns/queue.rs`, `tests/server/queue_kept.rs`).
 
 ### C6. Page settings are read by string key in about twelve places, each with its own clamp
 
@@ -560,6 +583,15 @@ confirmed · re-read (the fallback, `write_table`)
 writes the struct, `Default`, both readers, the writer and the check. Have `runpod::settings`
 answer its error, and the watcher keep the last good settings. A mutex round `write_table`.
 
+**Fixed on `review-fixes`.** Only the two defects. The RunPod watcher goes by the settings it last
+read well while the file can't be read, and leaves the pod as it is when it never could read them
+(`src/runpod/watch/kept.rs`, `tests/server/runpod_config.rs`). `write_table` takes one lock from
+its read to its rename, and writes through a file with a name of its own
+(`src/serve_settings/saving.rs`). Still standing: six other readers of `runpod::settings()` take
+the defaults silently (`src/runpod/tell.rs`, `src/runpod/tell/checkpoint.rs`,
+`src/training/comfy.rs`, `src/training/mod.rs`, `src/runpod/mod.rs`); `write_key` has the fixed
+`.new` name and no lock; and the finding itself.
+
 ### E3. Web search fails silently, or with a parser's message, at the provider's edge
 
 Brittleness · high · S–M, piecemeal · a sub-reviewer's reading; `searx_json` re-read
@@ -576,6 +608,10 @@ Brittleness · high · S–M, piecemeal · a sub-reviewer's reading; `searx_json
 **Change.** Treat "200, no rows, and no marker of no results that is recognised" as a failure.
 Check the status. Fall through to DuckDuckGo when a search fails. Report the engines that didn't
 answer whenever the results are empty.
+
+**Fixed on `review-fixes`.** Only the status: `searx_json` reports a status that isn't a success as
+what it is, and says of a 429 that SearXNG or one of its engines limits how often it is asked
+(`src/web/mod.rs`, `tests/server/searx_status.rs`). The rest of the finding stands.
 
 ### E4. The stand-ins accept nearly anything and exist in copies; the harness is copied too
 
@@ -692,6 +728,11 @@ same methods on their slot:
 **Change.** One `Downloads` slot holding the job, `removing` and `closing`, with a typed
 `Snapshot` enum on the watch channel.
 
+**Fixed on `review-fixes`.** Only the gap: both kinds take one turn (`Pulls::turn`) to see that no
+download runs and to become the one that does (`src/pulls.rs`, `src/hf/pull.rs`,
+`tests/server/one_download.rs`). Still standing: the removal slot is FLM's alone, and there is no
+one `Downloads` slot.
+
 ### E8. Three per-conversation folder stores hand-roll one lifecycle, and nothing collects orphans
 
 Factoring and brittleness · medium · M, piecemeal · a sub-reviewer's reading; the id check,
@@ -710,6 +751,12 @@ re-read again
 
 **Change.** One `ConversationFolders` type (folder, staging, replace, forget, and
 `clean_up(known_ids)`), held by each store and listed once on `App`.
+
+**Fixed on `review-fixes`.** Only the orphans: after each sweep, at launch and hourly,
+`forget_left_behind` removes the folders of chats the store has no more (`src/chat_bin.rs`,
+`src/chat_folders.rs`, `tests/server/bin_leftovers.rs`). The rows still go first, as folders first
+would cost a chat that can still be restored its files. The three stores still hand-roll one
+lifecycle.
 
 ### E9. Guards copied and drifted
 
@@ -755,6 +802,11 @@ Duplication and brittleness · medium · M, piecemeal; the fix to `wait` is S ·
 **Change.** A small `http` module beside `send_traced`, with `describe`, `read_capped` and
 `get_json::<T>() -> Result<T, Failed{status, why}>`. Have `Comfy::wait` tolerate a few misses in
 a row, and cancel when it gives up. Move `gpu.rs`'s calls to ComfyUI into `Comfy`.
+
+**Fixed on `review-fixes`.** Only the wait: `Comfy::wait`, now in `src/comfy/wait.rs`, asks again
+after a poll that fails, five in a row at most, and stops the job on ComfyUI before it gives up.
+Still standing: `cancel` returns silently at its first unanswered request, `pictures()` isn't asked
+again, and the rest of the finding.
 
 ### E11. Running a child under a time and size limit is written per module
 
@@ -896,6 +948,14 @@ that has been open since morning, and the desktop's old copy silently puts the l
 - M: move what belongs to one device (`recentChats`, `openProjects`, the fold flags,
   `monitorTab`) out of the shared value.
 
+**Fixed on `review-fixes`.** `PATCH /store/settings` sets the keys it is sent and leaves the rest,
+in one transaction (`src/store/mod.rs`, `tests/server/settings_merge.rs`). The page sends only what
+it changed, keeps a change unsent until a write that held it succeeds, and reads the settings again
+when its window gets focus (`lib/settings-sync.ts`, `lib/settings-sync.svelte.ts`,
+`e2e/settings-sync.spec.ts`). Still standing: the per-device state kept in the shared settings
+(`recentChats`, `openProjects`, the fold flags), which now also follows from one device to the next
+on focus; and skills and prompts are still written whole.
+
 ### P2. Every limit lives in about six places across two languages, joined by a string key
 
 Duplication and brittleness · high · M, by group · confirmed
@@ -937,6 +997,13 @@ without saying so.
 **Change.** On focus or on becoming visible, when idle and with nothing queued for the chat,
 call `catchUp(conv)` and `joinTurn(conv)`, which exist (`lib/chat.svelte.ts:536-574`). The server
 could also refuse a "send" whose parent isn't the leaf.
+
+**Fixed on `review-fixes`.** When the window gets focus or the page is shown again, a page that is
+idle in the open chat reads it again, adds what it lacks and follows a reply being written there; a
+draft, a question being changed and the reader's place stay (`lib/chat-catch-up.ts`,
+`lib/chat-catch-up.svelte.ts`, `e2e/stale-chat.spec.ts`). Still standing: a message sent in the
+moment between the focus and the read's answer takes the old parent; and the catch-up only adds, so
+an edit, a delete or a branch switch made elsewhere isn't shown.
 
 ### P4. Three reconnection loops for event streams; only the turn's survives a silent connection
 
@@ -1201,6 +1268,12 @@ Brittleness · high · S–M, piecemeal · confirmed by reading, and re-read; no
 `preventDefault`, and optionally giving focus back), and a small `Popover.svelte` for the trio of
 `.popwrap`, `.pop` and `open`. The five menus first, then `Sheet` and `SettingsDrawer`. One
 browser test: "Escape with a menu open doesn't stop the reply".
+
+**Fixed on `review-fixes`.** `lib/dismissable.ts` closes a menu on a click elsewhere or on Escape,
+and takes the key only while the menu is open. The five menus use it, and
+`lib/DeleteMessage.svelte` marks its Escape as handled (`e2e/escape.spec.ts`). Still standing:
+there is no `Popover.svelte`, focus isn't given back to the button, and `Sheet` and
+`SettingsDrawer` are as they were.
 
 ### U2. The settings "limit" number field is hand-written about 25 times
 

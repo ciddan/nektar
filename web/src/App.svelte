@@ -17,6 +17,7 @@
   import QuickOpen from './lib/QuickOpen.svelte'
   import { closePreview, preview } from './lib/preview.svelte'
   import { followAddress, route, showChatInAddress, startNewChat } from './lib/router.svelte'
+  import { reloadSettings } from './lib/settings-sync.svelte'
   import { flushWrites, saveErrors, sendWritesLeaving } from './lib/store-writes.svelte'
   import Sidebar from './lib/Sidebar.svelte'
   import { mascotAct } from './lib/mascot/mascot'
@@ -101,6 +102,8 @@
 
 <svelte:window
   onfocus={() => {
+    // another page, or the phone, may have changed any of these meanwhile
+    void reloadSettings()
     void refreshConversations()
     void loadProjects()
     void loadBin()

@@ -30,7 +30,7 @@ import {
   restoreConversation,
 } from './store-api'
 import type { Reasoning, Role, RoundEnd, Step } from './server-types'
-import { afterWrites, queueWrite } from './store-writes.svelte'
+import { afterWrites, hasWrites, queueWrite } from './store-writes.svelte'
 
 export interface Stats {
   /** prompt tokens, from FLM's usage */
@@ -402,6 +402,9 @@ const queueKey = (id: string) => 'conversation:' + id
 
 /** Settles once the changes made to conversation `id` so far are saved, or given up on. */
 export const whenSaved = (id: string) => afterWrites(queueKey(id))
+
+/** Whether changes made here to conversation `id` are still on their way to the server. */
+export const unsaved = (id: string) => hasWrites(queueKey(id))
 
 /** Saves a change to `conv` with `write`; the sidebar shows the change until the list does. */
 function save(conv: Conv, write: () => Promise<void>) {

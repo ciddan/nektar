@@ -6,8 +6,8 @@
 use serde_json::{Value, json};
 
 /// How many rounds in a row may do nothing, as no call in them can be read (unread.rs) or each is
-/// past its tool's limit, before the model is asked to answer. Told only that the limit was
-/// reached, Gemma 4 made the call over 30 times more, thinking anew each time.
+/// past its tool's limit (`Reply::past_limit`), before the model is asked to answer. Told only
+/// that the limit was reached, Gemma 4 made the call over 30 times more, thinking anew each time.
 const MOST_IDLE_ROUNDS: usize = 3;
 
 /// What the last tool result of an answer ends with.
@@ -29,15 +29,6 @@ pub(super) fn is_last(round: usize, most: usize, idle: usize) -> bool {
 /// thinking.
 pub(super) fn reserve(left: u64, reserve: u64) -> u64 {
     reserve.max(left.saturating_sub(MOST_THOUGHT))
-}
-
-/// What the result of a call past its tool's limit has after the tool's name.
-const PAST_LIMIT: &str = " limit reached for this answer";
-
-/// Whether a call's `result` says it did nothing, being past its tool's limit.
-pub(super) fn past_limit(result: &str) -> bool {
-    let before = result.split_once(PAST_LIMIT).map(|(before, _)| before);
-    before.is_some_and(|tool| tool.chars().all(char::is_alphabetic))
 }
 
 /// Readies the request for a round, whose own messages begin at `start`: in the `last` the model
@@ -79,7 +70,7 @@ pub(super) fn set(body: &mut Value, start: usize, last: bool) {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{TOLD, is_last, past_limit, reserve, set};
+    use super::{TOLD, is_last, reserve, set};
 
     fn request() -> Value {
         json!({"tools": [{}], "tool_choice": "auto", "messages": [
@@ -89,18 +80,6 @@ mod tests {
             {"role": "tool", "content": "second"},
             {"role": "user", "content": "The pictures you made."},
         ]})
-    }
-
-    #[test]
-    fn a_call_past_its_tool_s_limit_is_known_by_its_result() {
-        assert!(past_limit(
-            "Search limit reached for this answer: answer now."
-        ));
-        // a page that says so was read
-        assert!(!past_limit(
-            "[1] A page\nSearch limit reached for this answer: answer now."
-        ));
-        assert!(!past_limit("Exit code 0."));
     }
 
     #[test]

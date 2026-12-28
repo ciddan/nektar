@@ -1,5 +1,5 @@
-//! ComfyUI as the server asks it: what its nodes take, a job queued, waited for and stopped,
-//! and the pictures it made; and LoraManager, in ComfyUI, for what its LoRAs are.
+//! ComfyUI as the server asks it: what its nodes take, a job queued, stopped, and waited for
+//! (wait.rs), and the pictures it made; and LoraManager, in ComfyUI, for what its LoRAs are.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -67,7 +67,7 @@ pub struct Comfy {
     /// LoraManager's LoRAs, by the address they came from, and when
     loras: Kept<Vec<LoraInfo>>,
     /// how often a job's state is asked
-    poll: Duration,
+    pub(super) poll: Duration,
 }
 
 impl Default for Comfy {
@@ -315,43 +315,8 @@ impl Comfy {
         Ok(None)
     }
 
-    /// Waits for job `id` to end, telling `progress` where it is as that changes, for at most
-    /// `limit`. Answers its pictures, or why it made none. `graph` is the workflow it runs, for
-    /// the node marked `@output` ([`chosen`]).
-    pub async fn wait(
-        &self,
-        base: &str,
-        id: &str,
-        graph: &Map<String, Value>,
-        limit: Duration,
-        mut progress: impl FnMut(&JobState),
-    ) -> Result<Vec<Made>, String> {
-        let start = Instant::now();
-        let mut last = None;
-        loop {
-            let state = self.state(base, id).await?;
-            if state == JobState::Done {
-                let span = tracing::info_span!("collect pictures");
-                let pictures = self.pictures(base, id, graph);
-                return tracing::Instrument::instrument(pictures, span).await;
-            }
-            if last.as_ref() != Some(&state) {
-                progress(&state);
-                last = Some(state);
-            }
-            if start.elapsed() > limit {
-                self.cancel(base, id).await;
-                return Err(format!(
-                    "The picture took longer than {} minutes and was stopped.",
-                    limit.as_secs() / 60
-                ));
-            }
-            tokio::time::sleep(self.poll).await;
-        }
-    }
-
     /// The pictures job `id` made, or why it made none.
-    async fn pictures(
+    pub(super) async fn pictures(
         &self,
         base: &str,
         id: &str,

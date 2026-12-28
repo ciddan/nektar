@@ -94,7 +94,8 @@ pub(super) async fn install_packages(
         Ok(_) if coding.installs >= INSTALLS => {
             step.state = State::Err;
             step.err = Some("Install limit reached for this answer.".to_owned());
-            "Install limit reached for this answer: go on with the packages you have.".to_owned()
+            let told = "Install limit reached for this answer: go on with the packages you have.";
+            reply.past_limit(told.to_owned())
         }
         Ok(rebuilt) => {
             coding.installs += 1;

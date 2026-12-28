@@ -234,10 +234,10 @@ async fn propose(
         ));
     }
     if proposing.made >= proposing.limits.proposals {
-        return Err(format!(
+        return Err(reply.past_limit(format!(
             "at most {} proposals an answer: answer now, and say what's left to propose.",
             proposing.limits.proposals
-        ));
+        )));
     }
     if step.topic.is_empty() {
         return Err("give the document's topic: what it is about, as a name.".to_owned());

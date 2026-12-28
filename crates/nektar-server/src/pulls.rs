@@ -157,6 +157,9 @@ struct State {
 #[derive(Default)]
 pub struct Pulls {
     state: Arc<Mutex<State>>,
+    /// held by a download, FLM's or Hugging Face's, from seeing that none runs until it is the
+    /// one that does
+    starting: Mutex<()>,
 }
 
 /// The slot a removal holds: no download starts until it is dropped.
@@ -174,12 +177,7 @@ impl Pulls {
     /// Starts downloading `tag`, and answers the first snapshot.
     pub async fn start(&self, app: &Arc<App>, tag: &str) -> Result<Value, ModelError> {
         self.check_free()?;
-        if app.hf_pulls.is_active() {
-            return Err(ModelError::new(
-                StatusCode::CONFLICT,
-                "A model download is already running.",
-            ));
-        }
+        hf_free(app)?;
         if let Some(error) = store_error(app) {
             return Err(ModelError::new(StatusCode::SERVICE_UNAVAILABLE, error));
         }
@@ -214,8 +212,11 @@ impl Pulls {
             tags.push(base.to_owned());
         }
 
+        // Checked again: another download may have started while the inventory was read. None
+        // starts between this look and the download's taking the slot.
+        let _turn = self.turn();
+        hf_free(app)?;
         let mut state = self.state.lock();
-        // Checked again: another download may have started while the inventory was read.
         check_free(&state)?;
         let (child, output) = spawn_pull(&app.library, tag).map_err(|e| {
             ModelError::new(
@@ -248,6 +249,12 @@ impl Pulls {
 
     fn check_free(&self) -> Result<(), ModelError> {
         check_free(&self.state.lock())
+    }
+
+    /// The turn to start a download, of either kind. Whoever has it sees whether one runs and
+    /// takes the slot before the next looks, so two started at once can't both find it free.
+    pub fn turn(&self) -> parking_lot::MutexGuard<'_, ()> {
+        self.starting.lock()
     }
 
     /// Takes the slot for a removal.
@@ -366,6 +373,17 @@ impl Pulls {
         job.publish();
         Some(result)
     }
+}
+
+/// Refuses while Hugging Face downloads a model: the two kinds of download share the one slot.
+fn hf_free(app: &App) -> Result<(), ModelError> {
+    if app.hf_pulls.is_active() {
+        return Err(ModelError::new(
+            StatusCode::CONFLICT,
+            "A model download is already running.",
+        ));
+    }
+    Ok(())
 }
 
 fn check_free(state: &State) -> Result<(), ModelError> {

@@ -3,8 +3,7 @@ import type { Order } from './chat-files'
 import { TILE_SIZES, type TileSize } from './masonry'
 import { reasoningFrom } from './reasoning'
 import type { Reasoning } from './server-types'
-import { getSettings, putSettings } from './store-api'
-import { queueWrite } from './store-writes.svelte'
+import { getSettings } from './store-api'
 
 /** How a reply's work is drawn: in one panel, or between the text. */
 export type WorkView = 'panel' | 'between'
@@ -283,10 +282,19 @@ const DEFAULTS: Settings = {
 
 export const settings: Settings = $state({ ...DEFAULTS })
 
-export async function loadSettings() {
-  // `reason`: the on/off setting from before there were levels
-  const { reason, ...stored }: Partial<Settings> & { reason?: unknown } = await getSettings()
-  Object.assign(settings, stored, {
+/**
+ * The settings as the page keeps them, from what the server has stored: each limit within its
+ * bounds, each choice one of those there are. A setting the server has nothing for is left out
+ * where the page takes it as it comes, and is the default where the page checks it.
+ * `reason` is the on/off setting from before there were levels.
+ */
+export function fromStored({
+  reason,
+  ...stored
+}: Partial<Settings> & { reason?: unknown }): Partial<Settings> {
+  const recentKept = within(stored.recentKept, RECENT_KEPT)
+  return {
+    ...stored,
     // from before there were levels: reasoning on was the model's default
     reasoning: reasoningFrom(stored.reasoning) ?? (reason === false ? 'none' : 'default'),
     theme: stored.theme === 'light' ? 'light' : 'dark',
@@ -343,37 +351,14 @@ export async function loadSettings() {
     memorySaves: within(stored.memorySaves, MEMORY_SAVES),
     memoryReads: within(stored.memoryReads, MEMORY_READS),
     binDays: within(stored.binDays, BIN_DAYS),
-    recentKept: within(stored.recentKept, RECENT_KEPT),
-  })
-  settings.recentChats = Array.isArray(stored.recentChats)
-    ? stored.recentChats
-        .filter((id): id is string => typeof id === 'string')
-        .slice(0, settings.recentKept)
-    : []
-  document.documentElement.dataset.theme = settings.theme
+    recentKept,
+    recentChats: Array.isArray(stored.recentChats)
+      ? stored.recentChats.filter((id): id is string => typeof id === 'string').slice(0, recentKept)
+      : [],
+  }
 }
 
-export function watchSettings() {
-  let previous = $state.snapshot(settings)
-  return $effect.root(() => {
-    $effect(() => {
-      const current = $state.snapshot(settings)
-      document.documentElement.dataset.theme = current.theme
-      // a list is a new one in each snapshot: compared by what it holds
-      const changed = (Object.keys(current) as (keyof Settings)[]).filter(
-        (key) => JSON.stringify(current[key]) !== JSON.stringify(previous[key]),
-      )
-      if (!changed.length) return
-      previous = current
-      const delay = changed.every((key) => key === 'temp' || key === 'maxTok') ? 250 : 0
-      queueWrite(
-        'settings',
-        { label: 'settings', run: () => putSettings(current) },
-        {
-          delay,
-          replace: true,
-        },
-      )
-    })
-  })
+export async function loadSettings() {
+  Object.assign(settings, fromStored(await getSettings()))
+  document.documentElement.dataset.theme = settings.theme
 }

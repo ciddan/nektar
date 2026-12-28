@@ -233,8 +233,13 @@ impl HfPulls {
             ));
         }
 
+        // Checked again: another download may have started while Hugging Face was asked. None
+        // starts between this look and the download's taking the slot.
+        let _turn = app.pulls.turn();
+        let flm_busy = is_active_snapshot(&app.pulls.snapshot());
         let mut state = self.state.lock();
-        if state.closing || state.job.as_ref().is_some_and(|job| job.phase.is_active()) {
+        let busy = state.closing || state.job.as_ref().is_some_and(|job| job.phase.is_active());
+        if busy || flm_busy {
             return Err(conflict("A model download is already running."));
         }
         let stop = Arc::new(AtomicBool::new(false));

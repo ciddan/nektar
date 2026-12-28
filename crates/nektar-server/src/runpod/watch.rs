@@ -18,9 +18,11 @@
 //! answers, and must have that one's base model downloaded within minutes ([`judge`]): RunPod's
 //! machines are now and then very slow. One that isn't ready is given up and another rented under
 //! the same approval, as many as Settings allows. How long each thing may take is set there too
-//! ([`RunPodLimits`]), and read anew at each step.
+//! ([`RunPodLimits`]), and read anew at each step; while the config file can't be read, it stays
+//! as it was last read (kept.rs).
 
 mod ending;
+mod kept;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -103,6 +105,7 @@ impl BaseModel {
 pub struct Pods {
     wake: Notify,
     seen: Mutex<Seen>,
+    kept: Mutex<kept::Kept>,
 }
 
 #[derive(Default, Clone)]
@@ -306,6 +309,9 @@ async fn tend(app: &Arc<App>) -> Result<bool, Error> {
     if live.is_empty() && !open {
         return Ok(false);
     }
+    let Some(settings) = app.pods.settings(&app.config) else {
+        return Ok(true);
+    };
     let step = Step {
         app,
         runpod: match runpod(app) {
@@ -315,7 +321,7 @@ async fn tend(app: &Arc<App>) -> Result<bool, Error> {
                 return Ok(true);
             }
         },
-        settings: super::settings(&app.config),
+        settings,
         now: app.clock.now_ms(),
     };
     let done = match (live.into_iter().next(), rental) {

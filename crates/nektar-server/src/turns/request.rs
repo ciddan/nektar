@@ -1174,7 +1174,7 @@ pub fn web_tools(
         json!({
             "type": "function",
             "function": {
-                "name": "search",
+                "name": SEARCH_TOOL,
                 "description": search,
                 "parameters": {
                     "type": "object",
@@ -1233,6 +1233,8 @@ fn engine_property(offered: Offered, engines: &SearchEngines) -> Option<Value> {
 }
 
 pub const MAP_TOOL: &str = "show_map";
+/// The tool that searches the web, or for pictures.
+pub const SEARCH_TOOL: &str = "search";
 /// The tool that reads a page.
 pub const OPEN_TOOL: &str = "open";
 

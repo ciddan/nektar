@@ -83,6 +83,7 @@ pub(super) async fn generate_image(
             "At most {} workflow {runs} an answer: answer now with what you made.",
             images.most
         );
+        let why = reply.past_limit(why);
         return Ok(failed(reply, at, step, why));
     }
     let background = images.background && !wait;

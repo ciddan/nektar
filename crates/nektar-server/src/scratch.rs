@@ -44,6 +44,11 @@ impl Scratch {
         copy_tree(&source, &target)
     }
 
+    /// The conversations that have a folder here.
+    pub fn conversations(&self) -> Vec<String> {
+        crate::chat_folders::chats_in(&self.root, |id| self.folder(id).is_some())
+    }
+
     /// Removes a conversation's folder, as the conversation goes.
     pub fn forget(&self, conversation: &str) {
         let Some(folder) = self.folder(conversation) else {

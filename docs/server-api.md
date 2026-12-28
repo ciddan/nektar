@@ -129,6 +129,11 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   from the skill (`filename*` in UTF-8, `filename` in ASCII). The layout, how file names are made safe in it, and what an import refuses (a 400
   that says why) are in [skills.md](skills.md#exporting-and-importing-a-skill). Exporting an
   unknown skill is a 404.
+- `GET /store/settings` answers the page's settings as one JSON object. `PATCH /store/settings`
+  with an object of the settings that changed, each with its whole new value (`null` is a
+  value, not a removal), sets those and leaves the rest as they are stored: it is what the
+  page sends, so that a page left open doesn't undo what another device has set since. `PUT
+  /store/settings` replaces them all. Both answer 204.
 - `GET /store/aliases` answers the message box's shortcuts as `{target: alias}`, each skill's
   by its id and each + menu item's by its own (`menu:web`, `menu:image`, `menu:document`), only
   those that have one. `PUT /store/aliases/{target}` with `{"alias": "us"}` sets one, in lower

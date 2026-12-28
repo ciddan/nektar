@@ -95,6 +95,9 @@ async function sendAll(key: string, queue: Queue) {
   finish(key, queue, again)
 }
 
+/** Whether a write for `key` waits or is being sent: one that failed waits until it is saved. */
+export const hasWrites = (key: string) => queues.has(key)
+
 /** Settles once the writes queued for `key` so far are done, or replaced by a newer change. */
 export function afterWrites(key: string): Promise<void> {
   return new Promise((resolve) => {

@@ -256,7 +256,8 @@ pub(super) async fn run_code(
 ) -> String {
     let limits = coding.sandboxed.limits;
     if coding.runs >= limits.runs {
-        return "Run limit reached for this answer: answer now with what you have.".to_owned();
+        let told = "Run limit reached for this answer: answer now with what you have.";
+        return reply.past_limit(told.to_owned());
     }
     coding.runs += 1;
     let args: Value = serde_json::from_str(if call.args.is_empty() {

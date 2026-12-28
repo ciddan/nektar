@@ -1166,6 +1166,8 @@ async fn answer_calls(
         let skipped = cut_short || answered.left_out > 0 || steer::waits(app, reply).await;
         let why = unread(next).filter(|_| !skipped);
         let ran = !skipped && why.is_none();
+        // the call did nothing, being past its tool's limit: only one answered alone is
+        let mut past = false;
         let results = if skipped {
             answered.left_out += 1;
             vec![steer::NOT_RUN.to_owned()]
@@ -1180,7 +1182,9 @@ async fn answer_calls(
             let (results, ended) = if opens > 0 {
                 traced_opens(tools, app, calls, reply, stop).await
             } else {
-                match traced_call(tools, app, call, reply, stop).await {
+                let result = traced_call(tools, app, call, reply, stop).await;
+                past = reply.was_past_limit();
+                match result {
                     Ok(result) => (vec![Some(result)], None),
                     Err(why) => (vec![None], Some(why)),
                 }
@@ -1196,7 +1200,6 @@ async fn answer_calls(
         };
         for result in results {
             let call = &live[next];
-            let past = last_round::past_limit(&result);
             let id = call_id(call, round, next);
             let answer =
                 json!({"role": "tool", "tool_call_id": id, "name": call.name, "content": result});

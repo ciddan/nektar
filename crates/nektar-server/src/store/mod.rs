@@ -299,25 +299,59 @@ impl Store {
         Ok(())
     }
 
+    /// Replaces the page's settings with `settings`, all of them.
     pub fn save_settings(&self, settings: Map<String, Value>) -> Result<()> {
-        let tokens = |settings| MemoryLimits::from_settings(settings).tokens;
-        let regiven = tokens(&settings) != tokens(&self.settings()?);
-        let db = self.connect()?;
-        if regiven {
+        self.change_settings(|_| settings)
+    }
+
+    /// Sets the settings named in `changed`, each to its whole new value, and leaves the others
+    /// as they are stored: what one page changed mustn't undo what another has since.
+    pub fn merge_settings(&self, changed: Map<String, Value>) -> Result<()> {
+        self.change_settings(|mut settings| {
+            settings.extend(changed);
+            settings
+        })
+    }
+
+    /// Stores what `change` makes of the page's settings as they are stored now, with nothing
+    /// written between the two.
+    fn change_settings(
+        &self,
+        change: impl FnOnce(Map<String, Value>) -> Map<String, Value>,
+    ) -> Result<()> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let stored: Option<String> = tx
+            .query_row("SELECT value FROM settings WHERE key = 'page'", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let before: Map<String, Value> = stored
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?
+            .unwrap_or_default();
+        let tokens = |settings: &Map<String, Value>| MemoryLimits::from_settings(settings).tokens;
+        let tokens_before = tokens(&before);
+        let settings = change(before);
+        if tokens(&settings) != tokens_before {
             // how many of the memories a chat is given
-            Self::drop_memory_snapshots(&db)?;
+            Self::drop_memory_snapshots(&tx)?;
         }
-        db.execute(
+        tx.execute(
             "INSERT INTO settings (key, value) VALUES ('page', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             [serde_json::to_string(&settings)?],
         )?;
+        tx.commit()?;
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -350,5 +384,45 @@ mod tests {
         store.save_search_choices(&choices).unwrap();
         let reopened = Store::open(dir.path()).unwrap();
         assert_eq!(reopened.search_choices().unwrap(), choices);
+    }
+
+    fn settings(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn settings_changed_one_at_a_time_leave_the_others_as_they_are_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        // nothing is stored yet: the changed ones are all there is
+        store
+            .merge_settings(settings(json!({"theme": "dark"})))
+            .unwrap();
+        assert_eq!(
+            store.settings().unwrap(),
+            settings(json!({"theme": "dark"}))
+        );
+
+        store
+            .save_settings(settings(
+                json!({"theme": "dark", "toolRounds": 8, "model": "gemma"}),
+            ))
+            .unwrap();
+        // another page, which has the limit as it was, changes something else
+        store
+            .merge_settings(settings(json!({"theme": "light", "model": null})))
+            .unwrap();
+        assert_eq!(
+            store.settings().unwrap(),
+            settings(json!({"theme": "light", "toolRounds": 8, "model": null})),
+        );
+        // all of them are replaced where all of them are sent
+        store
+            .save_settings(settings(json!({"theme": "dark"})))
+            .unwrap();
+        assert_eq!(
+            store.settings().unwrap(),
+            settings(json!({"theme": "dark"}))
+        );
     }
 }

@@ -104,7 +104,7 @@ pub(super) async fn download_file(
     // doesn't count
     let fetchable = Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
     if fetchable && let Some(refused) = used_up(coding, limits.count) {
-        return refused;
+        return reply.past_limit(refused);
     }
     let mut step = DownloadStep {
         url: url.to_owned(),

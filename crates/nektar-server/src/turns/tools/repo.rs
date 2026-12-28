@@ -46,8 +46,8 @@ pub(super) async fn clone_repo(
     });
     if source.is_ok() {
         if coding.clones >= CLONES {
-            return "Clone limit reached for this answer: go on with the repositories you have."
-                .to_owned();
+            let told = "Clone limit reached for this answer: go on with the repositories you have.";
+            return reply.past_limit(told.to_owned());
         }
         coding.clones += 1;
     }

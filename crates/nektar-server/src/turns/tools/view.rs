@@ -188,7 +188,7 @@ pub(super) async fn view_image(
                 step.picture = Some(picture.id.clone());
                 step.title = Some(picture.title.clone());
                 let name = format!("picture {} (\"{}\")", picture.id, picture.title);
-                read_found(app, picture, (*views, most))
+                read_found(app, reply, picture, (*views, most))
                     .await
                     .map(|read| (name, read, Some(picture.thumb.clone())))
             }
@@ -250,18 +250,25 @@ fn found_picture<'a>(found: &'a [FoundPicture], given: &str) -> Option<&'a Found
         .find(|p| p.id == given || (given.len() > p.id.len() && p.thumb.starts_with(&given)))
 }
 
+/// Refuses a look past the `most` an answer has, after `views` of them, with why.
+fn check_views(reply: &Reply, (views, most): (usize, usize)) -> Result<(), String> {
+    if views < most {
+        return Ok(());
+    }
+    Err(reply.past_limit(format!(
+        "At most {most} {} can be viewed in one answer: answer with what you've seen.",
+        pictures(most)
+    )))
+}
+
 /// A found picture's thumbnail, read from the store, as the model is shown it.
 async fn read_found(
     app: &Arc<App>,
+    reply: &Reply,
     picture: &FoundPicture,
-    (views, most): (usize, usize),
+    views: (usize, usize),
 ) -> Result<Picture, String> {
-    if views >= most {
-        return Err(format!(
-            "At most {most} {} can be viewed in one answer: answer with what you've seen.",
-            pictures(most)
-        ));
-    }
+    check_views(reply, views)?;
     let hash = picture.thumb.clone();
     let read = app.store.run(move |store| store.attachment(&hash)).await;
     let (_, bytes) = read.map_err(|_| {
@@ -296,14 +303,9 @@ async fn find(
     coding: &mut Coding,
     loaded: &[UsedSkill],
     given: &str,
-    (views, most): (usize, usize),
+    views: (usize, usize),
 ) -> Result<(String, Picture), String> {
-    if views >= most {
-        return Err(format!(
-            "At most {most} {} can be viewed in one answer: answer with what you've seen.",
-            pictures(most)
-        ));
-    }
+    check_views(reply, views)?;
     let places = places(given)?;
     // the folder, made if no code has run yet: /work/in has the conversation's files then too
     let folder = code::folder(app, reply, coding, loaded).await?;

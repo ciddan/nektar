@@ -15,8 +15,12 @@
     if (store.cur && !locked) deleteMessage(store.cur, msg)
   }
 
+  /** Escape takes the question back, and is marked as handled: the chat's own Escape, which
+   * stops a reply (views/Chat.svelte), leaves it alone. */
   function cancelOnEscape(event: KeyboardEvent) {
-    if (event.key === 'Escape') asking = false
+    if (event.key !== 'Escape') return
+    event.preventDefault()
+    asking = false
   }
 
   function focusOnShow(button: HTMLButtonElement) {

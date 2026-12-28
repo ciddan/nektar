@@ -1,8 +1,8 @@
 <script lang="ts">
   // The top bar's export menu: the open conversation as a file, Markdown to read or JSON to keep,
   // with its pictures.
-  import { clickElsewhere } from './click-elsewhere'
   import type { Conv } from './convs.svelte'
+  import { dismissable } from './dismissable'
   import { exportConversation } from './export'
   import Icon from './Icon.svelte'
 
@@ -11,7 +11,7 @@
   let open = $state(false)
   let error = $state('')
 
-  /** A click anywhere else closes the menu, and takes the last error with it. */
+  /** A click anywhere else, or Escape, closes the menu, and takes the last error with it. */
   function close() {
     open = false
     error = ''
@@ -31,7 +31,7 @@
   <button
     class="btn-icon"
     title="Export the conversation"
-    use:clickElsewhere={close}
+    use:dismissable={{ open, close }}
     onclick={() => (open = !open)}
   >
     <Icon name="download" />

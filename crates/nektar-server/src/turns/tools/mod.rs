@@ -60,7 +60,7 @@ use super::answer::{Stop, Stopped, stopped};
 use super::reply::Reply;
 use super::request::{
     CLONE_TOOL, DOWNLOAD_TOOL, IMAGE_TOOL, INSTALL_TOOL, InPaths, LORAS_TOOL, MAP_TOOL, NODES_TOOL,
-    OPEN_TOOL, RUN_TOOL, SKILL_FILE_TOOL, SKILL_TOOL, UsedSkill, WORKFLOW_FOR_IMAGES,
+    OPEN_TOOL, RUN_TOOL, SEARCH_TOOL, SKILL_FILE_TOOL, SKILL_TOOL, UsedSkill, WORKFLOW_FOR_IMAGES,
     branch_pictures, changed_skill_exchange, clone_tool, download_tool, image_tool, install_tool,
     load_skill, loras_tool, map_tool, nodes_tool, run_system, run_tool, skill_exchange,
     skill_file_tool, skill_tool, skills_in, skills_system, today, used_skill, web_system,
@@ -786,11 +786,9 @@ impl Tools {
         offered: Offered,
     ) -> Result<String, Stopped> {
         if self.searches >= self.web_rounds {
-            return Ok(
-                "Search limit reached for this answer: answer now with what you found, \
-                       citing the sources."
-                    .to_owned(),
-            );
+            let told = "Search limit reached for this answer: answer now with what you found, \
+                        citing the sources.";
+            return Ok(reply.past_limit(told.to_owned()));
         }
         // this round is one of them
         let rounds = (self.web_rounds - self.searches - 1, self.web_rounds);
@@ -884,7 +882,8 @@ impl Tools {
         stop: &mut Stop,
     ) -> Result<String, Stopped> {
         if self.maps >= MAPS {
-            return Ok("Map limit reached for this answer: answer with the maps shown.".to_owned());
+            let told = "Map limit reached for this answer: answer with the maps shown.";
+            return Ok(reply.past_limit(told.to_owned()));
         }
         self.maps += 1;
         reply.phase(Phase::Locating);
@@ -989,34 +988,10 @@ fn found_in<'a>(steps: impl Iterator<Item = &'a Value>) -> Vec<FoundPicture> {
         .collect()
 }
 
-/// Whether a tool is one of web search's that searches or reads pages: any but the skills', the
-/// sandbox's (viewing a picture there too), the pictures', the map's, the documents', the
-/// trainings' and the memories'.
+/// Whether a tool is one of web search's that searches or reads pages: a round that calls one
+/// counts against the answer's searches. No other does, nor a name that is no tool's.
 fn searching_tool(name: &str) -> bool {
-    ![
-        SKILL_TOOL,
-        SKILL_FILE_TOOL,
-        RUN_TOOL,
-        CLONE_TOOL,
-        INSTALL_TOOL,
-        DOWNLOAD_TOOL,
-        IMAGE_TOOL,
-        LORAS_TOOL,
-        NODES_TOOL,
-        MAP_TOOL,
-        VIEW_TOOL,
-        FIND_TOOL,
-        READ_TOOL,
-        TRAIN_TOOL,
-        STATUS_TOOL,
-        STOP_TOOL,
-        SAVE_TOOL,
-        SAMPLES_TOOL,
-        SAVE_MEMORY_TOOL,
-        READ_MEMORY_TOOL,
-        FORGET_MEMORY_TOOL,
-    ]
-    .contains(&name)
+    matches!(name, SEARCH_TOOL | OPEN_TOOL)
 }
 
 /// The notes for the documents anchored on the LoRAs named, that the answer hasn't `read`.
@@ -1066,4 +1041,44 @@ pub(super) struct Call {
     pub(super) id: String,
     pub(super) name: String,
     pub(super) args: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_tools_that_search_or_read_pages_count_as_web_search_s() {
+        assert!(searching_tool(SEARCH_TOOL) && searching_tool(OPEN_TOOL));
+        // each of the others, and a name no tool has: a round of them uses up no search
+        let others = [
+            SKILL_TOOL,
+            SKILL_FILE_TOOL,
+            RUN_TOOL,
+            CLONE_TOOL,
+            INSTALL_TOOL,
+            DOWNLOAD_TOOL,
+            IMAGE_TOOL,
+            LORAS_TOOL,
+            NODES_TOOL,
+            MAP_TOOL,
+            VIEW_TOOL,
+            FIND_TOOL,
+            READ_TOOL,
+            PROPOSE_TOOL,
+            TRAIN_TOOL,
+            STATUS_TOOL,
+            STOP_TOOL,
+            SAVE_TOOL,
+            SAMPLES_TOOL,
+            SAVE_MEMORY_TOOL,
+            READ_MEMORY_TOOL,
+            FORGET_MEMORY_TOOL,
+            "web_search",
+            "",
+        ];
+        for name in others {
+            assert!(!searching_tool(name), "{name}");
+        }
+    }
 }

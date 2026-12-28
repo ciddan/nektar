@@ -167,7 +167,7 @@ pub(super) async fn find_documents(
         chars: None,
     };
     let answer = match used_up(documents) {
-        Some(why) => Err(why),
+        Some(why) => Err(reply.past_limit(why)),
         None => {
             documents.used += 1;
             let most = documents.limits.listed;
@@ -296,7 +296,7 @@ pub(super) async fn read_document(
         chars: None,
     };
     let read = match used_up(documents) {
-        Some(why) => Err(why),
+        Some(why) => Err(reply.past_limit(why)),
         None => {
             documents.used += 1;
             find_document(app, &document_type, &topic, documents.limits.listed).await

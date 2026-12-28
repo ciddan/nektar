@@ -248,10 +248,10 @@ async fn change(
 ) -> Result<String, String> {
     let limits = remembering.limits;
     if remembering.saves >= limits.saves {
-        return Err(format!(
+        return Err(reply.past_limit(format!(
             "at most {} memories are saved, updated or forgotten in one answer: go on without.",
             limits.saves
-        ));
+        )));
     }
     let places = seen(app, reply).await?;
     let was = match step.did {
@@ -447,10 +447,10 @@ async fn read(
         step.query = Some(query.clone()).filter(|query| !query.is_empty());
     }
     if remembering.reads >= limits.reads {
-        return Err(format!(
+        return Err(reply.past_limit(format!(
             "at most {} reads and searches of memories an answer: go on with what you have.",
             limits.reads
-        ));
+        )));
     }
     remembering.reads += 1;
     if let Some(id) = id_of(&args["id"]) {

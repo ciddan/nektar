@@ -181,6 +181,18 @@ impl Store {
         Ok(chats)
     }
 
+    /// Those of `chats` the store has no more, in the bin or out of it: deleted for good.
+    pub fn gone_chats(&self, chats: Vec<String>) -> Result<Vec<String>> {
+        let db = self.connect()?;
+        let mut gone = Vec::new();
+        for chat in chats {
+            if !Self::has_conversation(&db, &chat)? {
+                gone.push(chat);
+            }
+        }
+        Ok(gone)
+    }
+
     /// Refuses a chat in the bin, as a page opens one: it isn't in the list.
     pub fn not_in_bin(&self, id: &str) -> Result<()> {
         Self::not_binned(&self.connect()?, id)

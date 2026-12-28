@@ -17,6 +17,7 @@ import {
   summaryOf,
   type Conv,
   type Msg,
+  type StoredConv,
 } from './convs.svelte'
 import { engine } from './engine.svelte'
 import { getConversation, markRead } from './store-api'
@@ -566,7 +567,12 @@ export const known = (conv: Conv, id: string) =>
  * messages it sent while the page followed no turn. */
 export async function catchUp(conv: Conv) {
   const saved = await getConversation(conv.id).catch(() => null)
-  if (!saved) return
+  if (saved) takeSaved(conv, saved)
+}
+
+/** The messages of `saved`, the server's copy of `conv`, that the page doesn't have, put where
+ * they go. What the page has stays as it is. */
+export function takeSaved(conv: Conv, saved: StoredConv) {
   const all = fromStored(saved)
   const missing = [...all.messages, ...all.branches].toSorted((m, n) => m.created - n.created)
   for (const m of missing) place(conv, m)
