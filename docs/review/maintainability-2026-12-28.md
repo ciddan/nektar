@@ -1773,6 +1773,24 @@ Leave these alone.
 - **Tests are isolated** (their own temporary folder, port 0, stand-in runners) and named for
   behaviour; the unit tests that exist test behaviour and not implementation.
 
+## Found while fixing
+
+Defects that turned up while the findings above were being fixed, and were left alone because
+they were outside the change at hand. None is fixed.
+
+- **A limit's error lands under another field.** `save` in `web/src/lib/RunPodLimits.svelte:49-55`
+  waits for the save and then takes whatever is in the shared `runpod.error`. When another field of
+  the card is refused meanwhile, its error is shown under "Limits" and stays there. It makes
+  `e2e/runpod.spec.ts:97` fail now and then: 11 of 60 runs when repeated side by side, by the agent
+  that built `typed-reads`, which didn't measure how often it failed before. Read, and the
+  mechanism confirmed in the code; the count is the agent's.
+- **A stopped search for pictures stays "running".** `web_call` in `src/turns/tools/mod.rs` runs
+  both kinds of search, and marks the step of a call the user stopped with `is_search`, which is
+  true of a search of the web's pages alone. Read in the code, not run.
+- **Deleting a file leaves a training's sample pictures on its step.** `forget` in
+  `src/store/files.rs` takes a deleted picture off the `pictures` of an image step, and a training
+  step keeps its own under `samples`. Read in the code, not run.
+
 ## The 12 December actions
 
 Where each open action of [README.md](README.md) stands. The security actions (S1 to S6) were
