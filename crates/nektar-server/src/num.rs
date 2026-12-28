@@ -32,6 +32,15 @@ pub fn grouped(n: u64) -> String {
     written
 }
 
+/// A count with what it is of: "1 map", "3 maps".
+pub fn counted(n: usize, one: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {one}s")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -49,6 +58,12 @@ mod tests {
     fn a_count_is_written_with_its_thousands_apart() {
         let written = [0, 999, 1000, 49_000, 1_234_567].map(grouped);
         assert_eq!(written, ["0", "999", "1,000", "49,000", "1,234,567"]);
+    }
+
+    #[test]
+    fn a_count_says_one_of_what_it_counts_without_an_s() {
+        let maps = [0, 1, 3].map(|n| counted(n, "map"));
+        assert_eq!(maps, ["0 maps", "1 map", "3 maps"]);
     }
 
     #[test]

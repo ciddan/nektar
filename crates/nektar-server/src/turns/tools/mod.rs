@@ -31,23 +31,19 @@ use serde_json::{Value, json};
 use tracing::Span;
 
 use self::code::Coding;
-pub use self::code::{Attached, CodeLimits, Sandboxed};
+pub use self::code::{Attached, Sandboxed};
 use self::documents::Documents;
 pub(crate) use self::documents::{FIND_TOOL, READ_TOOL};
-pub use self::download::DownloadLimits;
 use self::image::ImageRuns;
-pub(crate) use self::image::image_runs;
 pub use self::image_search::ImageSearching;
 use self::image_search::Next;
 pub(crate) use self::image_search::{found_then, step_pictures};
-use self::install::INSTALLS;
-pub(crate) use self::map::{MAPS, MOST_PLACES, place_line};
+pub(crate) use self::map::place_line;
 use self::memories::{FORGET_MEMORY_TOOL, READ_MEMORY_TOOL, Remembering, SAVE_MEMORY_TOOL};
 pub(crate) use self::memories::{changes_in, earlier_memory, settled as memory_settled};
 use self::proposals::{Described, Proposing, Sources};
 pub(crate) use self::proposals::{PROPOSE_TOOL, earlier_proposal};
 pub use self::proposals::{Settled, settled_notes};
-use self::repo::CLONES;
 pub(crate) use self::training::earlier_training;
 use self::training::{Offer, SAMPLES_TOOL, SAVE_TOOL, STATUS_TOOL, STOP_TOOL, TRAIN_TOOL};
 pub use self::training::{asks_in, told};
@@ -55,7 +51,6 @@ pub use self::view::VIEW_TOOL;
 use self::view::Viewed;
 pub(crate) use self::view::earlier_view;
 pub(super) use self::web::Opened;
-pub(crate) use self::web::web_rounds;
 use super::answer::{Stop, Stopped, stopped};
 use super::reply::Reply;
 use super::request::{
@@ -68,8 +63,9 @@ use super::request::{
 };
 use super::{Phase, TurnSettings};
 use crate::App;
+use crate::page_limits::{DocumentLimits, ImageLimits, WebLimits};
 use crate::sandbox;
-use crate::store::{DocumentLimits, MemoryLimits, Message, Skill};
+use crate::store::{MemorySettings, Message, Skill};
 use crate::turns::request::Picture;
 use crate::turns::steps::FoundPicture;
 use crate::web::SearchEngines;
@@ -102,8 +98,8 @@ pub(super) struct Picturing {
     pub(super) settings: TurnSettings,
     /// the answer is Nektar's look at pictures made in the background: no more are made in it
     pub(super) looking: bool,
-    /// the most workflow runs the answer may have: Settings' "Workflow runs in one answer"
-    pub(super) most: usize,
+    /// Settings' limits on making pictures
+    pub(super) limits: ImageLimits,
     /// the chat model reads pictures: it is shown those its tools make, and may look at those
     /// its code makes, and those its image searches find
     pub(super) sees: bool,
@@ -129,8 +125,8 @@ pub struct Offered {
 pub(super) struct Tools {
     /// web search is on
     web: bool,
-    /// Settings' rounds of searches and pages in one answer: none with web search off
-    web_rounds: usize,
+    /// Settings' limits on searching the web
+    web_limits: WebLimits,
     /// the skills the model may load
     skills: Vec<Skill>,
     /// the skills loaded: in the conversation, and in this answer
@@ -188,13 +184,13 @@ pub(super) struct Tools {
 }
 
 impl Tools {
-    /// The tools of an answer to `branch`: web search for as many rounds as `web` says, when it's
+    /// The tools of an answer to `branch`: web search within `web`, when it's
     /// on, the `skills` to load and the one the user `chosen`, the sandbox and ComfyUI
     /// (`picturing`) where there are any. An answer that goes on ends the branch as it was, and
     /// has their limits anew.
     pub(super) async fn new(
         app: &Arc<App>,
-        web: Option<usize>,
+        web: Option<WebLimits>,
         skills: Vec<Skill>,
         chosen: Option<&Skill>,
         sandboxed: Option<Sandboxed>,
@@ -205,7 +201,7 @@ impl Tools {
             comfy,
             settings,
             looking,
-            most,
+            limits,
             sees,
             image_search,
         } = picturing;
@@ -242,7 +238,7 @@ impl Tools {
         let (manual, skills): (Vec<Skill>, Vec<Skill>) = skills.into_iter().partition(|s| s.manual);
         Tools {
             web: web.is_some(),
-            web_rounds: web.unwrap_or(0),
+            web_limits: web.unwrap_or_default(),
             skills,
             // the skills the conversation has loaded, which needn't load again
             loaded: skills_in(branch),
@@ -262,7 +258,7 @@ impl Tools {
             comfy,
             images: ImageRuns {
                 runs: 0,
-                most,
+                limits,
                 in_chat: branch_pictures(branch),
                 background: app.comfy_side_by_side(),
                 settings,
@@ -308,17 +304,17 @@ impl Tools {
         });
     }
 
-    /// Lets the answer save and read memories, within `limits`: none where the chat has no
+    /// Lets the answer save and read memories, as `settings` say: none where the chat has no
     /// memories. `known` is what was said before it.
     pub(super) async fn offer_memories(
         &mut self,
         app: &Arc<App>,
-        limits: Option<MemoryLimits>,
+        settings: Option<MemorySettings>,
         conversation: &str,
         known: &[Message],
     ) {
-        if let Some(limits) = limits {
-            self.memories = Remembering::of(app, limits, conversation, known).await;
+        if let Some(settings) = settings {
+            self.memories = Remembering::of(app, settings, conversation, known).await;
         }
     }
 
@@ -514,7 +510,7 @@ impl Tools {
         let offered = self.offered();
         if self.web {
             tools.extend(web_tools(offered, &self.engines, self.image_search.most));
-            tools.push(map_tool(offered));
+            tools.push(map_tool(self.web_limits, offered));
         }
         if !self.skills.is_empty() {
             tools.push(skill_tool(&self.skills));
@@ -535,7 +531,7 @@ impl Tools {
             tools.push(proposals::propose_tool(&proposable));
         }
         if self.workflows {
-            tools.push(image_tool(self.images.background, self.images.most));
+            tools.push(image_tool(self.images.background, self.images.limits.runs));
             tools.push(loras_tool());
         }
         if self.nodes() {
@@ -551,7 +547,7 @@ impl Tools {
                 &coding.sandboxed.git_hosts,
             ));
             tools.push(install_tool(coding.sandboxed.limits.packages().set));
-            tools.push(download_tool(coding.sandboxed.limits.downloads, offered));
+            tools.push(download_tool(coding.sandboxed.downloads, offered));
             if self.sees {
                 let most = coding.sandboxed.limits.views;
                 tools.push(view::view_tool(most, true, offered.images));
@@ -571,20 +567,26 @@ impl Tools {
     /// How many rounds of the answer may call tools.
     pub(super) fn max_rounds(&self) -> usize {
         let runs = if let Some(coding) = &self.coding {
-            let limits = coding.sandboxed.limits;
+            let Sandboxed {
+                limits, downloads, ..
+            } = &coding.sandboxed;
             let views = if self.sees { limits.views } else { 0 };
             // the downloads that fail have as many rounds of their own
-            limits.runs + CLONES + INSTALLS + 2 * limits.downloads.count + views
+            limits.runs + limits.clones + limits.installs + 2 * downloads.count + views
         } else {
             0
         };
         let images = if self.workflows {
-            self.images.most + LORA_ROUNDS
+            self.images.limits.runs + LORA_ROUNDS
         } else {
             0
         };
         let nodes = if self.nodes() { NODE_ROUNDS } else { 0 };
-        let maps = if self.web { MAPS } else { 0 };
+        let (web, maps) = if self.web {
+            (self.web_limits.rounds, self.web_limits.maps)
+        } else {
+            (0, 0)
+        };
         // looking at the pictures found, without the sandbox's looks
         let looks = if self.coding.is_none() && self.sees && self.searches_images {
             self.image_search.views
@@ -596,7 +598,7 @@ impl Tools {
         let trains = self.training.as_ref().map_or(0, |_| TRAINING_ROUNDS);
         let memories = self.memories.as_ref().map_or(0, Remembering::rounds);
         let own = runs + images + nodes + maps + looks + documents + proposals + trains + memories;
-        (OWN_ROUNDS + self.web_rounds).max(LEAST_ROUNDS) + own + self.extra_rounds
+        (OWN_ROUNDS + web).max(LEAST_ROUNDS) + own + self.extra_rounds
     }
 
     /// A search or read of the user's documents. A read's files go to the code that runs after
@@ -656,7 +658,7 @@ impl Tools {
         // what the answer can still use: a next step names search or open only while a round of
         // them is left
         let offered = Offered {
-            web: self.web && self.searches < self.web_rounds,
+            web: self.web && self.searches < self.web_limits.rounds,
             ..self.offered()
         };
         let Tools {
@@ -785,13 +787,13 @@ impl Tools {
         stop: &mut Stop,
         offered: Offered,
     ) -> Result<String, Stopped> {
-        if self.searches >= self.web_rounds {
+        if self.searches >= self.web_limits.rounds {
             let told = "Search limit reached for this answer: answer now with what you found, \
                         citing the sources.";
             return Ok(reply.past_limit(told.to_owned()));
         }
         // this round is one of them
-        let rounds = (self.web_rounds - self.searches - 1, self.web_rounds);
+        let left = self.web_limits.rounds - self.searches - 1;
         let next = Next {
             look: self.sees,
             download: offered.code,
@@ -799,7 +801,7 @@ impl Tools {
         let images = (self.image_search, next);
         reply.phase(Phase::Searching);
         let found = tokio::select! {
-            result = web::web_tool(app, call, reply, offered, rounds, images, &self.engines) => Ok(result),
+            result = web::web_tool(app, call, reply, offered, (left, self.web_limits), images, &self.engines) => Ok(result),
             why = stopped(stop) => Err(why),
         };
         found.map_err(|why| stop_step(reply, &["search"], why))
@@ -808,7 +810,7 @@ impl Tools {
     /// How many of `calls`, from the first, open pages that are fetched side by side: none when
     /// the answer has no round of them left, which [`Tools::call`] says.
     pub(super) fn opens(&self, calls: &[Call]) -> usize {
-        if !self.web || self.searches >= self.web_rounds {
+        if !self.web || self.searches >= self.web_limits.rounds {
             return 0;
         }
         let opens = calls.iter().take_while(|call| call.name == OPEN_TOOL);
@@ -825,13 +827,13 @@ impl Tools {
         stop: &mut Stop,
     ) -> (Vec<Opened>, Option<Stopped>) {
         // this round is one of them
-        let left = self.web_rounds.saturating_sub(self.searches + 1);
+        let left = self.web_limits.rounds.saturating_sub(self.searches + 1);
         let offered = Offered {
             web: true,
             ..self.offered()
         };
         reply.phase(Phase::Searching);
-        web::open_pages(app, calls, reply, offered, (left, self.web_rounds), stop).await
+        web::open_pages(app, calls, reply, offered, (left, self.web_limits), stop).await
     }
 
     /// Shows the model the picture a call names, after the round: one in the sandbox, or one an
@@ -881,15 +883,15 @@ impl Tools {
         reply: &mut Reply,
         stop: &mut Stop,
     ) -> Result<String, Stopped> {
-        if self.maps >= MAPS {
+        if self.maps >= self.web_limits.maps {
             let told = "Map limit reached for this answer: answer with the maps shown.";
             return Ok(reply.past_limit(told.to_owned()));
         }
         self.maps += 1;
         reply.phase(Phase::Locating);
-        let left = MAPS - self.maps;
+        let left = self.web_limits.maps - self.maps;
         let shown = tokio::select! {
-            answer = map::show_map(app, call, reply, left) => Ok(answer),
+            answer = map::show_map(app, call, reply, left, self.web_limits) => Ok(answer),
             why = stopped(stop) => Err(why),
         };
         shown.map_err(|why| stop_step(reply, &["map"], why))

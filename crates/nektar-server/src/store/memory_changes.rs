@@ -9,8 +9,9 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::document_export::new_id;
-use super::memories::{Memory, MemoryLimits, MemoryText};
+use super::memories::{Memory, MemoryText};
 use super::{Error, Result, Store, now_ms};
+use crate::page_limits::MemoryLimits;
 
 /// What a change does to a memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, ts_rs::TS)]

@@ -45,14 +45,14 @@ use tracing::Instrument;
 use tracing::field::Empty;
 
 use crate::App;
-use crate::app_pictures::Limits;
 use crate::comfy::{self, JobState, Kind, Workflow};
 use crate::guards::CallerApp;
 use crate::json::{error, reply};
+use crate::page_limits::{AppPictureLimits, ImageLimits};
 use crate::store::Skill;
 use crate::telemetry::metrics;
 use crate::turns::request::UsedSkill;
-use crate::turns::tools::image::{IMAGE_LIMIT, fill_for_app, next_progress, previews_from};
+use crate::turns::tools::image::{fill_for_app, next_progress, previews_from};
 
 /// The version of the routes here: raised when one changes in a way an app would notice.
 pub const VERSION: u32 = 5;
@@ -326,13 +326,13 @@ async fn put_picture(
     headers: axum::http::HeaderMap,
     body: Body,
 ) -> Response {
-    let limits = Limits::now(&app).await;
+    let limits = AppPictureLimits::now(&app).await;
     let too_large = || {
         error(
             StatusCode::PAYLOAD_TOO_LARGE,
             format!(
                 "The picture is larger than {} MB, the most Nektar takes (Settings → Apps).",
-                limits.most_bytes / (1024 * 1024)
+                limits.megabytes
             ),
         )
     };
@@ -340,10 +340,10 @@ async fn put_picture(
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok());
-    if said.is_some_and(|length| length > limits.most_bytes) {
+    if said.is_some_and(|length| length > limits.most_bytes()) {
         return too_large();
     }
-    let most = usize::try_from(limits.most_bytes).unwrap_or(usize::MAX);
+    let most = usize::try_from(limits.most_bytes()).unwrap_or(usize::MAX);
     let Ok(bytes) = to_bytes(body, most).await else {
         return too_large();
     };
@@ -355,7 +355,7 @@ async fn put_picture(
     }
     match app.app_pictures.keep(&caller.id, bytes.to_vec()).await {
         Ok(id) => {
-            let keep = i64::try_from(limits.keep.as_millis()).unwrap_or(i64::MAX);
+            let keep = i64::try_from(limits.keep().as_millis()).unwrap_or(i64::MAX);
             let expires = app.clock.now_ms().saturating_add(keep);
             reply(StatusCode::OK, json!({"picture": id, "expires": expires}))
         }
@@ -437,6 +437,8 @@ async fn start(
         }
     };
     span.record("comfy.prompt_id", prompt.as_str());
+    let settings = app.store.run(|store| store.settings()).await;
+    let limit = ImageLimits::from_settings(&settings.unwrap_or_default()).time();
     let run = Arc::new(Run {
         app: caller.id.clone(),
         news: watch::Sender::new(News::default()),
@@ -449,6 +451,7 @@ async fn start(
         prompt,
         following,
         graph: filled.graph,
+        limit,
     };
     let following = follow(app.clone(), id.clone(), run, queued, traced).instrument(span);
     tokio::spawn({
@@ -541,6 +544,8 @@ struct Queued {
     prompt: String,
     following: Option<comfy::Following>,
     graph: Map<String, Value>,
+    /// how long it may take: Settings' "Time a workflow run may take", as for the chat's
+    limit: Duration,
 }
 
 /// Follows a run until it ends, or is stopped, telling its events. (It is kept for [`KEPT`]
@@ -551,19 +556,18 @@ async fn follow(app: Arc<App>, id: String, run: Arc<Run>, queued: Queued, traced
         prompt,
         mut following,
         graph,
+        limit,
     } = queued;
     let previews = previews_from(&graph);
     let mut stages = Stages::new();
     let (tx, mut states) = tokio::sync::mpsc::unbounded_channel();
     let began = stages.began.clone();
-    let waiting = app
-        .comfy
-        .wait(&base, &prompt, &graph, IMAGE_LIMIT, move |state| {
-            if !matches!(state, JobState::Queued { .. }) {
-                let _ = began.set(Instant::now());
-            }
-            let _ = tx.send(state.clone());
-        });
+    let waiting = app.comfy.wait(&base, &prompt, &graph, limit, move |state| {
+        if !matches!(state, JobState::Queued { .. }) {
+            let _ = began.set(Instant::now());
+        }
+        let _ = tx.send(state.clone());
+    });
     tokio::pin!(waiting);
     let mut stop = run.stop.subscribe();
     let made = loop {

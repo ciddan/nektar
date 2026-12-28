@@ -15,10 +15,11 @@ use super::loras;
 use super::skills::{file_bytes, loaded_file};
 use crate::App;
 use crate::comfy::{self, JobState, Workflow};
+use crate::page_limits::{AppPictureLimits, ImageLimits};
 use crate::preview;
 use crate::sandbox;
 use crate::turns::answer::{Stop, Stopped, stopped};
-use crate::turns::jobs::{self, IN_FLIGHT, Job, Landed};
+use crate::turns::jobs::{self, Job, Landed};
 use crate::turns::reply::Reply;
 use crate::turns::request::{
     LABEL_LENGTH, Picture, QUEUED, RUN_TOOL, UsedFile, UsedSkill, count_pictures, picture_label,
@@ -26,21 +27,11 @@ use crate::turns::request::{
 use crate::turns::steps::{ImageStep, State, Step};
 use crate::turns::{Phase, TurnSettings};
 
-/// Most workflow runs the model may ask for in one answer: by default, and the most Settings'
-/// "Workflow runs in one answer" (under ComfyUI) may give.
-pub const IMAGE_RUNS: usize = 4;
-pub const MOST_IMAGE_RUNS: usize = 100;
-/// How long one workflow run may take.
-pub(crate) const IMAGE_LIMIT: Duration = Duration::from_secs(10 * 60);
-
-/// The workflow runs Settings gives one answer, kept within bounds; the default where it has
-/// none.
-pub(crate) fn image_runs(settings: &serde_json::Map<String, Value>) -> usize {
-    settings
-        .get("imageRuns")
-        .and_then(Value::as_u64)
-        .and_then(|n| usize::try_from(n).ok())
-        .map_or(IMAGE_RUNS, |n| n.clamp(1, MOST_IMAGE_RUNS))
+impl ImageLimits {
+    /// How long one workflow run may take.
+    pub(crate) fn time(self) -> Duration {
+        Duration::from_secs(self.minutes * 60)
+    }
 }
 
 /// What the model is told when it calls for pictures while it looks at those it made.
@@ -77,19 +68,12 @@ pub(super) async fn generate_image(
     if images.looking {
         return Ok(failed(reply, at, step, NO_PICTURES_NOW.to_owned()));
     }
-    if images.runs >= images.most {
-        let runs = if images.most == 1 { "run" } else { "runs" };
-        let why = format!(
-            "At most {} workflow {runs} an answer: answer now with what you made.",
-            images.most
-        );
+    if let Some(why) = images.used_up() {
         let why = reply.past_limit(why);
         return Ok(failed(reply, at, step, why));
     }
     let background = images.background && !wait;
-    if background && app.jobs.making_in(&reply.conversation) >= IN_FLIGHT {
-        let why =
-            format!("{IN_FLIGHT} pictures are being made already: wait for them, or set wait.");
+    if background && let Some(why) = images.full(app.jobs.making_in(&reply.conversation)) {
         return Ok(failed(reply, at, step, why));
     }
     let givable = Givable {
@@ -136,6 +120,13 @@ pub(super) async fn generate_image(
         Err(why) => return Ok(failed(reply, at, step, why)),
     };
 
+    let comfy = Queued {
+        base: base.to_owned(),
+        id,
+        following,
+        filled,
+        limit: images.limits.time(),
+    };
     if background {
         let settings = images.settings.clone();
         let job = Job::new(
@@ -147,22 +138,9 @@ pub(super) async fn generate_image(
         );
         app.jobs.add(job.clone());
         reply.set_step(at, Step::Image(&step));
-        let comfy = Queued {
-            base: base.to_owned(),
-            id,
-            following,
-            filled,
-        };
         tokio::spawn(run_job(app.clone(), job, comfy, step));
         return Ok((QUEUED.to_owned(), Vec::new()));
     }
-
-    let comfy = Queued {
-        base: base.to_owned(),
-        id,
-        following,
-        filled,
-    };
     make_in_reply(app, reply, comfy, (at, step), stop, images).await
 }
 
@@ -243,6 +221,8 @@ struct Queued {
     following: Option<comfy::Following>,
     /// the workflow as it was filled in
     filled: comfy::Filled,
+    /// how long it may take
+    limit: Duration,
 }
 
 /// Where a picture being made shows how it goes: on the reply being written, or, made in the
@@ -291,11 +271,12 @@ async fn follow_comfy(
         id,
         following,
         filled,
+        limit,
     } = comfy;
     let graph = &filled.graph;
     let previews_from = previews_from(graph);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let waiting = app.comfy.wait(base, id, graph, IMAGE_LIMIT, move |state| {
+    let waiting = app.comfy.wait(base, id, graph, *limit, move |state| {
         let _ = tx.send(state.clone());
     });
     tokio::pin!(waiting);
@@ -653,7 +634,7 @@ pub(crate) async fn fill_for_app(
     let mut values = values.clone();
     let mut ids = Vec::new();
     let mut left = Vec::new();
-    let limits = crate::app_pictures::Limits::now(app).await;
+    let limits = AppPictureLimits::now(app).await;
     for slot in workflow.picture_slots(&kinds) {
         let given = values
             .get(slot)
@@ -668,11 +649,11 @@ pub(crate) async fn fill_for_app(
                 "The slot {slot} takes a picture by the id POST /apps/pictures answered for it."
             ));
         };
-        let Some(picture) = app.app_pictures.take(caller, &id, limits.keep).await else {
+        let Some(picture) = app.app_pictures.take(caller, &id, limits.keep()).await else {
             return Err(format!(
                 "The slot {slot}: Nektar has no picture {id}. Send it to /apps/pictures again: a \
                  picture is kept {} minutes after it was last sent or used.",
-                limits.keep.as_secs() / 60
+                limits.minutes
             ));
         };
         let extension = crate::app_pictures::extension(picture.mime);
@@ -875,8 +856,8 @@ pub(super) fn find_picture<'a>(
 /// may be handed, the user's and those made, as it goes on.
 pub(super) struct ImageRuns {
     pub(super) runs: usize,
-    /// the most the answer may have: Settings' "Workflow runs in one answer"
-    pub(super) most: usize,
+    /// Settings' limits on making pictures
+    pub(super) limits: ImageLimits,
     pub(super) in_chat: Vec<Picture>,
     /// ComfyUI makes pictures in the background, unless the model waits for them: it shares the
     /// GPU side by side with the chat model
@@ -885,6 +866,30 @@ pub(super) struct ImageRuns {
     pub(super) settings: TurnSettings,
     /// Nektar's look at pictures made in the background: no more are made in it
     pub(super) looking: bool,
+}
+
+impl ImageRuns {
+    /// Why no more pictures may be made in the background now, when the chat has `making` already
+    /// and that is as many as it may.
+    fn full(&self, making: usize) -> Option<String> {
+        let most = self.limits.at_once;
+        let (are, them) = if most == 1 {
+            ("picture is", "it")
+        } else {
+            ("pictures are", "them")
+        };
+        (making >= most)
+            .then(|| format!("{most} {are} being made already: wait for {them}, or set wait."))
+    }
+
+    /// Why the answer may run no more workflows, when it may not.
+    fn used_up(&self) -> Option<String> {
+        let most = self.limits.runs;
+        let runs = if most == 1 { "run" } else { "runs" };
+        (self.runs >= most).then(|| {
+            format!("At most {most} workflow {runs} an answer: answer now with what you made.")
+        })
+    }
 }
 
 /// What the model is told of the pictures it is shown after a tool's answer.
@@ -906,23 +911,31 @@ pub(super) fn pictures_parts(hashes: &[String]) -> Vec<Value> {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{
-        Call, IMAGE_RUNS, MOST_IMAGE_RUNS, find_picture, image_runs, loras_switched_on,
-        previews_from,
-    };
+    use super::{Call, ImageLimits, find_picture, loras_switched_on, previews_from};
     use crate::comfy::PreviewFrom;
     use crate::turns::request::Picture;
 
     #[test]
+    fn a_run_may_take_the_minutes_settings_give_it() {
+        let time =
+            |settings: Value| ImageLimits::from_settings(settings.as_object().unwrap()).time();
+        assert_eq!(time(json!({})), std::time::Duration::from_secs(600));
+        assert_eq!(
+            time(json!({"imageMinutes": 45})),
+            std::time::Duration::from_secs(2700)
+        );
+    }
+
+    #[test]
     fn settings_set_the_workflow_runs_of_an_answer_within_bounds() {
-        let runs = |settings: Value| image_runs(settings.as_object().unwrap());
-        assert_eq!(runs(json!({})), IMAGE_RUNS);
+        let runs = |settings: Value| ImageLimits::from_settings(settings.as_object().unwrap()).runs;
+        assert_eq!(runs(json!({})), 4);
         assert_eq!(runs(json!({"imageRuns": 30})), 30);
         assert_eq!(runs(json!({"imageRuns": 0})), 1);
-        assert_eq!(runs(json!({"imageRuns": 1_000_000})), MOST_IMAGE_RUNS);
+        assert_eq!(runs(json!({"imageRuns": 1_000_000})), 100);
         // not a whole number: the default
-        assert_eq!(runs(json!({"imageRuns": "lots"})), IMAGE_RUNS);
-        assert_eq!(runs(json!({"imageRuns": -3})), IMAGE_RUNS);
+        assert_eq!(runs(json!({"imageRuns": "lots"})), 4);
+        assert_eq!(runs(json!({"imageRuns": -3})), 4);
     }
 
     #[test]

@@ -16,15 +16,11 @@ use url::Url;
 use super::Call;
 use super::pictures;
 use crate::App;
+use crate::num::counted;
+use crate::page_limits::WebLimits;
 use crate::turns::reply::Reply;
 use crate::turns::steps::{MapPlace, MapStep, State, Step};
 use crate::web::WebError;
-
-/// How many maps one answer may show.
-pub(crate) const MAPS: usize = 3;
-
-/// The most places one map shows.
-pub(crate) const MOST_PLACES: usize = 10;
 
 /// The most of a Wikipedia article's first lines a card keeps, in characters.
 const SUMMARY_CHARS: usize = 320;
@@ -72,17 +68,18 @@ struct Found {
 
 /// Shows the places a call names on a map, with a step in the reply for it. Answers what the
 /// model is given: what was found, what wasn't, and how many maps the answer has left
-/// (`left`, after this one).
+/// (`left`, after this one, of Settings' `limits`).
 pub(super) async fn show_map(
     app: &Arc<App>,
     call: &Call,
     reply: &mut Reply,
     left: usize,
+    limits: WebLimits,
 ) -> String {
     let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
     let mut asked = asked_places(&args["places"]);
-    let dropped = asked.len().saturating_sub(MOST_PLACES);
-    asked.truncate(MOST_PLACES);
+    let dropped = asked.len().saturating_sub(limits.places);
+    asked.truncate(limits.places);
     let language = language(args["language"].as_str());
     let zoom = args["zoom"].as_f64().map(|z| z.clamp(1.0, 18.0));
     let mut step = MapStep {
@@ -132,19 +129,19 @@ pub(super) async fn show_map(
         answer
     } else {
         step.state = State::Ok;
-        map_answer(&step, dropped, failed.as_deref())
+        map_answer(&step, (dropped, limits.places), failed.as_deref())
     };
     reply.set_step(at, Step::Map(&step));
     reply.save().await;
-    format!("{answer}\n\n{}", maps_left(left))
+    format!("{answer}\n\n{}", maps_left(left, limits.maps))
 }
 
-/// How many more maps the answer may show.
-pub(super) fn maps_left(left: usize) -> String {
+/// How many more maps the answer may show, of the `most` it may.
+fn maps_left(left: usize, most: usize) -> String {
     match left {
         0 => "No maps left in this answer.".to_owned(),
-        1 => format!("1 of {MAPS} maps left in this answer."),
-        n => format!("{n} of {MAPS} maps left in this answer."),
+        1 => format!("1 of {most} maps left in this answer."),
+        n => format!("{n} of {most} maps left in this answer."),
     }
 }
 
@@ -563,7 +560,7 @@ pub(crate) fn place_line(place: &MapPlace) -> String {
 
 /// What the model is told of a map shown: each place found, with its card's lines; those not
 /// found; those left out past the most a map shows (`dropped`); and that the user sees it.
-fn map_answer(step: &MapStep, dropped: usize, failed: Option<&str>) -> String {
+fn map_answer(step: &MapStep, (dropped, most): (usize, usize), failed: Option<&str>) -> String {
     let mut lines = vec!["Shown on a map in the reply, with a card for each place:".to_owned()];
     for (k, place) in step.places.iter().enumerate() {
         let mut line = format!("{}. {}", k + 1, place_line(place));
@@ -582,7 +579,8 @@ fn map_answer(step: &MapStep, dropped: usize, failed: Option<&str>) -> String {
     }
     if dropped > 0 {
         answer.push_str(&format!(
-            "\n\n{dropped} more left out: a map shows at most {MOST_PLACES} places."
+            "\n\n{dropped} more left out: a map shows at most {}.",
+            counted(most, "place")
         ));
     }
     answer.push_str(
@@ -767,7 +765,7 @@ mod tests {
             zoom: None,
         };
         assert_eq!(
-            map_answer(&step, 2, None),
+            map_answer(&step, (2, 10), None),
             "Shown on a map in the reply, with a card for each place:\n\
              1. Kalmar (city in Kalmar County, Sweden), at 56.6634, 16.3567. Wikipedia: Kalmar \
              is a city.\n\n\
@@ -776,7 +774,7 @@ mod tests {
              The user sees the map above your reply: don't draw another, or list the \
              coordinates unless asked."
         );
-        assert_eq!(maps_left(0), "No maps left in this answer.");
-        assert_eq!(maps_left(2), "2 of 3 maps left in this answer.");
+        assert_eq!(maps_left(0, 3), "No maps left in this answer.");
+        assert_eq!(maps_left(2, 3), "2 of 3 maps left in this answer.");
     }
 }

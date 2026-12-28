@@ -10,8 +10,9 @@ use serde_json::{Value, json};
 
 use super::{Call, Offered};
 use crate::App;
+use crate::page_limits::DocumentLimits;
 use crate::sandbox::DOCUMENTS_FOLDER;
-use crate::store::{Anchored, Document, DocumentFile, DocumentLimits, DocumentSummary};
+use crate::store::{Anchored, Document, DocumentFile, DocumentSummary};
 use crate::turns::reply::Reply;
 use crate::turns::request::{IMAGE_TOOL, RUN_TOOL, cut};
 use crate::turns::steps::{DocumentAction, DocumentStep, State, Step};

@@ -13,8 +13,9 @@ use serde_json::{Value, json};
 use super::Call;
 use super::documents::{args_of, text_arg};
 use crate::App;
+use crate::page_limits::MemoryLimits;
 use crate::store::{
-    ChangeState, Memory, MemoryAction, MemoryApproval, MemoryChange, MemoryLimits, MemoryPlace,
+    ChangeState, Memory, MemoryAction, MemoryApproval, MemoryChange, MemoryPlace, MemorySettings,
     MemoryText, Message, NewMemoryChange,
 };
 use crate::turns::context::guess_tokens;
@@ -40,6 +41,8 @@ const COMMON: [&str; 34] = [
 /// The memories an answer may save and read, and what it has done with them.
 pub(super) struct Remembering {
     pub(super) limits: MemoryLimits,
+    /// when what the answer saves waits for the user
+    approval: MemoryApproval,
     /// the project the chat is in, by its path; none outside one
     project: Option<String>,
     /// the chat read something from outside before this answer
@@ -52,7 +55,7 @@ impl Remembering {
     /// What an answer in the chat `conversation` has; `branch`: what was said there before.
     pub(super) async fn of(
         app: &Arc<App>,
-        limits: MemoryLimits,
+        settings: MemorySettings,
         conversation: &str,
         branch: &[Message],
     ) -> Option<Self> {
@@ -69,7 +72,8 @@ impl Remembering {
         };
         let project = places.into_iter().next().and_then(|place| place.project);
         Some(Remembering {
-            limits,
+            limits: settings.limits,
+            approval: settings.approval,
             project: project.map(|(_, path)| path),
             outside: left || branch.iter().any(Message::is_from_outside),
             saves: 0,
@@ -84,7 +88,7 @@ impl Remembering {
 
     /// Whether what the answer saves now waits for the user.
     fn waits(&self, reply: &Reply) -> bool {
-        match self.limits.approval {
+        match self.approval {
             MemoryApproval::Always => true,
             MemoryApproval::Never => false,
             MemoryApproval::Outside => self.outside || reply.message.is_from_outside(),

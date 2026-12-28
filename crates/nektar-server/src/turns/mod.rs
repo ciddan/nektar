@@ -69,9 +69,10 @@ use answer::Stop;
 
 use crate::App;
 use crate::json::reply;
+use crate::page_limits::AnswerLimits;
 use crate::reasoning::{Effort, chat_level};
 use crate::store::{
-    Conversation, Error, MemoryLimits, Message, Prompt, Role, Skill, Steering, Store, now_ms,
+    Conversation, Error, MemorySettings, Message, Prompt, Role, Skill, Steering, Store, now_ms,
 };
 use crate::store_routes::{check_page, failure};
 pub use events::{End, Phase, TurnEvent};
@@ -511,12 +512,8 @@ struct Stored {
     /// Settings' git hosts of the user's own, which the sandbox's repositories may be cloned
     /// from besides GitHub and GitLab
     git_hosts: Vec<String>,
-    /// Settings' limits on the code one answer runs
-    code_limits: tools::CodeLimits,
-    /// Settings' "Workflow runs in one answer"
-    image_runs: usize,
-    /// Settings' rounds of searches and pages in one answer
-    web_rounds: usize,
+    /// Settings' limits on what the answer's tools do
+    limits: AnswerLimits,
     /// Settings' image search: how many pictures, safe search, and looks at them
     image_search: tools::ImageSearching,
     /// the level the conversation asks its model to reason at, before it's clamped to what the
@@ -524,8 +521,8 @@ struct Stored {
     reasoning: Effort,
     /// the conversation's replies are read aloud as they're written
     speak: bool,
-    /// Settings' limits on memories, where the conversation has them on
-    memories: Option<MemoryLimits>,
+    /// Settings' for memories, where the conversation has them on
+    memories: Option<MemorySettings>,
 }
 
 /// Starts a turn: what it begins with is saved, and the reply (or the summary) is written by a
@@ -653,7 +650,7 @@ async fn reply_setup(
         stored.advanced,
         stored.originals,
         stored.git_hosts,
-        stored.code_limits,
+        stored.limits,
     )
     .await;
     run::Setup {
@@ -669,8 +666,7 @@ async fn reply_setup(
         suggest: stored.suggest,
         summarize,
         sandboxed,
-        image_runs: stored.image_runs,
-        web_rounds: stored.web_rounds,
+        limits: stored.limits,
         image_search: stored.image_search,
         speak: stored.speak.then(|| {
             let kokoro = app.kokoro_serve.settings();
@@ -763,7 +759,7 @@ fn stored_from(
         Some(speak) => speak,
         None => store.speaks(&chat.id)?,
     };
-    let memories = memories::limits_for(store, &chat.id, chat.memories)?;
+    let memories = memories::settings_for(store, &chat.id, chat.memories)?;
     // Settings' skills turned off: those that come with Nektar, which can't be deleted
     let off: Vec<&str> = settings
         .get("skillsOff")
@@ -795,9 +791,7 @@ fn stored_from(
         .filter(|h| !h.is_empty())
         .map(str::to_owned)
         .collect();
-    let code_limits = tools::CodeLimits::from_settings(&settings);
-    let image_runs = tools::image_runs(&settings);
-    let web_rounds = tools::web_rounds(&settings);
+    let limits = AnswerLimits::from_settings(&settings);
     let image_search = tools::ImageSearching::from_settings(&settings);
     Ok(Stored {
         branch,
@@ -812,9 +806,7 @@ fn stored_from(
         auto_compact,
         originals,
         git_hosts,
-        code_limits,
-        image_runs,
-        web_rounds,
+        limits,
         image_search,
         reasoning,
         speak,
@@ -831,7 +823,7 @@ async fn sandbox_for(
     advanced: bool,
     originals: Vec<tools::Attached>,
     git_hosts: Vec<String>,
-    limits: tools::CodeLimits,
+    limits: AnswerLimits,
 ) -> Option<tools::Sandboxed> {
     if !advanced || !app.sandbox.ready_or_build().await {
         return None;
@@ -861,7 +853,8 @@ async fn sandbox_for(
         repos,
         git_hosts,
         packages,
-        limits,
+        limits: limits.code,
+        downloads: limits.downloads,
     })
 }
 
@@ -1110,16 +1103,16 @@ async fn context_use(State(app): State<Arc<App>>, Query(counted): Query<Counted>
                 Err(Error::Missing(_)) => Vec::new(),
                 Err(error) => return Err(error),
             };
-            let limits = memories::limits_for(store, &conversation, None)?;
-            Ok((branch, prompt_text(store, prompt.as_deref())?, limits))
+            let memories = memories::settings_for(store, &conversation, None)?;
+            Ok((branch, prompt_text(store, prompt.as_deref())?, memories))
         })
         .await;
-    let (branch, prompt, limits) = match stored {
+    let (branch, prompt, settings) = match stored {
         Ok(stored) => stored,
         Err(error) => return failure(error),
     };
     let (pictures, size) = model_facts(&app, &model).await;
-    let given = memories::counted(&app, limits, &model, chat, &branch).await;
+    let given = memories::counted(&app, settings, &model, chat, &branch).await;
     let mut told = context::Use::of(&branch, &format!("{prompt}{given}"), size, pictures);
     // while a reply is written, what the model has before it now
     if let Some(now) = branch

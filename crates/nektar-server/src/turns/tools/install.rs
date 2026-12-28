@@ -19,10 +19,6 @@ use crate::turns::reply::Reply;
 use crate::turns::request::{CLONE_TOOL, DOWNLOAD_TOOL, UsedSkill, size_text};
 use crate::turns::steps::{InstallStep, State, Step};
 
-/// How many installs one answer may make, and the rounds it adds when it may: calls refused
-/// before anything is asked of the network (no manifest there, nothing to install) don't
-/// count.
-pub(super) const INSTALLS: usize = 3;
 /// The most of what a failed installer printed that the model is given, in characters: its
 /// end, where it says what failed.
 const MODEL_OUTPUT: usize = 3000;
@@ -85,13 +81,16 @@ pub(super) async fn install_packages(
             Err("Say which language the packages are: node, deno or python.".to_owned())
         }
     };
+    let most = coding.sandboxed.limits.installs;
     let answer = match rebuilt {
         Err(why) => {
             step.state = State::Err;
             step.err = Some(why.clone());
             format!("Error: {why}")
         }
-        Ok(_) if coding.installs >= INSTALLS => {
+        // (calls refused before anything is asked of the network, for no manifest there or nothing
+        // to install, don't count)
+        Ok(_) if coding.installs >= most => {
             step.state = State::Err;
             step.err = Some("Install limit reached for this answer.".to_owned());
             let told = "Install limit reached for this answer: go on with the packages you have.";
@@ -102,8 +101,8 @@ pub(super) async fn install_packages(
             reply.set_step(at, Step::Install(&step));
             let answer = install(app, reply, coding, &rebuilt, &mut step, offered).await;
             format!(
-                "{answer}\n\n{} of {INSTALLS} installs left in this answer.",
-                INSTALLS.saturating_sub(coding.installs)
+                "{answer}\n\n{} of {most} installs left in this answer.",
+                most.saturating_sub(coding.installs)
             )
         }
     };

@@ -14,11 +14,6 @@ use crate::turns::reply::Reply;
 use crate::turns::request::{DOWNLOAD_TOOL, size_text};
 use crate::turns::steps::{CloneStep, State, Step};
 
-/// How many repositories one answer may clone, and the rounds it adds when it may: calls
-/// refused before anything is asked of the network (a URL that can't be cloned, a host not
-/// allowed) don't count.
-pub(super) const CLONES: usize = 3;
-
 /// Clones the repository a call names, with a step in the reply for it. Answers what the model
 /// is given: where the code finds it, and what is in it. A file's or folder's page in a
 /// repository is cloned at the branch its address names, and the answer says where the file
@@ -45,7 +40,9 @@ pub(super) async fn clone_repo(
         Ok(source)
     });
     if source.is_ok() {
-        if coding.clones >= CLONES {
+        // (a call refused before anything is asked of the network, for a URL that can't be cloned
+        // or a host not allowed, doesn't count)
+        if coding.clones >= coding.sandboxed.limits.clones {
             let told = "Clone limit reached for this answer: go on with the repositories you have.";
             return reply.past_limit(told.to_owned());
         }
@@ -98,7 +95,7 @@ pub(super) async fn clone_repo(
                 })
         }
     };
-    let left = clones_left(coding.clones);
+    let left = clones_left(coding.clones, coding.sandboxed.limits.clones);
     let answer = match cloned {
         Ok(cloned) => {
             // the runs after it are given it
@@ -187,10 +184,10 @@ fn clone_answer(repo: &str, reference: Option<&str>, path: &str, cloned: &Cloned
 }
 
 /// What's left of the answer's clones.
-fn clones_left(used: usize) -> String {
+fn clones_left(used: usize, most: usize) -> String {
     format!(
-        "{} of {CLONES} clones left in this answer.",
-        CLONES.saturating_sub(used)
+        "{} of {most} clones left in this answer.",
+        most.saturating_sub(used)
     )
 }
 

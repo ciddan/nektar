@@ -13,6 +13,8 @@ use serde_json::{Map, Value, json};
 
 use super::replay::{calls_text, replayed};
 use super::tools::Offered;
+use crate::num::counted;
+use crate::page_limits::{CodeLimits, DownloadLimits, WebLimits};
 use crate::store::{Message, Role, Skill};
 use crate::web::{MOST_PAGES, SearchEngines};
 
@@ -725,8 +727,8 @@ pub fn skills_system(skills: &[Skill]) -> String {
 /// The tool that runs code in the sandbox.
 pub const RUN_TOOL: &str = "run";
 
-pub fn run_tool(inventory: &str, limits: super::tools::CodeLimits) -> Value {
-    let super::tools::CodeLimits {
+pub fn run_tool(inventory: &str, limits: CodeLimits) -> Value {
+    let CodeLimits {
         runs,
         output,
         memory,
@@ -895,7 +897,7 @@ pub const DOWNLOAD_TOOL: &str = "download_file";
 
 /// The tool that downloads a file for the code, within `limits`. It says where addresses come
 /// from, naming search and open when they're `offered`.
-pub fn download_tool(limits: super::tools::DownloadLimits, offered: Offered) -> Value {
+pub fn download_tool(limits: DownloadLimits, offered: Offered) -> Value {
     let (pages, found) = if offered.web {
         (
             "not web pages to read: use open for those",
@@ -918,10 +920,7 @@ pub fn download_tool(limits: super::tools::DownloadLimits, offered: Offered) -> 
          one site: many sites, such as OpenStreetMap's tile servers, don't allow that.",
         crate::fetch::limit_text(limits.bytes()),
         crate::sandbox::spoken(limits.duration()),
-        match limits.count {
-            1 => "1 download".to_owned(),
-            n => format!("{n} downloads"),
-        },
+        counted(limits.count, "download"),
     );
     json!({
         "type": "function",
@@ -1241,7 +1240,7 @@ pub const OPEN_TOOL: &str = "open";
 /// The tool that shows places on a map in the reply: offered with web search, as it looks the
 /// places up on the web and the page fetches the map from it. Data drawn on a map is for code
 /// to draw, when that's `offered`.
-pub fn map_tool(offered: Offered) -> Value {
+pub fn map_tool(limits: WebLimits, offered: Offered) -> Value {
     let data = if offered.code {
         format!(
             " It's for where things are, not for data: a chart over a region is for code to draw \
@@ -1255,10 +1254,10 @@ pub fn map_tool(offered: Offered) -> Value {
          is, a picture and a line from Wikipedia. The server looks the places up (OpenStreetMap) \
          and tells you what it found and where; a place it can't find isn't shown, so don't \
          guess one. Use it when the user asks where a place is, or to see places on a map, \
-         rather than describing it or drawing a map. At most {} places on a map, {} maps in \
-         one answer.{data}",
-        super::tools::MOST_PLACES,
-        super::tools::MAPS,
+         rather than describing it or drawing a map. At most {} on a map, {} in one \
+         answer.{data}",
+        counted(limits.places, "place"),
+        counted(limits.maps, "map"),
     );
     json!({
         "type": "function",
@@ -1992,8 +1991,7 @@ mod tests {
         assert!(!open(offered(true, false)).contains("download_file"));
         assert!(!open(offered(true, true)).contains("PDF's text"));
         let download = |o| {
-            download_tool(super::super::tools::DownloadLimits::default(), o)["function"]
-                ["description"]
+            download_tool(DownloadLimits::default(), o)["function"]["description"]
                 .as_str()
                 .unwrap()
                 .to_owned()

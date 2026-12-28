@@ -10,17 +10,14 @@ use futures_util::StreamExt;
 use serde_json::{Map, Value};
 use tokio::time::{Instant, timeout_at};
 
-use super::code::CodeLimits;
 use super::pictures::keep_picture;
 use super::view::VIEW_TOOL;
 use super::web::Asked;
 use crate::App;
+use crate::page_limits::{CodeLimits, WebLimits};
 use crate::turns::request::DOWNLOAD_TOOL;
 use crate::turns::steps::{FoundPicture, ImageSearchStep};
-use crate::web::{MOST_IMAGE_RESULTS, PictureSearch, SafeSearch, WebError};
-
-/// The most pictures an image search returns when Settings doesn't say: "Image results".
-const IMAGE_RESULTS: usize = 12;
+use crate::web::{PictureSearch, SafeSearch, WebError};
 
 /// How many characters of a thumbnail's hash name its picture to the model.
 pub const ID_LENGTH: usize = 8;
@@ -60,9 +57,9 @@ pub struct ImageSearching {
 impl Default for ImageSearching {
     fn default() -> Self {
         ImageSearching {
-            most: IMAGE_RESULTS,
+            most: WebLimits::default().image_results,
             safe: SafeSearch::Moderate,
-            views: CodeLimits::VIEWS,
+            views: CodeLimits::default().views,
         }
     }
 }
@@ -75,17 +72,10 @@ impl ImageSearching {
 
     /// What Settings has, each kept within its bounds; the defaults where it has none.
     pub fn from_settings(settings: &Map<String, Value>) -> Self {
-        let number = |key: &str| {
-            settings
-                .get(key)
-                .and_then(Value::as_u64)
-                .and_then(|n| usize::try_from(n).ok())
-        };
         ImageSearching {
-            most: number("imageResults").map_or(IMAGE_RESULTS, |n| n.clamp(1, MOST_IMAGE_RESULTS)),
+            most: WebLimits::from_settings(settings).image_results,
             safe: SafeSearch::from_setting(settings.get("imageSafeSearch").and_then(Value::as_str)),
-            views: number("codeViews")
-                .map_or(CodeLimits::VIEWS, |n| n.clamp(1, CodeLimits::MOST_VIEWS)),
+            views: CodeLimits::from_settings(settings).views,
         }
     }
 }
@@ -322,7 +312,7 @@ mod tests {
         let wild = read(json!({"imageResults": 1000, "imageSafeSearch": "none", "codeViews": 0}));
         assert_eq!(
             (wild.most, wild.safe, wild.views),
-            (MOST_IMAGE_RESULTS, SafeSearch::Moderate, 1)
+            (50, SafeSearch::Moderate, 1)
         );
         assert_eq!(read(json!({"imageResults": 0})).most, 1);
         assert_eq!(

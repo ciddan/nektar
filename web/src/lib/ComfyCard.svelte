@@ -1,9 +1,11 @@
 <script lang="ts">
   // Settings' "ComfyUI": where it answers, how it previews, and how it and llama.cpp share the
   // GPU. These are saved with llama.cpp's settings, so the card is there whenever the server has
-  // them. How many workflows one answer may run is the page's own setting, kept with the others.
+  // them. The limits on making pictures are the page's own settings, kept with
+  // the others.
   import { hasLlamaCard, llamaServe, saveLlamaServe } from './llama-serve.svelte'
-  import { IMAGE_RUNS, settings, within } from './settings.svelte'
+  import LimitField from './LimitField.svelte'
+  import { within } from './limits'
   import { textOrNull } from './util'
 
   /** How many latest requests the kept prompt cache is chosen from: the server's default and bounds. */
@@ -59,25 +61,36 @@
         hasn't; "As ComfyUI starts" leaves it to its --preview-method, which shows none unless it's set.</small
       >
     </div>
-    <div class="field">
-      <label for="image-runs">Workflow runs in one answer <small>up to {IMAGE_RUNS.most}</small></label>
-      <input
-        id="image-runs"
-        class="input"
-        type="number"
-        min={IMAGE_RUNS.least}
-        max={IMAGE_RUNS.most}
-        value={settings.imageRuns}
-        onchange={(e) => {
-          settings.imageRuns = within(e.currentTarget.valueAsNumber, IMAGE_RUNS)
-          e.currentTarget.value = String(settings.imageRuns)
-        }}
-      />
+    <LimitField
+      id="image-runs"
+      limit="imageRuns"
+      label="Workflow runs in one answer"
+      hint={({ most }) => `up to ${most}`}
+    >
       <small class="sub"
         >How many times the model may run a workflow before it has to answer. Each picture is a run of its own, so a
         batch to upscale needs as many as it has pictures.</small
       >
-    </div>
+    </LimitField>
+    <LimitField
+      id="image-minutes"
+      limit="imageMinutes"
+      label="Time a workflow run may take"
+      hint={({ most }) => `minutes, up to ${most}`}
+    >
+      <small class="sub"
+        >A run that takes longer is stopped, its wait in ComfyUI's queue included: a slow workflow, or a batch queued
+        together, needs more. It holds for other apps' runs too.</small
+      >
+    </LimitField>
+    <LimitField
+      id="images-at-once"
+      limit="imagesAtOnce"
+      label="Runs in the background at once"
+      hint={({ most }) => `a chat, up to ${most}`}
+    >
+      <small class="sub">Side by side, the chat goes on while this many runs wait or work.</small>
+    </LimitField>
     <div class="field">
       <span>Sharing the GPU</span>
       <div class="seg">

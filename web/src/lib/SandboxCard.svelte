@@ -5,24 +5,8 @@
   // Settings loads the sandbox's state, and builds it if it's wanted, as it opens.
   import { buildSandbox, codeOn, loadSandbox, sandbox, sandboxState, turnAdvancedTools } from './sandbox.svelte'
   import { hostsFrom, whyNoMatch } from './git-hosts'
-  import {
-    CLONE_MB,
-    CODE_FILES,
-    CODE_MEMORY,
-    CODE_OUTPUT,
-    CODE_RUNS,
-    CODE_SCRATCH_MB,
-    CODE_SWAP,
-    CODE_TIME,
-    CODE_VIEWS,
-    DOWNLOAD_MB,
-    DOWNLOAD_TIME,
-    DOWNLOADS,
-    PACKAGE_CACHE_MB,
-    PACKAGES_MB,
-    settings,
-    within,
-  } from './settings.svelte'
+  import LimitField from './LimitField.svelte'
+  import { settings } from './settings.svelte'
   import Switch from './Switch.svelte'
 
   const status = $derived(sandbox.status)
@@ -92,128 +76,54 @@
   {/if}
 
   <div class="grid2">
-    <div class="field">
-      <label for="code-runs">Runs in one answer <small>up to {CODE_RUNS.most}</small></label>
-      <input
-        id="code-runs"
-        class="input"
-        type="number"
-        min={CODE_RUNS.least}
-        max={CODE_RUNS.most}
-        value={settings.codeRuns}
-        onchange={(e) => {
-          settings.codeRuns = within(e.currentTarget.valueAsNumber, CODE_RUNS)
-          e.currentTarget.value = String(settings.codeRuns)
-        }}
-      />
-    </div>
-    <div class="field">
-      <label for="code-output">Output the model reads <small>characters a run, up to {CODE_OUTPUT.most}</small></label>
-      <input
-        id="code-output"
-        class="input"
-        type="number"
-        min={CODE_OUTPUT.least}
-        max={CODE_OUTPUT.most}
-        value={settings.codeOutput}
-        onchange={(e) => {
-          settings.codeOutput = within(e.currentTarget.valueAsNumber, CODE_OUTPUT)
-          e.currentTarget.value = String(settings.codeOutput)
-        }}
-      />
-    </div>
-    <div class="field">
-      <label for="code-time">Time a run may take <small>seconds, up to {CODE_TIME.most}</small></label>
-      <input
-        id="code-time"
-        class="input"
-        type="number"
-        min={CODE_TIME.least}
-        max={CODE_TIME.most}
-        value={settings.codeTime}
-        onchange={(e) => {
-          settings.codeTime = within(e.currentTarget.valueAsNumber, CODE_TIME)
-          e.currentTarget.value = String(settings.codeTime)
-        }}
-      />
-    </div>
-    <div class="field">
-      <label for="code-memory">Memory a run may use <small>GB, up to {CODE_MEMORY.most}</small></label>
-      <input
-        id="code-memory"
-        class="input"
-        type="number"
-        min={CODE_MEMORY.least}
-        max={CODE_MEMORY.most}
-        value={settings.codeMemory}
-        onchange={(e) => {
-          settings.codeMemory = within(e.currentTarget.valueAsNumber, CODE_MEMORY)
-          e.currentTarget.value = String(settings.codeMemory)
-        }}
-      />
-    </div>
-    <div class="field">
-      <label for="code-swap">Swap a run may use <small>GB besides its memory, up to {CODE_SWAP.most}</small></label>
-      <input
-        id="code-swap"
-        class="input"
-        type="number"
-        min={CODE_SWAP.least}
-        max={CODE_SWAP.most}
-        value={settings.codeSwap}
-        onchange={(e) => {
-          settings.codeSwap = within(e.currentTarget.valueAsNumber, CODE_SWAP)
-          e.currentTarget.value = String(settings.codeSwap)
-        }}
-      />
-    </div>
-    <div class="field">
-      <label for="code-files">Files kept <small>an answer, up to {CODE_FILES.most}</small></label>
-      <input
-        id="code-files"
-        class="input"
-        type="number"
-        min={CODE_FILES.least}
-        max={CODE_FILES.most}
-        value={settings.codeFiles}
-        onchange={(e) => {
-          settings.codeFiles = within(e.currentTarget.valueAsNumber, CODE_FILES)
-          e.currentTarget.value = String(settings.codeFiles)
-        }}
-      />
-    </div>
-    <div class="field">
-      <label for="code-views">Pictures the model looks at <small>an answer, up to {CODE_VIEWS.most}</small></label>
-      <input
-        id="code-views"
-        class="input"
-        type="number"
-        min={CODE_VIEWS.least}
-        max={CODE_VIEWS.most}
-        value={settings.codeViews}
-        onchange={(e) => {
-          settings.codeViews = within(e.currentTarget.valueAsNumber, CODE_VIEWS)
-          e.currentTarget.value = String(settings.codeViews)
-        }}
-      />
-    </div>
-    <div class="field">
-      <label for="code-scratch"
-        >Scratch folder <small>MB, the model's own files, kept with the chat, up to {CODE_SCRATCH_MB.most}</small></label
-      >
-      <input
-        id="code-scratch"
-        class="input"
-        type="number"
-        min={CODE_SCRATCH_MB.least}
-        max={CODE_SCRATCH_MB.most}
-        value={settings.codeScratchMb}
-        onchange={(e) => {
-          settings.codeScratchMb = within(e.currentTarget.valueAsNumber, CODE_SCRATCH_MB)
-          e.currentTarget.value = String(settings.codeScratchMb)
-        }}
-      />
-    </div>
+    <LimitField
+      id="code-runs"
+      limit="codeRuns"
+      label="Runs in one answer"
+      hint={({ most }) => `up to ${most}`}
+    />
+    <LimitField
+      id="code-output"
+      limit="codeOutput"
+      label="Output the model reads"
+      hint={({ most }) => `characters a run, up to ${most}`}
+    />
+    <LimitField
+      id="code-time"
+      limit="codeTime"
+      label="Time a run may take"
+      hint={({ most }) => `seconds, up to ${most}`}
+    />
+    <LimitField
+      id="code-memory"
+      limit="codeMemory"
+      label="Memory a run may use"
+      hint={({ most }) => `GB, up to ${most}`}
+    />
+    <LimitField
+      id="code-swap"
+      limit="codeSwap"
+      label="Swap a run may use"
+      hint={({ most }) => `GB besides its memory, up to ${most}`}
+    />
+    <LimitField
+      id="code-files"
+      limit="codeFiles"
+      label="Files kept"
+      hint={({ most }) => `an answer, up to ${most}`}
+    />
+    <LimitField
+      id="code-views"
+      limit="codeViews"
+      label="Pictures the model looks at"
+      hint={({ most }) => `an answer, up to ${most}`}
+    />
+    <LimitField
+      id="code-scratch"
+      limit="codeScratchMb"
+      label="Scratch folder"
+      hint={({ most }) => `MB, the model's own files, kept with the chat, up to ${most}`}
+    />
   </div>
   <small class="sub">
     How often the model may run code before it has to answer, and how much of what each run prints it reads:
@@ -223,51 +133,24 @@
   </small>
 
   <div class="grid2">
-    <div class="field">
-      <label for="download-mb">File a download may be <small>MB, up to {DOWNLOAD_MB.most}</small></label>
-      <input
-        id="download-mb"
-        class="input"
-        type="number"
-        min={DOWNLOAD_MB.least}
-        max={DOWNLOAD_MB.most}
-        value={settings.downloadMb}
-        onchange={(e) => {
-          settings.downloadMb = within(e.currentTarget.valueAsNumber, DOWNLOAD_MB)
-          e.currentTarget.value = String(settings.downloadMb)
-        }}
-      />
-    </div>
-    <div class="field">
-      <label for="download-time">Time a download may take <small>seconds, up to {DOWNLOAD_TIME.most}</small></label>
-      <input
-        id="download-time"
-        class="input"
-        type="number"
-        min={DOWNLOAD_TIME.least}
-        max={DOWNLOAD_TIME.most}
-        value={settings.downloadTime}
-        onchange={(e) => {
-          settings.downloadTime = within(e.currentTarget.valueAsNumber, DOWNLOAD_TIME)
-          e.currentTarget.value = String(settings.downloadTime)
-        }}
-      />
-    </div>
-    <div class="field">
-      <label for="downloads">Downloads in one answer <small>up to {DOWNLOADS.most}</small></label>
-      <input
-        id="downloads"
-        class="input"
-        type="number"
-        min={DOWNLOADS.least}
-        max={DOWNLOADS.most}
-        value={settings.downloads}
-        onchange={(e) => {
-          settings.downloads = within(e.currentTarget.valueAsNumber, DOWNLOADS)
-          e.currentTarget.value = String(settings.downloads)
-        }}
-      />
-    </div>
+    <LimitField
+      id="download-mb"
+      limit="downloadMb"
+      label="File a download may be"
+      hint={({ most }) => `MB, up to ${most}`}
+    />
+    <LimitField
+      id="download-time"
+      limit="downloadTime"
+      label="Time a download may take"
+      hint={({ most }) => `seconds, up to ${most}`}
+    />
+    <LimitField
+      id="downloads"
+      limit="downloads"
+      label="Downloads in one answer"
+      hint={({ most }) => `up to ${most}`}
+    />
   </div>
   <small class="sub">
     The model can have Nektar download a file from a public web address for its code: a map, a dataset, a PDF. Nektar
@@ -296,55 +179,40 @@
     </small>
   </div>
   <div class="grid2">
-    <div class="field">
-      <label for="clone-mb">Repository a clone may be <small>MB on disk, history included, up to {CLONE_MB.most}</small></label>
-      <input
-        id="clone-mb"
-        class="input"
-        type="number"
-        min={CLONE_MB.least}
-        max={CLONE_MB.most}
-        value={settings.cloneMb}
-        onchange={(e) => {
-          settings.cloneMb = within(e.currentTarget.valueAsNumber, CLONE_MB)
-          e.currentTarget.value = String(settings.cloneMb)
-        }}
-      />
-    </div>
+    <LimitField
+      id="clone-mb"
+      limit="cloneMb"
+      label="Repository a clone may be"
+      hint={({ most }) => `MB on disk, history included, up to ${most}`}
+    />
+    <LimitField
+      id="clones"
+      limit="clones"
+      label="Clones in one answer"
+      hint={({ most }) => `up to ${most}`}
+    />
   </div>
   <small class="sub">A larger repository isn't cloned. One that is stays with its chat until the chat is deleted.</small>
 
   <div class="grid2">
-    <div class="field">
-      <label for="packages-mb">Packages a chat may have <small>MB each language, up to {PACKAGES_MB.most}</small></label>
-      <input
-        id="packages-mb"
-        class="input"
-        type="number"
-        min={PACKAGES_MB.least}
-        max={PACKAGES_MB.most}
-        value={settings.packagesMb}
-        onchange={(e) => {
-          settings.packagesMb = within(e.currentTarget.valueAsNumber, PACKAGES_MB)
-          e.currentTarget.value = String(settings.packagesMb)
-        }}
-      />
-    </div>
-    <div class="field">
-      <label for="package-cache-mb">Download cache <small>MB, every chat's, {PACKAGE_CACHE_MB.least} to {PACKAGE_CACHE_MB.most}</small></label>
-      <input
-        id="package-cache-mb"
-        class="input"
-        type="number"
-        min={PACKAGE_CACHE_MB.least}
-        max={PACKAGE_CACHE_MB.most}
-        value={settings.packageCacheMb}
-        onchange={(e) => {
-          settings.packageCacheMb = within(e.currentTarget.valueAsNumber, PACKAGE_CACHE_MB)
-          e.currentTarget.value = String(settings.packageCacheMb)
-        }}
-      />
-    </div>
+    <LimitField
+      id="packages-mb"
+      limit="packagesMb"
+      label="Packages a chat may have"
+      hint={({ most }) => `MB each language, up to ${most}`}
+    />
+    <LimitField
+      id="package-cache-mb"
+      limit="packageCacheMb"
+      label="Download cache"
+      hint={({ least, most }) => `MB, every chat's, ${least} to ${most}`}
+    />
+    <LimitField
+      id="installs"
+      limit="installs"
+      label="Installs in one answer"
+      hint={({ most }) => `up to ${most}`}
+    />
   </div>
   <small class="sub">
     The model can have Nektar install npm, JSR and PyPI packages for its code. An install that would take more is

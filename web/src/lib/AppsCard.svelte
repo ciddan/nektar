@@ -12,7 +12,7 @@
     renewKey,
   } from './client-apps.svelte'
   import CopyButton from './CopyButton.svelte'
-  import { APP_PICTURE_MB, APP_PICTURE_MINUTES, settings, within } from './settings.svelte'
+  import LimitField from './LimitField.svelte'
   import { skills } from './skills.svelte'
 
   let newName = $state('')
@@ -130,36 +130,18 @@
     while after it was last sent or used, so a retry needn't send it again, then deletes it.
   </p>
   <div class="row limits">
-    <div class="field">
-      <label for="app-picture-minutes">Kept for <small>minutes, {APP_PICTURE_MINUTES.least} to {APP_PICTURE_MINUTES.most}</small></label>
-      <input
-        id="app-picture-minutes"
-        class="input"
-        type="number"
-        min={APP_PICTURE_MINUTES.least}
-        max={APP_PICTURE_MINUTES.most}
-        value={settings.appPictureMinutes}
-        onchange={(e) => {
-          settings.appPictureMinutes = within(e.currentTarget.valueAsNumber, APP_PICTURE_MINUTES)
-          e.currentTarget.value = String(settings.appPictureMinutes)
-        }}
-      />
-    </div>
-    <div class="field">
-      <label for="app-picture-mb">Largest picture <small>MB, up to {APP_PICTURE_MB.most}</small></label>
-      <input
-        id="app-picture-mb"
-        class="input"
-        type="number"
-        min={APP_PICTURE_MB.least}
-        max={APP_PICTURE_MB.most}
-        value={settings.appPictureMegabytes}
-        onchange={(e) => {
-          settings.appPictureMegabytes = within(e.currentTarget.valueAsNumber, APP_PICTURE_MB)
-          e.currentTarget.value = String(settings.appPictureMegabytes)
-        }}
-      />
-    </div>
+    <LimitField
+      id="app-picture-minutes"
+      limit="appPictureMinutes"
+      label="Kept for"
+      hint={({ least, most }) => `minutes, ${least} to ${most}`}
+    />
+    <LimitField
+      id="app-picture-mb"
+      limit="appPictureMegabytes"
+      label="Largest picture"
+      hint={({ most }) => `MB, up to ${most}`}
+    />
   </div>
 
   <form
@@ -244,7 +226,7 @@
     font-size: 14px;
     font-weight: 700;
   }
-  .limits > .field {
+  .limits > :global(.field) {
     flex: 1;
   }
 </style>

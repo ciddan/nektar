@@ -40,6 +40,8 @@ mod save_lora;
 mod searx_status;
 #[path = "server/settings_merge.rs"]
 mod settings_merge;
+#[path = "server/tool_limits.rs"]
+mod tool_limits;
 #[path = "server/tool_rounds.rs"]
 mod tool_rounds;
 #[path = "server/training_outlook.rs"]

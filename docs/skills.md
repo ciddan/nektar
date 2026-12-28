@@ -193,11 +193,13 @@ With such a workflow, the model gets a `generate_image` tool: the skill, the fil
 for each slot it sets. Slots left out keep the workflow's values. Nektar checks each value
 against what ComfyUI's node takes (a choice can be given by its start, "4:3" for "4:3 (Classic
 Landscape)", and a file of a list by its name alone, without folder or extension, "jane_v1" for
-"characters/jane_v1.safetensors"), and against its own limits: at most 4 pictures a run, 4 megapixels where a node
-has a width and a height in the file, 4,000 characters of text, and 10 minutes a run. An answer
-may run workflows 4 times by default: Settings → ComfyUI's "Workflow runs in one answer" sets it,
-up to 100, for a batch of pictures to upscale, say. A seed of -1 is a random one. A size another node works out, as a megapixel slot does,
-is the workflow's to limit, and the skill's instructions to keep in bounds.
+"characters/jane_v1.safetensors"), and against its own limits: at most 4 pictures a run, 4
+megapixels where a node has a width and a height in the file, 4,000 characters of text, and 10
+minutes a run, its wait in ComfyUI's queue included (Settings → ComfyUI's "Time a workflow run
+may take", 1 to 240). An answer may run workflows 4 times by default: Settings → ComfyUI's
+"Workflow runs in one answer" sets it, up to 100, for a batch of pictures to upscale, say. A
+seed of -1 is a random one. A size another node works out, as a megapixel slot does, is the
+workflow's to limit, and the skill's instructions to keep in bounds.
 
 ### LoRAs
 
@@ -335,8 +337,9 @@ picture that couldn't be made, or that you stopped, gets a note and no look. A c
 note or a look while you aren't in it is marked unread until you open it.
 
 The model is told that its pictures are made in the background, show themselves with its reply,
-and come back to it in the note. It waits for a picture in its reply only when the reply can't go
-on without it (to make the next picture from it, or to hand it to another workflow): its call sets
-`wait`, and the step says "waited". When ComfyUI and llama.cpp hand the GPU over, every picture is
-made in the reply, as before, and the model isn't offered `wait`. Up to 4 pictures can be in the making in a
-chat at once. If Nektar stops while one is being made, the step shows it failed.
+and come back to it in the note. It waits for a picture in its reply only when the reply can't
+go on without it (to make the next picture from it, or to hand it to another workflow): its call
+sets `wait`, and the step says "waited". When ComfyUI and llama.cpp hand the GPU over, every
+picture is made in the reply, as before, and the model isn't offered `wait`. Up to 4 pictures
+can be in the making in a chat at once (Settings → ComfyUI's "Runs in the background at once",
+up to 50). If Nektar stops while one is being made, the step shows it failed.

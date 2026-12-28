@@ -317,6 +317,14 @@ is silently the default.
 turn and written out for the page with ts-rs. E2, P2 and U2 are the same problem seen from the
 config file, the page's store and the page's cards.
 
+**Fixed on `settings-table`.** Every limit of the page's settings is one line of one table
+(`src/page_limits.rs`; the macro is `src/page_limits/table.rs`): its key, type, default, least and
+most. The table writes the structs the server reads, each value clamped as before, and `LIMITS` and
+`LimitKey` in `server-types.ts`; a test fails when the page's file isn't what the table gives. The
+answer's limits are read once a turn (`AnswerLimits`). Still standing: settings that aren't limits
+(the theme, the model, the switches, the lists) are read by key where they are used, and
+`Store::save_settings` accepts any map.
+
 ### C7. The request to the model is a raw `Value` that five modules mutate by index
 
 Brittleness · medium · M–L for the core; accessor methods first are S · confirmed
@@ -416,6 +424,12 @@ documents, memories) are settings already, so these are inconsistent as well as 
 
 **Change.** Into C6's table. The most pressing: `IMAGE_LIMIT`, which cuts slow workflows short,
 then `CLONES`, `INSTALLS`, `MAPS`, `IN_FLIGHT`, `PAGE_CHARS` and `TEXT_CHARS`.
+
+**Partly done on `settings-table`.** `IMAGE_LIMIT`, `MAPS`, `MOST_PLACES`, `CLONES`, `INSTALLS`,
+`IN_FLIGHT`, `WEB_RESULTS`, `PAGE_CHARS` and `TEXT_CHARS` are settings, each with its old value as
+the default, a field on its feature's card and a line in its document. `MAX_FILE` and the
+documents' own limit are one constant. Still constants: the skills' files and descriptions,
+`MAX_PICTURE` and `MAX_FILE`, the round budgets, and the notes a turn.
 
 ### C12. Integration tests wait by wall clock in a dozen hand-rolled ways
 
@@ -592,6 +606,16 @@ the defaults silently (`src/runpod/tell.rs`, `src/runpod/tell/checkpoint.rs`,
 `src/training/comfy.rs`, `src/training/mod.rs`, `src/runpod/mod.rs`); `write_key` has the fixed
 `.new` name and no lock; and the finding itself.
 
+**Fixed on `settings-table`.** The finding itself: each section of the config file is a table
+(`settings!`, `src/serve_settings/table.rs`) in a file of its own, where a setting is one line that
+writes the struct, `Default`, the reader, the writer and the check of its bounds. The JSON and the
+TOML readers share one trait (`src/serve_settings/fields.rs`), and `RunPodSettings::checked`, with
+its numbers by position, is gone. The file's keys, defaults, bounds and messages are as they were;
+of several wrong settings, another may be named first. `src/serve_settings.rs` went from 1,936
+lines to 621. Still standing: the three models of who holds the settings, the readers of
+`runpod::settings()` that take the defaults silently, `write_key`'s fixed `.new` name, and
+ComfyUI's settings in `LlamaSettings`.
+
 ### E3. Web search fails silently, or with a parser's message, at the provider's edge
 
 Brittleness · high · S–M, piecemeal · a sub-reviewer's reading; `searx_json` re-read
@@ -672,6 +696,11 @@ From the sub-reviewers, not re-read:
 - An answer: 3 installs, 3 clones (`src/turns/tools/install.rs:25`,
   `src/turns/tools/repo.rs:20`).
 - Speech: `UNOPENED`, 2 minutes (`src/speech/session.rs:33`).
+
+**Partly done on `settings-table`.** A picture's time, the answer's installs and clones, the
+results of a search and what the model reads of a page and of a text file are settings (C11). The
+rest of the table still stands, as do the other limits on the web, the manifests and speech. The
+limits on how a service is run belong in the config file, where each is now one line (E2).
 
 ### E6. The layer above `Supervisor` is written three times, and readiness isn't pluggable
 
@@ -977,6 +1006,13 @@ Duplication and brittleness · high · M, by group · confirmed
 **Change.** One table a limit on the server (key, default, least, most), written into
 `server-types.ts` as `COMPACT_AT` already is (`src/page_types.rs:172`). The page then derives its
 defaults and validation in a loop, and draws one `LimitField` (U2).
+
+**Fixed on `settings-table`.** The page's defaults, bounds and check of what is stored come from
+`LIMITS` in `server-types.ts`, in a loop (`lib/limits.ts`), and a key the server doesn't declare is
+a type error. The objects of bounds and the lines a key in `lib/settings.svelte.ts` are gone. Still
+standing: the last bullet's other copies of the server's constants, and the config file's bounds on
+their cards (`lib/RunPodLimits.svelte`, `KEEP_FROM` in `lib/ComfyCard.svelte`,
+`lib/kokoro-serve.svelte.ts`).
 
 ### P3. A page left open on a chat goes stale, and sending from it silently starts a branch
 
@@ -1300,6 +1336,12 @@ page added most often, and each copy can clamp, label or revert differently.
 
 **Change.** One `LimitField.svelte` taking `{id, label, key, bounds, unit}`, lifted from
 `DocumentsCard`'s snippet. With P2, its bounds come from the server.
+
+**Fixed on `settings-table`.** `lib/LimitField.svelte` draws a limit of the page's settings, with
+its bounds from the server's table, on the seven cards that have them; the two cards' own snippets
+are gone. Still standing: the numbers of the config file, which are saved in another way
+(`lib/RunPodLimits.svelte`, `lib/RunPodCard.svelte`, the runners' cards, and `keep_cache_from` on
+`lib/ComfyCard.svelte`), each with its own parsing.
 
 ### U3. Turn steps: one line shape written about 14 times, and step shells copied between components
 

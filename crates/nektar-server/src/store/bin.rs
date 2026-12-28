@@ -6,31 +6,19 @@
 
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde::Serialize;
-use serde_json::{Map, Value};
 
 use super::{Error, Result, Store};
+use crate::page_limits::BinLimits;
 
-/// How many days a chat waits in the bin before it goes for good: Settings' `binDays`.
-pub struct BinDays;
+/// A day, in milliseconds.
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
-impl BinDays {
-    pub const DEFAULT: u64 = 3;
-    pub const LEAST: u64 = 1;
-    pub const MOST: u64 = 30;
-    pub const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-
-    pub fn from_settings(settings: &Map<String, Value>) -> u64 {
-        settings
-            .get("binDays")
-            .and_then(Value::as_u64)
-            .map_or(Self::DEFAULT, |days| days.clamp(Self::LEAST, Self::MOST))
-    }
-
+impl BinLimits {
     /// The days, in milliseconds.
-    pub fn millis(days: u64) -> i64 {
-        i64::try_from(days)
+    pub fn millis(self) -> i64 {
+        i64::try_from(self.days)
             .unwrap_or(i64::MAX)
-            .saturating_mul(Self::DAY_MS)
+            .saturating_mul(DAY_MS)
     }
 }
 
@@ -222,7 +210,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::super::conversations::tests::{chat, message};
     use super::*;
@@ -231,14 +219,14 @@ mod tests {
     fn the_days_are_a_setting_within_bounds() {
         let days = |value: Value| {
             let settings = json!({ "binDays": value });
-            BinDays::from_settings(settings.as_object().unwrap())
+            BinLimits::from_settings(settings.as_object().unwrap()).days
         };
-        assert_eq!(BinDays::from_settings(&Map::new()), BinDays::DEFAULT);
+        assert_eq!(BinLimits::default().days, 3);
         assert_eq!(days(json!(7)), 7);
-        assert_eq!(days(json!(0)), BinDays::LEAST);
-        assert_eq!(days(json!(1000)), BinDays::MOST);
-        assert_eq!(days(json!("soon")), BinDays::DEFAULT);
-        assert_eq!(BinDays::millis(3), 3 * 86_400_000);
+        assert_eq!(days(json!(0)), 1);
+        assert_eq!(days(json!(1000)), 30);
+        assert_eq!(days(json!("soon")), 3);
+        assert_eq!(BinLimits { days: 3 }.millis(), 3 * 86_400_000);
     }
 
     #[test]

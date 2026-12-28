@@ -4,6 +4,8 @@
   // parts are in memories/.
   import { onMount } from 'svelte'
   import { chosen, modelName } from './engine.svelte'
+  import LimitField from './LimitField.svelte'
+  import type { Bounds } from './limits'
   import { addMemory, forgetMemory, loadAfterSettings, loadMemories, memories, places, reason, restoreMemory } from './memories.svelte'
   import MemoryCard from './memories/MemoryCard.svelte'
   import MemoryEditor from './memories/MemoryEditor.svelte'
@@ -12,26 +14,10 @@
   import { ancestry } from './project-tree'
   import { projects } from './projects.svelte'
   import type { Memory } from './server-types'
-  import {
-    MEMORY_DETAILS_CHARS,
-    MEMORY_LINE_CHARS,
-    MEMORY_READS,
-    MEMORY_SAVES,
-    MEMORY_TOKENS,
-    settings,
-    within,
-    type MemoryApproval,
-    type Settings,
-  } from './settings.svelte'
+  import { type MemoryApproval, settings } from './settings.svelte'
   import { fmt, nf } from './util'
 
-  type Limit =
-    | 'memoryTokens'
-    | 'memoryLineChars'
-    | 'memoryDetailsChars'
-    | 'memorySaves'
-    | 'memoryReads'
-  type Bounds = { default: number; least: number; most: number }
+  const range = ({ least, most }: Bounds) => `${nf(least)} to ${nf(most)}`
 
   const APPROVALS: { value: MemoryApproval; label: string }[] = [
     { value: 'outside', label: 'After something from outside' },
@@ -97,12 +83,6 @@
     const memory = removed
     removed = null
     if (memory) await run(() => restoreMemory(memory.id))
-  }
-
-  function set(key: Limit, bounds: Bounds, input: HTMLInputElement) {
-    ;(settings as Pick<Settings, Limit>)[key] = within(input.valueAsNumber, bounds)
-    input.value = String(settings[key])
-    if (key === 'memoryTokens') void loadAfterSettings()
   }
 </script>
 
@@ -191,29 +171,40 @@
     </div>
   </div>
   <div class="grid2">
-    {@render limit('memory-tokens', "Tokens at a chat's start", 'memoryTokens', MEMORY_TOKENS, share)}
-    {@render limit('memory-line-chars', "A memory's line", 'memoryLineChars', MEMORY_LINE_CHARS, ' characters')}
-    {@render limit('memory-details-chars', "A memory's details", 'memoryDetailsChars', MEMORY_DETAILS_CHARS, ' characters')}
-    {@render limit('memory-saves', 'Saved in one answer', 'memorySaves', MEMORY_SAVES)}
-    {@render limit('memory-reads', 'Reads in one answer', 'memoryReads', MEMORY_READS)}
+    <LimitField
+      id="memory-tokens"
+      limit="memoryTokens"
+      label="Tokens at a chat's start"
+      hint={(bounds) => range(bounds) + share}
+      onchanged={() => void loadAfterSettings()}
+    />
+    <LimitField
+      id="memory-line-chars"
+      limit="memoryLineChars"
+      label="A memory's line"
+      hint={(bounds) => `${range(bounds)} characters`}
+    />
+    <LimitField
+      id="memory-details-chars"
+      limit="memoryDetailsChars"
+      label="A memory's details"
+      hint={(bounds) => `${range(bounds)} characters`}
+    />
+    <LimitField
+      id="memory-saves"
+      limit="memorySaves"
+      label="Saved in one answer"
+      hint={range}
+    />
+    <LimitField
+      id="memory-reads"
+      limit="memoryReads"
+      label="Reads in one answer"
+      hint={range}
+    />
   </div>
   <RemovedMemories />
 </div>
-
-{#snippet limit(id: string, label: string, key: Limit, bounds: Bounds, more = '')}
-  <div class="field">
-    <label for={id}>{label} <small>{nf(bounds.least)} to {nf(bounds.most)}{more}</small></label>
-    <input
-      {id}
-      class="input"
-      type="number"
-      min={bounds.least}
-      max={bounds.most}
-      value={settings[key]}
-      onchange={(e) => set(key, bounds, e.currentTarget)}
-    />
-  </div>
-{/snippet}
 
 <style>
   .part {

@@ -19,7 +19,8 @@ use axum::response::{IntoResponse, Response};
 
 use crate::App;
 use crate::num::millis;
-use crate::store::{BinDays, now_ms};
+use crate::page_limits::BinLimits;
+use crate::store::now_ms;
 use serde::Deserialize;
 
 use crate::store_routes::{failure, json_body, parse, result, saved};
@@ -69,8 +70,8 @@ pub async fn sweep(app: &Arc<App>) {
     let swept = app
         .store
         .run(move |store| {
-            let days = BinDays::from_settings(&store.settings()?);
-            let before = now.saturating_sub(BinDays::millis(days));
+            let wait = BinLimits::from_settings(&store.settings()?);
+            let before = now.saturating_sub(wait.millis());
             store.purge_memories(before)?;
             store.purge_bin(before, |chat| busy.turns.running_in(chat))
         })

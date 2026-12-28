@@ -3,8 +3,9 @@
   // switch for SearXNG's engines and DuckDuckGo each.
   // Settings loads where searches go as it opens.
   import Icon from './Icon.svelte'
+  import LimitField from './LimitField.svelte'
+  import { type SafeSearch, settings } from './settings.svelte'
   import Switch from './Switch.svelte'
-  import { CODE_VIEWS, IMAGE_RESULTS, type SafeSearch, settings, WEB_ROUNDS, within } from './settings.svelte'
   import { setNamedOnly, turnProvider, webProviders, webSearchText } from './web-providers.svelte'
 
   const status = $derived(webProviders.status)
@@ -159,38 +160,18 @@
         {:else}
           <p class="note">SearXNG has none of its image engines loaded.</p>
         {/if}
-        <div class="field">
-          <label for="image-results">Image results <small>a search, unless you ask for fewer; up to {IMAGE_RESULTS.most}</small></label>
-          <input
-            id="image-results"
-            class="input"
-            type="number"
-            min={IMAGE_RESULTS.least}
-            max={IMAGE_RESULTS.most}
-            value={settings.imageResults}
-            onchange={(e) => {
-              settings.imageResults = within(e.currentTarget.valueAsNumber, IMAGE_RESULTS)
-              e.currentTarget.value = String(settings.imageResults)
-            }}
-          />
-        </div>
-        <div class="field">
-          <label for="image-views"
-            >Pictures the model looks at <small>an answer, up to {CODE_VIEWS.most}; the same as Running code's</small></label
-          >
-          <input
-            id="image-views"
-            class="input"
-            type="number"
-            min={CODE_VIEWS.least}
-            max={CODE_VIEWS.most}
-            value={settings.codeViews}
-            onchange={(e) => {
-              settings.codeViews = within(e.currentTarget.valueAsNumber, CODE_VIEWS)
-              e.currentTarget.value = String(settings.codeViews)
-            }}
-          />
-        </div>
+        <LimitField
+          id="image-results"
+          limit="imageResults"
+          label="Image results"
+          hint={({ most }) => `a search, unless you ask for fewer; up to ${most}`}
+        />
+        <LimitField
+          id="image-views"
+          limit="codeViews"
+          label="Pictures the model looks at"
+          hint={({ most }) => `an answer, up to ${most}; the same as Running code's`}
+        />
         <div class="field">
           <span>Safe search <small>what an image search lets through</small></span>
           <div class="seg" role="group" aria-label="Safe search for images">
@@ -224,23 +205,53 @@
       </ul>
     </section>
 
-    <div class="field">
-      <label for="web-rounds"
-        >Rounds of searches and pages <small>an answer, up to {WEB_ROUNDS.most}; one round may make several at once</small></label
-      >
-      <input
-        id="web-rounds"
-        class="input"
-        type="number"
-        min={WEB_ROUNDS.least}
-        max={WEB_ROUNDS.most}
-        value={settings.webRounds}
-        onchange={(e) => {
-          settings.webRounds = within(e.currentTarget.valueAsNumber, WEB_ROUNDS)
-          e.currentTarget.value = String(settings.webRounds)
-        }}
+    <LimitField
+      id="web-rounds"
+      limit="webRounds"
+      label="Rounds of searches and pages"
+      hint={({ most }) => `an answer, up to ${most}; one round may make several at once`}
+    />
+
+    <div class="grid2">
+      <LimitField
+        id="web-results"
+        limit="webResults"
+        label="Results of a search"
+        hint={({ most }) => `a page of them, up to ${most}`}
+      />
+      <LimitField
+        id="web-page-chars"
+        limit="webPageChars"
+        label="Page the model reads"
+        hint={({ least, most }) => `characters, ${least} to ${most}`}
+      />
+      <LimitField
+        id="web-text-chars"
+        limit="webTextChars"
+        label="Text file the model reads"
+        hint={({ least, most }) => `characters, ${least} to ${most}`}
       />
     </div>
+    <small class="sub">
+      How much of what it finds the model is given: more lets it read further into a page or a file, and fills its
+      context faster.
+    </small>
+
+    <div class="grid2">
+      <LimitField
+        id="maps"
+        limit="maps"
+        label="Maps in one answer"
+        hint={({ most }) => `up to ${most}`}
+      />
+      <LimitField
+        id="map-places"
+        limit="mapPlaces"
+        label="Places on a map"
+        hint={({ most }) => `up to ${most}`}
+      />
+    </div>
+    <small class="sub">Places are looked up one a second, so a map of many takes a while.</small>
   </div>
 {/if}
 

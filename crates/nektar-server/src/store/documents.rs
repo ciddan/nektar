@@ -8,11 +8,12 @@
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use super::attachments::valid_hash;
 use super::skills::{SKILL_FILE_DESCRIPTION, valid_file_name};
 use super::{Error, Result, Store, now_ms};
+use crate::page_limits::DocumentLimits;
 
 /// A document as the page edits it and the model reads it: the version in use.
 #[derive(Serialize, Clone, Debug)]
@@ -92,72 +93,13 @@ pub struct Anchored {
     pub topic: String,
 }
 
-/// Settings' limits on documents (the Documents card).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DocumentLimits {
-    /// how many documents a search lists
-    pub listed: usize,
-    /// how many times the model may search or read documents in one answer
-    pub reads: usize,
-    /// how much of a document one read gives the model, in characters
-    pub read_chars: usize,
-    /// how many files a document carries
-    pub files: usize,
-    /// how large one of them may be, in MB
-    pub file_mb: usize,
-    /// how many changes to documents the model may propose in one answer
-    pub proposals: usize,
-}
+/// The largest zip file of documents, exported or imported, in bytes. Not a setting: an export
+/// larger than an import takes couldn't be brought back.
+pub const MOST_ZIP_BYTES: usize = 512 << 20;
 
 impl DocumentLimits {
-    pub const LISTED: usize = 20;
-    pub const MOST_LISTED: usize = 200;
-    pub const READS: usize = 20;
-    pub const MOST_READS: usize = 200;
-    pub const READ_CHARS: usize = 12_000;
-    pub const LEAST_READ_CHARS: usize = 1000;
-    pub const MOST_READ_CHARS: usize = 100_000;
-    pub const FILES: usize = 20;
-    pub const MOST_FILES: usize = 200;
-    pub const PROPOSALS: usize = 50;
-    pub const MOST_PROPOSALS: usize = 500;
-    pub const FILE_MB: usize = 16;
-    /// as large as the page uploads a file (`/store/files`)
-    pub const MOST_FILE_MB: usize = 100;
-    /// The largest zip file of documents, exported or imported, in bytes. Not a setting: an
-    /// export larger than an import takes couldn't be brought back.
-    pub const MOST_ZIP_BYTES: usize = 512 << 20;
-
-    pub fn from_settings(settings: &Map<String, Value>) -> Self {
-        let number = |key: &str| {
-            settings
-                .get(key)
-                .and_then(Value::as_u64)
-                .and_then(|n| usize::try_from(n).ok())
-        };
-        DocumentLimits {
-            listed: number("documentsListed")
-                .map_or(Self::LISTED, |n| n.clamp(1, Self::MOST_LISTED)),
-            reads: number("documentReads").map_or(Self::READS, |n| n.clamp(1, Self::MOST_READS)),
-            read_chars: number("documentsReadChars").map_or(Self::READ_CHARS, |n| {
-                n.clamp(Self::LEAST_READ_CHARS, Self::MOST_READ_CHARS)
-            }),
-            files: number("documentFiles").map_or(Self::FILES, |n| n.clamp(1, Self::MOST_FILES)),
-            file_mb: number("documentFileMb")
-                .map_or(Self::FILE_MB, |n| n.clamp(1, Self::MOST_FILE_MB)),
-            proposals: number("documentProposals")
-                .map_or(Self::PROPOSALS, |n| n.clamp(1, Self::MOST_PROPOSALS)),
-        }
-    }
-
     pub(super) fn file_bytes(self) -> i64 {
         i64::try_from(self.file_mb).unwrap_or(i64::MAX) << 20
-    }
-}
-
-impl Default for DocumentLimits {
-    fn default() -> Self {
-        Self::from_settings(&Map::new())
     }
 }
 

@@ -11,61 +11,29 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use serde_json::{Map, Value};
 use sha2::Digest;
 
 use crate::App;
+use crate::page_limits::AppPictureLimits;
 
-/// How long a picture is kept after it was last sent or used, in minutes: by default, and the
-/// least and most Settings → Apps may give.
-pub const KEEP_MINUTES: u64 = 60;
-pub const LEAST_KEEP_MINUTES: u64 = 5;
-pub const MOST_KEEP_MINUTES: u64 = 24 * 60;
-/// The largest picture an app may send, in megabytes: by default, and the least and most
-/// Settings → Apps may give.
-pub const PICTURE_MB: u64 = 16;
-pub const LEAST_PICTURE_MB: u64 = 1;
-pub const MOST_PICTURE_MB: u64 = 64;
 /// How often the pictures kept too long are looked for.
 const SWEEP_EVERY: Duration = Duration::from_secs(5 * 60);
 
-/// The limits Settings → Apps gives, within their bounds; the defaults where it has none.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Limits {
-    pub keep: Duration,
-    pub most_bytes: u64,
-}
-
-impl Limits {
-    pub fn from_settings(settings: &Map<String, Value>) -> Limits {
-        let number = |key: &str, default: u64, least: u64, most: u64| {
-            settings
-                .get(key)
-                .and_then(Value::as_u64)
-                .map_or(default, |n| n.clamp(least, most))
-        };
-        let minutes = number(
-            "appPictureMinutes",
-            KEEP_MINUTES,
-            LEAST_KEEP_MINUTES,
-            MOST_KEEP_MINUTES,
-        );
-        let megabytes = number(
-            "appPictureMegabytes",
-            PICTURE_MB,
-            LEAST_PICTURE_MB,
-            MOST_PICTURE_MB,
-        );
-        Limits {
-            keep: Duration::from_secs(minutes * 60),
-            most_bytes: megabytes * 1024 * 1024,
-        }
+impl AppPictureLimits {
+    /// The limits as the page's settings are now.
+    pub async fn now(app: &App) -> Self {
+        let settings = app.store.run(|store| store.settings()).await;
+        Self::from_settings(&settings.unwrap_or_default())
     }
 
-    /// The limits as the page's settings are now.
-    pub async fn now(app: &App) -> Limits {
-        let settings = app.store.run(|store| store.settings()).await;
-        Limits::from_settings(&settings.unwrap_or_default())
+    /// How long a picture is kept after it was last sent or used.
+    pub fn keep(self) -> Duration {
+        Duration::from_secs(self.minutes * 60)
+    }
+
+    /// The largest picture an app may send, in bytes.
+    pub fn most_bytes(self) -> u64 {
+        self.megabytes << 20
     }
 }
 
@@ -154,8 +122,8 @@ pub fn watch(app: &Arc<App>) {
         let mut every = tokio::time::interval(SWEEP_EVERY);
         loop {
             every.tick().await;
-            let limits = Limits::now(&app).await;
-            app.app_pictures.sweep(limits.keep).await;
+            let limits = AppPictureLimits::now(&app).await;
+            app.app_pictures.sweep(limits.keep()).await;
         }
     });
 }
@@ -219,7 +187,7 @@ fn sweep_dir(dir: &Path, keep: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     /// The smallest PNG: its signature and a header are enough for its type.
     fn png() -> Vec<u8> {
@@ -229,18 +197,18 @@ mod tests {
         bytes
     }
 
-    fn limits(settings: Value) -> Limits {
-        Limits::from_settings(settings.as_object().unwrap())
+    fn limits(settings: Value) -> AppPictureLimits {
+        AppPictureLimits::from_settings(settings.as_object().unwrap())
     }
 
     #[test]
     fn the_limits_are_settings_within_bounds() {
         let default = limits(json!({}));
-        assert_eq!(default.keep, Duration::from_secs(60 * 60));
-        assert_eq!(default.most_bytes, 16 * 1024 * 1024);
+        assert_eq!(default.keep(), Duration::from_secs(60 * 60));
+        assert_eq!(default.most_bytes(), 16 * 1024 * 1024);
         let set = limits(json!({"appPictureMinutes": 1, "appPictureMegabytes": 1000}));
-        assert_eq!(set.keep, Duration::from_secs(5 * 60));
-        assert_eq!(set.most_bytes, 64 * 1024 * 1024);
+        assert_eq!(set.keep(), Duration::from_secs(5 * 60));
+        assert_eq!(set.most_bytes(), 64 * 1024 * 1024);
         assert_eq!(limits(json!({"appPictureMinutes": "soon"})), default);
     }
 

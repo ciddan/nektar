@@ -81,7 +81,7 @@ mod tests {
                     scope.spawn(move || {
                         start.wait();
                         let values = vec![("round", Some(value(round)))];
-                        write_table(path, table, &["round"], values).unwrap();
+                        write_table(path, table, values).unwrap();
                     });
                 }
             });
@@ -104,7 +104,7 @@ mod tests {
         fs::write(&other, "not this change's").unwrap();
         for at_once in [2, 3] {
             let values = vec![("at_once", Some(value(at_once)))];
-            write_table(&path, "runpod", &["at_once"], values).unwrap();
+            write_table(&path, "runpod", values).unwrap();
         }
         assert_eq!(
             fs::read_to_string(&path).unwrap(),

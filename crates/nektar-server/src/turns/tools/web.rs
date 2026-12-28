@@ -15,42 +15,17 @@ use super::download::{file_type, name_from};
 use super::image_search::{ImageSearching, Next, search_images};
 use super::{Call, Offered};
 use crate::App;
+use crate::page_limits::WebLimits;
 use crate::turns::answer::{Stop, Stopped, stopped};
 use crate::turns::reply::Reply;
 use crate::turns::request::{DOWNLOAD_TOOL, size_text};
 use crate::turns::steps::{ImageSearchStep, PageLink, State, Step, WebKind, WebStep};
 use crate::web::{Page, Read, ReadLimits, SearchEngines, WebError};
 
-/// How many rounds of one answer may search the web or open pages, unless Settings says
-/// otherwise.
-const WEB_ROUNDS: usize = 10;
-/// The most Settings may give an answer.
-const MOST_WEB_ROUNDS: usize = 100;
-
-/// The rounds of searches and pages Settings gives one answer, kept within bounds; the default
-/// where it has none.
-pub(crate) fn web_rounds(settings: &serde_json::Map<String, Value>) -> usize {
-    settings
-        .get("webRounds")
-        .and_then(Value::as_u64)
-        .and_then(|n| usize::try_from(n).ok())
-        .map_or(WEB_ROUNDS, |n| n.clamp(1, MOST_WEB_ROUNDS))
-}
-
 /// How many pages are fetched at once.
 pub(crate) const PAGES_AT_ONCE: usize = 4;
 /// How many of them from one host, as a browser would, and not as a crawler.
 const PAGES_OF_A_HOST: usize = 2;
-
-/// How many results of a web search the model is given, on each page of them.
-const WEB_RESULTS: i64 = 6;
-
-/// The most of a page's text the model is given, in characters, its list of files included.
-const PAGE_CHARS: usize = 4000;
-
-/// The most of a text file's text the model is given, in characters: more than a
-/// page's, as data is read for its values, not its gist.
-const TEXT_CHARS: usize = 12_000;
 
 /// The most of a page's links a step keeps, for later answers.
 const STEP_LINKS: usize = 30;
@@ -58,11 +33,15 @@ const STEP_LINKS: usize = 30;
 /// The longest address of a link a step keeps, in bytes: a signed address may run to kilobytes.
 const LINK_ADDRESS: usize = 300;
 
-/// How much of what `open` reads the model is given.
-const READ_LIMITS: ReadLimits = ReadLimits {
-    page: PAGE_CHARS,
-    text: TEXT_CHARS,
-};
+impl WebLimits {
+    /// How much of what `open` reads the model is given.
+    fn reading(self) -> ReadLimits {
+        ReadLimits {
+            page: self.page_chars,
+            text: self.text_chars,
+        }
+    }
+}
 
 /// What a call to `search` asks for.
 #[derive(Debug, Clone, Copy)]
@@ -110,8 +89,8 @@ pub(super) async fn web_tool(
     call: &Call,
     reply: &mut Reply,
     offered: Offered,
-    // the rounds of searches and pages left after this one, and all the answer has
-    (left, most): (usize, usize),
+    // the rounds of searches and pages left after this one, and Settings' limits
+    (left, limits): (usize, WebLimits),
     // Settings' image search, and what the model may do with what it finds
     images: (ImageSearching, Next),
     // the search engines the model may name
@@ -131,7 +110,7 @@ pub(super) async fn web_tool(
             .is_some_and(|name| engines.finds_pictures_alone(name));
     if pictures {
         let answer = image_search(app, asked, reply, offered, images).await;
-        return with_rounds_left(&answer, (left, most));
+        return with_rounds_left(&answer, (left, limits.rounds));
     }
     let mut step = WebStep {
         q: asked.q.to_owned(),
@@ -141,7 +120,7 @@ pub(super) async fn web_tool(
     };
     let at = reply.add_step(Step::Web(&step));
     let mut sources = reply.field("sources");
-    let answer = match search(app, asked, &mut step, &mut sources).await {
+    let answer = match search(app, asked, limits.results, &mut step, &mut sources).await {
         Ok(text) => {
             step.state = State::Ok;
             text
@@ -155,7 +134,7 @@ pub(super) async fn web_tool(
     };
     reply.set("sources", json!(sources));
     reply.set_step(at, Step::Web(&step));
-    with_rounds_left(&answer, (left, most))
+    with_rounds_left(&answer, (left, limits.rounds))
 }
 
 /// A web tool's `answer`, with the rounds left for more.
@@ -267,8 +246,8 @@ pub(in crate::turns) async fn open_pages(
     calls: &[(&Call, Span)],
     reply: &mut Reply,
     offered: Offered,
-    // the rounds of searches and pages left after this one, and all the answer has
-    rounds: (usize, usize),
+    // the rounds of searches and pages left after this one, and Settings' limits
+    (left, limits): (usize, WebLimits),
     stop: &mut Stop,
 ) -> (Vec<Opened>, Option<Stopped>) {
     let began = Instant::now();
@@ -295,7 +274,7 @@ pub(in crate::turns) async fn open_pages(
         let fetch = async move {
             // (never closed)
             let _turn = turns.acquire().await;
-            (i, fetch_page(app, &url, rounds.0).await)
+            (i, fetch_page(app, &url, left, limits).await)
         };
         fetching.push(fetch.instrument(span.clone()));
     }
@@ -331,7 +310,7 @@ pub(in crate::turns) async fn open_pages(
         };
         reply.set_step(page.at, Step::Web(&page.step));
         opened.push(Opened {
-            answer: answer.map(|answer| with_rounds_left(&answer, rounds)),
+            answer: answer.map(|answer| with_rounds_left(&answer, (left, limits.rounds))),
             took: took.unwrap_or_else(|| began.elapsed()),
         });
     }
@@ -341,12 +320,12 @@ pub(in crate::turns) async fn open_pages(
 
 /// Fetches a page, or a file. Refused: why, and the next step, when this answer has one (`left`
 /// rounds of searches and pages).
-async fn fetch_page(app: &Arc<App>, url: &str, left: usize) -> Fetched {
+async fn fetch_page(app: &Arc<App>, url: &str, left: usize, limits: WebLimits) -> Fetched {
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err(("invalid link".into(), String::new()));
     }
     app.web
-        .page(url, READ_LIMITS)
+        .page(url, limits.reading())
         .await
         .map_err(|error| match error {
             WebError::Missing(why) => missing_page(&why, left),
@@ -469,6 +448,7 @@ async fn search(
     Asked {
         q, engine, page, ..
     }: Asked<'_>,
+    results: usize,
     step: &mut WebStep,
     sources: &mut Vec<Value>,
 ) -> Result<String, String> {
@@ -477,7 +457,7 @@ async fn search(
     }
     let found = app
         .web
-        .search(q, WEB_RESULTS, engine, page)
+        .search(q, results, engine, page)
         .await
         .map_err(web_error)?;
     let mut numbers = Vec::new();
@@ -546,6 +526,15 @@ mod tests {
             whole,
             links: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_page_and_a_text_file_are_read_as_far_as_settings_say() {
+        let settings = json!({"webPageChars": 900, "webTextChars": 7000});
+        let limits = WebLimits::from_settings(settings.as_object().unwrap()).reading();
+        assert_eq!((limits.page, limits.text), (900, 7000));
+        let limits = WebLimits::default().reading();
+        assert_eq!((limits.page, limits.text), (4000, 12_000));
     }
 
     #[test]

@@ -12,10 +12,11 @@ use super::attachments::plain_mime;
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use super::documents::{
-    DocumentEdit, DocumentFile, DocumentLimits, valid_document_file_name, valid_topic, valid_type,
+    DocumentEdit, DocumentFile, MOST_ZIP_BYTES, valid_document_file_name, valid_topic, valid_type,
 };
 use super::skill_export::archive_paths;
 use super::{Error, Result, Store};
+use crate::page_limits::DocumentLimits;
 use crate::zip::{ReadError, ZipEntry, ZipWriter, read_zip};
 
 /// What `documents.json` says it is.
@@ -91,7 +92,7 @@ impl Store {
                 })?;
                 let path = format!("documents/{n}/{}", path.trim_start_matches("files/"));
                 held += bytes.len();
-                if held > DocumentLimits::MOST_ZIP_BYTES {
+                if held > MOST_ZIP_BYTES {
                     return Err(Error::Invalid(
                         "These documents' files come to more than an import takes (512 MB): \
                          export would make a zip file that couldn't be imported again.",

@@ -40,8 +40,6 @@ use crate::json::reply;
 use crate::store::Message;
 use crate::store_routes::check_page;
 
-/// Most pictures a conversation may have being made in the background at once.
-pub const IN_FLIGHT: usize = 4;
 /// How often a job's step is saved as its progress changes, at most.
 const SAVE_EVERY: Duration = Duration::from_secs(1);
 

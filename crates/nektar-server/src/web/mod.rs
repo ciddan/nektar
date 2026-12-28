@@ -702,17 +702,17 @@ impl WebSearch {
         Some(SearchEngines { web, images, named })
     }
 
-    /// A page (from 1) of up to `n` (1 to 10) results for a query, and with the first SearXNG's
-    /// direct answers: from the one `engine` named, or from all that are on.
+    /// A page (from 1) of up to `n` (1 to [`MOST_RESULTS`]) results for a query, and with the
+    /// first SearXNG's direct answers: from the one `engine` named, or from all that are on.
     pub async fn search(
         &self,
         query: &str,
-        n: i64,
+        n: usize,
         engine: Option<&str>,
         page: usize,
     ) -> Result<Value, WebError> {
         let query = asked_for(query, page)?;
-        let n = n.clamp(1, 10) as usize;
+        let n = n.clamp(1, MOST_RESULTS);
         let key = (
             format!("web/{}/{}", engine_key(engine), cache_key(&query)),
             n,
@@ -1605,6 +1605,9 @@ fn tidy(text: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+/// The most results a page of a web search has: Settings' "Results of a search" at its most.
+pub const MOST_RESULTS: usize = 10;
 
 /// The most pictures one image search may return: Settings' "Image results" at its most.
 pub const MOST_IMAGE_RESULTS: usize = 50;

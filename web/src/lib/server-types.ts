@@ -1182,8 +1182,8 @@ pods_tried: number,
  */
 gpu_wait_minutes: number, 
 /**
- * a training that gets no further for this many minutes is given up, and so is a pod where AI
- * Toolkit doesn't answer for as long
+ * a training that gets no further for this many minutes is given up, and so is a pod where
+ * AI Toolkit doesn't answer for as long
  */
 stuck_minutes: number, 
 /**
@@ -1241,8 +1241,8 @@ cap_usd: number,
  */
 idle_minutes: number, 
 /**
- * how many trainings a pod is given at once: the one that runs, and those next in AI Toolkit's
- * queue; the others wait in nektar's
+ * how many trainings a pod is given at once: the one that runs, and those next in AI
+ * Toolkit's queue; the others wait in nektar's
  */
 at_once: number, 
 /**
@@ -1551,7 +1551,8 @@ export type TelemetrySettings = {
  */
 enabled: boolean, 
 /**
- * the stores' machine on the LAN, `http://192.168.50.10`: each store at its usual port there
+ * the stores' machine on the LAN, `http://192.168.50.10`: each store at its usual port
+ * there
  */
 address: string | null, 
 /**
@@ -1583,7 +1584,8 @@ export_timeout_s: number,
  */
 metric_interval_s: number, 
 /**
- * the share of new traces kept, in percent; a trace begun elsewhere keeps its caller's choice
+ * the share of new traces kept, in percent; a trace begun elsewhere keeps its caller's
+ * choice
  */
 sampling_percent: number, };
 
@@ -1946,3 +1948,100 @@ total: number, parts: DiskParts,
 chats: Array<ChatDiskUse>, };
 
 export const COMPACT_AT = 0.7
+
+/** The limits among the page's settings, each with its default and bounds. */
+export const LIMITS = {
+  /** how many times the model may run code in one answer, and the rounds that adds */
+  codeRuns: { default: 20, least: 1, most: 1000 },
+  /** how much of what a run prints the model reads, and of its errors, in characters: the
+   * sandbox keeps 64 KB of each (nektar-run) */
+  codeOutput: { default: 40000, least: 1000, most: 65536 },
+  /** how long a run may take, in seconds: the code stops 2 seconds before the container
+   * does, to give back its output and files */
+  codeTime: { default: 300, least: 5, most: 3600 },
+  /** how much memory a run may use, in GB */
+  codeMemory: { default: 2, least: 1, most: 32 },
+  /** how much swap a run may use besides its memory, in GB */
+  codeSwap: { default: 1, least: 0, most: 32 },
+  /** how many of the files the answer's runs write to /work/out are kept */
+  codeFiles: { default: 100, least: 1, most: 1000 },
+  /** how many pictures the model may look at (view_image) in one answer, in the sandbox and
+   * those its image searches found: each is about as much of the context as an attached one */
+  codeViews: { default: 50, least: 1, most: 500 },
+  /** how large the code's scratch folder (/work/scratch) may be, in MB: it is in the
+   * sandbox's memory, as /work/out is */
+  codeScratchMb: { default: 200, least: 10, most: 4096 },
+  /** how large a git repository cloned for the code (clone_repo) may be on disk, its history
+   * included, in MB */
+  cloneMb: { default: 200, least: 1, most: 4096 },
+  /** how many repositories one answer may clone, and the rounds that adds */
+  clones: { default: 3, least: 1, most: 50 },
+  /** how large a chat's set of installed packages (install_packages) may be, each language's,
+   * in MB */
+  packagesMb: { default: 2048, least: 1, most: 16384 },
+  /** how large the packages' download cache, which every chat shares, may be, in MB */
+  packageCacheMb: { default: 20480, least: 512, most: 204800 },
+  /** how many times one answer may install packages, and the rounds that adds */
+  installs: { default: 3, least: 1, most: 50 },
+  /** how large a file the model downloads for its code may be, in MB */
+  downloadMb: { default: 50, least: 1, most: 1024 },
+  /** how long a download may take, in seconds */
+  downloadTime: { default: 60, least: 5, most: 600 },
+  /** how many files one answer may download, and the rounds that adds */
+  downloads: { default: 10, least: 1, most: 100 },
+  /** how many rounds of one answer may search the web or open pages */
+  webRounds: { default: 10, least: 1, most: 100 },
+  /** how many pictures an image search returns, unless the model asks for fewer */
+  imageResults: { default: 12, least: 1, most: 50 },
+  /** how many results of a web search the model is given, on each page of them */
+  webResults: { default: 6, least: 1, most: 10 },
+  /** how much of a page's text the model is given, in characters, its list of files included */
+  webPageChars: { default: 4000, least: 500, most: 100000 },
+  /** how much of a text file's text the model is given, in characters: more than a page's,
+   * as data is read for its values, not its gist */
+  webTextChars: { default: 12000, least: 1000, most: 100000 },
+  /** how many maps one answer may show, and the rounds that adds */
+  maps: { default: 3, least: 1, most: 50 },
+  /** how many places one map shows: they are looked up one a second */
+  mapPlaces: { default: 10, least: 1, most: 50 },
+  /** how many times the model may run a ComfyUI workflow in one answer */
+  imageRuns: { default: 4, least: 1, most: 100 },
+  /** how long a workflow run may take, its wait in ComfyUI's queue included, in minutes: the
+   * chat's, and other apps' */
+  imageMinutes: { default: 10, least: 1, most: 240 },
+  /** how many workflow runs a chat may have going in the background at once */
+  imagesAtOnce: { default: 4, least: 1, most: 50 },
+  /** how long a picture another app sent is kept after it was last sent or used, in minutes */
+  appPictureMinutes: { default: 60, least: 5, most: 1440 },
+  /** the largest picture another app may send, in megabytes */
+  appPictureMegabytes: { default: 16, least: 1, most: 64 },
+  /** how many documents a search of the model's lists */
+  documentsListed: { default: 20, least: 1, most: 200 },
+  /** how many times the model may search or read documents in one answer */
+  documentReads: { default: 20, least: 1, most: 200 },
+  /** how much of a document one read gives the model, in characters */
+  documentsReadChars: { default: 12000, least: 1000, most: 100000 },
+  /** how many files a document carries */
+  documentFiles: { default: 20, least: 1, most: 200 },
+  /** how large a document's file may be, in MB: at most what the page uploads */
+  documentFileMb: { default: 16, least: 1, most: 100 },
+  /** how many changes to documents the model may propose in one answer */
+  documentProposals: { default: 50, least: 1, most: 500 },
+  /** about how many tokens the memories' lines may take at the start of a chat */
+  memoryTokens: { default: 1000, least: 100, most: 20000 },
+  /** how long a memory's line may be, in characters */
+  memoryLineChars: { default: 200, least: 80, most: 1000 },
+  /** how long a memory's details may be, in characters */
+  memoryDetailsChars: { default: 4000, least: 500, most: 50000 },
+  /** how many memories the model may save, update or forget in one answer */
+  memorySaves: { default: 10, least: 1, most: 100 },
+  /** how many times it may read or search memories in one answer */
+  memoryReads: { default: 10, least: 1, most: 100 },
+  /** how many days a deleted chat, or a removed memory, waits before it goes for good */
+  binDays: { default: 3, least: 1, most: 30 },
+  /** how many of the chats last viewed are kept for Ctrl+Tab and the quick-open box */
+  recentKept: { default: 20, least: 5, most: 100 },
+} as const
+
+/** The key of a limit in the page's settings. */
+export type LimitKey = keyof typeof LIMITS

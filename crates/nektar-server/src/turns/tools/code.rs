@@ -8,9 +8,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::Call;
-use super::download::DownloadLimits;
 use crate::App;
 use crate::fetch;
+use crate::page_limits::{CodeLimits, DownloadLimits};
 use crate::sandbox::{self, GivenDocument, Language, TurnFolder};
 use crate::turns::reply::Reply;
 use crate::turns::request::{
@@ -18,100 +18,7 @@ use crate::turns::request::{
 };
 use crate::turns::steps::{RunStep, State, Step};
 
-/// How many times one answer may run code, how much of what a run prints the model is given,
-/// and how long a run may take and how much memory it may use: Settings' "Runs in one answer",
-/// "Output the model reads", "Time a run may take" and "Memory a run may use", under Running
-/// code. Each run's output is kept as the model was given it, on the reply's step. The files
-/// the model downloads for its code have limits of their own there too.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CodeLimits {
-    /// the runs in one answer, and the rounds they add
-    pub runs: usize,
-    /// the most of a run's output, and of its errors, in characters
-    pub output: usize,
-    /// the most a run may take, in seconds
-    pub time: u64,
-    /// the most memory a run may use, in GB
-    pub memory: u64,
-    /// the swap it may use besides, in GB
-    pub swap: u64,
-    /// the most files kept of what the answer's runs write to /work/out
-    pub files: usize,
-    /// the pictures in the sandbox the model may look at in one answer (view_image), each about
-    /// as much of the context as an attached picture
-    pub views: usize,
-    /// the scratch folder's size, in MB: in the sandbox's memory, as /work/out is
-    pub scratch_mb: usize,
-    /// the most a git repository cloned for the code may take on disk, its history and its
-    /// files, in MB (clone_repo)
-    pub clone_mb: u64,
-    /// the most a chat's set of packages may take, each language's, in MB (install_packages)
-    pub packages_mb: u64,
-    /// the most the packages' download cache, which every chat shares, may take, in MB
-    pub package_cache_mb: u64,
-    pub downloads: DownloadLimits,
-}
-
 impl CodeLimits {
-    pub const RUNS: usize = 20;
-    pub const MOST_RUNS: usize = 1000;
-    pub const OUTPUT: usize = 40_000;
-    pub const LEAST_OUTPUT: usize = 1000;
-    /// the sandbox keeps 64 KB of each output (nektar-run)
-    pub const MOST_OUTPUT: usize = 65_536;
-    pub const TIME: u64 = 300;
-    /// the code stops 2 seconds before the container does, to give back its output and files
-    pub const LEAST_TIME: u64 = 5;
-    pub const MOST_TIME: u64 = 3600;
-    pub const MEMORY: u64 = 2;
-    pub const MOST_MEMORY: u64 = 32;
-    pub const SWAP: u64 = 1;
-    pub const MOST_SWAP: u64 = 32;
-    pub const FILES: usize = 100;
-    pub const MOST_FILES: usize = 1000;
-    pub const VIEWS: usize = 50;
-    pub const MOST_VIEWS: usize = 500;
-    pub const SCRATCH_MB: usize = 200;
-    pub const LEAST_SCRATCH_MB: usize = 10;
-    pub const MOST_SCRATCH_MB: usize = 4096;
-    pub const CLONE_MB: u64 = 200;
-    pub const MOST_CLONE_MB: u64 = 4096;
-    pub const PACKAGES_MB: u64 = 2048;
-    pub const LEAST_PACKAGES_MB: u64 = 1;
-    pub const MOST_PACKAGES_MB: u64 = 16_384;
-    pub const PACKAGE_CACHE_MB: u64 = 20_480;
-    pub const LEAST_PACKAGE_CACHE_MB: u64 = 512;
-    pub const MOST_PACKAGE_CACHE_MB: u64 = 204_800;
-
-    /// The limits Settings has, each kept within its bounds; the defaults where it has none.
-    pub fn from_settings(settings: &serde_json::Map<String, Value>) -> Self {
-        let whole = |key: &str| settings.get(key).and_then(Value::as_u64);
-        let number = |key: &str| whole(key).and_then(|n| usize::try_from(n).ok());
-        CodeLimits {
-            runs: number("codeRuns").map_or(Self::RUNS, |n| n.clamp(1, Self::MOST_RUNS)),
-            output: number("codeOutput").map_or(Self::OUTPUT, |n| {
-                n.clamp(Self::LEAST_OUTPUT, Self::MOST_OUTPUT)
-            }),
-            time: whole("codeTime")
-                .map_or(Self::TIME, |n| n.clamp(Self::LEAST_TIME, Self::MOST_TIME)),
-            memory: whole("codeMemory").map_or(Self::MEMORY, |n| n.clamp(1, Self::MOST_MEMORY)),
-            swap: whole("codeSwap").map_or(Self::SWAP, |n| n.min(Self::MOST_SWAP)),
-            files: number("codeFiles").map_or(Self::FILES, |n| n.clamp(1, Self::MOST_FILES)),
-            views: number("codeViews").map_or(Self::VIEWS, |n| n.clamp(1, Self::MOST_VIEWS)),
-            scratch_mb: number("codeScratchMb").map_or(Self::SCRATCH_MB, |n| {
-                n.clamp(Self::LEAST_SCRATCH_MB, Self::MOST_SCRATCH_MB)
-            }),
-            clone_mb: whole("cloneMb").map_or(Self::CLONE_MB, |n| n.clamp(1, Self::MOST_CLONE_MB)),
-            packages_mb: whole("packagesMb").map_or(Self::PACKAGES_MB, |n| {
-                n.clamp(Self::LEAST_PACKAGES_MB, Self::MOST_PACKAGES_MB)
-            }),
-            package_cache_mb: whole("packageCacheMb").map_or(Self::PACKAGE_CACHE_MB, |n| {
-                n.clamp(Self::LEAST_PACKAGE_CACHE_MB, Self::MOST_PACKAGE_CACHE_MB)
-            }),
-            downloads: DownloadLimits::from_settings(settings),
-        }
-    }
-
     /// What an install of packages may take.
     pub fn packages(self) -> fetch::Room {
         fetch::Room {
@@ -128,25 +35,6 @@ impl CodeLimits {
             swap: self.swap,
             files: self.files,
             scratch_mb: self.scratch_mb,
-        }
-    }
-}
-
-impl Default for CodeLimits {
-    fn default() -> Self {
-        CodeLimits {
-            runs: Self::RUNS,
-            output: Self::OUTPUT,
-            time: Self::TIME,
-            memory: Self::MEMORY,
-            swap: Self::SWAP,
-            files: Self::FILES,
-            views: Self::VIEWS,
-            scratch_mb: Self::SCRATCH_MB,
-            clone_mb: Self::CLONE_MB,
-            packages_mb: Self::PACKAGES_MB,
-            package_cache_mb: Self::PACKAGE_CACHE_MB,
-            downloads: DownloadLimits::default(),
         }
     }
 }
@@ -175,6 +63,7 @@ pub struct Sandboxed {
     /// `python`
     pub packages: Vec<String>,
     pub limits: CodeLimits,
+    pub downloads: DownloadLimits,
 }
 
 /// The sandbox in a turn: its folder, made at the first run and removed with the turn.
@@ -776,7 +665,8 @@ mod tests {
             limits(serde_json::json!(
                 {"codeRuns": 12, "codeOutput": 20_000, "codeTime": 90, "codeMemory": 4,
                  "codeFiles": 250, "codeViews": 80, "codeScratchMb": 500, "codeSwap": 3,
-                 "cloneMb": 1000, "packagesMb": 512, "packageCacheMb": 4096}
+                 "cloneMb": 1000, "packagesMb": 512, "packageCacheMb": 4096,
+                 "clones": 8, "installs": 9}
             )),
             CodeLimits {
                 runs: 12,
@@ -790,28 +680,31 @@ mod tests {
                 clone_mb: 1000,
                 packages_mb: 512,
                 package_cache_mb: 4096,
-                ..CodeLimits::default()
+                clones: 8,
+                installs: 9,
             }
         );
         assert_eq!(
             limits(serde_json::json!(
                 {"codeRuns": 0, "codeOutput": 5, "codeTime": 0, "codeMemory": 0, "codeFiles": 0,
                  "codeViews": 0, "codeScratchMb": 0, "codeSwap": 0, "cloneMb": 0,
-                 "packagesMb": 0, "packageCacheMb": 0}
+                 "packagesMb": 0, "packageCacheMb": 0,
+                 "clones": 0, "installs": 0}
             )),
             CodeLimits {
                 runs: 1,
-                output: CodeLimits::LEAST_OUTPUT,
-                time: CodeLimits::LEAST_TIME,
+                output: 1000,
+                time: 5,
                 memory: 1,
                 swap: 0,
                 files: 1,
                 views: 1,
-                scratch_mb: CodeLimits::LEAST_SCRATCH_MB,
+                scratch_mb: 10,
                 clone_mb: 1,
-                packages_mb: CodeLimits::LEAST_PACKAGES_MB,
-                package_cache_mb: CodeLimits::LEAST_PACKAGE_CACHE_MB,
-                ..CodeLimits::default()
+                packages_mb: 1,
+                package_cache_mb: 512,
+                clones: 1,
+                installs: 1,
             }
         );
         assert_eq!(
@@ -819,21 +712,23 @@ mod tests {
                 "codeRuns": 1_000_000, "codeOutput": 1_000_000,
                 "codeTime": 1_000_000, "codeMemory": 1_000_000, "codeFiles": 1_000_000,
                 "codeViews": 1_000_000, "codeScratchMb": 1_000_000, "codeSwap": 1_000_000,
-                "cloneMb": 1_000_000, "packagesMb": 1_000_000, "packageCacheMb": 1_000_000
+                "cloneMb": 1_000_000, "packagesMb": 1_000_000, "packageCacheMb": 1_000_000,
+                "clones": 1_000_000, "installs": 1_000_000
             })),
             CodeLimits {
-                runs: CodeLimits::MOST_RUNS,
-                output: CodeLimits::MOST_OUTPUT,
-                time: CodeLimits::MOST_TIME,
-                memory: CodeLimits::MOST_MEMORY,
-                swap: CodeLimits::MOST_SWAP,
-                files: CodeLimits::MOST_FILES,
-                views: CodeLimits::MOST_VIEWS,
-                scratch_mb: CodeLimits::MOST_SCRATCH_MB,
-                clone_mb: CodeLimits::MOST_CLONE_MB,
-                packages_mb: CodeLimits::MOST_PACKAGES_MB,
-                package_cache_mb: CodeLimits::MOST_PACKAGE_CACHE_MB,
-                ..CodeLimits::default()
+                runs: 1000,
+                output: 65_536,
+                time: 3600,
+                memory: 32,
+                swap: 32,
+                files: 1000,
+                views: 500,
+                scratch_mb: 4096,
+                clone_mb: 4096,
+                packages_mb: 16_384,
+                package_cache_mb: 204_800,
+                clones: 50,
+                installs: 50,
             }
         );
         // not a whole number: the default

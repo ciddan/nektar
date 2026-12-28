@@ -692,7 +692,11 @@ async fn web_search(
     let result = match uri.path() {
         "/web/status" => Ok(app.web.status().await),
         "/web/search" => match number("n", &asked.n, 6) {
-            Ok(n) => app.web.search(&asked.q, n, None, 1).await,
+            // (fewer than none count as none, and the search gives one at least)
+            Ok(n) => {
+                let n = usize::try_from(n).unwrap_or(0);
+                app.web.search(&asked.q, n, None, 1).await
+            }
             Err(error) => Err(error),
         },
         "/web/page" => match number("max", &asked.max, 5000) {

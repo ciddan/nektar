@@ -82,10 +82,10 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use super::super::MemoryLimits;
     use super::super::conversations::tests::chat;
     use super::super::memories::tests::text;
     use super::*;
+    use crate::page_limits::MemoryLimits;
 
     /// The lines alone, in the order given.
     fn written(places: &[MemoryPlace]) -> String {

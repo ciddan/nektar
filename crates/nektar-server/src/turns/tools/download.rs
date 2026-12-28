@@ -13,6 +13,7 @@ use url::Url;
 use super::code::{Coding, Written, slot_pictures};
 use super::{Call, Offered};
 use crate::App;
+use crate::page_limits::DownloadLimits;
 use crate::repos;
 use crate::sandbox::{mime_for, safe_name, unique_name};
 use crate::store::plain_mime;
@@ -21,57 +22,13 @@ use crate::turns::request::{Picture, size_text};
 use crate::turns::steps::{DownloadStep, State, Step};
 use crate::web::{Downloaded, WebError};
 
-/// How large a file one download may be, how long it may take, and how many files one answer
-/// may download: Settings' "File a download may be", "Time a download may take" and "Downloads
-/// in one answer", under Running code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DownloadLimits {
-    /// in MB
-    pub mb: u64,
-    /// in seconds
-    pub time: u64,
-    /// the downloads in one answer, and the rounds they add
-    pub count: usize,
-}
-
 impl DownloadLimits {
-    pub const MB: u64 = 50;
-    pub const MOST_MB: u64 = 1024;
-    pub const TIME: u64 = 60;
-    pub const LEAST_TIME: u64 = 5;
-    pub const MOST_TIME: u64 = 600;
-    pub const COUNT: usize = 10;
-    pub const MOST_COUNT: usize = 100;
-
-    /// The limits Settings has, each kept within its bounds; the defaults where it has none.
-    pub fn from_settings(settings: &serde_json::Map<String, Value>) -> Self {
-        let whole = |key: &str| settings.get(key).and_then(Value::as_u64);
-        DownloadLimits {
-            mb: whole("downloadMb").map_or(Self::MB, |n| n.clamp(1, Self::MOST_MB)),
-            time: whole("downloadTime")
-                .map_or(Self::TIME, |n| n.clamp(Self::LEAST_TIME, Self::MOST_TIME)),
-            count: whole("downloads")
-                .and_then(|n| usize::try_from(n).ok())
-                .map_or(Self::COUNT, |n| n.clamp(1, Self::MOST_COUNT)),
-        }
-    }
-
     pub fn bytes(self) -> u64 {
         self.mb << 20
     }
 
     pub fn duration(self) -> Duration {
         Duration::from_secs(self.time)
-    }
-}
-
-impl Default for DownloadLimits {
-    fn default() -> Self {
-        DownloadLimits {
-            mb: Self::MB,
-            time: Self::TIME,
-            count: Self::COUNT,
-        }
     }
 }
 
@@ -90,7 +47,7 @@ pub(super) async fn download_file(
     pictures: Option<&mut Vec<Picture>>,
     offered: Offered,
 ) -> String {
-    let limits = coding.sandboxed.limits.downloads;
+    let limits = coding.sandboxed.downloads;
     let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
     let url = args["url"].as_str().unwrap_or_default().trim();
     let given = args["name"]
@@ -647,16 +604,16 @@ mod tests {
             limits(json!({"downloadMb": 0, "downloadTime": 0, "downloads": 0})),
             DownloadLimits {
                 mb: 1,
-                time: DownloadLimits::LEAST_TIME,
+                time: 5,
                 count: 1
             }
         );
         assert_eq!(
             limits(json!({"downloadMb": 1e9, "downloadTime": "x", "downloads": 1_000_000})),
             DownloadLimits {
-                mb: DownloadLimits::MB,
-                time: DownloadLimits::TIME,
-                count: DownloadLimits::MOST_COUNT
+                mb: 50,
+                time: 60,
+                count: 100
             }
         );
         assert_eq!(DownloadLimits::default().bytes(), 50 << 20);

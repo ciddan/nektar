@@ -4,18 +4,13 @@
   // the desktop app the server it shows.
   import AliasField from './AliasField.svelte'
   import { inApp } from './desktop'
+  import LimitField from './LimitField.svelte'
   import ServerSetting from './ServerSetting.svelte'
-  import { BIN_DAYS, RECENT_KEPT, settings, within } from './settings.svelte'
+  import { settings } from './settings.svelte'
   import { MENU_ITEMS } from './shortcuts.svelte'
 
-  function setBinDays(input: HTMLInputElement) {
-    settings.binDays = within(input.valueAsNumber, BIN_DAYS)
-    input.value = String(settings.binDays)
-  }
-
-  function setRecentKept(input: HTMLInputElement) {
-    settings.recentKept = within(input.valueAsNumber, RECENT_KEPT)
-    input.value = String(settings.recentKept)
+  /** The chats past the number kept go at once. */
+  function trimRecent() {
     if (settings.recentChats.length > settings.recentKept)
       settings.recentChats = settings.recentChats.slice(0, settings.recentKept)
   }
@@ -37,36 +32,19 @@
       <button aria-pressed={settings.mascot} onclick={() => (settings.mascot = true)}>Shown</button>
     </div>
   </div>
-  <div class="field">
-    <label for="bin-days"
-      >Deleted chats stay in the bin <small>days, {BIN_DAYS.least} to {BIN_DAYS.most}</small></label
-    >
-    <input
-      id="bin-days"
-      class="input"
-      type="number"
-      min={BIN_DAYS.least}
-      max={BIN_DAYS.most}
-      value={settings.binDays}
-      onchange={(e) => setBinDays(e.currentTarget)}
-    />
-  </div>
-  <div class="field">
-    <label for="recent-kept"
-      >Recent chats to switch between <small
-        >with Ctrl+Tab, {RECENT_KEPT.least} to {RECENT_KEPT.most}</small
-      ></label
-    >
-    <input
-      id="recent-kept"
-      class="input"
-      type="number"
-      min={RECENT_KEPT.least}
-      max={RECENT_KEPT.most}
-      value={settings.recentKept}
-      onchange={(e) => setRecentKept(e.currentTarget)}
-    />
-  </div>
+  <LimitField
+    id="bin-days"
+    limit="binDays"
+    label="Deleted chats stay in the bin"
+    hint={({ least, most }) => `days, ${least} to ${most}`}
+  />
+  <LimitField
+    id="recent-kept"
+    limit="recentKept"
+    label="Recent chats to switch between"
+    hint={({ least, most }) => `with Ctrl+Tab, ${least} to ${most}`}
+    onchanged={trimRecent}
+  />
   <fieldset class="shortcuts">
     <legend>Shortcuts</legend>
     <p class="sub">Typed after / in the message box, each chooses its + menu item.</p>

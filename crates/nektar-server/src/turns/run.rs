@@ -52,6 +52,7 @@ use super::unread::{self, Unread, sent_args};
 use super::{End, Kind, Phase, Turn, TurnEvent, TurnSettings};
 use crate::App;
 use crate::chat::{Load, Own};
+use crate::page_limits::AnswerLimits;
 use crate::reasoning::{self, Effort};
 use crate::runner::Runner;
 use crate::store::{Message, Role, Skill};
@@ -119,8 +120,7 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         suggest,
         mut summarize,
         sandboxed,
-        image_runs,
-        web_rounds,
+        limits,
         image_search,
         speak,
     } = setup;
@@ -156,8 +156,7 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         memories: &summarize.memories,
         pictures: summarize.pictures,
         sandboxed,
-        image_runs,
-        web_rounds,
+        limits,
         image_search,
     };
     let mut request = first_request(&app, &mut reply, asked).await;
@@ -269,10 +268,8 @@ struct Asked<'a> {
     /// the model reads pictures
     pictures: bool,
     sandboxed: Option<Sandboxed>,
-    /// Settings' "Workflow runs in one answer"
-    image_runs: usize,
-    /// Settings' rounds of searches and pages in one answer
-    web_rounds: usize,
+    /// Settings' limits on what the answer's tools do
+    limits: AnswerLimits,
     /// Settings' image search
     image_search: ImageSearching,
 }
@@ -429,11 +426,10 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
         memories,
         pictures,
         sandboxed,
-        image_runs,
-        web_rounds,
+        limits,
         image_search,
     } = asked;
-    let web = settings.web.then_some(web_rounds);
+    let web = settings.web.then_some(limits.web);
     let end = branch.len();
     // Nektar's look at pictures stays one as it goes on
     let looked = going_on.is_some() && branch[end - 1].body.contains_key("event");
@@ -441,7 +437,7 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
         comfy: app.comfy_address(),
         settings: settings.clone(),
         looking: kind == Kind::Event || looked,
-        most: image_runs,
+        limits: limits.images,
         sees: pictures,
         image_search,
     };
@@ -454,7 +450,7 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
     tools.offer_documents(app).await;
     tools.offer_training(app, &branch[end - 1].body);
     tools
-        .offer_memories(app, memories.limits, &reply.conversation, &known)
+        .offer_memories(app, memories.settings, &reply.conversation, &known)
         .await;
 
     let from = sent_from(branch);
@@ -1422,10 +1418,8 @@ pub struct Setup {
     pub summarize: Summarize,
     /// the sandbox the model may run code in
     pub sandboxed: Option<Sandboxed>,
-    /// Settings' "Workflow runs in one answer"
-    pub image_runs: usize,
-    /// Settings' rounds of searches and pages in one answer
-    pub web_rounds: usize,
+    /// Settings' limits on what the answer's tools do
+    pub limits: AnswerLimits,
     /// Settings' image search
     pub image_search: ImageSearching,
     /// the voice the reply is read aloud in, as it's written, when its conversation asks

@@ -20,7 +20,8 @@ use axum::routing::{delete, get, post, put};
 use serde::{Deserialize, Serialize};
 
 use crate::App;
-use crate::store::{Error, Memory, MemoryChange, MemoryLimits, MemoryText, Store};
+use crate::page_limits::MemoryLimits;
+use crate::store::{Error, Memory, MemoryChange, MemoryText, Store};
 use crate::store_routes::{json_body, parse, result, saved};
 use crate::turns::memories::lines;
 

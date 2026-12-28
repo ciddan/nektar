@@ -57,13 +57,13 @@ that names none is refused, saying which there are.
 
 **More results.** `search` takes a `page`, from 1 to 10, for pages and pictures alike: the model
 asks for the next one when the user wants more, or what it got wasn't enough. A web search gives
-the model 6 results a page, an image search as many as it asks for (below). SearXNG's own pages
-hold more than that, so what is left of one is shown before the next is asked for, and nothing is
-skipped or shown twice. Engines that have one page alone aren't asked for a second; when none has
-more, the model is told so. DuckDuckGo, the fallback, has only what its first page held. The
-pages of a search are kept for 10 minutes after the last one asked for; past that, a later page
-is found by searching again from the first, so it may differ a little. Each page counts as one of
-the answer's searches.
+the model 6 results a page (Settings → Web search's "Results of a search", up to 10), an image
+search as many as it asks for (below). SearXNG's own pages hold more than that, so what is left
+of one is shown before the next is asked for, and nothing is skipped or shown twice. Engines
+that have one page alone aren't asked for a second; when none has more, the model is told so.
+DuckDuckGo, the fallback, has only what its first page held. The pages of a search are kept for
+10 minutes after the last one asked for; past that, a later page is found by searching again
+from the first, so it may differ a little. Each page counts as one of the answer's searches.
 
 ## Searching for pictures
 
@@ -120,19 +120,21 @@ read, cut off or not JSON, takes none.
 
 The model's `open` tool reads what is at an address, whatever it is:
 
-- **A web page** is cut down to its article's text, without navigation, menus and scripts. A link
-  in it is written `[words](address)`, its address made whole against where the page is, after
-  any redirect (and against the page's `<base>`, if it has an http or https one); links within
-  the page, to the page itself, `javascript:` and `mailto:` ones are left out. After the text
-  comes a list of the files the page links to: a link marked as a download (`<a download>`), or
-  one whose name ends in an extension of up to 8 letters and digits that a web page's address
-  doesn't have (anything but `.html`, `.htm`, `.php`, `.asp`, `.aspx`, `.jsp` and `.cgi`; and
-  not all digits, so `/docs/3.12` is a page). The model gets 4,000 characters of a page, a
-  quarter of them kept for that list, so the cut doesn't drop it; a cut never splits an address.
+- **A web page** is cut down to its article's text, without navigation, menus and scripts. A
+  link in it is written `[words](address)`, its address made whole against where the page is,
+  after any redirect (and against the page's `<base>`, if it has an http or https one); links
+  within the page, to the page itself, `javascript:` and `mailto:` ones are left out. After the
+  text comes a list of the files the page links to: a link marked as a download
+  (`<a download>`), or one whose name ends in an extension of up to 8 letters and digits that a web
+  page's address doesn't have (anything but `.html`, `.htm`, `.php`, `.asp`, `.aspx`, `.jsp` and
+  `.cgi`; and not all digits, so `/docs/3.12` is a page). The model gets 4,000 characters of a
+  page (Settings → Web search's "Page the model reads", 500 to 100,000), a quarter of them kept
+  for that list, so the cut doesn't drop it; a cut never splits an address.
 - **Text of any other kind** (JSON, CSV, XML, code) is given as it is, its spaces, tabs and
-  indents kept, up to 12,000 characters: text by its type (`text/*`, or a charset Nektar knows;
-  `charset=binary` isn't one) or by its first bytes (UTF-8, or UTF-16 by its byte-order mark),
-  with no NUL byte in them unless it's UTF-16. No list of types decides it.
+  indents kept, up to 12,000 characters (Settings → Web search's "Text file the model reads",
+  1,000 to 100,000): text by its type (`text/*`, or a charset Nektar knows; `charset=binary`
+  isn't one) or by its first bytes (UTF-8, or UTF-16 by its byte-order mark), with no NUL byte
+  in them unless it's UTF-16. No list of types decides it.
 - **Anything else** isn't read, **a PDF** too: the model is told its type and size, and that
   `download_file` fetches it for code to read, when running code is on. The reply's step shows
   the same, not an error.
@@ -163,10 +165,11 @@ bounded.
 ## Maps
 
 With web search on, the model also has `show_map`: asked where a place is, it names the places
-(up to 10 on a map, 3 maps in an answer), and the reply shows them on a map the user can move
-around in, with a card for each: its name, what it is, where, a picture and a few lines from
-Wikipedia. The model is told what was found and where, so its text agrees with the map. Maps
-that show data, a chart over a region, are for code to draw.
+(up to 10 on a map, 3 maps in an answer; Settings → Web search sets each, up to 50), and the
+reply shows them on a map the user can move around in, with a card for each: its name, what it
+is, where, a picture and a few lines from Wikipedia. The model is told what was found and where,
+so its text agrees with the map. Maps that show data, a chart over a region, are for code to
+draw.
 
 **The server looks the places up.** It asks [Nominatim](https://nominatim.org), OpenStreetMap's
 geocoder, once a place and at most once a second, as Nominatim's policy asks; when Nominatim

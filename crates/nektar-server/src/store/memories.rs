@@ -16,6 +16,7 @@ use serde_json::{Map, Value};
 use super::documents::match_query;
 use super::projects::{ancestry, subtree};
 use super::{Error, Result, Store, now_ms};
+use crate::page_limits::MemoryLimits;
 
 /// A memory, as the page lists it.
 #[derive(Serialize, Clone, Debug, PartialEq, ts_rs::TS)]
@@ -99,49 +100,21 @@ pub enum MemoryApproval {
     Never,
 }
 
-/// Settings' limits on memories, and when they ask (the Memories card).
+/// Whether chats have memories, when saving one asks, and Settings' limits on them (the Memories
+/// card).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MemoryLimits {
+pub struct MemorySettings {
     /// chats are given memories, and may save them
     pub on: bool,
     /// also those a remote model answers in
     pub remote: bool,
     pub approval: MemoryApproval,
-    /// about how many tokens the lines take in a chat
-    pub tokens: u64,
-    /// how long a memory's line is, in characters
-    pub line_chars: usize,
-    /// how long its details are
-    pub details_chars: usize,
-    /// how many the model may save, update or forget in one answer
-    pub saves: usize,
-    /// how many times it may read or search them in one answer
-    pub reads: usize,
+    pub limits: MemoryLimits,
 }
 
-impl MemoryLimits {
-    pub const TOKENS: u64 = 1000;
-    pub const LEAST_TOKENS: u64 = 100;
-    pub const MOST_TOKENS: u64 = 20_000;
-    pub const LINE_CHARS: usize = 200;
-    pub const LEAST_LINE_CHARS: usize = 80;
-    pub const MOST_LINE_CHARS: usize = 1000;
-    pub const DETAILS_CHARS: usize = 4000;
-    pub const LEAST_DETAILS_CHARS: usize = 500;
-    pub const MOST_DETAILS_CHARS: usize = 50_000;
-    pub const SAVES: usize = 10;
-    pub const MOST_SAVES: usize = 100;
-    pub const READS: usize = 10;
-    pub const MOST_READS: usize = 100;
-
+impl MemorySettings {
     pub fn from_settings(settings: &Map<String, Value>) -> Self {
-        let number = |key: &str| settings.get(key).and_then(Value::as_u64);
-        let size = |key: &str, default: usize, least: usize, most: usize| {
-            number(key)
-                .and_then(|n| usize::try_from(n).ok())
-                .map_or(default, |n| n.clamp(least, most))
-        };
-        MemoryLimits {
+        MemorySettings {
             on: settings.get("memories") != Some(&Value::Bool(false)),
             remote: settings.get("memoriesRemote") == Some(&Value::Bool(true)),
             approval: match settings.get("memoryApproval").and_then(Value::as_str) {
@@ -149,23 +122,7 @@ impl MemoryLimits {
                 Some("never") => MemoryApproval::Never,
                 _ => MemoryApproval::Outside,
             },
-            tokens: number("memoryTokens").map_or(Self::TOKENS, |n| {
-                n.clamp(Self::LEAST_TOKENS, Self::MOST_TOKENS)
-            }),
-            line_chars: size(
-                "memoryLineChars",
-                Self::LINE_CHARS,
-                Self::LEAST_LINE_CHARS,
-                Self::MOST_LINE_CHARS,
-            ),
-            details_chars: size(
-                "memoryDetailsChars",
-                Self::DETAILS_CHARS,
-                Self::LEAST_DETAILS_CHARS,
-                Self::MOST_DETAILS_CHARS,
-            ),
-            saves: size("memorySaves", Self::SAVES, 1, Self::MOST_SAVES),
-            reads: size("memoryReads", Self::READS, 1, Self::MOST_READS),
+            limits: MemoryLimits::from_settings(settings),
         }
     }
 }
@@ -178,12 +135,6 @@ impl MemoryLimits {
             details_chars: usize::MAX,
             ..Self::default()
         }
-    }
-}
-
-impl Default for MemoryLimits {
-    fn default() -> Self {
-        Self::from_settings(&Map::new())
     }
 }
 
@@ -552,21 +503,22 @@ pub(super) mod tests {
 
     #[test]
     fn the_limits_are_settings_within_bounds() {
-        let of = |settings: Value| MemoryLimits::from_settings(settings.as_object().unwrap());
-        let default = MemoryLimits::default();
+        let of = |settings: Value| MemorySettings::from_settings(settings.as_object().unwrap());
+        let default = of(json!({}));
         assert!(default.on && !default.remote);
         assert_eq!(default.approval, MemoryApproval::Outside);
-        assert_eq!(default.tokens, 1000);
+        assert_eq!(default.limits, MemoryLimits::default());
+        assert_eq!(default.limits.tokens, 1000);
         let set = of(json!({
             "memories": false, "memoriesRemote": true, "memoryApproval": "always",
             "memoryTokens": 5, "memoryLineChars": 9999, "memorySaves": 0, "memoryReads": "many",
         }));
         assert!(!set.on && set.remote);
         assert_eq!(set.approval, MemoryApproval::Always);
-        assert_eq!(set.tokens, MemoryLimits::LEAST_TOKENS);
-        assert_eq!(set.line_chars, MemoryLimits::MOST_LINE_CHARS);
-        assert_eq!(set.saves, 1);
-        assert_eq!(set.reads, MemoryLimits::READS);
+        assert_eq!(set.limits.tokens, 100);
+        assert_eq!(set.limits.line_chars, 1000);
+        assert_eq!(set.limits.saves, 1);
+        assert_eq!(set.limits.reads, 10);
     }
 
     #[test]

@@ -13,10 +13,10 @@ use serde_json::{Map, Value};
 
 use super::document_export::new_id;
 use super::documents::{
-    DocumentEdit, DocumentFile, DocumentLimits, DocumentVersion, check_files, valid_topic,
-    valid_type,
+    DocumentEdit, DocumentFile, DocumentVersion, check_files, valid_topic, valid_type,
 };
 use super::{Document, Error, Result, Store, now_ms};
+use crate::page_limits::DocumentLimits;
 
 /// A proposal's state: pending until the user settles it, or a later proposal of the same
 /// document in the same chat takes its place.

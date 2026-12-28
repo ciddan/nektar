@@ -49,10 +49,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::num::millis;
+use crate::page_limits::MemoryLimits;
 
 pub use self::apps::{ClientApp, KEY_PREFIX};
 pub use self::attachments::plain_mime;
-pub use self::bin::BinDays;
 /// for the page's types (page_types.rs)
 #[cfg(test)]
 pub use self::bin::BinnedChat;
@@ -60,14 +60,14 @@ pub use self::conversation_export::{ExportFormat, iso_time};
 pub use self::conversations::{Conversation, Message, Role, branch};
 pub use self::disk::ChatStored;
 pub use self::documents::{
-    Anchored, Document, DocumentEdit, DocumentFile, DocumentLimits, DocumentSummary,
+    Anchored, Document, DocumentEdit, DocumentFile, DocumentSummary, MOST_ZIP_BYTES,
 };
 pub use self::drafts::Draft;
 pub use self::files::FileQuery;
 /// for the page's types (page_types.rs)
 #[cfg(test)]
 pub use self::files::{FileChat, FileCounts, FileFilter, FileOrigin, FilesPage, KeptFile};
-pub use self::memories::{Memory, MemoryApproval, MemoryLimits, MemoryPlace, MemoryText};
+pub use self::memories::{Memory, MemoryApproval, MemoryPlace, MemorySettings, MemoryText};
 pub use self::memory_changes::{ChangeState, MemoryAction, MemoryChange, NewMemoryChange};
 pub use self::proposals::{NewProposal, Proposal, changed_paths};
 pub use self::queue::{Queued, Steered, Steering};

@@ -10,7 +10,8 @@
 //! ```
 //!
 //! A type gets there by deriving `ts_rs::TS` and being listed in `declarations`. A field the
-//! server keeps as JSON says its type in the page's words, with `#[ts(type = "..")]`.
+//! server keeps as JSON says its type in the page's words, with `#[ts(type = "..")]`. The table of
+//! the limits among the page's settings (`page_limits.rs`) goes there whole.
 
 use std::path::PathBuf;
 
@@ -18,6 +19,7 @@ use ts_rs::{Config, TS};
 
 use crate::flm::Scheduler;
 use crate::memory_routes::MemoryList;
+use crate::page_limits::{self, Row};
 use crate::routes::{Answering, Health, SystemUse};
 use crate::runner::Runner;
 use crate::serve_settings::{
@@ -170,8 +172,33 @@ fn declarations() -> String {
         declaration::<disk_use::DiskUse>(config),
         // and the share of the context at which a turn compacts first, for the meter's mark
         format!("export const COMPACT_AT = {COMPACT_AT}"),
+        limits(),
     ];
     format!("{HEADER}\n{}\n", types.join("\n\n"))
+}
+
+/// The limits among the page's settings, each under its key.
+fn limits() -> String {
+    let rows = page_limits::rows().into_iter().map(|row| {
+        let about = row.about.replace('\n', "\n   * ");
+        let Row {
+            key,
+            default,
+            least,
+            most,
+            ..
+        } = row;
+        format!(
+            "  /** {about} */\n  {key}: {{ default: {default}, least: {least}, most: {most} }},\n"
+        )
+    });
+    format!(
+        "/** The limits among the page's settings, each with its default and bounds. */\n\
+         export const LIMITS = {{\n{}}} as const\n\n\
+         /** The key of a limit in the page's settings. */\n\
+         export type LimitKey = keyof typeof LIMITS",
+        rows.collect::<String>()
+    )
 }
 
 fn file() -> PathBuf {

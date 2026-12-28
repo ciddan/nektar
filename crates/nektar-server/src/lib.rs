@@ -43,6 +43,7 @@ mod nvml;
 mod packages;
 mod page;
 mod page_cache;
+mod page_limits;
 #[cfg(test)]
 mod page_types;
 mod preview;

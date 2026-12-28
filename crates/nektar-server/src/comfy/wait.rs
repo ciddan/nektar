@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value};
 
 use super::client::{Comfy, JobState, Made};
+use crate::sandbox::spoken;
 
 /// How many questions in a row ComfyUI may leave unanswered before the job is given up. One
 /// that timed out, or met a broken connection, says nothing of a job that takes minutes.
@@ -53,8 +54,8 @@ impl Comfy {
             if start.elapsed() > limit {
                 self.cancel(base, id).await;
                 return Err(format!(
-                    "The picture took longer than {} minutes and was stopped.",
-                    limit.as_secs() / 60
+                    "The picture took longer than {} and was stopped.",
+                    spoken(limit)
                 ));
             }
             tokio::time::sleep(self.poll).await;
@@ -189,6 +190,20 @@ mod tests {
             .await
             .unwrap_err();
         assert!(why.starts_with("ComfyUI didn't answer"), "{why}");
+        assert_eq!(fake.lock().stopped, [json!({"prompt_id": "job-1"})]);
+    }
+
+    #[tokio::test]
+    async fn a_job_that_takes_longer_than_it_may_is_stopped_and_says_how_long_that_is() {
+        let (fake, comfy, url) = start(Fake::default()).await;
+        let why = comfy
+            .wait(&url, "job-1", &Map::new(), Duration::from_secs(1), |_| {})
+            .await
+            .unwrap_err();
+        assert_eq!(
+            why,
+            "The picture took longer than 1 second and was stopped."
+        );
         assert_eq!(fake.lock().stopped, [json!({"prompt_id": "job-1"})]);
     }
 }

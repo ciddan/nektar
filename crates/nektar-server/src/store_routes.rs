@@ -23,9 +23,10 @@ use tracing::Instrument;
 
 use crate::guards::{has_page_header, is_from_page, not_from_page, require_page_link};
 use crate::json::reply;
+use crate::page_limits::DocumentLimits;
 use crate::store::{
-    Conversation, DocumentEdit, DocumentFile, DocumentLimits, Draft, Error, ExportFormat,
-    FileQuery, Message, Prompt, Skill, Store, plain_mime,
+    Conversation, DocumentEdit, DocumentFile, Draft, Error, ExportFormat, FileQuery,
+    MOST_ZIP_BYTES, Message, Prompt, Skill, Store, plain_mime,
 };
 use crate::{App, chat_bin};
 
@@ -34,7 +35,8 @@ const MAX_JSON: usize = 64 << 20;
 const MAX_SKILL_ZIP: usize = 64 << 20;
 const MAX_PICTURE: usize = 16 << 20;
 /// an original kept beside what the model is sent (store/attachments.rs, `Original`)
-const MAX_FILE: usize = 100 << 20;
+const MAX_FILE: usize = MAX_FILE_MB << 20;
+pub(crate) const MAX_FILE_MB: usize = 100;
 /// what the page uploads as pictures, and what is served to show as one
 const PICTURE_TYPES: [&str; 5] = [
     "image/jpeg",
@@ -598,7 +600,7 @@ async fn upload_file(State(app): State<Arc<App>>, request: Request) -> Response 
     let Ok(bytes) = to_bytes(request.into_body(), MAX_FILE).await else {
         return reply(
             StatusCode::PAYLOAD_TOO_LARGE,
-            json!({"error": format!("File too large (at most {} MB).", MAX_FILE >> 20)}),
+            json!({"error": format!("File too large (at most {} MB).", MAX_FILE_MB)}),
         );
     };
     if bytes.is_empty() {
@@ -1164,13 +1166,7 @@ async fn export_documents(
 
 /// The documents of a zip file an export made: what was added, and what updated.
 async fn import_documents(State(app): State<Arc<App>>, request: Request) -> Response {
-    let zip = match zip_body(
-        request,
-        DocumentLimits::MOST_ZIP_BYTES,
-        "Nektar's documents",
-    )
-    .await
-    {
+    let zip = match zip_body(request, MOST_ZIP_BYTES, "Nektar's documents").await {
         Ok(zip) => zip,
         Err(refused) => return refused,
     };

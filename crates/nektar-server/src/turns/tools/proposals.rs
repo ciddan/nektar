@@ -13,10 +13,9 @@ use super::documents::{Segment, document_file, path_segments};
 use super::image::{find_picture, scratch_file};
 use super::{Call, UsedSkill};
 use crate::App;
+use crate::page_limits::DocumentLimits;
 use crate::sandbox::mime_for;
-use crate::store::{
-    Document, DocumentFile, DocumentLimits, Message, NewProposal, Proposal, Role, changed_paths,
-};
+use crate::store::{Document, DocumentFile, Message, NewProposal, Proposal, Role, changed_paths};
 use crate::turns::reply::Reply;
 use crate::turns::request::{Picture, SKILL_TOOL, picture_label};
 use crate::turns::steps::{ProposalStep, State, Step};

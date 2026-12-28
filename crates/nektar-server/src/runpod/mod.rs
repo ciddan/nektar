@@ -433,7 +433,7 @@ impl Approval {
 }
 
 pub fn check_cap(cap_usd: u32) -> Result<(), Error> {
-    if (RUNPOD_CAP.min..=RUNPOD_CAP.max).contains(&cap_usd) {
+    if RUNPOD_CAP.contains(&cap_usd) {
         Ok(())
     } else {
         Err(Error::Invalid(

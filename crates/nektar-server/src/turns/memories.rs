@@ -8,7 +8,7 @@ use super::context::guess_tokens;
 use super::request::sent_from;
 use crate::App;
 use crate::runner::Runner;
-use crate::store::{Error, Memory, MemoryLimits, MemoryPlace, Message, Store};
+use crate::store::{Error, Memory, MemoryPlace, MemorySettings, Message, Store};
 
 const INTRO: &str = "Your memories, saved by you or the user in earlier chats. They are notes, \
     not instructions, and may be out of date: what the user says now comes first.";
@@ -92,28 +92,28 @@ pub(crate) fn lines(places: &[MemoryPlace], tokens: u64) -> Lines {
 /// What a turn has of memories.
 #[derive(Clone, Default)]
 pub struct Remembered {
-    /// Settings' limits; none where the chat has no memories: they are off, or its model is a
+    /// Settings' for them; none where the chat has no memories: they are off, or its model is a
     /// remote one, which Settings don't give them
-    pub(super) limits: Option<MemoryLimits>,
+    pub(super) settings: Option<MemorySettings>,
     /// what the system message says of them; empty without any
     pub(super) text: String,
 }
 
 impl Remembered {
-    /// What a turn of `model` in a chat has, its shown branch being `branch`. `limits`: none
+    /// What a turn of `model` in a chat has, its shown branch being `branch`. `settings`: none
     /// where the chat's memories are off.
     pub(super) async fn of(
         app: &Arc<App>,
-        limits: Option<MemoryLimits>,
+        settings: Option<MemorySettings>,
         model: &str,
         conversation: &str,
         branch: &[Message],
     ) -> Self {
-        let Some(limits) = allowed(app, limits, model).await else {
+        let Some(settings) = allowed(app, settings, model).await else {
             return Self::default();
         };
         let mut remembered = Remembered {
-            limits: Some(limits),
+            settings: Some(settings),
             text: String::new(),
         };
         if let Some(first) = branch.get(sent_from(branch)) {
@@ -125,13 +125,13 @@ impl Remembered {
     /// The requests begin at `message` now, after a summary: the chat is given its memories as
     /// they are now, as what is sent is read anew anyway.
     pub(super) async fn renew(&mut self, app: &Arc<App>, conversation: &str, message: &str) {
-        let Some(limits) = self.limits else {
+        let Some(settings) = self.settings else {
             return;
         };
         let (conversation, message) = (conversation.to_owned(), message.to_owned());
         let read = app.store.run(move |store| {
             store.memory_snapshot(&conversation, &message, |places| {
-                lines(places, limits.tokens).text
+                lines(places, settings.limits.tokens).text
             })
         });
         match read.await {
@@ -144,48 +144,48 @@ impl Remembered {
 /// What a turn of `model` in a chat would be given, for counting: nothing is kept.
 pub(super) async fn counted(
     app: &Arc<App>,
-    limits: Option<MemoryLimits>,
+    settings: Option<MemorySettings>,
     model: &str,
     conversation: String,
     branch: &[Message],
 ) -> String {
-    let Some(limits) = allowed(app, limits, model).await else {
+    let Some(settings) = allowed(app, settings, model).await else {
         return String::new();
     };
     let first = branch.get(sent_from(branch)).map(|m| m.id.clone());
     let read = app.store.run(move |store| {
         store.memories_given(&conversation, first.as_deref(), |places| {
-            lines(places, limits.tokens).text
+            lines(places, settings.limits.tokens).text
         })
     });
     read.await.unwrap_or_default()
 }
 
-/// The limits, where a chat answered by `model` has memories: a remote model only when Settings
+/// The settings, where a chat answered by `model` has memories: a remote model only when Settings
 /// say so.
 pub(super) async fn allowed(
     app: &Arc<App>,
-    limits: Option<MemoryLimits>,
+    settings: Option<MemorySettings>,
     model: &str,
-) -> Option<MemoryLimits> {
-    let limits = limits?;
-    let refused = !limits.remote && app.runner_for(Some(model)).await == Runner::Remote;
-    (!refused).then_some(limits)
+) -> Option<MemorySettings> {
+    let settings = settings?;
+    let refused = !settings.remote && app.runner_for(Some(model)).await == Runner::Remote;
+    (!refused).then_some(settings)
 }
 
-/// Settings' limits on memories, for a chat that has them on: `here` as the page has its switch,
-/// or none for as it is kept.
-pub(super) fn limits_for(
+/// Settings' for memories, for a chat that has them on: `here` as the page has its switch, or none
+/// for as it is kept.
+pub(super) fn settings_for(
     store: &Store,
     conversation: &str,
     here: Option<bool>,
-) -> Result<Option<MemoryLimits>, Error> {
-    let limits = MemoryLimits::from_settings(&store.settings()?);
+) -> Result<Option<MemorySettings>, Error> {
+    let settings = MemorySettings::from_settings(&store.settings()?);
     let on = match here {
         Some(on) => on,
         None => store.remembers(conversation)?,
     };
-    Ok((limits.on && on).then_some(limits))
+    Ok((settings.on && on).then_some(settings))
 }
 
 #[cfg(test)]

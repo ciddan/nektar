@@ -105,8 +105,9 @@ does. A skill that is both is the app's alone.
 - `POST /apps/runs/{run}/stop`: takes the run off ComfyUI's queue, or interrupts it; its events
   end with `stopped`. Answers 204.
 
-A run may take 10 minutes, as one of the chat's may. Nektar keeps a run, with its pictures, for
-10 minutes after it ends; it keeps nothing of it in the chats or on disk.
+A run may take 10 minutes, as one of the chat's may (Settings → ComfyUI's "Time a workflow run
+may take", up to 240). Nektar keeps a run, with its pictures, for 10 minutes after it ends; it
+keeps nothing of it in the chats or on disk.
 
 ## Pictures an app sends
 
