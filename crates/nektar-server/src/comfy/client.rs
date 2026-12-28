@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 
+use super::answers::{Ended, Failure, Outcome, Picture, Queue};
 use super::lora::LoraInfo;
 use super::workflow::UPLOAD_FOLDER;
 use crate::telemetry::http::SendTraced;
@@ -47,6 +48,17 @@ pub enum JobState {
     Queued { ahead: usize },
     Running,
     Done,
+}
+
+/// What ComfyUI says of where a job is.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Place {
+    At(JobState),
+    /// neither queued, running nor in its history: between the queue and the history, or taken
+    /// off the queue
+    Between,
+    /// not where Nektar could read; its answers had parts Nektar doesn't know
+    Unread,
 }
 
 /// A picture a job made, as ComfyUI keeps it.
@@ -284,35 +296,23 @@ impl Comfy {
     }
 
     /// Where job `id` is now.
-    pub async fn state(&self, base: &str, id: &str) -> Result<JobState, String> {
-        // between the queue and the history: ask again
-        Ok(self.place(base, id).await?.unwrap_or(JobState::Running))
-    }
-
-    /// Where job `id` is now, or `None` when ComfyUI has it neither queued, running nor in its
-    /// history: between the queue and the history, or taken off the queue.
-    async fn place(&self, base: &str, id: &str) -> Result<Option<JobState>, String> {
+    pub(super) async fn place(&self, base: &str, id: &str) -> Result<Place, String> {
         // asked each poll: too often to be worth a span each time
         let history = self.read(base, &format!("/history/{id}"), false).await?;
         // in the history once it has ended, done or failed
         if history.get(id).is_some() {
-            return Ok(Some(JobState::Done));
+            return Ok(Place::At(JobState::Done));
         }
-        let queue = self.read(base, "/queue", false).await?;
-        let has = |list: &Value| {
-            list.as_array()
-                .map(|jobs| jobs.iter().position(|job| job[1] == id))
-        };
-        if has(&queue["queue_running"]).flatten().is_some() {
-            return Ok(Some(JobState::Running));
-        }
-        if let Some(Some(at)) = has(&queue["queue_pending"]) {
-            let running = queue["queue_running"].as_array().map_or(0, Vec::len);
-            return Ok(Some(JobState::Queued {
-                ahead: at + running,
-            }));
-        }
-        Ok(None)
+        let queue = Queue::read(&self.read(base, "/queue", false).await?);
+        Ok(if queue.is_running(id) {
+            Place::At(JobState::Running)
+        } else if let Some(ahead) = queue.ahead_of(id) {
+            Place::At(JobState::Queued { ahead })
+        } else if queue.is_whole() && history.is_object() {
+            Place::Between
+        } else {
+            Place::Unread
+        })
     }
 
     /// The pictures job `id` made, or why it made none.
@@ -323,23 +323,21 @@ impl Comfy {
         graph: &Map<String, Value>,
     ) -> Result<Vec<Made>, String> {
         let history = self.get(base, &format!("/history/{id}")).await?;
-        let job = &history[id];
-        if job["status"]["status_str"] == "error" {
-            return Err(failure(&job["status"]["messages"]));
+        let job = Ended::read(&history, id);
+        if let Some(job) = &job
+            && job.outcome == Some(Outcome::Error)
+        {
+            return Err(failed(job.failure.as_ref()));
         }
-        let none = Map::new();
-        let outputs = job["outputs"].as_object().unwrap_or(&none);
+        let pictures = job.as_ref().and_then(|job| job.pictures.as_deref());
         let mut made = Vec::new();
-        for image in chosen(outputs, graph) {
-            let filename = image["filename"].as_str().unwrap_or_default();
-            let subfolder = image["subfolder"].as_str().unwrap_or_default();
-            let folder = image["type"].as_str().unwrap_or_default();
+        for picture in chosen(pictures.unwrap_or_default(), graph) {
             let view = reqwest::Url::parse_with_params(
                 &url(base, "/view"),
                 [
-                    ("filename", filename),
-                    ("subfolder", subfolder),
-                    ("type", folder),
+                    ("filename", &picture.filename),
+                    ("subfolder", &picture.subfolder),
+                    ("type", &picture.folder),
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -353,17 +351,17 @@ impl Comfy {
                 .map_err(unreachable)?;
             let bytes = response.bytes().await.map_err(unreachable)?;
             made.push(Made {
-                filename: filename.to_owned(),
+                filename: picture.filename.clone(),
                 bytes: bytes.to_vec(),
             });
         }
         if made.is_empty() {
-            return Err(
+            let unread = job.map(|job| job.unread()).unwrap_or_default();
+            return Err(format!(
                 "The workflow ran but ComfyUI reported no picture: it needs a Save Image or \
                  Preview Image node, or a save node that shows what it saved (as Image Saver's \
-                 show_preview)."
-                    .into(),
-            );
+                 show_preview).{unread}"
+            ));
         }
         Ok(made)
     }
@@ -377,9 +375,9 @@ impl Comfy {
         let start = Instant::now();
         loop {
             let (path, body) = match self.place(base, id).await {
-                Ok(Some(JobState::Running)) => ("/interrupt", json!({"prompt_id": id})),
-                Ok(Some(JobState::Queued { .. })) => ("/queue", json!({"delete": [id]})),
-                Ok(Some(JobState::Done) | None) | Err(_) => return,
+                Ok(Place::At(JobState::Running)) => ("/interrupt", json!({"prompt_id": id})),
+                Ok(Place::At(JobState::Queued { .. })) => ("/queue", json!({"delete": [id]})),
+                Ok(Place::At(JobState::Done) | Place::Between | Place::Unread) | Err(_) => return,
             };
             let _ = self.post(base, path, &body).await;
             if start.elapsed() > ASK_TIMEOUT {
@@ -472,53 +470,49 @@ fn refusal(body: &Value) -> String {
     crate::turns::request::cut(&lines.join("\n"), MAX_ERROR)
 }
 
-/// Why a job failed, from its history's messages.
-fn failure(messages: &Value) -> String {
-    let error = messages
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|m| m[0] == "execution_error")
-        .map(|m| &m[1]);
-    let text = match error {
-        Some(error) => format!(
+/// Why a job failed, as its history says it.
+fn failed(failure: Option<&Failure>) -> String {
+    let text = match failure {
+        Some(failure) => format!(
             "The workflow failed in node {} ({}): {}",
-            error["node_id"].as_str().unwrap_or("?"),
-            error["node_type"].as_str().unwrap_or("?"),
-            error["exception_message"].as_str().unwrap_or("").trim()
+            failure.node_id.as_deref().unwrap_or("?"),
+            failure.node_type.as_deref().unwrap_or("?"),
+            failure.message.as_deref().unwrap_or("").trim()
         ),
         None => "The workflow failed.".to_owned(),
     };
     crate::turns::request::cut(&text, MAX_ERROR)
 }
 
-/// The pictures of a finished job to fetch, from what its nodes reported (`outputs`, by node
-/// id), in this order:
+/// The pictures of a finished job to fetch, from what its nodes `reported`, in this order:
 ///
 /// 1. those ComfyUI saved, to its output folder (Save Image's), all of them;
 /// 2. else those previewed (Preview Image's, in its temp folder, which it empties when it
 ///    starts) by the nodes `graph` marks `@output`;
 /// 3. else one node's previews: when several nodes made some, the one furthest along the graph,
 ///    with a warning. ComfyUI doesn't report them in the order they ran.
-fn chosen<'a>(outputs: &'a Map<String, Value>, graph: &Map<String, Value>) -> Vec<&'a Value> {
-    let reported = |folder: &'static str| {
-        outputs.iter().flat_map(move |(node, output)| {
-            let images = output["images"].as_array().into_iter().flatten();
-            images
-                .filter(move |image| image["type"] == folder)
-                .map(move |image| (node.as_str(), image))
+fn chosen<'a>(
+    reported: &'a [(String, Vec<Picture>)],
+    graph: &Map<String, Value>,
+) -> Vec<&'a Picture> {
+    let in_folder = |folder: &'static str| {
+        reported.iter().flat_map(move |(node, pictures)| {
+            pictures
+                .iter()
+                .filter(move |picture| picture.folder == folder)
+                .map(move |picture| (node.as_str(), picture))
         })
     };
-    let saved: Vec<&Value> = reported("output").map(|(_, image)| image).collect();
+    let saved: Vec<&Picture> = in_folder("output").map(|(_, picture)| picture).collect();
     if !saved.is_empty() {
         return saved;
     }
-    let previews: Vec<(&str, &Value)> = reported("temp").collect();
+    let previews: Vec<(&str, &Picture)> = in_folder("temp").collect();
     let marked = |node: &str| graph.get(node).is_some_and(super::workflow::marks_output);
-    let tagged: Vec<&Value> = previews
+    let tagged: Vec<&Picture> = previews
         .iter()
         .filter(|(node, _)| marked(node))
-        .map(|(_, image)| *image)
+        .map(|(_, picture)| *picture)
         .collect();
     if !tagged.is_empty() {
         return tagged;
@@ -543,7 +537,7 @@ fn chosen<'a>(outputs: &'a Map<String, Value>, graph: &Map<String, Value>) -> Ve
     previews
         .into_iter()
         .filter(|(node, _)| *node == last)
-        .map(|(_, image)| image)
+        .map(|(_, picture)| picture)
         .collect()
 }
 
@@ -1026,10 +1020,12 @@ mod tests {
         json!({"filename": name, "subfolder": "", "type": folder})
     }
 
-    fn names(images: Vec<&Value>) -> Vec<&str> {
-        images
+    /// The names of the pictures chosen of a job with these `outputs`.
+    fn names(outputs: &Map<String, Value>, graph: &Map<String, Value>) -> Vec<String> {
+        let job = Ended::read(&json!({"job": {"outputs": outputs}}), "job").unwrap();
+        chosen(&job.pictures.unwrap(), graph)
             .iter()
-            .map(|i| i["filename"].as_str().unwrap())
+            .map(|picture| picture.filename.clone())
             .collect()
     }
 
@@ -1044,15 +1040,15 @@ mod tests {
 
         // 3. none marked: the node furthest along, all its pictures
         let graph = previewing("Decoded", "Upscaled");
-        assert_eq!(names(chosen(outputs, &graph)), ["up_1.png", "up_2.png"]);
+        assert_eq!(names(outputs, &graph), ["up_1.png", "up_2.png"]);
         let mut swapped = Map::new();
         swapped.insert("10".into(), outputs["10"].clone());
         swapped.insert("9".into(), outputs["9"].clone());
-        assert_eq!(names(chosen(&swapped, &graph)), ["up_1.png", "up_2.png"]);
+        assert_eq!(names(&swapped, &graph), ["up_1.png", "up_2.png"]);
 
         // 2. the node marked @output, wherever it is
         let graph = previewing("Decoded @output", "Upscaled");
-        assert_eq!(names(chosen(outputs, &graph)), ["decoded.png"]);
+        assert_eq!(names(outputs, &graph), ["decoded.png"]);
 
         // 1. a saved picture, before any preview, marked or not
         let mut saved = outputs.clone();
@@ -1060,12 +1056,12 @@ mod tests {
             "11".into(),
             json!({"images": [image("nektar_00001_.png", "output")]}),
         );
-        assert_eq!(names(chosen(&saved, &graph)), ["nektar_00001_.png"]);
+        assert_eq!(names(&saved, &graph), ["nektar_00001_.png"]);
 
         // one preview node: its pictures; none at all: nothing
         let mut one = Map::new();
         one.insert("10".into(), outputs["10"].clone());
-        assert_eq!(names(chosen(&one, &graph)), ["decoded.png"]);
-        assert!(chosen(&Map::new(), &graph).is_empty());
+        assert_eq!(names(&one, &graph), ["decoded.png"]);
+        assert!(names(&Map::new(), &graph).is_empty());
     }
 }

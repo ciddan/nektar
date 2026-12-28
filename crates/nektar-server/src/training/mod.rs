@@ -28,6 +28,7 @@
 pub mod comfy;
 mod config;
 pub mod files;
+mod parts;
 mod set;
 
 use std::fs;

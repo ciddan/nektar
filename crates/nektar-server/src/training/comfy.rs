@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::files::{Named, TrainingFiles, mime, run_folder, whats_there};
+use super::parts::Parts;
 use crate::App;
 use crate::json::reply;
 use crate::store::{FileKind, Training, TrainingFile};
@@ -327,11 +328,11 @@ async fn tell(
             training.name, training.steps
         ),
     });
-    let trigger = config["config"]["process"][0]["trigger_word"].as_str();
-    if let Some(trigger) = trigger.map(str::trim).filter(|word| !word.is_empty()) {
+    let config = Parts::of(config);
+    if let Some(trigger) = config.trigger_word() {
         what["civitai"] = json!({"trainedWords": [trigger]});
     }
-    let repo = config["config"]["process"][0]["model"]["name_or_path"].as_str();
+    let repo = config.model();
     let known = BASE_MODELS.iter().find(|(of, _)| Some(*of) == repo);
     if let Some((_, base_model)) = known {
         what["base_model"] = json!(base_model);

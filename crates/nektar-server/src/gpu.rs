@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 use tokio::time::sleep;
 
+use crate::answers::note;
+use crate::comfy::answers::{Queue, gpu_bytes};
 use crate::telemetry::http::SendTraced;
 
 /// A reply's share of the GPU, held while it streams.
@@ -40,13 +42,13 @@ pub struct Gpu {
 
 impl Gpu {
     /// Whether ComfyUI, at `comfy`, has a workflow running or queued. False when it doesn't
-    /// answer: then it has nothing on the GPU.
+    /// answer: then it has nothing on the GPU. An answer Nektar can't read is taken for no work
+    /// too, and said in the log: what is at that address mustn't keep every chat waiting.
     pub async fn comfy_busy(&self, comfy: &str) -> bool {
         let Some(queue) = self.ask(comfy, "/queue").await else {
             return false;
         };
-        let count = |key: &str| queue[key].as_array().map_or(0, Vec::len);
-        count("queue_running") + count("queue_pending") > 0
+        Queue::read(&queue).len() > 0
     }
 
     /// A share of the GPU for a reply from llama.cpp, once ComfyUI has no work.
@@ -101,11 +103,7 @@ impl Gpu {
     /// The GPU memory ComfyUI's PyTorch holds, on all its devices; none when it doesn't say.
     async fn comfy_gpu_bytes(&self, comfy: &str) -> Option<u64> {
         let stats = self.ask(comfy, "/system_stats").await?;
-        stats["devices"]
-            .as_array()?
-            .iter()
-            .map(|device| device["torch_vram_total"].as_u64())
-            .sum()
+        gpu_bytes(&stats)
     }
 
     /// ComfyUI's JSON answer at `path`; none when it doesn't answer.
@@ -117,6 +115,68 @@ impl Gpu {
             .send_traced()
             .await
             .ok()?;
-        serde_json::from_slice(&reply.bytes().await.ok()?).ok()
+        let read = serde_json::from_slice(&reply.bytes().await.ok()?).ok();
+        if read.is_none() {
+            note("ComfyUI", &format!("its answer to {path} isn't JSON"));
+        }
+        read
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::routing::get;
+
+    use super::*;
+
+    /// A stand-in that answers `queue` and `stats`, and its address.
+    async fn start(queue: &str, stats: &str) -> String {
+        let (queue, stats) = (queue.to_owned(), stats.to_owned());
+        let app = axum::Router::new()
+            .route("/queue", get(|| async { queue }))
+            .route("/system_stats", get(|| async { stats }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        url
+    }
+
+    #[tokio::test]
+    async fn comfyui_is_busy_while_it_has_a_job() {
+        let gpu = Gpu::default();
+        let job = r#"[1, "a", {}, {}, []]"#;
+        for (queue, is_busy) in [
+            (
+                format!(r#"{{"queue_running": [{job}], "queue_pending": []}}"#),
+                true,
+            ),
+            (
+                format!(r#"{{"queue_running": [], "queue_pending": [{job}]}}"#),
+                true,
+            ),
+            (
+                r#"{"queue_running": [], "queue_pending": []}"#.to_owned(),
+                false,
+            ),
+            // a job in another shape still has the GPU
+            (r#"{"queue_running": [{"id": "a"}]}"#.to_owned(), true),
+            // no queue as Nektar knows it: the chat goes on
+            (r#"{"detail": "Not Found"}"#.to_owned(), false),
+            ("<html>".to_owned(), false),
+        ] {
+            let comfy = start(&queue, "{}").await;
+            assert_eq!(gpu.comfy_busy(&comfy).await, is_busy, "{queue}");
+        }
+        assert!(!gpu.comfy_busy("http://127.0.0.1:9").await);
+    }
+
+    #[tokio::test]
+    async fn what_comfyui_holds_is_known_only_when_it_says() {
+        let gpu = Gpu::default();
+        let held = r#"{"devices": [{"torch_vram_total": 5}, {"torch_vram_total": 6}]}"#;
+        let comfy = start("{}", held).await;
+        assert_eq!(gpu.comfy_gpu_bytes(&comfy).await, Some(11));
+        let comfy = start("{}", r#"{"devices": [{"vram": 5}]}"#).await;
+        assert_eq!(gpu.comfy_gpu_bytes(&comfy).await, None);
     }
 }

@@ -569,6 +569,17 @@ check). It bites when the other program changes its answer, not before.
 default. The router's list of models first (S), then ComfyUI's queue and history (S–M), then a
 small accessor for the training config (S).
 
+**Fixed on `typed-reads`.** Each boundary has its types beside the code that asks:
+`src/runner/router.rs` for the router's list and slots, `src/comfy/answers.rs` for ComfyUI's queue,
+history and memory, which the GPU check reads too, and `src/training/parts.rs` for AI Toolkit's
+config. A part Nektar doesn't know is left out and said in the log, once (`src/answers.rs`). It
+isn't an error by itself: a new word on the way to a loaded model, or a queue in another shape
+beside a history Nektar can read, works today and still does. The word is named in the error that
+follows. So a router that renames `loaded` can still keep a chat waiting for the ten minutes, but
+the error then says why; and a queue Nektar can't read before a chat takes the GPU still lets the
+chat go on, with a line in the log. By key still: `/object_info`, a refused prompt's reasons, the
+websocket's progress, and LoraManager's lists.
+
 ### E2. Adding a setting takes about six edits, in one of four idioms
 
 Factoring and duplication · high, as it taxes the settings rule · M, one table at a time ·

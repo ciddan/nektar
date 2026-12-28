@@ -18,6 +18,7 @@ use axum::routing::get;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::parts::Parts;
 use super::{folder, listed};
 use crate::App;
 use crate::guards::require_page_link;
@@ -69,14 +70,7 @@ pub(crate) fn prompt_number(name: &str) -> Option<u32> {
 
 /// The prompts of a training's samples, by its config.
 pub(crate) fn prompts(config: &Value) -> Vec<String> {
-    let sample = &config["config"]["process"][0]["sample"];
-    let list = |key: &str| sample[key].as_array().filter(|list| !list.is_empty());
-    let all = list("samples").or_else(|| list("prompts"));
-    all.map_or(&[][..], Vec::as_slice)
-        .iter()
-        .map(|one| one["prompt"].as_str().or(one.as_str()))
-        .map(|prompt| prompt.unwrap_or_default().to_owned())
-        .collect()
+    Parts::of(config).prompts()
 }
 
 #[derive(Deserialize)]

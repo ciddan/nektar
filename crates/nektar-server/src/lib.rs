@@ -9,6 +9,7 @@
 //! It listens on loopback only. Adapted from colibri's `ui/server.py`
 //! (<https://github.com/JustVugg/colibri>, Apache-2.0), by way of nektar's Python server.
 
+mod answers;
 mod app_pictures;
 mod apps;
 mod catalog;

@@ -8,6 +8,7 @@
 
 use serde_json::{Map, Value, json};
 
+use super::parts::{self, Parts};
 use crate::comfy::alike;
 
 /// Where trainings go on a pod: its volume disk, which is still there when it is stopped.
@@ -167,10 +168,11 @@ pub fn prepare(
     let mut left = Vec::new();
     placeholders(process, "", &mut left);
     problems.extend(left);
-    let model = process["model"]["name_or_path"].as_str().map(str::to_owned);
 
+    let parts = Parts::of(&config);
+    let model = parts.model().map(str::to_owned);
     let (caption_ext, has_default_caption) = captions(&config);
-    let given = name.or_else(|| config["config"]["name"].as_str());
+    let given = name.or_else(|| parts.name());
     let name = given.and_then(folder_name);
     if name.is_none() {
         problems.push(
@@ -193,18 +195,14 @@ pub fn prepare(
 
 /// What a config's captions end in, and whether it has one for the pictures without.
 pub fn captions(config: &Value) -> (String, bool) {
-    let dataset = &config["config"]["process"][0]["datasets"][0];
-    let ext = dataset["caption_ext"].as_str().unwrap_or("txt");
-    let default = dataset["default_caption"].as_str().unwrap_or_default();
-    let ext = ext.trim_start_matches('.').to_owned();
-    (ext, !default.trim().is_empty())
+    let parts = Parts::of(config);
+    (parts.caption_ext().to_owned(), parts.has_default_caption())
 }
 
 /// The config for a pod that keeps its datasets in `datasets`, of the training named `name`.
 pub fn for_pod(mut config: Value, name: &str, datasets: &str) -> Value {
-    config["config"]["name"] = json!(name);
     let folder = format!("{}/{name}", datasets.trim_end_matches('/'));
-    config["config"]["process"][0]["datasets"][0]["folder_path"] = json!(folder);
+    parts::place(&mut config, name, &folder);
     config
 }
 

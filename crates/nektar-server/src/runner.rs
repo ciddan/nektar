@@ -22,6 +22,10 @@
 //! file is used once, and dropped when the model's options change, when it goes, or when the
 //! router starts again.
 
+mod router;
+#[cfg(test)]
+mod unknown_tests;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -33,7 +37,9 @@ use serde_json::{Value, json};
 use tokio::time::sleep;
 use tracing::Instrument;
 
+use self::router::{Listed, LoadState, Slot, busiest_slot, error_message, slot_holding};
 use crate::App;
+use crate::answers::{note, quoted};
 use crate::load_log;
 use crate::page_cache;
 use crate::remote::Remote;
@@ -206,7 +212,7 @@ impl Runners {
     /// llama.cpp's models, listed now, as the page sees them.
     pub async fn list_llama(&self) -> Result<Vec<Value>, String> {
         let raw = self.raw_llama_models().await?;
-        let models: Vec<Value> = raw.iter().map(page_entry).collect();
+        let models: Vec<Value> = raw.iter().map(Listed::for_page).collect();
         *self.llama_models.lock() = models.clone();
         Ok(models)
     }
@@ -304,9 +310,9 @@ impl Runners {
         };
         models
             .iter()
-            .find(|m| m["id"] == model)
-            .and_then(load_state)
-            .is_some_and(|state| state != LoadState::Loaded)
+            .find(|m| m.id == model)
+            .and_then(|m| m.state.as_ref())
+            .is_some_and(|state| *state != LoadState::Loaded)
     }
 
     /// Frees whatever model the router has in memory, as before ComfyUI takes the GPU. A router
@@ -322,8 +328,8 @@ impl Runners {
         };
         let loaded = models
             .iter()
-            .filter(|m| load_state(m) == Some(LoadState::Loaded))
-            .find_map(|m| m["id"].as_str());
+            .find(|m| m.state == Some(LoadState::Loaded))
+            .map(|m| m.id.as_str());
         // with none loaded, as for the second of a turn's pictures, a slot kept stays kept
         match loaded {
             Some(model) if keep_cache => self.keep_slot(model).await,
@@ -493,13 +499,9 @@ impl Runners {
         let Ok(models) = self.raw_llama_models().await else {
             return Ok(());
         };
-        let held = models.iter().any(|m| {
-            m["id"] == model
-                && matches!(
-                    load_state(m),
-                    Some(LoadState::Loaded | LoadState::Loading | LoadState::Sleeping)
-                )
-        });
+        let held = models
+            .iter()
+            .any(|m| m.id == model && m.state.as_ref().is_some_and(LoadState::is_held));
         self.forget_slot(Some(model));
         if held {
             self.unload_llama(None, "removed").await
@@ -523,23 +525,23 @@ impl Runners {
             let why = error_message(&answer).unwrap_or_else(|| format!("HTTP {status}"));
             return Err(format!("llama-server couldn't read its presets: {why}"));
         }
-        if let Some(Value::Array(models)) = answer.get("data") {
-            *self.llama_models.lock() = models.iter().map(page_entry).collect();
+        match router::listed(&answer) {
+            Some(models) => {
+                *self.llama_models.lock() = models.iter().map(Listed::for_page).collect();
+            }
+            None => note("llama-server", "its model list has no data"),
         }
         Ok(true)
     }
 
     /// The router's model list, as it gives it.
-    async fn raw_llama_models(&self) -> Result<Vec<Value>, String> {
+    async fn raw_llama_models(&self) -> Result<Vec<Listed>, String> {
         let upstream = self.llama.as_ref().ok_or("no llama-server")?;
         let (status, list) = upstream.get_json("/v1/models", LIST_TIMEOUT, None).await?;
         if status != StatusCode::OK {
             return Err(format!("llama-server answered HTTP {status}"));
         }
-        match list.get("data") {
-            Some(Value::Array(models)) => Ok(models.clone()),
-            _ => Err("llama-server's model list has no data".to_owned()),
-        }
+        router::listed(&list).ok_or_else(|| "llama-server's model list has no data".to_owned())
     }
 
     /// Loads `model` on the router, freeing any other it has, and waits until it's loaded.
@@ -557,9 +559,9 @@ impl Runners {
             .await
             .map_err(|why| upstream.unreachable_message(why))?;
         let Some(state) = models
-            .iter()
-            .find(|m| m["id"] == model)
-            .and_then(load_state)
+            .into_iter()
+            .find(|m| m.id == model)
+            .and_then(|m| m.state)
         else {
             return Ok(0.0);
         };
@@ -635,15 +637,17 @@ impl Runners {
             }
         }
         let mut seen_loading = false;
+        // the last state it was in that Nektar doesn't know
+        let mut unknown = None;
         loop {
             sleep(POLL).await;
             let models = self
                 .raw_llama_models()
                 .await
                 .map_err(|why| upstream.unreachable_message(why))?;
-            let entry = models.iter().find(|m| m["id"] == model);
-            let failure = entry.and_then(|m| m["status"]["exit_code"].as_i64());
-            match entry.and_then(load_state) {
+            let entry = models.into_iter().find(|m| m.id == model);
+            let failure = entry.as_ref().and_then(|m| m.exit_code);
+            match entry.and_then(|m| m.state) {
                 Some(LoadState::Loaded) => {
                     // the prompt cache kept while ComfyUI had the GPU, counted as the load's
                     self.restore_slot(model).await;
@@ -661,14 +665,20 @@ impl Runners {
                 Some(LoadState::Unloaded) if seen_loading => {
                     return Err(format!("llama-server stopped loading {model}."));
                 }
+                Some(LoadState::Unknown(state)) if seen_loading => {
+                    return Err(format!(
+                        "llama-server stopped loading {model}: its state is now {}, which Nektar \
+                         doesn't know.",
+                        quoted(&state)
+                    ));
+                }
+                // on its way to loaded, as far as Nektar can tell
+                Some(LoadState::Unknown(state)) => unknown = Some(state),
                 None => return Err(format!("llama-server no longer lists {model}.")),
-                _ => {}
+                Some(LoadState::Failed | LoadState::Unloaded | LoadState::Sleeping) => {}
             }
             if started.elapsed() > LOAD_TIMEOUT {
-                return Err(format!(
-                    "llama-server took more than {} minutes to load {model}.",
-                    LOAD_TIMEOUT.as_secs() / 60
-                ));
+                return Err(too_long(model, unknown.as_deref()));
             }
         }
     }
@@ -708,18 +718,13 @@ impl Runners {
     /// `reason`, for telemetry: why (switch, gpu handover, removed, woken).
     async fn unload_llama(&self, keep: Option<&str>, reason: &str) -> Result<(), String> {
         let upstream = self.llama.as_ref().ok_or("no llama-server")?;
-        let in_memory = |models: &[Value]| -> Vec<String> {
+        let in_memory = |models: &[Listed]| -> Vec<String> {
             models
                 .iter()
-                .filter(|m| {
-                    matches!(
-                        load_state(m),
-                        Some(LoadState::Loaded | LoadState::Loading | LoadState::Sleeping)
-                    )
-                })
-                .filter_map(|m| m["id"].as_str())
-                .filter(|id| Some(*id) != keep)
-                .map(str::to_owned)
+                .filter(|m| m.state.as_ref().is_some_and(LoadState::is_held))
+                .map(|m| &m.id)
+                .filter(|id| Some(id.as_str()) != keep)
+                .cloned()
                 .collect()
         };
         let models = self.raw_llama_models().await?;
@@ -765,6 +770,22 @@ impl Runners {
         };
         unloading.instrument(span).await
     }
+}
+
+/// That `model` wasn't loaded in the time it may take, with the state it was in if Nektar doesn't
+/// know it.
+fn too_long(model: &str, unknown: Option<&str>) -> String {
+    let mut why = format!(
+        "llama-server took more than {} minutes to load {model}.",
+        LOAD_TIMEOUT.as_secs() / 60
+    );
+    if let Some(state) = unknown {
+        let state = quoted(state);
+        why.push_str(&format!(
+            " It gave its state as {state}, which Nektar doesn't know."
+        ));
+    }
+    why
 }
 
 /// The files of `model` as Nektar registered it: the model, and its projector and draft, which
@@ -826,7 +847,7 @@ async fn bring_back(upstream: &Upstream, model: &str, request: RecentRequest) {
 }
 
 /// `model`'s slots, as the router's `GET /slots` tells of them; none when it doesn't.
-async fn slots_of(upstream: &Upstream, model: &str) -> Vec<Value> {
+async fn slots_of(upstream: &Upstream, model: &str) -> Vec<Slot> {
     let query = reqwest::Url::parse_with_params("http://router/slots", [("model", model)])
         .ok()
         .and_then(|url| url.query().map(str::to_owned))
@@ -835,107 +856,9 @@ async fn slots_of(upstream: &Upstream, model: &str) -> Vec<Value> {
         .get_json(&format!("/slots?{query}"), LIST_TIMEOUT, None)
         .await
     {
-        Ok((status, Value::Array(slots))) if status.is_success() => slots,
+        Ok((status, answer)) if status.is_success() => router::slots(&answer),
         _ => Vec::new(),
     }
-}
-
-/// Of the router's slots (`GET /slots`), the one that holds just `tokens`: a request's prompt and
-/// the reply to it. Any later request in that slot would have changed the count.
-fn slot_holding(slots: &[Value], tokens: u64) -> Option<u64> {
-    slots
-        .iter()
-        .find(|slot| slot["n_prompt_tokens"].as_u64() == Some(tokens))
-        .and_then(|slot| slot["id"].as_u64())
-}
-
-/// Of the router's slots (`GET /slots`), the one with the longest prompt cached: the chat's.
-/// None when none has any.
-fn busiest_slot(slots: &[Value]) -> Option<u64> {
-    slots
-        .iter()
-        .filter(|slot| slot["n_prompt_tokens"].as_u64().unwrap_or(0) > 0)
-        .max_by_key(|slot| slot["n_prompt_tokens"].as_u64())
-        .and_then(|slot| slot["id"].as_u64())
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LoadState {
-    Unloaded,
-    Loading,
-    Loaded,
-    /// loaded, then idle long enough (`--sleep-idle-seconds`) that its memory was freed; a
-    /// request wakes it
-    Sleeping,
-    /// unloaded, after a load that failed
-    Failed,
-}
-
-/// Where a model in the router's list stands; None for a server that isn't a router.
-fn load_state(model: &Value) -> Option<LoadState> {
-    let status = model.get("status")?;
-    Some(match status["value"].as_str()? {
-        "loaded" => LoadState::Loaded,
-        "loading" => LoadState::Loading,
-        "sleeping" => LoadState::Sleeping,
-        _ if status["failed"] == true => LoadState::Failed,
-        _ => LoadState::Unloaded,
-    })
-}
-
-/// The message of an OpenAI-style error answer.
-fn error_message(answer: &Value) -> Option<String> {
-    let error = answer.get("error")?;
-    error
-        .get("message")
-        .or(Some(error))
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-}
-
-/// A model in llama.cpp's list, as `/v1/models` gives it to the page: its runner, what it reads,
-/// whether it's loaded, and the context it runs with. llama.cpp's own `context_length` is the
-/// one the model was trained with; the one it runs with is in its preset, or, once loaded, in
-/// `meta.n_ctx`. The router's status (with the command it runs) stays out.
-fn page_entry(raw: &Value) -> Value {
-    let mut model = raw.as_object().cloned().unwrap_or_default();
-    let status = model.remove("status");
-    model.remove("context_length");
-    model.insert("owned_by".into(), json!(Runner::Llama.id()));
-    model.insert("runner".into(), json!(Runner::Llama.id()));
-    let modalities = raw.pointer("/architecture/input_modalities").cloned();
-    if let Some(modalities) = modalities.filter(Value::is_array) {
-        model.insert("input_modalities".into(), modalities);
-    }
-    let loaded = match &status {
-        Some(status) => status["value"] == "loaded",
-        None => true,
-    };
-    model.insert("loaded".into(), json!(loaded));
-    let context = status
-        .as_ref()
-        .and_then(|s| s["preset"].as_str())
-        .and_then(preset_context)
-        .or_else(|| {
-            raw.pointer("/meta/n_ctx")
-                .and_then(Value::as_u64)
-                .filter(|&n| n > 0)
-        });
-    if let Some(context) = context {
-        model.insert("context_length".into(), json!(context));
-    }
-    Value::Object(model)
-}
-
-/// The context size a router preset sets (`ctx-size`, or its short name `c`).
-fn preset_context(preset: &str) -> Option<u64> {
-    preset.lines().find_map(|line| {
-        let (key, value) = line.split_once('=')?;
-        matches!(key.trim(), "ctx-size" | "c")
-            .then(|| value.trim().parse().ok())
-            .flatten()
-            .filter(|&n| n > 0)
-    })
 }
 
 /// The context a llama.cpp model runs with, for `/health`: as listed, else the one it was
@@ -958,84 +881,6 @@ pub fn mark_flm(models: &mut [Value]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn router_model(id: &str, value: &str, preset: &str) -> Value {
-        json!({
-            "id": id, "object": "model", "owned_by": "llamacpp", "context_length": 262144,
-            "status": {"value": value, "args": ["llama-server"], "preset": preset},
-            "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]},
-        })
-    }
-
-    #[test]
-    fn a_router_model_shows_its_runner_its_inputs_and_the_context_it_runs_with() {
-        let raw = router_model(
-            "gemma",
-            "unloaded",
-            "[gemma]\nmodel = /m.gguf\nctx-size = 8192\n",
-        );
-        let model = page_entry(&raw);
-        assert_eq!(model["owned_by"], "llama.cpp");
-        assert_eq!(model["runner"], "llama.cpp");
-        assert_eq!(model["input_modalities"], json!(["text", "image"]));
-        assert_eq!(model["context_length"], 8192);
-        assert_eq!(model["loaded"], false);
-        assert!(
-            model.get("status").is_none(),
-            "the command it runs stays out"
-        );
-    }
-
-    #[test]
-    fn without_a_preset_context_a_loaded_model_gives_its_own() {
-        let mut raw = router_model("gemma", "loaded", "[gemma]\nmodel = /m.gguf\n");
-        raw["meta"] = json!({"n_ctx": 16384, "n_ctx_train": 262144});
-        let model = page_entry(&raw);
-        assert_eq!(model["context_length"], 16384);
-        assert_eq!(model["loaded"], true);
-
-        let raw = router_model("gemma", "unloaded", "[gemma]\nmodel = /m.gguf\n");
-        assert!(page_entry(&raw).get("context_length").is_none());
-    }
-
-    #[test]
-    fn a_plain_server_s_one_model_is_loaded() {
-        let raw = json!({"id": "m.gguf", "object": "model", "meta": {"n_ctx_train": 4096}});
-        let model = page_entry(&raw);
-        assert_eq!(model["loaded"], true);
-        assert_eq!(llama_context(&model), Some(4096));
-        assert_eq!(load_state(&raw), None);
-    }
-
-    #[test]
-    fn load_states() {
-        assert_eq!(
-            load_state(&router_model("a", "loaded", "")),
-            Some(LoadState::Loaded)
-        );
-        assert_eq!(
-            load_state(&router_model("a", "loading", "")),
-            Some(LoadState::Loading)
-        );
-        assert_eq!(
-            load_state(&router_model("a", "unloaded", "")),
-            Some(LoadState::Unloaded)
-        );
-        assert_eq!(
-            load_state(&router_model("a", "sleeping", "")),
-            Some(LoadState::Sleeping)
-        );
-        let mut failed = router_model("a", "unloaded", "");
-        failed["status"]["failed"] = json!(true);
-        assert_eq!(load_state(&failed), Some(LoadState::Failed));
-    }
-
-    #[test]
-    fn preset_contexts() {
-        assert_eq!(preset_context("[a]\nc = 4096"), Some(4096));
-        assert_eq!(preset_context("[a]\nctx-size=0\n"), None);
-        assert_eq!(preset_context("[a]\nmodel = x"), None);
-    }
 
     const CHAT: &str = "/v1/chat/completions";
 

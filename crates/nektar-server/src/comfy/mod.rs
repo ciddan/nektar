@@ -4,6 +4,7 @@
 //! LoRAs). The graph is then queued with ComfyUI (client.rs) and waited for (wait.rs), while its
 //! websocket tells what the job is doing (progress.rs).
 
+pub mod answers;
 mod client;
 mod lora;
 mod lora_manager;

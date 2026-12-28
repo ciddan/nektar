@@ -5,12 +5,16 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
-use super::client::{Comfy, JobState, Made};
+use super::client::{Comfy, JobState, Made, Place};
 use crate::sandbox::spoken;
 
 /// How many questions in a row ComfyUI may leave unanswered before the job is given up. One
 /// that timed out, or met a broken connection, says nothing of a job that takes minutes.
 const MISSES: u32 = 5;
+
+/// Said of a job given up while ComfyUI's answers didn't tell Nektar where it was: it may still
+/// be there, as only a job that was found can be stopped.
+const UNREAD: &str = "ComfyUI's queue isn't as Nektar knows it, so the job may still be there.";
 
 impl Comfy {
     /// Waits for job `id` to end, telling `progress` where it is as that changes, for at most
@@ -28,15 +32,22 @@ impl Comfy {
         let start = Instant::now();
         let mut last = None;
         let mut missed = 0;
+        let mut unread = false;
         loop {
-            match self.state(base, id).await {
-                Ok(JobState::Done) => {
+            match self.place(base, id).await {
+                Ok(Place::At(JobState::Done)) => {
                     let span = tracing::info_span!("collect pictures");
                     let pictures = self.pictures(base, id, graph);
                     return tracing::Instrument::instrument(pictures, span).await;
                 }
-                Ok(state) => {
+                Ok(place) => {
                     missed = 0;
+                    unread = place == Place::Unread;
+                    let state = match place {
+                        Place::At(state) => state,
+                        // the history tells when it has ended: ask again
+                        Place::Between | Place::Unread => JobState::Running,
+                    };
                     if last.as_ref() != Some(&state) {
                         progress(&state);
                         last = Some(state);
@@ -53,10 +64,15 @@ impl Comfy {
             }
             if start.elapsed() > limit {
                 self.cancel(base, id).await;
-                return Err(format!(
+                let why = format!(
                     "The picture took longer than {} and was stopped.",
                     spoken(limit)
-                ));
+                );
+                return Err(if unread {
+                    format!("{why} {UNREAD}")
+                } else {
+                    why
+                });
             }
             tokio::time::sleep(self.poll).await;
         }
@@ -84,6 +100,10 @@ mod tests {
         answers: VecDeque<bool>,
         /// after those, the job has ended, with a picture
         done: bool,
+        /// its queue, in place of the one with the job in it
+        queue: Option<Value>,
+        /// how the job's history says it ended, in place of "success"
+        status: Option<Value>,
         /// what it was told to stop
         stopped: Vec<Value>,
     }
@@ -101,13 +121,19 @@ mod tests {
             json!({})
         } else {
             let image = json!({"filename": "fox.png", "subfolder": "", "type": "output"});
-            json!({"job-1": {"status": {"status_str": "success"},
+            let status = fake.status.clone();
+            let status = status.unwrap_or_else(|| json!({"status_str": "success"}));
+            json!({"job-1": {"status": status,
                              "outputs": {"9": {"images": [image]}}}})
         }))
     }
 
     async fn queue(State(fake): State<Shared>) -> axum::Json<Value> {
-        let running = if fake.lock().stopped.is_empty() {
+        let fake = fake.lock();
+        if let Some(queue) = &fake.queue {
+            return axum::Json(queue.clone());
+        }
+        let running = if fake.stopped.is_empty() {
             json!([[1, "job-1", {}, {}, []]])
         } else {
             json!([])
@@ -205,5 +231,70 @@ mod tests {
             "The picture took longer than 1 second and was stopped."
         );
         assert_eq!(fake.lock().stopped, [json!({"prompt_id": "job-1"})]);
+    }
+
+    #[tokio::test]
+    async fn answers_nektar_doesn_t_know_don_t_keep_a_job_from_its_picture() {
+        let (_fake, comfy, url) = start(Fake {
+            answers: vec![true; MISSES as usize * 2].into(),
+            done: true,
+            queue: Some(json!({"jobs": ["job-1"]})),
+            status: Some(json!({"status_str": "finished"})),
+            ..Fake::default()
+        })
+        .await;
+        let mut seen = Vec::new();
+        let made = comfy
+            .wait(&url, "job-1", &Map::new(), Duration::from_secs(5), |s| {
+                seen.push(s.clone());
+            })
+            .await
+            .unwrap();
+        assert_eq!(made[0].filename, "fox.png");
+        assert_eq!(seen, [JobState::Running]);
+    }
+
+    #[tokio::test]
+    async fn a_job_given_up_with_a_queue_nektar_can_t_read_says_so() {
+        let (fake, comfy, url) = start(Fake {
+            queue: Some(json!({"queue_running": {}, "queue_pending": []})),
+            ..Fake::default()
+        })
+        .await;
+        let why = comfy
+            .wait(&url, "job-1", &Map::new(), Duration::from_secs(1), |_| {})
+            .await
+            .unwrap_err();
+        assert_eq!(
+            why,
+            "The picture took longer than 1 second and was stopped. ComfyUI's queue isn't as \
+             Nektar knows it, so the job may still be there."
+        );
+        assert!(fake.lock().stopped.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_job_without_a_picture_names_a_status_nektar_doesn_t_know() {
+        let app = axum::Router::new().route(
+            "/history/{id}",
+            get(|| async {
+                axum::Json(json!({"job-1": {"status": {"status_str": "partial"}, "outputs": {}}}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let why = Comfy::default()
+            .wait(&url, "job-1", &Map::new(), Duration::from_secs(5), |_| {})
+            .await
+            .unwrap_err();
+        assert!(
+            why.starts_with("The workflow ran but ComfyUI reported no picture"),
+            "{why}"
+        );
+        assert!(
+            why.ends_with(" Its status was \"partial\", which Nektar doesn't know."),
+            "{why}"
+        );
     }
 }
