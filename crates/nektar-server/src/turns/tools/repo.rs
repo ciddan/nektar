@@ -58,7 +58,7 @@ pub(super) async fn clone_repo(
         commit: None,
         size: None,
     };
-    let at = reply.add_step(Step::Clone(&step));
+    let at = reply.add_step(Step::Clone(step.clone()));
 
     // the next step after a refusal, for this answer alone: the step keeps the reason
     let mut next = String::new();
@@ -83,7 +83,7 @@ pub(super) async fn clone_repo(
                 }
             };
             step.reference = place.name().map(str::to_owned);
-            reply.set_step(at, Step::Clone(&step));
+            reply.set_step(at, Step::Clone(step.clone()));
             let most_mb = coding.sandboxed.limits.clone_mb;
             app.repos
                 .clone(&reply.conversation, &source, &place, most_mb)
@@ -124,7 +124,7 @@ pub(super) async fn clone_repo(
             answer
         }
     };
-    reply.set_step(at, Step::Clone(&step));
+    reply.set_step(at, Step::Clone(step.clone()));
     reply.save().await;
     answer
 }

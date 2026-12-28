@@ -54,7 +54,7 @@ pub(super) async fn install_packages(
     let mut step = InstallStep {
         manifest: manifest.map(str::to_owned),
         packages: manifest.is_none().then(|| packages.clone()),
-        language: language.map(language_name),
+        language: language.map(|language| language_name(language).to_owned()),
         project: manifest.map(project_name),
         installer: None,
         state: State::Run,
@@ -67,7 +67,7 @@ pub(super) async fn install_packages(
         size: None,
         path: None,
     };
-    let at = reply.add_step(Step::Install(&step));
+    let at = reply.add_step(Step::Install(step.clone()));
 
     let rebuilt = match (manifest, language) {
         (Some(manifest), _) => read_manifest(app, reply, coding, loaded, manifest).await,
@@ -98,7 +98,7 @@ pub(super) async fn install_packages(
         }
         Ok(rebuilt) => {
             coding.installs += 1;
-            reply.set_step(at, Step::Install(&step));
+            reply.set_step(at, Step::Install(step.clone()));
             let answer = install(app, reply, coding, &rebuilt, &mut step, offered).await;
             format!(
                 "{answer}\n\n{} of {most} installs left in this answer.",
@@ -106,7 +106,7 @@ pub(super) async fn install_packages(
             )
         }
     };
-    reply.set_step(at, Step::Install(&step));
+    reply.set_step(at, Step::Install(step.clone()));
     reply.save().await;
     answer
 }
@@ -163,8 +163,8 @@ async fn install(
 ) -> String {
     let language = rebuilt.language();
     let path = set_of(language).1;
-    step.language = Some(language_name(language));
-    step.installer = Some(rebuilt.installer.as_str());
+    step.language = Some(language_name(language).to_owned());
+    step.installer = Some(rebuilt.installer.as_str().to_owned());
     step.dropped = (!rebuilt.dropped.is_empty()).then(|| {
         rebuilt
             .dropped

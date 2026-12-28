@@ -18,6 +18,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
+use super::finish::Finish;
 use super::reply::Reply;
 use super::request::{RUN_TOOL, api_messages, join_neighbours, parts as content_parts};
 use super::run::{Request, Room, Written, picture_sizes, push_message, tell_settled};
@@ -118,7 +119,7 @@ async fn steer(
         return false;
     };
     let mut ended = reply.message.clone();
-    ended.body.insert("finish".into(), json!("steered"));
+    Finish::Steered.set(&mut ended.body);
     ended
         .body
         .insert("stats".into(), written.stats(request.from));

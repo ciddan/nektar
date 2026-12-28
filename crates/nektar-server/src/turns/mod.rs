@@ -25,6 +25,7 @@ mod answer;
 mod circles;
 pub(crate) mod context;
 mod events;
+pub(crate) mod finish;
 pub(crate) mod going_on;
 pub mod jobs;
 mod last_round;
@@ -66,6 +67,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
 use answer::Stop;
+use finish::Finish;
 
 use crate::App;
 use crate::json::reply;
@@ -406,7 +408,7 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
 }
 
 /// What the reply is written with, as the page had them when it asked.
-#[derive(Deserialize, Serialize, Clone)]
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnSettings {
     pub model: String,
@@ -969,7 +971,7 @@ impl Begun {
 fn empty_reply(id: String, question: &str, created: i64) -> Message {
     let mut body = Map::new();
     body.insert("reasoning".into(), json!(""));
-    body.insert("finish".into(), json!("running"));
+    Finish::Running.set(&mut body);
     Message {
         id,
         parent: Some(question.to_owned()),
@@ -1029,7 +1031,7 @@ async fn failed(app: &Arc<App>, turn: &Turn) {
             let Some(mut reply) = messages.into_iter().find(|m| m.id == id) else {
                 return Ok(None);
             };
-            reply.body.insert("finish".into(), json!("error"));
+            Finish::Error.set(&mut reply.body);
             reply.body.insert("error".into(), json!(failed));
             store.save_reply(&conversation, &reply)?;
             Ok::<_, Error>(Some(reply))

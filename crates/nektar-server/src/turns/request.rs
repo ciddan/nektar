@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Map, Value, json};
 
 use super::replay::{calls_text, replayed};
+use super::steps::{Step, steps_of};
 use super::tools::Offered;
 use crate::num::counted;
 use crate::page_limits::{CodeLimits, DownloadLimits, WebLimits};
@@ -272,45 +273,29 @@ pub(super) fn made_pictures(m: &Message) -> Vec<(String, Option<String>)> {
             .and_then(|f| f["hash"].as_str())
             .map(|hash| (hash.to_owned(), Some(name.to_owned())))
     };
-    let strings = |s: &Value, key: &str| -> Vec<String> {
-        s[key]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect()
+    let named = |pictures: Vec<String>| -> Vec<(String, Option<String>)> {
+        let named = pictures.into_iter().map(|hash| {
+            let name = name_of(&hash);
+            (hash, name)
+        });
+        named.collect()
     };
-    // those a workflow made, and a training's samples
-    let pictures_of = |kind: &str, s: &Value| match kind {
-        "training" => strings(&s["samples"], "pictures"),
-        _ => strings(s, "pictures"),
-    };
-    list(m, "steps")
-        .iter()
-        .flat_map(|s| match s["kind"].as_str() {
-            Some(kind @ ("image" | "training")) => pictures_of(kind, s)
-                .into_iter()
-                .map(|hash| {
-                    let name = name_of(&hash);
-                    (hash, name)
-                })
-                .collect(),
-            Some("run") => strings(s, "files")
-                .iter()
-                .filter_map(|name| written(name))
-                .collect(),
+    steps_of(&m.body)
+        .into_iter()
+        .flat_map(|step| match step {
+            Step::Image(step) => named(step.pictures.unwrap_or_default()),
+            Step::Training(step) => named(step.samples.map_or_else(Vec::new, |got| got.pictures)),
+            Step::Run(step) => {
+                let files = step.files.unwrap_or_default();
+                files.iter().filter_map(|name| written(name)).collect()
+            }
             // a picture downloaded, as the reply's files name it: none once the reply no longer
             // keeps it (its file deleted)
-            Some("download") => {
-                let mime = s["mime"].as_str().unwrap_or_default();
-                match (s["hash"].as_str(), loadable_picture(mime)) {
-                    (Some(hash), true) => name_of(hash)
-                        .map(|name| (hash.to_owned(), Some(name)))
-                        .into_iter()
-                        .collect(),
-                    _ => Vec::new(),
-                }
+            Step::Download(step) => {
+                let loadable = step.mime.as_deref().is_some_and(loadable_picture);
+                let hash = step.hash.filter(|_| loadable);
+                let kept = hash.and_then(|hash| name_of(&hash).map(|name| (hash, Some(name))));
+                kept.into_iter().collect()
             }
             _ => Vec::new(),
         })

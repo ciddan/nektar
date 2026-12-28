@@ -190,7 +190,7 @@ pub(super) async fn find_documents(
         step.err = Some(why.clone());
         format!("Error: {why}")
     });
-    reply.add_step(Step::Document(&step));
+    reply.add_step(Step::Document(step.clone()));
     reply.save().await;
     answer
 }
@@ -349,7 +349,7 @@ pub(super) async fn read_document(
         step.err = Some(why.clone());
         format!("Error: {why}")
     });
-    reply.add_step(Step::Document(&step));
+    reply.add_step(Step::Document(step.clone()));
     reply.save().await;
     answer
 }

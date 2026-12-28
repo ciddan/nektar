@@ -197,7 +197,7 @@ pub(super) async fn propose_document(
             format!("Error: {why}")
         }
     };
-    reply.add_step(Step::Proposal(&step));
+    reply.add_step(Step::Proposal(step.clone()));
     reply.save().await;
     answer
 }
@@ -298,31 +298,12 @@ async fn propose(
     step.proposal = Some(proposed.proposal.id.clone());
 
     step.replaces = !proposed.superseded.is_empty();
-    Ok(proposed_text(&Said {
-        new: step.new,
-        document_type: &step.document_type,
-        topic: &step.topic,
-        changes: &step.changes,
-        more_changes: step.more_changes,
-        files: &step.files,
-        replaces: step.replaces,
-    }))
-}
-
-/// What a proposal's answer says of it.
-struct Said<'a> {
-    new: bool,
-    document_type: &'a str,
-    topic: &'a str,
-    changes: &'a [String],
-    more_changes: usize,
-    files: &'a [String],
-    replaces: bool,
+    Ok(proposed_text(step))
 }
 
 /// What the model is told of a proposal it made: the same when an earlier answer's is sent again.
-fn proposed_text(said: &Said<'_>) -> String {
-    let Said {
+fn proposed_text(said: &ProposalStep) -> String {
+    let ProposalStep {
         new,
         document_type,
         topic,
@@ -330,6 +311,7 @@ fn proposed_text(said: &Said<'_>) -> String {
         more_changes,
         files,
         replaces,
+        ..
     } = said;
     let mut what = if *new {
         format!("a new {document_type} \"{topic}\"")
@@ -359,36 +341,9 @@ fn proposed_text(said: &Said<'_>) -> String {
 
 /// A proposal an earlier answer made, as its call and what the model was told: what it was of, not
 /// the document.
-pub(crate) fn earlier_proposal(s: &Value) -> (Value, String) {
-    let text = |key: &str| s[key].as_str().unwrap_or_default();
-    let names = |key: &str| -> Vec<String> {
-        s[key]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect()
-    };
-    let (changes, files) = (names("changes"), names("files"));
-    let args = json!({
-        "document_type": text("document_type"),
-        "topic": text("topic"),
-        "why": text("why"),
-    });
-    let note = proposed_text(&Said {
-        new: s["new"] == true,
-        document_type: text("document_type"),
-        topic: text("topic"),
-        changes: &changes,
-        more_changes: s["more_changes"]
-            .as_u64()
-            .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or_default(),
-        files: &files,
-        replaces: s["replaces"] == true,
-    });
-    (args, note)
+pub(crate) fn earlier_proposal(s: &ProposalStep) -> (Value, String) {
+    let args = json!({"document_type": s.document_type, "topic": s.topic, "why": s.why});
+    (args, proposed_text(s))
 }
 
 /// Something a reply asked for that the user settled: a proposal, or trainings.

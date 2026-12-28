@@ -96,7 +96,7 @@ pub(in crate::turns::tools) async fn training_samples(
             (format!("Error: {why}"), Vec::new(), Vec::new())
         }
     };
-    reply.add_step(Step::Training(&step));
+    reply.add_step(Step::Training(step.clone()));
     reply.save().await;
     answered
 }
@@ -274,7 +274,7 @@ fn named_for(training: &Training, file: &TrainingFile) -> String {
 }
 
 /// A call an earlier answer made: its arguments, and what is told of it now.
-pub(super) fn earlier(name: &Value, got: Option<SamplesGot>) -> (Value, String) {
+pub(super) fn earlier(name: Option<&str>, got: Option<&SamplesGot>) -> (Value, String) {
     let mut args = json!({"name": name});
     let Some(got) = got else {
         return (args, String::new());

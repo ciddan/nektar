@@ -63,7 +63,7 @@ pub(super) async fn generate_image(
     let values = args["slots"].as_object().cloned().unwrap_or_default();
     let wait = args["wait"].as_bool().unwrap_or(false);
     let mut step = ImageStep::asked(&skill, &file, values.clone());
-    let at = reply.add_step(Step::Image(&step));
+    let at = reply.add_step(Step::Image(step.clone()));
 
     if images.looking {
         return Ok(failed(reply, at, step, NO_PICTURES_NOW.to_owned()));
@@ -98,7 +98,7 @@ pub(super) async fn generate_image(
         // it could have been made in the background: the model waited for it
         step.waited = Some(true);
     }
-    reply.set_step(at, Step::Image(&step));
+    reply.set_step(at, Step::Image(step.clone()));
     reply.save().await;
     if !background {
         reply.phase(Phase::Generating);
@@ -137,7 +137,7 @@ pub(super) async fn generate_image(
             settings,
         );
         app.jobs.add(job.clone());
-        reply.set_step(at, Step::Image(&step));
+        reply.set_step(at, Step::Image(step.clone()));
         tokio::spawn(run_job(app.clone(), job, comfy, step));
         return Ok((QUEUED.to_owned(), Vec::new()));
     }
@@ -183,7 +183,7 @@ async fn make_in_reply(
     step.state = State::Ok;
     step.pictures = Some(kept.hashes.clone());
     step.seconds = Some((seconds * 10.0).round() / 10.0);
-    reply.set_step(at, Step::Image(&step));
+    reply.set_step(at, Step::Image(step.clone()));
     reply.save().await;
 
     let answer = format!(
@@ -237,7 +237,7 @@ impl Sink<'_> {
     async fn step(&mut self, at: usize, step: &ImageStep, now: bool) {
         match self {
             Sink::Reply(reply) => {
-                reply.set_step(at, Step::Image(step));
+                reply.set_step(at, Step::Image(step.clone()));
                 if now {
                     reply.save().await;
                 } else {
@@ -490,7 +490,7 @@ fn failed(reply: &mut Reply, at: usize, mut step: ImageStep, why: String) -> (St
     let answer = format!("Error: {why}");
     step.state = State::Err;
     step.err = Some(why);
-    reply.set_step(at, Step::Image(&step));
+    reply.set_step(at, Step::Image(step.clone()));
     (answer, Vec::new())
 }
 

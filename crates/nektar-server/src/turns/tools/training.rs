@@ -174,7 +174,7 @@ pub(super) async fn training_call(
         step.err = Some(why.clone());
         format!("Error: {why}")
     });
-    reply.add_step(Step::Training(&step));
+    reply.add_step(Step::Training(step.clone()));
     reply.save().await;
     answer
 }
@@ -581,72 +581,59 @@ async fn stop(app: &Arc<App>, args: &Value, step: &mut TrainingStep) -> Result<S
 
 /// A call an earlier answer made, as the call and what the model was told: how things stood then
 /// isn't sent again, as they have gone on.
-pub(crate) fn earlier_training(s: &Value) -> (&'static str, (Value, String)) {
-    let name = &s["name"];
-    let err = s["err"].as_str().map(|why| format!("Error: {why}"));
-    match s["action"].as_str().unwrap_or_default() {
-        "train" => {
-            let jobs = s["jobs"].as_array().map_or(&[][..], Vec::as_slice);
-            let sent = jobs.iter().map(|job| {
+pub(crate) fn earlier_training(s: &TrainingStep) -> (&'static str, (Value, String)) {
+    let err = s.err.as_ref().map(|why| format!("Error: {why}"));
+    match s.action {
+        TrainingAction::Train => {
+            let sent = s.jobs.iter().map(|job| {
                 let mut sent = json!({
-                    "dataset": job["dataset"], "name": job["name"], "overrides": job["overrides"],
+                    "dataset": job.dataset, "name": job.name, "overrides": job.overrides,
                 });
-                if job["keep_optimizer"] == true {
+                if job.keep_optimizer {
                     sent["keep_optimizer"] = json!(true);
                 }
                 sent
             });
-            let args = json!({"jobs": sent.collect::<Vec<_>>(), "overrides": s["overrides"]});
-            let jobs: Vec<TrainingAsked> =
-                serde_json::from_value(s["jobs"].clone()).unwrap_or_default();
-            let note = err.unwrap_or_else(|| asked_text(&jobs, s["joined"] == true));
+            let args = json!({"jobs": sent.collect::<Vec<_>>(), "overrides": s.overrides});
+            let note = err.unwrap_or_else(|| asked_text(&s.jobs, s.joined));
             (TRAIN_TOOL, (args, note))
         }
-        "stop" => {
-            let args = match name {
-                Value::Null => json!({"pod": true}),
-                name => json!({"name": name}),
+        TrainingAction::Stop => {
+            let args = match &s.name {
+                None => json!({"pod": true}),
+                Some(name) => json!({"name": name}),
             };
             let note = err.unwrap_or_else(|| "It was told to stop.".to_owned());
             (STOP_TOOL, (args, note))
         }
-        "save" => {
-            let mut args = json!({"name": name});
-            let saved = serde_json::from_value(s["lora"].clone()).ok();
-            if saved.is_some() {
-                for key in ["step", "as", "folder", "preview"] {
-                    args[key] = s["lora"][key].clone();
-                }
+        TrainingAction::Save => {
+            let mut args = json!({"name": s.name});
+            if let Some(saved) = &s.lora {
+                args["step"] = json!(saved.step);
+                args["as"] = json!(saved.named);
+                args["folder"] = json!(saved.folder);
+                args["preview"] = json!(saved.preview);
             }
-            let note = match saved {
-                Some(saved) if s["state"] == "ok" => save::saved_text(&saved),
+            let note = match &s.lora {
+                Some(saved) if s.state == State::Ok => save::saved_text(saved),
                 _ => err.unwrap_or_default(),
             };
             (SAVE_TOOL, (args, note))
         }
-        "samples" => {
-            let got = serde_json::from_value(s["samples"].clone()).ok();
-            let (args, note) = samples::earlier(name, got);
+        TrainingAction::Samples => {
+            let (args, note) = samples::earlier(s.name.as_deref(), s.samples.as_ref());
             (SAMPLES_TOOL, (args, err.unwrap_or(note)))
         }
-        _ => {
-            let args = match name {
-                Value::Null => json!({}),
-                name => json!({"name": name}),
+        TrainingAction::Status => {
+            let args = match &s.name {
+                None => json!({}),
+                Some(name) => json!({"name": name}),
             };
             let note = err
                 .unwrap_or_else(|| "(how it was then; call it again for how it is now)".to_owned());
             (STATUS_TOOL, (args, note))
         }
     }
-}
-
-/// The asks among the steps of `messages`, whose news the next question is told.
-pub fn asks_in<'a>(steps: impl Iterator<Item = &'a Value>) -> Vec<String> {
-    steps
-        .filter(|s| s["kind"] == "training")
-        .filter_map(|s| s["ask"].as_str().map(str::to_owned))
-        .collect()
 }
 
 /// News of an ask as [`super::proposals::settled_notes`] tells it.

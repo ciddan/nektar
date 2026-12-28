@@ -93,7 +93,7 @@ pub(super) async fn show_map(
     if asked.is_empty() {
         return "Error: no places to show. Name each place, or give its lat and lon.".to_owned();
     }
-    let at = reply.add_step(Step::Map(&step));
+    let at = reply.add_step(Step::Map(step.clone()));
 
     // the geocoder one place at a time, as Nominatim asks; then the cards, all at once
     let mut found = Vec::new();
@@ -131,7 +131,7 @@ pub(super) async fn show_map(
         step.state = State::Ok;
         map_answer(&step, (dropped, limits.places), failed.as_deref())
     };
-    reply.set_step(at, Step::Map(&step));
+    reply.set_step(at, Step::Map(step.clone()));
     reply.save().await;
     format!("{answer}\n\n{}", maps_left(left, limits.maps))
 }

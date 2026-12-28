@@ -118,7 +118,7 @@ pub(super) async fn web_tool(
         page: asked.later_page(),
         ..WebStep::begun(WebKind::Search)
     };
-    let at = reply.add_step(Step::Web(&step));
+    let at = reply.add_step(Step::Web(step.clone()));
     let mut sources = reply.field("sources");
     let answer = match search(app, asked, limits.results, &mut step, &mut sources).await {
         Ok(text) => {
@@ -133,7 +133,7 @@ pub(super) async fn web_tool(
         }
     };
     reply.set("sources", json!(sources));
-    reply.set_step(at, Step::Web(&step));
+    reply.set_step(at, Step::Web(step.clone()));
     with_rounds_left(&answer, (left, limits.rounds))
 }
 
@@ -180,7 +180,7 @@ async fn image_search(
         err: None,
         pictures: Vec::new(),
     };
-    let at = reply.add_step(Step::ImageSearch(&step));
+    let at = reply.add_step(Step::ImageSearch(step.clone()));
     let result = if offered.images {
         search_images(app, asked, &mut step, searching, next).await
     } else {
@@ -202,7 +202,7 @@ async fn image_search(
             answer
         }
     };
-    reply.set_step(at, Step::ImageSearch(&step));
+    reply.set_step(at, Step::ImageSearch(step.clone()));
     reply.save().await;
     answer
 }
@@ -262,7 +262,7 @@ pub(in crate::turns) async fn open_pages(
             ..WebStep::begun(WebKind::Open)
         };
         pages.push(Opening {
-            at: reply.add_step(Step::Web(&step)),
+            at: reply.add_step(Step::Web(step.clone())),
             step,
             came: None,
         });
@@ -288,7 +288,7 @@ pub(in crate::turns) async fn open_pages(
         };
         let page = &mut pages[i];
         page.step.read(&fetched);
-        reply.set_step(page.at, Step::Web(&page.step));
+        reply.set_step(page.at, Step::Web(page.step.clone()));
         page.came = Some((fetched, began.elapsed()));
     };
     drop(fetching);
@@ -308,7 +308,7 @@ pub(in crate::turns) async fn open_pages(
                 (None, None)
             }
         };
-        reply.set_step(page.at, Step::Web(&page.step));
+        reply.set_step(page.at, Step::Web(page.step.clone()));
         opened.push(Opened {
             answer: answer.map(|answer| with_rounds_left(&answer, (left, limits.rounds))),
             took: took.unwrap_or_else(|| began.elapsed()),

@@ -168,7 +168,7 @@ pub(super) async fn run_code(
         Some(_) => None,
     };
     let mut step = RunStep {
-        language: language.map_or("python", Language::as_str),
+        language: language.map_or("python", Language::as_str).to_owned(),
         code: code.to_owned(),
         state: State::Run,
         err: None,
@@ -179,7 +179,7 @@ pub(super) async fn run_code(
         files: None,
         notes: None,
     };
-    let at = reply.add_step(Step::Run(&step));
+    let at = reply.add_step(Step::Run(step.clone()));
 
     let ran = match language {
         None => Err("The language must be python, bash, node, bun or deno.".to_owned()),
@@ -231,7 +231,7 @@ pub(super) async fn run_code(
             answer
         }
     };
-    reply.set_step(at, Step::Run(&step));
+    reply.set_step(at, Step::Run(step.clone()));
     reply.save().await;
     answer
 }

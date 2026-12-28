@@ -155,7 +155,7 @@ impl Job {
         self.feed.emit(TurnEvent::Step {
             reply: &self.feed.first,
             at: self.at,
-            step: Step::Image(&now.step),
+            step: &Step::Image(now.step.clone()),
             files: &now.files,
         });
     }
@@ -175,7 +175,7 @@ impl Job {
             "conversation": self.feed.conversation,
             "reply": self.feed.first,
             "at": self.at,
-            "step": Step::Image(&now.step),
+            "step": Step::Image(now.step.clone()),
             "landed": landed.is_some(),
             "look": landed.is_some_and(Landed::has_pictures) && !now.skip_look,
         })
@@ -188,7 +188,7 @@ fn put_step(reply: &mut Message, at: usize, step: &ImageStep, files: &[Value]) {
     if let Some(steps) = reply.body.get_mut("steps").and_then(Value::as_array_mut)
         && let Some(slot) = steps.get_mut(at)
     {
-        *slot = json!(Step::Image(step));
+        *slot = json!(Step::Image(step.clone()));
     }
     if files.is_empty() {
         return;

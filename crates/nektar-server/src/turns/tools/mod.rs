@@ -37,16 +37,16 @@ pub(crate) use self::documents::{FIND_TOOL, READ_TOOL};
 use self::image::ImageRuns;
 pub use self::image_search::ImageSearching;
 use self::image_search::Next;
-pub(crate) use self::image_search::{found_then, step_pictures};
+pub(crate) use self::image_search::found_then;
 pub(crate) use self::map::place_line;
 use self::memories::{FORGET_MEMORY_TOOL, READ_MEMORY_TOOL, Remembering, SAVE_MEMORY_TOOL};
-pub(crate) use self::memories::{changes_in, earlier_memory, settled as memory_settled};
+pub(crate) use self::memories::{earlier_memory, settled as memory_settled};
 use self::proposals::{Described, Proposing, Sources};
 pub(crate) use self::proposals::{PROPOSE_TOOL, earlier_proposal};
 pub use self::proposals::{Settled, settled_notes};
 pub(crate) use self::training::earlier_training;
+pub use self::training::told;
 use self::training::{Offer, SAMPLES_TOOL, SAVE_TOOL, STATUS_TOOL, STOP_TOOL, TRAIN_TOOL};
-pub use self::training::{asks_in, told};
 pub use self::view::VIEW_TOOL;
 use self::view::Viewed;
 pub(crate) use self::view::earlier_view;
@@ -67,7 +67,7 @@ use crate::page_limits::{DocumentLimits, ImageLimits, WebLimits};
 use crate::sandbox;
 use crate::store::{MemorySettings, Message, Skill};
 use crate::turns::request::Picture;
-use crate::turns::steps::FoundPicture;
+use crate::turns::steps::{FoundPicture, State, Step, WebKind, steps_of};
 use crate::web::SearchEngines;
 
 /// How many rounds of calls an answer has besides those its tools give it, to load skills in.
@@ -277,7 +277,7 @@ impl Tools {
             searches_images,
             engines,
             image_search,
-            found: found_in(branch.iter().flat_map(steps_of)),
+            found: branch.iter().flat_map(found_in).collect(),
             documents: None,
             manual,
             described,
@@ -708,7 +708,7 @@ impl Tools {
                     result = code::run_code(app, call, reply, coding, loaded, pictures) => Ok(result),
                     why = stopped(stop) => Err(why),
                 };
-                ran.map_err(|why| stop_step(reply, &["run"], why))
+                ran.map_err(|why| stop_step(reply, |s| matches!(s, Step::Run(_)), why))
             }
             (CLONE_TOOL, Some(coding), _) => {
                 reply.phase(Phase::Cloning);
@@ -716,7 +716,7 @@ impl Tools {
                     result = repo::clone_repo(app, call, reply, coding, offered) => Ok(result),
                     why = stopped(stop) => Err(why),
                 };
-                cloned.map_err(|why| stop_step(reply, &["clone"], why))
+                cloned.map_err(|why| stop_step(reply, |s| matches!(s, Step::Clone(_)), why))
             }
             (INSTALL_TOOL, Some(coding), _) => {
                 reply.phase(Phase::Installing);
@@ -724,7 +724,7 @@ impl Tools {
                     result = install::install_packages(app, call, reply, coding, loaded, offered) => Ok(result),
                     why = stopped(stop) => Err(why),
                 };
-                installed.map_err(|why| stop_step(reply, &["install"], why))
+                installed.map_err(|why| stop_step(reply, |s| matches!(s, Step::Install(_)), why))
             }
             (DOWNLOAD_TOOL, Some(coding), base) => {
                 reply.phase(Phase::Downloading);
@@ -733,7 +733,7 @@ impl Tools {
                     result = download::download_file(app, call, reply, coding, pictures, offered) => Ok(result),
                     why = stopped(stop) => Err(why),
                 };
-                downloaded.map_err(|why| stop_step(reply, &["download"], why))
+                downloaded.map_err(|why| stop_step(reply, |s| matches!(s, Step::Download(_)), why))
             }
             (TRAIN_TOOL | STATUS_TOOL | STOP_TOOL | SAVE_TOOL, Some(coding), _)
                 if let Some(offer) = training =>
@@ -804,7 +804,7 @@ impl Tools {
             result = web::web_tool(app, call, reply, offered, (left, self.web_limits), images, &self.engines) => Ok(result),
             why = stopped(stop) => Err(why),
         };
-        found.map_err(|why| stop_step(reply, &["search"], why))
+        found.map_err(|why| stop_step(reply, is_search, why))
     }
 
     /// How many of `calls`, from the first, open pages that are fetched side by side: none when
@@ -844,7 +844,7 @@ impl Tools {
             return view::cant_see(reply, call);
         }
         // this answer's searches, then the chat's
-        let mut found = found_in(reply.field("steps").iter());
+        let mut found = found_in(&reply.message);
         found.extend(self.found.iter().cloned());
         let most = self
             .coding
@@ -894,7 +894,7 @@ impl Tools {
             answer = map::show_map(app, call, reply, left, self.web_limits) => Ok(answer),
             why = stopped(stop) => Err(why),
         };
-        shown.map_err(|why| stop_step(reply, &["map"], why))
+        shown.map_err(|why| stop_step(reply, |s| matches!(s, Step::Map(_)), why))
     }
 
     /// The user steered the answer: `ended` is the reply so far, and `messages` what they wrote,
@@ -906,7 +906,7 @@ impl Tools {
         messages: &[Message],
         attached: Vec<Attached>,
     ) {
-        self.found.extend(found_in(steps_of(ended)));
+        self.found.extend(found_in(ended));
         if let Some(memories) = &mut self.memories {
             memories.steered(ended);
         }
@@ -956,37 +956,40 @@ impl Tools {
     }
 }
 
-/// Marks the step of one of `kinds` that was going on when the user stopped the turn, or steered
-/// it at once, as stopped, so it is saved as such rather than as still going. Answers `why` the
-/// call ended.
-fn stop_step(reply: &mut Reply, kinds: &[&str], why: Stopped) -> Stopped {
+/// Marks the step `of` the call that was going on when the user stopped the turn, or steered it at
+/// once, as stopped, so it is saved as such rather than as still going. Answers `why` the call
+/// ended.
+fn stop_step(reply: &mut Reply, of: fn(&Step) -> bool, why: Stopped) -> Stopped {
     let mut steps = reply.field("steps");
-    if let Some(step) = steps
-        .iter_mut()
-        .rev()
-        .find(|s| s["state"] == "run" && kinds.iter().any(|kind| s["kind"] == *kind))
-    {
-        step["state"] = json!("stopped");
+    let stopped = steps.iter_mut().rev().any(|kept| {
+        Step::change(kept, |step| {
+            let going = step.state() == State::Run && of(step);
+            if going {
+                step.set_state(State::Stopped);
+            }
+            going
+        })
+    });
+    if stopped {
         reply.set("steps", json!(steps));
     }
     why
 }
 
-/// The steps of a message, as it's kept.
-fn steps_of(message: &Message) -> impl Iterator<Item = &Value> {
-    message
-        .body
-        .get("steps")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+/// Whether a step is a search of the web's pages.
+fn is_search(step: &Step) -> bool {
+    matches!(step, Step::Web(step) if step.kind == WebKind::Search)
 }
 
-/// The pictures the image searches among `steps` found.
-fn found_in<'a>(steps: impl Iterator<Item = &'a Value>) -> Vec<FoundPicture> {
+/// The pictures the image searches of a message found.
+fn found_in(message: &Message) -> Vec<FoundPicture> {
+    let steps = steps_of(&message.body).into_iter();
     steps
-        .filter(|step| step["kind"] == "imagesearch")
-        .flat_map(image_search::step_pictures)
+        .filter_map(|step| match step {
+            Step::ImageSearch(step) => Some(step.pictures),
+            _ => None,
+        })
+        .flatten()
         .collect()
 }
 

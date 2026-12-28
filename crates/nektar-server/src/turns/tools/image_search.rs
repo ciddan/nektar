@@ -276,19 +276,10 @@ fn picture_line(picture: &FoundPicture) -> String {
     )
 }
 
-/// The pictures of a saved `imagesearch` step, as the store keeps it.
-pub(crate) fn step_pictures(step: &Value) -> Vec<FoundPicture> {
-    step["pictures"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|p| serde_json::from_value(p.clone()).ok())
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::turns::steps::Step;
     use serde_json::json;
 
     fn picture(id: &str, image: &str) -> FoundPicture {
@@ -382,6 +373,6 @@ mod tests {
         let kept = picture("a1b2c3d4", "https://example.com/k.jpg");
         let step = json!({"kind": "imagesearch", "q": "x", "state": "ok",
                           "pictures": [kept, {"id": "broken"}]});
-        assert_eq!(step_pictures(&step), vec![kept]);
+        assert!(matches!(Step::read(&step), Step::ImageSearch(step) if step.pictures == [kept]));
     }
 }

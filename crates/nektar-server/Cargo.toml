@@ -37,7 +37,7 @@ toml_edit = "0.25.21"
 url = "2.5.9"
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
-ts-rs = { version = "12", default-features = false, features = ["serde-json-impl", "serde-compat"] }
+ts-rs = { version = "12", default-features = false, features = ["serde-json-impl", "serde-compat", "no-serde-warnings"] }
 # logs, and telemetry to the stores on the LAN (src/telemetry): OTLP over HTTP only, through the
 # reqwest above
 async-trait = "0.1.92"

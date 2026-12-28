@@ -8,6 +8,7 @@ use std::time::Duration;
 use rusqlite::{Connection, TransactionBehavior};
 
 use super::{Result, Store};
+use crate::turns::finish::Finish;
 
 /// The migrations, in migrations/, each taking the store from one version to the next: the
 /// first makes version 1 of an empty database. SQLite's `user_version` holds the version a store
@@ -103,9 +104,9 @@ impl Store {
         db.pragma_update(None, "journal_mode", "WAL")?;
         // a reply being written when the server stopped won't be finished
         db.execute(
-            "UPDATE messages SET body = json_set(body, '$.finish', 'incomplete')
-             WHERE role = 'assistant' AND json_extract(body, '$.finish') = 'running'",
-            [],
+            "UPDATE messages SET body = json_set(body, '$.finish', ?1)
+             WHERE role = 'assistant' AND json_extract(body, '$.finish') = ?2",
+            [Finish::Incomplete.word(), Finish::Running.word()],
         )?;
         // nor a picture ComfyUI was making for one in the background
         if let Err(error) = Self::fail_background_pictures(&db) {

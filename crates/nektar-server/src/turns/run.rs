@@ -26,6 +26,7 @@ use super::again::{self, Tries};
 use super::answer::{Answer, Said, Stop, Stopped};
 use super::circles::{self, Circles};
 use super::context::{COMPACT_AT, cut_for, tokens_used};
+use super::finish::Finish;
 use super::going_on;
 use super::last_round;
 use super::memories::Remembered;
@@ -40,13 +41,12 @@ use super::room::{
     guess_sent_messages, has_room, low_mark, shorten_latest,
 };
 use super::steer::{self, SteeredWith, Steers};
-use super::steps::{CompactStep, Compaction, State, Step};
+use super::steps::{CompactStep, Compaction, State, Step, steps_of};
 use super::suggest::{self, Suggesting};
 use super::summary::{self, Summarize};
 use super::title::{self, Naming};
 use super::tools::{
-    Call, ImageSearching, Picturing, Sandboxed, Settled, Tools, asks_in, changes_in,
-    memory_settled, settled_notes, told,
+    Call, ImageSearching, Picturing, Sandboxed, Settled, Tools, memory_settled, settled_notes, told,
 };
 use super::unread::{self, Unread, sent_args};
 use super::{End, Kind, Phase, Turn, TurnEvent, TurnSettings};
@@ -182,7 +182,7 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
 
     // what follows gives way to a message sent now
     let mut stop = stop.or_steered();
-    if first && reply.message.body.get("finish") == Some(&json!("stop")) {
+    if first && Finish::of(&reply.message.body) == Some(Finish::Stop) {
         let named = Naming {
             conversation: &reply.conversation,
             given: &given,
@@ -235,7 +235,7 @@ async fn suggest_after(
     last: (&Value, &Round),
     steering: &str,
 ) {
-    let finished = reply.message.body.get("finish") == Some(&json!("stop"));
+    let finished = Finish::of(&reply.message.body) == Some(Finish::Stop);
     if !finished || reply.content().trim().is_empty() {
         return;
     }
@@ -352,19 +352,16 @@ async fn sent_history(app: &Arc<App>, history: History<'_>, in_paths: &InPaths) 
 /// Ends each question with a note of the model's proposals, trainings and memories the user
 /// approved, rejected or undid since the question before it (see `tools::settled_notes`).
 pub(super) async fn tell_settled(app: &Arc<App>, messages: &mut [Message]) {
-    let steps = || {
-        let replies = messages.iter().filter(|m| m.role == Role::Assistant);
-        replies.flat_map(|m| {
-            let steps = m.body.get("steps").and_then(Value::as_array);
-            steps.into_iter().flatten()
-        })
-    };
-    let ids: Vec<String> = steps()
-        .filter(|s| s["kind"] == "proposal")
-        .filter_map(|s| s["proposal"].as_str().map(str::to_owned))
-        .collect();
-    let asks = asks_in(steps());
-    let memories = changes_in(steps());
+    let (mut ids, mut asks, mut memories) = (Vec::new(), Vec::new(), Vec::new());
+    let replies = messages.iter().filter(|m| m.role == Role::Assistant);
+    for step in replies.flat_map(|m| steps_of(&m.body)) {
+        match step {
+            Step::Proposal(step) => ids.extend(step.proposal),
+            Step::Training(step) => asks.extend(step.ask),
+            Step::Memory(step) => memories.extend(step.change),
+            _ => {}
+        }
+    }
     if ids.is_empty() && asks.is_empty() && memories.is_empty() {
         return;
     }
@@ -617,7 +614,7 @@ async fn make_room(
             results: Some(cleared),
             ..CompactStep::new(Compaction::Cleared, State::Ok)
         };
-        reply.add_step(Step::Compact(&step));
+        reply.add_step(Step::Compact(step.clone()));
     }
     if has_room(measure.of(&request.body), size, max) {
         return Ok(true);
@@ -630,7 +627,7 @@ async fn make_room(
                 results: Some(shortened),
                 ..CompactStep::new(Compaction::Shortened, State::Ok)
             };
-            reply.add_step(Step::Compact(&step));
+            reply.add_step(Step::Compact(step.clone()));
         }
         if has_room(measure.of(&request.body), size, max) {
             return Ok(true);
@@ -702,7 +699,7 @@ async fn note_progress(
     };
     room.notes += 1;
     let mut step = CompactStep::new(Compaction::Noted, State::Run);
-    let at = reply.add_step(Step::Compact(&step));
+    let at = reply.add_step(Step::Compact(step.clone()));
     let turn = reply.turn.clone();
     let note = written_note(app, &turn, stop, asking).await;
     reply.phase(Phase::Reading);
@@ -721,7 +718,7 @@ async fn note_progress(
         }
         Err(why) => step.failed(why),
     };
-    reply.set_step(at, Step::Compact(&step));
+    reply.set_step(at, Step::Compact(step.clone()));
     stopped.map_or(Ok(true), Err)
 }
 
@@ -742,7 +739,7 @@ async fn summarize_earlier(
         return Ok(());
     };
     let mut step = CompactStep::new(Compaction::Summarized, State::Run);
-    let at = reply.add_step(Step::Compact(&step));
+    let at = reply.add_step(Step::Compact(step.clone()));
     let turn = reply.turn.clone();
     let summary = summary::write_summary(app, &turn, stop, branch, cut, room.summarize, size);
     let summary = summary.await;
@@ -759,7 +756,7 @@ async fn summarize_earlier(
         }
         Err(why) => step.failed(why),
     };
-    reply.set_step(at, Step::Compact(&step));
+    reply.set_step(at, Step::Compact(step.clone()));
     stopped.map_or(Ok(()), Err)
 }
 
@@ -1013,7 +1010,7 @@ async fn write_rounds(
         let called = Called {
             live: &live,
             round,
-            cut_off: last.finish.as_deref() == Some("length"),
+            cut_off: last.finish == Some(Finish::Length),
         };
         // (a call that can't be read isn't sent again as it was written)
         if (0..live.len()).all(|i| called.unread(i).is_none()) {
@@ -1267,18 +1264,18 @@ async fn finish(
     let finish = match outcome {
         Ok(Ended::Done) => written.last.finish.clone(),
         // the page says what to do: summarize, or start a new chat
-        Ok(Ended::Full) => Some("full".into()),
+        Ok(Ended::Full) => Some(Finish::Full),
         // calls that weren't run: what is left to do is still to be done
-        Ok(Ended::Limit) => Some("limit".into()),
-        Err(Stopped::ByUser | Stopped::ToSteer) => Some("aborted".into()),
+        Ok(Ended::Limit) => Some(Finish::Limit),
+        Err(Stopped::ByUser | Stopped::ToSteer) => Some(Finish::Aborted),
         Err(Stopped::Failed(why) | Stopped::Unavailable { why, .. }) => {
             let error = json!(format!("Error: {why}"));
             reply.message.body.insert("error".into(), error);
-            Some("error".into())
+            Some(Finish::Error)
         }
     };
-    let finish = finish.unwrap_or_else(|| "incomplete".into());
-    reply.message.body.insert("finish".into(), json!(finish));
+    let finish = finish.unwrap_or(Finish::Incomplete);
+    finish.set(&mut reply.message.body);
     let mut stats = written.stats(request.from);
     if let Some(reasoning) = reasoning {
         stats["reasoning"] = reasoning;
@@ -1291,21 +1288,25 @@ async fn finish(
     if retries > 0 {
         tracing::Span::current().record("nektar.retries", retries);
     }
-    trace_turn(model, runner, &reply.message.body);
+    trace_turn(model, runner, &finish, &reply.message.body);
 }
 
 /// Tells telemetry how the turn went, from the reply's finish and stats: its span, and the
 /// turns' metrics.
-fn trace_turn(model: &str, runner: Runner, reply: &serde_json::Map<String, Value>) {
+fn trace_turn(
+    model: &str,
+    runner: Runner,
+    finish: &Finish,
+    reply: &serde_json::Map<String, Value>,
+) {
     let span = tracing::Span::current();
-    let finish = reply.get("finish").and_then(Value::as_str).unwrap_or("");
     let outcome = match finish {
-        "aborted" => "stopped",
-        "error" => "failed",
+        Finish::Aborted => "stopped",
+        Finish::Error => "failed",
         _ => "done",
     };
     span.record("nektar.runner", runner.id());
-    span.record("nektar.finish", finish);
+    span.record("nektar.finish", finish.word());
     span.record("nektar.outcome", outcome);
     if outcome == "failed" {
         crate::telemetry::fail(&span, "the reply failed");
@@ -1494,7 +1495,7 @@ struct Round {
     calls: Vec<Call>,
     text: String,
     reasoning: String,
-    finish: Option<String>,
+    finish: Option<Finish>,
     usage: Option<Value>,
     timings: Option<Value>,
 }
@@ -1658,7 +1659,7 @@ fn read_chunk(
         reply.phase(Phase::Writing);
     }
     if let Some(finish) = choice["finish_reason"].as_str() {
-        round.finish = Some(finish.to_owned());
+        round.finish = Some(Finish::said(finish));
     }
     circles
 }

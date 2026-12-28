@@ -20,10 +20,13 @@ use super::request::{
     SKILL_FILE_TOOL, Sizes, count_pictures, cut, field_text, list, made_pictures, picture_label,
     size_text,
 };
-use super::steps::{MapPlace, RoundEnd};
+use super::steps::{
+    CloneStep, DocumentAction, DocumentStep, DownloadStep, ImageSearchStep, ImageStep, InstallStep,
+    MapStep, ReadStep, RoundEnd, RunStep, State, Step, WebKind, WebStep, steps_of,
+};
 use super::tools::{
     FIND_TOOL, PROPOSE_TOOL, READ_TOOL, VIEW_TOOL, earlier_memory, earlier_proposal,
-    earlier_training, earlier_view, found_then, place_line, step_pictures,
+    earlier_training, earlier_view, found_then, place_line,
 };
 use crate::store::Message;
 use crate::web::markdown_link;
@@ -255,11 +258,11 @@ impl<'a> Counted<'a> {
 
 /// The steps of reply `m` that the model is told of, in order.
 fn told_steps(m: &Message, in_paths: &InPaths, sizes: &Sizes, telling: Telling) -> Vec<Told> {
-    list(m, "steps")
+    steps_of(&m.body)
         .iter()
         .enumerate()
-        .filter_map(|(at, s)| {
-            let (tool, (args, note)) = told(m, s, in_paths, sizes, telling)?;
+        .filter_map(|(at, step)| {
+            let (tool, (args, note)) = told(m, step, in_paths, sizes, telling)?;
             Some(Told {
                 at,
                 tool,
@@ -270,71 +273,81 @@ fn told_steps(m: &Message, in_paths: &InPaths, sizes: &Sizes, telling: Telling) 
         .collect()
 }
 
-/// Step `s` of reply `m` as its call, the tool and its arguments, and a note of how it went. None
+/// `step` of reply `m` as its call, the tool and its arguments, and a note of how it went. None
 /// for one that never ended, and for those that aren't told: pictures that weren't made, proposals
 /// refused, calls that couldn't be read, and the room made in the context.
 fn told(
     m: &Message,
-    s: &Value,
+    step: &Step,
     in_paths: &InPaths,
     sizes: &Sizes,
     telling: Telling,
 ) -> Option<(&'static str, (Value, String))> {
-    let state = s["state"].as_str().unwrap_or_default();
-    Some(match s["kind"].as_str()? {
-        "image" if state == "ok" || s["background"] == true => (IMAGE_TOOL, image(m, s, sizes)),
+    let state = step.state();
+    match step {
+        Step::Image(s) if state == State::Ok || step.is_background() => {
+            return Some((IMAGE_TOOL, image(m, s, sizes)));
+        }
         // the reply's own turn is to know that it tried
-        "image" if telling != Telling::Short => (IMAGE_TOOL, not_made(s)),
-        "proposal" if state == "ok" => (PROPOSE_TOOL, earlier_proposal(s)),
-        "training" if state == "ok" || telling != Telling::Short => earlier_training(s),
-        "image" | "proposal" | "training" => return None,
-        _ if state == "run" => return None,
-        "search" => ("search", search(m, s, telling)),
-        "imagesearch" => ("search", image_search(s)),
-        "open" => ("open", open(m, s, telling)),
-        "map" => (MAP_TOOL, map(s)),
-        "clone" => (CLONE_TOOL, clone(s, in_paths)),
-        "install" => (INSTALL_TOOL, install(s, in_paths)),
-        "download" => (DOWNLOAD_TOOL, download(m, s, in_paths)),
-        "run" => (RUN_TOOL, run(s, telling)),
-        "view" => (VIEW_TOOL, earlier_view(s)),
-        "read" => (SKILL_FILE_TOOL, read_file(s)),
-        "document" if s["action"] == "find" => (FIND_TOOL, find_documents(s)),
-        "document" => (READ_TOOL, read_document(s)),
-        "memory" => earlier_memory(s),
-        _ => return None,
+        Step::Image(s) if telling != Telling::Short => return Some((IMAGE_TOOL, not_made(s))),
+        Step::Training(s) if state == State::Ok || telling != Telling::Short => {
+            return Some(earlier_training(s));
+        }
+        _ if state == State::Run => return None,
+        _ => {}
+    }
+    Some(match step {
+        Step::Proposal(s) if state == State::Ok => (PROPOSE_TOOL, earlier_proposal(s)),
+        Step::Web(s) if s.kind == WebKind::Search => ("search", search(m, s, telling)),
+        Step::Web(s) => ("open", open(m, s, telling)),
+        Step::ImageSearch(s) => ("search", image_search(s)),
+        Step::Map(s) => (MAP_TOOL, map(s)),
+        Step::Clone(s) => (CLONE_TOOL, clone(s, in_paths)),
+        Step::Install(s) => (INSTALL_TOOL, install(s, in_paths)),
+        Step::Download(s) => (DOWNLOAD_TOOL, download(m, s, in_paths)),
+        Step::Run(s) => (RUN_TOOL, run(s, telling)),
+        Step::View(s) => (VIEW_TOOL, earlier_view(s)),
+        Step::Read(s) => (SKILL_FILE_TOOL, read_file(s)),
+        Step::Document(s) if s.action == DocumentAction::Find => (FIND_TOOL, find_documents(s)),
+        Step::Document(s) => (READ_TOOL, read_document(s)),
+        Step::Memory(s) => earlier_memory(s),
+        Step::Image(_)
+        | Step::Proposal(_)
+        | Step::Training(_)
+        | Step::Compact(_)
+        | Step::Unread(_)
+        | Step::Unknown(_) => return None,
     })
 }
 
+/// What a step that failed, or that the user stopped, is told as; none for one that ended well.
+fn went_wrong(err: Option<&String>, state: State) -> Option<String> {
+    match err.filter(|why| !why.is_empty()) {
+        Some(why) => Some(format!("Error: {why}")),
+        None => (state == State::Stopped).then(|| STOPPED.to_owned()),
+    }
+}
+
+/// The text of a field a step may not have.
+fn text(field: Option<&String>) -> &str {
+    field.map_or("", String::as_str)
+}
+
 /// The sources that step `s` of `m` found: their numbers among the reply's, titles and addresses.
-fn found<'a>(m: &'a Message, s: &'a Value) -> Vec<(usize, &'a str, &'a str)> {
+fn found<'a>(m: &'a Message, s: &WebStep) -> Vec<(usize, &'a str, &'a str)> {
     let sources = list(m, "sources");
-    let source = |n: &Value| {
-        let k = n
-            .as_u64()
-            .and_then(|n| usize::try_from(n).ok())?
-            .checked_sub(1)?;
-        let s = sources.get(k)?;
-        Some((k + 1, s["title"].as_str()?, s["url"].as_str()?))
+    let source = |n: &usize| {
+        let s = sources.get(n.checked_sub(1)?)?;
+        Some((*n, s["title"].as_str()?, s["url"].as_str()?))
     };
-    s["results"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(source)
-        .collect()
+    s.results.iter().filter_map(source).collect()
 }
 
 /// A web search, and its results by title and address: so an address found in one answer can be
 /// used in the next. Not the snippets: the reply said what mattered of those. A reply that goes on
 /// cites them by the numbers they have.
-fn search(m: &Message, s: &Value, telling: Telling) -> (Value, String) {
-    let text = |key: &str| s[key].as_str().unwrap_or_default();
-    let note = if !text("err").is_empty() {
-        format!("Error: {}", text("err"))
-    } else if s["state"] == "stopped" {
-        STOPPED.to_owned()
-    } else {
+fn search(m: &Message, s: &WebStep, telling: Telling) -> (Value, String) {
+    let note = went_wrong(s.err.as_ref(), s.state).unwrap_or_else(|| {
         let lines: Vec<String> = found(m, s)
             .iter()
             .map(|(n, title, url)| match telling {
@@ -343,42 +356,35 @@ fn search(m: &Message, s: &Value, telling: Telling) -> (Value, String) {
             })
             .collect();
         if lines.is_empty() {
-            format!("No results for \"{}\" then.", text("q"))
+            format!("No results for \"{}\" then.", s.q)
         } else {
-            format!("Results for \"{}\" then:\n{}", text("q"), lines.join("\n"))
+            format!("Results for \"{}\" then:\n{}", s.q, lines.join("\n"))
         }
-    };
-    (searched(s, json!({"query": text("q")})), note)
+    });
+    let args = json!({"query": s.q});
+    (searched(args, s.engine.as_ref(), s.page, None), note)
 }
 
 /// A page opened, and its title and links, not its text; or what the file there was.
-fn open(m: &Message, s: &Value, telling: Telling) -> (Value, String) {
-    let text = |key: &str| s[key].as_str().unwrap_or_default();
+fn open(m: &Message, s: &WebStep, telling: Telling) -> (Value, String) {
+    let url = s.url.as_str();
     // what open said of a file before it read text of any kind
-    let unread = text("err")
+    let unread = text(s.err.as_ref())
         .strip_prefix("not a text page (")
         .and_then(|kind| kind.strip_suffix(')'));
+    let mime = text(s.mime.as_ref());
     let note = if let Some(kind) = unread {
         format!(
-            "{} wasn't read then: open read web pages and plain text alone, and it was \
-             {kind}. open reads text of any kind now.",
-            text("url")
+            "{url} wasn't read then: open read web pages and plain text alone, and it was \
+             {kind}. open reads text of any kind now."
         )
-    } else if !text("err").is_empty() {
-        format!("Error: {}", text("err"))
-    } else if s["state"] == "stopped" {
-        STOPPED.to_owned()
-    } else if !text("mime").is_empty() {
-        let size = s["size"]
-            .as_u64()
-            .map_or_else(|| "size unknown".to_owned(), size_text);
-        format!(
-            "{} was a file, not text to read: {}, {size}.",
-            text("url"),
-            text("mime")
-        )
+    } else if let Some(wrong) = went_wrong(s.err.as_ref(), s.state) {
+        wrong
+    } else if !mime.is_empty() {
+        let size = s.size.map_or_else(|| "size unknown".to_owned(), size_text);
+        format!("{url} was a file, not text to read: {mime}, {size}.")
     } else {
-        let (n, title, url) = found(m, s).first().copied().unwrap_or((0, "", text("url")));
+        let (n, title, url) = found(m, s).first().copied().unwrap_or((0, "", url));
         let page = if title.is_empty() || title == url {
             url.to_owned()
         } else {
@@ -391,131 +397,116 @@ fn open(m: &Message, s: &Value, telling: Telling) -> (Value, String) {
                  if you still need something from it."
             ),
         };
-        let links: Vec<String> = s["links"]
-            .as_array()
-            .into_iter()
+        let links: Vec<String> = s
+            .links
+            .iter()
             .flatten()
-            .filter_map(|link| Some(markdown_link(link["text"].as_str()?, link["url"].as_str()?)))
+            .map(|link| markdown_link(&link.text, &link.url))
             .collect();
         if !links.is_empty() {
             note.push_str(&format!(" Its links, files first:\n{}", links.join("\n")));
         }
         note
     };
-    (json!({"url": text("url")}), note)
+    (json!({"url": url}), note)
 }
 
 /// An earlier search's `args` as they go again: with the engine it named, and the page and
 /// number of pictures it asked for.
-fn searched(step: &Value, mut args: Value) -> Value {
-    if step["engine"].as_str().is_some_and(|name| !name.is_empty()) {
-        args["engine"] = step["engine"].clone();
+fn searched(
+    mut args: Value,
+    engine: Option<&String>,
+    page: Option<usize>,
+    count: Option<usize>,
+) -> Value {
+    if let Some(engine) = engine.filter(|name| !name.is_empty()) {
+        args["engine"] = json!(engine);
     }
-    for key in ["page", "count"] {
-        if step[key].is_u64() {
-            args[key] = step[key].clone();
+    for (key, asked) in [("page", page), ("count", count)] {
+        if let Some(asked) = asked {
+            args[key] = json!(asked);
         }
     }
     args
 }
 
 /// A search for pictures: those it found, by their ids, which the model may still look at.
-fn image_search(step: &Value) -> (Value, String) {
-    let text = |key: &str| step[key].as_str().unwrap_or_default();
-    let note = if !text("err").is_empty() {
-        format!("Error: {}", text("err"))
-    } else if step["state"] == "stopped" {
-        STOPPED.to_owned()
-    } else {
-        let page = step["page"].as_u64().and_then(|n| usize::try_from(n).ok());
-        found_then(text("q"), page.unwrap_or(1), &step_pictures(step))
-    };
-    let args = json!({"query": text("q"), "kind": "images"});
-    (searched(step, args), note)
+fn image_search(s: &ImageSearchStep) -> (Value, String) {
+    let note = went_wrong(s.err.as_ref(), s.state)
+        .unwrap_or_else(|| found_then(&s.q, s.page.unwrap_or(1), &s.pictures));
+    let args = json!({"query": s.q, "kind": "images"});
+    (searched(args, s.engine.as_ref(), s.page, s.count), note)
 }
 
 /// A repository cloned, and how it went. One the sandbox no longer has (`in_paths`), as a fork or
 /// an import of the conversation has none, is said to need cloning again.
-fn clone(s: &Value, in_paths: &InPaths) -> (Value, String) {
-    let text = |key: &str| s[key].as_str().unwrap_or_default();
-    let mut args = json!({"url": text("url")});
-    if !text("ref").is_empty() {
-        args["ref"] = json!(text("ref"));
+fn clone(s: &CloneStep, in_paths: &InPaths) -> (Value, String) {
+    let mut args = json!({"url": s.url});
+    let reference = text(s.reference.as_ref());
+    if !reference.is_empty() {
+        args["ref"] = json!(reference);
     }
-    let path = text("path");
+    let repo = s.repo.as_str();
+    let (path, commit) = (text(s.path.as_ref()), text(s.commit.as_ref()));
     let name = path.rsplit('/').next().unwrap_or_default();
     let gone = in_paths
         .repos
         .as_ref()
         .is_some_and(|repos| !repos.contains(name));
-    let note = if !text("err").is_empty() {
-        format!("Error: {}", text("err"))
-    } else if s["state"] == "stopped" {
-        STOPPED.to_owned()
+    let note = if let Some(wrong) = went_wrong(s.err.as_ref(), s.state) {
+        wrong
     } else if gone {
-        format!(
-            "Cloned {} then, but {path} isn't there now: clone it again to use it.",
-            text("repo")
-        )
-    } else if text("commit").is_empty() {
-        format!("Cloned {}, but it is empty: in {path}.", text("repo"))
+        format!("Cloned {repo} then, but {path} isn't there now: clone it again to use it.")
+    } else if commit.is_empty() {
+        format!("Cloned {repo}, but it is empty: in {path}.")
     } else {
-        format!(
-            "Cloned {} at commit {}, {}: in {path}.",
-            text("repo"),
-            text("commit"),
-            size_text(s["size"].as_u64().unwrap_or(0)),
-        )
+        let size = size_text(s.size.unwrap_or(0));
+        format!("Cloned {repo} at commit {commit}, {size}: in {path}.")
     };
     (args, note)
 }
 
 /// Packages installed, and how it went. A set the conversation no longer has (`in_paths`), as an
 /// import of it has none, is said to need installing again.
-fn install(s: &Value, in_paths: &InPaths) -> (Value, String) {
-    let text = |key: &str| s[key].as_str().unwrap_or_default();
-    let args = if s["manifest"].is_string() {
-        json!({"manifest": text("manifest")})
-    } else {
-        json!({"packages": s["packages"], "language": s["language"]})
+fn install(s: &InstallStep, in_paths: &InPaths) -> (Value, String) {
+    let args = match &s.manifest {
+        Some(manifest) => json!({"manifest": manifest}),
+        None => json!({"packages": s.packages, "language": s.language}),
     };
     let gone = in_paths
         .packages
         .as_ref()
-        .is_some_and(|languages| !languages.contains(text("language")));
-    let path = text("path");
-    let what = if text("for").is_empty() {
-        String::new()
-    } else {
-        format!(" for {}", text("for"))
+        .is_some_and(|languages| !languages.contains(text(s.language.as_ref())));
+    let path = text(s.path.as_ref());
+    let what = match text(s.project.as_ref()) {
+        "" => String::new(),
+        project => format!(" for {project}"),
     };
-    let note = if !text("err").is_empty() {
-        format!("Error: {}", text("err"))
-    } else if s["state"] == "stopped" {
-        STOPPED.to_owned()
+    let note = if let Some(wrong) = went_wrong(s.err.as_ref(), s.state) {
+        wrong
     } else if gone {
         format!(
             "Installed packages{what} then, but {path} isn't there now: install them \
              again to use them."
         )
     } else {
-        let asked: Vec<String> = s["installed"]
-            .as_array()
-            .into_iter()
+        let asked: Vec<String> = s
+            .installed
+            .iter()
             .flatten()
-            .filter_map(|p| Some(format!("{} {}", p[0].as_str()?, p[1].as_str()?)))
+            .map(|(name, version)| format!("{name} {version}"))
             .collect();
         let asked = if asked.is_empty() {
             String::new()
         } else {
             format!(" ({})", asked.join(", "))
         };
-        let count = s["count"].as_u64().unwrap_or(0);
+        let count = s.count.unwrap_or(0);
         let packages = if count == 1 { "package" } else { "packages" };
         format!(
             "Installed {count} {packages}{what} with {}{asked}, {}: in {path}.",
-            text("installer"),
-            size_text(s["size"].as_u64().unwrap_or(0)),
+            text(s.installer.as_ref()),
+            size_text(s.size.unwrap_or(0)),
         )
     };
     (args, note)
@@ -523,105 +514,95 @@ fn install(s: &Value, in_paths: &InPaths) -> (Value, String) {
 
 /// A file downloaded, and how it went. One the sandbox no longer has (`in_paths`), as when the
 /// Files page deleted it, is said to need downloading again.
-fn download(m: &Message, s: &Value, in_paths: &InPaths) -> (Value, String) {
+fn download(m: &Message, s: &DownloadStep, in_paths: &InPaths) -> (Value, String) {
     // with no sandbox to ask, the downloads are told as they were
     let sandbox_known = in_paths.repos.is_some();
     let files = list(m, "files");
-    let text = |key: &str| s[key].as_str().unwrap_or_default();
-    let args = json!({"url": text("url")});
+    let (name, hash) = (text(s.name.as_ref()), text(s.hash.as_ref()));
     // a file deleted is gone whether or not the sandbox is asked
-    let kept = files.iter().any(|f| f["hash"] == text("hash"));
-    let gone = !kept || sandbox_known && !in_paths.files.contains_key(text("hash"));
-    let note = if !text("err").is_empty() {
-        format!("Error: {}", text("err"))
-    } else if s["state"] == "stopped" {
-        STOPPED.to_owned()
+    let kept = files.iter().any(|f| f["hash"] == hash);
+    let gone = !kept || sandbox_known && !in_paths.files.contains_key(hash);
+    let note = if let Some(wrong) = went_wrong(s.err.as_ref(), s.state) {
+        wrong
     } else if gone {
         format!(
-            "Downloaded {} then, but it isn't in /work/in now: download it again to use \
-             it.",
-            text("name")
+            "Downloaded {name} then, but it isn't in /work/in now: download it again to use \
+             it."
         )
     } else {
-        let path = in_paths.files.get(text("hash")).map_or_else(
-            || text("path").to_owned(),
+        let path = in_paths.files.get(hash).map_or_else(
+            || text(s.path.as_ref()).to_owned(),
             |name| format!("/work/in/{name}"),
         );
         format!(
-            "Downloaded {} ({}, {}) from {}: in {path}.",
-            text("name"),
-            text("mime"),
-            size_text(s["size"].as_u64().unwrap_or(0)),
-            text("finalUrl"),
+            "Downloaded {name} ({}, {}) from {}: in {path}.",
+            text(s.mime.as_ref()),
+            size_text(s.size.unwrap_or(0)),
+            text(s.final_url.as_ref()),
         )
     };
-    (args, note)
+    (json!({"url": s.url}), note)
 }
 
 /// Code run, and how it ended, with its output.
-fn run(s: &Value, telling: Telling) -> (Value, String) {
-    let text = |key: &str| s[key].as_str().unwrap_or_default();
+fn run(s: &RunStep, telling: Telling) -> (Value, String) {
     let (code, output) = match telling {
         Telling::Short => (EARLIER_CODE, EARLIER_OUTPUT),
         Telling::Whole { output } => (usize::MAX, output),
     };
-    let args = json!({
-        "language": text("language"),
-        "code": cut(text("code"), code),
-    });
-    let mut note = vec![if !text("err").is_empty() {
-        format!("It couldn't run: {}", text("err"))
-    } else if s["state"] == "stopped" {
+    let args = json!({"language": s.language, "code": cut(&s.code, code)});
+    let err = text(s.err.as_ref());
+    let mut note = vec![if !err.is_empty() {
+        format!("It couldn't run: {err}")
+    } else if s.state == State::Stopped {
         STOPPED.to_owned()
-    } else if s["timedOut"] == true {
+    } else if s.timed_out == Some(true) {
         "Stopped: it ran out of time.".to_owned()
     } else {
-        match s["exit"].as_i64() {
+        match s.exit.flatten() {
             Some(code) => format!("Exit code {code}."),
             None => "It ended without an exit code.".to_owned(),
         }
     }];
-    for (key, title) in [("stdout", "Output"), ("stderr", "Errors")] {
-        if !text(key).is_empty() {
-            note.push(format!("{title}:\n{}", cut(text(key), output)));
+    for (wrote, title) in [(&s.stdout, "Output"), (&s.stderr, "Errors")] {
+        let wrote = text(wrote.as_ref());
+        if !wrote.is_empty() {
+            note.push(format!("{title}:\n{}", cut(wrote, output)));
         }
     }
-    let files: Vec<&str> = s["files"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
+    let files = s.files.as_deref().unwrap_or_default();
     if !files.is_empty() {
         note.push(format!("It wrote: {}.", files.join(", ")));
     }
     (args, note.join("\n\n"))
 }
 
+/// The call that ran a workflow, with its slots as they were set.
+fn image_args(s: &ImageStep) -> Value {
+    json!({"skill": s.skill, "file": s.file, "slots": s.slots})
+}
+
 /// A workflow run that made no pictures: why.
-fn not_made(s: &Value) -> (Value, String) {
-    let args = json!({"skill": s["skill"], "file": s["file"], "slots": s["slots"]});
-    let note = match s["err"].as_str() {
+fn not_made(s: &ImageStep) -> (Value, String) {
+    let note = match &s.err {
         Some(why) => format!("Error: {why}"),
         None => STOPPED.to_owned(),
     };
-    (args, note)
+    (image_args(s), note)
 }
 
 /// A workflow run that made pictures, and what it was told: the slots as set, seed included, and
 /// each picture's label and size (when `sizes` has it), to hand it to a workflow again. One made
 /// in the background, as it was queued.
-fn image(m: &Message, s: &Value, sizes: &Sizes) -> (Value, String) {
-    let made = made_pictures(m);
-    let args = json!({"skill": s["skill"], "file": s["file"], "slots": s["slots"]});
-    if s["background"] == true {
-        return (args, QUEUED.to_owned());
+fn image(m: &Message, s: &ImageStep, sizes: &Sizes) -> (Value, String) {
+    if s.background == Some(true) {
+        return (image_args(s), QUEUED.to_owned());
     }
-    let lines: Vec<String> = s["pictures"]
-        .as_array()
-        .into_iter()
+    let made = made_pictures(m);
+    let lines: Vec<String> = s
+        .pictures
+        .iter()
         .flatten()
-        .filter_map(Value::as_str)
         .map(|hash| {
             let name = made
                 .iter()
@@ -639,101 +620,85 @@ fn image(m: &Message, s: &Value, sizes: &Sizes) -> (Value, String) {
     let note = format!(
         "Made {} with {}, shown to the user in your reply:\n{}",
         count_pictures(lines.len()),
-        s["file"].as_str().unwrap_or_default(),
+        s.file,
         lines.join("\n")
     );
-    (args, note)
+    (image_args(s), note)
 }
 
 /// A map shown: what was found where, and what wasn't.
-fn map(s: &Value) -> (Value, String) {
-    let asked: Vec<&str> = s["asked"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
+fn map(s: &MapStep) -> (Value, String) {
+    let places: Vec<String> = s
+        .places
+        .iter()
+        .map(|place| format!("- {}", place_line(place)))
         .collect();
-    let missing: Vec<&str> = s["missing"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    let places: Vec<String> = s["places"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|p| serde_json::from_value::<MapPlace>(p.clone()).ok())
-        .map(|p| format!("- {}", place_line(&p)))
-        .collect();
-    let note = if s["state"] == "stopped" {
+    let note = if s.state == State::Stopped {
         STOPPED.to_owned()
     } else if places.is_empty() {
-        format!(
-            "Error: {}. No map was shown.",
-            s["err"].as_str().unwrap_or("not found")
-        )
+        let why = s.err.as_deref().unwrap_or("not found");
+        format!("Error: {why}. No map was shown.")
     } else {
         let mut note = format!("Showed a map then of:\n{}", places.join("\n"));
-        if !missing.is_empty() {
-            note.push_str(&format!("\nNot found: {}.", missing.join(", ")));
+        if !s.missing.is_empty() {
+            note.push_str(&format!("\nNot found: {}.", s.missing.join(", ")));
         }
         note
     };
-    (json!({"places": asked}), note)
+    (json!({"places": s.asked}), note)
 }
 
 /// A skill's file read: that it was, not its text.
-fn read_file(s: &Value) -> (Value, String) {
-    let text = |key: &str| s[key].as_str().unwrap_or_default();
-    let (skill, file) = (text("skill"), text("file"));
-    let note = if text("err").is_empty() {
-        format!("Read {file} of the skill {skill} then: read it again to see it.")
-    } else {
-        format!("Error: {}", text("err"))
+fn read_file(s: &ReadStep) -> (Value, String) {
+    let (skill, file) = (&s.skill, &s.file);
+    let note = match text(s.err.as_ref()) {
+        "" => format!("Read {file} of the skill {skill} then: read it again to see it."),
+        why => format!("Error: {why}"),
     };
     (json!({"skill": skill, "file": file}), note)
 }
 
 /// A search of the user's documents: how many it found.
-fn find_documents(s: &Value) -> (Value, String) {
-    let text = |key: &str| s[key].as_str().unwrap_or_default();
-    let note = if text("err").is_empty() {
-        match s["found"].as_u64().unwrap_or(0) {
-            0 => "Found no documents then.".to_owned(),
-            1 => "Found 1 document then: search again to see it.".to_owned(),
-            n => format!("Found {n} documents then: search again to see them."),
-        }
-    } else {
-        format!("Error: {}", text("err"))
+fn find_documents(s: &DocumentStep) -> (Value, String) {
+    let note = match (text(s.err.as_ref()), s.found.unwrap_or(0)) {
+        ("", 0) => "Found no documents then.".to_owned(),
+        ("", 1) => "Found 1 document then: search again to see it.".to_owned(),
+        ("", n) => format!("Found {n} documents then: search again to see them."),
+        (why, _) => format!("Error: {why}"),
     };
-    (asked_of(s, ["query", "document_type"]), note)
+    let asked = [("query", &s.query), ("document_type", &s.document_type)];
+    (asked_of(asked), note)
 }
 
 /// One of the user's documents read: that it was, not its text, which may have changed.
-fn read_document(s: &Value) -> (Value, String) {
-    let text = |key: &str| s[key].as_str().unwrap_or_default();
-    let note = if text("err").is_empty() {
-        let part = match text("path") {
-            "" => String::new(),
-            path => format!("{path} of "),
-        };
-        format!(
-            "Read {part}the {} \"{}\" then: read it again to see it.",
-            text("document_type"),
-            text("topic")
-        )
-    } else {
-        format!("Error: {}", text("err"))
+fn read_document(s: &DocumentStep) -> (Value, String) {
+    let note = match text(s.err.as_ref()) {
+        "" => {
+            let part = match text(s.path.as_ref()) {
+                "" => String::new(),
+                path => format!("{path} of "),
+            };
+            format!(
+                "Read {part}the {} \"{}\" then: read it again to see it.",
+                text(s.document_type.as_ref()),
+                text(s.topic.as_ref())
+            )
+        }
+        why => format!("Error: {why}"),
     };
-    (asked_of(s, ["document_type", "topic", "path"]), note)
+    let asked = [
+        ("document_type", &s.document_type),
+        ("topic", &s.topic),
+        ("path", &s.path),
+    ];
+    (asked_of(asked), note)
 }
 
-/// The arguments a document step was called with: those of `keys` it has.
-fn asked_of<const N: usize>(s: &Value, keys: [&str; N]) -> Value {
-    keys.into_iter()
-        .filter(|key| s[*key].is_string())
-        .map(|key| (key.to_owned(), s[key].clone()))
+/// The arguments a document step was called with: those of `asked` it has.
+fn asked_of<const N: usize>(asked: [(&str, &Option<String>); N]) -> Value {
+    asked
+        .into_iter()
+        .filter_map(|(key, value)| Some((key.to_owned(), json!(value.as_ref()?))))
         .collect::<serde_json::Map<_, _>>()
         .into()
 }

@@ -136,10 +136,10 @@ pub(super) fn viewed_parts(why: &str, viewed: &[Viewed]) -> Vec<Value> {
 /// What the model is told when it calls the tool and isn't offered it, as it can't see pictures.
 pub(super) fn cant_see(reply: &mut Reply, call: &Call) -> String {
     let mut step = asked(call);
-    let at = reply.add_step(Step::View(&step));
+    let at = reply.add_step(Step::View(step.clone()));
     step.state = State::Err;
     step.err = Some(CANT_SEE.to_owned());
-    reply.set_step(at, Step::View(&step));
+    reply.set_step(at, Step::View(step.clone()));
     format!("Error: {CANT_SEE}")
 }
 
@@ -181,7 +181,7 @@ pub(super) async fn view_image(
     (views, most): (&mut usize, usize),
 ) -> (String, Option<Viewed>) {
     let mut step = asked(call);
-    let at = reply.add_step(Step::View(&step));
+    let at = reply.add_step(Step::View(step.clone()));
     let looked = match (&step.picture, coding) {
         (Some(id), _) => match found_picture(found, id) {
             Some(picture) => {
@@ -237,7 +237,7 @@ pub(super) async fn view_image(
             (answer, None)
         }
     };
-    reply.set_step(at, Step::View(&step));
+    reply.set_step(at, Step::View(step.clone()));
     reply.save().await;
     (answer, viewed)
 }
@@ -537,18 +537,18 @@ impl Picture {
 
 /// A picture an earlier answer looked at, as the call was made and a note of how it went. The
 /// picture isn't sent again.
-pub(crate) fn earlier_view(s: &Value) -> (Value, String) {
-    let args = match s["picture"].as_str() {
+pub(crate) fn earlier_view(s: &ViewStep) -> (Value, String) {
+    let args = match &s.picture {
         Some(id) => json!({"picture": id}),
-        None => json!({"path": s["path"]}),
+        None => json!({"path": s.path}),
     };
-    let note = match (s["state"].as_str(), s["err"].as_str()) {
+    let note = match (s.state, &s.err) {
         (_, Some(err)) => format!("Error: {err}"),
-        (Some("stopped"), _) => "The user stopped it.".to_owned(),
+        (State::Stopped, _) => "The user stopped it.".to_owned(),
         _ => {
-            let size = match s["size"].as_array().map(Vec::as_slice) {
+            let size = match s.size {
                 Some([width, height]) => format!(" ({width}×{height})"),
-                _ => String::new(),
+                None => String::new(),
             };
             format!(
                 "You looked at it in that answer{size}. Pictures viewed aren't kept in \
@@ -571,6 +571,15 @@ mod tests {
         CANT_SEE, FoundPicture, MOST_BYTES, Picture, Place, Read, VIEWED, Viewed, earlier_view,
         found_picture, read, view_tool, viewed_parts,
     };
+    use crate::turns::steps::Step;
+
+    /// What a later answer is told of a step kept as `step`.
+    fn earlier(step: &serde_json::Value) -> (serde_json::Value, String) {
+        match Step::read(step) {
+            Step::View(step) => earlier_view(&step),
+            other => panic!("{other:?}"),
+        }
+    }
 
     fn png(width: u32, height: u32) -> Vec<u8> {
         let mut out = Cursor::new(Vec::new());
@@ -750,7 +759,7 @@ mod tests {
                    "hash": "abc"}),
             json!({"kind": "view", "path": "/tmp/x.png", "state": "err", "err": "Not there."}),
         ];
-        let told: Vec<_> = steps.iter().map(earlier_view).collect();
+        let told: Vec<_> = steps.iter().map(earlier).collect();
         assert_eq!(told[0].0, json!({"path": "/work/out/crop.png"}));
         // no picture goes with it
         assert_eq!(
@@ -834,7 +843,7 @@ mod tests {
                    "state": "ok", "size": [300, 200]}),
             json!({"kind": "view", "path": "/work/out/crop.png", "state": "ok"}),
         ];
-        let earlier: Vec<_> = steps.iter().map(earlier_view).collect();
+        let earlier: Vec<_> = steps.iter().map(earlier).collect();
         assert_eq!(earlier[0].0, json!({"picture": "a1b2c3d4"}));
         assert!(earlier[0].1.contains("(300×200)"));
         assert_eq!(earlier[1].0, json!({"path": "/work/out/crop.png"}));

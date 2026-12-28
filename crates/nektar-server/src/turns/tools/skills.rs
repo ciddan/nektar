@@ -64,7 +64,7 @@ pub(super) async fn read_skill_file(
             (step, answer)
         }
     };
-    reply.add_step(Step::Read(&step));
+    reply.add_step(Step::Read(step.clone()));
     reply.save().await;
     answer
 }

@@ -31,8 +31,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::json;
+use serde_json::{Value, json};
 
+use super::finish::Finish;
 use super::{
     Chat, Kind, Turn, TurnSettings, empty_reply, reply_setup, run, stored_from, watch_turn,
 };
@@ -132,8 +133,7 @@ pub async fn start_next(app: &Arc<App>) -> Option<Next> {
 
 /// Sends queued message `item` as turn `turn`, which has the runner.
 async fn send(app: &Arc<App>, turn: &Arc<Turn>, item: Queued) -> Result<Next, NotSent> {
-    let settings: TurnSettings = serde_json::from_value(item.settings)
-        .map_err(|e| NotSent::Never(format!("its settings: {e}")))?;
+    let settings = item.settings;
     settings.check().map_err(|why| NotSent::Never(why.into()))?;
     let link = queued::take(&item.id);
     let (id, reply_id, skill) = (item.id, turn.reply(), item.skill);
@@ -197,10 +197,8 @@ pub async fn hold_if_cut_short(app: &Arc<App>, turn: &Turn) {
             let finish = messages
                 .iter()
                 .find(|m| m.id == id)
-                .and_then(|m| m.body.get("finish"))
-                .and_then(|f| f.as_str())
-                .map(str::to_owned);
-            let cut_short = !matches!(finish.as_deref(), Some("stop" | "length"));
+                .and_then(|m| Finish::of(&m.body));
+            let cut_short = !matches!(finish, Some(Finish::Stop | Finish::Length));
             if cut_short {
                 store.hold_queue(&conversation, Some(&id), true)?;
             }
@@ -232,21 +230,32 @@ async fn body<T: DeserializeOwned>(request: Request) -> Result<T, Response> {
     parse(&bytes).map_err(failure)
 }
 
+/// Whether what is wrong with a message to queue, which couldn't be read, is its settings.
+fn has_odd_settings(asked: &[u8]) -> bool {
+    let asked: Value = serde_json::from_slice(asked).unwrap_or_default();
+    let settings = asked["message"].get("settings");
+    settings.is_some_and(|settings| TurnSettings::deserialize(settings).is_err())
+}
+
 async fn enqueue(State(app): State<Arc<App>>, request: Request) -> Response {
-    let asked: Enqueue = match body(request).await {
-        Ok(asked) => asked,
+    let bytes = match json_body(request).await {
+        Ok(bytes) => bytes,
         Err(response) => return response,
     };
     let Enqueue {
         conversation,
         message,
-    } = asked;
-    let settings = serde_json::from_value::<TurnSettings>(message.settings.clone());
-    if let Err(why) = settings
-        .as_ref()
-        .map_err(|_| "Invalid settings.")
-        .and_then(|s| s.check())
-    {
+    } = match parse(&bytes) {
+        Ok(asked) => asked,
+        Err(_) if has_odd_settings(&bytes) => {
+            return reply(
+                StatusCode::BAD_REQUEST,
+                json!({"error": "Invalid settings."}),
+            );
+        }
+        Err(error) => return failure(error),
+    };
+    if let Err(why) = message.settings.check() {
         return reply(StatusCode::BAD_REQUEST, json!({"error": why}));
     }
     let saved = app

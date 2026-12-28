@@ -89,7 +89,7 @@ pub enum TurnEvent<'a> {
     Step {
         reply: &'a str,
         at: usize,
-        step: Step<'a>,
+        step: &'a Step,
         #[ts(type = "StoredFile[]")]
         files: &'a [Value],
     },
@@ -328,7 +328,7 @@ mod tests {
             sent(&TurnEvent::Step {
                 reply: "r1",
                 at: 0,
-                step: Step::Image(&step),
+                step: &Step::Image(step.clone()),
                 files: &files,
             }),
             json!({"type": "step", "reply": "r1", "at": 0, "files": [{"name": "fox.png", "hash": "abc"}],

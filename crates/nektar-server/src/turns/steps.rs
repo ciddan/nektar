@@ -1,41 +1,51 @@
 //! The steps of a reply: what the model did on the way to its answer, each kept on the reply
 //! (`steps`) as the page shows it. The page's side of them is `Step` in `convs.svelte.ts`.
 //!
-//! A step is written here as it is made and as it goes on. One read back from a saved reply is
-//! read as JSON, by the fields it has: a reply saved by an older Nektar may have fewer.
+//! A step is written here as it is made and as it goes on, and one kept on a saved reply is read
+//! back through the same types ([`Step::read`], in read.rs): a reply saved by an older Nektar may
+//! have fewer fields, which are then their defaults, and one saved by a newer Nektar may have a
+//! kind of step this one doesn't know.
+
+mod read;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use ts_rs::TS;
 
+pub use self::read::{IN_BACKGROUND, steps_of};
+
 /// A step of a reply, as it is kept: one of the kinds below, which `kind` names.
-#[derive(Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "lowercase")]
-pub enum Step<'a> {
-    Run(&'a RunStep),
-    Clone(&'a CloneStep),
-    Install(&'a InstallStep),
-    Download(&'a DownloadStep),
-    Read(&'a ReadStep),
-    Document(&'a DocumentStep),
-    Proposal(&'a ProposalStep),
-    Memory(&'a MemoryStep),
-    Training(&'a TrainingStep),
-    Image(&'a ImageStep),
-    View(&'a ViewStep),
-    Map(&'a MapStep),
+pub enum Step {
+    Run(RunStep),
+    Clone(CloneStep),
+    Install(InstallStep),
+    Download(DownloadStep),
+    Read(ReadStep),
+    Document(DocumentStep),
+    Proposal(ProposalStep),
+    Memory(MemoryStep),
+    Training(TrainingStep),
+    Image(ImageStep),
+    View(ViewStep),
+    Map(MapStep),
     /// a search for pictures, shown as a grid
-    ImageSearch(&'a ImageSearchStep),
-    Compact(&'a CompactStep),
+    ImageSearch(ImageSearchStep),
+    Compact(CompactStep),
     /// a call that couldn't be read, which wasn't run
-    Unread(&'a UnreadStep),
+    Unread(UnreadStep),
     /// a search or a page opened: it says which itself
     #[serde(untagged)]
-    Web(&'a WebStep),
+    Web(WebStep),
+    /// one of a kind this Nektar doesn't know, as it is kept
+    #[serde(untagged)]
+    #[ts(skip)]
+    Unknown(Value),
 }
 
 /// How far a step is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
 #[ts(rename = "StepState")]
 pub enum State {
@@ -49,9 +59,21 @@ pub enum State {
     Err,
     /// the user stopped the turn while a workflow ran
     Stopped,
+    /// a saved step says none, or one this Nektar doesn't know: it isn't going on, nor done
+    #[default]
+    #[serde(other)]
+    #[ts(skip)]
+    Unknown,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+impl State {
+    /// Whether a step so is begun and not yet over.
+    pub fn goes_on(self) -> bool {
+        matches!(self, State::Run | State::Queued | State::Running)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum WebKind {
     Search,
@@ -59,41 +81,46 @@ pub enum WebKind {
 }
 
 /// A web search, or a page of the web read.
-#[derive(Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(optional_fields)]
 pub struct WebStep {
+    // (with no default, unlike the rest: a step isn't one of these without it)
     pub kind: WebKind,
     /// what was searched for
+    #[serde(default)]
     pub q: String,
     /// the search engine asked alone, when the model named one
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
     /// which page of its results, when not the first
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<usize>,
     /// the page opened
+    #[serde(default)]
     pub url: String,
     /// the page's title
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(default)]
     pub state: State,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub err: Option<String>,
     /// what it found, as numbers of the reply's `sources`, from 1
+    #[serde(default)]
     pub results: Vec<usize>,
     /// a file opened that isn't text: its type
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mime: Option<String>,
     /// and its size, when the server said it
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
     /// the links of the page opened, files first, as later answers are given them again
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub links: Option<Vec<PageLink>>,
 }
 
 /// A link on a page opened.
-#[derive(Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 pub struct PageLink {
     /// its words
     pub text: String,
@@ -103,19 +130,22 @@ pub struct PageLink {
 }
 
 /// Code the model ran in the sandbox. What the run gave is there once it ran.
-#[derive(Serialize, TS)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
 #[ts(optional_fields)]
 pub struct RunStep {
     #[ts(type = "'python' | 'bash' | 'node' | 'bun' | 'deno'")]
-    pub language: &'static str,
+    pub language: String,
     pub code: String,
     pub state: State,
     /// why the sandbox couldn't run it
     #[serde(skip_serializing_if = "Option::is_none")]
     pub err: Option<String>,
     /// how the code ended: its exit code, or none when it didn't end by itself
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read::present"
+    )]
     pub exit: Option<Option<i32>>,
     /// stopped at the time limit
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -133,7 +163,8 @@ pub struct RunStep {
 
 /// A git repository the server cloned for the model's code. Where it is, at what commit and how
 /// large, once it is cloned.
-#[derive(Serialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(default)]
 #[ts(optional_fields)]
 pub struct CloneStep {
     /// the URL as the model gave it
@@ -161,7 +192,8 @@ pub struct CloneStep {
 /// Packages the server installed for the model's code: from a manifest of the conversation's
 /// files, or a list. What was asked for and what the filter dropped, once the manifest is
 /// read; what was installed, or the end of what the installer printed when it failed.
-#[derive(Serialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(default)]
 #[ts(optional_fields)]
 pub struct InstallStep {
     /// the manifest, as the model named it
@@ -173,14 +205,14 @@ pub struct InstallStep {
     /// whose packages: once known
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(type = "'node' | 'deno' | 'python'")]
-    pub language: Option<&'static str>,
+    pub language: Option<String>,
     /// what they are for, as the reply names it: the manifest's folder, or the manifest
     #[serde(rename = "for", skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     /// the package manager that installs them: npm, pnpm, yarn, bun, deno or uv
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(type = "'npm' | 'pnpm' | 'yarn' | 'bun' | 'deno' | 'uv'")]
-    pub installer: Option<&'static str>,
+    pub installer: Option<String>,
     pub state: State,
     /// why they weren't installed
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -210,8 +242,8 @@ pub struct InstallStep {
 
 /// A file the server downloaded for the model's code. Where it came from in the end, its name,
 /// type and size, and where the code finds it, once it's kept.
-#[derive(Serialize, TS)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
 #[ts(optional_fields)]
 pub struct DownloadStep {
     /// the URL as the model gave it
@@ -242,7 +274,8 @@ pub struct DownloadStep {
 /// A map the model showed: the places it asked for, those found, each with what the page's card
 /// shows of it, and those not found. Opening the chat again draws the same map from this, with
 /// no new lookups.
-#[derive(Serialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(default)]
 #[ts(optional_fields)]
 pub struct MapStep {
     /// the places as the model asked for them: a name to look up, or coordinates
@@ -252,6 +285,7 @@ pub struct MapStep {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub err: Option<String>,
     /// those found, in the order asked
+    #[serde(deserialize_with = "read::each")]
     pub places: Vec<MapPlace>,
     /// those not found, as asked
     pub missing: Vec<String>,
@@ -263,7 +297,8 @@ pub struct MapStep {
 /// A search for pictures: what was searched for, and the pictures found whose thumbnails were
 /// kept, which the page shows as a grid. Opening the chat again shows the same grid, from the
 /// store, with no new requests.
-#[derive(Serialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(default)]
 #[ts(optional_fields)]
 pub struct ImageSearchStep {
     /// what was searched for
@@ -282,6 +317,7 @@ pub struct ImageSearchStep {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub err: Option<String>,
     /// those found, in the engines' order
+    #[serde(deserialize_with = "read::each")]
     pub pictures: Vec<FoundPicture>,
 }
 
@@ -340,10 +376,11 @@ pub struct MapPlace {
 }
 
 /// How a turn made room in the context between its rounds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum Compaction {
     /// older tool results of the turn are no longer sent: the steps keep them
+    #[default]
     Cleared,
     /// the latest tool results didn't fit whole: the middle of the longest was left out
     Shortened,
@@ -365,7 +402,8 @@ pub struct RoundEnd {
 }
 
 /// Room made in the context between a turn's rounds, so that the next round fits.
-#[derive(Serialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(default)]
 #[ts(optional_fields)]
 pub struct CompactStep {
     pub how: Compaction,
@@ -382,7 +420,8 @@ pub struct CompactStep {
 }
 
 /// A tool call whose arguments couldn't be read, so it wasn't run (turns/unread.rs).
-#[derive(Serialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(default)]
 #[ts(optional_fields)]
 pub struct UnreadStep {
     pub tool: String,
@@ -397,15 +436,17 @@ pub struct UnreadStep {
 }
 
 /// What the model did with the user's documents: searched them, or read one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum DocumentAction {
     Find,
+    #[default]
     Read,
 }
 
 /// A search of the user's documents, or one of them read (turns/tools/documents.rs).
-#[derive(Serialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(default)]
 #[ts(optional_fields)]
 pub struct DocumentStep {
     pub action: DocumentAction,
@@ -441,7 +482,8 @@ pub struct DocumentStep {
 /// A change the model proposed to one of the user's documents, or a new one
 /// (turns/tools/proposals.rs). The proposal itself, and whether the user approved it, is in the
 /// store: the step names it.
-#[derive(Serialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(default)]
 #[ts(optional_fields)]
 pub struct ProposalStep {
     /// the proposal's id; none when it was refused
@@ -469,9 +511,10 @@ pub struct ProposalStep {
 }
 
 /// What the model did with the memories.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum MemoryDid {
+    #[default]
     Add,
     Update,
     Forget,
@@ -484,7 +527,8 @@ pub enum MemoryDid {
 /// A memory saved, updated, forgotten or read, or a search of them (turns/tools/memories.rs). The
 /// change itself, and what the user did with it, is in the store: the step names it. What one
 /// read said isn't in the step.
-#[derive(Serialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(default)]
 #[ts(optional_fields)]
 pub struct MemoryStep {
     pub did: MemoryDid,
@@ -532,10 +576,11 @@ impl MemoryStep {
 }
 
 /// What a call of the training tools did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum TrainingAction {
     Train,
+    #[default]
     Status,
     Stop,
     /// a LoRA put into ComfyUI
@@ -545,7 +590,7 @@ pub enum TrainingAction {
 }
 
 /// A LoRA asked for.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 pub struct TrainingAsked {
     /// the zip's path in the sandbox
     pub dataset: String,
@@ -564,7 +609,7 @@ pub struct TrainingAsked {
 }
 
 /// A checkpoint the model put into ComfyUI.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 pub struct LoraSaved {
     pub step: u32,
     /// its name there
@@ -577,7 +622,7 @@ pub struct LoraSaved {
 }
 
 /// The sample pictures of a training the model got.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(optional_fields)]
 pub struct SamplesGot {
     /// the steps they are of; 0: from before the training
@@ -591,7 +636,8 @@ pub struct SamplesGot {
 
 /// LoRAs the model asked to train, or a look at those there are, or one stopped
 /// (turns/tools/training.rs). How they go on is in the store: the step names the call.
-#[derive(Serialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(default)]
 #[ts(optional_fields)]
 pub struct TrainingStep {
     pub action: TrainingAction,
@@ -650,7 +696,8 @@ fn is_zero(n: &usize) -> bool {
 }
 
 /// A text file of a loaded skill that the model read.
-#[derive(Serialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(default)]
 #[ts(optional_fields)]
 pub struct ReadStep {
     pub skill: String,
@@ -666,7 +713,8 @@ pub struct ReadStep {
 /// A picture in the sandbox the model looked at: one its code wrote, or one of the
 /// conversation's files. The model is shown it in its next request; the reply doesn't show it as
 /// a picture of its own, and later answers aren't shown it again.
-#[derive(Serialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(default)]
 #[ts(optional_fields)]
 pub struct ViewStep {
     /// where it is in the sandbox: as the model gave it, and in full once it is found; empty
@@ -695,7 +743,8 @@ pub struct ViewStep {
 }
 
 /// Pictures the model made with a ComfyUI workflow a loaded skill carries.
-#[derive(Clone, Serialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(default)]
 #[ts(optional_fields)]
 pub struct ImageStep {
     pub skill: String,
@@ -758,7 +807,22 @@ impl ImageStep {
     pub fn no_longer_running(&mut self) {
         (self.ahead, self.node, self.progress) = (None, None, None);
     }
+
+    /// Fails the step for `why` when its pictures were being made in the background. Answers
+    /// whether they were.
+    pub fn fail_in_background(&mut self, why: &str) -> bool {
+        if !self.state.goes_on() || self.background != Some(true) {
+            return false;
+        }
+        self.state = State::Err;
+        self.err = Some(why.to_owned());
+        self.no_longer_running();
+        true
+    }
 }
+
+#[cfg(test)]
+mod stored_tests;
 
 #[cfg(test)]
 mod tests {
@@ -787,7 +851,7 @@ mod tests {
             links: None,
         };
         assert_eq!(
-            kept(Step::Web(&step)),
+            kept(Step::Web(step.clone())),
             json!({"kind": "search", "q": "hummingbirds", "url": "", "state": "run", "results": []})
         );
         step.kind = WebKind::Open;
@@ -796,7 +860,7 @@ mod tests {
         step.err = Some("no answer".into());
         step.results = vec![2];
         assert_eq!(
-            kept(Step::Web(&step)),
+            kept(Step::Web(step.clone())),
             json!({"kind": "open", "q": "hummingbirds", "url": "", "title": "Birds",
                    "state": "err", "err": "no answer", "results": [2]})
         );
@@ -805,7 +869,7 @@ mod tests {
     #[test]
     fn a_run_step_has_what_the_run_gave_once_it_ran() {
         let mut step = RunStep {
-            language: "python",
+            language: "python".into(),
             code: "print(1)".into(),
             state: State::Run,
             err: None,
@@ -817,7 +881,7 @@ mod tests {
             notes: None,
         };
         assert_eq!(
-            kept(Step::Run(&step)),
+            kept(Step::Run(step.clone())),
             json!({"kind": "run", "language": "python", "code": "print(1)", "state": "run"})
         );
         step.state = State::Err;
@@ -828,7 +892,7 @@ mod tests {
         step.files = Some(vec!["a.txt".into()]);
         step.notes = Some(Vec::new());
         assert_eq!(
-            kept(Step::Run(&step)),
+            kept(Step::Run(step.clone())),
             json!({"kind": "run", "language": "python", "code": "print(1)", "state": "err",
                    "exit": null, "timedOut": true, "stdout": "1\n", "stderr": "",
                    "files": ["a.txt"], "notes": []})
@@ -848,7 +912,7 @@ mod tests {
             size: None,
         };
         assert_eq!(
-            kept(Step::Clone(&step)),
+            kept(Step::Clone(step.clone())),
             json!({"kind": "clone", "url": "https://github.com/me/tools", "repo": "me/tools",
                    "ref": "v1", "state": "run"})
         );
@@ -857,7 +921,7 @@ mod tests {
         step.commit = Some("abc1234".into());
         step.size = Some(4200);
         assert_eq!(
-            kept(Step::Clone(&step)),
+            kept(Step::Clone(step.clone())),
             json!({"kind": "clone", "url": "https://github.com/me/tools", "repo": "me/tools",
                    "ref": "v1", "state": "ok", "path": "/work/in/repos/tools",
                    "commit": "abc1234", "size": 4200})
@@ -878,7 +942,7 @@ mod tests {
             err: None,
         };
         assert_eq!(
-            kept(Step::Download(&step)),
+            kept(Step::Download(step.clone())),
             json!({"kind": "download", "url": "https://example.com/map", "state": "run"})
         );
         step.state = State::Ok;
@@ -889,7 +953,7 @@ mod tests {
         step.hash = Some("abc".into());
         step.path = Some("/work/in/map.png".into());
         assert_eq!(
-            kept(Step::Download(&step)),
+            kept(Step::Download(step.clone())),
             json!({"kind": "download", "url": "https://example.com/map",
                    "finalUrl": "https://cdn.example.com/map.png", "name": "map.png",
                    "mime": "image/png", "size": 2400, "hash": "abc",
@@ -908,7 +972,7 @@ mod tests {
             zoom: None,
         };
         assert_eq!(
-            kept(Step::Map(&step)),
+            kept(Step::Map(step.clone())),
             json!({"kind": "map", "asked": ["Kalmar", "Nowhere"], "state": "run",
                    "places": [], "missing": []})
         );
@@ -928,7 +992,7 @@ mod tests {
         }];
         step.missing = vec!["Nowhere".into()];
         assert_eq!(
-            kept(Step::Map(&step)),
+            kept(Step::Map(step.clone())),
             json!({"kind": "map", "asked": ["Kalmar", "Nowhere"], "state": "ok",
                    "places": [{"asked": "Kalmar", "name": "Kalmar", "kind": "city",
                                "in": "Kalmar County, Sweden", "lat": 56.66, "lon": 16.36,
@@ -949,7 +1013,7 @@ mod tests {
             chars: Some(120),
         };
         assert_eq!(
-            kept(Step::Read(&step)),
+            kept(Step::Read(step.clone())),
             json!({"kind": "read", "skill": "Charts", "file": "notes.md", "state": "ok",
                    "chars": 120})
         );
@@ -973,7 +1037,7 @@ mod tests {
             waited: None,
         };
         assert_eq!(
-            kept(Step::Image(&step)),
+            kept(Step::Image(step.clone())),
             json!({"kind": "image", "skill": "Portraits", "file": "portrait.json",
                    "slots": {"prompt": "a fox"}, "state": "run"})
         );
@@ -982,7 +1046,7 @@ mod tests {
         step.node = Some("KSampler".into());
         step.progress = Some([3, 20]);
         assert_eq!(
-            kept(Step::Image(&step)),
+            kept(Step::Image(step.clone())),
             json!({"kind": "image", "skill": "Portraits", "file": "portrait.json",
                    "slots": {"prompt": "a fox"}, "state": "running", "started": 5,
                    "node": "KSampler", "progress": [3, 20]})
@@ -992,7 +1056,7 @@ mod tests {
         step.pictures = Some(vec!["abc".into()]);
         step.seconds = Some(1.5);
         assert_eq!(
-            kept(Step::Image(&step)),
+            kept(Step::Image(step.clone())),
             json!({"kind": "image", "skill": "Portraits", "file": "portrait.json",
                    "slots": {"prompt": "a fox"}, "state": "ok", "started": 5,
                    "pictures": ["abc"], "seconds": 1.5})

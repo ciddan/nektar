@@ -17,6 +17,7 @@ use serde_json::{Map, Value, json};
 
 use super::attachments::valid_hash;
 use super::{Error, Result, Store};
+use crate::turns::steps::{ImageStep, Step, steps_of};
 
 /// Where a file came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
@@ -309,13 +310,12 @@ fn found_in(role: &str, body: &Map<String, Value>, names: &HashMap<String, Strin
         });
         return pictures.chain(others).collect();
     }
-    let mut made: HashMap<&str, bool> = HashMap::new();
-    for step in array(body, "steps").iter().filter(|s| s["kind"] == "image") {
-        let background = step["background"] == true;
-        for hash in step["pictures"].as_array().into_iter().flatten() {
-            if let Some(hash) = hash.as_str() {
-                made.insert(hash, background);
-            }
+    let mut made: HashMap<String, bool> = HashMap::new();
+    for step in steps_of(body) {
+        if let Step::Image(step) = step {
+            let background = step.background == Some(true);
+            let pictures = step.pictures.into_iter().flatten();
+            made.extend(pictures.map(|hash| (hash, background)));
         }
     }
     array(body, "files")
@@ -418,9 +418,17 @@ fn forget(role: &str, body: &mut Map<String, Value>, gone: &HashSet<String>) -> 
     keep("files", body, true);
     if let Some(Value::Array(steps)) = body.get_mut("steps") {
         for step in steps {
-            if let Some(Value::Array(pictures)) = step.get_mut("pictures") {
-                pictures.retain(|hash| !named(hash));
-            }
+            Step::change(step, |step| match step {
+                Step::Image(ImageStep {
+                    pictures: Some(pictures),
+                    ..
+                }) => {
+                    let before = pictures.len();
+                    pictures.retain(|hash| !gone.contains(hash));
+                    pictures.len() < before
+                }
+                _ => false,
+            });
         }
     }
     let list = body.entry("deleted").or_insert_with(|| json!([]));
@@ -437,15 +445,11 @@ fn forget_viewed(body: &mut Map<String, Value>, gone: &HashSet<String>) -> bool 
         return false;
     };
     let mut taken = false;
-    for step in steps.iter_mut().filter(|s| s["kind"] == "view") {
-        if step["hash"]
-            .as_str()
-            .is_some_and(|hash| gone.contains(hash))
-            && let Some(step) = step.as_object_mut()
-        {
-            step.remove("hash");
-            taken = true;
-        }
+    for step in steps {
+        taken |= Step::change(step, |step| match step {
+            Step::View(step) => step.hash.take_if(|hash| gone.contains(hash)).is_some(),
+            _ => false,
+        });
     }
     taken
 }

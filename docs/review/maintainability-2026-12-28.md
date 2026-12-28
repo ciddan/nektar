@@ -227,6 +227,19 @@ memories. The store has to know the tools' kinds by name.
 variant so that older replies still load, and read through the types. An `enum Finish`. Make
 "from outside" and "pictures of" methods of `Step`.
 
+**Fixed on `typed-reads`.** `Step` derives `Deserialize`, and every reader above goes through
+`Step::read` or `steps_of` (`src/turns/steps/read.rs`): a missing or damaged field is its default,
+and a kind Nektar doesn't know is `Step::Unknown`, kept as it is. A stored step is changed by
+`Step::change`, which writes only the fields that differ. `Step::is_from_outside` and
+`Step::pictures_kept` are exhaustive over the kinds, so the store names none. `Finish`
+(`src/turns/finish.rs`) is an enum, a runner's own word its last variant, and the store's queries
+take their words from it. `Queued.settings` is `TurnSettings`. What the model is told of a reply
+with a step of every kind, those of older versions among them, is pinned by a file the readers by
+key wrote (`src/turns/steps/replayed.txt`). Still standing: `Message.body` is a map, whose
+`sources`, `files`, `skills` and `stats` are read by key; and rows with pictures made in the
+background are still found by a part of their JSON, which now has one name and a test.
+`store/documents.rs`, `store/conversation_export.rs` and `apps.rs` turned out to read no steps.
+
 ### C3. Loop control depends on the English wording of tool results
 
 Brittleness · medium · S, and it falls out of C1 · confirmed · re-read

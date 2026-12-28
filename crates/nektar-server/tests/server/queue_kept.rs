@@ -84,3 +84,35 @@ async fn a_queued_message_that_can_never_be_sent_is_still_dropped() {
     all_quiet(&nektar).await;
     assert_eq!(queue_of(&nektar, "c").await, json!([]));
 }
+
+/// Settings kept in a shape that can't be read don't stand in the way of the rest of the queue.
+#[tokio::test]
+async fn a_queued_message_with_settings_not_known_is_listed_and_dropped() {
+    let nektar = nektar().await;
+    nektar.flm.set_delay(Duration::from_millis(5));
+    let turn = start_turn(&nektar, "c", "q1", "r1").await;
+    let queued = enqueue(&nektar, "c", "n1", Some("r1")).await;
+    assert_eq!(queued.status, 200, "{}", queued.text());
+    database(&nektar)
+        .execute(
+            "UPDATE queued SET body = json_set(body, '$.settings', 'odd') WHERE id = 'n1'",
+            [],
+        )
+        .unwrap();
+    let queue = queue_of(&nektar, "c").await;
+    assert_eq!(queue[0]["id"], "n1", "{queue}");
+    followed(&nektar, &turn).await;
+    all_quiet(&nektar).await;
+    assert_eq!(queue_of(&nektar, "c").await, json!([]));
+
+    let mut odd = json!({
+        "conversation": {"id": "c", "title": "Queue", "created": 1, "updated": 1, "promptId": null},
+        "message": {"id": "n2", "content": "Hi", "settings": {"model": 3}},
+    });
+    let refused = call(&nektar, "POST", "/queue", Some(odd.clone()), &PAGE).await;
+    assert_eq!(refused.status, 400);
+    assert_eq!(refused.json()["error"], "Invalid settings.");
+    odd["message"]["settings"] = json!({"model": " "});
+    let refused = call(&nektar, "POST", "/queue", Some(odd), &PAGE).await;
+    assert_eq!(refused.json()["error"], "Choose a model first.");
+}

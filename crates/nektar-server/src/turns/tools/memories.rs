@@ -201,7 +201,7 @@ pub(super) async fn memory_call(
         step.err = Some(why.clone());
         format!("Error: {why}")
     });
-    reply.add_step(Step::Memory(&step));
+    reply.add_step(Step::Memory(step.clone()));
     reply.save().await;
     answer
 }
@@ -514,48 +514,35 @@ fn found_text(query: &str, found: &[Memory], tokens: u64) -> String {
 
 /// What a step says of the memories, for a later turn: the tool, its arguments, and what came of
 /// it. Not what a memory read then said: it may have been changed or removed since.
-pub(crate) fn earlier_memory(step: &Value) -> (&'static str, (Value, String)) {
-    let id = step["memory"].as_i64().map(|id| format!("m{id}"));
-    let error = step["err"].as_str().map(|why| format!("Error: {why}"));
+pub(crate) fn earlier_memory(step: &MemoryStep) -> (&'static str, (Value, String)) {
+    let error = step.err.as_ref().map(|why| format!("Error: {why}"));
     let mut args = json!({});
-    if let Some(id) = &id
-        && step["did"] != "add"
+    if let Some(id) = step.memory
+        && step.did != MemoryDid::Add
     {
-        args["id"] = json!(id);
+        args["id"] = json!(format!("m{id}"));
     }
-    let did = match step["did"].as_str() {
-        Some("read") => {
+    let text = |field: &Option<String>| json!(field.as_deref().unwrap_or_default());
+    let tool = match step.did {
+        MemoryDid::Read => {
             let note = "Read then. What it said isn't kept here: read it again if you need it.";
             return (READ_MEMORY_TOOL, (args, error.unwrap_or(note.to_owned())));
         }
-        Some("find") => {
-            args["query"] = step["query"].as_str().unwrap_or_default().into();
-            let found = step["found"].as_u64().unwrap_or_default();
+        MemoryDid::Find => {
+            args["query"] = text(&step.query);
+            let found = step.found.unwrap_or_default();
             let note = format!("{found} found then. Search again to see them as they are now.");
             return (READ_MEMORY_TOOL, (args, error.unwrap_or(note)));
         }
-        Some("forget") => MemoryDid::Forget,
-        Some("update") => MemoryDid::Update,
-        _ => MemoryDid::Add,
+        MemoryDid::Forget => FORGET_MEMORY_TOOL,
+        MemoryDid::Add | MemoryDid::Update => {
+            args["line"] = text(&step.line);
+            SAVE_MEMORY_TOOL
+        }
     };
-    let tool = if did == MemoryDid::Forget {
-        FORGET_MEMORY_TOOL
-    } else {
-        args["line"] = step["line"].as_str().unwrap_or_default().into();
-        SAVE_MEMORY_TOOL
-    };
-    let waits = step["waits"] == true;
-    let place = step["place"].as_str();
-    let note = error.unwrap_or_else(|| done(did, step["memory"].as_i64(), place, waits));
+    let place = step.place.as_deref();
+    let note = error.unwrap_or_else(|| done(step.did, step.memory, place, step.waits));
     (tool, (args, note))
-}
-
-/// The changes to memories that `steps` made or asked for, by id.
-pub(crate) fn changes_in<'a>(steps: impl Iterator<Item = &'a Value>) -> Vec<String> {
-    steps
-        .filter(|step| step["kind"] == "memory")
-        .filter_map(|step| step["change"].as_str().map(str::to_owned))
-        .collect()
 }
 
 /// What the user did with a change, as the model is told it with their next message.
@@ -644,9 +631,13 @@ mod tests {
 
     #[test]
     fn a_later_turn_is_told_what_was_done_and_not_what_was_read() {
+        let earlier = |kept: &Value| match Step::read(kept) {
+            Step::Memory(step) => earlier_memory(&step),
+            other => panic!("{other:?}"),
+        };
         let step = json!({"kind": "memory", "did": "add", "memory": 4, "line": "Likes tea",
             "waits": false, "state": "ok"});
-        let (tool, (args, note)) = earlier_memory(&step);
+        let (tool, (args, note)) = earlier(&step);
         assert_eq!(
             (tool, args),
             (SAVE_MEMORY_TOOL, json!({"line": "Likes tea"}))
@@ -654,11 +645,11 @@ mod tests {
         assert_eq!(note, "Saved as m4. It applies in every chat.");
         let step = json!({"kind": "memory", "did": "update", "memory": 4, "line": "Likes cocoa",
             "place": "Work", "waits": true, "state": "ok"});
-        let (_, (args, note)) = earlier_memory(&step);
+        let (_, (args, note)) = earlier(&step);
         assert_eq!(args, json!({"id": "m4", "line": "Likes cocoa"}));
         assert!(note.starts_with("Memory m4 isn't updated yet"), "{note}");
         let step = json!({"kind": "memory", "did": "read", "memory": 4, "state": "ok"});
-        let (tool, (args, note)) = earlier_memory(&step);
+        let (tool, (args, note)) = earlier(&step);
         assert_eq!((tool, args), (READ_MEMORY_TOOL, json!({"id": "m4"})));
         assert!(note.contains("isn't kept here"), "{note}");
     }

@@ -57,7 +57,7 @@ pub(super) fn refuse(call: &Call, why: &Unread, reply: &mut Reply) -> String {
             Unread::Malformed(error) => Some(error.clone()),
         },
     };
-    reply.add_step(Step::Unread(&step));
+    reply.add_step(Step::Unread(step.clone()));
     told(&call.name, chars, why)
 }
 

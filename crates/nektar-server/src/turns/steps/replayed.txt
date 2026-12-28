@@ -1,0 +1,465 @@
+# later
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_0","type":"function","function":{"name":"search","arguments":"{\"query\":\"kites\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_0","name":"search","content":"Results for \"kites\" then:\n- Birds of Öland: https://example.com/birds\n- https://example.com/raw: https://example.com/raw"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_1","type":"function","function":{"name":"search","arguments":"{\"query\":\"nothing\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_1","name":"search","content":"No results for \"nothing\" then."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_2","type":"function","function":{"name":"search","arguments":"{\"query\":\"broken\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_2","name":"search","content":"Error: no answer"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_4","type":"function","function":{"name":"open","arguments":"{\"url\":\"https://example.com/birds\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_4","name":"open","content":"Read \"Birds of Öland\", https://example.com/birds, then."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_5","type":"function","function":{"name":"open","arguments":"{\"url\":\"https://example.com/a.pdf\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_5","name":"open","content":"https://example.com/a.pdf wasn't read then: open read web pages and plain text alone, and it was application/pdf. open reads text of any kind now."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_6","type":"function","function":{"name":"search","arguments":"{\"query\":\"kites\",\"engine\":\"bing\",\"page\":2}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_6","name":"search","content":"Results for \"kites\" then:\n- https://example.com/raw: https://example.com/raw"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_7","type":"function","function":{"name":"search","arguments":"{\"query\":\"halted\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_7","name":"search","content":"The user stopped it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_8","type":"function","function":{"name":"open","arguments":"{\"url\":\"https://example.com/raw\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_8","name":"open","content":"Read https://example.com/raw then. Its links, files first:\n[Data](https://example.com/d.csv)\n[Home](https://example.com/)"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_9","type":"function","function":{"name":"open","arguments":"{\"url\":\"https://example.com/d.zip\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_9","name":"open","content":"https://example.com/d.zip was a file, not text to read: application/zip, 4 kB."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_10","type":"function","function":{"name":"open","arguments":"{\"url\":\"https://example.com/e.zip\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_10","name":"open","content":"https://example.com/e.zip was a file, not text to read: application/zip, size unknown."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_11","type":"function","function":{"name":"run","arguments":"{\"language\":\"python\",\"code\":\"print(1)\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_11","name":"run","content":"Exit code 0.\n\nOutput:\n1\n\n\nIt wrote: answer.txt."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_12","type":"function","function":{"name":"run","arguments":"{\"language\":\"bash\",\"code\":\"sleep 99\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_12","name":"run","content":"Stopped: it ran out of time.\n\nErrors:\nslow"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_13","type":"function","function":{"name":"run","arguments":"{\"language\":\"python\",\"code\":\"x\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_13","name":"run","content":"It couldn't run: no Podman"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_14","type":"function","function":{"name":"run","arguments":"{\"language\":\"node\",\"code\":\"1\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_14","name":"run","content":"The user stopped it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_16","type":"function","function":{"name":"run","arguments":"{\"language\":\"bun\",\"code\":\"3\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_16","name":"run","content":"It ended without an exit code."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_17","type":"function","function":{"name":"read_skill_file","arguments":"{\"skill\":\"Charts\",\"file\":\"notes.md\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_17","name":"read_skill_file","content":"Read notes.md of the skill Charts then: read it again to see it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_18","type":"function","function":{"name":"read_skill_file","arguments":"{\"skill\":\"Charts\",\"file\":\"gone.md\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_18","name":"read_skill_file","content":"Error: no such file"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_19","type":"function","function":{"name":"generate_image","arguments":"{\"skill\":\"Portraits\",\"file\":\"portrait.json\",\"slots\":{\"prompt\":\"a fox\",\"seed\":42,\"cfg\":7.5,\"a\":null}}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_19","name":"generate_image","content":"Made 2 pictures with portrait.json, shown to the user in your reply:\n- picture f0f0f0: fox.png (1280×960)\n- picture eeeeee: "}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_21","type":"function","function":{"name":"generate_image","arguments":"{\"skill\":\"Portraits\",\"file\":\"portrait.json\",\"slots\":{\"prompt\":\"b\"}}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_21","name":"generate_image","content":"Queued: ComfyUI is making the pictures, and this reply can't see or show them. Finish it now without describing them, and don't pretend they're done. When they are, Nektar adds them to the chat in a message of its own, and you reply to that."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_24","type":"function","function":{"name":"clone_repo","arguments":"{\"url\":\"https://github.com/me/tools\",\"ref\":\"v1\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_24","name":"clone_repo","content":"Cloned me/tools at commit abc1234, 4 kB: in /work/in/repos/tools."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_25","type":"function","function":{"name":"clone_repo","arguments":"{\"url\":\"https://github.com/me/empty\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_25","name":"clone_repo","content":"Cloned me/empty, but it is empty: in /work/in/repos/empty."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_26","type":"function","function":{"name":"clone_repo","arguments":"{\"url\":\"https://github.com/me/no\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_26","name":"clone_repo","content":"Error: The repository doesn't exist."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_27","type":"function","function":{"name":"install_packages","arguments":"{\"manifest\":\"app/package.json\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_27","name":"install_packages","content":"Installed 41 packages for app with pnpm (react 19.0.0, vite 8.0.1), 5.0 MB: in /work/in/packages/node."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_28","type":"function","function":{"name":"install_packages","arguments":"{\"packages\":[\"numpy\"],\"language\":\"python\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_28","name":"install_packages","content":"Error: uv couldn't install the packages."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_29","type":"function","function":{"name":"install_packages","arguments":"{\"packages\":[\"numpy\"],\"language\":\"python\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_29","name":"install_packages","content":"Installed 1 package with uv (numpy 3.0), 100 bytes: in /work/in/packages/python."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_30","type":"function","function":{"name":"install_packages","arguments":"{\"manifest\":\"nope.txt\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_30","name":"install_packages","content":"Error: no such file"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_31","type":"function","function":{"name":"download_file","arguments":"{\"url\":\"https://example.com/map\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_31","name":"download_file","content":"Downloaded map.png (image/png, 2 kB) from https://example.com/map.png: in /work/in/map.png."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_32","type":"function","function":{"name":"download_file","arguments":"{\"url\":\"https://example.com/old\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_32","name":"download_file","content":"Downloaded old.bin then, but it isn't in /work/in now: download it again to use it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_33","type":"function","function":{"name":"download_file","arguments":"{\"url\":\"https://example.com/big\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_33","name":"download_file","content":"Error: too large"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_34","type":"function","function":{"name":"show_map","arguments":"{\"places\":[\"Kalmar\",\"Nowhere\"]}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_34","name":"show_map","content":"Showed a map then of:\n- Kalmar (city in Kalmar County, Sweden), at 56.6600, 16.3600\nNot found: Nowhere."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_35","type":"function","function":{"name":"show_map","arguments":"{\"places\":[\"Nowhere\"]}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_35","name":"show_map","content":"Error: none of them was found. No map was shown."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_36","type":"function","function":{"name":"view_image","arguments":"{\"path\":\"/work/out/crop.png\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_36","name":"view_image","content":"You looked at it in that answer (3000×2000). Pictures viewed aren't kept in the conversation: view it again to see it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_37","type":"function","function":{"name":"view_image","arguments":"{\"picture\":\"a1b2c3d4\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_37","name":"view_image","content":"You looked at it in that answer (1600×1067). Pictures viewed aren't kept in the conversation: view it again to see it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_38","type":"function","function":{"name":"view_image","arguments":"{\"path\":\"/work/out/no.png\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_38","name":"view_image","content":"Error: no such picture"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_39","type":"function","function":{"name":"search","arguments":"{\"query\":\"castle\",\"kind\":\"images\",\"engine\":\"bing images\",\"page\":2,\"count\":6}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_39","name":"search","content":"Image search \"castle\", page 2: 2 pictures, shown to the user as a grid then. You have their titles, not the pictures.\na1b2c3d4: Kalmar slott (1600×1067), on https://example.com/kalmar; picture https://example.com/k.jpg\nb1b2c3d4: untitled, on https://example.com/2; picture https://example.com/2.jpg"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_40","type":"function","function":{"name":"search","arguments":"{\"query\":\"castle\",\"kind\":\"images\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_40","name":"search","content":"Error: no engine"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_41","type":"function","function":{"name":"find_documents","arguments":"{\"query\":\"pie\",\"document_type\":\"recipe\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_41","name":"find_documents","content":"Found 2 documents then: search again to see them."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_42","type":"function","function":{"name":"find_documents","arguments":"{\"query\":\"pie\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_42","name":"find_documents","content":"Found 1 document then: search again to see it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_43","type":"function","function":{"name":"read_document","arguments":"{\"document_type\":\"recipe\",\"topic\":\"Pie\",\"path\":\"$.steps\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_43","name":"read_document","content":"Read $.steps of the recipe \"Pie\" then: read it again to see it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_44","type":"function","function":{"name":"read_document","arguments":"{\"document_type\":\"recipe\",\"topic\":\"Cake\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_44","name":"read_document","content":"Error: there is none"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_45","type":"function","function":{"name":"propose_document","arguments":"{\"document_type\":\"recipe\",\"topic\":\"Pie\",\"why\":\"Less salt\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_45","name":"propose_document","content":"Proposed a change to the recipe \"Pie\": $.salt and 2 more; files: pie.jpg. It waits for the user's approval: the document stays as it was until they approve it, and they may edit it first or reject it, so don't say it changed. Tell them what you proposed and why. It takes the place of your earlier proposal of it in this chat."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_47","type":"function","function":{"name":"save_memory","arguments":"{\"line\":\"Likes kites\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_47","name":"save_memory","content":"Saved as m4. It applies in every chat."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_48","type":"function","function":{"name":"save_memory","arguments":"{\"id\":\"m4\",\"line\":\"Loves kites\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_48","name":"save_memory","content":"Memory m4 isn't updated yet: the user is asked first, below your answer. Go on without waiting, and don't say that it is done."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_49","type":"function","function":{"name":"forget_memory","arguments":"{\"id\":\"m4\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_49","name":"forget_memory","content":"Forgot m4."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_50","type":"function","function":{"name":"read_memory","arguments":"{\"id\":\"m4\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_50","name":"read_memory","content":"Read then. What it said isn't kept here: read it again if you need it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_51","type":"function","function":{"name":"read_memory","arguments":"{\"query\":\"kites\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_51","name":"read_memory","content":"3 found then. Search again to see them as they are now."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_52","type":"function","function":{"name":"save_memory","arguments":"{\"line\":\"A secret\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_52","name":"save_memory","content":"Error: it is a secret"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_53","type":"function","function":{"name":"train_loras","arguments":"{\"jobs\":[{\"dataset\":\"/work/out/mira.zip\",\"name\":\"mira\",\"overrides\":{\"train.steps\":500}}],\"overrides\":{\"train.lr\":0.0001}}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_53","name":"train_loras","content":"These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- mira: 500 steps, 12 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_54","type":"function","function":{"name":"train_loras","arguments":"{\"jobs\":[{\"dataset\":\"/work/out/nova.zip\",\"name\":\"nova\",\"overrides\":{},\"keep_optimizer\":true}],\"overrides\":{}}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_54","name":"train_loras","content":"These joined the queue of the pod the user approved:\n- nova: 1000 steps, 20 pictures\nNotes come in this chat when there is news: finish your reply without waiting for them."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_55","type":"function","function":{"name":"training_status","arguments":"{}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_55","name":"training_status","content":"(how it was then; call it again for how it is now)"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_56","type":"function","function":{"name":"stop_training","arguments":"{\"name\":\"mira\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_56","name":"stop_training","content":"It was told to stop."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_57","type":"function","function":{"name":"save_lora","arguments":"{\"name\":\"mira\",\"step\":250,\"as\":\"mira-250\",\"folder\":\"krea\",\"preview\":1}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_57","name":"save_lora","content":"The checkpoint of step 250 is in the folder krea of ComfyUI's LoRAs now, as mira-250."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_58","type":"function","function":{"name":"training_samples","arguments":"{\"name\":\"mira\",\"steps\":[250],\"prompt\":1}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_58","name":"training_samples","content":"1 of its sample pictures were put in that reply. There may be newer ones since."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_66","type":"function","function":{"name":"run","arguments":"{\"language\":\"python\",\"code\":\"last\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_66","name":"run","content":"Exit code 0.\n\nIt wrote: fox.png."}
+["It is a kite. Then I looked closer. And here it is.","First a search.\n\nThen the rest."]
+# later, in rounds
+{"role":"assistant","content":"It is a kite.","tool_calls":[{"id":"call_step_1_0","type":"function","function":{"name":"search","arguments":"{\"query\":\"kites\"}"}},{"id":"call_step_1_1","type":"function","function":{"name":"search","arguments":"{\"query\":\"nothing\"}"}},{"id":"call_step_1_2","type":"function","function":{"name":"search","arguments":"{\"query\":\"broken\"}"}},{"id":"call_step_1_4","type":"function","function":{"name":"open","arguments":"{\"url\":\"https://example.com/birds\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_0","name":"search","content":"Results for \"kites\" then:\n- Birds of Öland: https://example.com/birds\n- https://example.com/raw: https://example.com/raw"}
+{"role":"tool","tool_call_id":"call_step_1_1","name":"search","content":"No results for \"nothing\" then."}
+{"role":"tool","tool_call_id":"call_step_1_2","name":"search","content":"Error: no answer"}
+{"role":"tool","tool_call_id":"call_step_1_4","name":"open","content":"Read \"Birds of Öland\", https://example.com/birds, then."}
+{"role":"assistant","content":"Then I looked close","tool_calls":[{"id":"call_step_1_5","type":"function","function":{"name":"open","arguments":"{\"url\":\"https://example.com/a.pdf\"}"}},{"id":"call_step_1_6","type":"function","function":{"name":"search","arguments":"{\"query\":\"kites\",\"engine\":\"bing\",\"page\":2}"}},{"id":"call_step_1_7","type":"function","function":{"name":"search","arguments":"{\"query\":\"halted\"}"}},{"id":"call_step_1_8","type":"function","function":{"name":"open","arguments":"{\"url\":\"https://example.com/raw\"}"}},{"id":"call_step_1_9","type":"function","function":{"name":"open","arguments":"{\"url\":\"https://example.com/d.zip\"}"}},{"id":"call_step_1_10","type":"function","function":{"name":"open","arguments":"{\"url\":\"https://example.com/e.zip\"}"}},{"id":"call_step_1_11","type":"function","function":{"name":"run","arguments":"{\"language\":\"python\",\"code\":\"print(1)\"}"}},{"id":"call_step_1_12","type":"function","function":{"name":"run","arguments":"{\"language\":\"bash\",\"code\":\"sleep 99\"}"}},{"id":"call_step_1_13","type":"function","function":{"name":"run","arguments":"{\"language\":\"python\",\"code\":\"x\"}"}},{"id":"call_step_1_14","type":"function","function":{"name":"run","arguments":"{\"language\":\"node\",\"code\":\"1\"}"}},{"id":"call_step_1_16","type":"function","function":{"name":"run","arguments":"{\"language\":\"bun\",\"code\":\"3\"}"}},{"id":"call_step_1_17","type":"function","function":{"name":"read_skill_file","arguments":"{\"skill\":\"Charts\",\"file\":\"notes.md\"}"}},{"id":"call_step_1_18","type":"function","function":{"name":"read_skill_file","arguments":"{\"skill\":\"Charts\",\"file\":\"gone.md\"}"}},{"id":"call_step_1_19","type":"function","function":{"name":"generate_image","arguments":"{\"skill\":\"Portraits\",\"file\":\"portrait.json\",\"slots\":{\"prompt\":\"a fox\",\"seed\":42,\"cfg\":7.5,\"a\":null}}"}},{"id":"call_step_1_21","type":"function","function":{"name":"generate_image","arguments":"{\"skill\":\"Portraits\",\"file\":\"portrait.json\",\"slots\":{\"prompt\":\"b\"}}"}},{"id":"call_step_1_24","type":"function","function":{"name":"clone_repo","arguments":"{\"url\":\"https://github.com/me/tools\",\"ref\":\"v1\"}"}},{"id":"call_step_1_25","type":"function","function":{"name":"clone_repo","arguments":"{\"url\":\"https://github.com/me/empty\"}"}},{"id":"call_step_1_26","type":"function","function":{"name":"clone_repo","arguments":"{\"url\":\"https://github.com/me/no\"}"}},{"id":"call_step_1_27","type":"function","function":{"name":"install_packages","arguments":"{\"manifest\":\"app/package.json\"}"}},{"id":"call_step_1_28","type":"function","function":{"name":"install_packages","arguments":"{\"packages\":[\"numpy\"],\"language\":\"python\"}"}},{"id":"call_step_1_29","type":"function","function":{"name":"install_packages","arguments":"{\"packages\":[\"numpy\"],\"language\":\"python\"}"}},{"id":"call_step_1_30","type":"function","function":{"name":"install_packages","arguments":"{\"manifest\":\"nope.txt\"}"}},{"id":"call_step_1_31","type":"function","function":{"name":"download_file","arguments":"{\"url\":\"https://example.com/map\"}"}},{"id":"call_step_1_32","type":"function","function":{"name":"download_file","arguments":"{\"url\":\"https://example.com/old\"}"}},{"id":"call_step_1_33","type":"function","function":{"name":"download_file","arguments":"{\"url\":\"https://example.com/big\"}"}},{"id":"call_step_1_34","type":"function","function":{"name":"show_map","arguments":"{\"places\":[\"Kalmar\",\"Nowhere\"]}"}},{"id":"call_step_1_35","type":"function","function":{"name":"show_map","arguments":"{\"places\":[\"Nowhere\"]}"}},{"id":"call_step_1_36","type":"function","function":{"name":"view_image","arguments":"{\"path\":\"/work/out/crop.png\"}"}},{"id":"call_step_1_37","type":"function","function":{"name":"view_image","arguments":"{\"picture\":\"a1b2c3d4\"}"}},{"id":"call_step_1_38","type":"function","function":{"name":"view_image","arguments":"{\"path\":\"/work/out/no.png\"}"}},{"id":"call_step_1_39","type":"function","function":{"name":"search","arguments":"{\"query\":\"castle\",\"kind\":\"images\",\"engine\":\"bing images\",\"page\":2,\"count\":6}"}},{"id":"call_step_1_40","type":"function","function":{"name":"search","arguments":"{\"query\":\"castle\",\"kind\":\"images\"}"}},{"id":"call_step_1_41","type":"function","function":{"name":"find_documents","arguments":"{\"query\":\"pie\",\"document_type\":\"recipe\"}"}},{"id":"call_step_1_42","type":"function","function":{"name":"find_documents","arguments":"{\"query\":\"pie\"}"}},{"id":"call_step_1_43","type":"function","function":{"name":"read_document","arguments":"{\"document_type\":\"recipe\",\"topic\":\"Pie\",\"path\":\"$.steps\"}"}},{"id":"call_step_1_44","type":"function","function":{"name":"read_document","arguments":"{\"document_type\":\"recipe\",\"topic\":\"Cake\"}"}},{"id":"call_step_1_45","type":"function","function":{"name":"propose_document","arguments":"{\"document_type\":\"recipe\",\"topic\":\"Pie\",\"why\":\"Less salt\"}"}},{"id":"call_step_1_47","type":"function","function":{"name":"save_memory","arguments":"{\"line\":\"Likes kites\"}"}},{"id":"call_step_1_48","type":"function","function":{"name":"save_memory","arguments":"{\"id\":\"m4\",\"line\":\"Loves kites\"}"}},{"id":"call_step_1_49","type":"function","function":{"name":"forget_memory","arguments":"{\"id\":\"m4\"}"}},{"id":"call_step_1_50","type":"function","function":{"name":"read_memory","arguments":"{\"id\":\"m4\"}"}},{"id":"call_step_1_51","type":"function","function":{"name":"read_memory","arguments":"{\"query\":\"kites\"}"}},{"id":"call_step_1_52","type":"function","function":{"name":"save_memory","arguments":"{\"line\":\"A secret\"}"}},{"id":"call_step_1_53","type":"function","function":{"name":"train_loras","arguments":"{\"jobs\":[{\"dataset\":\"/work/out/mira.zip\",\"name\":\"mira\",\"overrides\":{\"train.steps\":500}}],\"overrides\":{\"train.lr\":0.0001}}"}},{"id":"call_step_1_54","type":"function","function":{"name":"train_loras","arguments":"{\"jobs\":[{\"dataset\":\"/work/out/nova.zip\",\"name\":\"nova\",\"overrides\":{},\"keep_optimizer\":true}],\"overrides\":{}}"}},{"id":"call_step_1_55","type":"function","function":{"name":"training_status","arguments":"{}"}},{"id":"call_step_1_56","type":"function","function":{"name":"stop_training","arguments":"{\"name\":\"mira\"}"}},{"id":"call_step_1_57","type":"function","function":{"name":"save_lora","arguments":"{\"name\":\"mira\",\"step\":250,\"as\":\"mira-250\",\"folder\":\"krea\",\"preview\":1}"}},{"id":"call_step_1_58","type":"function","function":{"name":"training_samples","arguments":"{\"name\":\"mira\",\"steps\":[250],\"prompt\":1}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_5","name":"open","content":"https://example.com/a.pdf wasn't read then: open read web pages and plain text alone, and it was application/pdf. open reads text of any kind now."}
+{"role":"tool","tool_call_id":"call_step_1_6","name":"search","content":"Results for \"kites\" then:\n- https://example.com/raw: https://example.com/raw"}
+{"role":"tool","tool_call_id":"call_step_1_7","name":"search","content":"The user stopped it."}
+{"role":"tool","tool_call_id":"call_step_1_8","name":"open","content":"Read https://example.com/raw then. Its links, files first:\n[Data](https://example.com/d.csv)\n[Home](https://example.com/)"}
+{"role":"tool","tool_call_id":"call_step_1_9","name":"open","content":"https://example.com/d.zip was a file, not text to read: application/zip, 4 kB."}
+{"role":"tool","tool_call_id":"call_step_1_10","name":"open","content":"https://example.com/e.zip was a file, not text to read: application/zip, size unknown."}
+{"role":"tool","tool_call_id":"call_step_1_11","name":"run","content":"Exit code 0.\n\nOutput:\n1\n\n\nIt wrote: answer.txt."}
+{"role":"tool","tool_call_id":"call_step_1_12","name":"run","content":"Stopped: it ran out of time.\n\nErrors:\nslow"}
+{"role":"tool","tool_call_id":"call_step_1_13","name":"run","content":"It couldn't run: no Podman"}
+{"role":"tool","tool_call_id":"call_step_1_14","name":"run","content":"The user stopped it."}
+{"role":"tool","tool_call_id":"call_step_1_16","name":"run","content":"It ended without an exit code."}
+{"role":"tool","tool_call_id":"call_step_1_17","name":"read_skill_file","content":"Read notes.md of the skill Charts then: read it again to see it."}
+{"role":"tool","tool_call_id":"call_step_1_18","name":"read_skill_file","content":"Error: no such file"}
+{"role":"tool","tool_call_id":"call_step_1_19","name":"generate_image","content":"Made 2 pictures with portrait.json, shown to the user in your reply:\n- picture f0f0f0: fox.png (1280×960)\n- picture eeeeee: "}
+{"role":"tool","tool_call_id":"call_step_1_21","name":"generate_image","content":"Queued: ComfyUI is making the pictures, and this reply can't see or show them. Finish it now without describing them, and don't pretend they're done. When they are, Nektar adds them to the chat in a message of its own, and you reply to that."}
+{"role":"tool","tool_call_id":"call_step_1_24","name":"clone_repo","content":"Cloned me/tools at commit abc1234, 4 kB: in /work/in/repos/tools."}
+{"role":"tool","tool_call_id":"call_step_1_25","name":"clone_repo","content":"Cloned me/empty, but it is empty: in /work/in/repos/empty."}
+{"role":"tool","tool_call_id":"call_step_1_26","name":"clone_repo","content":"Error: The repository doesn't exist."}
+{"role":"tool","tool_call_id":"call_step_1_27","name":"install_packages","content":"Installed 41 packages for app with pnpm (react 19.0.0, vite 8.0.1), 5.0 MB: in /work/in/packages/node."}
+{"role":"tool","tool_call_id":"call_step_1_28","name":"install_packages","content":"Error: uv couldn't install the packages."}
+{"role":"tool","tool_call_id":"call_step_1_29","name":"install_packages","content":"Installed 1 package with uv (numpy 3.0), 100 bytes: in /work/in/packages/python."}
+{"role":"tool","tool_call_id":"call_step_1_30","name":"install_packages","content":"Error: no such file"}
+{"role":"tool","tool_call_id":"call_step_1_31","name":"download_file","content":"Downloaded map.png (image/png, 2 kB) from https://example.com/map.png: in /work/in/map (2).png."}
+{"role":"tool","tool_call_id":"call_step_1_32","name":"download_file","content":"Downloaded old.bin then, but it isn't in /work/in now: download it again to use it."}
+{"role":"tool","tool_call_id":"call_step_1_33","name":"download_file","content":"Error: too large"}
+{"role":"tool","tool_call_id":"call_step_1_34","name":"show_map","content":"Showed a map then of:\n- Kalmar (city in Kalmar County, Sweden), at 56.6600, 16.3600\nNot found: Nowhere."}
+{"role":"tool","tool_call_id":"call_step_1_35","name":"show_map","content":"Error: none of them was found. No map was shown."}
+{"role":"tool","tool_call_id":"call_step_1_36","name":"view_image","content":"You looked at it in that answer (3000×2000). Pictures viewed aren't kept in the conversation: view it again to see it."}
+{"role":"tool","tool_call_id":"call_step_1_37","name":"view_image","content":"You looked at it in that answer (1600×1067). Pictures viewed aren't kept in the conversation: view it again to see it."}
+{"role":"tool","tool_call_id":"call_step_1_38","name":"view_image","content":"Error: no such picture"}
+{"role":"tool","tool_call_id":"call_step_1_39","name":"search","content":"Image search \"castle\", page 2: 2 pictures, shown to the user as a grid then. You have their titles, not the pictures.\na1b2c3d4: Kalmar slott (1600×1067), on https://example.com/kalmar; picture https://example.com/k.jpg\nb1b2c3d4: untitled, on https://example.com/2; picture https://example.com/2.jpg"}
+{"role":"tool","tool_call_id":"call_step_1_40","name":"search","content":"Error: no engine"}
+{"role":"tool","tool_call_id":"call_step_1_41","name":"find_documents","content":"Found 2 documents then: search again to see them."}
+{"role":"tool","tool_call_id":"call_step_1_42","name":"find_documents","content":"Found 1 document then: search again to see it."}
+{"role":"tool","tool_call_id":"call_step_1_43","name":"read_document","content":"Read $.steps of the recipe \"Pie\" then: read it again to see it."}
+{"role":"tool","tool_call_id":"call_step_1_44","name":"read_document","content":"Error: there is none"}
+{"role":"tool","tool_call_id":"call_step_1_45","name":"propose_document","content":"Proposed a change to the recipe \"Pie\": $.salt and 2 more; files: pie.jpg. It waits for the user's approval: the document stays as it was until they approve it, and they may edit it first or reject it, so don't say it changed. Tell them what you proposed and why. It takes the place of your earlier proposal of it in this chat."}
+{"role":"tool","tool_call_id":"call_step_1_47","name":"save_memory","content":"Saved as m4. It applies in every chat."}
+{"role":"tool","tool_call_id":"call_step_1_48","name":"save_memory","content":"Memory m4 isn't updated yet: the user is asked first, below your answer. Go on without waiting, and don't say that it is done."}
+{"role":"tool","tool_call_id":"call_step_1_49","name":"forget_memory","content":"Forgot m4."}
+{"role":"tool","tool_call_id":"call_step_1_50","name":"read_memory","content":"Read then. What it said isn't kept here: read it again if you need it."}
+{"role":"tool","tool_call_id":"call_step_1_51","name":"read_memory","content":"3 found then. Search again to see them as they are now."}
+{"role":"tool","tool_call_id":"call_step_1_52","name":"save_memory","content":"Error: it is a secret"}
+{"role":"tool","tool_call_id":"call_step_1_53","name":"train_loras","content":"These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- mira: 500 steps, 12 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."}
+{"role":"tool","tool_call_id":"call_step_1_54","name":"train_loras","content":"These joined the queue of the pod the user approved:\n- nova: 1000 steps, 20 pictures\nNotes come in this chat when there is news: finish your reply without waiting for them."}
+{"role":"tool","tool_call_id":"call_step_1_55","name":"training_status","content":"(how it was then; call it again for how it is now)"}
+{"role":"tool","tool_call_id":"call_step_1_56","name":"stop_training","content":"It was told to stop."}
+{"role":"tool","tool_call_id":"call_step_1_57","name":"save_lora","content":"The checkpoint of step 250 is in the folder krea of ComfyUI's LoRAs now, as mira-250."}
+{"role":"tool","tool_call_id":"call_step_1_58","name":"training_samples","content":"1 of its sample pictures were put in that reply. There may be newer ones since."}
+{"role":"assistant","content":"r. And here it is.","tool_calls":[{"id":"call_step_1_66","type":"function","function":{"name":"run","arguments":"{\"language\":\"python\",\"code\":\"last\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_66","name":"run","content":"Exit code 0.\n\nIt wrote: fox.png."}
+["",""]
+# later, all of it gone
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_0","type":"function","function":{"name":"search","arguments":"{\"query\":\"kites\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_0","name":"search","content":"Results for \"kites\" then:\n- Birds of Öland: https://example.com/birds\n- https://example.com/raw: https://example.com/raw"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_1","type":"function","function":{"name":"search","arguments":"{\"query\":\"nothing\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_1","name":"search","content":"No results for \"nothing\" then."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_2","type":"function","function":{"name":"search","arguments":"{\"query\":\"broken\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_2","name":"search","content":"Error: no answer"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_4","type":"function","function":{"name":"open","arguments":"{\"url\":\"https://example.com/birds\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_4","name":"open","content":"Read \"Birds of Öland\", https://example.com/birds, then."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_5","type":"function","function":{"name":"open","arguments":"{\"url\":\"https://example.com/a.pdf\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_5","name":"open","content":"https://example.com/a.pdf wasn't read then: open read web pages and plain text alone, and it was application/pdf. open reads text of any kind now."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_6","type":"function","function":{"name":"search","arguments":"{\"query\":\"kites\",\"engine\":\"bing\",\"page\":2}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_6","name":"search","content":"Results for \"kites\" then:\n- https://example.com/raw: https://example.com/raw"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_7","type":"function","function":{"name":"search","arguments":"{\"query\":\"halted\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_7","name":"search","content":"The user stopped it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_8","type":"function","function":{"name":"open","arguments":"{\"url\":\"https://example.com/raw\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_8","name":"open","content":"Read https://example.com/raw then. Its links, files first:\n[Data](https://example.com/d.csv)\n[Home](https://example.com/)"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_9","type":"function","function":{"name":"open","arguments":"{\"url\":\"https://example.com/d.zip\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_9","name":"open","content":"https://example.com/d.zip was a file, not text to read: application/zip, 4 kB."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_10","type":"function","function":{"name":"open","arguments":"{\"url\":\"https://example.com/e.zip\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_10","name":"open","content":"https://example.com/e.zip was a file, not text to read: application/zip, size unknown."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_11","type":"function","function":{"name":"run","arguments":"{\"language\":\"python\",\"code\":\"print(1)\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_11","name":"run","content":"Exit code 0.\n\nOutput:\n1\n\n\nIt wrote: answer.txt."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_12","type":"function","function":{"name":"run","arguments":"{\"language\":\"bash\",\"code\":\"sleep 99\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_12","name":"run","content":"Stopped: it ran out of time.\n\nErrors:\nslow"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_13","type":"function","function":{"name":"run","arguments":"{\"language\":\"python\",\"code\":\"x\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_13","name":"run","content":"It couldn't run: no Podman"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_14","type":"function","function":{"name":"run","arguments":"{\"language\":\"node\",\"code\":\"1\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_14","name":"run","content":"The user stopped it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_16","type":"function","function":{"name":"run","arguments":"{\"language\":\"bun\",\"code\":\"3\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_16","name":"run","content":"It ended without an exit code."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_17","type":"function","function":{"name":"read_skill_file","arguments":"{\"skill\":\"Charts\",\"file\":\"notes.md\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_17","name":"read_skill_file","content":"Read notes.md of the skill Charts then: read it again to see it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_18","type":"function","function":{"name":"read_skill_file","arguments":"{\"skill\":\"Charts\",\"file\":\"gone.md\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_18","name":"read_skill_file","content":"Error: no such file"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_19","type":"function","function":{"name":"generate_image","arguments":"{\"skill\":\"Portraits\",\"file\":\"portrait.json\",\"slots\":{\"prompt\":\"a fox\",\"seed\":42,\"cfg\":7.5,\"a\":null}}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_19","name":"generate_image","content":"Made 2 pictures with portrait.json, shown to the user in your reply:\n- picture f0f0f0: fox.png (1280×960)\n- picture eeeeee: "}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_21","type":"function","function":{"name":"generate_image","arguments":"{\"skill\":\"Portraits\",\"file\":\"portrait.json\",\"slots\":{\"prompt\":\"b\"}}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_21","name":"generate_image","content":"Queued: ComfyUI is making the pictures, and this reply can't see or show them. Finish it now without describing them, and don't pretend they're done. When they are, Nektar adds them to the chat in a message of its own, and you reply to that."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_24","type":"function","function":{"name":"clone_repo","arguments":"{\"url\":\"https://github.com/me/tools\",\"ref\":\"v1\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_24","name":"clone_repo","content":"Cloned me/tools then, but /work/in/repos/tools isn't there now: clone it again to use it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_25","type":"function","function":{"name":"clone_repo","arguments":"{\"url\":\"https://github.com/me/empty\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_25","name":"clone_repo","content":"Cloned me/empty then, but /work/in/repos/empty isn't there now: clone it again to use it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_26","type":"function","function":{"name":"clone_repo","arguments":"{\"url\":\"https://github.com/me/no\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_26","name":"clone_repo","content":"Error: The repository doesn't exist."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_27","type":"function","function":{"name":"install_packages","arguments":"{\"manifest\":\"app/package.json\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_27","name":"install_packages","content":"Installed packages for app then, but /work/in/packages/node isn't there now: install them again to use them."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_28","type":"function","function":{"name":"install_packages","arguments":"{\"packages\":[\"numpy\"],\"language\":\"python\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_28","name":"install_packages","content":"Error: uv couldn't install the packages."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_29","type":"function","function":{"name":"install_packages","arguments":"{\"packages\":[\"numpy\"],\"language\":\"python\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_29","name":"install_packages","content":"Installed packages then, but /work/in/packages/python isn't there now: install them again to use them."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_30","type":"function","function":{"name":"install_packages","arguments":"{\"manifest\":\"nope.txt\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_30","name":"install_packages","content":"Error: no such file"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_31","type":"function","function":{"name":"download_file","arguments":"{\"url\":\"https://example.com/map\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_31","name":"download_file","content":"Downloaded map.png then, but it isn't in /work/in now: download it again to use it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_32","type":"function","function":{"name":"download_file","arguments":"{\"url\":\"https://example.com/old\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_32","name":"download_file","content":"Downloaded old.bin then, but it isn't in /work/in now: download it again to use it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_33","type":"function","function":{"name":"download_file","arguments":"{\"url\":\"https://example.com/big\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_33","name":"download_file","content":"Error: too large"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_34","type":"function","function":{"name":"show_map","arguments":"{\"places\":[\"Kalmar\",\"Nowhere\"]}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_34","name":"show_map","content":"Showed a map then of:\n- Kalmar (city in Kalmar County, Sweden), at 56.6600, 16.3600\nNot found: Nowhere."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_35","type":"function","function":{"name":"show_map","arguments":"{\"places\":[\"Nowhere\"]}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_35","name":"show_map","content":"Error: none of them was found. No map was shown."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_36","type":"function","function":{"name":"view_image","arguments":"{\"path\":\"/work/out/crop.png\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_36","name":"view_image","content":"You looked at it in that answer (3000×2000). Pictures viewed aren't kept in the conversation: view it again to see it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_37","type":"function","function":{"name":"view_image","arguments":"{\"picture\":\"a1b2c3d4\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_37","name":"view_image","content":"You looked at it in that answer (1600×1067). Pictures viewed aren't kept in the conversation: view it again to see it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_38","type":"function","function":{"name":"view_image","arguments":"{\"path\":\"/work/out/no.png\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_38","name":"view_image","content":"Error: no such picture"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_39","type":"function","function":{"name":"search","arguments":"{\"query\":\"castle\",\"kind\":\"images\",\"engine\":\"bing images\",\"page\":2,\"count\":6}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_39","name":"search","content":"Image search \"castle\", page 2: 2 pictures, shown to the user as a grid then. You have their titles, not the pictures.\na1b2c3d4: Kalmar slott (1600×1067), on https://example.com/kalmar; picture https://example.com/k.jpg\nb1b2c3d4: untitled, on https://example.com/2; picture https://example.com/2.jpg"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_40","type":"function","function":{"name":"search","arguments":"{\"query\":\"castle\",\"kind\":\"images\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_40","name":"search","content":"Error: no engine"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_41","type":"function","function":{"name":"find_documents","arguments":"{\"query\":\"pie\",\"document_type\":\"recipe\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_41","name":"find_documents","content":"Found 2 documents then: search again to see them."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_42","type":"function","function":{"name":"find_documents","arguments":"{\"query\":\"pie\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_42","name":"find_documents","content":"Found 1 document then: search again to see it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_43","type":"function","function":{"name":"read_document","arguments":"{\"document_type\":\"recipe\",\"topic\":\"Pie\",\"path\":\"$.steps\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_43","name":"read_document","content":"Read $.steps of the recipe \"Pie\" then: read it again to see it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_44","type":"function","function":{"name":"read_document","arguments":"{\"document_type\":\"recipe\",\"topic\":\"Cake\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_44","name":"read_document","content":"Error: there is none"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_45","type":"function","function":{"name":"propose_document","arguments":"{\"document_type\":\"recipe\",\"topic\":\"Pie\",\"why\":\"Less salt\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_45","name":"propose_document","content":"Proposed a change to the recipe \"Pie\": $.salt and 2 more; files: pie.jpg. It waits for the user's approval: the document stays as it was until they approve it, and they may edit it first or reject it, so don't say it changed. Tell them what you proposed and why. It takes the place of your earlier proposal of it in this chat."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_47","type":"function","function":{"name":"save_memory","arguments":"{\"line\":\"Likes kites\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_47","name":"save_memory","content":"Saved as m4. It applies in every chat."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_48","type":"function","function":{"name":"save_memory","arguments":"{\"id\":\"m4\",\"line\":\"Loves kites\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_48","name":"save_memory","content":"Memory m4 isn't updated yet: the user is asked first, below your answer. Go on without waiting, and don't say that it is done."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_49","type":"function","function":{"name":"forget_memory","arguments":"{\"id\":\"m4\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_49","name":"forget_memory","content":"Forgot m4."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_50","type":"function","function":{"name":"read_memory","arguments":"{\"id\":\"m4\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_50","name":"read_memory","content":"Read then. What it said isn't kept here: read it again if you need it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_51","type":"function","function":{"name":"read_memory","arguments":"{\"query\":\"kites\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_51","name":"read_memory","content":"3 found then. Search again to see them as they are now."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_52","type":"function","function":{"name":"save_memory","arguments":"{\"line\":\"A secret\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_52","name":"save_memory","content":"Error: it is a secret"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_53","type":"function","function":{"name":"train_loras","arguments":"{\"jobs\":[{\"dataset\":\"/work/out/mira.zip\",\"name\":\"mira\",\"overrides\":{\"train.steps\":500}}],\"overrides\":{\"train.lr\":0.0001}}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_53","name":"train_loras","content":"These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- mira: 500 steps, 12 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_54","type":"function","function":{"name":"train_loras","arguments":"{\"jobs\":[{\"dataset\":\"/work/out/nova.zip\",\"name\":\"nova\",\"overrides\":{},\"keep_optimizer\":true}],\"overrides\":{}}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_54","name":"train_loras","content":"These joined the queue of the pod the user approved:\n- nova: 1000 steps, 20 pictures\nNotes come in this chat when there is news: finish your reply without waiting for them."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_55","type":"function","function":{"name":"training_status","arguments":"{}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_55","name":"training_status","content":"(how it was then; call it again for how it is now)"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_56","type":"function","function":{"name":"stop_training","arguments":"{\"name\":\"mira\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_56","name":"stop_training","content":"It was told to stop."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_57","type":"function","function":{"name":"save_lora","arguments":"{\"name\":\"mira\",\"step\":250,\"as\":\"mira-250\",\"folder\":\"krea\",\"preview\":1}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_57","name":"save_lora","content":"The checkpoint of step 250 is in the folder krea of ComfyUI's LoRAs now, as mira-250."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_58","type":"function","function":{"name":"training_samples","arguments":"{\"name\":\"mira\",\"steps\":[250],\"prompt\":1}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_58","name":"training_samples","content":"1 of its sample pictures were put in that reply. There may be newer ones since."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_66","type":"function","function":{"name":"run","arguments":"{\"language\":\"python\",\"code\":\"last\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_66","name":"run","content":"Exit code 0.\n\nIt wrote: fox.png."}
+["It is a kite. Then I looked closer. And here it is.","First a search.\n\nThen the rest."]
+# its own
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_0","type":"function","function":{"name":"search","arguments":"{\"query\":\"kites\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_0","name":"search","content":"Results for \"kites\" then:\n[1] Birds of Öland: https://example.com/birds\n[2] https://example.com/raw: https://example.com/raw"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_1","type":"function","function":{"name":"search","arguments":"{\"query\":\"nothing\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_1","name":"search","content":"No results for \"nothing\" then."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_2","type":"function","function":{"name":"search","arguments":"{\"query\":\"broken\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_2","name":"search","content":"Error: no answer"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_4","type":"function","function":{"name":"open","arguments":"{\"url\":\"https://example.com/birds\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_4","name":"open","content":"[1] Read \"Birds of Öland\", https://example.com/birds, before the answer stopped. Its text wasn't kept: open it again if you still need something from it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_5","type":"function","function":{"name":"open","arguments":"{\"url\":\"https://example.com/a.pdf\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_5","name":"open","content":"https://example.com/a.pdf wasn't read then: open read web pages and plain text alone, and it was application/pdf. open reads text of any kind now."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_6","type":"function","function":{"name":"search","arguments":"{\"query\":\"kites\",\"engine\":\"bing\",\"page\":2}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_6","name":"search","content":"Results for \"kites\" then:\n[2] https://example.com/raw: https://example.com/raw"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_7","type":"function","function":{"name":"search","arguments":"{\"query\":\"halted\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_7","name":"search","content":"The user stopped it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_8","type":"function","function":{"name":"open","arguments":"{\"url\":\"https://example.com/raw\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_8","name":"open","content":"[2] Read https://example.com/raw before the answer stopped. Its text wasn't kept: open it again if you still need something from it. Its links, files first:\n[Data](https://example.com/d.csv)\n[Home](https://example.com/)"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_9","type":"function","function":{"name":"open","arguments":"{\"url\":\"https://example.com/d.zip\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_9","name":"open","content":"https://example.com/d.zip was a file, not text to read: application/zip, 4 kB."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_10","type":"function","function":{"name":"open","arguments":"{\"url\":\"https://example.com/e.zip\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_10","name":"open","content":"https://example.com/e.zip was a file, not text to read: application/zip, size unknown."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_11","type":"function","function":{"name":"run","arguments":"{\"language\":\"python\",\"code\":\"print(1)\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_11","name":"run","content":"Exit code 0.\n\nOutput:\n1\n\n\nIt wrote: answer.txt."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_12","type":"function","function":{"name":"run","arguments":"{\"language\":\"bash\",\"code\":\"sleep 99\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_12","name":"run","content":"Stopped: it ran out of time.\n\nErrors:\nslow"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_13","type":"function","function":{"name":"run","arguments":"{\"language\":\"python\",\"code\":\"x\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_13","name":"run","content":"It couldn't run: no Podman"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_14","type":"function","function":{"name":"run","arguments":"{\"language\":\"node\",\"code\":\"1\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_14","name":"run","content":"The user stopped it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_16","type":"function","function":{"name":"run","arguments":"{\"language\":\"bun\",\"code\":\"3\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_16","name":"run","content":"It ended without an exit code."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_17","type":"function","function":{"name":"read_skill_file","arguments":"{\"skill\":\"Charts\",\"file\":\"notes.md\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_17","name":"read_skill_file","content":"Read notes.md of the skill Charts then: read it again to see it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_18","type":"function","function":{"name":"read_skill_file","arguments":"{\"skill\":\"Charts\",\"file\":\"gone.md\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_18","name":"read_skill_file","content":"Error: no such file"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_19","type":"function","function":{"name":"generate_image","arguments":"{\"skill\":\"Portraits\",\"file\":\"portrait.json\",\"slots\":{\"prompt\":\"a fox\",\"seed\":42,\"cfg\":7.5,\"a\":null}}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_19","name":"generate_image","content":"Made 2 pictures with portrait.json, shown to the user in your reply:\n- picture f0f0f0: fox.png (1280×960)\n- picture eeeeee: "}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_20","type":"function","function":{"name":"generate_image","arguments":"{\"skill\":\"Portraits\",\"file\":\"portrait.json\",\"slots\":{}}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_20","name":"generate_image","content":"Error: The workflow failed."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_21","type":"function","function":{"name":"generate_image","arguments":"{\"skill\":\"Portraits\",\"file\":\"portrait.json\",\"slots\":{\"prompt\":\"b\"}}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_21","name":"generate_image","content":"Queued: ComfyUI is making the pictures, and this reply can't see or show them. Finish it now without describing them, and don't pretend they're done. When they are, Nektar adds them to the chat in a message of its own, and you reply to that."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_22","type":"function","function":{"name":"generate_image","arguments":"{\"skill\":\"Portraits\",\"file\":\"portrait.json\",\"slots\":{\"prompt\":\"c\"}}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_22","name":"generate_image","content":"The user stopped it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_23","type":"function","function":{"name":"generate_image","arguments":"{\"skill\":\"Portraits\",\"file\":\"portrait.json\",\"slots\":{\"prompt\":\"d\"}}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_23","name":"generate_image","content":"The user stopped it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_24","type":"function","function":{"name":"clone_repo","arguments":"{\"url\":\"https://github.com/me/tools\",\"ref\":\"v1\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_24","name":"clone_repo","content":"Cloned me/tools at commit abc1234, 4 kB: in /work/in/repos/tools."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_25","type":"function","function":{"name":"clone_repo","arguments":"{\"url\":\"https://github.com/me/empty\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_25","name":"clone_repo","content":"Cloned me/empty, but it is empty: in /work/in/repos/empty."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_26","type":"function","function":{"name":"clone_repo","arguments":"{\"url\":\"https://github.com/me/no\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_26","name":"clone_repo","content":"Error: The repository doesn't exist."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_27","type":"function","function":{"name":"install_packages","arguments":"{\"manifest\":\"app/package.json\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_27","name":"install_packages","content":"Installed 41 packages for app with pnpm (react 19.0.0, vite 8.0.1), 5.0 MB: in /work/in/packages/node."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_28","type":"function","function":{"name":"install_packages","arguments":"{\"packages\":[\"numpy\"],\"language\":\"python\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_28","name":"install_packages","content":"Error: uv couldn't install the packages."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_29","type":"function","function":{"name":"install_packages","arguments":"{\"packages\":[\"numpy\"],\"language\":\"python\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_29","name":"install_packages","content":"Installed 1 package with uv (numpy 3.0), 100 bytes: in /work/in/packages/python."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_30","type":"function","function":{"name":"install_packages","arguments":"{\"manifest\":\"nope.txt\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_30","name":"install_packages","content":"Error: no such file"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_31","type":"function","function":{"name":"download_file","arguments":"{\"url\":\"https://example.com/map\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_31","name":"download_file","content":"Downloaded map.png (image/png, 2 kB) from https://example.com/map.png: in /work/in/map (2).png."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_32","type":"function","function":{"name":"download_file","arguments":"{\"url\":\"https://example.com/old\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_32","name":"download_file","content":"Downloaded old.bin then, but it isn't in /work/in now: download it again to use it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_33","type":"function","function":{"name":"download_file","arguments":"{\"url\":\"https://example.com/big\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_33","name":"download_file","content":"Error: too large"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_34","type":"function","function":{"name":"show_map","arguments":"{\"places\":[\"Kalmar\",\"Nowhere\"]}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_34","name":"show_map","content":"Showed a map then of:\n- Kalmar (city in Kalmar County, Sweden), at 56.6600, 16.3600\nNot found: Nowhere."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_35","type":"function","function":{"name":"show_map","arguments":"{\"places\":[\"Nowhere\"]}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_35","name":"show_map","content":"Error: none of them was found. No map was shown."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_36","type":"function","function":{"name":"view_image","arguments":"{\"path\":\"/work/out/crop.png\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_36","name":"view_image","content":"You looked at it in that answer (3000×2000). Pictures viewed aren't kept in the conversation: view it again to see it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_37","type":"function","function":{"name":"view_image","arguments":"{\"picture\":\"a1b2c3d4\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_37","name":"view_image","content":"You looked at it in that answer (1600×1067). Pictures viewed aren't kept in the conversation: view it again to see it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_38","type":"function","function":{"name":"view_image","arguments":"{\"path\":\"/work/out/no.png\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_38","name":"view_image","content":"Error: no such picture"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_39","type":"function","function":{"name":"search","arguments":"{\"query\":\"castle\",\"kind\":\"images\",\"engine\":\"bing images\",\"page\":2,\"count\":6}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_39","name":"search","content":"Image search \"castle\", page 2: 2 pictures, shown to the user as a grid then. You have their titles, not the pictures.\na1b2c3d4: Kalmar slott (1600×1067), on https://example.com/kalmar; picture https://example.com/k.jpg\nb1b2c3d4: untitled, on https://example.com/2; picture https://example.com/2.jpg"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_40","type":"function","function":{"name":"search","arguments":"{\"query\":\"castle\",\"kind\":\"images\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_40","name":"search","content":"Error: no engine"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_41","type":"function","function":{"name":"find_documents","arguments":"{\"query\":\"pie\",\"document_type\":\"recipe\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_41","name":"find_documents","content":"Found 2 documents then: search again to see them."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_42","type":"function","function":{"name":"find_documents","arguments":"{\"query\":\"pie\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_42","name":"find_documents","content":"Found 1 document then: search again to see it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_43","type":"function","function":{"name":"read_document","arguments":"{\"document_type\":\"recipe\",\"topic\":\"Pie\",\"path\":\"$.steps\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_43","name":"read_document","content":"Read $.steps of the recipe \"Pie\" then: read it again to see it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_44","type":"function","function":{"name":"read_document","arguments":"{\"document_type\":\"recipe\",\"topic\":\"Cake\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_44","name":"read_document","content":"Error: there is none"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_45","type":"function","function":{"name":"propose_document","arguments":"{\"document_type\":\"recipe\",\"topic\":\"Pie\",\"why\":\"Less salt\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_45","name":"propose_document","content":"Proposed a change to the recipe \"Pie\": $.salt and 2 more; files: pie.jpg. It waits for the user's approval: the document stays as it was until they approve it, and they may edit it first or reject it, so don't say it changed. Tell them what you proposed and why. It takes the place of your earlier proposal of it in this chat."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_47","type":"function","function":{"name":"save_memory","arguments":"{\"line\":\"Likes kites\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_47","name":"save_memory","content":"Saved as m4. It applies in every chat."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_48","type":"function","function":{"name":"save_memory","arguments":"{\"id\":\"m4\",\"line\":\"Loves kites\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_48","name":"save_memory","content":"Memory m4 isn't updated yet: the user is asked first, below your answer. Go on without waiting, and don't say that it is done."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_49","type":"function","function":{"name":"forget_memory","arguments":"{\"id\":\"m4\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_49","name":"forget_memory","content":"Forgot m4."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_50","type":"function","function":{"name":"read_memory","arguments":"{\"id\":\"m4\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_50","name":"read_memory","content":"Read then. What it said isn't kept here: read it again if you need it."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_51","type":"function","function":{"name":"read_memory","arguments":"{\"query\":\"kites\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_51","name":"read_memory","content":"3 found then. Search again to see them as they are now."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_52","type":"function","function":{"name":"save_memory","arguments":"{\"line\":\"A secret\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_52","name":"save_memory","content":"Error: it is a secret"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_53","type":"function","function":{"name":"train_loras","arguments":"{\"jobs\":[{\"dataset\":\"/work/out/mira.zip\",\"name\":\"mira\",\"overrides\":{\"train.steps\":500}}],\"overrides\":{\"train.lr\":0.0001}}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_53","name":"train_loras","content":"These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- mira: 500 steps, 12 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_54","type":"function","function":{"name":"train_loras","arguments":"{\"jobs\":[{\"dataset\":\"/work/out/nova.zip\",\"name\":\"nova\",\"overrides\":{},\"keep_optimizer\":true}],\"overrides\":{}}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_54","name":"train_loras","content":"These joined the queue of the pod the user approved:\n- nova: 1000 steps, 20 pictures\nNotes come in this chat when there is news: finish your reply without waiting for them."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_55","type":"function","function":{"name":"training_status","arguments":"{}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_55","name":"training_status","content":"(how it was then; call it again for how it is now)"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_56","type":"function","function":{"name":"stop_training","arguments":"{\"name\":\"mira\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_56","name":"stop_training","content":"It was told to stop."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_57","type":"function","function":{"name":"save_lora","arguments":"{\"name\":\"mira\",\"step\":250,\"as\":\"mira-250\",\"folder\":\"krea\",\"preview\":1}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_57","name":"save_lora","content":"The checkpoint of step 250 is in the folder krea of ComfyUI's LoRAs now, as mira-250."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_58","type":"function","function":{"name":"training_samples","arguments":"{\"name\":\"mira\",\"steps\":[250],\"prompt\":1}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_58","name":"training_samples","content":"1 of its sample pictures were put in that reply. There may be newer ones since."}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_59","type":"function","function":{"name":"training_samples","arguments":"{\"name\":\"mira\",\"steps\":[0,250]}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_59","name":"training_samples","content":"Error: none yet"}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_step_1_66","type":"function","function":{"name":"run","arguments":"{\"language\":\"python\",\"code\":\"last\"}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_66","name":"run","content":"Exit code 0.\n\nIt wrote: fox.png."}
+["It is a kite. Then I looked closer. And here it is.","First a search.\n\nThen the rest."]
+# its own, in rounds
+{"role":"assistant","content":"It is a kite.","tool_calls":[{"id":"call_step_1_0","type":"function","function":{"name":"search","arguments":"{\"query\":\"kites\"}"}},{"id":"call_step_1_1","type":"function","function":{"name":"search","arguments":"{\"query\":\"nothing\"}"}},{"id":"call_step_1_2","type":"function","function":{"name":"search","arguments":"{\"query\":\"broken\"}"}},{"id":"call_step_1_4","type":"function","function":{"name":"open","arguments":"{\"url\":\"https://example.com/birds\"}"}}],"reasoning_content":"First a search."}
+{"role":"tool","tool_call_id":"call_step_1_0","name":"search","content":"Results for \"kites\" then:\n[1] Birds of Öland: https://example.com/birds\n[2] https://example.com/raw: https://example.com/raw"}
+{"role":"tool","tool_call_id":"call_step_1_1","name":"search","content":"No results for \"nothing\" then."}
+{"role":"tool","tool_call_id":"call_step_1_2","name":"search","content":"Error: no answer"}
+{"role":"tool","tool_call_id":"call_step_1_4","name":"open","content":"[1] Read \"Birds of Öland\", https://example.com/birds, before the answer stopped. Its text wasn't kept: open it again if you still need something from it."}
+{"role":"assistant","content":"Then I looked close","tool_calls":[{"id":"call_step_1_5","type":"function","function":{"name":"open","arguments":"{\"url\":\"https://example.com/a.pdf\"}"}},{"id":"call_step_1_6","type":"function","function":{"name":"search","arguments":"{\"query\":\"kites\",\"engine\":\"bing\",\"page\":2}"}},{"id":"call_step_1_7","type":"function","function":{"name":"search","arguments":"{\"query\":\"halted\"}"}},{"id":"call_step_1_8","type":"function","function":{"name":"open","arguments":"{\"url\":\"https://example.com/raw\"}"}},{"id":"call_step_1_9","type":"function","function":{"name":"open","arguments":"{\"url\":\"https://example.com/d.zip\"}"}},{"id":"call_step_1_10","type":"function","function":{"name":"open","arguments":"{\"url\":\"https://example.com/e.zip\"}"}},{"id":"call_step_1_11","type":"function","function":{"name":"run","arguments":"{\"language\":\"python\",\"code\":\"print(1)\"}"}},{"id":"call_step_1_12","type":"function","function":{"name":"run","arguments":"{\"language\":\"bash\",\"code\":\"sleep 99\"}"}},{"id":"call_step_1_13","type":"function","function":{"name":"run","arguments":"{\"language\":\"python\",\"code\":\"x\"}"}},{"id":"call_step_1_14","type":"function","function":{"name":"run","arguments":"{\"language\":\"node\",\"code\":\"1\"}"}},{"id":"call_step_1_16","type":"function","function":{"name":"run","arguments":"{\"language\":\"bun\",\"code\":\"3\"}"}},{"id":"call_step_1_17","type":"function","function":{"name":"read_skill_file","arguments":"{\"skill\":\"Charts\",\"file\":\"notes.md\"}"}},{"id":"call_step_1_18","type":"function","function":{"name":"read_skill_file","arguments":"{\"skill\":\"Charts\",\"file\":\"gone.md\"}"}},{"id":"call_step_1_19","type":"function","function":{"name":"generate_image","arguments":"{\"skill\":\"Portraits\",\"file\":\"portrait.json\",\"slots\":{\"prompt\":\"a fox\",\"seed\":42,\"cfg\":7.5,\"a\":null}}"}},{"id":"call_step_1_20","type":"function","function":{"name":"generate_image","arguments":"{\"skill\":\"Portraits\",\"file\":\"portrait.json\",\"slots\":{}}"}},{"id":"call_step_1_21","type":"function","function":{"name":"generate_image","arguments":"{\"skill\":\"Portraits\",\"file\":\"portrait.json\",\"slots\":{\"prompt\":\"b\"}}"}},{"id":"call_step_1_22","type":"function","function":{"name":"generate_image","arguments":"{\"skill\":\"Portraits\",\"file\":\"portrait.json\",\"slots\":{\"prompt\":\"c\"}}"}},{"id":"call_step_1_23","type":"function","function":{"name":"generate_image","arguments":"{\"skill\":\"Portraits\",\"file\":\"portrait.json\",\"slots\":{\"prompt\":\"d\"}}"}},{"id":"call_step_1_24","type":"function","function":{"name":"clone_repo","arguments":"{\"url\":\"https://github.com/me/tools\",\"ref\":\"v1\"}"}},{"id":"call_step_1_25","type":"function","function":{"name":"clone_repo","arguments":"{\"url\":\"https://github.com/me/empty\"}"}},{"id":"call_step_1_26","type":"function","function":{"name":"clone_repo","arguments":"{\"url\":\"https://github.com/me/no\"}"}},{"id":"call_step_1_27","type":"function","function":{"name":"install_packages","arguments":"{\"manifest\":\"app/package.json\"}"}},{"id":"call_step_1_28","type":"function","function":{"name":"install_packages","arguments":"{\"packages\":[\"numpy\"],\"language\":\"python\"}"}},{"id":"call_step_1_29","type":"function","function":{"name":"install_packages","arguments":"{\"packages\":[\"numpy\"],\"language\":\"python\"}"}},{"id":"call_step_1_30","type":"function","function":{"name":"install_packages","arguments":"{\"manifest\":\"nope.txt\"}"}},{"id":"call_step_1_31","type":"function","function":{"name":"download_file","arguments":"{\"url\":\"https://example.com/map\"}"}},{"id":"call_step_1_32","type":"function","function":{"name":"download_file","arguments":"{\"url\":\"https://example.com/old\"}"}},{"id":"call_step_1_33","type":"function","function":{"name":"download_file","arguments":"{\"url\":\"https://example.com/big\"}"}},{"id":"call_step_1_34","type":"function","function":{"name":"show_map","arguments":"{\"places\":[\"Kalmar\",\"Nowhere\"]}"}},{"id":"call_step_1_35","type":"function","function":{"name":"show_map","arguments":"{\"places\":[\"Nowhere\"]}"}},{"id":"call_step_1_36","type":"function","function":{"name":"view_image","arguments":"{\"path\":\"/work/out/crop.png\"}"}},{"id":"call_step_1_37","type":"function","function":{"name":"view_image","arguments":"{\"picture\":\"a1b2c3d4\"}"}},{"id":"call_step_1_38","type":"function","function":{"name":"view_image","arguments":"{\"path\":\"/work/out/no.png\"}"}},{"id":"call_step_1_39","type":"function","function":{"name":"search","arguments":"{\"query\":\"castle\",\"kind\":\"images\",\"engine\":\"bing images\",\"page\":2,\"count\":6}"}},{"id":"call_step_1_40","type":"function","function":{"name":"search","arguments":"{\"query\":\"castle\",\"kind\":\"images\"}"}},{"id":"call_step_1_41","type":"function","function":{"name":"find_documents","arguments":"{\"query\":\"pie\",\"document_type\":\"recipe\"}"}},{"id":"call_step_1_42","type":"function","function":{"name":"find_documents","arguments":"{\"query\":\"pie\"}"}},{"id":"call_step_1_43","type":"function","function":{"name":"read_document","arguments":"{\"document_type\":\"recipe\",\"topic\":\"Pie\",\"path\":\"$.steps\"}"}},{"id":"call_step_1_44","type":"function","function":{"name":"read_document","arguments":"{\"document_type\":\"recipe\",\"topic\":\"Cake\"}"}},{"id":"call_step_1_45","type":"function","function":{"name":"propose_document","arguments":"{\"document_type\":\"recipe\",\"topic\":\"Pie\",\"why\":\"Less salt\"}"}},{"id":"call_step_1_47","type":"function","function":{"name":"save_memory","arguments":"{\"line\":\"Likes kites\"}"}},{"id":"call_step_1_48","type":"function","function":{"name":"save_memory","arguments":"{\"id\":\"m4\",\"line\":\"Loves kites\"}"}},{"id":"call_step_1_49","type":"function","function":{"name":"forget_memory","arguments":"{\"id\":\"m4\"}"}},{"id":"call_step_1_50","type":"function","function":{"name":"read_memory","arguments":"{\"id\":\"m4\"}"}},{"id":"call_step_1_51","type":"function","function":{"name":"read_memory","arguments":"{\"query\":\"kites\"}"}},{"id":"call_step_1_52","type":"function","function":{"name":"save_memory","arguments":"{\"line\":\"A secret\"}"}},{"id":"call_step_1_53","type":"function","function":{"name":"train_loras","arguments":"{\"jobs\":[{\"dataset\":\"/work/out/mira.zip\",\"name\":\"mira\",\"overrides\":{\"train.steps\":500}}],\"overrides\":{\"train.lr\":0.0001}}"}},{"id":"call_step_1_54","type":"function","function":{"name":"train_loras","arguments":"{\"jobs\":[{\"dataset\":\"/work/out/nova.zip\",\"name\":\"nova\",\"overrides\":{},\"keep_optimizer\":true}],\"overrides\":{}}"}},{"id":"call_step_1_55","type":"function","function":{"name":"training_status","arguments":"{}"}},{"id":"call_step_1_56","type":"function","function":{"name":"stop_training","arguments":"{\"name\":\"mira\"}"}},{"id":"call_step_1_57","type":"function","function":{"name":"save_lora","arguments":"{\"name\":\"mira\",\"step\":250,\"as\":\"mira-250\",\"folder\":\"krea\",\"preview\":1}"}},{"id":"call_step_1_58","type":"function","function":{"name":"training_samples","arguments":"{\"name\":\"mira\",\"steps\":[250],\"prompt\":1}"}},{"id":"call_step_1_59","type":"function","function":{"name":"training_samples","arguments":"{\"name\":\"mira\",\"steps\":[0,250]}"}}]}
+{"role":"tool","tool_call_id":"call_step_1_5","name":"open","content":"https://example.com/a.pdf wasn't read then: open read web pages and plain text alone, and it was application/pdf. open reads text of any kind now."}
+{"role":"tool","tool_call_id":"call_step_1_6","name":"search","content":"Results for \"kites\" then:\n[2] https://example.com/raw: https://example.com/raw"}
+{"role":"tool","tool_call_id":"call_step_1_7","name":"search","content":"The user stopped it."}
+{"role":"tool","tool_call_id":"call_step_1_8","name":"open","content":"[2] Read https://example.com/raw before the answer stopped. Its text wasn't kept: open it again if you still need something from it. Its links, files first:\n[Data](https://example.com/d.csv)\n[Home](https://example.com/)"}
+{"role":"tool","tool_call_id":"call_step_1_9","name":"open","content":"https://example.com/d.zip was a file, not text to read: application/zip, 4 kB."}
+{"role":"tool","tool_call_id":"call_step_1_10","name":"open","content":"https://example.com/e.zip was a file, not text to read: application/zip, size unknown."}
+{"role":"tool","tool_call_id":"call_step_1_11","name":"run","content":"Exit code 0.\n\nOutput:\n1\n\n\nIt wrote: answer.txt."}
+{"role":"tool","tool_call_id":"call_step_1_12","name":"run","content":"Stopped: it ran out of time.\n\nErrors:\nslow"}
+{"role":"tool","tool_call_id":"call_step_1_13","name":"run","content":"It couldn't run: no Podman"}
+{"role":"tool","tool_call_id":"call_step_1_14","name":"run","content":"The user stopped it."}
+{"role":"tool","tool_call_id":"call_step_1_16","name":"run","content":"It ended without an exit code."}
+{"role":"tool","tool_call_id":"call_step_1_17","name":"read_skill_file","content":"Read notes.md of the skill Charts then: read it again to see it."}
+{"role":"tool","tool_call_id":"call_step_1_18","name":"read_skill_file","content":"Error: no such file"}
+{"role":"tool","tool_call_id":"call_step_1_19","name":"generate_image","content":"Made 2 pictures with portrait.json, shown to the user in your reply:\n- picture f0f0f0: fox.png (1280×960)\n- picture eeeeee: "}
+{"role":"tool","tool_call_id":"call_step_1_20","name":"generate_image","content":"Error: The workflow failed."}
+{"role":"tool","tool_call_id":"call_step_1_21","name":"generate_image","content":"Queued: ComfyUI is making the pictures, and this reply can't see or show them. Finish it now without describing them, and don't pretend they're done. When they are, Nektar adds them to the chat in a message of its own, and you reply to that."}
+{"role":"tool","tool_call_id":"call_step_1_22","name":"generate_image","content":"The user stopped it."}
+{"role":"tool","tool_call_id":"call_step_1_23","name":"generate_image","content":"The user stopped it."}
+{"role":"tool","tool_call_id":"call_step_1_24","name":"clone_repo","content":"Cloned me/tools at commit abc1234, 4 kB: in /work/in/repos/tools."}
+{"role":"tool","tool_call_id":"call_step_1_25","name":"clone_repo","content":"Cloned me/empty, but it is empty: in /work/in/repos/empty."}
+{"role":"tool","tool_call_id":"call_step_1_26","name":"clone_repo","content":"Error: The repository doesn't exist."}
+{"role":"tool","tool_call_id":"call_step_1_27","name":"install_packages","content":"Installed 41 packages for app with pnpm (react 19.0.0, vite 8.0.1), 5.0 MB: in /work/in/packages/node."}
+{"role":"tool","tool_call_id":"call_step_1_28","name":"install_packages","content":"Error: uv couldn't install the packages."}
+{"role":"tool","tool_call_id":"call_step_1_29","name":"install_packages","content":"Installed 1 package with uv (numpy 3.0), 100 bytes: in /work/in/packages/python."}
+{"role":"tool","tool_call_id":"call_step_1_30","name":"install_packages","content":"Error: no such file"}
+{"role":"tool","tool_call_id":"call_step_1_31","name":"download_file","content":"Downloaded map.png (image/png, 2 kB) from https://example.com/map.png: in /work/in/map (2).png."}
+{"role":"tool","tool_call_id":"call_step_1_32","name":"download_file","content":"Downloaded old.bin then, but it isn't in /work/in now: download it again to use it."}
+{"role":"tool","tool_call_id":"call_step_1_33","name":"download_file","content":"Error: too large"}
+{"role":"tool","tool_call_id":"call_step_1_34","name":"show_map","content":"Showed a map then of:\n- Kalmar (city in Kalmar County, Sweden), at 56.6600, 16.3600\nNot found: Nowhere."}
+{"role":"tool","tool_call_id":"call_step_1_35","name":"show_map","content":"Error: none of them was found. No map was shown."}
+{"role":"tool","tool_call_id":"call_step_1_36","name":"view_image","content":"You looked at it in that answer (3000×2000). Pictures viewed aren't kept in the conversation: view it again to see it."}
+{"role":"tool","tool_call_id":"call_step_1_37","name":"view_image","content":"You looked at it in that answer (1600×1067). Pictures viewed aren't kept in the conversation: view it again to see it."}
+{"role":"tool","tool_call_id":"call_step_1_38","name":"view_image","content":"Error: no such picture"}
+{"role":"tool","tool_call_id":"call_step_1_39","name":"search","content":"Image search \"castle\", page 2: 2 pictures, shown to the user as a grid then. You have their titles, not the pictures.\na1b2c3d4: Kalmar slott (1600×1067), on https://example.com/kalmar; picture https://example.com/k.jpg\nb1b2c3d4: untitled, on https://example.com/2; picture https://example.com/2.jpg"}
+{"role":"tool","tool_call_id":"call_step_1_40","name":"search","content":"Error: no engine"}
+{"role":"tool","tool_call_id":"call_step_1_41","name":"find_documents","content":"Found 2 documents then: search again to see them."}
+{"role":"tool","tool_call_id":"call_step_1_42","name":"find_documents","content":"Found 1 document then: search again to see it."}
+{"role":"tool","tool_call_id":"call_step_1_43","name":"read_document","content":"Read $.steps of the recipe \"Pie\" then: read it again to see it."}
+{"role":"tool","tool_call_id":"call_step_1_44","name":"read_document","content":"Error: there is none"}
+{"role":"tool","tool_call_id":"call_step_1_45","name":"propose_document","content":"Proposed a change to the recipe \"Pie\": $.salt and 2 more; files: pie.jpg. It waits for the user's approval: the document stays as it was until they approve it, and they may edit it first or reject it, so don't say it changed. Tell them what you proposed and why. It takes the place of your earlier proposal of it in this chat."}
+{"role":"tool","tool_call_id":"call_step_1_47","name":"save_memory","content":"Saved as m4. It applies in every chat."}
+{"role":"tool","tool_call_id":"call_step_1_48","name":"save_memory","content":"Memory m4 isn't updated yet: the user is asked first, below your answer. Go on without waiting, and don't say that it is done."}
+{"role":"tool","tool_call_id":"call_step_1_49","name":"forget_memory","content":"Forgot m4."}
+{"role":"tool","tool_call_id":"call_step_1_50","name":"read_memory","content":"Read then. What it said isn't kept here: read it again if you need it."}
+{"role":"tool","tool_call_id":"call_step_1_51","name":"read_memory","content":"3 found then. Search again to see them as they are now."}
+{"role":"tool","tool_call_id":"call_step_1_52","name":"save_memory","content":"Error: it is a secret"}
+{"role":"tool","tool_call_id":"call_step_1_53","name":"train_loras","content":"These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- mira: 500 steps, 12 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."}
+{"role":"tool","tool_call_id":"call_step_1_54","name":"train_loras","content":"These joined the queue of the pod the user approved:\n- nova: 1000 steps, 20 pictures\nNotes come in this chat when there is news: finish your reply without waiting for them."}
+{"role":"tool","tool_call_id":"call_step_1_55","name":"training_status","content":"(how it was then; call it again for how it is now)"}
+{"role":"tool","tool_call_id":"call_step_1_56","name":"stop_training","content":"It was told to stop."}
+{"role":"tool","tool_call_id":"call_step_1_57","name":"save_lora","content":"The checkpoint of step 250 is in the folder krea of ComfyUI's LoRAs now, as mira-250."}
+{"role":"tool","tool_call_id":"call_step_1_58","name":"training_samples","content":"1 of its sample pictures were put in that reply. There may be newer ones since."}
+{"role":"tool","tool_call_id":"call_step_1_59","name":"training_samples","content":"Error: none yet"}
+{"role":"assistant","content":"r. And here it is.","tool_calls":[{"id":"call_step_1_66","type":"function","function":{"name":"run","arguments":"{\"language\":\"python\",\"code\":\"last\"}"}}],"reasoning_content":"Then the rest."}
+{"role":"tool","tool_call_id":"call_step_1_66","name":"run","content":"Exit code 0.\n\nIt wrote: fox.png."}
+["",""]
+# the pictures it made
+["f0f0f0f0","fox.png"]
+["eeeeeeee",null]
+["d0d0d0d0","map.png"]
+["5a5a5a5a","mira-step-250-prompt-1.jpg"]

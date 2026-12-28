@@ -10,12 +10,13 @@
 
 use serde_json::{Value, json};
 
+use super::finish::Finish;
 use super::progress::{from_note, note_on};
 use super::replay::{Telling, replayed_as, round_ends};
 use super::request::{
     InPaths, RUN_TOOL, Sizes, UsedSkill, field_text, list, skill_exchange, tell_files,
 };
-use super::steps::RoundEnd;
+use super::steps::{RoundEnd, State, Step, steps_of};
 use crate::store::Message;
 
 /// Sent after a text that was cut off, to have it go on.
@@ -31,14 +32,17 @@ const SANDBOX_NEW: &str = "(The answer stopped here and goes on now, in a new sa
 /// paragraph, unless it is the text that goes on.
 pub fn take_up(m: &mut Message) {
     m.body.remove("error");
-    m.body.insert("finish".into(), json!("running"));
+    Finish::Running.set(&mut m.body);
     if let Some(steps) = m.body.get_mut("steps").and_then(Value::as_array_mut) {
         for step in steps {
-            // pictures made in the background have a job that follows them
-            let left = matches!(step["state"].as_str(), Some("run" | "queued" | "running"));
-            if left && step["background"] != true {
-                step["state"] = json!("stopped");
-            }
+            Step::change(step, |step| {
+                // pictures made in the background have a job that follows them
+                let left = step.goes_on() && !step.is_background();
+                if left {
+                    step.set_state(State::Stopped);
+                }
+                left
+            });
         }
     }
 
@@ -50,15 +54,12 @@ pub fn take_up(m: &mut Message) {
     } else {
         list(m, "rounds").to_vec()
     };
-    let steps = list(m, "steps");
+    let steps = steps_of(&m.body);
     // room made in the context comes before a round, and isn't one
-    let after: Vec<&Value> = steps[done..]
-        .iter()
-        .filter(|s| s["kind"] != "compact")
-        .collect();
-    if let Some(step) = after.last() {
+    let mut after = steps[done..].iter().rev();
+    if let Some(step) = after.find(|step| !matches!(step, Step::Compact(_))) {
         // a reply without round ends said its text after its calls, unless it stopped in one
-        let said_before = last.is_some() || step["state"] == "stopped";
+        let said_before = last.is_some() || step.state() == State::Stopped;
         text = if said_before { m.content.len() } else { 0 };
         rounds.push(json!(RoundEnd {
             reasoning: field_text(m, "reasoning").encode_utf16().count(),
@@ -116,7 +117,7 @@ pub(super) fn own_messages(
         last["content"] = json!(format!("{result}\n\n{SANDBOX_NEW}"));
     }
     if let Some((note, _)) = note_on(m, &round_ends(m)) {
-        work.splice(..0, from_note(note));
+        work.splice(..0, from_note(&note));
     }
     if !replayed.answer.trim().is_empty() {
         let mut said = json!({"role": "assistant", "content": replayed.answer.trim_end()});

@@ -7,12 +7,14 @@
 //! being written to end: its turn takes it up between tool calls ([`Store::steer_reply`]).
 
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use super::attachments::valid_hash;
 use super::conversations::{Conversation, Message, Role, attachments_of, branch, valid_message_id};
 use super::{Error, Result, Store, now_ms};
+use crate::turns::TurnSettings;
+use crate::turns::finish::Finish;
 
 /// The fields of a question a queued message keeps beside its text: its pictures, its documents'
 /// text and the originals of what was attached.
@@ -49,8 +51,8 @@ pub struct Queued {
     /// the skill chosen for it
     #[serde(default)]
     pub skill: Option<String>,
-    /// what it is written with (turns' `TurnSettings`), as the page had them when it was queued
-    pub settings: Value,
+    /// what it is written with, as the page had them when it was queued
+    pub settings: TurnSettings,
     /// `images`, `docs` and `files`, as a question has them
     #[serde(flatten)]
     pub body: Map<String, Value>,
@@ -61,8 +63,16 @@ pub struct Queued {
 struct Kept {
     content: String,
     skill: Option<String>,
-    settings: Value,
+    #[serde(deserialize_with = "as_read")]
+    settings: TurnSettings,
     body: Map<String, Value>,
+}
+
+/// Settings kept in a shape that can't be read are none at all, with no model: the queue is still
+/// listed, and the message isn't sent.
+fn as_read<'de, D: Deserializer<'de>>(kept: D) -> std::result::Result<TurnSettings, D::Error> {
+    let kept = Value::deserialize(kept)?;
+    Ok(TurnSettings::deserialize(kept).unwrap_or_default())
 }
 
 /// A queued message, sent: its conversation, the question and the reply as saved, and the branch
@@ -89,8 +99,8 @@ impl Steering {
     /// tools the turn has was settled as it began.
     fn takes(&self, item: &Queued) -> bool {
         item.skill.as_deref().is_none_or(str::is_empty)
-            && item.settings["model"] == self.model.as_str()
-            && item.settings["web"].as_bool().unwrap_or(false) == self.web
+            && item.settings.model == self.model
+            && item.settings.web == self.web
     }
 }
 
@@ -117,7 +127,7 @@ fn queued(row: &Row<'_>) -> rusqlite::Result<(Queued, String)> {
         steer: row.get(8)?,
         content: String::new(),
         skill: None,
-        settings: Value::Null,
+        settings: TurnSettings::default(),
         body: Map::new(),
     };
     Ok((item, row.get(6)?))
@@ -153,9 +163,9 @@ fn end_from(links: &[Link], from: &str) -> String {
 /// when it was steered, which the page that queued the message hadn't heard of yet.
 fn past_steering(db: &Connection, conversation: &str, after: &str) -> Result<String> {
     let steered: bool = db.query_row(
-        "SELECT json_extract(body, '$.finish') IS 'steered' FROM messages
+        "SELECT json_extract(body, '$.finish') IS ?3 FROM messages
          WHERE conversation_id = ?1 AND id = ?2",
-        params![conversation, after],
+        params![conversation, after, Finish::Steered.word()],
         |row| row.get(0),
     )?;
     if !steered {
@@ -613,7 +623,7 @@ mod tests {
             steer: false,
             content: text.into(),
             skill: Some("brief".into()),
-            settings: json!({"model": "m"}),
+            settings: serde_json::from_value(json!({"model": "m"})).unwrap(),
             body: Map::new(),
         }
     }
@@ -1047,8 +1057,8 @@ mod tests {
             waits
         };
         assert!(!other(|q| q.skill = Some("brief".into())));
-        assert!(!other(|q| q.settings = json!({"model": "another"})));
-        assert!(!other(|q| q.settings = json!({"model": "m", "web": true})));
+        assert!(!other(|q| q.settings.model = "another".into()));
+        assert!(!other(|q| q.settings.web = true));
 
         // an edit never steers, whatever it asks
         let mut edit = steers("e1", "r");

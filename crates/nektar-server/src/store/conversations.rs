@@ -8,6 +8,7 @@ use super::attachments::valid_hash;
 use super::skills::skill_files_of;
 use super::{Error, Result, Store, now_ms};
 use crate::reasoning::Effort;
+use crate::turns::steps::{IN_BACKGROUND, Step, steps_of};
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -136,36 +137,13 @@ pub(super) fn attachments_of(body: &Map<String, Value>) -> Result<Vec<&str>> {
         .collect()
 }
 
-/// The pictures a reply's steps keep: those its maps show on their cards (its `map` steps'
-/// places), the thumbnails of the pictures its image searches found (its `imagesearch` steps),
-/// and those the model looked at (its `view` steps), which the message names as long as the
-/// store has them: a chat imported without them shows its steps without pictures.
-pub(super) fn step_pictures_of(body: &Map<String, Value>) -> Vec<&str> {
-    let steps = body.get("steps").and_then(Value::as_array);
-    let kind = |step: &Value, kind: &str| step.get("kind").and_then(Value::as_str) == Some(kind);
-    let maps = steps
-        .into_iter()
-        .flatten()
-        .filter(|step| kind(step, "map"))
-        .filter_map(|step| step.get("places")?.as_array())
-        .flatten()
-        .filter_map(|place| place.get("picture")?.as_str());
-    let views = steps
-        .into_iter()
-        .flatten()
-        .filter(|step| kind(step, "view"))
-        .filter_map(|step| step.get("hash")?.as_str());
-    let found = steps
-        .into_iter()
-        .flatten()
-        .filter(|step| kind(step, "imagesearch"))
-        .filter_map(|step| step.get("pictures")?.as_array())
-        .flatten()
-        .filter_map(|picture| picture.get("thumb")?.as_str());
-    maps.chain(found)
-        .chain(views)
-        .filter(|hash| valid_hash(hash))
-        .collect()
+/// The pictures a reply's steps keep ([`Step::pictures_kept`]), which the message names as long as
+/// the store has them: a chat imported without them shows its steps without pictures.
+pub(super) fn step_pictures_of(body: &Map<String, Value>) -> Vec<String> {
+    let steps = steps_of(body);
+    let kept = steps.iter().flat_map(Step::pictures_kept);
+    let kept = kept.filter(|hash| valid_hash(hash));
+    kept.map(str::to_owned).collect()
 }
 
 /// The branch from the first message to `leaf`, taken out of `messages`. Without a leaf that is
@@ -218,26 +196,12 @@ pub struct Fork {
     pub summary: Option<String>,
 }
 
-/// The steps that bring something in from outside: what a page, a repository or a package says
-/// may be meant for the model.
-const FROM_OUTSIDE: [&str; 6] = [
-    "search",
-    "imagesearch",
-    "open",
-    "clone",
-    "install",
-    "download",
-];
-
 impl Message {
     /// Whether the message, a reply, read something from outside, however that ended.
     pub fn is_from_outside(&self) -> bool {
-        let listed = |field: &str| self.body.get(field).and_then(Value::as_array);
-        listed("sources").is_some_and(|sources| !sources.is_empty())
-            || listed("steps").into_iter().flatten().any(|step| {
-                let kind = step["kind"].as_str().unwrap_or_default();
-                FROM_OUTSIDE.contains(&kind)
-            })
+        let sources = self.body.get("sources").and_then(Value::as_array);
+        sources.is_some_and(|sources| !sources.is_empty())
+            || steps_of(&self.body).iter().any(Step::is_from_outside)
     }
 }
 
@@ -651,10 +615,12 @@ impl Store {
     pub(super) fn fail_background_pictures(db: &Connection) -> Result<()> {
         let mut stmt = db.prepare(
             "SELECT conversation_id, id, body FROM messages
-             WHERE role = 'assistant' AND body LIKE '%\"background\":true%'",
+             WHERE role = 'assistant' AND instr(body, ?1)",
         )?;
         let rows: Vec<(String, String, String)> = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .query_map([IN_BACKGROUND], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?
             .collect::<rusqlite::Result<_>>()?;
         for (conversation, id, body) in rows {
             let mut body: Map<String, Value> = serde_json::from_str(&body)?;
@@ -662,17 +628,13 @@ impl Store {
                 continue;
             };
             let mut changed = false;
-            for step in steps.iter_mut().filter(|s| s["background"] == true) {
-                if matches!(step["state"].as_str(), Some("run" | "queued" | "running")) {
-                    step["state"] = "err".into();
-                    step["err"] = "The server restarted while ComfyUI made this picture.".into();
-                    if let Some(step) = step.as_object_mut() {
-                        for field in ["ahead", "node", "progress"] {
-                            step.remove(field);
-                        }
-                    }
-                    changed = true;
-                }
+            for step in steps {
+                changed |= Step::change(step, |step| match step {
+                    Step::Image(step) => step.fail_in_background(
+                        "The server restarted while ComfyUI made this picture.",
+                    ),
+                    _ => false,
+                });
             }
             if changed {
                 db.execute(
@@ -695,7 +657,8 @@ impl Store {
         body.remove("thinkOpen");
         let mut files = attachments_of(&body)?;
         files.extend(skill_files_of(&body));
-        files.extend(step_pictures_of(&body));
+        let of_steps = step_pictures_of(&body);
+        files.extend(of_steps.iter().map(String::as_str));
         files.sort_unstable();
         files.dedup();
         let count = tx.execute(
@@ -847,9 +810,10 @@ impl Store {
                 params![id, message.id, hash],
             )?;
         }
+        let of_steps = step_pictures_of(&message.body);
         for hash in skill_files_of(&message.body)
             .into_iter()
-            .chain(step_pictures_of(&message.body))
+            .chain(of_steps.iter().map(String::as_str))
         {
             if Self::has_attachment(tx, hash)? {
                 tx.execute(

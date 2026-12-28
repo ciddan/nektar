@@ -17,9 +17,9 @@
 
 use serde_json::{Value, json};
 
-use super::request::{SKILL_TOOL, cut, join_neighbours, list};
+use super::request::{SKILL_TOOL, cut, join_neighbours};
 use super::room::{Measure, guess_sent_messages};
-use super::steps::RoundEnd;
+use super::steps::{RoundEnd, Step, steps_of};
 use crate::reasoning;
 use crate::store::Message;
 
@@ -223,12 +223,14 @@ fn skills_loaded(own: &[Value]) -> Vec<Value> {
 
 /// The latest note on reply `m`, and how many of its rounds, which end at `ends`, it stands in
 /// for: those before the last that had ended when it was written.
-pub(super) fn note_on<'a>(m: &'a Message, ends: &[RoundEnd]) -> Option<(&'a str, usize)> {
-    let (at, note) = list(m, "steps")
-        .iter()
-        .enumerate()
-        .rev()
-        .find_map(|(at, step)| Some((at, step["note"].as_str()?)))?;
+pub(super) fn note_on(m: &Message, ends: &[RoundEnd]) -> Option<(String, usize)> {
+    let steps = steps_of(&m.body).into_iter().enumerate().rev();
+    let (at, note) = steps
+        .filter_map(|(at, step)| match step {
+            Step::Compact(step) => Some((at, step.note?)),
+            _ => None,
+        })
+        .next()?;
     let ended = ends.iter().filter(|end| end.steps <= at).count();
     Some((note, ended.saturating_sub(1)))
 }
@@ -365,8 +367,8 @@ mod tests {
             content: 0,
             steps,
         });
-        assert_eq!(note_on(&m, &ends), Some(("So far.", 1)));
+        assert_eq!(note_on(&m, &ends), Some(("So far.".to_owned(), 1)));
         // written as the reply began, after a message that steered the turn: of none of its own
-        assert_eq!(note_on(&m, &[]), Some(("So far.", 0)));
+        assert_eq!(note_on(&m, &[]), Some(("So far.".to_owned(), 0)));
     }
 }

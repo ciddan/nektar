@@ -74,7 +74,7 @@ pub(super) async fn download_file(
         state: State::Run,
         err: None,
     };
-    let at = reply.add_step(Step::Download(&step));
+    let at = reply.add_step(Step::Download(step.clone()));
 
     // a link refused before any request (not public, a password in it) counts as neither
     let mut asked = fetchable;
@@ -148,7 +148,7 @@ pub(super) async fn download_file(
             answer
         }
     };
-    reply.set_step(at, Step::Download(&step));
+    reply.set_step(at, Step::Download(step.clone()));
     reply.save().await;
     answer
 }
