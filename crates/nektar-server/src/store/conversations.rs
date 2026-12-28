@@ -24,6 +24,9 @@ pub struct Conversation {
     /// its replies are read aloud as they're written; none: as the page last had it, or off
     #[serde(default)]
     pub speak: Option<bool>,
+    /// it is given memories, and may save them; none: as the page last had it, or on
+    #[serde(default)]
+    pub memories: Option<bool>,
     /// the project it is in, if any: kept when it is first saved (a project that isn't there,
     /// deleted meanwhile, is none), and changed only by [`Store::move_conversation`], so a rename
     /// from a page that doesn't send it leaves it
@@ -95,6 +98,7 @@ fn conversation(row: &Row<'_>) -> rusqlite::Result<Conversation> {
             .and_then(Effort::named),
         project_id: row.get(10)?,
         speak: row.get::<_, Option<bool>>(11)?,
+        memories: row.get::<_, Option<bool>>(12)?,
     })
 }
 
@@ -214,6 +218,29 @@ pub struct Fork {
     pub summary: Option<String>,
 }
 
+/// The steps that bring something in from outside: what a page, a repository or a package says
+/// may be meant for the model.
+const FROM_OUTSIDE: [&str; 6] = [
+    "search",
+    "imagesearch",
+    "open",
+    "clone",
+    "install",
+    "download",
+];
+
+impl Message {
+    /// Whether the message, a reply, read something from outside, however that ended.
+    pub fn is_from_outside(&self) -> bool {
+        let listed = |field: &str| self.body.get(field).and_then(Value::as_array);
+        listed("sources").is_some_and(|sources| !sources.is_empty())
+            || listed("steps").into_iter().flatten().any(|step| {
+                let kind = step["kind"].as_str().unwrap_or_default();
+                FROM_OUTSIDE.contains(&kind)
+            })
+    }
+}
+
 impl Store {
     /// The chats in the list, those the search finds with `query`: not those in the bin.
     pub fn conversations(&self, query: Option<&str>) -> Result<Vec<Conversation>> {
@@ -222,7 +249,7 @@ impl Store {
             "SELECT id, title, created, updated, prompt_id, leaf_id,
                  EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = c.id), unread,
                  (SELECT COUNT(*) FROM queued AS q WHERE q.conversation_id = c.id), reasoning,
-                 project_id, speak
+                 project_id, speak, memories
              FROM conversations AS c
              WHERE c.binned IS NULL
                AND (?1 IS NULL OR c.title LIKE ?1 ESCAPE '!'
@@ -250,7 +277,7 @@ impl Store {
                  EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = conversations.id),
                  unread,
                  (SELECT COUNT(*) FROM queued AS q WHERE q.conversation_id = conversations.id),
-                 reasoning, project_id, speak
+                 reasoning, project_id, speak, memories
                  FROM conversations WHERE id = ?1",
                 [id],
                 conversation,
@@ -298,13 +325,16 @@ impl Store {
         Self::not_binned(&db, &entry.id)?;
         db.execute(
             "INSERT INTO conversations
-                 (id, title, created, updated, prompt_id, leaf_id, reasoning, project_id, speak)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?8, (SELECT id FROM projects WHERE id = ?9), ?10)
+                 (id, title, created, updated, prompt_id, leaf_id, reasoning, project_id, speak,
+                  memories)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?8, (SELECT id FROM projects WHERE id = ?9), ?10,
+                     ?11)
              ON CONFLICT(id) DO UPDATE SET title = excluded.title,
                  updated = MAX(conversations.updated, excluded.updated), prompt_id = excluded.prompt_id,
                  leaf_id = CASE WHEN ?7 THEN excluded.leaf_id ELSE conversations.leaf_id END,
                  reasoning = COALESCE(excluded.reasoning, conversations.reasoning),
-                 speak = COALESCE(excluded.speak, conversations.speak)",
+                 speak = COALESCE(excluded.speak, conversations.speak),
+                 memories = COALESCE(excluded.memories, conversations.memories)",
             params![
                 entry.id,
                 entry.title,
@@ -315,7 +345,8 @@ impl Store {
                 set_leaf,
                 entry.reasoning.map(Effort::name),
                 entry.project_id,
-                entry.speak
+                entry.speak,
+                entry.memories
             ],
         )?;
         Ok(())
@@ -340,11 +371,13 @@ impl Store {
             }
             db.execute(
                 "INSERT INTO conversations
-                     (id, title, created, updated, prompt_id, reasoning, project_id, speak)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT id FROM projects WHERE id = ?7), ?8)
+                     (id, title, created, updated, prompt_id, reasoning, project_id, speak,
+                      memories)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT id FROM projects WHERE id = ?7), ?8, ?9)
                  ON CONFLICT(id) DO UPDATE SET prompt_id = excluded.prompt_id,
                      reasoning = COALESCE(excluded.reasoning, conversations.reasoning),
-                     speak = COALESCE(excluded.speak, conversations.speak)",
+                     speak = COALESCE(excluded.speak, conversations.speak),
+                     memories = COALESCE(excluded.memories, conversations.memories)",
                 params![
                     entry.id,
                     entry.title,
@@ -353,7 +386,8 @@ impl Store {
                     entry.prompt_id,
                     entry.reasoning.map(Effort::name),
                     entry.project_id,
-                    entry.speak
+                    entry.speak,
+                    entry.memories
                 ],
             )?;
         }
@@ -382,21 +416,36 @@ impl Store {
         Ok(speak.flatten().unwrap_or(false))
     }
 
-    /// Keeps the conversation's prompt, reasoning level and reading aloud as the page has them
-    /// when a turn starts in it. A page that sends no level, or nothing of reading aloud, leaves
-    /// the one kept.
+    /// Whether something was read from outside in a conversation, though the message that read it
+    /// is gone from it (see [`Message::is_from_outside`] for those that are there).
+    pub fn read_outside(&self, id: &str) -> Result<bool> {
+        Ok(Self::outside_kept(&self.connect()?, id)?)
+    }
+
+    fn outside_kept(db: &Connection, id: &str) -> rusqlite::Result<bool> {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversations WHERE id = ?1 AND outside)",
+            [id],
+            |row| row.get(0),
+        )
+    }
+
+    /// Keeps the conversation's prompt, reasoning level, reading aloud and memories as the page
+    /// has them when a turn starts in it. A page that doesn't send one of these leaves the one
+    /// kept.
     fn set_prompt(&self, entry: &Conversation) -> Result<()> {
         let db = self.connect()?;
         Self::not_binned(&db, &entry.id)?;
         let count = db.execute(
             "UPDATE conversations SET prompt_id = ?1, reasoning = COALESCE(?3, reasoning),
-                 speak = COALESCE(?4, speak)
+                 speak = COALESCE(?4, speak), memories = COALESCE(?5, memories)
              WHERE id = ?2",
             params![
                 entry.prompt_id,
                 entry.id,
                 entry.reasoning.map(Effort::name),
-                entry.speak
+                entry.speak,
+                entry.memories
             ],
         )?;
         if count == 0 {
@@ -831,6 +880,13 @@ impl Store {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::not_binned(&tx, id)?;
+        let deleted = Self::messages(&tx, id)?
+            .into_iter()
+            .find(|m| m.id == message);
+        if deleted.is_some_and(|m| m.is_from_outside()) {
+            // what was said after it may still go by it
+            tx.execute("UPDATE conversations SET outside = 1 WHERE id = ?1", [id])?;
+        }
         let (parent, body): (Option<String>, String) = tx
             .query_row(
                 "SELECT parent_id, body FROM messages WHERE conversation_id = ?1 AND id = ?2",
@@ -896,7 +952,7 @@ impl Store {
                  EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = conversations.id),
                  unread,
                  (SELECT COUNT(*) FROM queued AS q WHERE q.conversation_id = conversations.id),
-                 reasoning, project_id, speak
+                 reasoning, project_id, speak, memories
                  FROM conversations WHERE id = ?1",
                 [id],
                 conversation,
@@ -913,6 +969,8 @@ impl Store {
             .iter()
             .position(|m| m.id == fork.message)
             .ok_or(Error::Missing("The message isn't on the shown branch."))?;
+        let outside = Self::outside_kept(&tx, id)?
+            || (fork.mode == ForkMode::From && path[..at].iter().any(Message::is_from_outside));
         let mut kept = match fork.mode {
             ForkMode::To => path.into_iter().take(at + 1).collect::<Vec<_>>(),
             ForkMode::From => path.into_iter().skip(at).collect(),
@@ -935,6 +993,7 @@ impl Store {
             prompt_id: source.prompt_id,
             reasoning: source.reasoning,
             speak: source.speak,
+            memories: source.memories,
             // beside its original
             project_id: source.project_id,
             leaf: kept.last().map(|m| m.id.clone()),
@@ -944,8 +1003,9 @@ impl Store {
         };
         tx.execute(
             "INSERT INTO conversations
-                 (id, title, created, updated, prompt_id, leaf_id, reasoning, project_id, speak)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 (id, title, created, updated, prompt_id, leaf_id, reasoning, project_id, speak,
+                  memories, outside)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 copy.id,
                 copy.title,
@@ -955,15 +1015,24 @@ impl Store {
                 copy.leaf,
                 copy.reasoning.map(Effort::name),
                 copy.project_id,
-                copy.speak
+                copy.speak,
+                copy.memories,
+                outside
             ],
         )?;
-        for message in &kept {
-            tx.execute(
+        Self::copy_messages(&tx, id, &copy.id, &kept)?;
+        tx.commit()?;
+        Ok((copy, kept))
+    }
+
+    /// Puts the messages `kept` of conversation `from` in conversation `into`, with their files.
+    fn copy_messages(db: &Connection, from: &str, into: &str, kept: &[Message]) -> Result<()> {
+        for message in kept {
+            db.execute(
                 "INSERT INTO messages (conversation_id, id, parent_id, created, role, content, body)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
-                    copy.id,
+                    into,
                     message.id,
                     message.parent,
                     message.created,
@@ -972,15 +1041,14 @@ impl Store {
                     serde_json::to_string(&message.body)?
                 ],
             )?;
-            tx.execute(
+            db.execute(
                 "INSERT INTO message_attachments (conversation_id, message_id, hash)
                  SELECT ?1, message_id, hash FROM message_attachments
                  WHERE conversation_id = ?2 AND message_id = ?3",
-                params![copy.id, id, message.id],
+                params![into, from, message.id],
             )?;
         }
-        tx.commit()?;
-        Ok((copy, kept))
+        Ok(())
     }
 
     /// Deletes a conversation for good, from the bin or the list.
@@ -1001,6 +1069,7 @@ impl Store {
         tx.execute("DELETE FROM conversations WHERE id = ?1", [id])?;
         // its draft's pictures are left for the sweep, as an unsent upload is
         tx.execute("DELETE FROM drafts WHERE conversation_id = ?1", [id])?;
+        Self::drop_chat_memory_changes(tx, id)?;
         Ok(old_images)
     }
 
@@ -1063,6 +1132,7 @@ pub(super) mod tests {
             prompt_id: None,
             reasoning: None,
             speak: None,
+            memories: None,
             project_id: None,
             leaf: None,
             draft: false,

@@ -100,6 +100,22 @@ export interface Settings {
   documentFileMb: number
   /** how many changes to documents the model may propose in one answer */
   documentProposals: number
+  /** the model is given what it kept from earlier chats, and may keep more (docs/memories.md) */
+  memories: boolean
+  /** so are models of the remote API: the memories go to it */
+  memoriesRemote: boolean
+  /** when what the model saves waits for the user */
+  memoryApproval: MemoryApproval
+  /** how many tokens the memories may take at the start of a chat */
+  memoryTokens: number
+  /** how long a memory's line may be, in characters */
+  memoryLineChars: number
+  /** how long a memory's details may be, in characters */
+  memoryDetailsChars: number
+  /** how many memories one answer may save, update and forget */
+  memorySaves: number
+  /** how many times one answer may read or search memories */
+  memoryReads: number
   /** the skills that come with Nektar the user turned off, by id: they can't be deleted */
   skillsOff: string[]
   /** a turn summarizes the older messages first when the context is too full */
@@ -171,6 +187,18 @@ export const DOCUMENT_FILES = { default: 20, least: 1, most: 200 }
 export const DOCUMENT_FILE_MB = { default: 16, least: 1, most: 100 }
 export const DOCUMENT_PROPOSALS = { default: 50, least: 1, most: 500 }
 
+/** when what the model saves waits for the user: once something from outside was read in the
+ * chat, always, or never */
+export type MemoryApproval = 'outside' | 'always' | 'never'
+export const MEMORY_APPROVALS: MemoryApproval[] = ['outside', 'always', 'never']
+/** the bounds of the limits on memories, as the server keeps them (MemoryLimits in
+ * store/memories.rs) */
+export const MEMORY_TOKENS = { default: 1000, least: 100, most: 20_000 }
+export const MEMORY_LINE_CHARS = { default: 200, least: 80, most: 1000 }
+export const MEMORY_DETAILS_CHARS = { default: 4000, least: 500, most: 50_000 }
+export const MEMORY_SAVES = { default: 10, least: 1, most: 100 }
+export const MEMORY_READS = { default: 10, least: 1, most: 100 }
+
 /** the bounds of the days a chat waits in the bin, as the server keeps them (BinDays in
  * store/bin.rs) */
 export const BIN_DAYS = { default: 3, least: 1, most: 30 }
@@ -231,6 +259,14 @@ const DEFAULTS: Settings = {
   documentFiles: DOCUMENT_FILES.default,
   documentFileMb: DOCUMENT_FILE_MB.default,
   documentProposals: DOCUMENT_PROPOSALS.default,
+  memories: true,
+  memoriesRemote: false,
+  memoryApproval: 'outside',
+  memoryTokens: MEMORY_TOKENS.default,
+  memoryLineChars: MEMORY_LINE_CHARS.default,
+  memoryDetailsChars: MEMORY_DETAILS_CHARS.default,
+  memorySaves: MEMORY_SAVES.default,
+  memoryReads: MEMORY_READS.default,
   skillsOff: [],
   autoCompact: true,
   filesRail: false,
@@ -298,6 +334,14 @@ export async function loadSettings() {
     documentFiles: within(stored.documentFiles, DOCUMENT_FILES),
     documentFileMb: within(stored.documentFileMb, DOCUMENT_FILE_MB),
     documentProposals: within(stored.documentProposals, DOCUMENT_PROPOSALS),
+    memories: stored.memories !== false,
+    memoriesRemote: stored.memoriesRemote === true,
+    memoryApproval: MEMORY_APPROVALS.find((a) => a === stored.memoryApproval) ?? 'outside',
+    memoryTokens: within(stored.memoryTokens, MEMORY_TOKENS),
+    memoryLineChars: within(stored.memoryLineChars, MEMORY_LINE_CHARS),
+    memoryDetailsChars: within(stored.memoryDetailsChars, MEMORY_DETAILS_CHARS),
+    memorySaves: within(stored.memorySaves, MEMORY_SAVES),
+    memoryReads: within(stored.memoryReads, MEMORY_READS),
     binDays: within(stored.binDays, BIN_DAYS),
     recentKept: within(stored.recentKept, RECENT_KEPT),
   })

@@ -14,7 +14,16 @@ import type {
   StoredDocument,
 } from './doc-store.svelte'
 import type { Settings } from './settings.svelte'
-import type { BinnedChat, DiskUse, FileFilter, FilesPage } from './server-types'
+import type {
+  BinnedChat,
+  DiskUse,
+  FileFilter,
+  FilesPage,
+  Memory,
+  MemoryChange,
+  MemoryList,
+  MemoryText,
+} from './server-types'
 
 const conversationPath = (id: string) => '/store/conversations/' + encodeURIComponent(id)
 const promptPath = (id: string) => '/store/prompts/' + encodeURIComponent(id)
@@ -23,6 +32,8 @@ const draftPath = (id: string) => '/store/drafts/' + encodeURIComponent(id)
 const skillPath = (id: string) => '/store/skills/' + encodeURIComponent(id)
 const documentPath = (id: string) => '/store/documents/' + encodeURIComponent(id)
 const proposalPath = (id: string) => '/store/proposals/' + encodeURIComponent(id)
+const memoryPath = (id: number) => '/store/memories/' + id
+const memoryChangePath = (id: string) => '/store/memory-changes/' + encodeURIComponent(id)
 const messagePath = (id: string, message: string) =>
   conversationPath(id) + '/messages/' + encodeURIComponent(message)
 /** Where a stored file is, as it is: a picture to enlarge. */
@@ -352,6 +363,43 @@ export const postApproval = (id: string, edited: { document: unknown; files: unk
 /** Rejects a proposal: it, settled. */
 export const postRejection = (id: string) =>
   exchange<Proposal>(proposalPath(id) + '/reject', 'POST', {})
+
+/** The memories in use and removed, what waits for the user, and which don't fit where. */
+export const getMemories = async (): Promise<MemoryList> =>
+  (await request('/store/memories')).json()
+
+export const postMemory = (memory: MemoryText) =>
+  exchange<Memory>('/store/memories', 'POST', memory)
+
+export const putMemory = (id: number, memory: MemoryText) =>
+  exchange<Memory>(memoryPath(id), 'PUT', memory)
+
+/** Puts a memory among those removed. */
+export const removeMemory = (id: number) => write(memoryPath(id), 'DELETE')
+
+export const postMemoryRestore = (id: number) =>
+  exchange<Memory>(memoryPath(id) + '/restore', 'POST', {})
+
+/** Deletes a removed memory for good. */
+export const deleteMemory = (id: number) => write(memoryPath(id) + '/removed', 'DELETE')
+
+/** What the model did to a memory, or asked to do. */
+export const getMemoryChange = async (id: string): Promise<MemoryChange> =>
+  (await request(memoryChangePath(id))).json()
+
+export const postMemoryUndo = (id: string) =>
+  exchange<MemoryChange>(memoryChangePath(id) + '/undo', 'POST', {})
+
+/** Saves what the model asked to, as it is or as the user edited it. */
+export const postMemoryApproval = (id: string, edited: MemoryText | null) =>
+  exchange<MemoryChange>(
+    memoryChangePath(id) + '/approve',
+    'POST',
+    edited ? { memory: edited } : {},
+  )
+
+export const postMemoryDiscard = (id: string) =>
+  exchange<MemoryChange>(memoryChangePath(id) + '/discard', 'POST', {})
 
 export const getSettings = async (): Promise<Partial<Settings>> =>
   (await request('/store/settings')).json()

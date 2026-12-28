@@ -17,6 +17,8 @@
   import KokoroServeCard from '../lib/KokoroServeCard.svelte'
   import { loadKokoroServe } from '../lib/kokoro-serve.svelte'
   import { loadLlamaServe } from '../lib/llama-serve.svelte'
+  import MemoriesCard from '../lib/MemoriesCard.svelte'
+  import { loadMemories } from '../lib/memories.svelte'
   import ModelCard from '../lib/ModelCard.svelte'
   import RemoteApiCard from '../lib/RemoteApiCard.svelte'
   import { loadRemote } from '../lib/remote-api.svelte'
@@ -69,6 +71,7 @@
     void loadSampling()
     void loadWebProviders()
     void loadApps()
+    void loadMemories()
     void loadDiskUse()
     void loadTelemetry()
     void loadSandbox().then(buildIfWanted)
@@ -147,6 +150,8 @@
         <GeneralCard />
       {:else if open.id === 'model'}
         <ModelCard />
+      {:else if open.id === 'memories'}
+        <MemoriesCard />
       {:else if open.id === 'disk-use'}
         <DiskUseCard />
       {:else if open.id === 'web-search'}

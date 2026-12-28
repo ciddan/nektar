@@ -289,6 +289,8 @@ export interface Turn {
 
 export interface PromptParts {
   system: number
+  /** none in a turn kept from before there were memories */
+  memories?: number
   tools: number
   skills: number
   messages: number

@@ -21,6 +21,8 @@ pub(super) struct Naming<'a> {
     pub(super) model: &'a str,
     /// the conversation's system prompt, as the turn sent it: its slots filled in
     pub(super) prompt: &'a str,
+    /// the memories it was given
+    pub(super) memories: &'a str,
     pub(super) question: &'a Message,
     pub(super) reply: &'a Message,
     /// how many messages the exchange has: more than the two when the user steered the reply
@@ -40,6 +42,7 @@ pub(super) async fn name_conversation(
         given,
         model,
         prompt,
+        memories,
         question,
         reply,
         exchange,
@@ -61,7 +64,7 @@ pub(super) async fn name_conversation(
         api_message(reply, false, &InPaths::new(), &Sizes::new()),
         json!({"role": "user", "content": TITLE}),
     ];
-    let system = system_text(prompt, std::slice::from_ref(question), 0);
+    let system = system_text(prompt, memories, std::slice::from_ref(question), 0);
     let body = json!({
         "model": model,
         "messages": with_system_prompt(messages, &system),

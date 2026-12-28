@@ -105,6 +105,9 @@ API client, or a phone on your tailnet.
   Podman container with no network, to read an attachment, calculate, or check code. It can
   clone public repositories and install npm, JSR and PyPI packages, which Nektar fetches for it
   outside the sandbox.
+- **Memories**: the model saves what is worth knowing in later chats, and starts each with what
+  applies there, everywhere or in a project. A save has Undo, and waits for you once the chat has
+  read something from outside. Settings lists them all, to edit and remove.
 - **Skills**: instructions for one kind of task each, which the model loads when a message
   calls for one.
 - **Monitor and Profiling**: what fills the context, the memory and CPU of the runner in use,
@@ -153,6 +156,7 @@ To install the desktop app, build its RPM or AppImage with `pnpm --dir web tauri
 | [A remote API](docs/remote-api.md) | OpenAI, OpenRouter, or a server on another machine |
 | [Skills](docs/skills.md) | how the model chooses and loads them, their files, and pictures with ComfyUI |
 | [Documents](docs/documents.md) | what you keep for the model to read: their versions, files, anchors, export, and the changes the model proposes |
+| [Memories](docs/memories.md) | what the model keeps between chats: where it applies, when you are asked first, and removing it |
 | [Web search](docs/web-search.md) | setting up SearXNG beside Nektar |
 | [Running code in a sandbox](docs/sandbox.md) | the Podman container and its limits |
 | [From a phone, over Tailscale](docs/phone.md) | the server as a service, behind Caddy, under a name of its own |

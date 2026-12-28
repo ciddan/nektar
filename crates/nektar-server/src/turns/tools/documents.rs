@@ -119,7 +119,7 @@ pub(super) fn read_tool(types: &[String], offered: Offered, workflows: bool) -> 
     })
 }
 
-fn args_of(call: &Call) -> Value {
+pub(super) fn args_of(call: &Call) -> Value {
     serde_json::from_str(if call.args.is_empty() {
         "{}"
     } else {
@@ -129,7 +129,7 @@ fn args_of(call: &Call) -> Value {
 }
 
 /// A string argument, trimmed; empty when there is none.
-fn text_arg(args: &Value, key: &str) -> String {
+pub(super) fn text_arg(args: &Value, key: &str) -> String {
     args[key].as_str().unwrap_or_default().trim().to_owned()
 }
 

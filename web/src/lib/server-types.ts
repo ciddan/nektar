@@ -348,6 +348,46 @@ files: Array<string>,
 replaces: boolean, state: StepState, err?: string, };
 
 /**
+ * What the model did with the memories.
+ */
+export type MemoryDid = "add" | "update" | "forget" | "read" | "find";
+
+/**
+ * A memory saved, updated, forgotten or read, or a search of them (turns/tools/memories.rs). The
+ * change itself, and what the user did with it, is in the store: the step names it. What one
+ * read said isn't in the step.
+ */
+export type MemoryStep = { did: MemoryDid, 
+/**
+ * the change's id; none for a read, or one refused
+ */
+change?: string, 
+/**
+ * the memory's number; none for a new one that waits
+ */
+memory?: number, 
+/**
+ * what it says, or would; for one forgotten, what it said
+ */
+line?: string, 
+/**
+ * the project it applies in, by its path; none: everywhere
+ */
+place?: string, 
+/**
+ * the user was asked first
+ */
+waits: boolean, 
+/**
+ * the search's words
+ */
+query?: string, 
+/**
+ * how many the search found
+ */
+found?: number, state: StepState, err?: string, };
+
+/**
  * What a call of the training tools did.
  */
 export type TrainingAction = "train" | "status" | "stop" | "save" | "samples";
@@ -695,7 +735,7 @@ err?: string, };
 /**
  * A step of a reply, as it is kept: one of the kinds below, which `kind` names.
  */
-export type Step = { "kind": "run" } & RunStep | { "kind": "clone" } & CloneStep | { "kind": "install" } & InstallStep | { "kind": "download" } & DownloadStep | { "kind": "read" } & ReadStep | { "kind": "document" } & DocumentStep | { "kind": "proposal" } & ProposalStep | { "kind": "training" } & TrainingStep | { "kind": "image" } & ImageStep | { "kind": "view" } & ViewStep | { "kind": "map" } & MapStep | { "kind": "imagesearch" } & ImageSearchStep | { "kind": "compact" } & CompactStep | { "kind": "unread" } & UnreadStep | WebStep;
+export type Step = { "kind": "run" } & RunStep | { "kind": "clone" } & CloneStep | { "kind": "install" } & InstallStep | { "kind": "download" } & DownloadStep | { "kind": "read" } & ReadStep | { "kind": "document" } & DocumentStep | { "kind": "proposal" } & ProposalStep | { "kind": "memory" } & MemoryStep | { "kind": "training" } & TrainingStep | { "kind": "image" } & ImageStep | { "kind": "view" } & ViewStep | { "kind": "map" } & MapStep | { "kind": "imagesearch" } & ImageSearchStep | { "kind": "compact" } & CompactStep | { "kind": "unread" } & UnreadStep | WebStep;
 
 /**
  * Where one of a reply's rounds of tool calls ended: how much of the reply's reasoning and text
@@ -1740,6 +1780,91 @@ binned: number,
  * the project it goes back to when restored: the one it was in, while that is still there
  */
 projectId: string | null, };
+
+/**
+ * A memory, as the page lists it.
+ */
+export type Memory = { 
+/**
+ * its number, never used again: the model sees it as `m12`
+ */
+id: number, 
+/**
+ * the project it applies in, and those inside it; none: everywhere
+ */
+project_id: string | null, line: string, details: string, 
+/**
+ * the chat it came from, while that is there and not in the bin, and the reply; none for
+ * one the user wrote
+ */
+conversation: string | null, message: string | null, created: number, updated: number, 
+/**
+ * when it was removed; none while it is in use
+ */
+removed: number | null, };
+
+/**
+ * What a memory says, and where it applies: as the user or the model writes it, and as a change
+ * keeps it (memory_changes.rs).
+ */
+export type MemoryText = { line: string, details: string, project_id: string | null, };
+
+/**
+ * What a change does to a memory.
+ */
+export type MemoryAction = "add" | "update" | "forget";
+
+/**
+ * Where a change is.
+ */
+export type MemoryChangeState = "made" | "undone" | "pending" | "approved" | "discarded";
+
+/**
+ * A change of the model's to a memory.
+ */
+export type MemoryChange = { id: string, 
+/**
+ * the memory's number; none for a new one not saved yet
+ */
+memory: number | null, action: MemoryAction, 
+/**
+ * the memory as it was; none for one added, and once that isn't kept any more
+ */
+before: MemoryText | null, 
+/**
+ * as it became, or would; none for one forgotten, and once that isn't kept any more
+ */
+after: MemoryText | null, state: MemoryChangeState, conversation: string, 
+/**
+ * the reply that made it
+ */
+message: string, created: number, 
+/**
+ * when the user undid, approved or discarded it
+ */
+settled: number | null, };
+
+/**
+ * All the page shows of memories.
+ */
+export type MemoryList = { 
+/**
+ * those in use, by number
+ */
+memories: Array<Memory>, 
+/**
+ * those removed, the latest first
+ */
+removed: Array<Memory>, 
+/**
+ * what waits for the user, the oldest first
+ */
+waiting: Array<MemoryChange>, 
+/**
+ * the memories a chat isn't given at its start, as they don't fit in Settings' budget, by
+ * the project it is in; under "" for a chat in none. Only where there are any
+ */
+left_out: { [key in string]: Array<number> }, };
 
 /**
  * What Nektar keeps on disk, by kind, in bytes.

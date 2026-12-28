@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use super::again::{self, Tries};
 use super::answer::{Stop, Stopped, answer_text};
 use super::context::{guess_messages, guess_tokens};
+use super::memories::Remembered;
 use super::request::{
     InPaths, Sizes, api_messages, field_text, sent_again, sent_from, system_text,
     with_system_prompt,
@@ -31,6 +32,8 @@ const SUMMARIZE_AGAIN: &str = " Include what the earlier summary says that still
 pub struct Summarize {
     /// the conversation's system prompt
     pub prompt: String,
+    /// the memories the conversation is given
+    pub memories: Remembered,
     pub model: String,
     /// the model's context, in tokens, where known
     pub size: Option<u64>,
@@ -38,6 +41,13 @@ pub struct Summarize {
     pub pictures: bool,
     /// Settings' Auto-compaction is on
     pub auto: bool,
+}
+
+impl Summarize {
+    /// What the system message begins with whatever was said: the prompt and the memories.
+    pub(super) fn system(&self) -> String {
+        format!("{}{}", self.prompt, self.memories.text)
+    }
 }
 
 /// "Summarize now", or a summary for a fork: the messages of `branch` before `cut` summarized,
@@ -94,7 +104,7 @@ async fn summarized(
     size: u64,
 ) -> Result<String, Stopped> {
     let from = sent_from(&branch[..cut]);
-    let system = system_text(&summarize.prompt, branch, from);
+    let system = system_text(&summarize.prompt, &summarize.memories.text, branch, from);
     let longest = (size as f64 / 10.0).round().min(2000.0);
     // what doesn't fit in the context is left out, oldest first, so the rest can still be read
     let room = size as f64 * 0.9 - longest - guess_tokens(&format!("{system}{SUMMARIZE}")) as f64;

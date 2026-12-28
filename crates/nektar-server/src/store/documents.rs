@@ -214,7 +214,7 @@ fn all_strings(value: &Value, into: &mut Vec<String>) {
 
 /// A search's words as an FTS5 query: each word as it is or the start of one, all of them
 /// (`all`) or any. None for a search without words.
-fn match_query(query: &str, all: bool) -> Option<String> {
+pub(super) fn match_query(query: &str, all: bool) -> Option<String> {
     let words: Vec<String> = query
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())

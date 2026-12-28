@@ -16,6 +16,7 @@
 
   const PARTS: { key: keyof PromptParts; name: string; help: string }[] = [
     { key: 'system', name: 'System prompt', help: 'the system prompt the conversation chose' },
+    { key: 'memories', name: 'Memories', help: 'what was kept from earlier chats, and how to keep more' },
     { key: 'tools', name: 'Tools', help: 'the tools the model is offered, and how to use them' },
     { key: 'skills', name: 'Skills', help: 'the skills loaded in the conversation' },
     { key: 'messages', name: 'Messages', help: 'what was written, and the summary of earlier messages' },
@@ -40,7 +41,7 @@
       name: 'Reply',
       help: 'what the model wrote, its reasoning included',
       tokens: turn.completion_tokens,
-      color: 'var(--cx-7)',
+      color: 'var(--cx-8)',
     })
     return shown
   })
@@ -49,13 +50,13 @@
   function countedParts(profiled: ProfiledTurn): Row[] {
     const parts = profiled.parts!
     const prompt = profiled.prompt_tokens
-    const total = PARTS.reduce((sum, p) => sum + parts[p.key], 0)
+    const total = PARTS.reduce((sum, p) => sum + (parts[p.key] ?? 0), 0)
     // counted apart, the parts can come to a token or two more than counted together
     const scale = total > prompt ? prompt / total : 1
     const shown: Row[] = PARTS.map((p, i) => ({
       name: p.name,
       help: p.help,
-      tokens: Math.round(parts[p.key] * scale),
+      tokens: Math.round((parts[p.key] ?? 0) * scale),
       color: `var(--cx-${i + 1})`,
     }))
     const text = shown.reduce((sum, r) => sum + r.tokens, 0)
@@ -85,11 +86,11 @@
   function guessedParts(profiled: ProfiledTurn): Row[] {
     const prompt = profiled.prompt_tokens
     const parts = profiled.parts
-    const guessed = parts ? PARTS.reduce((sum, p) => sum + parts[p.key], 0) : 0
+    const guessed = parts ? PARTS.reduce((sum, p) => sum + (parts[p.key] ?? 0), 0) : 0
     let left = prompt
     const shown: Row[] = PARTS.map((p, i) => {
       // without the server's guess, it is all messages
-      const share = guessed ? parts![p.key] / guessed : p.key === 'messages' ? 1 : 0
+      const share = guessed ? (parts![p.key] ?? 0) / guessed : p.key === 'messages' ? 1 : 0
       const last = i === PARTS.length - 1
       const tokens = last ? left : Math.min(left, Math.round(prompt * share))
       left -= tokens

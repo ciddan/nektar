@@ -28,6 +28,7 @@ mod events;
 pub(crate) mod going_on;
 pub mod jobs;
 mod last_round;
+pub(crate) mod memories;
 pub mod notes;
 mod progress;
 pub mod queue;
@@ -69,9 +70,12 @@ use answer::Stop;
 use crate::App;
 use crate::json::reply;
 use crate::reasoning::{Effort, chat_level};
-use crate::store::{Conversation, Error, Message, Prompt, Role, Skill, Steering, Store, now_ms};
+use crate::store::{
+    Conversation, Error, MemoryLimits, Message, Prompt, Role, Skill, Steering, Store, now_ms,
+};
 use crate::store_routes::{check_page, failure};
 pub use events::{End, Phase, TurnEvent};
+use memories::Remembered;
 use slots::Slots;
 use steer::SteeredWith;
 
@@ -520,6 +524,8 @@ struct Stored {
     reasoning: Effort,
     /// the conversation's replies are read aloud as they're written
     speak: bool,
+    /// Settings' limits on memories, where the conversation has them on
+    memories: Option<MemoryLimits>,
 }
 
 /// Starts a turn: what it begins with is saved, and the reply (or the summary) is written by a
@@ -573,8 +579,17 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
         }
         None => {
             let (pictures, size) = model_facts(&app, &settings.model).await;
+            let memories = Remembered::of(
+                &app,
+                stored.memories,
+                &settings.model,
+                &conversation_id,
+                &stored.branch,
+            )
+            .await;
             let summarize = summary::Summarize {
                 prompt: filled_prompt(&app, &stored, &settings),
+                memories,
                 model: settings.model.clone(),
                 size,
                 pictures,
@@ -616,8 +631,17 @@ async fn reply_setup(
     settings: TurnSettings,
 ) -> run::Setup {
     let (pictures, size) = model_facts(app, &settings.model).await;
+    let memories = Remembered::of(
+        app,
+        stored.memories,
+        &settings.model,
+        &turn.conversation,
+        &stored.branch,
+    )
+    .await;
     let summarize = summary::Summarize {
         prompt: filled_prompt(app, &stored, &settings),
+        memories,
         model: settings.model.clone(),
         size,
         pictures,
@@ -698,13 +722,15 @@ fn stored_for(
 }
 
 /// What a turn takes of its conversation as the store or the page has it: its prompt, its
-/// reasoning level, and whether its replies are read aloud.
+/// reasoning level, whether its replies are read aloud, and whether it has memories.
 pub(super) struct Chat {
     id: String,
     prompt_id: Option<String>,
     reasoning: Option<Effort>,
     /// none: as the store has it
     speak: Option<bool>,
+    /// none: as the store has it
+    memories: Option<bool>,
 }
 
 impl Chat {
@@ -714,6 +740,7 @@ impl Chat {
             prompt_id: conversation.prompt_id.clone(),
             reasoning: conversation.reasoning,
             speak: conversation.speak,
+            memories: conversation.memories,
         }
     }
 }
@@ -736,6 +763,7 @@ fn stored_from(
         Some(speak) => speak,
         None => store.speaks(&chat.id)?,
     };
+    let memories = memories::limits_for(store, &chat.id, chat.memories)?;
     // Settings' skills turned off: those that come with Nektar, which can't be deleted
     let off: Vec<&str> = settings
         .get("skillsOff")
@@ -790,6 +818,7 @@ fn stored_from(
         image_search,
         reasoning,
         speak,
+        memories,
     })
 }
 
@@ -1069,6 +1098,7 @@ async fn context_use(State(app): State<Arc<App>>, Query(counted): Query<Counted>
         model,
         prompt,
     } = counted;
+    let chat = conversation.clone();
     let stored = app
         .store
         .run(move |store| {
@@ -1080,15 +1110,17 @@ async fn context_use(State(app): State<Arc<App>>, Query(counted): Query<Counted>
                 Err(Error::Missing(_)) => Vec::new(),
                 Err(error) => return Err(error),
             };
-            Ok((branch, prompt_text(store, prompt.as_deref())?))
+            let limits = memories::limits_for(store, &conversation, None)?;
+            Ok((branch, prompt_text(store, prompt.as_deref())?, limits))
         })
         .await;
-    let (branch, prompt) = match stored {
+    let (branch, prompt, limits) = match stored {
         Ok(stored) => stored,
         Err(error) => return failure(error),
     };
     let (pictures, size) = model_facts(&app, &model).await;
-    let mut told = context::Use::of(&branch, &prompt, size, pictures);
+    let given = memories::counted(&app, limits, &model, chat, &branch).await;
+    let mut told = context::Use::of(&branch, &format!("{prompt}{given}"), size, pictures);
     // while a reply is written, what the model has before it now
     if let Some(now) = branch
         .last()

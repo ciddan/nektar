@@ -22,8 +22,8 @@ use super::request::{
 };
 use super::steps::{MapPlace, RoundEnd};
 use super::tools::{
-    FIND_TOOL, PROPOSE_TOOL, READ_TOOL, VIEW_TOOL, earlier_proposal, earlier_training,
-    earlier_view, found_then, place_line, step_pictures,
+    FIND_TOOL, PROPOSE_TOOL, READ_TOOL, VIEW_TOOL, earlier_memory, earlier_proposal,
+    earlier_training, earlier_view, found_then, place_line, step_pictures,
 };
 use crate::store::Message;
 use crate::web::markdown_link;
@@ -301,6 +301,7 @@ fn told(
         "read" => (SKILL_FILE_TOOL, read_file(s)),
         "document" if s["action"] == "find" => (FIND_TOOL, find_documents(s)),
         "document" => (READ_TOOL, read_document(s)),
+        "memory" => earlier_memory(s),
         _ => return None,
     })
 }

@@ -28,6 +28,7 @@ use super::circles::{self, Circles};
 use super::context::{COMPACT_AT, cut_for, tokens_used};
 use super::going_on;
 use super::last_round;
+use super::memories::Remembered;
 use super::progress;
 use super::reply::{Mark, Reply};
 use super::request::{
@@ -44,7 +45,8 @@ use super::suggest::{self, Suggesting};
 use super::summary::{self, Summarize};
 use super::title::{self, Naming};
 use super::tools::{
-    Call, ImageSearching, Picturing, Sandboxed, Settled, Tools, asks_in, settled_notes, told,
+    Call, ImageSearching, Picturing, Sandboxed, Settled, Tools, asks_in, changes_in,
+    memory_settled, settled_notes, told,
 };
 use super::unread::{self, Unread, sent_args};
 use super::{End, Kind, Phase, Turn, TurnEvent, TurnSettings};
@@ -93,6 +95,16 @@ pub fn run(
     write(app, turn, setup).instrument(span)
 }
 
+/// Tells the page that the turn starts, and keeps what a message that steers it is sent with.
+fn starts(turn: &Turn, reply: &Message, settings: &TurnSettings) {
+    let (model, web) = (&settings.model, settings.web);
+    turn.emit(TurnEvent::Start { reply, model, web });
+    let _ = turn.with.set(SteeredWith {
+        model: model.clone(),
+        web,
+    });
+}
+
 async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     let Setup {
         kind,
@@ -105,7 +117,7 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         settings,
         reasoning,
         suggest,
-        summarize,
+        mut summarize,
         sandboxed,
         image_runs,
         web_rounds,
@@ -115,20 +127,19 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     let mut stop = turn.stopping();
     // a reply going on suggests again once it's done
     reply.body.remove("suggestions");
-    let web = settings.web;
-    turn.emit(TurnEvent::Start {
-        reply: &reply,
-        model: &settings.model,
-        web,
-    });
-    let _ = turn.with.set(SteeredWith {
-        model: settings.model.clone(),
-        web,
-    });
+    starts(&turn, &reply, &settings);
     let speech = speak.and_then(|voice| read_aloud(&app, &turn, voice));
     let mut reply = Reply::new(app.clone(), turn.clone(), conversation, reply, speech);
 
-    compact_first(&app, &turn, &mut stop, &mut branch, &summarize, &mut reply).await;
+    compact_first(
+        &app,
+        &turn,
+        &mut stop,
+        &mut branch,
+        &mut summarize,
+        &mut reply,
+    )
+    .await;
 
     // a reply that goes on ends the branch as it was: from here on it is the turn's own
     let going_on = branch.pop_if(|_| kind == Kind::Continue);
@@ -142,6 +153,7 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         settings: &settings,
         reasoning,
         prompt: &summarize.prompt,
+        memories: &summarize.memories,
         pictures: summarize.pictures,
         sandboxed,
         image_runs,
@@ -149,7 +161,7 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         image_search,
     };
     let mut request = first_request(&app, &mut reply, asked).await;
-    let mut room = Room::new(&request, &mut branch, &summarize, settings.max_tokens);
+    let mut room = Room::new(&request, &mut branch, &mut summarize, settings.max_tokens);
 
     reply.phase(Phase::Reading);
     let mut written = Written::starting_now();
@@ -177,6 +189,7 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
             given: &given,
             model: &summarize.model,
             prompt: &summarize.prompt,
+            memories: &summarize.memories.text,
             question: &branch[0],
             reply: &reply.message,
             exchange: 2 + reply.added,
@@ -252,6 +265,7 @@ struct Asked<'a> {
     reasoning: Effort,
     /// the conversation's system prompt
     prompt: &'a str,
+    memories: &'a Remembered,
     /// the model reads pictures
     pictures: bool,
     sandboxed: Option<Sandboxed>,
@@ -295,7 +309,7 @@ impl Request {
 
     /// Sends the branch as it is now, from its message at `from` on.
     pub(super) async fn sent_again_from(&mut self, app: &Arc<App>, room: &Room<'_>, from: usize) {
-        summarized_from(app, self, room.branch, from, &room.summarize.prompt).await;
+        summarized_from(app, self, room.branch, from, room.summarize).await;
     }
 }
 
@@ -307,6 +321,8 @@ struct History<'a> {
     pictures: bool,
     /// the conversation's system prompt
     prompt: &'a str,
+    /// the memories the conversation is given
+    memories: &'a str,
     /// what the tools add to the system message
     tool_system: &'a str,
 }
@@ -319,6 +335,7 @@ async fn sent_history(app: &Arc<App>, history: History<'_>, in_paths: &InPaths) 
         from,
         pictures,
         prompt,
+        memories,
         tool_system,
     } = history;
     let mut shown: Vec<Message> = branch[from..]
@@ -332,11 +349,11 @@ async fn sent_history(app: &Arc<App>, history: History<'_>, in_paths: &InPaths) 
     if !tool_system.is_empty() {
         messages.insert(0, json!({"role": "system", "content": tool_system}));
     }
-    with_system_prompt(messages, &system_text(prompt, branch, from))
+    with_system_prompt(messages, &system_text(prompt, memories, branch, from))
 }
 
-/// Ends each question with a note of the model's proposals and trainings the user approved or
-/// rejected since the question before it (see `tools::settled_notes`).
+/// Ends each question with a note of the model's proposals, trainings and memories the user
+/// approved, rejected or undid since the question before it (see `tools::settled_notes`).
 pub(super) async fn tell_settled(app: &Arc<App>, messages: &mut [Message]) {
     let steps = || {
         let replies = messages.iter().filter(|m| m.role == Role::Assistant);
@@ -350,13 +367,20 @@ pub(super) async fn tell_settled(app: &Arc<App>, messages: &mut [Message]) {
         .filter_map(|s| s["proposal"].as_str().map(str::to_owned))
         .collect();
     let asks = asks_in(steps());
-    if ids.is_empty() && asks.is_empty() {
+    let memories = changes_in(steps());
+    if ids.is_empty() && asks.is_empty() && memories.is_empty() {
         return;
     }
     let read = app.store.run(move |store| {
         let proposals = store.settled_proposals(&ids)?;
         let mut settled: Vec<Settled> = proposals.iter().filter_map(Settled::of).collect();
         settled.extend(store.ask_news(&asks)?.into_iter().map(told));
+        settled.extend(
+            store
+                .settled_memories(&memories)?
+                .into_iter()
+                .filter_map(memory_settled),
+        );
         Ok(settled)
     });
     let settled = match read.await {
@@ -402,6 +426,7 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
         settings,
         reasoning,
         prompt,
+        memories,
         pictures,
         sandboxed,
         image_runs,
@@ -428,6 +453,9 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
     let mut tools = Tools::new(app, web, skills, chosen_now, sandboxed, picturing, &known).await;
     tools.offer_documents(app).await;
     tools.offer_training(app, &branch[end - 1].body);
+    tools
+        .offer_memories(app, memories.limits, &reply.conversation, &known)
+        .await;
 
     let from = sent_from(branch);
     let tool_system = tools.system().join("\n\n");
@@ -436,6 +464,7 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
         from,
         pictures,
         prompt,
+        memories: &memories.text,
         tool_system: &tool_system,
     };
     let in_paths = tools.in_paths();
@@ -478,7 +507,7 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
     }
     Request {
         body,
-        split: system_split(branch, from, &tool_system),
+        split: system_split(&memories.text, branch, from, &tool_system),
         from,
         start,
         tools,
@@ -500,7 +529,7 @@ pub(super) struct Room<'a> {
     /// messages that steered the turn once it had done something, which are among its own in the
     /// request
     pub(super) branch: &'a mut Vec<Message>,
-    summarize: &'a Summarize,
+    summarize: &'a mut Summarize,
     /// how many notes of its progress the turn has had written (progress.rs)
     notes: usize,
     /// what the model was told of how full the context is
@@ -514,7 +543,7 @@ impl<'a> Room<'a> {
     fn new(
         request: &Request,
         branch: &'a mut Vec<Message>,
-        summarize: &'a Summarize,
+        summarize: &'a mut Summarize,
         max_tokens: Option<u64>,
     ) -> Self {
         Room {
@@ -540,7 +569,12 @@ fn first_measure(request: &Request, branch: &[Message], summarize: &Summarize) -
         .map_or(&[][..], Vec::as_slice);
     let total = guess_request(&request.body);
     let history = guess_sent_messages(&sent[..request.start.min(sent.len())]);
-    let counted = tokens_used(branch, branch.len(), &summarize.prompt, summarize.pictures);
+    let counted = tokens_used(
+        branch,
+        branch.len(),
+        &summarize.system(),
+        summarize.pictures,
+    );
     measure.counted(counted + total.saturating_sub(history), total);
     measure
 }
@@ -721,8 +755,9 @@ async fn summarize_earlier(
         Ok(summary) => {
             let conversation = reply.conversation.clone();
             summary::keep_summary(app, &turn, &conversation, &mut branch[cut], &summary).await;
-            let prompt = &room.summarize.prompt;
-            summarized_from(app, request, branch, cut, prompt).await;
+            let memories = &mut room.summarize.memories;
+            memories.renew(app, &conversation, &branch[cut].id).await;
+            summarized_from(app, request, branch, cut, room.summarize).await;
             step.state = State::Ok;
             None
         }
@@ -766,13 +801,15 @@ async fn summarized_from(
     request: &mut Request,
     branch: &[Message],
     from: usize,
-    prompt: &str,
+    summarize: &Summarize,
 ) {
+    let memories = &summarize.memories.text;
     let history = History {
         branch,
         from,
         pictures: request.pictures,
-        prompt,
+        prompt: &summarize.prompt,
+        memories,
         tool_system: &request.tool_system,
     };
     let mut messages = sent_history(app, history, &request.tools.in_paths()).await;
@@ -781,7 +818,7 @@ async fn summarized_from(
         messages.extend_from_slice(&sent[request.start.min(sent.len())..]);
     }
     request.body["messages"] = json!(messages);
-    request.split = system_split(branch, from, &request.tool_system);
+    request.split = system_split(memories, branch, from, &request.tool_system);
     request.start = start;
     request.from = from;
 }
@@ -1399,14 +1436,14 @@ async fn compact_first(
     turn: &Turn,
     stop: &mut Stop,
     branch: &mut [Message],
-    summarize: &summary::Summarize,
+    summarize: &mut summary::Summarize,
     reply: &mut Reply,
 ) {
     let Some(size) = summarize.size.filter(|_| summarize.auto) else {
         return;
     };
     let end = branch.len();
-    let used = tokens_used(branch, end, &summarize.prompt, summarize.pictures) as f64;
+    let used = tokens_used(branch, end, &summarize.system(), summarize.pictures) as f64;
     let cut = (used > COMPACT_AT * size as f64)
         .then(|| cut_for(branch, end, size, false, summarize.pictures))
         .flatten();
@@ -1417,6 +1454,8 @@ async fn compact_first(
         Ok(summary) => {
             let message = &mut branch[cut];
             summary::keep_summary(app, turn, &reply.conversation, message, &summary).await;
+            let memories = &mut summarize.memories;
+            memories.renew(app, &reply.conversation, &message.id).await;
         }
         Err(Stopped::ByUser | Stopped::ToSteer) => {}
         Err(Stopped::Failed(why) | Stopped::Unavailable { why, .. }) => reply.set(

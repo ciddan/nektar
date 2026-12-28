@@ -22,6 +22,8 @@ use tokio::net::TcpStream;
 
 #[path = "server/checkpoint_notes.rs"]
 mod checkpoint_notes;
+#[path = "server/memories.rs"]
+mod memories;
 #[path = "server/runpod_limits.rs"]
 mod runpod_limits;
 #[path = "server/save_lora.rs"]
@@ -30,6 +32,8 @@ mod save_lora;
 mod training_outlook;
 #[path = "server/training_samples.rs"]
 mod training_samples;
+
+use memories::without_memories;
 
 // ------------------------------------------------------------------ setup
 
@@ -11999,6 +12003,7 @@ async fn finished_reply(nektar: &Nektar, conversation: &str, id: &str) -> Value 
 #[tokio::test]
 async fn a_turn_is_saved_as_it_streams_and_its_events_replay() {
     let nektar = nektar().await;
+    without_memories(&nektar).await;
     nektar.flm.set_delay(Duration::from_millis(10));
     let start = turn_request(
         "chat",
@@ -12221,6 +12226,7 @@ async fn all_quiet(nektar: &Nektar) {
 #[tokio::test]
 async fn messages_queued_while_nektar_answers_are_sent_in_turn_each_after_its_reply() {
     let nektar = nektar().await;
+    without_memories(&nektar).await;
     nektar.flm.set_delay(Duration::from_millis(5));
     let turn = start_turn(&nektar, "chat", "q1", "r1").await;
     // two in the branch being answered, and one in another chat between them
@@ -14010,6 +14016,7 @@ const TOLD_OF_CIRCLES: &str = "(From Nektar, not the user: you wrote the same th
 
 /// A turn that asks the stand-in to go in circles, as `ask` says, followed to its end.
 async fn asked_to_circle(nektar: &Nektar, ask: &str, settings: Value) -> (Vec<Value>, Value) {
+    without_memories(nektar).await;
     nektar.flm.set_delay(Duration::from_millis(2));
     let start = turn_request("chat", question("q1", None, ask), "r1", settings);
     let events = whole_turn(nektar, start).await;
@@ -14561,6 +14568,7 @@ fn every_round_fit(nektar: &Nektar, size: u64) {
 #[tokio::test]
 async fn a_long_tool_turn_clears_its_older_results_and_keeps_the_latest_two_rounds() {
     let nektar = nektar().await;
+    without_memories(&nektar).await;
     let size = qwen_context(&nektar).await;
     // about 0.48 of the context as the runner counts, three characters to a token as Nektar
     // guesses: under the 0.7 a turn compacts the conversation at first
@@ -14811,7 +14819,7 @@ async fn with_auto_compaction_off_a_conversation_too_full_to_answer_isn_t_sent()
 #[tokio::test]
 async fn with_auto_compaction_off_a_too_full_context_is_sent_whole() {
     let nektar = nektar().await;
-    let off = json!({"autoCompact": false});
+    let off = json!({"autoCompact": false, "memories": false});
     let saved = call(&nektar, "PUT", "/store/settings", Some(off), &PAGE).await;
     assert_eq!(saved.status, 204, "{}", saved.text());
     let start = long_conversation(&nektar).await;
@@ -14839,6 +14847,7 @@ async fn with_auto_compaction_off_a_too_full_context_is_sent_whole() {
 #[tokio::test]
 async fn a_turn_summarizes_the_older_messages_first_when_the_context_is_too_full() {
     let nektar = nektar().await;
+    without_memories(&nektar).await;
     let start = long_conversation(&nektar).await;
     let events = whole_turn(&nektar, start).await;
     let summary = json!({"type": "summary", "message": "q2", "summary": "Hello there!"});
@@ -15280,6 +15289,7 @@ async fn a_turn_that_fills_the_context_again_and_again_ends_after_six_notes() {
 #[tokio::test]
 async fn a_skill_lists_its_files_when_loaded_and_the_model_reads_its_text_files() {
     let nektar = nektar().await;
+    without_memories(&nektar).await;
     let workflow = br#"{"6": {"class_type": "CLIPTextEncode"}}"#;
     let workflow_hash = upload_file(&nektar, "application/json", workflow).await;
     let picture_hash = upload_file(&nektar, "image/png", b"\x89PNG\r\n\x1a\n\0\0").await;
@@ -15415,6 +15425,7 @@ async fn a_skill_lists_its_files_when_loaded_and_the_model_reads_its_text_files(
 #[tokio::test]
 async fn a_skill_with_no_files_offers_no_file_reading() {
     let nektar = nektar().await;
+    without_memories(&nektar).await;
     let skill = json!({"name": "Haiku", "description": "Poems", "text": "Write in 5-7-5.",
                        "updated": 1});
     call(&nektar, "PUT", "/store/skills/haiku", Some(skill), &PAGE).await;
@@ -16555,6 +16566,7 @@ async fn the_model_lists_only_the_names_of_the_loras_a_slot_takes() {
 async fn the_model_finds_a_lora_of_the_workflow_s_base_model_and_switches_it_on() {
     let (nektar, comfy) =
         nektar_with_workflow_of(lora_workflow(&["FieldHush_SoloLoRA_Kr2v1"])).await;
+    without_memories(&nektar).await;
     comfy.state.lock().unwrap().loras = Some(lora_manager_list());
     let file = json!({"skill": "Portraits", "file": "portrait.json"});
     let with = |more: Value| {
@@ -16996,6 +17008,7 @@ async fn a_skill_that_changed_since_the_model_loaded_it_is_given_again() {
 #[tokio::test]
 async fn the_model_makes_a_picture_with_a_skill_s_workflow() {
     let (nektar, comfy) = nektar_with_workflow().await;
+    without_memories(&nektar).await;
     nektar
         .flm
         .call_tool("use_skill", json!({"name": "Portraits"}));

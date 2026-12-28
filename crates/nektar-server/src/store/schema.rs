@@ -13,7 +13,7 @@ use super::{Result, Store};
 /// first makes version 1 of an empty database. SQLite's `user_version` holds the version a store
 /// is at, and opening it runs the ones it hasn't had, in one transaction. A migration, once
 /// released, is never changed: a new one follows it.
-const MIGRATIONS: [&str; 25] = [
+const MIGRATIONS: [&str; 26] = [
     include_str!("../../migrations/001_initial.sql"),
     include_str!("../../migrations/002_skills.sql"),
     include_str!("../../migrations/003_tree.sql"),
@@ -39,6 +39,7 @@ const MIGRATIONS: [&str; 25] = [
     include_str!("../../migrations/023_training_files.sql"),
     include_str!("../../migrations/024_comfy_loras.sql"),
     include_str!("../../migrations/025_training_first_step.sql"),
+    include_str!("../../migrations/026_memories.sql"),
 ];
 
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;

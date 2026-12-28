@@ -19,7 +19,7 @@
   import { answeringHere, chat, stop, submit } from './chat.svelte'
   import { clickElsewhere } from './click-elsewhere'
   import ComposerPickers from './ComposerPickers.svelte'
-  import { chatLevel, chatSpeaks, chooseReasoning, chooseSpeak, store } from './convs.svelte'
+  import { chatLevel, chatRemembers, chatSpeaks, chooseMemories, chooseReasoning, chooseSpeak, store } from './convs.svelte'
   import { inApp, onDroppedFiles, pastedFiles, pastesFileAddresses } from './desktop'
   import { composer, draftKey, openDraft, saveDraftNow } from './drafts.svelte'
   import { NO_RUNNER, chosen, engine, readsImages, refresh } from './engine.svelte'
@@ -298,6 +298,11 @@
           {#if speechSetUp()}
             <button onclick={toggleSpeak}>
               <Icon name="speaker" size="sm" />Read replies aloud<small>{chatSpeaks() ? 'On' : 'Off'}</small>
+            </button>
+          {/if}
+          {#if settings.memories}
+            <button onclick={() => chooseMemories(!chatRemembers())}>
+              <Icon name="mem" size="sm" />Memories<small>{chatRemembers() ? 'On' : 'Off'}</small>
             </button>
           {/if}
           {#if chosen()?.reasoning?.kind === 'always'}

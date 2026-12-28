@@ -2,6 +2,7 @@ import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
   chooseModel,
+  chooseModelAlone,
   lastReply,
   openConversation,
   png,
@@ -116,7 +117,7 @@ test('a reply written again takes the old one’s place, which is kept as a bran
   app,
   flm,
 }) => {
-  await chooseModel(app, TEXT_MODEL)
+  await chooseModelAlone(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'hello')
   await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
@@ -146,7 +147,7 @@ test('a second turn sends the first as it was said, without its reasoning', asyn
   app,
   flm,
 }) => {
-  await chooseModel(app, TEXT_MODEL)
+  await chooseModelAlone(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'first')
   await expect(lastReply(page).locator('.msg-stats')).toBeVisible()

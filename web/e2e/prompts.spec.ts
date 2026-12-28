@@ -4,6 +4,7 @@ import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
   chooseModel,
+  chooseModelAlone,
   lastReply,
   openConversation,
   savedMessages,
@@ -67,7 +68,7 @@ test('prompts are selected per conversation and their current text is sent and e
   app,
   flm,
 }) => {
-  await chooseModel(app, TEXT_MODEL)
+  await chooseModelAlone(app, TEXT_MODEL)
   await page.goto(app)
   await picker(page).click()
   await page.getByRole('link', { name: 'Manage prompts…' }).click()
@@ -121,7 +122,7 @@ test('prompts are selected per conversation and their current text is sent and e
 })
 
 test('search, duplicate and delete prompts', async ({ page, app, flm }) => {
-  await chooseModel(app, TEXT_MODEL)
+  await chooseModelAlone(app, TEXT_MODEL)
   await page.goto(`${app}/#settings/model`)
   await page.getByRole('link', { name: 'Manage prompts…' }).click()
   await addPrompt(page, 'Plain', 'Keep it brief.')
@@ -148,7 +149,7 @@ test('a saved prompt is loaded with its conversation and shared across pages', a
   app,
   flm,
 }) => {
-  await chooseModel(app, TEXT_MODEL)
+  await chooseModelAlone(app, TEXT_MODEL)
   await storeRequest(app, '/prompts/haiku', 'PUT', {
     name: 'Haiku',
     text: 'Answer in haiku.',

@@ -14,6 +14,7 @@
   import Lightbox from './Lightbox.svelte'
   import MapStep from './MapStep.svelte'
   import Markdown from './Markdown.svelte'
+  import MemoryLine from './memories/MemoryLine.svelte'
   import RunStep from './RunStep.svelte'
   import { samplesText } from './runpod-rental'
   import { storedPreview } from './stored-image'
@@ -298,6 +299,8 @@
       {:else}{proposalSize(step)}{/if}
     </small>
   </div>
+{:else if step.kind === 'memory'}
+  <MemoryLine {step} {live} />
 {:else if step.kind === 'training'}
   <!-- LoRAs asked for: their card, under the answer, is where the user approves them -->
   <div class="wstep is-{step.state}">

@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use ts_rs::{Config, TS};
 
 use crate::flm::Scheduler;
+use crate::memory_routes::MemoryList;
 use crate::routes::{Answering, Health, SystemUse};
 use crate::runner::Runner;
 use crate::serve_settings::{
@@ -24,16 +25,17 @@ use crate::serve_settings::{
     TelemetrySettings,
 };
 use crate::store::{
-    BinnedChat, FileChat, FileCounts, FileFilter, FileKind, FileOrigin, FilesPage, KeptFile,
-    PodState, Role, TrainingFile, TrainingPace, TrainingState,
+    BinnedChat, ChangeState, FileChat, FileCounts, FileFilter, FileKind, FileOrigin, FilesPage,
+    KeptFile, Memory, MemoryAction, MemoryChange, MemoryText, PodState, Role, TrainingFile,
+    TrainingPace, TrainingState,
 };
 use crate::supervisor::ServeState;
 use crate::turns::context::{COMPACT_AT, Use};
 use crate::turns::steps::{
     CloneStep, CompactStep, Compaction, DocumentAction, DocumentStep, DownloadStep, FoundPicture,
-    ImageSearchStep, ImageStep, InstallStep, LoraSaved, MapPlace, MapStep, PageLink, ProposalStep,
-    ReadStep, RoundEnd, RunStep, SamplesGot, State, Step, TrainingAction, TrainingAsked,
-    TrainingStep, UnreadStep, ViewStep, WebKind, WebStep,
+    ImageSearchStep, ImageStep, InstallStep, LoraSaved, MapPlace, MapStep, MemoryDid, MemoryStep,
+    PageLink, ProposalStep, ReadStep, RoundEnd, RunStep, SamplesGot, State, Step, TrainingAction,
+    TrainingAsked, TrainingStep, UnreadStep, ViewStep, WebKind, WebStep,
 };
 use crate::turns::{End, Kind, Phase, TurnEvent};
 use crate::{
@@ -52,6 +54,19 @@ import type { Msg, StoredFile } from './convs.svelte'
 fn declaration<T: TS + ?Sized>(config: &Config) -> String {
     let docs = T::docs().unwrap_or_default();
     format!("{docs}export {}", T::decl(config))
+}
+
+/// The memories' types, as the page lists them.
+fn memories(config: &Config) -> String {
+    let types = [
+        declaration::<Memory>(config),
+        declaration::<MemoryText>(config),
+        declaration::<MemoryAction>(config),
+        declaration::<ChangeState>(config),
+        declaration::<MemoryChange>(config),
+        declaration::<MemoryList>(config),
+    ];
+    types.join("\n\n")
 }
 
 /// The file's text.
@@ -77,6 +92,8 @@ fn declarations() -> String {
         declaration::<DocumentAction>(config),
         declaration::<DocumentStep>(config),
         declaration::<ProposalStep>(config),
+        declaration::<MemoryDid>(config),
+        declaration::<MemoryStep>(config),
         declaration::<TrainingAction>(config),
         declaration::<TrainingAsked>(config),
         declaration::<LoraSaved>(config),
@@ -147,6 +164,7 @@ fn declarations() -> String {
         declaration::<FileCounts>(config),
         declaration::<FilesPage>(config),
         declaration::<BinnedChat>(config),
+        memories(config),
         declaration::<disk_use::Parts>(config),
         declaration::<disk_use::ChatUse>(config),
         declaration::<disk_use::DiskUse>(config),

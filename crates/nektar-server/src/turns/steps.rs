@@ -19,6 +19,7 @@ pub enum Step<'a> {
     Read(&'a ReadStep),
     Document(&'a DocumentStep),
     Proposal(&'a ProposalStep),
+    Memory(&'a MemoryStep),
     Training(&'a TrainingStep),
     Image(&'a ImageStep),
     View(&'a ViewStep),
@@ -465,6 +466,69 @@ pub struct ProposalStep {
     pub state: State,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub err: Option<String>,
+}
+
+/// What the model did with the memories.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum MemoryDid {
+    Add,
+    Update,
+    Forget,
+    /// one's details read
+    Read,
+    /// a search
+    Find,
+}
+
+/// A memory saved, updated, forgotten or read, or a search of them (turns/tools/memories.rs). The
+/// change itself, and what the user did with it, is in the store: the step names it. What one
+/// read said isn't in the step.
+#[derive(Serialize, TS)]
+#[ts(optional_fields)]
+pub struct MemoryStep {
+    pub did: MemoryDid,
+    /// the change's id; none for a read, or one refused
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change: Option<String>,
+    /// the memory's number; none for a new one that waits
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory: Option<i64>,
+    /// what it says, or would; for one forgotten, what it said
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
+    /// the project it applies in, by its path; none: everywhere
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    /// the user was asked first
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub waits: bool,
+    /// the search's words
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// how many the search found
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub found: Option<usize>,
+    pub state: State,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub err: Option<String>,
+}
+
+impl MemoryStep {
+    pub fn new(did: MemoryDid) -> Self {
+        MemoryStep {
+            did,
+            change: None,
+            memory: None,
+            line: None,
+            place: None,
+            waits: false,
+            query: None,
+            found: None,
+            state: State::Ok,
+            err: None,
+        }
+    }
 }
 
 /// What a call of the training tools did.

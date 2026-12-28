@@ -116,6 +116,7 @@ pub fn router(app: Arc<App>) -> Router<Arc<App>> {
         .route("/proposals/{id}", get(proposal))
         .route("/proposals/{id}/approve", post(approve_proposal))
         .route("/proposals/{id}/reject", post(reject_proposal))
+        .merge(crate::memory_routes::router())
         .route("/settings", get(settings).put(save_settings))
         .route("/disk-use", get(disk_use))
         .layer(middleware::from_fn_with_state(

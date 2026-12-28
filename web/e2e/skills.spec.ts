@@ -7,6 +7,7 @@ import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
   chooseModel,
+  chooseModelAlone,
   lastReply,
   openConversation,
   savedMessages,
@@ -183,7 +184,7 @@ test('a skill loaded before a summary goes on in the system prompt', async ({ pa
 })
 
 test('without skills, the model is offered no tools', async ({ page, app, flm }) => {
-  await chooseModel(app, TEXT_MODEL)
+  await chooseModelAlone(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'hello')
   await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
@@ -452,7 +453,7 @@ test("a skill that comes with Nektar is read-only, turned off in the library, an
   appWithBuiltinSkills: app,
   flm,
 }) => {
-  await chooseModel(app, TEXT_MODEL)
+  await chooseModelAlone(app, TEXT_MODEL)
   await page.goto(app + '#skills')
   const list = page.getByRole('region', { name: 'Skills' })
   const row = list.locator('.library-row', { hasText: 'Skill authoring' })

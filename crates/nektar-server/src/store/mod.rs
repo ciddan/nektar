@@ -6,7 +6,8 @@
 //! one from all of them), drafts.rs, queue.rs (messages waiting to be sent), skills.rs, and
 //! skill_export.rs and skill_import.rs (a skill as a zip file, and back), documents.rs (the
 //! documents the user keeps for the model to read), document_export.rs (a type's documents
-//! as a zip file, and back), bin.rs (deleted chats, until they go for good), aliases.rs
+//! as a zip file, and back), memories.rs, memory_changes.rs and memory_snapshots.rs (what the
+//! model keeps between chats, what it did to that, and what each chat was given), bin.rs (deleted chats, until they go for good), aliases.rs
 //! (the shortcuts typed after / in the message box), apps.rs (other apps, their keys, and
 //! the skills offered to them), rentals.rs (GPUs rented to train on, and their pods),
 //! trainings.rs (what is trained on them, in turn) and disk.rs (what each chat keeps, for Settings' "Disk use").
@@ -23,6 +24,9 @@ mod document_export;
 mod documents;
 mod drafts;
 mod files;
+mod memories;
+mod memory_changes;
+mod memory_snapshots;
 mod projects;
 mod proposals;
 mod queue;
@@ -63,6 +67,8 @@ pub use self::files::FileQuery;
 /// for the page's types (page_types.rs)
 #[cfg(test)]
 pub use self::files::{FileChat, FileCounts, FileFilter, FileOrigin, FilesPage, KeptFile};
+pub use self::memories::{Memory, MemoryApproval, MemoryLimits, MemoryPlace, MemoryText};
+pub use self::memory_changes::{ChangeState, MemoryAction, MemoryChange, NewMemoryChange};
 pub use self::proposals::{NewProposal, Proposal, changed_paths};
 pub use self::queue::{Queued, Steered, Steering};
 pub use self::rentals::{Approved, NewRental, POD_PREFIX, Pod, PodState, Rental};
@@ -294,7 +300,14 @@ impl Store {
     }
 
     pub fn save_settings(&self, settings: Map<String, Value>) -> Result<()> {
-        self.connect()?.execute(
+        let tokens = |settings| MemoryLimits::from_settings(settings).tokens;
+        let regiven = tokens(&settings) != tokens(&self.settings()?);
+        let db = self.connect()?;
+        if regiven {
+            // how many of the memories a chat is given
+            Self::drop_memory_snapshots(&db)?;
+        }
+        db.execute(
             "INSERT INTO settings (key, value) VALUES ('page', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             [serde_json::to_string(&settings)?],

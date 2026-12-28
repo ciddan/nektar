@@ -21,6 +21,11 @@ export async function storeRequest(base: string, path: string, method = 'GET', b
 export const chooseModel = (base: string, model: string) =>
   storeRequest(base, '/settings', 'PUT', { model })
 
+/** The same, with the memories off, for a test of exactly what a request holds: a chat is given
+ * them, and their tools, by default. */
+export const chooseModelAlone = (base: string, model: string) =>
+  storeRequest(base, '/settings', 'PUT', { model, memories: false })
+
 export async function seedConversations(
   base: string,
   conversations: {

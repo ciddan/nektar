@@ -4,6 +4,7 @@
 //!
 //! The parts:
 //! - `system`: the system prompt the conversation chose;
+//! - `memories`: those the conversation is given;
 //! - `tools`: the tools the model is offered, and the instructions that go with them;
 //! - `skills`: the skills loaded, in the conversation and before its summary, and their files read;
 //! - `messages`: what the user wrote and the model answered, and the summary of earlier ones;
@@ -35,24 +36,27 @@ const DOCUMENT_START: &str = "Attached document \"";
 const DOCUMENTS_END: &str = "\n\n---\n\n";
 
 /// The parts, in the order the page shows them.
-const PARTS: [&str; 6] = ["system", "tools", "skills", "messages", "files", "results"];
+const PARTS: [&str; 7] = [
+    "system", "memories", "tools", "skills", "messages", "files", "results",
+];
 const SYSTEM: usize = 0;
-const TOOLS: usize = 1;
-const SKILLS: usize = 2;
-const MESSAGES: usize = 3;
-const FILES: usize = 4;
-const RESULTS: usize = 5;
+const MEMORIES: usize = 1;
+const TOOLS: usize = 2;
+const SKILLS: usize = 3;
+const MESSAGES: usize = 4;
+const FILES: usize = 5;
+const RESULTS: usize = 6;
 
 /// A request's prompt, sorted into its parts: the texts of each, and the pictures attached.
 #[derive(Default)]
 pub struct Prompt {
-    texts: [Vec<String>; 6],
+    texts: [Vec<String>; 7],
     pictures: u64,
 }
 
 impl Prompt {
     /// The prompt of `request`; `split`: what its system message holds besides the system
-    /// prompt, as `summary`, `skills` and `instructions`, each as its text.
+    /// prompt, as `memories`, `summary`, `skills` and `instructions`, each as its text.
     pub fn of(request: &Map<String, Value>, split: Option<&Value>) -> Self {
         let mut prompt = Prompt::default();
         if let Some(tools) = request.get("tools").filter(|tools| !tools.is_null()) {
@@ -137,6 +141,7 @@ impl Prompt {
     /// A system message: the system prompt, but for what `split` says is something else.
     fn system(&mut self, mut text: String, split: Option<&Value>) {
         for (key, part) in [
+            ("memories", MEMORIES),
             ("summary", MESSAGES),
             ("skills", SKILLS),
             ("instructions", TOOLS),
@@ -377,7 +382,7 @@ mod tests {
         ]}));
         assert_eq!(
             got,
-            json!({"system": 10, "tools": 0, "skills": 0, "messages": 10, "files": 0, "results": 0})
+            json!({"system": 10, "memories": 0, "tools": 0, "skills": 0, "messages": 10, "files": 0, "results": 0})
         );
     }
 }

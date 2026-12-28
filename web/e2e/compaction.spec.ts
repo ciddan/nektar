@@ -5,6 +5,7 @@ import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
   chooseModel,
+  chooseModelAlone,
   lastReply,
   openConversation,
   savedMessages,
@@ -109,7 +110,7 @@ test('the context meter summarizes all but the last exchange when clicked', asyn
 })
 
 test('a reply that was cut off goes on with Continue', async ({ page, app, flm }) => {
-  await chooseModel(app, TEXT_MODEL)
+  await chooseModelAlone(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'a long one, please')
   await expect(lastReply(page).locator('.trunc')).toHaveText('Cut off')

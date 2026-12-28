@@ -56,7 +56,8 @@ pub async fn forget(app: &Arc<App>, chats: Vec<String>) {
     .await;
 }
 
-/// Deletes for good the chats that have been in the bin longer than Settings' days.
+/// Deletes for good the chats that have been in the bin longer than Settings' days, and the
+/// memories removed as long ago.
 pub async fn sweep(app: &Arc<App>) {
     let now = app.clock.now_ms();
     let busy = app.clone();
@@ -65,6 +66,7 @@ pub async fn sweep(app: &Arc<App>) {
         .run(move |store| {
             let days = BinDays::from_settings(&store.settings()?);
             let before = now.saturating_sub(BinDays::millis(days));
+            store.purge_memories(before)?;
             store.purge_bin(before, |chat| busy.turns.running_in(chat))
         })
         .await;

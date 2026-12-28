@@ -43,7 +43,7 @@ fn project_name(name: &str) -> Result<&str> {
 const TOO_DEEP: Error = Error::Invalid("Projects go at most three levels deep.");
 
 /// The project and every project inside it, with how far down each is: the project itself 0.
-fn subtree(db: &Connection, id: &str) -> Result<Vec<(String, usize)>> {
+pub(super) fn subtree(db: &Connection, id: &str) -> Result<Vec<(String, usize)>> {
     let mut stmt = db.prepare(
         "WITH RECURSIVE tree(id, depth) AS (
              SELECT id, 0 FROM projects WHERE id = ?1
@@ -61,7 +61,7 @@ fn subtree(db: &Connection, id: &str) -> Result<Vec<(String, usize)>> {
 }
 
 /// The project and those it is inside, nearest first; a missing project is `Error::Missing`.
-fn ancestry(db: &Connection, id: &str) -> Result<Vec<String>> {
+pub(super) fn ancestry(db: &Connection, id: &str) -> Result<Vec<String>> {
     let mut chain = Vec::new();
     let mut next = Some(id.to_owned());
     while let Some(id) = next {
@@ -174,6 +174,9 @@ impl Store {
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![id, name, parent, first_place(&tx)?, now_ms()],
             )?;
+        } else {
+            // the chats in it are given its memories by its name
+            Self::drop_memory_snapshots(&tx)?;
         }
         tx.commit()?;
         Ok(())
@@ -208,6 +211,8 @@ impl Store {
                 "UPDATE projects SET parent_id = ?1, position = ?2 WHERE id = ?3",
                 params![parent, first_place(&tx)?, id],
             )?;
+            // the chats in it are given other memories now
+            Self::drop_memory_snapshots(&tx)?;
         }
         tx.commit()?;
         Ok(())
@@ -259,7 +264,7 @@ impl Store {
         {
             return Err(Error::Missing("Conversation not found."));
         }
-        Ok(())
+        Self::drop_chat_memory_snapshots(&db, id)
     }
 
     /// The conversations in a project and in every project inside it.
@@ -281,8 +286,8 @@ impl Store {
     }
 
     /// Deletes a project and every project inside it, all at once, and puts every conversation
-    /// in any of them in the bin at time `now`, where each remembers the project it was in;
-    /// unless `busy` says a turn is running in one of them (asked with the write lock held, as
+    /// in any of them in the bin at time `now`, where each remembers the project it was in, and
+    /// their memories among those removed; unless `busy` says a turn is running in one of them (asked with the write lock held, as
     /// [`Store::bin_conversation`] does). Answers the conversations binned.
     pub fn delete_project(
         &self,
@@ -305,6 +310,7 @@ impl Store {
         for chat in &chats {
             Self::bin_in(&tx, chat, now)?;
         }
+        Self::remove_project_memories(&tx, id, now)?;
         // the deepest first: none is deleted while another still names it as its parent
         projects.sort_by_key(|(_, depth)| std::cmp::Reverse(*depth));
         for (project, _) in &projects {

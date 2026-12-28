@@ -49,6 +49,7 @@ const isStep = (s: Record<string, unknown>) =>
   (s.kind === 'view' && typeof s.path === 'string') ||
   (s.kind === 'document' && (s.action === 'find' || s.action === 'read')) ||
   (s.kind === 'proposal' && typeof s.document_type === 'string' && typeof s.topic === 'string') ||
+  (s.kind === 'memory' && ['add', 'update', 'forget', 'read', 'find'].includes(String(s.did))) ||
   (s.kind === 'training' &&
     ['train', 'status', 'stop', 'save', 'samples'].includes(String(s.action)) &&
     Array.isArray(s.jobs) &&

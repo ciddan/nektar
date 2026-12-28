@@ -3,7 +3,7 @@ import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
-  chooseModel,
+  chooseModelAlone,
   lastReply,
   png,
   savedConversations,
@@ -65,7 +65,7 @@ async function importFile(page: Page, name: string, body: string) {
 }
 
 test('an exported conversation imports as a new one, and goes on', async ({ page, app, flm }) => {
-  await chooseModel(app, TEXT_MODEL)
+  await chooseModelAlone(app, TEXT_MODEL)
   await page.goto(app)
   await importFile(page, 'imported-haiku.json', JSON.stringify(exported))
 

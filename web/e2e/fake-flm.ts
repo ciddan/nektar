@@ -215,6 +215,9 @@ export class FakeFlm {
   /** changes to documents to propose, in order: a request that offers propose_document and ends
    * with the user's message or a tool's answer gets the next of them */
   proposeCalls: object[] = []
+  /** what to do with the memories, in order, each a tool's name and its arguments: a request that
+   * offers save_memory and ends with the user's message gets the next of them */
+  memoryCalls: [string, object][] = []
   /** LoRAs to train, in order: a request that offers train_loras and ends with the user's message
    * gets the next of these calls */
   trainCalls: object[] = []
@@ -365,6 +368,10 @@ export class FakeFlm {
     const offersPropose = body.tools?.some((t) => t.function.name === 'propose_document')
     if (this.proposeCalls.length && offersPropose && (fromUser || after?.role === 'tool')) {
       return this.callTool(res, body, 'propose_document', this.proposeCalls.shift()!)
+    }
+    const offersMemories = body.tools?.some((t) => t.function.name === 'save_memory')
+    if (this.memoryCalls.length && offersMemories && fromUser) {
+      return this.callTool(res, body, ...this.memoryCalls.shift()!)
     }
     const offersSearch = body.tools?.some((t) => t.function.name === 'search')
     if (this.searchCall && offersSearch && fromUser) {

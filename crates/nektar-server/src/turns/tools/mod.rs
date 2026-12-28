@@ -2,9 +2,9 @@
 //! instructions and files (skills.rs), their ComfyUI workflows (image.rs) and the LoRAs those
 //! may take (loras.rs), code in the sandbox (code.rs), the git repositories it reads (repo.rs),
 //! the packages it imports (install.rs) and the files it downloads (download.rs), the pictures
-//! the model looks at there (view.rs), the maps that show where places are (map.rs), and the
-//! documents the user keeps (documents.rs). [`Tools`] holds which of them an answer has, and
-//! what they have done in it so far.
+//! the model looks at there (view.rs), the maps that show where places are (map.rs), the
+//! documents the user keeps (documents.rs), and the memories the model does (memories.rs).
+//! [`Tools`] holds which of them an answer has, and what they have done in it so far.
 
 mod code;
 mod documents;
@@ -14,6 +14,7 @@ mod image_search;
 mod install;
 mod loras;
 mod map;
+mod memories;
 mod nodes;
 mod pictures;
 mod proposals;
@@ -41,6 +42,8 @@ use self::image_search::Next;
 pub(crate) use self::image_search::{found_then, step_pictures};
 use self::install::INSTALLS;
 pub(crate) use self::map::{MAPS, MOST_PLACES, place_line};
+use self::memories::{FORGET_MEMORY_TOOL, READ_MEMORY_TOOL, Remembering, SAVE_MEMORY_TOOL};
+pub(crate) use self::memories::{changes_in, earlier_memory, settled as memory_settled};
 use self::proposals::{Described, Proposing, Sources};
 pub(crate) use self::proposals::{PROPOSE_TOOL, earlier_proposal};
 pub use self::proposals::{Settled, settled_notes};
@@ -66,7 +69,7 @@ use super::request::{
 use super::{Phase, TurnSettings};
 use crate::App;
 use crate::sandbox;
-use crate::store::{DocumentLimits, Message, Skill};
+use crate::store::{DocumentLimits, MemoryLimits, Message, Skill};
 use crate::turns::request::Picture;
 use crate::turns::steps::FoundPicture;
 use crate::web::SearchEngines;
@@ -180,6 +183,8 @@ pub(super) struct Tools {
     proposing: Option<Proposing>,
     /// what LoRAs may be trained with, when RunPod is set up
     training: Option<Offer>,
+    /// the memories, where the chat has them
+    memories: Option<Remembering>,
 }
 
 impl Tools {
@@ -283,6 +288,7 @@ impl Tools {
             chosen: chosen.map(|s| s.name.trim().to_owned()),
             proposing: None,
             training: None,
+            memories: None,
         }
     }
 
@@ -300,6 +306,20 @@ impl Tools {
             may_stop: training::at_checkpoint(answered),
             comfy: app.comfy_address().is_some(),
         });
+    }
+
+    /// Lets the answer save and read memories, within `limits`: none where the chat has no
+    /// memories. `known` is what was said before it.
+    pub(super) async fn offer_memories(
+        &mut self,
+        app: &Arc<App>,
+        limits: Option<MemoryLimits>,
+        conversation: &str,
+        known: &[Message],
+    ) {
+        if let Some(limits) = limits {
+            self.memories = Remembering::of(app, limits, conversation, known).await;
+        }
     }
 
     /// Lets the answer search and read the user's documents, when there are any, within
@@ -373,6 +393,7 @@ impl Tools {
             (self.documents.is_some() || self.proposing.is_some())
                 .then(|| proposals::writers_system(&self.described, self.chosen.as_deref())),
             self.coding.is_some().then(run_system),
+            self.memories.as_ref().map(Remembering::system),
         ]
         .into_iter()
         .flatten()
@@ -381,7 +402,11 @@ impl Tools {
 
     /// Whether the answer's tools show their work as steps in the reply.
     pub(super) fn has_steps(&self) -> bool {
-        self.web || self.coding.is_some() || self.documents.is_some() || self.proposing.is_some()
+        self.web
+            || self.coding.is_some()
+            || self.documents.is_some()
+            || self.proposing.is_some()
+            || self.memories.is_some()
     }
 
     /// The types of document the answer may propose now; none when it may propose none.
@@ -471,6 +496,7 @@ impl Tools {
             || self.workflows
             || self.documents.is_some()
             || !self.proposable().is_empty()
+            || self.memories.is_some()
     }
 
     /// Which of the tools that hand each other addresses and files the answer has.
@@ -536,6 +562,9 @@ impl Tools {
         if let Some(offer) = &self.training {
             tools.extend(training::tools(offer));
         }
+        if let Some(memories) = &self.memories {
+            tools.extend(memories.tools());
+        }
         tools
     }
 
@@ -565,7 +594,8 @@ impl Tools {
         let documents = self.documents.as_ref().map_or(0, |d| d.limits.reads);
         let proposals = self.proposing.as_ref().map_or(0, |p| p.limits.proposals);
         let trains = self.training.as_ref().map_or(0, |_| TRAINING_ROUNDS);
-        let own = runs + images + nodes + maps + looks + documents + proposals + trains;
+        let memories = self.memories.as_ref().map_or(0, Remembering::rounds);
+        let own = runs + images + nodes + maps + looks + documents + proposals + trains + memories;
         (OWN_ROUNDS + self.web_rounds).max(LEAST_ROUNDS) + own + self.extra_rounds
     }
 
@@ -603,6 +633,14 @@ impl Tools {
             pictures: &self.images.in_chat,
         };
         proposals::propose_document(app, call, reply, proposing, &sources).await
+    }
+
+    /// Saves, reads or forgets a memory.
+    async fn memory_call(&mut self, app: &Arc<App>, call: &Call, reply: &mut Reply) -> String {
+        let Some(remembering) = &mut self.memories else {
+            return format!("There is no tool named {}.", call.name);
+        };
+        memories::memory_call(app, call, reply, remembering).await
     }
 
     /// Answers a call of the model's: what it is given back. A tool that takes its time ends
@@ -648,6 +686,9 @@ impl Tools {
             }
             (PROPOSE_TOOL, _, _) if self.proposing.is_some() => {
                 Ok(self.propose_call(app, call, reply).await)
+            }
+            (SAVE_MEMORY_TOOL | READ_MEMORY_TOOL | FORGET_MEMORY_TOOL, _, _) => {
+                Ok(self.memory_call(app, call, reply).await)
             }
             (NODES_TOOL, _, Some(base)) if nodes => {
                 tokio::select! {
@@ -865,6 +906,9 @@ impl Tools {
         attached: Vec<Attached>,
     ) {
         self.found.extend(found_in(steps_of(ended)));
+        if let Some(memories) = &mut self.memories {
+            memories.steered(ended);
+        }
         for picture in branch_pictures(messages) {
             if !self.images.in_chat.iter().any(|p| p.hash == picture.hash) {
                 self.images.in_chat.push(picture);
@@ -946,7 +990,8 @@ fn found_in<'a>(steps: impl Iterator<Item = &'a Value>) -> Vec<FoundPicture> {
 }
 
 /// Whether a tool is one of web search's that searches or reads pages: any but the skills', the
-/// sandbox's (viewing a picture there too), the pictures' and the map's.
+/// sandbox's (viewing a picture there too), the pictures', the map's, the documents', the
+/// trainings' and the memories'.
 fn searching_tool(name: &str) -> bool {
     ![
         SKILL_TOOL,
@@ -967,6 +1012,9 @@ fn searching_tool(name: &str) -> bool {
         STOP_TOOL,
         SAVE_TOOL,
         SAMPLES_TOOL,
+        SAVE_MEMORY_TOOL,
+        READ_MEMORY_TOOL,
+        FORGET_MEMORY_TOOL,
     ]
     .contains(&name)
 }

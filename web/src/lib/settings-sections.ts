@@ -9,6 +9,7 @@ import { flmServe } from './flm-serve.svelte'
 import { DEFAULT_VOICE, kokoroServe, kokoroText } from './kokoro-serve.svelte'
 import { hasLlamaCard, llamaServe, llamaText } from './llama-serve.svelte'
 import { isRemote } from './mascot/palette'
+import { memories } from './memories.svelte'
 import { levelName } from './reasoning'
 import { remoteApi, remoteText } from './remote-api.svelte'
 import { serveStateText } from './runners'
@@ -65,6 +66,24 @@ function chatModel(): Section {
     health: settings.model ? undefined : 'problem',
     text: settings.model ? modelName(settings.model) : 'No model chosen',
     detail: `Reasoning ${levelName(settings.reasoning, chosen()?.reasoning)} · auto-compaction ${onOff(settings.autoCompact)}`,
+  }
+}
+
+function memoriesSection(): Section {
+  const { list, waiting, loaded, error } = memories
+  let text = `${nf(list.length)} ${list.length === 1 ? 'memory' : 'memories'}`
+  if (!loaded) text = error ? "Couldn't be read" : 'Reading…'
+  let detail = 'What the model keeps between chats'
+  if (!settings.memories) detail = 'Off: no chat is given them'
+  if (waiting.length)
+    detail = `${nf(waiting.length)} ${waiting.length === 1 ? 'waits' : 'wait'} for you`
+  return {
+    id: 'memories',
+    group: 'Chat',
+    title: 'Memories',
+    health: error || waiting.length ? 'problem' : undefined,
+    text,
+    detail,
   }
 }
 
@@ -283,6 +302,7 @@ export function settingsSections(): Section[] {
   return [
     general(),
     chatModel(),
+    memoriesSection(),
     diskUseSection(),
     webSearch(),
     advancedTools(),

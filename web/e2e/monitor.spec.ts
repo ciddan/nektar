@@ -1,6 +1,14 @@
 import { readFile } from 'node:fs/promises'
 import { expect, test } from './fixtures'
-import { TEXT_MODEL, chooseModel, lastReply, png, send, storeRequest } from './helpers'
+import {
+  TEXT_MODEL,
+  chooseModel,
+  chooseModelAlone,
+  lastReply,
+  png,
+  send,
+  storeRequest,
+} from './helpers'
 
 test('the Monitor shows the finished turn', async ({ page, app }) => {
   await chooseModel(app, TEXT_MODEL)
@@ -35,7 +43,7 @@ test('the context card says what filled the context, and auto-compaction can be 
   page,
   app,
 }) => {
-  await chooseModel(app, TEXT_MODEL)
+  await chooseModelAlone(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'hello')
   await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
@@ -74,7 +82,7 @@ test('a llama.cpp turn names its runner and how many drafted tokens it kept', as
   page,
   appWithLlama,
 }) => {
-  await chooseModel(appWithLlama, 'gemma-4-26b-a4b')
+  await chooseModelAlone(appWithLlama, 'gemma-4-26b-a4b')
   await page.goto(appWithLlama)
   await send(page, 'hello')
   await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
@@ -113,7 +121,7 @@ test('a llama.cpp turn tells its pictures from the chat template', async ({
   page,
   appWithLlama,
 }) => {
-  await chooseModel(appWithLlama, 'gemma-4-26b-a4b')
+  await chooseModelAlone(appWithLlama, 'gemma-4-26b-a4b')
   await page.goto(appWithLlama)
   await page.locator("input[type=file][accept='image/*']").setInputFiles({
     name: 'dot.png',

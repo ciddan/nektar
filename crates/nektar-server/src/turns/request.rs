@@ -619,24 +619,24 @@ pub fn with_system_prompt(mut messages: Vec<Value>, system: &str) -> Vec<Value> 
     messages
 }
 
-/// The system prompt a request is sent with: the conversation's own, and the summary of what
-/// came before message `from` of `branch`, with the skills loaded there.
-pub fn system_text(prompt: &str, branch: &[Message], from: usize) -> String {
-    let [prompt, summary, carried] = system_pieces(prompt, branch, from);
-    [prompt, summary, carried]
+/// The system prompt a request is sent with: the conversation's own, the `memories` it is given
+/// (memories.rs), and the summary of what came before message `from` of `branch`, with the skills
+/// loaded there.
+pub fn system_text(prompt: &str, memories: &str, branch: &[Message], from: usize) -> String {
+    let [summary, carried] = summary_pieces(branch, from);
+    [prompt.trim(), memories, &summary, &carried]
         .into_iter()
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n")
 }
 
-/// The pieces of [`system_text`]: the conversation's prompt, the summary, and the skills loaded
-/// before it; empty where there is none.
-fn system_pieces(prompt: &str, branch: &[Message], from: usize) -> [String; 3] {
-    let prompt = prompt.trim().to_owned();
+/// The last pieces of [`system_text`]: the summary, and the skills loaded before it; empty where
+/// there is none.
+fn summary_pieces(branch: &[Message], from: usize) -> [String; 2] {
     let summary = branch.get(from).map_or("", |m| field_text(m, "summary"));
     if summary.is_empty() {
-        return [prompt, String::new(), String::new()];
+        return [String::new(), String::new()];
     }
     let earlier = skills_in(&branch[..from]);
     let carried = if earlier.is_empty() {
@@ -648,15 +648,20 @@ fn system_pieces(prompt: &str, branch: &[Message], from: usize) -> [String; 3] {
             .collect();
         format!("{SKILLS_INTRO}\n\n{}", skills.join("\n\n"))
     };
-    [prompt, format!("{SUMMARY_INTRO}\n\n{summary}"), carried]
+    [format!("{SUMMARY_INTRO}\n\n{summary}"), carried]
 }
 
 /// What a turn's system message holds besides the conversation's prompt, for the Monitor's
-/// breakdown of the context (see [`crate::prompt_parts`]): the summary, the skills carried past
+/// breakdown of the context (see [`crate::prompt_parts`]): the memories, the summary, the skills carried past
 /// it, and the tools' instructions.
-pub fn system_split(branch: &[Message], from: usize, instructions: &str) -> Value {
-    let [_, summary, carried] = system_pieces("", branch, from);
-    json!({"summary": summary, "skills": carried, "instructions": instructions})
+pub fn system_split(memories: &str, branch: &[Message], from: usize, instructions: &str) -> Value {
+    let [summary, carried] = summary_pieces(branch, from);
+    json!({
+        "memories": memories,
+        "summary": summary,
+        "skills": carried,
+        "instructions": instructions,
+    })
 }
 
 /// The skills a model can choose from: those with a name and instructions.
@@ -1435,7 +1440,7 @@ mod tests {
         // a fork's summary, on the first message
         let fork = [message("user", "a", json!({"summary": "before"}))];
         assert_eq!(sent_from(&fork), 0);
-        assert!(system_text("", &fork, 0).ends_with("before"));
+        assert!(system_text("", "", &fork, 0).ends_with("before"));
     }
 
     #[test]
@@ -1447,12 +1452,12 @@ mod tests {
             message("user", "c", json!({"summary": "They wrote haiku."})),
         ];
         assert_eq!(
-            system_text(" Be brief. ", &branch, 2),
+            system_text(" Be brief. ", "", &branch, 2),
             format!(
                 "Be brief.\n\n{SUMMARY_INTRO}\n\nThey wrote haiku.\n\n{SKILLS_INTRO}\n\n## Haiku\n\nWrite in 5-7-5."
             )
         );
-        assert_eq!(system_text(" Be brief. ", &branch, 0), "Be brief.");
+        assert_eq!(system_text(" Be brief. ", "", &branch, 0), "Be brief.");
     }
 
     #[test]
@@ -1465,7 +1470,7 @@ mod tests {
             message("assistant", "b", json!({"skills": skill})),
             message("user", "c", json!({"summary": "They made portraits."})),
         ];
-        let carried = system_text("", &branch, 2);
+        let carried = system_text("", "", &branch, 2);
         assert!(
             carried.ends_with(
                 "## Portraits\n\nUse the workflow.\n\nThis skill carries these files. Read a \

@@ -183,6 +183,8 @@ export interface ConvSummary {
   reasoning?: Reasoning | null
   /** its replies are read aloud as they're written (speech-player.svelte.ts) */
   speak?: boolean | null
+  /** its model is given the memories and may save some; none kept: as Settings has it */
+  memories?: boolean | null
   /** the project it is in (projects.svelte.ts), if any */
   projectId?: string | null
   /** in the server's list: whether it has a draft (drafts.svelte.ts) */
@@ -275,6 +277,7 @@ export const summaryOf = ({
   promptId,
   reasoning,
   speak,
+  memories,
   projectId,
 }: Conv): ConvSummary => ({
   id,
@@ -284,6 +287,7 @@ export const summaryOf = ({
   promptId,
   reasoning: reasoning ?? null,
   speak: speak ?? false,
+  memories: memories ?? null,
   projectId: projectId ?? null,
 })
 
@@ -443,6 +447,19 @@ export function chooseSpeak(on: boolean) {
   const conv = store.cur
   if (!conv) return
   conv.speak = on
+  // a new conversation is saved with its first turn
+  if (conv.messages.length && !store.loading) saveSummary(conv)
+}
+
+/** Whether the open chat's model is given the memories, and may save some. Settings can turn them
+ * off for every chat. */
+export const chatRemembers = (): boolean => settings.memories && (store.cur?.memories ?? true)
+
+/** Turns the memories on or off for the open chat. */
+export function chooseMemories(on: boolean) {
+  const conv = store.cur
+  if (!conv) return
+  conv.memories = on
   // a new conversation is saved with its first turn
   if (conv.messages.length && !store.loading) saveSummary(conv)
 }
@@ -746,6 +763,7 @@ export function forkConversation(conv: Conv, m: Msg, mode: 'to' | 'from', summar
     promptId: conv.promptId,
     reasoning: conv.reasoning ?? null,
     speak: conv.speak ?? false,
+    memories: conv.memories ?? null,
     // beside its original, as the server puts it
     projectId: conv.projectId ?? null,
     messages: kept,

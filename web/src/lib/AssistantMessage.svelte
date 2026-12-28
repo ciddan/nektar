@@ -18,6 +18,7 @@
   import { reasoningSaid } from './reasoning'
   import ImageSearchStep from './ImageSearchStep.svelte'
   import MapStep from './MapStep.svelte'
+  import MemoryCards from './memories/MemoryCards.svelte'
   import ProposalCards from './documents/ProposalCards.svelte'
   import TrainingCard from './TrainingCard.svelte'
   import ReplySuggestions from './ReplySuggestions.svelte'
@@ -113,6 +114,12 @@
       step.kind === 'proposal' && step.state === 'ok' && step.proposal ? [step.proposal] : [],
     ),
   )
+  /** what it asked to remember or forget, for the user to settle under the answer */
+  const remembering = $derived(
+    (msg.steps ?? []).flatMap((step) =>
+      step.kind === 'memory' && step.state === 'ok' && step.waits && step.change ? [step.change] : [],
+    ),
+  )
 </script>
 
 <div class="msg-asst" id="msg-{msg.id}" class:live={streaming}>
@@ -183,6 +190,9 @@
 
   {#if proposed.length}
     <ProposalCards ids={proposed} />
+  {/if}
+  {#if remembering.length}
+    <MemoryCards ids={remembering} />
   {/if}
   {#each trainings as step (step.ask ?? '')}<TrainingCard {step} />{/each}
 

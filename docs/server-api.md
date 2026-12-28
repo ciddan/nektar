@@ -187,6 +187,18 @@ The Rust server adapts FastFlowLM's OpenAI API for the page.
   project is a 404. `DELETE /store/projects/{id}` deletes the project and every project inside it,
   and puts every chat in any of them in the bin, in one go; it is refused with a 409, and nothing
   changes, while a reply is being written in one of them.
+- The [memories](memories.md): `GET /store/memories` lists those in use (`memories`), those removed
+  (`removed`), the model's changes that wait for the user (`waiting`), and the ids that don't fit
+  in the budget by the chat's project, under `""` for a chat in none (`left_out`).
+  `POST /store/memories {"line": "...", "details": "...", "project_id": id | null}` adds one,
+  `PUT /store/memories/{id}` edits it, and `DELETE /store/memories/{id}` puts it among those
+  removed; from there `POST /store/memories/{id}/restore` brings it back, and
+  `DELETE /store/memories/{id}/removed` deletes it for good, as the server does by itself after
+  `binDays`. `GET /store/memory-changes/{id}` answers what the model did, or asked to do, which a
+  reply's `memory` step names. `POST` to its `/undo` puts the memory back as it was (a 409 when it
+  was changed since), to its `/approve` saves one that waits, as it is with `{}` or as edited with
+  `{"memory": {...}}`, and to its `/discard` drops it. A chat's `memories` is false when it has
+  them off.
 - The bin: `POST /store/conversations/{id}/bin` puts a chat in it, and
   `POST /store/conversations/{id}/restore` takes it out, back into the project it was in when
   that project is still there, else into none (a 404 for a chat that isn't there; binning one

@@ -3,6 +3,7 @@ import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
   chooseModel,
+  chooseModelAlone,
   lastReply,
   openConversation,
   savedLine,
@@ -49,7 +50,7 @@ test('the switcher shows each branch, keeps the one chosen, and the model is sen
   app,
   flm,
 }) => {
-  await chooseModel(app, TEXT_MODEL)
+  await chooseModelAlone(app, TEXT_MODEL)
   await seedBranches(app)
   await page.goto(app)
   await openConversation(page, 'Branches')
