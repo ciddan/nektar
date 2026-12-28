@@ -69,7 +69,7 @@ pub use self::files::FileQuery;
 pub use self::files::{FileChat, FileCounts, FileFilter, FileOrigin, FilesPage, KeptFile};
 pub use self::memories::{Memory, MemoryApproval, MemoryPlace, MemorySettings, MemoryText};
 pub use self::memory_changes::{ChangeState, MemoryAction, MemoryChange, NewMemoryChange};
-pub use self::proposals::{NewProposal, Proposal, changed_paths};
+pub use self::proposals::{NewProposal, Proposal, ProposalState, changed_paths};
 pub use self::queue::{Queued, Steered, Steering};
 pub use self::rentals::{Approved, NewRental, POD_PREFIX, Pod, PodState, Rental};
 pub use self::skills::{Skill, SkillFile};
@@ -77,6 +77,13 @@ pub use self::training_asks::{Approve, Ask, AskNews, NOT_APPROVED, TrainingNote}
 pub use self::training_files::{FileKind, Files, TrainingFile};
 pub use self::training_paces::TrainingPace;
 pub use self::trainings::{NewTraining, STOPPED, Training, TrainingState, checkpoint_key};
+/// for the page's types (page_types.rs)
+#[cfg(test)]
+pub use self::{
+    document_export::DocumentsImport,
+    documents::DocumentVersion,
+    proposals::{ApprovedProposal, ProposalView},
+};
 
 #[derive(Debug)]
 pub enum Error {

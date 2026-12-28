@@ -1135,9 +1135,7 @@ async fn approve_proposal(
                     parse(&bytes)?
                 };
                 let edited = approval.document.map(|document| (document, approval.files));
-                let (proposal, document) =
-                    store.approve_proposal(&id, edited, document_limits(store)?)?;
-                Ok(json!({"proposal": proposal, "document": document}))
+                store.approve_proposal(&id, edited, document_limits(store)?)
             })
             .await,
     )

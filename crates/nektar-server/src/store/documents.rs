@@ -16,7 +16,8 @@ use super::{Error, Result, Store, now_ms};
 use crate::page_limits::DocumentLimits;
 
 /// A document as the page edits it and the model reads it: the version in use.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, ts_rs::TS)]
+#[ts(rename = "StoredDocument")]
 pub struct Document {
     pub id: String,
     pub document_type: String,
@@ -24,6 +25,7 @@ pub struct Document {
     /// the version in use, counted from 1
     pub version: i64,
     /// always a JSON object
+    #[ts(type = "JsonObject")]
     pub document: Value,
     pub files: Vec<DocumentFile>,
     pub created: i64,
@@ -31,7 +33,7 @@ pub struct Document {
 }
 
 /// A file a document carries, with the user's description of it.
-#[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]
+#[derive(Deserialize, Serialize, Clone, PartialEq, Debug, ts_rs::TS)]
 pub struct DocumentFile {
     pub name: String,
     pub hash: String,
@@ -44,24 +46,27 @@ pub struct DocumentFile {
 }
 
 /// A document as a list shows it.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, ts_rs::TS)]
 pub struct DocumentSummary {
     pub id: String,
     pub document_type: String,
     pub topic: String,
+    /// other names its topic goes by (its `aliases`)
     pub aliases: Vec<String>,
     pub version: i64,
     pub updated: i64,
     /// its keys at the top, in order
     pub keys: Vec<String>,
+    /// how many files it carries
     pub files: usize,
 }
 
 /// A version saved, as its history shows it.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, ts_rs::TS)]
 pub struct DocumentVersion {
     pub version: i64,
     pub saved: i64,
+    #[ts(type = "JsonObject")]
     pub document: Value,
     pub files: Vec<DocumentFile>,
     /// the proposal of the model's it came from, when the user approved one
@@ -69,10 +74,12 @@ pub struct DocumentVersion {
 }
 
 /// What the page saves: the document as edited, and the version it was edited from.
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Debug, ts_rs::TS)]
+#[ts(optional_fields)]
 pub struct DocumentEdit {
     pub document_type: String,
     pub topic: String,
+    #[ts(type = "JsonObject")]
     pub document: Value,
     #[serde(default)]
     pub files: Vec<DocumentFile>,

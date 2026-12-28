@@ -38,8 +38,9 @@ const MAX_ID: usize = 64;
 /// What a download's folder ends in, until it's installed.
 const PARTIAL: &str = ".partial";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "lowercase")]
+#[ts(rename = "LlamaRole")]
 pub enum Role {
     Model,
     Projector,
@@ -87,7 +88,8 @@ pub enum Source {
 }
 
 /// What a model's GGUF header says about it, read when it's added.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(rename = "LlamaFacts", optional_fields)]
 pub struct Facts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub architecture: Option<String>,
@@ -158,7 +160,7 @@ impl RunOptions {
 
 /// A KV cache's numbers: 16 bits, or quantized to 8 or 4, which takes a half or a quarter of
 /// the memory. llama.cpp turns flash attention on for a quantized one.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 pub enum KvCache {
     #[default]
     #[serde(rename = "f16")]
@@ -235,7 +237,8 @@ impl Registration {
 }
 
 /// A GGUF file in a folder, for picking the files of a model to add.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
+#[ts(rename = "LlamaCandidate")]
 pub struct Candidate {
     pub path: PathBuf,
     pub name: String,
@@ -245,13 +248,18 @@ pub struct Candidate {
     pub facts: Facts,
     /// the parts of a model split in several files, the first one included; empty otherwise
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<PathBuf>>", optional)]
     pub parts: Vec<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub error: Option<String>,
+    /// the id it could be added under
+    pub suggested_id: String,
 }
 
 /// A folder's GGUF files and the folders in it.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
+#[ts(rename = "LlamaFolder")]
 pub struct Folder {
     pub dir: PathBuf,
     pub parent: Option<PathBuf>,
@@ -260,7 +268,8 @@ pub struct Folder {
 }
 
 /// What adding files on this computer asks for.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, ts_rs::TS)]
+#[ts(rename = "LocalLlamaModel", optional_fields)]
 pub struct LocalModel {
     pub id: String,
     #[serde(default)]
@@ -680,10 +689,10 @@ pub fn check_id(id: &str) -> Result<(), String> {
 
 /// An id for a model to add: from its header's base name and size label ("gemma-4" and
 /// "26B-A4B": `gemma-4-26b-a4b`) when it has both, else from its file name.
-pub fn suggested_id(file: &Candidate) -> String {
-    match (&file.facts.base_name, &file.facts.size_label) {
+fn suggested_id(facts: &Facts, name: &str) -> String {
+    match (&facts.base_name, &facts.size_label) {
         (Some(base), Some(size)) => id_from_name(&format!("{base}-{size}")),
-        _ => id_from_name(&file.name),
+        _ => id_from_name(name),
     }
 }
 
@@ -738,6 +747,7 @@ pub fn browse(dir: &Path) -> Result<Folder, String> {
         } else if name.ends_with(".gguf") && is_listed_part(&name) {
             files.push(examine(&path).unwrap_or_else(|error| Candidate {
                 path: path.clone(),
+                suggested_id: suggested_id(&Facts::default(), &name),
                 name,
                 size: 0,
                 role: None,
@@ -787,9 +797,11 @@ pub fn examine(path: &Path) -> Result<Candidate, String> {
             .map(|m| m.len())
             .sum()
     };
+    let facts = facts_of(&header);
     Ok(Candidate {
         role: Some(role_of(&header, &name)),
-        facts: facts_of(&header),
+        suggested_id: suggested_id(&facts, &name),
+        facts,
         path: path.to_owned(),
         name,
         size,
@@ -1449,8 +1461,8 @@ mod tests {
                 ("general.size_label", json!("26B-A4B")),
             ],
         );
-        assert_eq!(suggested_id(&examine(&named).unwrap()), "gemma-4-26b-a4b");
+        assert_eq!(examine(&named).unwrap().suggested_id, "gemma-4-26b-a4b");
         let unnamed = gguf(dir.path(), "Tiny Model.gguf", &[]);
-        assert_eq!(suggested_id(&examine(&unnamed).unwrap()), "tiny-model");
+        assert_eq!(examine(&unnamed).unwrap().suggested_id, "tiny-model");
     }
 }

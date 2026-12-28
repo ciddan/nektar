@@ -6,6 +6,7 @@
   import DeleteMessage from './DeleteMessage.svelte'
   import EditedMark from './EditedMark.svelte'
   import type { Msg } from './convs.svelte'
+  import type { Finish } from './server-types'
   import { saveOriginal } from './export'
   import DeletedFiles from './DeletedFiles.svelte'
   import Icon from './Icon.svelte'
@@ -48,7 +49,7 @@
 
   /** the ways a reply ends before it is done, which Continue goes on from: some are named beside
       it, with why; the others are said in a line of their own, or by the error */
-  const CUT_SHORT: Record<string, { name: string; why: string } | null> = {
+  const CUT_SHORT: Partial<Record<Finish, { name: string; why: string } | null>> = {
     length: {
       name: 'Cut off',
       why: "The reply reached the output limit (or the end of the model's context) and was cut off.",

@@ -13,6 +13,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::Response;
 use futures_util::{StreamExt, stream};
+use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -247,14 +248,28 @@ pub async fn voices(State(app): State<Arc<App>>) -> Response {
         Err(why) => return error(StatusCode::BAD_GATEWAY, why),
     };
     let default = app.kokoro_serve.settings().voice().to_owned();
-    let voices: Vec<Value> = names
-        .iter()
-        .map(|name| json!({"id": name, "default": *name == default}))
+    let voices = names
+        .into_iter()
+        .map(|id| ListedVoice {
+            default: id == default,
+            id,
+        })
         .collect();
-    reply(
-        StatusCode::OK,
-        json!({"voices": voices, "default": default}),
-    )
+    reply(StatusCode::OK, json!(Voices { voices, default }))
+}
+
+/// Kokoro's voices, and the one a request without a voice gets.
+#[derive(Serialize, ts_rs::TS)]
+pub struct Voices {
+    voices: Vec<ListedVoice>,
+    default: String,
+}
+
+#[derive(Serialize, ts_rs::TS)]
+#[ts(rename = "Voice")]
+pub struct ListedVoice {
+    id: String,
+    default: bool,
 }
 
 /// `GET /kokoro/serve`: Kokoro as Settings shows it.

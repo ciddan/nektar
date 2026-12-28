@@ -8,7 +8,6 @@
 //
 // The model proposes changes to them, and new ones (store/proposals.rs): a proposal changes
 // nothing until the user approves it, as it is or as they edit it, here or on its card.
-import type { StoredFile } from './convs.svelte'
 import { blankLike, isObject, type JsonObject } from './json-doc'
 import {
   getDocument,
@@ -23,57 +22,29 @@ import {
   removeDocument,
   restoreDocumentVersion,
 } from './store-api'
+import type {
+  DocumentEdit,
+  DocumentFile,
+  DocumentsImport,
+  DocumentSummary,
+  Proposal,
+  ProposalView,
+  StoredDocument,
+} from './server-types'
 
-/** A file a document carries, with what it is. */
-export interface DocumentFile extends StoredFile {
-  description: string
-}
-
-/** A document's version in use, as the store answers it. */
-export interface StoredDocument {
-  id: string
-  document_type: string
-  topic: string
-  /** counted from 1 */
-  version: number
-  document: JsonObject
-  files: DocumentFile[]
-  created: number
-  updated: number
-}
-
-/** A document as the list shows it. */
-export interface DocumentSummary {
-  id: string
-  document_type: string
-  topic: string
-  /** other names its topic goes by (its `aliases`) */
-  aliases: string[]
-  version: number
-  updated: number
-  /** its keys at the top, in order */
-  keys: string[]
-  /** how many files it carries */
-  files: number
-}
-
-/** A version saved, as its history shows it. */
-export interface DocumentVersion {
-  version: number
-  saved: number
-  document: JsonObject
-  files: DocumentFile[]
-}
-
-/** What Save sends: the document as edited, and the version the edit began from. */
-export interface DocumentEdit {
-  document_type: string
-  topic: string
-  document: JsonObject
-  files: DocumentFile[]
-  /** none for a new document */
-  base_version?: number
-}
+/** Documents, their versions and the model's proposals of changes to them, in the server's own
+ * types. */
+export type {
+  Approval,
+  DocumentEdit,
+  DocumentFile,
+  DocumentsImport,
+  DocumentSummary,
+  DocumentVersion,
+  Proposal,
+  ProposalView,
+  StoredDocument,
+} from './server-types'
 
 /** A document as it's being edited. */
 export interface Draft {
@@ -81,55 +52,6 @@ export interface Draft {
   topic: string
   document: JsonObject
   files: DocumentFile[]
-}
-
-/** Where a proposal is: waiting for the user, settled by them, or replaced by a later one of
- * the same document in the same chat. */
-export type ProposalState = 'pending' | 'approved' | 'rejected' | 'superseded'
-
-/** A change the model proposed to a document, or a new one: the document as it would be. */
-export interface Proposal {
-  id: string
-  document_type: string
-  topic: string
-  /** the document it changes; none for a new one */
-  document_id: string | null
-  /** the version it was made from */
-  base_version: number | null
-  document: JsonObject
-  /** every file the document would carry; none once it is settled */
-  files: DocumentFile[]
-  why: string
-  conversation: string
-  /** the reply that proposed it, and its step there */
-  message: string
-  step: number
-  state: ProposalState
-  /** approved: the version it made, and whether the user edited it first */
-  version: number | null
-  edited: boolean
-  created: number
-  settled: number | null
-}
-
-/** A proposal as its card draws it: with the version it was made from, and the version in use
- * now, which differ when the document changed since. */
-export interface ProposalView extends Proposal {
-  before: DocumentVersion | null
-  current_version: number | null
-}
-
-/** What approving answers: the proposal settled, and the document as saved. */
-export interface Approval {
-  proposal: Proposal
-  document: StoredDocument
-}
-
-/** What an import did. */
-export interface DocumentsImport {
-  document_type: string
-  added: number
-  updated: number
 }
 
 export const documents = $state({

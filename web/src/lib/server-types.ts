@@ -2,6 +2,7 @@
 // Don't edit it: change the Rust type, then run
 //   NEKTAR_WRITE_TYPES=1 cargo test -p nektar-server page_types
 import type { Msg, StoredFile } from './convs.svelte'
+import type { JsonObject } from './json-doc'
 
 /**
  * Who a message is from.
@@ -744,6 +745,11 @@ export type Step = { "kind": "run" } & RunStep | { "kind": "clone" } & CloneStep
  * The lengths are in UTF-16 units, as the page counts a string's.
  */
 export type RoundEnd = { reasoning: number, content: number, steps: number, };
+
+/**
+ * How a reply ended, or that it is being written.
+ */
+export type Finish = "running" | "stop" | "length" | "full" | "limit" | "aborted" | "steered" | "error" | "incomplete";
 
 /**
  * What runs a model. Written as its name in the API (see [`Runner::id`]).
@@ -1867,6 +1873,315 @@ waiting: Array<MemoryChange>,
  * the project it is in; under "" for a chat in none. Only where there are any
  */
 left_out: { [key in string]: Array<number> }, };
+
+/**
+ * A file a document carries, with the user's description of it.
+ */
+export type DocumentFile = { name: string, hash: string, mime: string, 
+/**
+ * its bytes, as the store has them: what the page sends is ignored
+ */
+size: number, description: string, };
+
+/**
+ * A document as the page edits it and the model reads it: the version in use.
+ */
+export type StoredDocument = { id: string, document_type: string, topic: string, 
+/**
+ * the version in use, counted from 1
+ */
+version: number, 
+/**
+ * always a JSON object
+ */
+document: JsonObject, files: Array<DocumentFile>, created: number, updated: number, };
+
+/**
+ * A document as a list shows it.
+ */
+export type DocumentSummary = { id: string, document_type: string, topic: string, 
+/**
+ * other names its topic goes by (its `aliases`)
+ */
+aliases: Array<string>, version: number, updated: number, 
+/**
+ * its keys at the top, in order
+ */
+keys: Array<string>, 
+/**
+ * how many files it carries
+ */
+files: number, };
+
+/**
+ * A version saved, as its history shows it.
+ */
+export type DocumentVersion = { version: number, saved: number, document: JsonObject, files: Array<DocumentFile>, 
+/**
+ * the proposal of the model's it came from, when the user approved one
+ */
+proposal: string | null, };
+
+/**
+ * What the page saves: the document as edited, and the version it was edited from.
+ */
+export type DocumentEdit = { document_type: string, topic: string, document: JsonObject, files: Array<DocumentFile>, 
+/**
+ * the version the edit started from; none for a new document
+ */
+base_version?: number, };
+
+/**
+ * What an import did.
+ */
+export type DocumentsImport = { document_type: string, 
+/**
+ * documents that weren't here
+ */
+added: number, 
+/**
+ * documents of a topic that was, saved as their new version
+ */
+updated: number, };
+
+/**
+ * Where a proposal is: pending until the user settles it, or a later proposal of the same
+ * document in the same chat takes its place.
+ */
+export type ProposalState = "pending" | "approved" | "rejected" | "superseded";
+
+/**
+ * A change the model proposed: the document as it would be.
+ */
+export type Proposal = { id: string, document_type: string, topic: string, 
+/**
+ * the document it changes; none for a new one
+ */
+document_id: string | null, 
+/**
+ * the version it was made from
+ */
+base_version: number | null, document: JsonObject, 
+/**
+ * every file the document would carry; none once it is settled
+ */
+files: Array<DocumentFile>, 
+/**
+ * the model's reason, in a line
+ */
+why: string, conversation: string, 
+/**
+ * the reply that proposed it, and its step there
+ */
+message: string, step: number, state: ProposalState, 
+/**
+ * approved: the version it made, and whether the user edited it first
+ */
+version: number | null, edited: boolean, created: number, settled: number | null, };
+
+/**
+ * A proposal as its card shows it: with the version it was made from, and the version in use
+ * now, which differ when the document changed since.
+ */
+export type ProposalView = { 
+/**
+ * the version it was made from, to draw what it changes
+ */
+before: DocumentVersion | null, 
+/**
+ * the version in use now; none while there is no such document
+ */
+current_version: number | null, id: string, document_type: string, topic: string, 
+/**
+ * the document it changes; none for a new one
+ */
+document_id: string | null, 
+/**
+ * the version it was made from
+ */
+base_version: number | null, document: JsonObject, 
+/**
+ * every file the document would carry; none once it is settled
+ */
+files: Array<DocumentFile>, 
+/**
+ * the model's reason, in a line
+ */
+why: string, conversation: string, 
+/**
+ * the reply that proposed it, and its step there
+ */
+message: string, step: number, state: ProposalState, 
+/**
+ * approved: the version it made, and whether the user edited it first
+ */
+version: number | null, edited: boolean, created: number, settled: number | null, };
+
+/**
+ * What approving a proposal did: the proposal as settled, and the document as saved.
+ */
+export type Approval = { proposal: Proposal, document: StoredDocument, };
+
+export type LlamaRole = "model" | "projector" | "draft";
+
+/**
+ * What a model's GGUF header says about it, read when it's added.
+ */
+export type LlamaFacts = { architecture?: string, 
+/**
+ * `general.name`
+ */
+name?: string, 
+/**
+ * `general.basename`, such as "gemma-4"
+ */
+base_name?: string, 
+/**
+ * `general.size_label`, such as "26B-A4B"
+ */
+size_label?: string, 
+/**
+ * the file type llama.cpp names, such as "Q4_K_M"
+ */
+quantization?: string, 
+/**
+ * the context it was trained with
+ */
+context_length?: number, 
+/**
+ * for a mixture of experts: how many, and how many each token uses
+ */
+experts?: number, experts_used?: number, 
+/**
+ * its chat template turns thinking on and off (`enable_thinking`)
+ */
+thinks: boolean, 
+/**
+ * it holds its own multi-token-prediction head, which drafts for speculative decoding with
+ * no draft model (`{arch}.nextn_predict_layers`, as Qwen 4's and GLM's do); none: not read
+ * yet, in a model added before Nektar read it, and read when the models are next listed
+ */
+drafter?: boolean, };
+
+/**
+ * A KV cache's numbers: 16 bits, or quantized to 8 or 4, which takes a half or a quarter of
+ * the memory. llama.cpp turns flash attention on for a quantized one.
+ */
+export type KvCache = "f16" | "q8_0" | "q4_0";
+
+/**
+ * A GGUF file in a folder, for picking the files of a model to add.
+ */
+export type LlamaCandidate = { path: string, name: string, size: number, 
+/**
+ * what it looks like: a model, a projector or a draft; None when its header doesn't read
+ */
+role: LlamaRole | null, facts: LlamaFacts, 
+/**
+ * the parts of a model split in several files, the first one included; empty otherwise
+ */
+parts?: Array<string>, error?: string, 
+/**
+ * the id it could be added under
+ */
+suggested_id: string, };
+
+/**
+ * A folder's GGUF files and the folders in it.
+ */
+export type LlamaFolder = { dir: string, parent: string | null, dirs: Array<string>, files: Array<LlamaCandidate>, };
+
+/**
+ * What adding files on this computer asks for.
+ */
+export type LocalLlamaModel = { id: string, name?: string, model: string, projector?: string, draft?: string, };
+
+/**
+ * A GGUF file in a repository.
+ */
+export type HfFile = { 
+/**
+ * in the repository
+ */
+path: string, size: number, sha256: string | null, };
+
+/**
+ * One quantization of the model: one file, or the parts of one in several.
+ */
+export type HfQuantization = { 
+/**
+ * what sets it apart from the others, such as `UD-Q4_K_XL`
+ */
+label: string, files: Array<HfFile>, size: number, };
+
+/**
+ * A Hugging Face repository's GGUF files at its latest commit, grouped, with what the machine
+ * has for one of them, in bytes.
+ */
+export type HfRepo = { repo: string, revision: string, suggested_id: string, 
+/**
+ * the machine's memory
+ */
+ram: number | null, 
+/**
+ * what the GPU can map
+ */
+gpu_memory: number | null, 
+/**
+ * whether the GPU's memory is its own (a card's), beside the machine's
+ */
+gpu_own_memory: boolean | null, 
+/**
+ * what is free on the models folder's disk
+ */
+disk_free: number | null, quantizations: Array<HfQuantization>, 
+/**
+ * `mmproj` files, which let a model read pictures
+ */
+projectors: Array<HfFile>, 
+/**
+ * draft models for speculative decoding: names with `mtp` or `draft`
+ */
+drafts: Array<HfFile>, };
+
+/**
+ * What `POST /llama/pull` asks for: a repository at a commit, the files to fetch by their
+ * paths there, and the model's id and name.
+ */
+export type HfPullRequest = { repo: string, revision: string, id: string, name?: string, 
+/**
+ * the model's file, or its parts
+ */
+model: Array<string>, projector?: string, draft?: string, };
+
+/**
+ * What removing a model would take, for the page to confirm.
+ */
+export type ModelRemoval = { disk_bytes: number | null, 
+/**
+ * the models that share its folder
+ */
+shared: Array<string>, 
+/**
+ * models built on it that have files of their own
+ */
+dependants: Array<string>, 
+/**
+ * those of them FLM has loaded; none when it didn't say
+ */
+loaded: Array<string> | null, };
+
+/**
+ * One model's settings; each one unset keeps its runner's default.
+ */
+export type Sampling = { temperature?: number, top_k?: number, top_p?: number, min_p?: number, repetition_penalty?: number, };
+
+export type Voice = { id: string, default: boolean, };
+
+/**
+ * Kokoro's voices, and the one a request without a voice gets.
+ */
+export type Voices = { voices: Array<Voice>, default: string, };
 
 /**
  * What Nektar keeps on disk, by kind, in bytes.

@@ -15,7 +15,9 @@ use super::{Call, UsedSkill};
 use crate::App;
 use crate::page_limits::DocumentLimits;
 use crate::sandbox::mime_for;
-use crate::store::{Document, DocumentFile, Message, NewProposal, Proposal, Role, changed_paths};
+use crate::store::{
+    Document, DocumentFile, Message, NewProposal, Proposal, ProposalState, Role, changed_paths,
+};
 use crate::turns::reply::Reply;
 use crate::turns::request::{Picture, SKILL_TOOL, picture_label};
 use crate::turns::steps::{ProposalStep, State, Step};
@@ -396,12 +398,12 @@ pub fn settled_notes(messages: &[Message], settled: &[Settled]) -> Vec<Option<St
 /// How a settled proposal is told.
 fn settled_line(proposal: &Proposal) -> String {
     let of = format!("{} \"{}\"", proposal.document_type, proposal.topic);
-    match (proposal.state.as_str(), proposal.version) {
-        ("approved", Some(version)) if proposal.edited => format!(
+    match (proposal.state, proposal.version) {
+        (ProposalState::Approved, Some(version)) if proposal.edited => format!(
             "the user edited your proposal of the {of} and approved it: it is version {version} \
              now, which may differ from what you proposed"
         ),
-        ("approved", Some(version)) => {
+        (ProposalState::Approved, Some(version)) => {
             format!("the user approved your proposal of the {of}: it is version {version} now")
         }
         _ => format!("the user rejected your proposal of the {of}: it stays as it was"),

@@ -1,6 +1,7 @@
 // importJson with the store and the kept prompts stood in for: a picture "uploaded" answers a
 // name made from its type and size, and prompts are a plain list.
 import { beforeEach, describe, expect, test, vi } from 'vitest'
+import stored from '../../../crates/nektar-server/src/turns/steps/stored.json?raw'
 import type { Prompt } from './prompts.svelte'
 
 const kept = vi.hoisted(() => ({ items: [] as Prompt[], uploads: [] as Blob[] }))
@@ -249,4 +250,26 @@ describe('a file that is no exported conversation is refused, saying why', () =>
       expect(kept.uploads).toHaveLength(0)
     },
   )
+})
+
+describe('the steps of a reply read back', () => {
+  /** The steps of a reply with `steps`, imported. */
+  const stepsOf = async (steps: unknown[]) => {
+    const reply = { role: 'assistant', content: 'Done.', steps }
+    const conv = await importJson(exported({ messages: [reply] }))
+    return conv.messages[0]!.steps
+  }
+
+  test('are those of every kind the server has written, as they were', async () => {
+    // the server's own test of what it has stored, a step of each kind at least
+    const { steps } = JSON.parse(stored) as { steps: { kind: string }[] }
+    expect(new Set(steps.map((s) => s.kind)).size).toBe(17)
+    expect(await stepsOf(steps)).toEqual(steps)
+  })
+
+  test('leave out one of no kind the page knows, or without what the page draws of it', async () => {
+    const run = { kind: 'run', language: 'python', code: '1', state: 'ok' }
+    const odd = [{ kind: 'dream' }, { kind: 'toString' }, { kind: 3 }, { kind: 'run' }, {}, 'run']
+    expect(await stepsOf([...odd, run])).toEqual([run])
+  })
 })

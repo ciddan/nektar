@@ -29,7 +29,7 @@ import {
   removeMessage,
   restoreConversation,
 } from './store-api'
-import type { Reasoning, Role, RoundEnd, Step } from './server-types'
+import type { Finish, Reasoning, Role, RoundEnd, Step } from './server-types'
 import { afterWrites, hasWrites, queueWrite } from './store-writes.svelte'
 
 export interface Stats {
@@ -122,9 +122,8 @@ export interface Msg {
    * code it ran wrote */
   files?: StoredFile[]
   docs?: Doc[]
-  /** stop, length, aborted (stopped by the user), incomplete (the stream ended early), error,
-   * full (no room for the next round), steered (the user wrote, and another reply goes on) */
-  finish?: string
+  /** how it ended, in Nektar's words or, seldom, one of the runner's own, which none of these is */
+  finish?: Finish
   error?: string
   stats?: Stats
   /** the Reasoning block open or closed, as the user left it */

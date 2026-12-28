@@ -18,15 +18,40 @@ use super::documents::{
 use super::{Document, Error, Result, Store, now_ms};
 use crate::page_limits::DocumentLimits;
 
-/// A proposal's state: pending until the user settles it, or a later proposal of the same
+/// Where a proposal is: pending until the user settles it, or a later proposal of the same
 /// document in the same chat takes its place.
-pub const PENDING: &str = "pending";
-pub const APPROVED: &str = "approved";
-pub const REJECTED: &str = "rejected";
-pub const SUPERSEDED: &str = "superseded";
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "lowercase")]
+pub enum ProposalState {
+    Pending,
+    Approved,
+    Rejected,
+    Superseded,
+}
+
+impl ProposalState {
+    fn name(self) -> &'static str {
+        match self {
+            ProposalState::Pending => "pending",
+            ProposalState::Approved => "approved",
+            ProposalState::Rejected => "rejected",
+            ProposalState::Superseded => "superseded",
+        }
+    }
+
+    /// One the store has under a name that is none of these can't be settled any more.
+    fn named(name: &str) -> Self {
+        match name {
+            "pending" => ProposalState::Pending,
+            "approved" => ProposalState::Approved,
+            "rejected" => ProposalState::Rejected,
+            _ => ProposalState::Superseded,
+        }
+    }
+}
 
 /// A change the model proposed: the document as it would be.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, ts_rs::TS)]
 pub struct Proposal {
     pub id: String,
     pub document_type: String,
@@ -35,6 +60,7 @@ pub struct Proposal {
     pub document_id: Option<String>,
     /// the version it was made from
     pub base_version: Option<i64>,
+    #[ts(type = "JsonObject")]
     pub document: Value,
     /// every file the document would carry; none once it is settled
     pub files: Vec<DocumentFile>,
@@ -44,7 +70,7 @@ pub struct Proposal {
     /// the reply that proposed it, and its step there
     pub message: String,
     pub step: usize,
-    pub state: String,
+    pub state: ProposalState,
     /// approved: the version it made, and whether the user edited it first
     pub version: Option<i64>,
     pub edited: bool,
@@ -54,7 +80,7 @@ pub struct Proposal {
 
 /// A proposal as its card shows it: with the version it was made from, and the version in use
 /// now, which differ when the document changed since.
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, ts_rs::TS)]
 pub struct ProposalView {
     #[serde(flatten)]
     pub proposal: Proposal,
@@ -62,6 +88,14 @@ pub struct ProposalView {
     pub before: Option<DocumentVersion>,
     /// the version in use now; none while there is no such document
     pub current_version: Option<i64>,
+}
+
+/// What approving a proposal did: the proposal as settled, and the document as saved.
+#[derive(Serialize, Debug, ts_rs::TS)]
+#[ts(rename = "Approval")]
+pub struct ApprovedProposal {
+    pub proposal: Proposal,
+    pub document: Document,
 }
 
 /// What the model proposes, as the tool checked it.
@@ -140,7 +174,7 @@ impl Store {
             )?
             .collect::<rusqlite::Result<_>>()?;
         for (id, _, _) in &earlier {
-            Self::settle(&tx, id, SUPERSEDED, None, false, now)?;
+            Self::settle(&tx, id, ProposalState::Superseded, None, false, now)?;
         }
         let id = new_id();
         tx.execute(
@@ -254,7 +288,7 @@ impl Store {
         id: &str,
         edited: Option<(Value, Vec<DocumentFile>)>,
         limits: DocumentLimits,
-    ) -> Result<(Proposal, Document)> {
+    ) -> Result<ApprovedProposal> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let proposal = Self::pending_in(&tx, id)?;
@@ -306,11 +340,21 @@ impl Store {
             "UPDATE proposals SET document_id = ?2 WHERE id = ?1",
             params![id, document_id],
         )?;
-        Self::settle(&tx, id, APPROVED, Some(saved.version), is_edited, now_ms())?;
+        Self::settle(
+            &tx,
+            id,
+            ProposalState::Approved,
+            Some(saved.version),
+            is_edited,
+            now_ms(),
+        )?;
         let settled = Self::proposal_in(&tx, id)?.ok_or(Error::Missing("Proposal not found."))?;
         tx.commit()?;
         self.remove_files(&mut db);
-        Ok((settled, saved))
+        Ok(ApprovedProposal {
+            proposal: settled,
+            document: saved,
+        })
     }
 
     /// Rejects a pending proposal: the document stays as it is.
@@ -318,7 +362,7 @@ impl Store {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::pending_in(&tx, id)?;
-        Self::settle(&tx, id, REJECTED, None, false, now_ms())?;
+        Self::settle(&tx, id, ProposalState::Rejected, None, false, now_ms())?;
         let settled = Self::proposal_in(&tx, id)?.ok_or(Error::Missing("Proposal not found."))?;
         tx.commit()?;
         self.remove_files(&mut db);
@@ -383,11 +427,11 @@ impl Store {
     /// A proposal waiting for the user; why it isn't, when it isn't.
     fn pending_in(db: &Connection, id: &str) -> Result<Proposal> {
         let proposal = Self::proposal_in(db, id)?.ok_or(Error::Missing("Proposal not found."))?;
-        match proposal.state.as_str() {
-            PENDING => Ok(proposal),
-            APPROVED => Err(Error::Invalid("This proposal was approved already.")),
-            REJECTED => Err(Error::Invalid("This proposal was rejected already.")),
-            _ => Err(Error::Invalid(
+        match proposal.state {
+            ProposalState::Pending => Ok(proposal),
+            ProposalState::Approved => Err(Error::Invalid("This proposal was approved already.")),
+            ProposalState::Rejected => Err(Error::Invalid("This proposal was rejected already.")),
+            ProposalState::Superseded => Err(Error::Invalid(
                 "A later proposal of the same document took this one's place.",
             )),
         }
@@ -418,7 +462,7 @@ impl Store {
     fn settle(
         db: &Connection,
         id: &str,
-        state: &str,
+        state: ProposalState,
         version: Option<i64>,
         edited: bool,
         now: i64,
@@ -426,7 +470,7 @@ impl Store {
         db.execute(
             "UPDATE proposals SET state = ?2, version = ?3, edited = ?4, settled = ?5
              WHERE id = ?1",
-            params![id, state, version, edited, now],
+            params![id, state.name(), version, edited, now],
         )?;
         let hashes: Vec<String> = db
             .prepare("SELECT DISTINCT hash FROM proposal_files WHERE proposal_id = ?1")?
@@ -452,7 +496,7 @@ fn proposal_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Proposal> {
         conversation: row.get(7)?,
         message: row.get(8)?,
         step: usize::try_from(step).unwrap_or_default(),
-        state: row.get(10)?,
+        state: ProposalState::named(&row.get::<_, String>(10)?),
         version: row.get(11)?,
         edited: row.get(12)?,
         created: row.get(13)?,
@@ -661,14 +705,17 @@ mod tests {
             )
             .unwrap();
         let id = proposed.proposal.id.clone();
-        assert_eq!(proposed.proposal.state, PENDING);
+        assert_eq!(proposed.proposal.state, ProposalState::Pending);
         assert!(store.documents().unwrap().is_empty(), "nothing yet");
         assert_eq!(store.proposals(true).unwrap().len(), 1);
 
-        let (approved, document) = store.approve_proposal(&id, None, limits).unwrap();
+        let ApprovedProposal {
+            proposal: approved,
+            document,
+        } = store.approve_proposal(&id, None, limits).unwrap();
         assert_eq!(
-            (approved.state.as_str(), approved.version),
-            (APPROVED, Some(1))
+            (approved.state, approved.version),
+            (ProposalState::Approved, Some(1))
         );
         assert_eq!(document.document, json!({"look": "red hair"}));
         assert_eq!(
@@ -719,7 +766,7 @@ mod tests {
             .unwrap();
         assert_eq!(second.superseded, [("m".to_owned(), 0)]);
         let first = store.proposal(&first.proposal.id).unwrap().proposal;
-        assert_eq!(first.state, SUPERSEDED);
+        assert_eq!(first.state, ProposalState::Superseded);
         // another chat's doesn't
         let mut elsewhere = new("recipe", "Quiche", json!({"serves": 8}), 0);
         elsewhere.conversation = "d".into();
@@ -790,7 +837,8 @@ mod tests {
         );
         assert_eq!(view.before.unwrap().document["look"], "red hair");
         // the tags and the age: nothing the user changed
-        let (_, document) = store.approve_proposal(&tags.id, None, limits).unwrap();
+        let ApprovedProposal { document, .. } =
+            store.approve_proposal(&tags.id, None, limits).unwrap();
         assert_eq!(
             document.document,
             json!({"look": "dark red hair", "prompting": {"tags": "1girl, freckles", "do": ["smile"]},
@@ -803,7 +851,10 @@ mod tests {
             "{refused:?}"
         );
         // edited by the user, it goes
-        let (approved, document) = store
+        let ApprovedProposal {
+            proposal: approved,
+            document,
+        } = store
             .approve_proposal(
                 &look.id,
                 Some((json!({"look": "auburn"}), Vec::new())),
@@ -830,7 +881,10 @@ mod tests {
         }];
         let id = store.propose(proposal, limits).unwrap().proposal.id;
         assert_eq!(store.proposal(&id).unwrap().proposal.files[0].size, 4);
-        let (approved, document) = store.approve_proposal(&id, None, limits).unwrap();
+        let ApprovedProposal {
+            proposal: approved,
+            document,
+        } = store.approve_proposal(&id, None, limits).unwrap();
         assert!(approved.files.is_empty(), "settled: the document has them");
         assert_eq!(document.files[0].hash, hash);
     }

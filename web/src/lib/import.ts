@@ -41,31 +41,33 @@ function records<T>(value: unknown, valid: (r: Record<string, unknown>) => boole
   return Array.isArray(value) ? (value.filter((r) => isRecord(r) && valid(r)) as T[]) : []
 }
 
-const isStep = (s: Record<string, unknown>) =>
-  (s.kind === 'run' && typeof s.code === 'string') ||
-  (s.kind === 'clone' && typeof s.url === 'string' && typeof s.repo === 'string') ||
-  (s.kind === 'install' && (typeof s.manifest === 'string' || Array.isArray(s.packages))) ||
-  (s.kind === 'download' && typeof s.url === 'string') ||
-  (s.kind === 'view' && typeof s.path === 'string') ||
-  (s.kind === 'document' && (s.action === 'find' || s.action === 'read')) ||
-  (s.kind === 'proposal' && typeof s.document_type === 'string' && typeof s.topic === 'string') ||
-  (s.kind === 'memory' && ['add', 'update', 'forget', 'read', 'find'].includes(String(s.did))) ||
-  (s.kind === 'training' &&
+/** What a step of each kind must have for the page to draw it. The kinds are the server's: a new
+ * one is a type error here until it says. */
+const STEPS: Record<Step['kind'], (s: Record<string, unknown>) => boolean> = {
+  run: (s) => typeof s.code === 'string',
+  clone: (s) => typeof s.url === 'string' && typeof s.repo === 'string',
+  install: (s) => typeof s.manifest === 'string' || Array.isArray(s.packages),
+  download: (s) => typeof s.url === 'string',
+  view: (s) => typeof s.path === 'string',
+  document: (s) => s.action === 'find' || s.action === 'read',
+  proposal: (s) => typeof s.document_type === 'string' && typeof s.topic === 'string',
+  memory: (s) => ['add', 'update', 'forget', 'read', 'find'].includes(String(s.did)),
+  training: (s) =>
     ['train', 'status', 'stop', 'save', 'samples'].includes(String(s.action)) &&
     Array.isArray(s.jobs) &&
-    isRecord(s.overrides)) ||
-  (s.kind === 'map' &&
-    Array.isArray(s.asked) &&
-    Array.isArray(s.places) &&
-    Array.isArray(s.missing)) ||
-  ((s.kind === 'search' || s.kind === 'open') && Array.isArray(s.results)) ||
-  (s.kind === 'imagesearch' && typeof s.q === 'string' && Array.isArray(s.pictures)) ||
-  (s.kind === 'unread' && typeof s.tool === 'string' && typeof s.chars === 'number') ||
-  (s.kind === 'compact' &&
-    ['cleared', 'shortened', 'summarized', 'noted'].includes(String(s.how))) ||
-  ((s.kind === 'read' || s.kind === 'image') &&
-    typeof s.file === 'string' &&
-    typeof s.skill === 'string')
+    isRecord(s.overrides),
+  map: (s) => Array.isArray(s.asked) && Array.isArray(s.places) && Array.isArray(s.missing),
+  search: (s) => Array.isArray(s.results),
+  open: (s) => Array.isArray(s.results),
+  imagesearch: (s) => typeof s.q === 'string' && Array.isArray(s.pictures),
+  unread: (s) => typeof s.tool === 'string' && typeof s.chars === 'number',
+  compact: (s) => ['cleared', 'shortened', 'summarized', 'noted'].includes(String(s.how)),
+  read: (s) => typeof s.file === 'string' && typeof s.skill === 'string',
+  image: (s) => typeof s.file === 'string' && typeof s.skill === 'string',
+}
+const isKind = (kind: unknown): kind is Step['kind'] =>
+  typeof kind === 'string' && Object.hasOwn(STEPS, kind)
+const isStep = (s: Record<string, unknown>) => isKind(s.kind) && STEPS[s.kind](s)
 const isSource = (s: Record<string, unknown>) => typeof s.url === 'string'
 const isSkill = (s: Record<string, unknown>) =>
   typeof s.name === 'string' && typeof s.text === 'string'

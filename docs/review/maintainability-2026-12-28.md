@@ -1100,6 +1100,17 @@ nothing, and is dropped on import.
 **Change.** T1 and T2 as written, with the rule that a new route's reply is a ts-rs struct, and
 one exhaustive `switch` over `Step['kind']`.
 
+**Partly done on `typed-reads`.** A new kind of step is a type error in three places until it is
+dealt with: where a step is drawn (`lib/TurnStep.svelte`), where it is said in a few words
+(`stepDetail` in `lib/turn-work.ts`), and in the importer's table of what each kind must have
+(`lib/import.ts`). The importer is tested with a stored step of every kind. `Msg.finish` is the
+server's `Finish`. Retired for generated types: all of `lib/doc-store.svelte.ts` but `Draft`, which
+is the page's own, and in `lib/api.ts` the files and repositories a llama.cpp model is added from,
+its facts, `KvCache`, `ModelRemoval`, `Sampling` and `Voices`. Still standing in `lib/api.ts`:
+`Model`, `LlamaModel`, `LlamaListing`, `LlamaRunOptions`, `LibraryModel`, `ModelLibrary`, `Turn`,
+`PromptParts`, `SamplingListing`, `PodApproval`, `ArrivedNote` and `WebProviders`, most of which
+the server builds as JSON by hand; `Msg` and the conversations' types; and `getJson<T>`.
+
 ### P6. Browser tests pace "while it answers" by wall clock
 
 Tests · medium · S each · the pattern confirmed; as the cause of X2, suspected

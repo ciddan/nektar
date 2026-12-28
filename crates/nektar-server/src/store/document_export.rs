@@ -32,7 +32,7 @@ pub struct DocumentsExport {
 }
 
 /// What an import did.
-#[derive(Serialize, Debug, PartialEq, Eq)]
+#[derive(Serialize, Debug, PartialEq, Eq, ts_rs::TS)]
 pub struct DocumentsImport {
     pub document_type: String,
     /// documents that weren't here

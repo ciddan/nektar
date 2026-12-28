@@ -33,7 +33,7 @@ use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::App;
@@ -116,19 +116,7 @@ pub async fn files(Query(asked): Query<Asked>) -> Response {
     };
     let listed = tokio::task::spawn_blocking(move || llama_models::browse(&dir)).await;
     match listed {
-        Ok(Ok(folder)) => {
-            let ids: Vec<String> = folder
-                .files
-                .iter()
-                .map(llama_models::suggested_id)
-                .collect();
-            let mut folder = serde_json::to_value(folder).expect("a folder serializes");
-            let files = folder["files"].as_array_mut().into_iter().flatten();
-            for (file, id) in files.zip(ids) {
-                file["suggested_id"] = json!(id);
-            }
-            reply(StatusCode::OK, folder)
-        }
+        Ok(Ok(folder)) => reply(StatusCode::OK, json!(folder)),
         Ok(Err(why)) => error(StatusCode::BAD_REQUEST, why),
         Err(_) => error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -472,15 +460,37 @@ pub async fn hf_lookup(State(app): State<Arc<App>>, Query(asked): Query<Asked>) 
     }
     let ram = system::meminfo().map(|(total, _)| total * system::GB);
     let gpu = app.config.gpu();
-    let mut answer = serde_json::to_value(&grouped).expect("a grouping serializes");
-    answer["repo"] = json!(found.name);
-    answer["revision"] = json!(found.revision);
-    answer["suggested_id"] = json!(hf::suggested_id_base(&found.name));
-    answer["ram"] = json!(ram);
-    answer["gpu_memory"] = json!(gpu.as_ref().map(|gpu| gpu.mem_total_gb * system::GB));
-    answer["gpu_own_memory"] = json!(gpu.as_ref().map(|gpu| gpu.own_memory));
-    answer["disk_free"] = json!(hf::disk_free(&app.llama_models.store()));
-    reply(StatusCode::OK, answer)
+    let answer = RepoFound {
+        suggested_id: hf::suggested_id_base(&found.name),
+        repo: found.name,
+        revision: found.revision,
+        grouped,
+        ram,
+        gpu_memory: gpu.as_ref().map(|gpu| gpu.mem_total_gb * system::GB),
+        gpu_own_memory: gpu.as_ref().map(|gpu| gpu.own_memory),
+        disk_free: hf::disk_free(&app.llama_models.store()),
+    };
+    reply(StatusCode::OK, json!(answer))
+}
+
+/// A Hugging Face repository's GGUF files at its latest commit, grouped, with what the machine
+/// has for one of them, in bytes.
+#[derive(Serialize, ts_rs::TS)]
+#[ts(rename = "HfRepo")]
+pub struct RepoFound {
+    repo: String,
+    revision: String,
+    #[serde(flatten)]
+    grouped: hf::Grouped,
+    suggested_id: String,
+    /// the machine's memory
+    ram: Option<f64>,
+    /// what the GPU can map
+    gpu_memory: Option<f64>,
+    /// whether the GPU's memory is its own (a card's), beside the machine's
+    gpu_own_memory: Option<bool>,
+    /// what is free on the models folder's disk
+    disk_free: Option<u64>,
 }
 
 /// `/llama/pull`.

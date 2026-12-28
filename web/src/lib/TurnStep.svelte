@@ -18,6 +18,7 @@
   import RunStep from './RunStep.svelte'
   import { samplesText } from './runpod-rental'
   import { storedPreview } from './stored-image'
+  import { noKind } from './turn-work'
   import { byteSize, host, nf, webUrl } from './util'
 
   let {
@@ -326,7 +327,7 @@
     <span>Opens <b title={step.url}>{lastPart(step.url)}</b>, a file</span>
     <small>{step.mime}, {step.size == null ? 'size unknown' : byteSize(step.size)}</small>
   </div>
-{:else}
+{:else if step.kind === 'open' || step.kind === 'search'}
   <div class="wstep is-{step.state}">
     <Icon name={step.kind === 'open' ? 'link' : 'search'} size="sm" />
     <span>
@@ -342,6 +343,9 @@
       {:else}[{step.results[0]}]{/if}
     </small>
   </div>
+{:else}
+  <!-- every kind is above: a new one is a type error here -->
+  {noKind(step.kind)}
 {/if}
 
 {#if viewed !== null}

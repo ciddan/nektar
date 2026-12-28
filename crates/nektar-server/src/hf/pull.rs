@@ -42,7 +42,8 @@ const PULL_FILE: &str = "pull.json";
 
 /// What `POST /llama/pull` asks for: a repository at a commit, the files to fetch by their
 /// paths there, and the model's id and name.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, ts_rs::TS)]
+#[ts(rename = "HfPullRequest", optional_fields)]
 pub struct PullRequest {
     pub repo: String,
     pub revision: String,

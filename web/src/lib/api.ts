@@ -7,21 +7,30 @@ import type {
   ComfySaved,
   ContextUse,
   Health,
+  HfPullRequest,
+  HfRepo,
   KokoroServeSettings,
   KokoroServeStatus,
+  KvCache,
+  LlamaFacts,
+  LlamaFolder,
   LlamaPull,
+  LlamaRole,
   LlamaServeSettings,
   LlamaServeStatus,
+  LocalLlamaModel,
   LoraPlaces,
   ModelPull,
+  ModelRemoval,
   ReasoningCaps,
   RemoteSettings,
   RemoteStatus,
+  Runner,
   RunPodAccount,
   RunPodRental,
   RunPodSettings,
   RunPodStatus,
-  Runner,
+  Sampling,
   SandboxStatus,
   ServeSettings,
   ServeStatus,
@@ -30,6 +39,7 @@ import type {
   TrainingFile,
   TrainingFiles,
   TrainingPace,
+  Voices,
 } from './server-types'
 
 /** What the server says of itself and of what it runs, in the server's own types
@@ -38,19 +48,29 @@ import type {
  * back to the page. */
 export type {
   Health,
+  HfFile,
+  HfPullRequest,
+  HfQuantization,
+  HfRepo,
   KokoroServeSettings,
   KokoroServeStatus,
+  KvCache,
+  LlamaCandidate,
+  LlamaFolder,
   LlamaPull,
   LlamaServeSettings,
   LlamaServeStatus,
+  LocalLlamaModel,
   ModelPull,
+  ModelRemoval,
   RemoteSettings,
   RemoteStatus,
+  Runner,
   RunPodAccount,
   RunPodRental,
   RunPodSettings,
   RunPodStatus,
-  Runner,
+  Sampling,
   SandboxStatus,
   ServeSettings,
   ServeStatus,
@@ -75,29 +95,6 @@ export interface Model {
 }
 
 // ---- llama.cpp's models, as Nektar registered them (/llama/)
-
-export type LlamaRole = 'model' | 'projector' | 'draft'
-
-/** What a model's GGUF header says about it. */
-export interface LlamaFacts {
-  architecture?: string
-  name?: string
-  /** general.basename, such as gemma-4 */
-  base_name?: string
-  size_label?: string
-  quantization?: string
-  /** the context it was trained with */
-  context_length?: number
-  experts?: number
-  experts_used?: number
-  /** its chat template turns thinking on and off */
-  thinks: boolean
-  /** it holds its own multi-token-prediction head, which drafts with no draft model */
-  drafter?: boolean
-}
-
-/** What a KV cache holds each number in: 16 bits, or quantized to 8 or 4. */
-export type KvCache = 'f16' | 'q8_0' | 'q4_0'
 
 /** How a llama.cpp model runs. */
 export interface LlamaRunOptions {
@@ -150,78 +147,6 @@ export interface LlamaListing {
   pull: LlamaPull | null
 }
 
-/** A GGUF file in a Hugging Face repository. */
-export interface HfFile {
-  /** in the repository */
-  path: string
-  size: number
-  sha256: string | null
-}
-
-/** One quantization of a model in a repository: a file, or the parts of one. */
-export interface HfQuantization {
-  label: string
-  files: HfFile[]
-  size: number
-}
-
-/** A Hugging Face repository's GGUF files at its latest commit, grouped. */
-export interface HfRepo {
-  repo: string
-  revision: string
-  quantizations: HfQuantization[]
-  projectors: HfFile[]
-  drafts: HfFile[]
-  suggested_id: string
-  /** bytes: the machine's memory, what the GPU can map, the models folder's free disk */
-  ram: number | null
-  gpu_memory: number | null
-  /** whether the GPU's memory is its own (a card's), beside the machine's */
-  gpu_own_memory: boolean | null
-  disk_free: number | null
-}
-
-/** What downloading a model from Hugging Face asks for. */
-export interface HfPullRequest {
-  repo: string
-  revision: string
-  id: string
-  name?: string
-  /** the model's file, or its parts, by their paths in the repository */
-  model: string[]
-  projector?: string
-  draft?: string
-}
-
-/** A GGUF file in a folder, for adding a model. */
-export interface LlamaCandidate {
-  path: string
-  name: string
-  size: number
-  /** what it looks like; null when its header doesn't read */
-  role: LlamaRole | null
-  facts: LlamaFacts
-  /** a split model's parts */
-  parts?: string[]
-  error?: string
-  suggested_id: string
-}
-
-export interface LlamaFolder {
-  dir: string
-  parent: string | null
-  dirs: string[]
-  files: LlamaCandidate[]
-}
-
-export interface LocalLlamaModel {
-  id: string
-  name?: string
-  model: string
-  projector?: string
-  draft?: string
-}
-
 export interface LibraryModel {
   tag: string
   family: string
@@ -251,13 +176,6 @@ export interface ModelLibrary {
   free_bytes: number | null
   pull: ModelPull | null
   pull_error: string | null
-}
-
-export interface ModelRemoval {
-  disk_bytes: number | null
-  shared: string[]
-  dependants: string[]
-  loaded: string[] | null
 }
 
 export interface Turn {
@@ -356,15 +274,6 @@ export const setLlamaOptions = (id: string, options: LlamaRunOptions) =>
 
 // ---- each model's sampling settings (/models/sampling)
 
-/** A model's sampling settings; one left out keeps its runner's default. */
-export interface Sampling {
-  temperature?: number
-  top_k?: number
-  top_p?: number
-  min_p?: number
-  repetition_penalty?: number
-}
-
 export interface SamplingListing {
   /** by model id: only the models that have settings */
   models: Record<string, Sampling>
@@ -410,12 +319,6 @@ export const saveKokoroServeSettings = (settings: KokoroServeSettings) =>
   postJson<KokoroServeStatus>('/kokoro/serve/settings', settings)
 
 export const restartKokoroServe = () => postJson<KokoroServeStatus>('/kokoro/serve/restart', {})
-
-/** Kokoro's voices, and the one a request without a voice gets. */
-export interface Voices {
-  voices: { id: string; default: boolean }[]
-  default: string
-}
 
 export const speechVoices = () => getJson<Voices>('/v1/audio/voices')
 

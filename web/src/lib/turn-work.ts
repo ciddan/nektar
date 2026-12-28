@@ -198,7 +198,21 @@ export function stepDetail(step: Step): string {
       return step.line ?? step.query ?? ''
     case 'training':
       return step.jobs.map((job) => job.name).join(', ') || (step.name ?? '')
-    default:
+    case 'install':
+    case 'read':
+    case 'document':
+    case 'image':
+    case 'view':
+    case 'map':
+    case 'compact':
+    case 'unread':
       return ''
+    default:
+      return noKind(step)
   }
 }
+
+/** Where every kind of step has been dealt with: a new kind the server writes is a type error
+ * here until it is. A step of a kind this page doesn't know, as a newer server or an imported
+ * chat may have, shows as nothing. */
+export const noKind = (_left: never): string => ''

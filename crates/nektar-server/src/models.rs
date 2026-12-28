@@ -156,6 +156,7 @@ pub async fn remove(
         app.removal
             .preview(&app, &asked.model, async || loaded_models(&app, auth).await)
             .await
+            .map(|preview| json!(preview))
     };
     match result {
         Ok(answer) => reply(StatusCode::OK, answer),

@@ -9,7 +9,10 @@ mod files;
 mod hub;
 mod pull;
 
-pub use self::files::{group, repo_name, suggested_id_base};
+pub use self::files::{Grouped, group, repo_name, suggested_id_base};
+/// for the page's types (page_types.rs)
+#[cfg(test)]
+pub use self::files::{HfFile, Quantization};
 pub use self::hub::Hub;
 pub use self::pull::{HfPulls, PullRequest, disk_free};
 // what a download tells the page, named where the page's types are listed

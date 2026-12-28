@@ -7,6 +7,7 @@ use ts_rs::TS;
 /// A reply's field that says how it ended.
 const FIELD: &str = "finish";
 
+/// How a reply ended, or that it is being written.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum Finish {

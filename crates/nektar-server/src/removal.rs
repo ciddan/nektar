@@ -13,7 +13,8 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use parking_lot::Mutex;
 
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::Value;
 
 use crate::App;
 use crate::library::folder_size;
@@ -92,6 +93,19 @@ struct Targets {
     dependants: BTreeSet<String>,
 }
 
+/// What removing a model would take, for the page to confirm.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(rename = "ModelRemoval")]
+pub struct Preview {
+    pub disk_bytes: Option<u64>,
+    /// the models that share its folder
+    pub shared: BTreeSet<String>,
+    /// models built on it that have files of their own
+    pub dependants: BTreeSet<String>,
+    /// those of them FLM has loaded; none when it didn't say
+    pub loaded: Option<BTreeSet<String>>,
+}
+
 /// What FLM is doing: the models it has loaded (None if it didn't say), and whether it is
 /// answering a request.
 pub struct FlmStatus {
@@ -112,7 +126,7 @@ impl Removal {
         app: &App,
         tag: &str,
         loaded: impl AsyncFnOnce() -> Option<HashSet<String>>,
-    ) -> Result<Value, ModelError> {
+    ) -> Result<Preview, ModelError> {
         if let Some(error) = store_error(app) {
             return Err(ModelError::new(StatusCode::SERVICE_UNAVAILABLE, error));
         }
@@ -123,12 +137,12 @@ impl Removal {
                 .filter(|model| uses(Some(model), &targets.affected))
                 .collect::<BTreeSet<_>>()
         });
-        Ok(json!({
-            "disk_bytes": folder_size(&targets.folder),
-            "shared": targets.shared,
-            "dependants": targets.dependants,
-            "loaded": loaded,
-        }))
+        Ok(Preview {
+            disk_bytes: folder_size(&targets.folder),
+            shared: targets.shared,
+            dependants: targets.dependants,
+            loaded,
+        })
     }
 
     /// Removes `tag`, once the page has confirmed the other models it takes (`confirmed`) and,

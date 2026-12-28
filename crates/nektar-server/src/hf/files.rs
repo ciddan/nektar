@@ -24,7 +24,7 @@ pub struct Lfs {
 }
 
 /// A GGUF file in a repository.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
 pub struct HfFile {
     /// in the repository
     pub path: String,
@@ -39,7 +39,8 @@ impl HfFile {
 }
 
 /// One quantization of the model: one file, or the parts of one in several.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
+#[ts(rename = "HfQuantization")]
 pub struct Quantization {
     /// what sets it apart from the others, such as `UD-Q4_K_XL`
     pub label: String,
@@ -48,7 +49,8 @@ pub struct Quantization {
 }
 
 /// A repository's GGUF files, grouped.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
+#[ts(rename = "HfGrouped")]
 pub struct Grouped {
     pub quantizations: Vec<Quantization>,
     /// `mmproj` files, which let a model read pictures

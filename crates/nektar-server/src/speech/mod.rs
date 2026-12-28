@@ -31,6 +31,9 @@ use tokio::sync::{Semaphore, mpsc};
 use tokio::time::sleep;
 use tracing::Instrument;
 
+/// for the page's types (page_types.rs)
+#[cfg(test)]
+pub use routes::{ListedVoice, Voices};
 pub use routes::{listen, restart_serve, save_serve_settings, serve_status, speak, voices};
 pub use session::{Feed, Sessions, begin, read_speak};
 
