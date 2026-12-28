@@ -12,7 +12,7 @@ use axum::routing::{get, post};
 use super::*;
 
 #[derive(Clone)]
-struct FakeLoraManager {
+pub struct FakeLoraManager {
     url: String,
     state: Arc<Mutex<Manager>>,
 }
@@ -56,7 +56,7 @@ impl Manager {
 type Answer = Result<Json<Value>, StatusCode>;
 
 impl FakeLoraManager {
-    async fn start(roots: &[&Path]) -> Self {
+    pub async fn start(roots: &[&Path]) -> Self {
         let state = Manager {
             roots: roots.iter().map(|root| root.to_path_buf()).collect(),
             ..Manager::default()
@@ -139,7 +139,7 @@ impl FakeLoraManager {
 }
 
 /// Nektar with that LoraManager and a sandbox, and mira trained, all of it here.
-async fn with_mira(dir: &Path, manager: &FakeLoraManager) -> (Nektar, FakeRunPod, Value) {
+pub async fn with_mira(dir: &Path, manager: &FakeLoraManager) -> (Nektar, FakeRunPod, Value) {
     let runpod = FakeRunPod::start(0).await.unwrap();
     let config = format!("[llama_server]\ncomfyui = \"{}\"\n", manager.url);
     let nektar = nektar_with(Options {

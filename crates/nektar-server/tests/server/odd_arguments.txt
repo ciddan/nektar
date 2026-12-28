@@ -1,0 +1,2268 @@
+==== run
+(nothing)
+  told: "Error: There is no code to run."
+  step: {"kind":"run","language":"python","code":"kept = 1","state":"ok","exit":0,"timedOut":false,"stdout":"","stderr":"","files":[],"notes":[]}
+  step: {"kind":"run","language":"python","code":"","state":"err","err":"There is no code to run."}
+null
+  as (nothing)
+{}
+  as (nothing)
+{"code":"print('kept' in globals())","fresh":true}
+  told: "Exit code 0.\n\nOutput:\nFalse\n\n\nThis run began in a fresh sandbox: Python's variables and imports, the shell's folder and exports, /tmp and background processes are gone; the files kept in /work/out remain.\n\n18 of 20 runs left in this answer."
+  step: {"kind":"run","language":"python","code":"kept = 1","state":"ok","exit":0,"timedOut":false,"stdout":"","stderr":"","files":[],"notes":[]}
+  step: {"kind":"run","language":"python","code":"print('kept' in globals())","state":"ok","exit":0,"timedOut":false,"stdout":"False\n","stderr":"","files":[],"notes":["This run began in a fresh sandbox: Python's variables and imports, the shell's folder and exports, /tmp and background processes are gone; the files kept in /work/out remain."]}
+{"language":null,"code":"print('kept' in globals())","fresh":true}
+  as {"code":"print('kept' in globals())","fresh":true}
+{"language":"  ","code":"print('kept' in globals())","fresh":true}
+  told: "Error: The language must be python, bash, node, bun or deno."
+  step: {"kind":"run","language":"python","code":"kept = 1","state":"ok","exit":0,"timedOut":false,"stdout":"","stderr":"","files":[],"notes":[]}
+  step: {"kind":"run","language":"python","code":"print('kept' in globals())","state":"err","err":"The language must be python, bash, node, bun or deno."}
+{"language":"2","code":"print('kept' in globals())","fresh":true}
+  as {"language":"  ","code":"print('kept' in globals())","fresh":true}
+{"language":"true","code":"print('kept' in globals())","fresh":true}
+  as {"language":"  ","code":"print('kept' in globals())","fresh":true}
+{"language":2,"code":"print('kept' in globals())","fresh":true}
+  as {"code":"print('kept' in globals())","fresh":true}
+{"language":-1,"code":"print('kept' in globals())","fresh":true}
+  as {"code":"print('kept' in globals())","fresh":true}
+{"language":2.5,"code":"print('kept' in globals())","fresh":true}
+  as {"code":"print('kept' in globals())","fresh":true}
+{"language":true,"code":"print('kept' in globals())","fresh":true}
+  as {"code":"print('kept' in globals())","fresh":true}
+{"language":["nowhere"],"code":"print('kept' in globals())","fresh":true}
+  as {"code":"print('kept' in globals())","fresh":true}
+{"language":{"nowhere":1},"code":"print('kept' in globals())","fresh":true}
+  as {"code":"print('kept' in globals())","fresh":true}
+{"language":"python","fresh":true}
+  as (nothing)
+{"language":"python","code":null,"fresh":true}
+  as (nothing)
+{"language":"python","code":"  ","fresh":true}
+  told: "Error: There is no code to run."
+  step: {"kind":"run","language":"python","code":"kept = 1","state":"ok","exit":0,"timedOut":false,"stdout":"","stderr":"","files":[],"notes":[]}
+  step: {"kind":"run","language":"python","code":"  ","state":"err","err":"There is no code to run."}
+{"language":"python","code":"2","fresh":true}
+  told: "Exit code 0.\n\nOutput:\n2\n\n\nThis run began in a fresh sandbox: Python's variables and imports, the shell's folder and exports, /tmp and background processes are gone; the files kept in /work/out remain.\n\n18 of 20 runs left in this answer."
+  step: {"kind":"run","language":"python","code":"kept = 1","state":"ok","exit":0,"timedOut":false,"stdout":"","stderr":"","files":[],"notes":[]}
+  step: {"kind":"run","language":"python","code":"2","state":"ok","exit":0,"timedOut":false,"stdout":"2\n","stderr":"","files":[],"notes":["This run began in a fresh sandbox: Python's variables and imports, the shell's folder and exports, /tmp and background processes are gone; the files kept in /work/out remain."]}
+{"language":"python","code":2,"fresh":true}
+  as (nothing)
+{"language":"python","code":-1,"fresh":true}
+  as (nothing)
+{"language":"python","code":2.5,"fresh":true}
+  as (nothing)
+{"language":"python","code":true,"fresh":true}
+  as (nothing)
+{"language":"python","code":["nowhere"],"fresh":true}
+  as (nothing)
+{"language":"python","code":{"nowhere":1},"fresh":true}
+  as (nothing)
+{"language":"python","code":"print('kept' in globals())"}
+  told: "Exit code 0.\n\nOutput:\nTrue\n\n\n18 of 20 runs left in this answer."
+  step: {"kind":"run","language":"python","code":"kept = 1","state":"ok","exit":0,"timedOut":false,"stdout":"","stderr":"","files":[],"notes":[]}
+  step: {"kind":"run","language":"python","code":"print('kept' in globals())","state":"ok","exit":0,"timedOut":false,"stdout":"True\n","stderr":"","files":[],"notes":[]}
+{"language":"python","code":"print('kept' in globals())","fresh":null}
+  as {"language":"python","code":"print('kept' in globals())"}
+{"language":"python","code":"print('kept' in globals())","fresh":"  "}
+  as {"language":"python","code":"print('kept' in globals())"}
+{"language":"python","code":"print('kept' in globals())","fresh":"2"}
+  as {"language":"python","code":"print('kept' in globals())"}
+{"language":"python","code":"print('kept' in globals())","fresh":"true"}
+  as {"language":"python","code":"print('kept' in globals())"}
+{"language":"python","code":"print('kept' in globals())","fresh":2}
+  as {"language":"python","code":"print('kept' in globals())"}
+{"language":"python","code":"print('kept' in globals())","fresh":-1}
+  as {"language":"python","code":"print('kept' in globals())"}
+{"language":"python","code":"print('kept' in globals())","fresh":2.5}
+  as {"language":"python","code":"print('kept' in globals())"}
+{"language":"python","code":"print('kept' in globals())","fresh":true}
+  as {"code":"print('kept' in globals())","fresh":true}
+{"language":"python","code":"print('kept' in globals())","fresh":["nowhere"]}
+  as {"language":"python","code":"print('kept' in globals())"}
+{"language":"python","code":"print('kept' in globals())","fresh":{"nowhere":1}}
+  as {"language":"python","code":"print('kept' in globals())"}
+{"language":"bash","code":"echo 1"}
+  told: "Exit code 0.\n\nOutput:\n1\n\n\n18 of 20 runs left in this answer."
+  step: {"kind":"run","language":"python","code":"kept = 1","state":"ok","exit":0,"timedOut":false,"stdout":"","stderr":"","files":[],"notes":[]}
+  step: {"kind":"run","language":"bash","code":"echo 1","state":"ok","exit":0,"timedOut":false,"stdout":"1\n","stderr":"","files":[],"notes":[]}
+{"language":" sh ","code":"echo 1"}
+  told: "Error: The language must be python, bash, node, bun or deno."
+  step: {"kind":"run","language":"python","code":"kept = 1","state":"ok","exit":0,"timedOut":false,"stdout":"","stderr":"","files":[],"notes":[]}
+  step: {"kind":"run","language":"python","code":"echo 1","state":"err","err":"The language must be python, bash, node, bun or deno."}
+{"language":"shell","code":"echo 1"}
+  as {"language":"bash","code":"echo 1"}
+{"language":"python3","code":"1"}
+  told: "Exit code 0.\n\nOutput:\n1\n\n\n18 of 20 runs left in this answer."
+  step: {"kind":"run","language":"python","code":"kept = 1","state":"ok","exit":0,"timedOut":false,"stdout":"","stderr":"","files":[],"notes":[]}
+  step: {"kind":"run","language":"python","code":"1","state":"ok","exit":0,"timedOut":false,"stdout":"1\n","stderr":"","files":[],"notes":[]}
+{"language":"py","code":"1"}
+  told: "Error: The language must be python, bash, node, bun or deno."
+  step: {"kind":"run","language":"python","code":"kept = 1","state":"ok","exit":0,"timedOut":false,"stdout":"","stderr":"","files":[],"notes":[]}
+  step: {"kind":"run","language":"python","code":"1","state":"err","err":"The language must be python, bash, node, bun or deno."}
+{"language":"node","code":"1"}
+  told: "Exit code 0.\n\nIt printed nothing.\n\n18 of 20 runs left in this answer."
+  step: {"kind":"run","language":"python","code":"kept = 1","state":"ok","exit":0,"timedOut":false,"stdout":"","stderr":"","files":[],"notes":[]}
+  step: {"kind":"run","language":"node","code":"1","state":"ok","exit":0,"timedOut":false,"stdout":"","stderr":"","files":[],"notes":[]}
+{"language":"nodejs","code":"1"}
+  as {"language":"node","code":"1"}
+{"language":"js","code":"1"}
+  as {"language":"node","code":"1"}
+{"language":"Python","code":"1"}
+  as {"language":"py","code":"1"}
+{"language":"python","code":"print('kept' in globals())","fresh":true,"nowhere":["what"]}
+  as {"code":"print('kept' in globals())","fresh":true}
+{"language":"python","code":"print('kept' in globals())","fresh":true}
+  as {"code":"print('kept' in globals())","fresh":true}
+==== install_packages
+(nothing)
+  told: "Error: Give a manifest's path, as /work/in/repos/<name>/package.json, or packages with their language."
+  step: {"kind":"install","packages":[],"state":"err","err":"Give a manifest's path, as /work/in/repos/<name>/package.json, or packages with their language."}
+null
+  as (nothing)
+{}
+  as (nothing)
+{"language":"python"}
+  told: "Error: Name the packages to install."
+  step: {"kind":"install","packages":[],"language":"python","state":"err","err":"Name the packages to install."}
+{"packages":null,"language":"python"}
+  as {"language":"python"}
+{"packages":"  ","language":"python"}
+  as {"language":"python"}
+{"packages":"2","language":"python"}
+  told: "Error: uv couldn't install the packages (exit code 1). A package wasn't found on the registry: check its name with search.\n\nThe end of what it printed:\nerror: No solution found when resolving dependencies\n  cause: Because 2 was not found in the package registry and you require 2, we can conclude that your requirements are unsatisfiable.\n\n2 of 3 installs left in this answer."
+  step: {"kind":"install","packages":["2"],"language":"python","installer":"uv","state":"err","err":"uv couldn't install the packages (exit code 1).","output":"error: No solution found when resolving dependencies\n  cause: Because 2 was not found in the package registry and you require 2, we can conclude that your requirements are unsatisfiable."}
+{"packages":"true","language":"python"}
+  told: "Error: uv couldn't install the packages (exit code 1). A package wasn't found on the registry: check its name with search.\n\nThe end of what it printed:\nerror: No solution found when resolving dependencies\n  cause: Because true was not found in the package registry and you require true, we can conclude that your requirements are unsatisfiable.\n\n2 of 3 installs left in this answer."
+  step: {"kind":"install","packages":["true"],"language":"python","installer":"uv","state":"err","err":"uv couldn't install the packages (exit code 1).","output":"error: No solution found when resolving dependencies\n  cause: Because true was not found in the package registry and you require true, we can conclude that your requirements are unsatisfiable."}
+{"packages":2,"language":"python"}
+  as {"language":"python"}
+{"packages":-1,"language":"python"}
+  as {"language":"python"}
+{"packages":2.5,"language":"python"}
+  as {"language":"python"}
+{"packages":true,"language":"python"}
+  as {"language":"python"}
+{"packages":["nowhere"],"language":"python"}
+  told: "Error: uv couldn't install the packages (exit code 1). A package wasn't found on the registry: check its name with search.\n\nThe end of what it printed:\nerror: No solution found when resolving dependencies\n  cause: Because nowhere was not found in the package registry and you require nowhere, we can conclude that your requirements are unsatisfiable.\n\n2 of 3 installs left in this answer."
+  step: {"kind":"install","packages":["nowhere"],"language":"python","installer":"uv","state":"err","err":"uv couldn't install the packages (exit code 1).","output":"error: No solution found when resolving dependencies\n  cause: Because nowhere was not found in the package registry and you require nowhere, we can conclude that your requirements are unsatisfiable."}
+{"packages":{"nowhere":1},"language":"python"}
+  as {"language":"python"}
+{"packages":["nektar-hello==1.0"]}
+  told: "Error: Say which language the packages are: node, deno or python."
+  step: {"kind":"install","packages":["nektar-hello==1.0"],"state":"err","err":"Say which language the packages are: node, deno or python."}
+{"packages":["nektar-hello==1.0"],"language":null}
+  as {"packages":["nektar-hello==1.0"]}
+{"packages":["nektar-hello==1.0"],"language":"  "}
+  as {"packages":["nektar-hello==1.0"]}
+{"packages":["nektar-hello==1.0"],"language":"2"}
+  as {"packages":["nektar-hello==1.0"]}
+{"packages":["nektar-hello==1.0"],"language":"true"}
+  as {"packages":["nektar-hello==1.0"]}
+{"packages":["nektar-hello==1.0"],"language":2}
+  as {"packages":["nektar-hello==1.0"]}
+{"packages":["nektar-hello==1.0"],"language":-1}
+  as {"packages":["nektar-hello==1.0"]}
+{"packages":["nektar-hello==1.0"],"language":2.5}
+  as {"packages":["nektar-hello==1.0"]}
+{"packages":["nektar-hello==1.0"],"language":true}
+  as {"packages":["nektar-hello==1.0"]}
+{"packages":["nektar-hello==1.0"],"language":["nowhere"]}
+  as {"packages":["nektar-hello==1.0"]}
+{"packages":["nektar-hello==1.0"],"language":{"nowhere":1}}
+  as {"packages":["nektar-hello==1.0"]}
+{"packages":"nektar-hello==1.0","language":"python"}
+  told: "Installed 1 package with uv, 651 bytes in all. Code finds them read-only in /work/python-packages, on Python's path before the sandbox's own packages, this answer's next runs included. Their commands are in /work/python-packages/bin. A package Python already imported in this answer keeps its old version until a run with fresh: true. Installing Python packages again replaces these.\n\nAsked for:\n- nektar-hello 1.0 (nektar-hello==1.0)\n\n2 of 3 installs left in this answer."
+  step: {"kind":"install","packages":["nektar-hello==1.0"],"language":"python","installer":"uv","state":"ok","installed":[["nektar-hello","1.0"]],"count":1,"size":(size),"path":"/work/python-packages"}
+{"packages":"nektar-hello==1.0, nektar-hello","language":"python"}
+  told: "Installed 1 package with uv, 651 bytes in all. Code finds them read-only in /work/python-packages, on Python's path before the sandbox's own packages, this answer's next runs included. Their commands are in /work/python-packages/bin. A package Python already imported in this answer keeps its old version until a run with fresh: true. Installing Python packages again replaces these.\n\nAsked for:\n- nektar-hello 1.0 (nektar-hello==1.0)\n\n2 of 3 installs left in this answer."
+  step: {"kind":"install","packages":["nektar-hello==1.0","nektar-hello"],"language":"python","installer":"uv","state":"ok","installed":[["nektar-hello","1.0"]],"count":1,"size":(size),"path":"/work/python-packages"}
+{"packages":["nektar-hello==1.0",2,null," "],"language":"python"}
+  told: "Installed 1 package with uv, 651 bytes in all. Code finds them read-only in /work/python-packages, on Python's path before the sandbox's own packages, this answer's next runs included. Their commands are in /work/python-packages/bin. A package Python already imported in this answer keeps its old version until a run with fresh: true. Installing Python packages again replaces these.\n\nAsked for:\n- nektar-hello 1.0 (nektar-hello==1.0)\n\n2 of 3 installs left in this answer."
+  step: {"kind":"install","packages":["nektar-hello==1.0"," "],"language":"python","installer":"uv","state":"ok","installed":[["nektar-hello","1.0"]],"count":1,"size":(size),"path":"/work/python-packages"}
+{"packages":["nektar-hello==1.0"],"language":"python3"}
+  as {"packages":"nektar-hello==1.0","language":"python"}
+{"packages":["nektar-hello==1.0"],"language":" pip "}
+  as {"packages":"nektar-hello==1.0","language":"python"}
+{"packages":["nektar-hello==1.0"],"language":"Python"}
+  as {"packages":["nektar-hello==1.0"]}
+{"packages":["nektar-hello==1.0"]}
+  as {"packages":["nektar-hello==1.0"]}
+{"manifest":"/work/in/nowhere.toml"}
+  told: "Error: There is no /work/in/nowhere.toml."
+  step: {"kind":"install","manifest":"/work/in/nowhere.toml","for":"nowhere.toml","state":"err","err":"There is no /work/in/nowhere.toml."}
+{"manifest":" ","packages":["nektar-hello==1.0"],"language":"python"}
+  as {"packages":"nektar-hello==1.0","language":"python"}
+{"packages":["nektar-hello==1.0"],"language":"python","nowhere":["what"]}
+  as {"packages":"nektar-hello==1.0","language":"python"}
+{"packages":["nektar-hello==1.0"],"language":"python"}
+  as {"packages":"nektar-hello==1.0","language":"python"}
+==== clone_repo
+(nothing)
+  told: "Error: Give the repository's URL, as https://github.com/owner/repo.\n\n3 of 3 clones left in this answer."
+  step: {"kind":"clone","url":"","repo":"","state":"err","err":"Give the repository's URL, as https://github.com/owner/repo."}
+null
+  as (nothing)
+{}
+  as (nothing)
+{"ref":"next"}
+  told: "Error: Give the repository's URL, as https://github.com/owner/repo.\n\n3 of 3 clones left in this answer."
+  step: {"kind":"clone","url":"","repo":"","ref":"next","state":"err","err":"Give the repository's URL, as https://github.com/owner/repo."}
+{"url":null,"ref":"next"}
+  as {"ref":"next"}
+{"url":"  ","ref":"next"}
+  as {"ref":"next"}
+{"url":"2","ref":"next"}
+  told: "Error: 0.0.0.2 isn't a host repositories can be cloned from: only github.com, gitlab.com and 127.0.0.1:(port). The user can add their own git hosts in Settings, under Running code. download_file fetches its files, or an archive of the repository, from any public address.\n\n3 of 3 clones left in this answer."
+  step: {"kind":"clone","url":"2","repo":"2","ref":"next","state":"err","err":"0.0.0.2 isn't a host repositories can be cloned from: only github.com, gitlab.com and 127.0.0.1:(port). The user can add their own git hosts in Settings, under Running code."}
+{"url":"true","ref":"next"}
+  told: "Error: true isn't a host repositories can be cloned from: only github.com, gitlab.com and 127.0.0.1:(port). The user can add their own git hosts in Settings, under Running code. download_file fetches its files, or an archive of the repository, from any public address.\n\n3 of 3 clones left in this answer."
+  step: {"kind":"clone","url":"true","repo":"true","ref":"next","state":"err","err":"true isn't a host repositories can be cloned from: only github.com, gitlab.com and 127.0.0.1:(port). The user can add their own git hosts in Settings, under Running code."}
+{"url":2,"ref":"next"}
+  as {"ref":"next"}
+{"url":-1,"ref":"next"}
+  as {"ref":"next"}
+{"url":2.5,"ref":"next"}
+  as {"ref":"next"}
+{"url":true,"ref":"next"}
+  as {"ref":"next"}
+{"url":["nowhere"],"ref":"next"}
+  as {"ref":"next"}
+{"url":{"nowhere":1},"ref":"next"}
+  as {"ref":"next"}
+{"url":"https://127.0.0.1:(port)/tools.git"}
+  told: "Cloned 127.0.0.1:(port)/tools at commit (id): that commit only, no history, 30 kB in all. Code finds it read-only in /work/in/repos/tools: copy it to /tmp to change or build it.\n\nIts top level:\nREADME.md\n\n2 of 3 clones left in this answer."
+  step: {"kind":"clone","url":"https://127.0.0.1:(port)/tools.git","repo":"127.0.0.1:(port)/tools","state":"ok","path":"/work/in/repos/tools","commit":"(id)","size":(size)}
+{"url":"https://127.0.0.1:(port)/tools.git","ref":null}
+  as {"url":"https://127.0.0.1:(port)/tools.git"}
+{"url":"https://127.0.0.1:(port)/tools.git","ref":"  "}
+  as {"url":"https://127.0.0.1:(port)/tools.git"}
+{"url":"https://127.0.0.1:(port)/tools.git","ref":"2"}
+  told: "Error: git couldn't clone it: Remote branch 2 not found in upstream origin\n\n2 of 3 clones left in this answer."
+  step: {"kind":"clone","url":"https://127.0.0.1:(port)/tools.git","repo":"127.0.0.1:(port)/tools","ref":"2","state":"err","err":"git couldn't clone it: Remote branch 2 not found in upstream origin"}
+{"url":"https://127.0.0.1:(port)/tools.git","ref":"true"}
+  told: "Error: git couldn't clone it: Remote branch true not found in upstream origin\n\n2 of 3 clones left in this answer."
+  step: {"kind":"clone","url":"https://127.0.0.1:(port)/tools.git","repo":"127.0.0.1:(port)/tools","ref":"true","state":"err","err":"git couldn't clone it: Remote branch true not found in upstream origin"}
+{"url":"https://127.0.0.1:(port)/tools.git","ref":2}
+  as {"url":"https://127.0.0.1:(port)/tools.git"}
+{"url":"https://127.0.0.1:(port)/tools.git","ref":-1}
+  as {"url":"https://127.0.0.1:(port)/tools.git"}
+{"url":"https://127.0.0.1:(port)/tools.git","ref":2.5}
+  as {"url":"https://127.0.0.1:(port)/tools.git"}
+{"url":"https://127.0.0.1:(port)/tools.git","ref":true}
+  as {"url":"https://127.0.0.1:(port)/tools.git"}
+{"url":"https://127.0.0.1:(port)/tools.git","ref":["nowhere"]}
+  as {"url":"https://127.0.0.1:(port)/tools.git"}
+{"url":"https://127.0.0.1:(port)/tools.git","ref":{"nowhere":1}}
+  as {"url":"https://127.0.0.1:(port)/tools.git"}
+{"url":" https://127.0.0.1:(port)/tools.git "}
+  as {"url":"https://127.0.0.1:(port)/tools.git"}
+{"url":"https://127.0.0.1:(port)/tools.git","ref":" next "}
+  told: "Cloned 127.0.0.1:(port)/tools (next) at commit (id): that commit only, no history, 30 kB in all. Code finds it read-only in /work/in/repos/tools: copy it to /tmp to change or build it.\n\nIts top level:\ndocs/\nREADME.md\n\n2 of 3 clones left in this answer."
+  step: {"kind":"clone","url":"https://127.0.0.1:(port)/tools.git","repo":"127.0.0.1:(port)/tools","ref":"next","state":"ok","path":"/work/in/repos/tools","commit":"(id)","size":(size)}
+{"url":"https://127.0.0.1:(port)/tools.git","ref":"next","nowhere":["what"]}
+  as {"url":"https://127.0.0.1:(port)/tools.git","ref":" next "}
+{"url":"https://127.0.0.1:(port)/tools.git","ref":"next"}
+  as {"url":"https://127.0.0.1:(port)/tools.git","ref":" next "}
+==== train_loras
+(nothing)
+  told: "Error: give 1 to 20 jobs, each with its dataset."
+  step: {"kind":"training","action":"train","jobs":[],"overrides":{},"state":"err","err":"give 1 to 20 jobs, each with its dataset."}
+null
+  as (nothing)
+{}
+  as (nothing)
+{"overrides":{"train.steps":750},"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+  as (nothing)
+{"jobs":null,"overrides":{"train.steps":750},"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+  as (nothing)
+{"jobs":"  ","overrides":{"train.steps":750},"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+  as (nothing)
+{"jobs":"2","overrides":{"train.steps":750},"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+  as (nothing)
+{"jobs":"true","overrides":{"train.steps":750},"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+  as (nothing)
+{"jobs":2,"overrides":{"train.steps":750},"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+  as (nothing)
+{"jobs":-1,"overrides":{"train.steps":750},"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+  as (nothing)
+{"jobs":2.5,"overrides":{"train.steps":750},"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+  as (nothing)
+{"jobs":true,"overrides":{"train.steps":750},"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+  as (nothing)
+{"jobs":["nowhere"],"overrides":{"train.steps":750},"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+  told: "Error: each job needs its dataset: a zip's path, as /work/out/mira.zip."
+  step: {"kind":"training","action":"train","jobs":[],"overrides":{"train.steps":750},"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition","state":"err","err":"each job needs its dataset: a zip's path, as /work/out/mira.zip."}
+{"jobs":{"nowhere":1},"overrides":{"train.steps":750},"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+  as (nothing)
+{"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+  told: "These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- nova: 2000 steps, 2 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."
+  step: {"kind":"training","action":"train","ask":"(id)","jobs":[{"dataset":"/work/in/nova.zip","name":"nova","overrides":{},"steps":2000,"pictures":2,"excluded":1}],"overrides":{},"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition","state":"ok"}
+{"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":null,"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+  told: "These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- nova_2: 2000 steps, 2 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."
+  step: {"kind":"training","action":"train","ask":"(id)","jobs":[{"dataset":"/work/in/nova.zip","name":"nova_2","overrides":{},"steps":2000,"pictures":2,"excluded":1}],"overrides":{},"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition","state":"ok"}
+{"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":"  ","gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+  told: "Error: overrides is an object of paths and values, as {\"train.steps\": 1500}."
+  step: {"kind":"training","action":"train","jobs":[],"overrides":{},"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition","state":"err","err":"overrides is an object of paths and values, as {\"train.steps\": 1500}."}
+{"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":"2","gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+  as {"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":"  ","gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+{"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":"true","gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+  as {"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":"  ","gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+{"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":2,"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+  as {"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":"  ","gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+{"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":-1,"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+  as {"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":"  ","gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+{"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":2.5,"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+  as {"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":"  ","gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+{"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":true,"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+  as {"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":"  ","gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+{"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":["nowhere"],"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+  as {"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":"  ","gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+{"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":{"nowhere":1},"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+  told: "Error: nothing was asked for, as this is wrong:\n- The config has no setting nowhere, and AI Toolkit would ignore it."
+  step: {"kind":"training","action":"train","jobs":[{"dataset":"/work/in/nova.zip","name":"nova","overrides":{},"steps":0,"pictures":0,"excluded":0}],"overrides":{"nowhere":1},"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition","state":"err","err":"nothing was asked for, as this is wrong:\n- The config has no setting nowhere, and AI Toolkit would ignore it."}
+{"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":{"train.steps":750}}
+  told: "These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- nova_3: 750 steps, 2 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."
+  step: {"kind":"training","action":"train","ask":"(id)","jobs":[{"dataset":"/work/in/nova.zip","name":"nova_3","overrides":{},"steps":750,"pictures":2,"excluded":1}],"overrides":{"train.steps":750},"state":"ok"}
+{"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":{"train.steps":750},"gpu":null}
+  told: "These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- nova_4: 750 steps, 2 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."
+  step: {"kind":"training","action":"train","ask":"(id)","jobs":[{"dataset":"/work/in/nova.zip","name":"nova_4","overrides":{},"steps":750,"pictures":2,"excluded":1}],"overrides":{"train.steps":750},"state":"ok"}
+{"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":{"train.steps":750},"gpu":"  "}
+  told: "These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- nova_5: 750 steps, 2 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."
+  step: {"kind":"training","action":"train","ask":"(id)","jobs":[{"dataset":"/work/in/nova.zip","name":"nova_5","overrides":{},"steps":750,"pictures":2,"excluded":1}],"overrides":{"train.steps":750},"state":"ok"}
+{"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":{"train.steps":750},"gpu":"2"}
+  told: "Error: the GPUs in Settings are NVIDIA RTX PRO 6000 Blackwell Server Edition, NVIDIA RTX PRO 6000 Blackwell Workstation Edition: name one of them, or none."
+  step: {"kind":"training","action":"train","jobs":[],"overrides":{},"state":"err","err":"the GPUs in Settings are NVIDIA RTX PRO 6000 Blackwell Server Edition, NVIDIA RTX PRO 6000 Blackwell Workstation Edition: name one of them, or none."}
+{"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":{"train.steps":750},"gpu":"true"}
+  as {"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":{"train.steps":750},"gpu":"2"}
+{"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":{"train.steps":750},"gpu":2}
+  told: "These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- nova_6: 750 steps, 2 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."
+  step: {"kind":"training","action":"train","ask":"(id)","jobs":[{"dataset":"/work/in/nova.zip","name":"nova_6","overrides":{},"steps":750,"pictures":2,"excluded":1}],"overrides":{"train.steps":750},"state":"ok"}
+{"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":{"train.steps":750},"gpu":-1}
+  told: "These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- nova_7: 750 steps, 2 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."
+  step: {"kind":"training","action":"train","ask":"(id)","jobs":[{"dataset":"/work/in/nova.zip","name":"nova_7","overrides":{},"steps":750,"pictures":2,"excluded":1}],"overrides":{"train.steps":750},"state":"ok"}
+{"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":{"train.steps":750},"gpu":2.5}
+  told: "These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- nova_8: 750 steps, 2 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."
+  step: {"kind":"training","action":"train","ask":"(id)","jobs":[{"dataset":"/work/in/nova.zip","name":"nova_8","overrides":{},"steps":750,"pictures":2,"excluded":1}],"overrides":{"train.steps":750},"state":"ok"}
+{"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":{"train.steps":750},"gpu":true}
+  told: "These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- nova_9: 750 steps, 2 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."
+  step: {"kind":"training","action":"train","ask":"(id)","jobs":[{"dataset":"/work/in/nova.zip","name":"nova_9","overrides":{},"steps":750,"pictures":2,"excluded":1}],"overrides":{"train.steps":750},"state":"ok"}
+{"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":{"train.steps":750},"gpu":["nowhere"]}
+  told: "These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- nova_10: 750 steps, 2 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."
+  step: {"kind":"training","action":"train","ask":"(id)","jobs":[{"dataset":"/work/in/nova.zip","name":"nova_10","overrides":{},"steps":750,"pictures":2,"excluded":1}],"overrides":{"train.steps":750},"state":"ok"}
+{"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":{"train.steps":750},"gpu":{"nowhere":1}}
+  told: "These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- nova_11: 750 steps, 2 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."
+  step: {"kind":"training","action":"train","ask":"(id)","jobs":[{"dataset":"/work/in/nova.zip","name":"nova_11","overrides":{},"steps":750,"pictures":2,"excluded":1}],"overrides":{"train.steps":750},"state":"ok"}
+{"jobs":[{"dataset":"/work/in/nova.zip","name":2}]}
+  told: "These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- nova_12: 2000 steps, 2 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."
+  step: {"kind":"training","action":"train","ask":"(id)","jobs":[{"dataset":"/work/in/nova.zip","name":"nova_12","overrides":{},"steps":2000,"pictures":2,"excluded":1}],"overrides":{},"state":"ok"}
+{"jobs":[{"dataset":"/work/in/nova.zip","name":" "}]}
+  told: "These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- nova_13: 2000 steps, 2 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."
+  step: {"kind":"training","action":"train","ask":"(id)","jobs":[{"dataset":"/work/in/nova.zip","name":"nova_13","overrides":{},"steps":2000,"pictures":2,"excluded":1}],"overrides":{},"state":"ok"}
+{"jobs":[{"dataset":"/work/in/nova.zip","overrides":{"train.steps":500}}]}
+  told: "These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- nova_14: 500 steps, 2 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."
+  step: {"kind":"training","action":"train","ask":"(id)","jobs":[{"dataset":"/work/in/nova.zip","name":"nova_14","overrides":{"train.steps":500},"steps":500,"pictures":2,"excluded":1}],"overrides":{},"state":"ok"}
+{"jobs":[{"dataset":"/work/in/nova.zip","overrides":"{\"train.steps\": 500}"}]}
+  told: "These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- nova_15: 500 steps, 2 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."
+  step: {"kind":"training","action":"train","ask":"(id)","jobs":[{"dataset":"/work/in/nova.zip","name":"nova_15","overrides":{"train.steps":500},"steps":500,"pictures":2,"excluded":1}],"overrides":{},"state":"ok"}
+{"jobs":[{"dataset":"/work/in/nova.zip","overrides":"500"}]}
+  told: "Error: overrides is an object of paths and values, as {\"train.steps\": 1500}."
+  step: {"kind":"training","action":"train","jobs":[],"overrides":{},"state":"err","err":"overrides is an object of paths and values, as {\"train.steps\": 1500}."}
+{"jobs":[{"dataset":"/work/in/nova.zip","overrides":""}]}
+  as {"jobs":[{"dataset":"/work/in/nova.zip","overrides":"500"}]}
+{"jobs":[{"dataset":"/work/in/nova.zip","overrides":[500]}]}
+  as {"jobs":[{"dataset":"/work/in/nova.zip","overrides":"500"}]}
+{"jobs":[{"dataset":"/work/in/nova.zip","keep_optimizer":"true"}]}
+  told: "These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- nova_16: 2000 steps, 2 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."
+  step: {"kind":"training","action":"train","ask":"(id)","jobs":[{"dataset":"/work/in/nova.zip","name":"nova_16","overrides":{},"steps":2000,"pictures":2,"excluded":1}],"overrides":{},"state":"ok"}
+{"jobs":[{"dataset":"/work/in/nova.zip","keep_optimizer":true}]}
+  told: "These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- nova_17: 2000 steps, 2 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."
+  step: {"kind":"training","action":"train","ask":"(id)","jobs":[{"dataset":"/work/in/nova.zip","name":"nova_17","overrides":{},"steps":2000,"pictures":2,"excluded":1,"keep_optimizer":true}],"overrides":{},"state":"ok"}
+{"jobs":[{"dataset":2}]}
+  told: "Error: each job needs its dataset: a zip's path, as /work/out/mira.zip."
+  step: {"kind":"training","action":"train","jobs":[],"overrides":{},"state":"err","err":"each job needs its dataset: a zip's path, as /work/out/mira.zip."}
+{"jobs":[{"dataset":" /work/in/nova.zip "}]}
+  told: "These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- nova_18: 2000 steps, 2 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."
+  step: {"kind":"training","action":"train","ask":"(id)","jobs":[{"dataset":"/work/in/nova.zip","name":"nova_18","overrides":{},"steps":2000,"pictures":2,"excluded":1}],"overrides":{},"state":"ok"}
+{"jobs":["/work/in/nova.zip"]}
+  as {"jobs":[{"dataset":2}]}
+{"jobs":{"dataset":"/work/in/nova.zip"}}
+  as (nothing)
+{"jobs":"/work/in/nova.zip"}
+  as (nothing)
+{"jobs":[{"dataset":"/work/in/nova.zip"}],"overrides":"{\"train.steps\": 500}"}
+  told: "These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- nova_19: 500 steps, 2 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."
+  step: {"kind":"training","action":"train","ask":"(id)","jobs":[{"dataset":"/work/in/nova.zip","name":"nova_19","overrides":{},"steps":500,"pictures":2,"excluded":1}],"overrides":{"train.steps":500},"state":"ok"}
+{"jobs":[{"dataset":"/work/in/nova.zip"}],"overrides":"null"}
+  as {"jobs":[{"dataset":"/work/in/nova.zip","overrides":"500"}]}
+{"jobs":[{"dataset":"/work/in/nova.zip"}],"overrides":"{\"train.steps\": \"many\"}"}
+  told: "Error: nothing was asked for, as this is wrong:\n- train.steps must be a whole number, 1 or more."
+  step: {"kind":"training","action":"train","jobs":[{"dataset":"/work/in/nova.zip","name":"","overrides":{},"steps":0,"pictures":0,"excluded":0}],"overrides":{"train.steps":"many"},"state":"err","err":"nothing was asked for, as this is wrong:\n- train.steps must be a whole number, 1 or more."}
+{"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":{"train.steps":750},"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition","nowhere":["what"]}
+  told: "These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- nova_20: 750 steps, 2 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."
+  step: {"kind":"training","action":"train","ask":"(id)","jobs":[{"dataset":"/work/in/nova.zip","name":"nova_20","overrides":{},"steps":750,"pictures":2,"excluded":1}],"overrides":{"train.steps":750},"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition","state":"ok"}
+{"jobs":[{"dataset":"/work/in/nova.zip","name":"nova"}],"overrides":{"train.steps":750},"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+  told: "These wait for the user's approval, on a card under your reply: no pod is rented for them, and nothing is trained, before that. Say so, and don't say that it has begun:\n- nova_21: 750 steps, 2 pictures, 1 left out\nNotes come in this chat when there is news: finish your reply without waiting for them."
+  step: {"kind":"training","action":"train","ask":"(id)","jobs":[{"dataset":"/work/in/nova.zip","name":"nova_21","overrides":{},"steps":750,"pictures":2,"excluded":1}],"overrides":{"train.steps":750},"gpu":"NVIDIA RTX PRO 6000 Blackwell Server Edition","state":"ok"}
+==== training_samples
+(nothing)
+  told: "- mira is trained now: step 600 of 1000 (Starting job..). Nektar has 2 checkpoints and 12 sample pictures of it.\nIts samples are of steps 0 (before the training), 250, 500. These are in your reply now, for the user to see:\n- picture c17dcf: mira-step-500-prompt-1.jpg (96×96), step 500, prompt 1: \"a portrait of mira\"\n- picture 323d12: mira-step-500-prompt-2.jpg (96×96), step 500, prompt 2: \"a portrait of mira\"\n- picture 4f79b6: mira-step-500-prompt-3.jpg (96×96), step 500, prompt 3: \"a portrait of mira\"\n- picture ed3198: mira-step-500-prompt-4.jpg (96×96), step 500, prompt 4: \"a portrait of mira\"\nYou see them in the next message.\n(In /work/in: mira-step-500-prompt-1.jpg, mira-step-500-prompt-2.jpg, mira-step-500-prompt-3.jpg, mira-step-500-prompt-4.jpg.)"
+  step: {"kind":"training","action":"samples","jobs":[],"overrides":{},"samples":{"steps":[500],"pictures":["(id)","(id)","(id)","(id)"]},"name":"mira","state":"ok"}
+null
+  as (nothing)
+{}
+  as (nothing)
+{"steps":[250],"prompt":1}
+  told: "- mira is trained now: step 600 of 1000 (Starting job..). Nektar has 2 checkpoints and 12 sample pictures of it.\nIts samples are of steps 0 (before the training), 250, 500. These are in your reply now, for the user to see:\n- picture fa8f08: mira-step-250-prompt-1.jpg (96×96), step 250, prompt 1: \"a portrait of mira\"\nYou see them in the next message.\n(In /work/in: mira-step-250-prompt-1.jpg.)"
+  step: {"kind":"training","action":"samples","jobs":[],"overrides":{},"samples":{"steps":[250],"prompt":1,"pictures":["(id)"]},"name":"mira","state":"ok"}
+{"name":null,"steps":[250],"prompt":1}
+  as {"steps":[250],"prompt":1}
+{"name":"  ","steps":[250],"prompt":1}
+  as {"steps":[250],"prompt":1}
+{"name":"2","steps":[250],"prompt":1}
+  told: "Error: there is no training named 2: training_status without a name lists them."
+  step: {"kind":"training","action":"samples","jobs":[],"overrides":{},"name":"2","state":"err","err":"there is no training named 2: training_status without a name lists them."}
+{"name":"true","steps":[250],"prompt":1}
+  told: "Error: there is no training named true: training_status without a name lists them."
+  step: {"kind":"training","action":"samples","jobs":[],"overrides":{},"name":"true","state":"err","err":"there is no training named true: training_status without a name lists them."}
+{"name":2,"steps":[250],"prompt":1}
+  as {"steps":[250],"prompt":1}
+{"name":-1,"steps":[250],"prompt":1}
+  as {"steps":[250],"prompt":1}
+{"name":2.5,"steps":[250],"prompt":1}
+  as {"steps":[250],"prompt":1}
+{"name":true,"steps":[250],"prompt":1}
+  as {"steps":[250],"prompt":1}
+{"name":["nowhere"],"steps":[250],"prompt":1}
+  as {"steps":[250],"prompt":1}
+{"name":{"nowhere":1},"steps":[250],"prompt":1}
+  as {"steps":[250],"prompt":1}
+{"name":"mira","prompt":1}
+  told: "- mira is trained now: step 600 of 1000 (Starting job..). Nektar has 2 checkpoints and 12 sample pictures of it.\nIts samples are of steps 0 (before the training), 250, 500. These are in your reply now, for the user to see:\n- picture c17dcf: mira-step-500-prompt-1.jpg (96×96), step 500, prompt 1: \"a portrait of mira\"\nYou see them in the next message.\n(In /work/in: mira-step-500-prompt-1.jpg.)"
+  step: {"kind":"training","action":"samples","jobs":[],"overrides":{},"samples":{"steps":[500],"prompt":1,"pictures":["(id)"]},"name":"mira","state":"ok"}
+{"name":"mira","steps":null,"prompt":1}
+  as {"name":"mira","prompt":1}
+{"name":"mira","steps":"  ","prompt":1}
+  told: "Error: steps is a list of whole numbers, as [250, 500]."
+  step: {"kind":"training","action":"samples","jobs":[],"overrides":{},"name":"mira","state":"err","err":"steps is a list of whole numbers, as [250, 500]."}
+{"name":"mira","steps":"2","prompt":1}
+  as {"name":"mira","steps":"  ","prompt":1}
+{"name":"mira","steps":"true","prompt":1}
+  as {"name":"mira","steps":"  ","prompt":1}
+{"name":"mira","steps":2,"prompt":1}
+  told: "Error: it has no samples of step 2, but of steps 0 (before the training), 250, 500."
+  step: {"kind":"training","action":"samples","jobs":[],"overrides":{},"name":"mira","state":"err","err":"it has no samples of step 2, but of steps 0 (before the training), 250, 500."}
+{"name":"mira","steps":-1,"prompt":1}
+  as {"name":"mira","steps":"  ","prompt":1}
+{"name":"mira","steps":2.5,"prompt":1}
+  as {"name":"mira","steps":"  ","prompt":1}
+{"name":"mira","steps":true,"prompt":1}
+  as {"name":"mira","steps":"  ","prompt":1}
+{"name":"mira","steps":["nowhere"],"prompt":1}
+  as {"name":"mira","steps":"  ","prompt":1}
+{"name":"mira","steps":{"nowhere":1},"prompt":1}
+  as {"name":"mira","steps":"  ","prompt":1}
+{"name":"mira","steps":[250]}
+  told: "- mira is trained now: step 600 of 1000 (Starting job..). Nektar has 2 checkpoints and 12 sample pictures of it.\nIts samples are of steps 0 (before the training), 250, 500. These are in your reply now, for the user to see:\n- picture fa8f08: mira-step-250-prompt-1.jpg (96×96), step 250, prompt 1: \"a portrait of mira\"\n- picture b69763: mira-step-250-prompt-2.jpg (96×96), step 250, prompt 2: \"a portrait of mira\"\n- picture 46e296: mira-step-250-prompt-3.jpg (96×96), step 250, prompt 3: \"a portrait of mira\"\n- picture 4c7244: mira-step-250-prompt-4.jpg (96×96), step 250, prompt 4: \"a portrait of mira\"\nYou see them in the next message.\n(In /work/in: mira-step-250-prompt-1.jpg, mira-step-250-prompt-2.jpg, mira-step-250-prompt-3.jpg, mira-step-250-prompt-4.jpg.)"
+  step: {"kind":"training","action":"samples","jobs":[],"overrides":{},"samples":{"steps":[250],"pictures":["(id)","(id)","(id)","(id)"]},"name":"mira","state":"ok"}
+{"name":"mira","steps":[250],"prompt":null}
+  as {"name":"mira","steps":[250]}
+{"name":"mira","steps":[250],"prompt":"  "}
+  as {"name":"mira","steps":[250]}
+{"name":"mira","steps":[250],"prompt":"2"}
+  as {"name":"mira","steps":[250]}
+{"name":"mira","steps":[250],"prompt":"true"}
+  as {"name":"mira","steps":[250]}
+{"name":"mira","steps":[250],"prompt":2}
+  told: "- mira is trained now: step 600 of 1000 (Starting job..). Nektar has 2 checkpoints and 12 sample pictures of it.\nIts samples are of steps 0 (before the training), 250, 500. These are in your reply now, for the user to see:\n- picture b69763: mira-step-250-prompt-2.jpg (96×96), step 250, prompt 2: \"a portrait of mira\"\nYou see them in the next message.\n(In /work/in: mira-step-250-prompt-2.jpg.)"
+  step: {"kind":"training","action":"samples","jobs":[],"overrides":{},"samples":{"steps":[250],"prompt":2,"pictures":["(id)"]},"name":"mira","state":"ok"}
+{"name":"mira","steps":[250],"prompt":-1}
+  as {"name":"mira","steps":[250]}
+{"name":"mira","steps":[250],"prompt":2.5}
+  as {"name":"mira","steps":[250]}
+{"name":"mira","steps":[250],"prompt":true}
+  as {"name":"mira","steps":[250]}
+{"name":"mira","steps":[250],"prompt":["nowhere"]}
+  as {"name":"mira","steps":[250]}
+{"name":"mira","steps":[250],"prompt":{"nowhere":1}}
+  as {"name":"mira","steps":[250]}
+{"name":" Mira ","steps":500,"prompt":2}
+  told: "- mira is trained now: step 600 of 1000 (Starting job..). Nektar has 2 checkpoints and 12 sample pictures of it.\nIts samples are of steps 0 (before the training), 250, 500. These are in your reply now, for the user to see:\n- picture 323d12: mira-step-500-prompt-2.jpg (96×96), step 500, prompt 2: \"a portrait of mira\"\nYou see them in the next message.\n(In /work/in: mira-step-500-prompt-2.jpg.)"
+  step: {"kind":"training","action":"samples","jobs":[],"overrides":{},"samples":{"steps":[500],"prompt":2,"pictures":["(id)"]},"name":"mira","state":"ok"}
+{"steps":[0,500],"prompt":2}
+  told: "- mira is trained now: step 600 of 1000 (Starting job..). Nektar has 2 checkpoints and 12 sample pictures of it.\nIts samples are of steps 0 (before the training), 250, 500. These are in your reply now, for the user to see:\n- picture fca733: mira-step-0-prompt-2.jpg (96×96), step 0, prompt 2: \"a portrait of mira\"\n- picture 323d12: mira-step-500-prompt-2.jpg (96×96), step 500, prompt 2: \"a portrait of mira\"\nYou see them in the next message.\n(In /work/in: mira-step-0-prompt-2.jpg, mira-step-500-prompt-2.jpg.)"
+  step: {"kind":"training","action":"samples","jobs":[],"overrides":{},"samples":{"steps":[0,500],"prompt":2,"pictures":["(id)","(id)"]},"name":"mira","state":"ok"}
+{"steps":["500"],"prompt":2}
+  as {"name":"mira","steps":"  ","prompt":1}
+{"steps":"500","prompt":2}
+  as {"name":"mira","steps":"  ","prompt":1}
+{"steps":500,"prompt":"2"}
+  as (nothing)
+{"steps":[500,null]}
+  as (nothing)
+{"steps":[]}
+  as {"name":"mira","steps":"  ","prompt":1}
+{"steps":""}
+  as {"name":"mira","steps":"  ","prompt":1}
+{"steps":0}
+  told: "- mira is trained now: step 600 of 1000 (Starting job..). Nektar has 2 checkpoints and 12 sample pictures of it.\nIts samples are of steps 0 (before the training), 250, 500. These are in your reply now, for the user to see:\n- picture ba83a6: mira-step-0-prompt-1.jpg (96×96), step 0, prompt 1: \"a portrait of mira\"\n- picture fca733: mira-step-0-prompt-2.jpg (96×96), step 0, prompt 2: \"a portrait of mira\"\n- picture a616a6: mira-step-0-prompt-3.jpg (96×96), step 0, prompt 3: \"a portrait of mira\"\n- picture 84f4a6: mira-step-0-prompt-4.jpg (96×96), step 0, prompt 4: \"a portrait of mira\"\nYou see them in the next message.\n(In /work/in: mira-step-0-prompt-1.jpg, mira-step-0-prompt-2.jpg, mira-step-0-prompt-3.jpg, mira-step-0-prompt-4.jpg.)"
+  step: {"kind":"training","action":"samples","jobs":[],"overrides":{},"samples":{"steps":[0],"pictures":["(id)","(id)","(id)","(id)"]},"name":"mira","state":"ok"}
+{"steps":500,"prompt":9}
+  told: "Error: step 500 has 4 samples: prompt is the number of one."
+  step: {"kind":"training","action":"samples","jobs":[],"overrides":{},"name":"mira","state":"err","err":"step 500 has 4 samples: prompt is the number of one."}
+{"name":"mira","steps":[250],"prompt":1,"nowhere":["what"]}
+  as {"steps":[250],"prompt":1}
+{"name":"mira","steps":[250],"prompt":1}
+  as {"steps":[250],"prompt":1}
+==== save_lora
+(nothing)
+  told: "Error: give the name of the training whose LoRA to save."
+  step: {"kind":"training","action":"save","jobs":[],"overrides":{},"state":"err","err":"give the name of the training whose LoRA to save."}
+null
+  as (nothing)
+{}
+  as (nothing)
+{"step":500,"as":"mira v1","folder":"","preview":2}
+  as (nothing)
+{"name":null,"step":500,"as":"mira v1","folder":"","preview":2}
+  as (nothing)
+{"name":"  ","step":500,"as":"mira v1","folder":"","preview":2}
+  as (nothing)
+{"name":"2","step":500,"as":"mira v1","folder":"","preview":2}
+  told: "Error: there is no training named 2: training_status without a name lists them."
+  step: {"kind":"training","action":"save","jobs":[],"overrides":{},"name":"2","state":"err","err":"there is no training named 2: training_status without a name lists them."}
+{"name":"true","step":500,"as":"mira v1","folder":"","preview":2}
+  told: "Error: there is no training named true: training_status without a name lists them."
+  step: {"kind":"training","action":"save","jobs":[],"overrides":{},"name":"true","state":"err","err":"there is no training named true: training_status without a name lists them."}
+{"name":2,"step":500,"as":"mira v1","folder":"","preview":2}
+  as (nothing)
+{"name":-1,"step":500,"as":"mira v1","folder":"","preview":2}
+  as (nothing)
+{"name":2.5,"step":500,"as":"mira v1","folder":"","preview":2}
+  as (nothing)
+{"name":true,"step":500,"as":"mira v1","folder":"","preview":2}
+  as (nothing)
+{"name":["nowhere"],"step":500,"as":"mira v1","folder":"","preview":2}
+  as (nothing)
+{"name":{"nowhere":1},"step":500,"as":"mira v1","folder":"","preview":2}
+  as (nothing)
+{"name":"mira","as":"mira v1","folder":"","preview":2}
+  told: "Error: say which checkpoint, by its step: there are 250, 500, 750, 1000. The user chooses, if they haven't."
+  step: {"kind":"training","action":"save","jobs":[],"overrides":{},"name":"mira","state":"err","err":"say which checkpoint, by its step: there are 250, 500, 750, 1000. The user chooses, if they haven't."}
+{"name":"mira","step":null,"as":"mira v1","folder":"","preview":2}
+  as {"name":"mira","as":"mira v1","folder":"","preview":2}
+{"name":"mira","step":"  ","as":"mira v1","folder":"","preview":2}
+  as {"name":"mira","as":"mira v1","folder":"","preview":2}
+{"name":"mira","step":"2","as":"mira v1","folder":"","preview":2}
+  as {"name":"mira","as":"mira v1","folder":"","preview":2}
+{"name":"mira","step":"true","as":"mira v1","folder":"","preview":2}
+  as {"name":"mira","as":"mira v1","folder":"","preview":2}
+{"name":"mira","step":2,"as":"mira v1","folder":"","preview":2}
+  as {"name":"mira","as":"mira v1","folder":"","preview":2}
+{"name":"mira","step":-1,"as":"mira v1","folder":"","preview":2}
+  as {"name":"mira","as":"mira v1","folder":"","preview":2}
+{"name":"mira","step":2.5,"as":"mira v1","folder":"","preview":2}
+  as {"name":"mira","as":"mira v1","folder":"","preview":2}
+{"name":"mira","step":true,"as":"mira v1","folder":"","preview":2}
+  as {"name":"mira","as":"mira v1","folder":"","preview":2}
+{"name":"mira","step":["nowhere"],"as":"mira v1","folder":"","preview":2}
+  as {"name":"mira","as":"mira v1","folder":"","preview":2}
+{"name":"mira","step":{"nowhere":1},"as":"mira v1","folder":"","preview":2}
+  as {"name":"mira","as":"mira v1","folder":"","preview":2}
+{"name":"mira","step":500,"folder":"","preview":2}
+  told: "The checkpoint of step 500 is in the folder krea 2/characters of ComfyUI's LoRAs now, as mira."
+  step: {"kind":"training","action":"save","jobs":[],"overrides":{},"lora":{"step":500,"as":"mira","folder":"krea 2/characters","preview":2},"name":"mira","state":"ok"}
+{"name":"mira","step":500,"as":null,"folder":"","preview":2}
+  as {"name":"mira","step":500,"folder":"","preview":2}
+{"name":"mira","step":500,"as":"  ","folder":"","preview":2}
+  as {"name":"mira","step":500,"folder":"","preview":2}
+{"name":"mira","step":500,"as":"2","folder":"","preview":2}
+  told: "The checkpoint of step 500 is in the folder krea 2/characters of ComfyUI's LoRAs now, as 2."
+  step: {"kind":"training","action":"save","jobs":[],"overrides":{},"lora":{"step":500,"as":"2","folder":"krea 2/characters","preview":2},"name":"mira","state":"ok"}
+{"name":"mira","step":500,"as":"true","folder":"","preview":2}
+  told: "The checkpoint of step 500 is in the folder krea 2/characters of ComfyUI's LoRAs now, as true."
+  step: {"kind":"training","action":"save","jobs":[],"overrides":{},"lora":{"step":500,"as":"true","folder":"krea 2/characters","preview":2},"name":"mira","state":"ok"}
+{"name":"mira","step":500,"as":2,"folder":"","preview":2}
+  as {"name":"mira","step":500,"folder":"","preview":2}
+{"name":"mira","step":500,"as":-1,"folder":"","preview":2}
+  as {"name":"mira","step":500,"folder":"","preview":2}
+{"name":"mira","step":500,"as":2.5,"folder":"","preview":2}
+  as {"name":"mira","step":500,"folder":"","preview":2}
+{"name":"mira","step":500,"as":true,"folder":"","preview":2}
+  as {"name":"mira","step":500,"folder":"","preview":2}
+{"name":"mira","step":500,"as":["nowhere"],"folder":"","preview":2}
+  as {"name":"mira","step":500,"folder":"","preview":2}
+{"name":"mira","step":500,"as":{"nowhere":1},"folder":"","preview":2}
+  as {"name":"mira","step":500,"folder":"","preview":2}
+{"name":"mira","step":500,"as":"mira v1","preview":2}
+  told: "The checkpoint of step 500 is in the folder krea 2/characters of ComfyUI's LoRAs now, as mira v1."
+  step: {"kind":"training","action":"save","jobs":[],"overrides":{},"lora":{"step":500,"as":"mira v1","folder":"krea 2/characters","preview":2},"name":"mira","state":"ok"}
+{"name":"mira","step":500,"as":"mira v1","folder":null,"preview":2}
+  as {"name":"mira","step":500,"as":"mira v1","preview":2}
+{"name":"mira","step":500,"as":"mira v1","folder":"  ","preview":2}
+  as {"name":"mira","step":500,"as":"mira v1","preview":2}
+{"name":"mira","step":500,"as":"mira v1","folder":"2","preview":2}
+  told: "Error: ComfyUI's LoRAs have no folder 2. The folders with LoRAs in them: krea 2/characters."
+  step: {"kind":"training","action":"save","jobs":[],"overrides":{},"lora":{"step":500,"as":"mira v1","folder":"2","preview":2},"name":"mira","state":"err","err":"ComfyUI's LoRAs have no folder 2. The folders with LoRAs in them: krea 2/characters."}
+{"name":"mira","step":500,"as":"mira v1","folder":"true","preview":2}
+  told: "Error: ComfyUI's LoRAs have no folder true. The folders with LoRAs in them: krea 2/characters."
+  step: {"kind":"training","action":"save","jobs":[],"overrides":{},"lora":{"step":500,"as":"mira v1","folder":"true","preview":2},"name":"mira","state":"err","err":"ComfyUI's LoRAs have no folder true. The folders with LoRAs in them: krea 2/characters."}
+{"name":"mira","step":500,"as":"mira v1","folder":2,"preview":2}
+  as {"name":"mira","step":500,"as":"mira v1","preview":2}
+{"name":"mira","step":500,"as":"mira v1","folder":-1,"preview":2}
+  as {"name":"mira","step":500,"as":"mira v1","preview":2}
+{"name":"mira","step":500,"as":"mira v1","folder":2.5,"preview":2}
+  as {"name":"mira","step":500,"as":"mira v1","preview":2}
+{"name":"mira","step":500,"as":"mira v1","folder":true,"preview":2}
+  as {"name":"mira","step":500,"as":"mira v1","preview":2}
+{"name":"mira","step":500,"as":"mira v1","folder":["nowhere"],"preview":2}
+  as {"name":"mira","step":500,"as":"mira v1","preview":2}
+{"name":"mira","step":500,"as":"mira v1","folder":{"nowhere":1},"preview":2}
+  as {"name":"mira","step":500,"as":"mira v1","preview":2}
+{"name":"mira","step":500,"as":"mira v1","folder":""}
+  told: "The checkpoint of step 500 is in the folder krea 2/characters of ComfyUI's LoRAs now, as mira v1."
+  step: {"kind":"training","action":"save","jobs":[],"overrides":{},"lora":{"step":500,"as":"mira v1","folder":"krea 2/characters","preview":1},"name":"mira","state":"ok"}
+{"name":"mira","step":500,"as":"mira v1","folder":"","preview":null}
+  as {"name":"mira","step":500,"as":"mira v1","folder":""}
+{"name":"mira","step":500,"as":"mira v1","folder":"","preview":"  "}
+  as {"name":"mira","step":500,"as":"mira v1","folder":""}
+{"name":"mira","step":500,"as":"mira v1","folder":"","preview":"2"}
+  as {"name":"mira","step":500,"as":"mira v1","folder":""}
+{"name":"mira","step":500,"as":"mira v1","folder":"","preview":"true"}
+  as {"name":"mira","step":500,"as":"mira v1","folder":""}
+{"name":"mira","step":500,"as":"mira v1","folder":"","preview":2}
+  as {"name":"mira","step":500,"as":"mira v1","preview":2}
+{"name":"mira","step":500,"as":"mira v1","folder":"","preview":-1}
+  as {"name":"mira","step":500,"as":"mira v1","folder":""}
+{"name":"mira","step":500,"as":"mira v1","folder":"","preview":2.5}
+  as {"name":"mira","step":500,"as":"mira v1","folder":""}
+{"name":"mira","step":500,"as":"mira v1","folder":"","preview":true}
+  as {"name":"mira","step":500,"as":"mira v1","folder":""}
+{"name":"mira","step":500,"as":"mira v1","folder":"","preview":["nowhere"]}
+  as {"name":"mira","step":500,"as":"mira v1","folder":""}
+{"name":"mira","step":500,"as":"mira v1","folder":"","preview":{"nowhere":1}}
+  as {"name":"mira","step":500,"as":"mira v1","folder":""}
+{"name":"mira","step":500,"preview":0}
+  told: "The checkpoint of step 500 is in the folder krea 2/characters of ComfyUI's LoRAs now, as mira."
+  step: {"kind":"training","action":"save","jobs":[],"overrides":{},"lora":{"step":500,"as":"mira","folder":"krea 2/characters","preview":0},"name":"mira","state":"ok"}
+{"name":"mira","step":500,"as":"","folder":"nowhere"}
+  told: "Error: ComfyUI's LoRAs have no folder nowhere. The folders with LoRAs in them: krea 2/characters."
+  step: {"kind":"training","action":"save","jobs":[],"overrides":{},"lora":{"step":500,"as":"mira","folder":"nowhere","preview":1},"name":"mira","state":"err","err":"ComfyUI's LoRAs have no folder nowhere. The folders with LoRAs in them: krea 2/characters."}
+{"name":"mira","step":500,"as":"mira v1","folder":"","preview":2,"nowhere":["what"]}
+  as {"name":"mira","step":500,"as":"mira v1","preview":2}
+{"name":"mira","step":500,"as":"mira v1","folder":"","preview":2}
+  as {"name":"mira","step":500,"as":"mira v1","preview":2}
+==== download_file
+(nothing)
+  told: "Error: http and https links only\n\n10 of 10 downloads left in this answer; 10 more may fail."
+  step: {"kind":"download","url":"","state":"err","err":"http and https links only"}
+null
+  as (nothing)
+{}
+  as (nothing)
+{"name":"towns.csv"}
+  told: "Error: http and https links only\n\n10 of 10 downloads left in this answer; 10 more may fail."
+  step: {"kind":"download","url":"","name":"towns.csv","state":"err","err":"http and https links only"}
+{"url":null,"name":"towns.csv"}
+  as {"name":"towns.csv"}
+{"url":"  ","name":"towns.csv"}
+  as {"name":"towns.csv"}
+{"url":"2","name":"towns.csv"}
+  told: "Error: http and https links only\n\n10 of 10 downloads left in this answer; 10 more may fail."
+  step: {"kind":"download","url":"2","name":"towns.csv","state":"err","err":"http and https links only"}
+{"url":"true","name":"towns.csv"}
+  told: "Error: http and https links only\n\n10 of 10 downloads left in this answer; 10 more may fail."
+  step: {"kind":"download","url":"true","name":"towns.csv","state":"err","err":"http and https links only"}
+{"url":2,"name":"towns.csv"}
+  as {"name":"towns.csv"}
+{"url":-1,"name":"towns.csv"}
+  as {"name":"towns.csv"}
+{"url":2.5,"name":"towns.csv"}
+  as {"name":"towns.csv"}
+{"url":true,"name":"towns.csv"}
+  as {"name":"towns.csv"}
+{"url":["nowhere"],"name":"towns.csv"}
+  as {"name":"towns.csv"}
+{"url":{"nowhere":1},"name":"towns.csv"}
+  as {"name":"towns.csv"}
+{"url":"http://files.test:(port)/data/towns.csv"}
+  told: "Downloaded towns.csv (text/csv, 25 bytes) from http://files.test:(port)/data/towns.csv. Code finds it read-only in /work/in/towns.csv, in this answer and later ones. The user can download it too.\n\n9 of 10 downloads left in this answer; 10 more may fail."
+  step: {"kind":"download","url":"http://files.test:(port)/data/towns.csv","finalUrl":"http://files.test:(port)/data/towns.csv","name":"towns.csv","mime":"text/csv","size":(size),"hash":"(id)","path":"/work/in/towns.csv","state":"ok"}
+{"url":"http://files.test:(port)/data/towns.csv","name":null}
+  as {"url":"http://files.test:(port)/data/towns.csv"}
+{"url":"http://files.test:(port)/data/towns.csv","name":"  "}
+  as {"url":"http://files.test:(port)/data/towns.csv"}
+{"url":"http://files.test:(port)/data/towns.csv","name":"2"}
+  told: "Downloaded 2.csv (text/csv, 25 bytes) from http://files.test:(port)/data/towns.csv. Code finds it read-only in /work/in/2.csv, in this answer and later ones. The user can download it too.\n\n9 of 10 downloads left in this answer; 10 more may fail."
+  step: {"kind":"download","url":"http://files.test:(port)/data/towns.csv","finalUrl":"http://files.test:(port)/data/towns.csv","name":"2.csv","mime":"text/csv","size":(size),"hash":"(id)","path":"/work/in/2.csv","state":"ok"}
+{"url":"http://files.test:(port)/data/towns.csv","name":"true"}
+  told: "Downloaded true.csv (text/csv, 25 bytes) from http://files.test:(port)/data/towns.csv. Code finds it read-only in /work/in/true.csv, in this answer and later ones. The user can download it too.\n\n9 of 10 downloads left in this answer; 10 more may fail."
+  step: {"kind":"download","url":"http://files.test:(port)/data/towns.csv","finalUrl":"http://files.test:(port)/data/towns.csv","name":"true.csv","mime":"text/csv","size":(size),"hash":"(id)","path":"/work/in/true.csv","state":"ok"}
+{"url":"http://files.test:(port)/data/towns.csv","name":2}
+  as {"url":"http://files.test:(port)/data/towns.csv"}
+{"url":"http://files.test:(port)/data/towns.csv","name":-1}
+  as {"url":"http://files.test:(port)/data/towns.csv"}
+{"url":"http://files.test:(port)/data/towns.csv","name":2.5}
+  as {"url":"http://files.test:(port)/data/towns.csv"}
+{"url":"http://files.test:(port)/data/towns.csv","name":true}
+  as {"url":"http://files.test:(port)/data/towns.csv"}
+{"url":"http://files.test:(port)/data/towns.csv","name":["nowhere"]}
+  as {"url":"http://files.test:(port)/data/towns.csv"}
+{"url":"http://files.test:(port)/data/towns.csv","name":{"nowhere":1}}
+  as {"url":"http://files.test:(port)/data/towns.csv"}
+{"url":" http://files.test:(port)/data/towns.csv "}
+  as {"url":"http://files.test:(port)/data/towns.csv"}
+{"url":"http://files.test:(port)/data/towns.csv","name":" a.csv "}
+  told: "Downloaded a.csv (text/csv, 25 bytes) from http://files.test:(port)/data/towns.csv. Code finds it read-only in /work/in/a.csv, in this answer and later ones. The user can download it too.\n\n9 of 10 downloads left in this answer; 10 more may fail."
+  step: {"kind":"download","url":"http://files.test:(port)/data/towns.csv","finalUrl":"http://files.test:(port)/data/towns.csv","name":"a.csv","mime":"text/csv","size":(size),"hash":"(id)","path":"/work/in/a.csv","state":"ok"}
+{"url":"ftp://files.test/a"}
+  told: "Error: http and https links only\n\n10 of 10 downloads left in this answer; 10 more may fail."
+  step: {"kind":"download","url":"ftp://files.test/a","state":"err","err":"http and https links only"}
+{"url":"http://files.test:(port)/data/towns.csv","name":"towns.csv","nowhere":["what"]}
+  as {"url":"http://files.test:(port)/data/towns.csv"}
+{"url":"http://files.test:(port)/data/towns.csv","name":"towns.csv"}
+  as {"url":"http://files.test:(port)/data/towns.csv"}
+==== view_image
+(nothing)
+  told: "Error: Give the picture's path, such as /work/out/crop.png."
+  step: {"kind":"view","path":"","state":"err","err":"Give the picture's path, such as /work/out/crop.png."}
+null
+  as (nothing)
+{}
+  as (nothing)
+{}
+  as (nothing)
+{"path":null}
+  as (nothing)
+{"path":"  "}
+  as (nothing)
+{"path":"2"}
+  told: "Error: There is no /work/out/2: write it there with run first, or check its name with a run that lists /work/out."
+  step: {"kind":"view","path":"2","state":"err","err":"There is no /work/out/2: write it there with run first, or check its name with a run that lists /work/out."}
+{"path":"true"}
+  told: "Error: There is no /work/out/true: write it there with run first, or check its name with a run that lists /work/out."
+  step: {"kind":"view","path":"true","state":"err","err":"There is no /work/out/true: write it there with run first, or check its name with a run that lists /work/out."}
+{"path":2}
+  as (nothing)
+{"path":-1}
+  as (nothing)
+{"path":2.5}
+  as (nothing)
+{"path":true}
+  as (nothing)
+{"path":["nowhere"]}
+  as (nothing)
+{"path":{"nowhere":1}}
+  as (nothing)
+{"path":" /work/in/photo.png "}
+  told: "/work/in/photo.png (64×48), shown to you in the next message. It isn't added to your reply. 49 of 50 views left in this answer."
+  step: {"kind":"view","path":"/work/in/photo.png","state":"ok","size":[64,48],"hash":"(id)"}
+{"path":"photo.png"}
+  as {"path":" /work/in/photo.png "}
+{"picture":"nowhere","path":"/work/in/photo.png"}
+  told: "Error: No picture an image search found in this chat has the id nowhere: give one of the ids the search's results gave."
+  step: {"kind":"view","path":"/work/in/photo.png","picture":"nowhere","state":"err","err":"No picture an image search found in this chat has the id nowhere: give one of the ids the search's results gave."}
+{"picture":" ","path":"/work/in/photo.png"}
+  as {"path":" /work/in/photo.png "}
+{"path":"/work/in/photo.png","nowhere":["what"]}
+  as {"path":" /work/in/photo.png "}
+{"path":"/work/in/photo.png"}
+  as {"path":" /work/in/photo.png "}
+==== generate_image
+(nothing)
+  told: "Error: The skill \"\" isn't loaded: load it with use_skill first."
+  step: {"kind":"image","skill":"","file":"","slots":{},"state":"err","err":"The skill \"\" isn't loaded: load it with use_skill first."}
+null
+  as (nothing)
+{}
+  as (nothing)
+{"file":"portrait.json","slots":{"prompt":"a fox"},"wait":true}
+  told: "Error: The skill \"\" isn't loaded: load it with use_skill first."
+  step: {"kind":"image","skill":"","file":"portrait.json","slots":{"prompt":"a fox"},"state":"err","err":"The skill \"\" isn't loaded: load it with use_skill first."}
+{"skill":null,"file":"portrait.json","slots":{"prompt":"a fox"},"wait":true}
+  as {"file":"portrait.json","slots":{"prompt":"a fox"},"wait":true}
+{"skill":"  ","file":"portrait.json","slots":{"prompt":"a fox"},"wait":true}
+  as {"file":"portrait.json","slots":{"prompt":"a fox"},"wait":true}
+{"skill":"2","file":"portrait.json","slots":{"prompt":"a fox"},"wait":true}
+  told: "Error: The skill \"2\" isn't loaded: load it with use_skill first."
+  step: {"kind":"image","skill":"2","file":"portrait.json","slots":{"prompt":"a fox"},"state":"err","err":"The skill \"2\" isn't loaded: load it with use_skill first."}
+{"skill":"true","file":"portrait.json","slots":{"prompt":"a fox"},"wait":true}
+  told: "Error: The skill \"true\" isn't loaded: load it with use_skill first."
+  step: {"kind":"image","skill":"true","file":"portrait.json","slots":{"prompt":"a fox"},"state":"err","err":"The skill \"true\" isn't loaded: load it with use_skill first."}
+{"skill":2,"file":"portrait.json","slots":{"prompt":"a fox"},"wait":true}
+  as {"file":"portrait.json","slots":{"prompt":"a fox"},"wait":true}
+{"skill":-1,"file":"portrait.json","slots":{"prompt":"a fox"},"wait":true}
+  as {"file":"portrait.json","slots":{"prompt":"a fox"},"wait":true}
+{"skill":2.5,"file":"portrait.json","slots":{"prompt":"a fox"},"wait":true}
+  as {"file":"portrait.json","slots":{"prompt":"a fox"},"wait":true}
+{"skill":true,"file":"portrait.json","slots":{"prompt":"a fox"},"wait":true}
+  as {"file":"portrait.json","slots":{"prompt":"a fox"},"wait":true}
+{"skill":["nowhere"],"file":"portrait.json","slots":{"prompt":"a fox"},"wait":true}
+  as {"file":"portrait.json","slots":{"prompt":"a fox"},"wait":true}
+{"skill":{"nowhere":1},"file":"portrait.json","slots":{"prompt":"a fox"},"wait":true}
+  as {"file":"portrait.json","slots":{"prompt":"a fox"},"wait":true}
+{"skill":"Portraits","slots":{"prompt":"a fox"},"wait":true}
+  told: "Error: The skill \"Portraits\" carries no file named \"\". Its files are \"portrait.json\", \"notes.txt\"."
+  step: {"kind":"image","skill":"Portraits","file":"","slots":{"prompt":"a fox"},"state":"err","err":"The skill \"Portraits\" carries no file named \"\". Its files are \"portrait.json\", \"notes.txt\"."}
+{"skill":"Portraits","file":null,"slots":{"prompt":"a fox"},"wait":true}
+  as {"skill":"Portraits","slots":{"prompt":"a fox"},"wait":true}
+{"skill":"Portraits","file":"  ","slots":{"prompt":"a fox"},"wait":true}
+  as {"skill":"Portraits","slots":{"prompt":"a fox"},"wait":true}
+{"skill":"Portraits","file":"2","slots":{"prompt":"a fox"},"wait":true}
+  told: "Error: The skill \"Portraits\" carries no file named \"2\". Its files are \"portrait.json\", \"notes.txt\"."
+  step: {"kind":"image","skill":"Portraits","file":"2","slots":{"prompt":"a fox"},"state":"err","err":"The skill \"Portraits\" carries no file named \"2\". Its files are \"portrait.json\", \"notes.txt\"."}
+{"skill":"Portraits","file":"true","slots":{"prompt":"a fox"},"wait":true}
+  told: "Error: The skill \"Portraits\" carries no file named \"true\". Its files are \"portrait.json\", \"notes.txt\"."
+  step: {"kind":"image","skill":"Portraits","file":"true","slots":{"prompt":"a fox"},"state":"err","err":"The skill \"Portraits\" carries no file named \"true\". Its files are \"portrait.json\", \"notes.txt\"."}
+{"skill":"Portraits","file":2,"slots":{"prompt":"a fox"},"wait":true}
+  as {"skill":"Portraits","slots":{"prompt":"a fox"},"wait":true}
+{"skill":"Portraits","file":-1,"slots":{"prompt":"a fox"},"wait":true}
+  as {"skill":"Portraits","slots":{"prompt":"a fox"},"wait":true}
+{"skill":"Portraits","file":2.5,"slots":{"prompt":"a fox"},"wait":true}
+  as {"skill":"Portraits","slots":{"prompt":"a fox"},"wait":true}
+{"skill":"Portraits","file":true,"slots":{"prompt":"a fox"},"wait":true}
+  as {"skill":"Portraits","slots":{"prompt":"a fox"},"wait":true}
+{"skill":"Portraits","file":["nowhere"],"slots":{"prompt":"a fox"},"wait":true}
+  as {"skill":"Portraits","slots":{"prompt":"a fox"},"wait":true}
+{"skill":"Portraits","file":{"nowhere":1},"slots":{"prompt":"a fox"},"wait":true}
+  as {"skill":"Portraits","slots":{"prompt":"a fox"},"wait":true}
+{"skill":"Portraits","file":"portrait.json","wait":true}
+  told: "Made 1 picture with portrait.json in 0 s, shown to the user in your reply:\n- picture efaad2: nektar_00001_.png (64×48)\nSlots set: none.\n\n(In /work/in: photo.png.)"
+  step: {"kind":"image","skill":"Portraits","file":"portrait.json","slots":{},"state":"ok","started":(time),"seconds":(time),"pictures":["(id)"],"waited":true}
+{"skill":"Portraits","file":"portrait.json","slots":null,"wait":true}
+  as {"skill":"Portraits","file":"portrait.json","wait":true}
+{"skill":"Portraits","file":"portrait.json","slots":"  ","wait":true}
+  as {"skill":"Portraits","file":"portrait.json","wait":true}
+{"skill":"Portraits","file":"portrait.json","slots":"2","wait":true}
+  as {"skill":"Portraits","file":"portrait.json","wait":true}
+{"skill":"Portraits","file":"portrait.json","slots":"true","wait":true}
+  as {"skill":"Portraits","file":"portrait.json","wait":true}
+{"skill":"Portraits","file":"portrait.json","slots":2,"wait":true}
+  as {"skill":"Portraits","file":"portrait.json","wait":true}
+{"skill":"Portraits","file":"portrait.json","slots":-1,"wait":true}
+  as {"skill":"Portraits","file":"portrait.json","wait":true}
+{"skill":"Portraits","file":"portrait.json","slots":2.5,"wait":true}
+  as {"skill":"Portraits","file":"portrait.json","wait":true}
+{"skill":"Portraits","file":"portrait.json","slots":true,"wait":true}
+  as {"skill":"Portraits","file":"portrait.json","wait":true}
+{"skill":"Portraits","file":"portrait.json","slots":["nowhere"],"wait":true}
+  as {"skill":"Portraits","file":"portrait.json","wait":true}
+{"skill":"Portraits","file":"portrait.json","slots":{"nowhere":1},"wait":true}
+  told: "Error: The workflow has no slot \"nowhere\". Its slots are prompt, loras."
+  step: {"kind":"image","skill":"Portraits","file":"portrait.json","slots":{"nowhere":1},"state":"err","err":"The workflow has no slot \"nowhere\". Its slots are prompt, loras."}
+{"skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"}}
+  told: "Queued: ComfyUI is making the pictures, and this reply can't see or show them. Finish it now without describing them, and don't pretend they're done. When they are, Nektar adds them to the chat in a message of its own, and you reply to that."
+  step: {"kind":"image","skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"},"state":"ok","started":(time),"seconds":(time),"pictures":["(id)"],"background":true}
+{"skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"},"wait":null}
+  as {"skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"}}
+{"skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"},"wait":"  "}
+  as {"skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"}}
+{"skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"},"wait":"2"}
+  as {"skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"}}
+{"skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"},"wait":"true"}
+  as {"skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"}}
+{"skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"},"wait":2}
+  as {"skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"}}
+{"skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"},"wait":-1}
+  as {"skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"}}
+{"skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"},"wait":2.5}
+  as {"skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"}}
+{"skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"},"wait":true}
+  told: "Made 1 picture with portrait.json in 0 s, shown to the user in your reply:\n- picture efaad2: nektar_00001_.png (64×48)\nSlots set: prompt = \"a fox\".\n\n(In /work/in: photo.png.)"
+  step: {"kind":"image","skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"},"state":"ok","started":(time),"seconds":(time),"pictures":["(id)"],"waited":true}
+{"skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"},"wait":["nowhere"]}
+  as {"skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"}}
+{"skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"},"wait":{"nowhere":1}}
+  as {"skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"}}
+{"skill":"Portraits","file":"portrait.json"}
+  told: "Queued: ComfyUI is making the pictures, and this reply can't see or show them. Finish it now without describing them, and don't pretend they're done. When they are, Nektar adds them to the chat in a message of its own, and you reply to that."
+  step: {"kind":"image","skill":"Portraits","file":"portrait.json","slots":{},"state":"ok","started":(time),"seconds":(time),"pictures":["(id)"],"background":true}
+{"skill":"Portraits","file":"portrait.json","slots":"{\"prompt\": \"a fox\"}"}
+  as {"skill":"Portraits","file":"portrait.json"}
+{"skill":"Portraits","file":"portrait.json","slots":{"prompt":2}}
+  told: "Error: The slot prompt takes text."
+  step: {"kind":"image","skill":"Portraits","file":"portrait.json","slots":{"prompt":2},"state":"err","err":"The slot prompt takes text."}
+{"skill":"Portraits","file":"portrait.json","slots":{"nowhere":"a fox"}}
+  told: "Error: The workflow has no slot \"nowhere\". Its slots are prompt, loras."
+  step: {"kind":"image","skill":"Portraits","file":"portrait.json","slots":{"nowhere":"a fox"},"state":"err","err":"The workflow has no slot \"nowhere\". Its slots are prompt, loras."}
+{"skill":"Portraits","file":"portrait.json","slots":{"loras":"jenny"}}
+  told: "Queued: ComfyUI is making the pictures, and this reply can't see or show them. Finish it now without describing them, and don't pretend they're done. When they are, Nektar adds them to the chat in a message of its own, and you reply to that."
+  step: {"kind":"image","skill":"Portraits","file":"portrait.json","slots":{"loras":{}},"state":"ok","started":(time),"seconds":(time),"pictures":["(id)"],"background":true}
+{"skill":" portraits ","file":" portrait.json "}
+  as {"skill":"Portraits","file":"portrait.json"}
+{"skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"},"wait":true,"nowhere":["what"]}
+  as {"skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"},"wait":true}
+{"skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"},"wait":true}
+  as {"skill":"Portraits","file":"portrait.json","slots":{"prompt":"a fox"},"wait":true}
+==== search
+(nothing)
+  told: "Error: empty search\n\n9 of 10 rounds of searches and pages left in this answer."
+  step: {"kind":"search","q":"","url":"","state":"err","err":"empty search","results":[]}
+null
+  as (nothing)
+{}
+  as (nothing)
+{"kind":"web","engine":"bing","page":1,"count":3}
+  told: "Error: empty search\n\n9 of 10 rounds of searches and pages left in this answer."
+  step: {"kind":"search","q":"","engine":"bing","url":"","state":"err","err":"empty search","results":[]}
+{"query":null,"kind":"web","engine":"bing","page":1,"count":3}
+  as {"kind":"web","engine":"bing","page":1,"count":3}
+{"query":"  ","kind":"web","engine":"bing","page":1,"count":3}
+  told: "Error: empty search\n\n9 of 10 rounds of searches and pages left in this answer."
+  step: {"kind":"search","q":"  ","engine":"bing","url":"","state":"err","err":"empty search","results":[]}
+{"query":"2","kind":"web","engine":"bing","page":1,"count":3}
+  told: "Direct answer: 42 forty-two\n\nResults for \"2\":\n\n[1] First result\nhttps://example.com/a (2026-11-30)\nAbout a\n\n[2] Second\nhttps://example.org/b\nAbout b\n\n9 of 10 rounds of searches and pages left in this answer."
+  step: {"kind":"search","q":"2","engine":"bing","url":"","state":"ok","results":[1,2]}
+{"query":"true","kind":"web","engine":"bing","page":1,"count":3}
+  told: "Direct answer: 42 forty-two\n\nResults for \"true\":\n\n[1] First result\nhttps://example.com/a (2026-11-30)\nAbout a\n\n[2] Second\nhttps://example.org/b\nAbout b\n\n9 of 10 rounds of searches and pages left in this answer."
+  step: {"kind":"search","q":"true","engine":"bing","url":"","state":"ok","results":[1,2]}
+{"query":2,"kind":"web","engine":"bing","page":1,"count":3}
+  as {"kind":"web","engine":"bing","page":1,"count":3}
+{"query":-1,"kind":"web","engine":"bing","page":1,"count":3}
+  as {"kind":"web","engine":"bing","page":1,"count":3}
+{"query":2.5,"kind":"web","engine":"bing","page":1,"count":3}
+  as {"kind":"web","engine":"bing","page":1,"count":3}
+{"query":true,"kind":"web","engine":"bing","page":1,"count":3}
+  as {"kind":"web","engine":"bing","page":1,"count":3}
+{"query":["nowhere"],"kind":"web","engine":"bing","page":1,"count":3}
+  as {"kind":"web","engine":"bing","page":1,"count":3}
+{"query":{"nowhere":1},"kind":"web","engine":"bing","page":1,"count":3}
+  as {"kind":"web","engine":"bing","page":1,"count":3}
+{"query":"many","engine":"bing","page":1,"count":3}
+  told: "Direct answer: 42\n\nResults for \"many\":\n\n[1] Result 1\nhttps://example.com/1\n\n\n[2] Result 2\nhttps://example.com/2\n\n\n[3] Result 3\nhttps://example.com/3\n\n\n[4] Result 4\nhttps://example.com/4\n\n\n[5] Result 5\nhttps://example.com/5\n\n\n[6] Result 6\nhttps://example.com/6\n\n\n9 of 10 rounds of searches and pages left in this answer."
+  step: {"kind":"search","q":"many","engine":"bing","url":"","state":"ok","results":[1,2,3,4,5,6]}
+{"query":"many","kind":null,"engine":"bing","page":1,"count":3}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":"  ","engine":"bing","page":1,"count":3}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":"2","engine":"bing","page":1,"count":3}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":"true","engine":"bing","page":1,"count":3}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":2,"engine":"bing","page":1,"count":3}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":-1,"engine":"bing","page":1,"count":3}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":2.5,"engine":"bing","page":1,"count":3}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":true,"engine":"bing","page":1,"count":3}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":["nowhere"],"engine":"bing","page":1,"count":3}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":{"nowhere":1},"engine":"bing","page":1,"count":3}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":"web","page":1,"count":3}
+  told: "Direct answer: 42\n\nResults for \"many\":\n\n[1] Result 1\nhttps://example.com/1\n\n\n[2] Result 2\nhttps://example.com/2\n\n\n[3] Result 3\nhttps://example.com/3\n\n\n[4] Result 4\nhttps://example.com/4\n\n\n[5] Result 5\nhttps://example.com/5\n\n\n[6] Result 6\nhttps://example.com/6\n\n\n9 of 10 rounds of searches and pages left in this answer."
+  step: {"kind":"search","q":"many","url":"","state":"ok","results":[1,2,3,4,5,6]}
+{"query":"many","kind":"web","engine":null,"page":1,"count":3}
+  as {"query":"many","kind":"web","page":1,"count":3}
+{"query":"many","kind":"web","engine":"  ","page":1,"count":3}
+  as {"query":"many","kind":"web","page":1,"count":3}
+{"query":"many","kind":"web","engine":"2","page":1,"count":3}
+  told: "Error: no search engine named \"2\" is turned on: those for pages are bing, brave\n\n9 of 10 rounds of searches and pages left in this answer."
+  step: {"kind":"search","q":"many","engine":"2","url":"","state":"err","err":"no search engine named \"2\" is turned on: those for pages are bing, brave","results":[]}
+{"query":"many","kind":"web","engine":"true","page":1,"count":3}
+  told: "Error: no search engine named \"true\" is turned on: those for pages are bing, brave\n\n9 of 10 rounds of searches and pages left in this answer."
+  step: {"kind":"search","q":"many","engine":"true","url":"","state":"err","err":"no search engine named \"true\" is turned on: those for pages are bing, brave","results":[]}
+{"query":"many","kind":"web","engine":2,"page":1,"count":3}
+  as {"query":"many","kind":"web","page":1,"count":3}
+{"query":"many","kind":"web","engine":-1,"page":1,"count":3}
+  as {"query":"many","kind":"web","page":1,"count":3}
+{"query":"many","kind":"web","engine":2.5,"page":1,"count":3}
+  as {"query":"many","kind":"web","page":1,"count":3}
+{"query":"many","kind":"web","engine":true,"page":1,"count":3}
+  as {"query":"many","kind":"web","page":1,"count":3}
+{"query":"many","kind":"web","engine":["nowhere"],"page":1,"count":3}
+  as {"query":"many","kind":"web","page":1,"count":3}
+{"query":"many","kind":"web","engine":{"nowhere":1},"page":1,"count":3}
+  as {"query":"many","kind":"web","page":1,"count":3}
+{"query":"many","kind":"web","engine":"bing","count":3}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":"web","engine":"bing","page":null,"count":3}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":"web","engine":"bing","page":"  ","count":3}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":"web","engine":"bing","page":"2","count":3}
+  told: "Results for \"many\", page 2:\n\n[1] Result 7\nhttps://example.com/7\n\n\n[2] Result 8\nhttps://example.com/8\n\n\n[3] Result 9\nhttps://example.com/9\n\n\n[4] Result 10\nhttps://example.com/10\n\n\n[5] Result 11\nhttps://example.com/11\n\n\n[6] Result 12\nhttps://example.com/12\n\n\n9 of 10 rounds of searches and pages left in this answer."
+  step: {"kind":"search","q":"many","engine":"bing","page":2,"url":"","state":"ok","results":[1,2,3,4,5,6]}
+{"query":"many","kind":"web","engine":"bing","page":"true","count":3}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":"web","engine":"bing","page":2,"count":3}
+  as {"query":"many","kind":"web","engine":"bing","page":"2","count":3}
+{"query":"many","kind":"web","engine":"bing","page":-1,"count":3}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":"web","engine":"bing","page":2.5,"count":3}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":"web","engine":"bing","page":true,"count":3}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":"web","engine":"bing","page":["nowhere"],"count":3}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":"web","engine":"bing","page":{"nowhere":1},"count":3}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":"web","engine":"bing","page":1}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":"web","engine":"bing","page":1,"count":null}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":"web","engine":"bing","page":1,"count":"  "}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":"web","engine":"bing","page":1,"count":"2"}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":"web","engine":"bing","page":1,"count":"true"}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":"web","engine":"bing","page":1,"count":2}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":"web","engine":"bing","page":1,"count":-1}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":"web","engine":"bing","page":1,"count":2.5}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":"web","engine":"bing","page":1,"count":true}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":"web","engine":"bing","page":1,"count":["nowhere"]}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":"web","engine":"bing","page":1,"count":{"nowhere":1}}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"q":"many"}
+  as {"query":"many","kind":"web","page":1,"count":3}
+{"query":" many ","q":"gallery"}
+  told: "Direct answer: 42\n\nResults for \" many \":\n\n[1] Result 1\nhttps://example.com/1\n\n\n[2] Result 2\nhttps://example.com/2\n\n\n[3] Result 3\nhttps://example.com/3\n\n\n[4] Result 4\nhttps://example.com/4\n\n\n[5] Result 5\nhttps://example.com/5\n\n\n[6] Result 6\nhttps://example.com/6\n\n\n9 of 10 rounds of searches and pages left in this answer."
+  step: {"kind":"search","q":" many ","url":"","state":"ok","results":[1,2,3,4,5,6]}
+{"query":2,"q":"many"}
+  as {"query":"many","kind":"web","page":1,"count":3}
+{"query":"many","page":"2"}
+  told: "Results for \"many\", page 2:\n\n[1] Result 7\nhttps://example.com/7\n\n\n[2] Result 8\nhttps://example.com/8\n\n\n[3] Result 9\nhttps://example.com/9\n\n\n[4] Result 10\nhttps://example.com/10\n\n\n[5] Result 11\nhttps://example.com/11\n\n\n[6] Result 12\nhttps://example.com/12\n\n\n9 of 10 rounds of searches and pages left in this answer."
+  step: {"kind":"search","q":"many","page":2,"url":"","state":"ok","results":[1,2,3,4,5,6]}
+{"query":"many","page":" 2 "}
+  as {"query":"many","page":"2"}
+{"query":"many","page":"2.0"}
+  as {"query":"many","kind":"web","page":1,"count":3}
+{"query":"many","page":2.0}
+  as {"query":"many","kind":"web","page":1,"count":3}
+{"query":"many","engine":" brave "}
+  told: "Direct answer: 42\n\nResults for \"many\":\n\n[1] Result 1\nhttps://example.com/1\n\n\n[2] Result 2\nhttps://example.com/2\n\n\n[3] Result 3\nhttps://example.com/3\n\n\n[4] Result 4\nhttps://example.com/4\n\n\n[5] Result 5\nhttps://example.com/5\n\n\n[6] Result 6\nhttps://example.com/6\n\n\n9 of 10 rounds of searches and pages left in this answer."
+  step: {"kind":"search","q":"many","engine":"brave","url":"","state":"ok","results":[1,2,3,4,5,6]}
+{"query":"many","engine":"yahoo"}
+  told: "Error: no search engine named \"yahoo\" is turned on: those for pages are bing, brave\n\n9 of 10 rounds of searches and pages left in this answer."
+  step: {"kind":"search","q":"many","engine":"yahoo","url":"","state":"err","err":"no search engine named \"yahoo\" is turned on: those for pages are bing, brave","results":[]}
+{"query":"gallery","kind":"images"}
+  told: "Image search \"gallery\": 6 pictures, shown to the user as a grid in your reply. You have their titles, not the pictures.\nccdff05d: Picture 2, on https://example.com/gallery; picture https://example.com/2.png\ne1d7b877: Picture 3, on https://example.com/gallery; picture https://example.com/3.png\n496dffa8: Picture 5, on https://example.com/gallery; picture https://example.com/5.png\nceb7cd05: Picture 6, on https://example.com/gallery; picture https://example.com/6.png\n5371574a: Picture 7, on https://example.com/gallery; picture https://example.com/7.png\n59f37afe: Picture 8, on https://example.com/gallery; picture https://example.com/8.png\nTo look at some of them yourself, call view_image with an id, one picture each call.\nTo use one in code, fetch its picture's address with download_file.\n\n9 of 10 rounds of searches and pages left in this answer."
+  step: {"kind":"imagesearch","q":"gallery","state":"ok","pictures":[{"id":"ccdff05d","title":"Picture 2","page":"https://example.com/gallery","image":"https://example.com/2.png","engine":"bing images","thumb":"(id)"},{"id":"e1d7b877","title":"Picture 3","page":"https://example.com/gallery","image":"https://example.com/3.png","engine":"bing images","thumb":"(id)"},{"id":"496dffa8","title":"Picture 5","page":"https://example.com/gallery","image":"https://example.com/5.png","engine":"bing images","thumb":"(id)"},{"id":"ceb7cd05","title":"Picture 6","page":"https://example.com/gallery","image":"https://example.com/6.png","engine":"bing images","thumb":"(id)"},{"id":"5371574a","title":"Picture 7","page":"https://example.com/gallery","image":"https://example.com/7.png","engine":"bing images","thumb":"(id)"},{"id":"59f37afe","title":"Picture 8","page":"https://example.com/gallery","image":"https://example.com/8.png","engine":"bing images","thumb":"(id)"}]}
+{"query":"gallery","kind":"images","count":2}
+  told: "Image search \"gallery\": 2 pictures, shown to the user as a grid in your reply. You have their titles, not the pictures.\nccdff05d: Picture 2, on https://example.com/gallery; picture https://example.com/2.png\ne1d7b877: Picture 3, on https://example.com/gallery; picture https://example.com/3.png\nTo look at some of them yourself, call view_image with an id, one picture each call.\nTo use one in code, fetch its picture's address with download_file.\n\n9 of 10 rounds of searches and pages left in this answer."
+  step: {"kind":"imagesearch","q":"gallery","count":2,"state":"ok","pictures":[{"id":"ccdff05d","title":"Picture 2","page":"https://example.com/gallery","image":"https://example.com/2.png","engine":"bing images","thumb":"(id)"},{"id":"e1d7b877","title":"Picture 3","page":"https://example.com/gallery","image":"https://example.com/3.png","engine":"bing images","thumb":"(id)"}]}
+{"query":"gallery","kind":"images","count":"2"}
+  as {"query":"gallery","kind":"images","count":2}
+{"query":"gallery","kind":"images","count":0}
+  told: "Image search \"gallery\": 1 picture, shown to the user as a grid in your reply. You have their titles, not the pictures.\nccdff05d: Picture 2, on https://example.com/gallery; picture https://example.com/2.png\nTo look at some of them yourself, call view_image with an id, one picture each call.\nTo use one in code, fetch its picture's address with download_file.\n\n9 of 10 rounds of searches and pages left in this answer."
+  step: {"kind":"imagesearch","q":"gallery","count":1,"state":"ok","pictures":[{"id":"ccdff05d","title":"Picture 2","page":"https://example.com/gallery","image":"https://example.com/2.png","engine":"bing images","thumb":"(id)"}]}
+{"query":"gallery","kind":"images","count":-2}
+  as {"query":"gallery","kind":"images"}
+{"query":"gallery","kind":"images","count":2.5}
+  as {"query":"gallery","kind":"images"}
+{"query":"gallery","kind":"images","count":[2]}
+  as {"query":"gallery","kind":"images"}
+{"query":"gallery","kind":"Images"}
+  told: "Direct answer: 42 forty-two\n\nResults for \"gallery\":\n\n[1] First result\nhttps://example.com/a (2026-11-30)\nAbout a\n\n[2] Second\nhttps://example.org/b\nAbout b\n\n9 of 10 rounds of searches and pages left in this answer."
+  step: {"kind":"search","q":"gallery","url":"","state":"ok","results":[1,2]}
+{"query":"gallery","kind":" images"}
+  as {"query":"gallery","kind":"Images"}
+{"query":"","kind":"images"}
+  told: "Error: empty search\n\n9 of 10 rounds of searches and pages left in this answer."
+  step: {"kind":"imagesearch","q":"","state":"err","err":"empty search","pictures":[]}
+{"query":"many","kind":"web","engine":"bing","page":1,"count":3,"nowhere":["what"]}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+{"query":"many","kind":"web","engine":"bing","page":1,"count":3}
+  as {"query":"many","engine":"bing","page":1,"count":3}
+==== open
+(nothing)
+  told: "Error: invalid link\n\n9 of 10 rounds of searches and pages left in this answer."
+  step: {"kind":"open","q":"","url":"","state":"err","err":"invalid link","results":[]}
+null
+  as (nothing)
+{}
+  as (nothing)
+{}
+  as (nothing)
+{"url":null}
+  as (nothing)
+{"url":"  "}
+  told: "Error: invalid link\n\n9 of 10 rounds of searches and pages left in this answer."
+  step: {"kind":"open","q":"","url":"  ","state":"err","err":"invalid link","results":[]}
+{"url":"2"}
+  told: "Error: invalid link\n\n9 of 10 rounds of searches and pages left in this answer."
+  step: {"kind":"open","q":"","url":"2","state":"err","err":"invalid link","results":[]}
+{"url":"true"}
+  told: "Error: invalid link\n\n9 of 10 rounds of searches and pages left in this answer."
+  step: {"kind":"open","q":"","url":"true","state":"err","err":"invalid link","results":[]}
+{"url":2}
+  as (nothing)
+{"url":-1}
+  as (nothing)
+{"url":2.5}
+  as (nothing)
+{"url":true}
+  as (nothing)
+{"url":["nowhere"]}
+  as (nothing)
+{"url":{"nowhere":1}}
+  as (nothing)
+{"url":" http://files.test:(port)/data/towns.csv "}
+  told: "Error: invalid link\n\n9 of 10 rounds of searches and pages left in this answer."
+  step: {"kind":"open","q":"","url":" http://files.test:(port)/data/towns.csv ","state":"err","err":"invalid link","results":[]}
+{"url":"http://files.test:(port)/data/towns.csv","nowhere":["what"]}
+  told: "[1]\nhttp://files.test:(port)/data/towns.csv\n\nname,people\nKalmar,41000\n\n9 of 10 rounds of searches and pages left in this answer."
+  step: {"kind":"open","q":"","url":"http://files.test:(port)/data/towns.csv","title":"","state":"ok","results":[1]}
+{"url":"http://files.test:(port)/data/towns.csv"}
+  as {"url":"http://files.test:(port)/data/towns.csv","nowhere":["what"]}
+==== show_map
+(nothing)
+  told: "Error: no places to show. Name each place, or give its lat and lon."
+null
+  as (nothing)
+{}
+  as (nothing)
+{"language":"en","zoom":12}
+  as (nothing)
+{"places":null,"language":"en","zoom":12}
+  as (nothing)
+{"places":"  ","language":"en","zoom":12}
+  as (nothing)
+{"places":"2","language":"en","zoom":12}
+  told: "Error: not found. No map is shown. Don't guess where 2 is: say so, or try another name.\n\n2 of 3 maps left in this answer."
+  step: {"kind":"map","asked":["2"],"state":"err","err":"not found","places":[],"missing":["2"],"zoom":12.0}
+{"places":"true","language":"en","zoom":12}
+  told: "Error: not found. No map is shown. Don't guess where true is: say so, or try another name.\n\n2 of 3 maps left in this answer."
+  step: {"kind":"map","asked":["true"],"state":"err","err":"not found","places":[],"missing":["true"],"zoom":12.0}
+{"places":2,"language":"en","zoom":12}
+  as (nothing)
+{"places":-1,"language":"en","zoom":12}
+  as (nothing)
+{"places":2.5,"language":"en","zoom":12}
+  as (nothing)
+{"places":true,"language":"en","zoom":12}
+  as (nothing)
+{"places":["nowhere"],"language":"en","zoom":12}
+  told: "Error: not found. No map is shown. Don't guess where nowhere is: say so, or try another name.\n\n2 of 3 maps left in this answer."
+  step: {"kind":"map","asked":["nowhere"],"state":"err","err":"not found","places":[],"missing":["nowhere"],"zoom":12.0}
+{"places":{"nowhere":1},"language":"en","zoom":12}
+  as (nothing)
+{"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"zoom":12}
+  told: "Shown on a map in the reply, with a card for each place:\n1. Kalmar (city in Kalmar County, Sweden), at 56.6634, 16.3567. Wikipedia: Kalmar is a city in the southeast of Sweden. It has a castle.\n2. The castle (castle in Kalmar County, Sweden), at 56.6589, 16.3540. Wikipedia: Kalmar slott är ett slott i Kalmar.\n\nThe user sees the map above your reply: don't draw another, or list the coordinates unless asked.\n\n2 of 3 maps left in this answer."
+  step: {"kind":"map","asked":["Kalmar","Kalmar slott"],"state":"ok","places":[{"asked":"Kalmar","name":"Kalmar","kind":"city","in":"Kalmar County, Sweden","lat":56.6634,"lon":16.3567,"bounds":[16.25,56.62,16.42,56.71],"osm":"https://www.openstreetmap.org/relation/935485","wikipedia":"https://en.wikipedia.org/wiki/Kalmar","summary":"Kalmar is a city in the southeast of Sweden. It has a castle.","picture":"(id)"},{"asked":"Kalmar slott","name":"The castle","kind":"castle","in":"Kalmar County, Sweden","lat":56.6589,"lon":16.354,"osm":"https://www.openstreetmap.org/way/2486771","wikipedia":"https://sv.wikipedia.org/wiki/Kalmar_slott","summary":"Kalmar slott är ett slott i Kalmar."}],"missing":[],"zoom":12.0}
+{"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":null,"zoom":12}
+  as {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"zoom":12}
+{"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"  ","zoom":12}
+  as {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"zoom":12}
+{"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"2","zoom":12}
+  as {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"zoom":12}
+{"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"true","zoom":12}
+  told: "Shown on a map in the reply, with a card for each place:\n1. Kalmar (city in Kalmar County, Sweden), at 56.6634, 16.3567\n2. The castle (castle in Kalmar County, Sweden), at 56.6589, 16.3540. Wikipedia: Kalmar slott är ett slott i Kalmar.\n\nThe user sees the map above your reply: don't draw another, or list the coordinates unless asked.\n\n2 of 3 maps left in this answer."
+  step: {"kind":"map","asked":["Kalmar","Kalmar slott"],"state":"ok","places":[{"asked":"Kalmar","name":"Kalmar","kind":"city","in":"Kalmar County, Sweden","lat":56.6634,"lon":16.3567,"bounds":[16.25,56.62,16.42,56.71],"osm":"https://www.openstreetmap.org/relation/935485"},{"asked":"Kalmar slott","name":"The castle","kind":"castle","in":"Kalmar County, Sweden","lat":56.6589,"lon":16.354,"osm":"https://www.openstreetmap.org/way/2486771","wikipedia":"https://sv.wikipedia.org/wiki/Kalmar_slott","summary":"Kalmar slott är ett slott i Kalmar."}],"missing":[],"zoom":12.0}
+{"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":2,"zoom":12}
+  as {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"zoom":12}
+{"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":-1,"zoom":12}
+  as {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"zoom":12}
+{"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":2.5,"zoom":12}
+  as {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"zoom":12}
+{"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":true,"zoom":12}
+  as {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"zoom":12}
+{"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":["nowhere"],"zoom":12}
+  as {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"zoom":12}
+{"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":{"nowhere":1},"zoom":12}
+  as {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"zoom":12}
+{"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en"}
+  told: "Shown on a map in the reply, with a card for each place:\n1. Kalmar (city in Kalmar County, Sweden), at 56.6634, 16.3567. Wikipedia: Kalmar is a city in the southeast of Sweden. It has a castle.\n2. The castle (castle in Kalmar County, Sweden), at 56.6589, 16.3540. Wikipedia: Kalmar slott är ett slott i Kalmar.\n\nThe user sees the map above your reply: don't draw another, or list the coordinates unless asked.\n\n2 of 3 maps left in this answer."
+  step: {"kind":"map","asked":["Kalmar","Kalmar slott"],"state":"ok","places":[{"asked":"Kalmar","name":"Kalmar","kind":"city","in":"Kalmar County, Sweden","lat":56.6634,"lon":16.3567,"bounds":[16.25,56.62,16.42,56.71],"osm":"https://www.openstreetmap.org/relation/935485","wikipedia":"https://en.wikipedia.org/wiki/Kalmar","summary":"Kalmar is a city in the southeast of Sweden. It has a castle.","picture":"(id)"},{"asked":"Kalmar slott","name":"The castle","kind":"castle","in":"Kalmar County, Sweden","lat":56.6589,"lon":16.354,"osm":"https://www.openstreetmap.org/way/2486771","wikipedia":"https://sv.wikipedia.org/wiki/Kalmar_slott","summary":"Kalmar slott är ett slott i Kalmar."}],"missing":[]}
+{"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en","zoom":null}
+  as {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en"}
+{"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en","zoom":"  "}
+  as {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en"}
+{"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en","zoom":"2"}
+  as {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en"}
+{"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en","zoom":"true"}
+  as {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en"}
+{"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en","zoom":2}
+  told: "Shown on a map in the reply, with a card for each place:\n1. Kalmar (city in Kalmar County, Sweden), at 56.6634, 16.3567. Wikipedia: Kalmar is a city in the southeast of Sweden. It has a castle.\n2. The castle (castle in Kalmar County, Sweden), at 56.6589, 16.3540. Wikipedia: Kalmar slott är ett slott i Kalmar.\n\nThe user sees the map above your reply: don't draw another, or list the coordinates unless asked.\n\n2 of 3 maps left in this answer."
+  step: {"kind":"map","asked":["Kalmar","Kalmar slott"],"state":"ok","places":[{"asked":"Kalmar","name":"Kalmar","kind":"city","in":"Kalmar County, Sweden","lat":56.6634,"lon":16.3567,"bounds":[16.25,56.62,16.42,56.71],"osm":"https://www.openstreetmap.org/relation/935485","wikipedia":"https://en.wikipedia.org/wiki/Kalmar","summary":"Kalmar is a city in the southeast of Sweden. It has a castle.","picture":"(id)"},{"asked":"Kalmar slott","name":"The castle","kind":"castle","in":"Kalmar County, Sweden","lat":56.6589,"lon":16.354,"osm":"https://www.openstreetmap.org/way/2486771","wikipedia":"https://sv.wikipedia.org/wiki/Kalmar_slott","summary":"Kalmar slott är ett slott i Kalmar."}],"missing":[],"zoom":2.0}
+{"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en","zoom":-1}
+  told: "Shown on a map in the reply, with a card for each place:\n1. Kalmar (city in Kalmar County, Sweden), at 56.6634, 16.3567. Wikipedia: Kalmar is a city in the southeast of Sweden. It has a castle.\n2. The castle (castle in Kalmar County, Sweden), at 56.6589, 16.3540. Wikipedia: Kalmar slott är ett slott i Kalmar.\n\nThe user sees the map above your reply: don't draw another, or list the coordinates unless asked.\n\n2 of 3 maps left in this answer."
+  step: {"kind":"map","asked":["Kalmar","Kalmar slott"],"state":"ok","places":[{"asked":"Kalmar","name":"Kalmar","kind":"city","in":"Kalmar County, Sweden","lat":56.6634,"lon":16.3567,"bounds":[16.25,56.62,16.42,56.71],"osm":"https://www.openstreetmap.org/relation/935485","wikipedia":"https://en.wikipedia.org/wiki/Kalmar","summary":"Kalmar is a city in the southeast of Sweden. It has a castle.","picture":"(id)"},{"asked":"Kalmar slott","name":"The castle","kind":"castle","in":"Kalmar County, Sweden","lat":56.6589,"lon":16.354,"osm":"https://www.openstreetmap.org/way/2486771","wikipedia":"https://sv.wikipedia.org/wiki/Kalmar_slott","summary":"Kalmar slott är ett slott i Kalmar."}],"missing":[],"zoom":1.0}
+{"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en","zoom":2.5}
+  told: "Shown on a map in the reply, with a card for each place:\n1. Kalmar (city in Kalmar County, Sweden), at 56.6634, 16.3567. Wikipedia: Kalmar is a city in the southeast of Sweden. It has a castle.\n2. The castle (castle in Kalmar County, Sweden), at 56.6589, 16.3540. Wikipedia: Kalmar slott är ett slott i Kalmar.\n\nThe user sees the map above your reply: don't draw another, or list the coordinates unless asked.\n\n2 of 3 maps left in this answer."
+  step: {"kind":"map","asked":["Kalmar","Kalmar slott"],"state":"ok","places":[{"asked":"Kalmar","name":"Kalmar","kind":"city","in":"Kalmar County, Sweden","lat":56.6634,"lon":16.3567,"bounds":[16.25,56.62,16.42,56.71],"osm":"https://www.openstreetmap.org/relation/935485","wikipedia":"https://en.wikipedia.org/wiki/Kalmar","summary":"Kalmar is a city in the southeast of Sweden. It has a castle.","picture":"(id)"},{"asked":"Kalmar slott","name":"The castle","kind":"castle","in":"Kalmar County, Sweden","lat":56.6589,"lon":16.354,"osm":"https://www.openstreetmap.org/way/2486771","wikipedia":"https://sv.wikipedia.org/wiki/Kalmar_slott","summary":"Kalmar slott är ett slott i Kalmar."}],"missing":[],"zoom":2.5}
+{"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en","zoom":true}
+  as {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en"}
+{"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en","zoom":["nowhere"]}
+  as {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en"}
+{"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en","zoom":{"nowhere":1}}
+  as {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en"}
+{"places":"Kalmar"}
+  told: "Shown on a map in the reply, with a card for each place:\n1. Kalmar (city in Kalmar County, Sweden), at 56.6634, 16.3567. Wikipedia: Kalmar is a city in the southeast of Sweden. It has a castle.\n\nThe user sees the map above your reply: don't draw another, or list the coordinates unless asked.\n\n2 of 3 maps left in this answer."
+  step: {"kind":"map","asked":["Kalmar"],"state":"ok","places":[{"asked":"Kalmar","name":"Kalmar","kind":"city","in":"Kalmar County, Sweden","lat":56.6634,"lon":16.3567,"bounds":[16.25,56.62,16.42,56.71],"osm":"https://www.openstreetmap.org/relation/935485","wikipedia":"https://en.wikipedia.org/wiki/Kalmar","summary":"Kalmar is a city in the southeast of Sweden. It has a castle.","picture":"(id)"}],"missing":[]}
+{"places":" Kalmar "}
+  as {"places":"Kalmar"}
+{"places":{"name":"Kalmar"}}
+  as (nothing)
+{"places":[{"name":"Kalmar slott","label":"The castle"}]}
+  told: "Shown on a map in the reply, with a card for each place:\n1. The castle (castle in Kalmar County, Sweden), at 56.6589, 16.3540. Wikipedia: Kalmar slott är ett slott i Kalmar.\n\nThe user sees the map above your reply: don't draw another, or list the coordinates unless asked.\n\n2 of 3 maps left in this answer."
+  step: {"kind":"map","asked":["Kalmar slott"],"state":"ok","places":[{"asked":"Kalmar slott","name":"The castle","kind":"castle","in":"Kalmar County, Sweden","lat":56.6589,"lon":16.354,"osm":"https://www.openstreetmap.org/way/2486771","wikipedia":"https://sv.wikipedia.org/wiki/Kalmar_slott","summary":"Kalmar slott är ett slott i Kalmar."}],"missing":[]}
+{"places":[{"query":"Kalmar slott"}]}
+  told: "Shown on a map in the reply, with a card for each place:\n1. Kalmar slott (castle in Kalmar County, Sweden), at 56.6589, 16.3540. Wikipedia: Kalmar slott är ett slott i Kalmar.\n\nThe user sees the map above your reply: don't draw another, or list the coordinates unless asked.\n\n2 of 3 maps left in this answer."
+  step: {"kind":"map","asked":["Kalmar slott"],"state":"ok","places":[{"asked":"Kalmar slott","name":"Kalmar slott","kind":"castle","in":"Kalmar County, Sweden","lat":56.6589,"lon":16.354,"osm":"https://www.openstreetmap.org/way/2486771","wikipedia":"https://sv.wikipedia.org/wiki/Kalmar_slott","summary":"Kalmar slott är ett slott i Kalmar."}],"missing":[]}
+{"places":[{"name":2,"query":"Kalmar"}]}
+  as {"places":"Kalmar"}
+{"places":[{"name":"Kalmar","label":2}]}
+  as {"places":"Kalmar"}
+{"places":[{"lat":56.6,"lon":16.3,"label":"Here"}]}
+  told: "Shown on a map in the reply, with a card for each place:\n1. Here, at 56.6000, 16.3000\n\nThe user sees the map above your reply: don't draw another, or list the coordinates unless asked.\n\n2 of 3 maps left in this answer."
+  step: {"kind":"map","asked":["56.6, 16.3"],"state":"ok","places":[{"asked":"56.6, 16.3","name":"Here","lat":56.6,"lon":16.3}],"missing":[]}
+{"places":[{"lat":"56.6","lon":" 16.3 "}]}
+  told: "Shown on a map in the reply, with a card for each place:\n1. 56.6, 16.3, at 56.6000, 16.3000\n\nThe user sees the map above your reply: don't draw another, or list the coordinates unless asked.\n\n2 of 3 maps left in this answer."
+  step: {"kind":"map","asked":["56.6, 16.3"],"state":"ok","places":[{"asked":"56.6, 16.3","name":"56.6, 16.3","lat":56.6,"lon":16.3}],"missing":[]}
+{"places":[{"lat":56,"lon":16}]}
+  told: "Shown on a map in the reply, with a card for each place:\n1. 56, 16, at 56.0000, 16.0000\n\nThe user sees the map above your reply: don't draw another, or list the coordinates unless asked.\n\n2 of 3 maps left in this answer."
+  step: {"kind":"map","asked":["56, 16"],"state":"ok","places":[{"asked":"56, 16","name":"56, 16","lat":56.0,"lon":16.0}],"missing":[]}
+{"places":[{"lat":56.6}]}
+  as (nothing)
+{"places":[{"lat":156.6,"lon":16.3}]}
+  as (nothing)
+{"places":[{"lat":"north","lon":16.3}]}
+  as (nothing)
+{"places":[{"name":"Kalmar","lat":56.6,"lon":16.3}]}
+  as {"places":[{"lat":"56.6","lon":" 16.3 "}]}
+{"places":[2,null,"Kalmar",["Kalmar"]]}
+  as {"places":"Kalmar"}
+{"place":"Kalmar"}
+  as (nothing)
+{"places":["Kalmar"],"language":"sv"}
+  told: "Shown on a map in the reply, with a card for each place:\n1. Kalmar (city in Kalmar County, Sweden), at 56.6634, 16.3567\n\nThe user sees the map above your reply: don't draw another, or list the coordinates unless asked.\n\n2 of 3 maps left in this answer."
+  step: {"kind":"map","asked":["Kalmar"],"state":"ok","places":[{"asked":"Kalmar","name":"Kalmar","kind":"city","in":"Kalmar County, Sweden","lat":56.6634,"lon":16.3567,"bounds":[16.25,56.62,16.42,56.71],"osm":"https://www.openstreetmap.org/relation/935485"}],"missing":[]}
+{"places":["Kalmar"],"language":" SV "}
+  as {"places":["Kalmar"],"language":"sv"}
+{"places":["Kalmar"],"zoom":"12"}
+  as {"places":"Kalmar"}
+{"places":["Kalmar"],"zoom":40}
+  told: "Shown on a map in the reply, with a card for each place:\n1. Kalmar (city in Kalmar County, Sweden), at 56.6634, 16.3567. Wikipedia: Kalmar is a city in the southeast of Sweden. It has a castle.\n\nThe user sees the map above your reply: don't draw another, or list the coordinates unless asked.\n\n2 of 3 maps left in this answer."
+  step: {"kind":"map","asked":["Kalmar"],"state":"ok","places":[{"asked":"Kalmar","name":"Kalmar","kind":"city","in":"Kalmar County, Sweden","lat":56.6634,"lon":16.3567,"bounds":[16.25,56.62,16.42,56.71],"osm":"https://www.openstreetmap.org/relation/935485","wikipedia":"https://en.wikipedia.org/wiki/Kalmar","summary":"Kalmar is a city in the southeast of Sweden. It has a castle.","picture":"(id)"}],"missing":[],"zoom":18.0}
+{"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en","zoom":12,"nowhere":["what"]}
+  as {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"zoom":12}
+{"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en","zoom":12}
+  as {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"zoom":12}
+==== use_skill
+(nothing)
+  told: "There is no skill named \"\". The skills are \"Portraits\", \"Recipes\"."
+null
+  as (nothing)
+{}
+  as (nothing)
+{}
+  as (nothing)
+{"name":null}
+  as (nothing)
+{"name":"  "}
+  as (nothing)
+{"name":"2"}
+  told: "There is no skill named \"2\". The skills are \"Portraits\", \"Recipes\"."
+{"name":"true"}
+  told: "There is no skill named \"true\". The skills are \"Portraits\", \"Recipes\"."
+{"name":2}
+  as (nothing)
+{"name":-1}
+  as (nothing)
+{"name":2.5}
+  as (nothing)
+{"name":true}
+  as (nothing)
+{"name":["nowhere"]}
+  as (nothing)
+{"name":{"nowhere":1}}
+  as (nothing)
+{"name":" portraits "}
+  told: "Skill \"Portraits\". Follow these instructions:\n\nWrite tags.\n\nThis skill carries these files. Read a text file with read_skill_file; with the run tool, they are in /work/in/skills/Portraits/.\n- portrait.json (application/json, 477 bytes):\n  ComfyUI workflow for generate_image. Slots: prompt (text), loras (LoRAs to switch on, each by name with a strength from -5 to 5, the others off ({} for none): its own FieldHush_SoloLoRA_Kr2v1, or others of its base model that find_loras finds).\n  A portrait.\n- notes.txt (text/plain, 16 bytes):\n  The notes."
+{"name":"Recipes","nowhere":["what"]}
+  told: "Skill \"Recipes\". Follow these instructions:\n\nIt has steps."
+{"name":"Recipes"}
+  as {"name":"Recipes","nowhere":["what"]}
+==== read_skill_file
+(nothing)
+  told: "Error: The skill \"\" isn't loaded: load it with use_skill first."
+  step: {"kind":"read","skill":"","file":"","state":"err","err":"The skill \"\" isn't loaded: load it with use_skill first."}
+null
+  as (nothing)
+{}
+  as (nothing)
+{"file":"notes.txt"}
+  told: "Error: The skill \"\" isn't loaded: load it with use_skill first."
+  step: {"kind":"read","skill":"","file":"notes.txt","state":"err","err":"The skill \"\" isn't loaded: load it with use_skill first."}
+{"skill":null,"file":"notes.txt"}
+  as {"file":"notes.txt"}
+{"skill":"  ","file":"notes.txt"}
+  as {"file":"notes.txt"}
+{"skill":"2","file":"notes.txt"}
+  told: "Error: The skill \"2\" isn't loaded: load it with use_skill first."
+  step: {"kind":"read","skill":"2","file":"notes.txt","state":"err","err":"The skill \"2\" isn't loaded: load it with use_skill first."}
+{"skill":"true","file":"notes.txt"}
+  told: "Error: The skill \"true\" isn't loaded: load it with use_skill first."
+  step: {"kind":"read","skill":"true","file":"notes.txt","state":"err","err":"The skill \"true\" isn't loaded: load it with use_skill first."}
+{"skill":2,"file":"notes.txt"}
+  as {"file":"notes.txt"}
+{"skill":-1,"file":"notes.txt"}
+  as {"file":"notes.txt"}
+{"skill":2.5,"file":"notes.txt"}
+  as {"file":"notes.txt"}
+{"skill":true,"file":"notes.txt"}
+  as {"file":"notes.txt"}
+{"skill":["nowhere"],"file":"notes.txt"}
+  as {"file":"notes.txt"}
+{"skill":{"nowhere":1},"file":"notes.txt"}
+  as {"file":"notes.txt"}
+{"skill":"Portraits"}
+  told: "Error: The skill \"Portraits\" carries no file named \"\". Its files are \"portrait.json\", \"notes.txt\"."
+  step: {"kind":"read","skill":"Portraits","file":"","state":"err","err":"The skill \"Portraits\" carries no file named \"\". Its files are \"portrait.json\", \"notes.txt\"."}
+{"skill":"Portraits","file":null}
+  as {"skill":"Portraits"}
+{"skill":"Portraits","file":"  "}
+  as {"skill":"Portraits"}
+{"skill":"Portraits","file":"2"}
+  told: "Error: The skill \"Portraits\" carries no file named \"2\". Its files are \"portrait.json\", \"notes.txt\"."
+  step: {"kind":"read","skill":"Portraits","file":"2","state":"err","err":"The skill \"Portraits\" carries no file named \"2\". Its files are \"portrait.json\", \"notes.txt\"."}
+{"skill":"Portraits","file":"true"}
+  told: "Error: The skill \"Portraits\" carries no file named \"true\". Its files are \"portrait.json\", \"notes.txt\"."
+  step: {"kind":"read","skill":"Portraits","file":"true","state":"err","err":"The skill \"Portraits\" carries no file named \"true\". Its files are \"portrait.json\", \"notes.txt\"."}
+{"skill":"Portraits","file":2}
+  as {"skill":"Portraits"}
+{"skill":"Portraits","file":-1}
+  as {"skill":"Portraits"}
+{"skill":"Portraits","file":2.5}
+  as {"skill":"Portraits"}
+{"skill":"Portraits","file":true}
+  as {"skill":"Portraits"}
+{"skill":"Portraits","file":["nowhere"]}
+  as {"skill":"Portraits"}
+{"skill":"Portraits","file":{"nowhere":1}}
+  as {"skill":"Portraits"}
+{"skill":" portraits ","file":" notes.txt "}
+  told: "The file \"notes.txt\" of the skill \"Portraits\":\n\nOne.\nTwo.\nThree."
+  step: {"kind":"read","skill":"Portraits","file":"notes.txt","state":"ok","chars":16}
+{"skill":"Recipes","file":"notes.txt"}
+  told: "Error: The skill \"Recipes\" isn't loaded: load it with use_skill first."
+  step: {"kind":"read","skill":"Recipes","file":"notes.txt","state":"err","err":"The skill \"Recipes\" isn't loaded: load it with use_skill first."}
+{"skill":"Portraits","file":"notes.txt","nowhere":["what"]}
+  as {"skill":" portraits ","file":" notes.txt "}
+{"skill":"Portraits","file":"notes.txt"}
+  as {"skill":" portraits ","file":" notes.txt "}
+==== find_documents
+(nothing)
+  told: "The documents:\n- look \"Noir\": light\n- recipe \"Quiche\": serves, steps\nRead one with read_document."
+  step: {"kind":"document","action":"find","state":"ok","found":2}
+null
+  as (nothing)
+{}
+  as (nothing)
+{"document_type":"recipe"}
+  told: "The recipe documents:\n- recipe \"Quiche\": serves, steps\nRead one with read_document."
+  step: {"kind":"document","action":"find","document_type":"recipe","state":"ok","found":1}
+{"query":null,"document_type":"recipe"}
+  as {"document_type":"recipe"}
+{"query":"  ","document_type":"recipe"}
+  as {"document_type":"recipe"}
+{"query":"2","document_type":"recipe"}
+  told: "No recipe documents match \"2\". Search with fewer or other words, or with none to list them."
+  step: {"kind":"document","action":"find","query":"2","document_type":"recipe","state":"ok","found":0}
+{"query":"true","document_type":"recipe"}
+  told: "No recipe documents match \"true\". Search with fewer or other words, or with none to list them."
+  step: {"kind":"document","action":"find","query":"true","document_type":"recipe","state":"ok","found":0}
+{"query":2,"document_type":"recipe"}
+  as {"document_type":"recipe"}
+{"query":-1,"document_type":"recipe"}
+  as {"document_type":"recipe"}
+{"query":2.5,"document_type":"recipe"}
+  as {"document_type":"recipe"}
+{"query":true,"document_type":"recipe"}
+  as {"document_type":"recipe"}
+{"query":["nowhere"],"document_type":"recipe"}
+  as {"document_type":"recipe"}
+{"query":{"nowhere":1},"document_type":"recipe"}
+  as {"document_type":"recipe"}
+{"query":"quiche"}
+  told: "The documents that match \"quiche\":\n- recipe \"Quiche\": serves, steps\nRead one with read_document."
+  step: {"kind":"document","action":"find","query":"quiche","state":"ok","found":1}
+{"query":"quiche","document_type":null}
+  as {"query":"quiche"}
+{"query":"quiche","document_type":"  "}
+  as {"query":"quiche"}
+{"query":"quiche","document_type":"2"}
+  told: "No 2 documents match \"quiche\". Search with fewer or other words, or with none to list them."
+  step: {"kind":"document","action":"find","query":"quiche","document_type":"2","state":"ok","found":0}
+{"query":"quiche","document_type":"true"}
+  told: "No true documents match \"quiche\". Search with fewer or other words, or with none to list them."
+  step: {"kind":"document","action":"find","query":"quiche","document_type":"true","state":"ok","found":0}
+{"query":"quiche","document_type":2}
+  as {"query":"quiche"}
+{"query":"quiche","document_type":-1}
+  as {"query":"quiche"}
+{"query":"quiche","document_type":2.5}
+  as {"query":"quiche"}
+{"query":"quiche","document_type":true}
+  as {"query":"quiche"}
+{"query":"quiche","document_type":["nowhere"]}
+  as {"query":"quiche"}
+{"query":"quiche","document_type":{"nowhere":1}}
+  as {"query":"quiche"}
+{"query":"quiche","document_type":"recipe","nowhere":["what"]}
+  told: "The recipe documents that match \"quiche\":\n- recipe \"Quiche\": serves, steps\nRead one with read_document."
+  step: {"kind":"document","action":"find","query":"quiche","document_type":"recipe","state":"ok","found":1}
+{"query":"quiche","document_type":"recipe"}
+  as {"query":"quiche","document_type":"recipe","nowhere":["what"]}
+==== read_document
+(nothing)
+  told: "Error: Give the document's type and its topic."
+  step: {"kind":"document","action":"read","document_type":"","topic":"","state":"err","err":"Give the document's type and its topic."}
+null
+  as (nothing)
+{}
+  as (nothing)
+{"topic":"Quiche","path":"$.steps","start":2}
+  told: "Error: Give the document's type and its topic."
+  step: {"kind":"document","action":"read","document_type":"","topic":"Quiche","path":"$.steps","state":"err","err":"Give the document's type and its topic."}
+{"document_type":null,"topic":"Quiche","path":"$.steps","start":2}
+  as {"topic":"Quiche","path":"$.steps","start":2}
+{"document_type":"  ","topic":"Quiche","path":"$.steps","start":2}
+  as {"topic":"Quiche","path":"$.steps","start":2}
+{"document_type":"2","topic":"Quiche","path":"$.steps","start":2}
+  told: "Error: There are no 2 documents. Search the documents with find_documents."
+  step: {"kind":"document","action":"read","document_type":"2","topic":"Quiche","path":"$.steps","state":"err","err":"There are no 2 documents. Search the documents with find_documents."}
+{"document_type":"true","topic":"Quiche","path":"$.steps","start":2}
+  told: "Error: There are no true documents. Search the documents with find_documents."
+  step: {"kind":"document","action":"read","document_type":"true","topic":"Quiche","path":"$.steps","state":"err","err":"There are no true documents. Search the documents with find_documents."}
+{"document_type":2,"topic":"Quiche","path":"$.steps","start":2}
+  as {"topic":"Quiche","path":"$.steps","start":2}
+{"document_type":-1,"topic":"Quiche","path":"$.steps","start":2}
+  as {"topic":"Quiche","path":"$.steps","start":2}
+{"document_type":2.5,"topic":"Quiche","path":"$.steps","start":2}
+  as {"topic":"Quiche","path":"$.steps","start":2}
+{"document_type":true,"topic":"Quiche","path":"$.steps","start":2}
+  as {"topic":"Quiche","path":"$.steps","start":2}
+{"document_type":["nowhere"],"topic":"Quiche","path":"$.steps","start":2}
+  as {"topic":"Quiche","path":"$.steps","start":2}
+{"document_type":{"nowhere":1},"topic":"Quiche","path":"$.steps","start":2}
+  as {"topic":"Quiche","path":"$.steps","start":2}
+{"document_type":"recipe","path":"$.steps","start":2}
+  told: "Error: Give the document's type and its topic."
+  step: {"kind":"document","action":"read","document_type":"recipe","topic":"","path":"$.steps","state":"err","err":"Give the document's type and its topic."}
+{"document_type":"recipe","topic":null,"path":"$.steps","start":2}
+  as {"document_type":"recipe","path":"$.steps","start":2}
+{"document_type":"recipe","topic":"  ","path":"$.steps","start":2}
+  as {"document_type":"recipe","path":"$.steps","start":2}
+{"document_type":"recipe","topic":"2","path":"$.steps","start":2}
+  told: "Error: There is no recipe \"2\". Its topics are \"Quiche\"; or search with find_documents."
+  step: {"kind":"document","action":"read","document_type":"recipe","topic":"2","path":"$.steps","state":"err","err":"There is no recipe \"2\". Its topics are \"Quiche\"; or search with find_documents."}
+{"document_type":"recipe","topic":"true","path":"$.steps","start":2}
+  told: "Error: There is no recipe \"true\". Its topics are \"Quiche\"; or search with find_documents."
+  step: {"kind":"document","action":"read","document_type":"recipe","topic":"true","path":"$.steps","state":"err","err":"There is no recipe \"true\". Its topics are \"Quiche\"; or search with find_documents."}
+{"document_type":"recipe","topic":2,"path":"$.steps","start":2}
+  as {"document_type":"recipe","path":"$.steps","start":2}
+{"document_type":"recipe","topic":-1,"path":"$.steps","start":2}
+  as {"document_type":"recipe","path":"$.steps","start":2}
+{"document_type":"recipe","topic":2.5,"path":"$.steps","start":2}
+  as {"document_type":"recipe","path":"$.steps","start":2}
+{"document_type":"recipe","topic":true,"path":"$.steps","start":2}
+  as {"document_type":"recipe","path":"$.steps","start":2}
+{"document_type":"recipe","topic":["nowhere"],"path":"$.steps","start":2}
+  as {"document_type":"recipe","path":"$.steps","start":2}
+{"document_type":"recipe","topic":{"nowhere":1},"path":"$.steps","start":2}
+  as {"document_type":"recipe","path":"$.steps","start":2}
+{"document_type":"recipe","topic":"Quiche","start":2}
+  told: "The recipe \"Quiche\" (version 1), from character 2:\n  \"serves\": 4,\n  \"steps\": [\n    \"mix\",\n    \"bake\"\n  ]\n}"
+  step: {"kind":"document","action":"read","document_type":"recipe","topic":"Quiche","version":1,"id":"quiche","state":"ok","chars":57}
+{"document_type":"recipe","topic":"Quiche","path":null,"start":2}
+  as {"document_type":"recipe","topic":"Quiche","start":2}
+{"document_type":"recipe","topic":"Quiche","path":"  ","start":2}
+  as {"document_type":"recipe","topic":"Quiche","start":2}
+{"document_type":"recipe","topic":"Quiche","path":"2","start":2}
+  told: "Error: $ has no key \"2\". Its keys are serves, steps."
+  step: {"kind":"document","action":"read","document_type":"recipe","topic":"Quiche","path":"2","state":"err","err":"$ has no key \"2\". Its keys are serves, steps."}
+{"document_type":"recipe","topic":"Quiche","path":"true","start":2}
+  told: "Error: $ has no key \"true\". Its keys are serves, steps."
+  step: {"kind":"document","action":"read","document_type":"recipe","topic":"Quiche","path":"true","state":"err","err":"$ has no key \"true\". Its keys are serves, steps."}
+{"document_type":"recipe","topic":"Quiche","path":2,"start":2}
+  as {"document_type":"recipe","topic":"Quiche","start":2}
+{"document_type":"recipe","topic":"Quiche","path":-1,"start":2}
+  as {"document_type":"recipe","topic":"Quiche","start":2}
+{"document_type":"recipe","topic":"Quiche","path":2.5,"start":2}
+  as {"document_type":"recipe","topic":"Quiche","start":2}
+{"document_type":"recipe","topic":"Quiche","path":true,"start":2}
+  as {"document_type":"recipe","topic":"Quiche","start":2}
+{"document_type":"recipe","topic":"Quiche","path":["nowhere"],"start":2}
+  as {"document_type":"recipe","topic":"Quiche","start":2}
+{"document_type":"recipe","topic":"Quiche","path":{"nowhere":1},"start":2}
+  as {"document_type":"recipe","topic":"Quiche","start":2}
+{"document_type":"recipe","topic":"Quiche","path":"$.steps"}
+  told: "The recipe \"Quiche\" (version 1), at $.steps:\n[\n  \"mix\",\n  \"bake\"\n]"
+  step: {"kind":"document","action":"read","document_type":"recipe","topic":"Quiche","path":"$.steps","version":1,"id":"quiche","state":"ok","chars":21}
+{"document_type":"recipe","topic":"Quiche","path":"$.steps","start":null}
+  as {"document_type":"recipe","topic":"Quiche","path":"$.steps"}
+{"document_type":"recipe","topic":"Quiche","path":"$.steps","start":"  "}
+  as {"document_type":"recipe","topic":"Quiche","path":"$.steps"}
+{"document_type":"recipe","topic":"Quiche","path":"$.steps","start":"2"}
+  as {"document_type":"recipe","topic":"Quiche","path":"$.steps"}
+{"document_type":"recipe","topic":"Quiche","path":"$.steps","start":"true"}
+  as {"document_type":"recipe","topic":"Quiche","path":"$.steps"}
+{"document_type":"recipe","topic":"Quiche","path":"$.steps","start":2}
+  told: "The recipe \"Quiche\" (version 1), at $.steps, from character 2:\n  \"mix\",\n  \"bake\"\n]"
+  step: {"kind":"document","action":"read","document_type":"recipe","topic":"Quiche","path":"$.steps","version":1,"id":"quiche","state":"ok","chars":21}
+{"document_type":"recipe","topic":"Quiche","path":"$.steps","start":-1}
+  as {"document_type":"recipe","topic":"Quiche","path":"$.steps"}
+{"document_type":"recipe","topic":"Quiche","path":"$.steps","start":2.5}
+  as {"document_type":"recipe","topic":"Quiche","path":"$.steps"}
+{"document_type":"recipe","topic":"Quiche","path":"$.steps","start":true}
+  as {"document_type":"recipe","topic":"Quiche","path":"$.steps"}
+{"document_type":"recipe","topic":"Quiche","path":"$.steps","start":["nowhere"]}
+  as {"document_type":"recipe","topic":"Quiche","path":"$.steps"}
+{"document_type":"recipe","topic":"Quiche","path":"$.steps","start":{"nowhere":1}}
+  as {"document_type":"recipe","topic":"Quiche","path":"$.steps"}
+{"document_type":"recipe","topic":"Quiche"}
+  told: "The recipe \"Quiche\" (version 1):\n{\n  \"serves\": 4,\n  \"steps\": [\n    \"mix\",\n    \"bake\"\n  ]\n}"
+  step: {"kind":"document","action":"read","document_type":"recipe","topic":"Quiche","version":1,"id":"quiche","state":"ok","chars":57}
+{"document_type":"recipe","topic":" tart "}
+  told: "Error: There is no recipe \"tart\". Its topics are \"Quiche\"; or search with find_documents."
+  step: {"kind":"document","action":"read","document_type":"recipe","topic":"tart","state":"err","err":"There is no recipe \"tart\". Its topics are \"Quiche\"; or search with find_documents."}
+{"document_type":" Recipe ","topic":"Quiche"}
+  told: "Error: There are no Recipe documents. Search the documents with find_documents."
+  step: {"kind":"document","action":"read","document_type":"Recipe","topic":"Quiche","state":"err","err":"There are no Recipe documents. Search the documents with find_documents."}
+{"document_type":"recipe","topic":"Quiche","path":"$"}
+  as {"document_type":"recipe","topic":"Quiche"}
+{"document_type":"recipe","topic":"Quiche","path":" $.steps "}
+  as {"document_type":"recipe","topic":"Quiche","path":"$.steps"}
+{"document_type":"recipe","topic":"Quiche","start":5}
+  told: "The recipe \"Quiche\" (version 1), from character 5:\nserves\": 4,\n  \"steps\": [\n    \"mix\",\n    \"bake\"\n  ]\n}"
+  step: {"kind":"document","action":"read","document_type":"recipe","topic":"Quiche","version":1,"id":"quiche","state":"ok","chars":57}
+{"document_type":"recipe","topic":"Quiche","start":"5"}
+  as {"document_type":"recipe","topic":"Quiche"}
+{"document_type":"recipe","topic":"Quiche","start":5.0}
+  as {"document_type":"recipe","topic":"Quiche"}
+{"document_type":"recipe","topic":"Quiche","start":5000}
+  told: "Error: It has 57 characters: start is one of them, counted from 0."
+  step: {"kind":"document","action":"read","document_type":"recipe","topic":"Quiche","version":1,"id":"quiche","state":"err","err":"It has 57 characters: start is one of them, counted from 0.","chars":57}
+{"document_type":"recipe","topic":"Quiche","path":"$.steps","start":2,"nowhere":["what"]}
+  as {"document_type":"recipe","topic":"Quiche","path":"$.steps","start":2}
+{"document_type":"recipe","topic":"Quiche","path":"$.steps","start":2}
+  as {"document_type":"recipe","topic":"Quiche","path":"$.steps","start":2}
+==== propose_document
+(nothing)
+  told: "Error: no skill describes documents of type \"\": the types you can propose are recipe."
+  step: {"kind":"proposal","document_type":"","topic":"","new":false,"why":"","changes":[],"files":[],"state":"err","err":"no skill describes documents of type \"\": the types you can propose are recipe."}
+null
+  as (nothing)
+{}
+  as (nothing)
+{"topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+  told: "Error: no skill describes documents of type \"\": the types you can propose are recipe."
+  step: {"kind":"proposal","document_type":"","topic":"Quiche","new":false,"why":"you said so","changes":[],"files":[],"state":"err","err":"no skill describes documents of type \"\": the types you can propose are recipe."}
+{"document_type":null,"topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+  as {"topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+{"document_type":"  ","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+  as {"topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+{"document_type":"2","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+  told: "Error: no skill describes documents of type \"2\": the types you can propose are recipe."
+  step: {"kind":"proposal","document_type":"2","topic":"Quiche","new":false,"why":"you said so","changes":[],"files":[],"state":"err","err":"no skill describes documents of type \"2\": the types you can propose are recipe."}
+{"document_type":"true","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+  told: "Error: no skill describes documents of type \"true\": the types you can propose are recipe."
+  step: {"kind":"proposal","document_type":"true","topic":"Quiche","new":false,"why":"you said so","changes":[],"files":[],"state":"err","err":"no skill describes documents of type \"true\": the types you can propose are recipe."}
+{"document_type":2,"topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+  as {"topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+{"document_type":-1,"topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+  as {"topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+{"document_type":2.5,"topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+  as {"topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+{"document_type":true,"topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+  as {"topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+{"document_type":["nowhere"],"topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+  as {"topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+{"document_type":{"nowhere":1},"topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+  as {"topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+{"document_type":"recipe","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+  told: "Error: give the document's topic: what it is about, as a name."
+  step: {"kind":"proposal","document_type":"recipe","topic":"","new":false,"why":"you said so","changes":[],"files":[],"state":"err","err":"give the document's topic: what it is about, as a name."}
+{"document_type":"recipe","topic":null,"why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+  as {"document_type":"recipe","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+{"document_type":"recipe","topic":"  ","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+  as {"document_type":"recipe","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+{"document_type":"recipe","topic":"2","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+  told: "Error: there is no such document to change: propose it whole, with document."
+  step: {"kind":"proposal","document_type":"recipe","topic":"2","new":true,"why":"you said so","changes":[],"files":[],"state":"err","err":"there is no such document to change: propose it whole, with document."}
+{"document_type":"recipe","topic":"true","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+  told: "Error: there is no such document to change: propose it whole, with document."
+  step: {"kind":"proposal","document_type":"recipe","topic":"true","new":true,"why":"you said so","changes":[],"files":[],"state":"err","err":"there is no such document to change: propose it whole, with document."}
+{"document_type":"recipe","topic":2,"why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+  as {"document_type":"recipe","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+{"document_type":"recipe","topic":-1,"why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+  as {"document_type":"recipe","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+{"document_type":"recipe","topic":2.5,"why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+  as {"document_type":"recipe","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+{"document_type":"recipe","topic":true,"why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+  as {"document_type":"recipe","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+{"document_type":"recipe","topic":["nowhere"],"why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+  as {"document_type":"recipe","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+{"document_type":"recipe","topic":{"nowhere":1},"why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+  as {"document_type":"recipe","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+{"document_type":"recipe","topic":"Quiche","changes":[{"path":"$.serves","value":6}],"files":[]}
+  told: "Proposed a change to the recipe \"Quiche\": $.serves. It waits for the user's approval: the document stays as it was until they approve it, and they may edit it first or reject it, so don't say it changed. Tell them what you proposed and why."
+  step: {"kind":"proposal","proposal":"(id)","document_type":"recipe","topic":"Quiche","new":false,"why":"","changes":["$.serves"],"files":[],"state":"ok"}
+{"document_type":"recipe","topic":"Quiche","why":null,"changes":[{"path":"$.serves","value":6}],"files":[]}
+  as {"document_type":"recipe","topic":"Quiche","changes":[{"path":"$.serves","value":6}],"files":[]}
+{"document_type":"recipe","topic":"Quiche","why":"  ","changes":[{"path":"$.serves","value":6}],"files":[]}
+  as {"document_type":"recipe","topic":"Quiche","changes":[{"path":"$.serves","value":6}],"files":[]}
+{"document_type":"recipe","topic":"Quiche","why":"2","changes":[{"path":"$.serves","value":6}],"files":[]}
+  told: "Proposed a change to the recipe \"Quiche\": $.serves. It waits for the user's approval: the document stays as it was until they approve it, and they may edit it first or reject it, so don't say it changed. Tell them what you proposed and why."
+  step: {"kind":"proposal","proposal":"(id)","document_type":"recipe","topic":"Quiche","new":false,"why":"2","changes":["$.serves"],"files":[],"state":"ok"}
+{"document_type":"recipe","topic":"Quiche","why":"true","changes":[{"path":"$.serves","value":6}],"files":[]}
+  told: "Proposed a change to the recipe \"Quiche\": $.serves. It waits for the user's approval: the document stays as it was until they approve it, and they may edit it first or reject it, so don't say it changed. Tell them what you proposed and why."
+  step: {"kind":"proposal","proposal":"(id)","document_type":"recipe","topic":"Quiche","new":false,"why":"true","changes":["$.serves"],"files":[],"state":"ok"}
+{"document_type":"recipe","topic":"Quiche","why":2,"changes":[{"path":"$.serves","value":6}],"files":[]}
+  as {"document_type":"recipe","topic":"Quiche","changes":[{"path":"$.serves","value":6}],"files":[]}
+{"document_type":"recipe","topic":"Quiche","why":-1,"changes":[{"path":"$.serves","value":6}],"files":[]}
+  as {"document_type":"recipe","topic":"Quiche","changes":[{"path":"$.serves","value":6}],"files":[]}
+{"document_type":"recipe","topic":"Quiche","why":2.5,"changes":[{"path":"$.serves","value":6}],"files":[]}
+  as {"document_type":"recipe","topic":"Quiche","changes":[{"path":"$.serves","value":6}],"files":[]}
+{"document_type":"recipe","topic":"Quiche","why":true,"changes":[{"path":"$.serves","value":6}],"files":[]}
+  as {"document_type":"recipe","topic":"Quiche","changes":[{"path":"$.serves","value":6}],"files":[]}
+{"document_type":"recipe","topic":"Quiche","why":["nowhere"],"changes":[{"path":"$.serves","value":6}],"files":[]}
+  as {"document_type":"recipe","topic":"Quiche","changes":[{"path":"$.serves","value":6}],"files":[]}
+{"document_type":"recipe","topic":"Quiche","why":{"nowhere":1},"changes":[{"path":"$.serves","value":6}],"files":[]}
+  as {"document_type":"recipe","topic":"Quiche","changes":[{"path":"$.serves","value":6}],"files":[]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","files":[]}
+  told: "Error: that is the recipe \"Quiche\" as it is: propose a change to it."
+  step: {"kind":"proposal","document_type":"recipe","topic":"Quiche","new":false,"why":"you said so","changes":[],"files":[],"state":"err","err":"that is the recipe \"Quiche\" as it is: propose a change to it."}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":null,"files":[]}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","files":[]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":"  ","files":[]}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","files":[]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":"2","files":[]}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","files":[]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":"true","files":[]}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","files":[]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":2,"files":[]}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","files":[]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":-1,"files":[]}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","files":[]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":2.5,"files":[]}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","files":[]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":true,"files":[]}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","files":[]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":["nowhere"],"files":[]}
+  told: "Error: the change at \"\" has no value: give value, or remove."
+  step: {"kind":"proposal","document_type":"recipe","topic":"Quiche","new":false,"why":"you said so","changes":[],"files":[],"state":"err","err":"the change at \"\" has no value: give value, or remove."}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":{"nowhere":1},"files":[]}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","files":[]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}]}
+  told: "Proposed a change to the recipe \"Quiche\": $.serves. It waits for the user's approval: the document stays as it was until they approve it, and they may edit it first or reject it, so don't say it changed. Tell them what you proposed and why."
+  step: {"kind":"proposal","proposal":"(id)","document_type":"recipe","topic":"Quiche","new":false,"why":"you said so","changes":["$.serves"],"files":[],"state":"ok"}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":null}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":"  "}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":"2"}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":"true"}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":2}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":-1}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":2.5}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":true}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":["nowhere"]}
+  told: "Error: each file is given by its path, or a remove with its name."
+  step: {"kind":"proposal","document_type":"recipe","topic":"Quiche","new":false,"why":"you said so","changes":[],"files":[],"state":"err","err":"each file is given by its path, or a remove with its name."}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":{"nowhere":1}}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so"}
+  told: "Error: give the document, or changes to it."
+  step: {"kind":"proposal","document_type":"recipe","topic":"Quiche","new":false,"why":"you said so","changes":[],"files":[],"state":"err","err":"give the document, or changes to it."}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","document":{"serves":6}}
+  told: "Proposed a change to the recipe \"Quiche\": $.serves, $.steps. It waits for the user's approval: the document stays as it was until they approve it, and they may edit it first or reject it, so don't say it changed. Tell them what you proposed and why."
+  step: {"kind":"proposal","proposal":"(id)","document_type":"recipe","topic":"Quiche","new":false,"why":"you said so","changes":["$.serves","$.steps"],"files":[],"state":"ok"}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","document":"{\"serves\": 6}"}
+  told: "Error: a document is a JSON object, as {\"key\": \"value\"}."
+  step: {"kind":"proposal","document_type":"recipe","topic":"Quiche","new":false,"why":"you said so","changes":[],"files":[],"state":"err","err":"a document is a JSON object, as {\"key\": \"value\"}."}
+{"document_type":"recipe","topic":" Pie ","why":"you said so","document":{"serves":6}}
+  told: "Proposed a new recipe \"Pie\". It waits for the user's approval: the document stays as it was until they approve it, and they may edit it first or reject it, so don't say it changed. Tell them what you proposed and why."
+  step: {"kind":"proposal","proposal":"(id)","document_type":"recipe","topic":"Pie","new":true,"why":"you said so","changes":["$.serves"],"files":[],"state":"ok"}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":{"path":"$.serves","value":6}}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so"}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves"}]}
+  told: "Error: the change at \"$.serves\" has no value: give value, or remove."
+  step: {"kind":"proposal","document_type":"recipe","topic":"Quiche","new":false,"why":"you said so","changes":[],"files":[],"state":"err","err":"the change at \"$.serves\" has no value: give value, or remove."}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"value":6}]}
+  told: "Error: a change's path names a part of the document, as $.prompting."
+  step: {"kind":"proposal","document_type":"recipe","topic":"Quiche","new":false,"why":"you said so","changes":[],"files":[],"state":"err","err":"a change's path names a part of the document, as $.prompting."}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":2,"value":6}]}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"value":6}]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":" $.serves ","value":null}]}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","remove":true}]}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","remove":"true"}]}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves"}]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","remove":false}]}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves"}]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[2,"x"]}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":["nowhere"],"files":[]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"document":{"serves":7}}
+  told: "Error: give the document whole, or changes to it, not both."
+  step: {"kind":"proposal","document_type":"recipe","topic":"Quiche","new":false,"why":"you said so","changes":[],"files":[],"state":"err","err":"give the document whole, or changes to it, not both."}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","files":[{"path":"/work/in/photo.png"}]}
+  told: "Error: this chat has no pictures to give it: the user can attach one."
+  step: {"kind":"proposal","document_type":"recipe","topic":"Quiche","new":false,"why":"you said so","changes":[],"files":[],"state":"err","err":"this chat has no pictures to give it: the user can attach one."}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","files":[{"path":"/work/in/photo.png","name":"a.png","description":"A photo"}]}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","files":[{"path":"/work/in/photo.png"}]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","files":[{"path":"/work/in/photo.png","name":2,"description":2}]}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","files":[{"path":"/work/in/photo.png"}]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","files":[{"name":"a.png","remove":true}]}
+  told: "Error: the document has no file \"a.png\" to remove."
+  step: {"kind":"proposal","document_type":"recipe","topic":"Quiche","new":false,"why":"you said so","changes":[],"files":[],"state":"err","err":"the document has no file \"a.png\" to remove."}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","files":[{"name":"a.png","remove":"true"}]}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":["nowhere"]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","files":[{"path":2}]}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":["nowhere"]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","files":{"path":"/work/in/photo.png"}}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","files":[]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[],"nowhere":["what"]}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}]}
+==== find_loras
+(nothing)
+  told: "Error: The skill \"\" isn't loaded: load it with use_skill first."
+null
+  as (nothing)
+{}
+  as (nothing)
+{"file":"portrait.json","query":"jenny","names_only":true}
+  as (nothing)
+{"skill":null,"file":"portrait.json","query":"jenny","names_only":true}
+  as (nothing)
+{"skill":"  ","file":"portrait.json","query":"jenny","names_only":true}
+  as (nothing)
+{"skill":"2","file":"portrait.json","query":"jenny","names_only":true}
+  told: "Error: The skill \"2\" isn't loaded: load it with use_skill first."
+{"skill":"true","file":"portrait.json","query":"jenny","names_only":true}
+  told: "Error: The skill \"true\" isn't loaded: load it with use_skill first."
+{"skill":2,"file":"portrait.json","query":"jenny","names_only":true}
+  as (nothing)
+{"skill":-1,"file":"portrait.json","query":"jenny","names_only":true}
+  as (nothing)
+{"skill":2.5,"file":"portrait.json","query":"jenny","names_only":true}
+  as (nothing)
+{"skill":true,"file":"portrait.json","query":"jenny","names_only":true}
+  as (nothing)
+{"skill":["nowhere"],"file":"portrait.json","query":"jenny","names_only":true}
+  as (nothing)
+{"skill":{"nowhere":1},"file":"portrait.json","query":"jenny","names_only":true}
+  as (nothing)
+{"skill":"Portraits","query":"jenny","names_only":true}
+  told: "Error: The skill \"Portraits\" carries no file named \"\". Its files are \"portrait.json\", \"notes.txt\"."
+{"skill":"Portraits","file":null,"query":"jenny","names_only":true}
+  as {"skill":"Portraits","query":"jenny","names_only":true}
+{"skill":"Portraits","file":"  ","query":"jenny","names_only":true}
+  as {"skill":"Portraits","query":"jenny","names_only":true}
+{"skill":"Portraits","file":"2","query":"jenny","names_only":true}
+  told: "Error: The skill \"Portraits\" carries no file named \"2\". Its files are \"portrait.json\", \"notes.txt\"."
+{"skill":"Portraits","file":"true","query":"jenny","names_only":true}
+  told: "Error: The skill \"Portraits\" carries no file named \"true\". Its files are \"portrait.json\", \"notes.txt\"."
+{"skill":"Portraits","file":2,"query":"jenny","names_only":true}
+  as {"skill":"Portraits","query":"jenny","names_only":true}
+{"skill":"Portraits","file":-1,"query":"jenny","names_only":true}
+  as {"skill":"Portraits","query":"jenny","names_only":true}
+{"skill":"Portraits","file":2.5,"query":"jenny","names_only":true}
+  as {"skill":"Portraits","query":"jenny","names_only":true}
+{"skill":"Portraits","file":true,"query":"jenny","names_only":true}
+  as {"skill":"Portraits","query":"jenny","names_only":true}
+{"skill":"Portraits","file":["nowhere"],"query":"jenny","names_only":true}
+  as {"skill":"Portraits","query":"jenny","names_only":true}
+{"skill":"Portraits","file":{"nowhere":1},"query":"jenny","names_only":true}
+  as {"skill":"Portraits","query":"jenny","names_only":true}
+{"skill":"Portraits","file":"portrait.json","names_only":true}
+  told: "The names of the LoRAs for Krea 2:\n- CrunchyBanana_Character_Jenny2\n- FieldHush_SoloLoRA_Kr2v1 (the workflow's own)\nSearch without names_only to learn what one is: its trigger words, tags and notes.\nGive the slot loras a LoRA by its name, with a strength: {\"name\": 0.8}. Write the trigger words of a LoRA you switch on into the prompt."
+{"skill":"Portraits","file":"portrait.json","query":null,"names_only":true}
+  as {"skill":"Portraits","file":"portrait.json","names_only":true}
+{"skill":"Portraits","file":"portrait.json","query":"  ","names_only":true}
+  as {"skill":"Portraits","file":"portrait.json","names_only":true}
+{"skill":"Portraits","file":"portrait.json","query":"2","names_only":true}
+  told: "The names of the LoRAs for Krea 2 that match \"2\":\n- FieldHush_SoloLoRA_Kr2v1 (the workflow's own)\n- CrunchyBanana_Character_Jenny2\nSearch without names_only to learn what one is: its trigger words, tags and notes.\nGive the slot loras a LoRA by its name, with a strength: {\"name\": 0.8}. Write the trigger words of a LoRA you switch on into the prompt."
+{"skill":"Portraits","file":"portrait.json","query":"true","names_only":true}
+  told: "No LoRA for Krea 2 has a name like \"true\". List with fewer or other words, or with none to list them all."
+{"skill":"Portraits","file":"portrait.json","query":2,"names_only":true}
+  as {"skill":"Portraits","file":"portrait.json","names_only":true}
+{"skill":"Portraits","file":"portrait.json","query":-1,"names_only":true}
+  as {"skill":"Portraits","file":"portrait.json","names_only":true}
+{"skill":"Portraits","file":"portrait.json","query":2.5,"names_only":true}
+  as {"skill":"Portraits","file":"portrait.json","names_only":true}
+{"skill":"Portraits","file":"portrait.json","query":true,"names_only":true}
+  as {"skill":"Portraits","file":"portrait.json","names_only":true}
+{"skill":"Portraits","file":"portrait.json","query":["nowhere"],"names_only":true}
+  as {"skill":"Portraits","file":"portrait.json","names_only":true}
+{"skill":"Portraits","file":"portrait.json","query":{"nowhere":1},"names_only":true}
+  as {"skill":"Portraits","file":"portrait.json","names_only":true}
+{"skill":"Portraits","file":"portrait.json","query":"jenny"}
+  told: "The LoRAs for Krea 2 that match \"jenny\":\n- CrunchyBanana_Character_Jenny2 (\"[KREA2] Fictional Character - Jenny\", Krea 2, in krea 2/fictional). Trigger words: woman. Tags: woman, character. Usage tips: strength 0.8. Notes: Best in close ups.\nGive the slot loras a LoRA by its name, with a strength: {\"name\": 0.8}. Write the trigger words of a LoRA you switch on into the prompt."
+{"skill":"Portraits","file":"portrait.json","query":"jenny","names_only":null}
+  as {"skill":"Portraits","file":"portrait.json","query":"jenny"}
+{"skill":"Portraits","file":"portrait.json","query":"jenny","names_only":"  "}
+  as {"skill":"Portraits","file":"portrait.json","query":"jenny"}
+{"skill":"Portraits","file":"portrait.json","query":"jenny","names_only":"2"}
+  as {"skill":"Portraits","file":"portrait.json","query":"jenny"}
+{"skill":"Portraits","file":"portrait.json","query":"jenny","names_only":"true"}
+  as {"skill":"Portraits","file":"portrait.json","query":"jenny"}
+{"skill":"Portraits","file":"portrait.json","query":"jenny","names_only":2}
+  as {"skill":"Portraits","file":"portrait.json","query":"jenny"}
+{"skill":"Portraits","file":"portrait.json","query":"jenny","names_only":-1}
+  as {"skill":"Portraits","file":"portrait.json","query":"jenny"}
+{"skill":"Portraits","file":"portrait.json","query":"jenny","names_only":2.5}
+  as {"skill":"Portraits","file":"portrait.json","query":"jenny"}
+{"skill":"Portraits","file":"portrait.json","query":"jenny","names_only":true}
+  told: "The names of the LoRAs for Krea 2 that match \"jenny\":\n- CrunchyBanana_Character_Jenny2\nSearch without names_only to learn what one is: its trigger words, tags and notes.\nGive the slot loras a LoRA by its name, with a strength: {\"name\": 0.8}. Write the trigger words of a LoRA you switch on into the prompt."
+{"skill":"Portraits","file":"portrait.json","query":"jenny","names_only":["nowhere"]}
+  as {"skill":"Portraits","file":"portrait.json","query":"jenny"}
+{"skill":"Portraits","file":"portrait.json","query":"jenny","names_only":{"nowhere":1}}
+  as {"skill":"Portraits","file":"portrait.json","query":"jenny"}
+{"skill":"Portraits","file":"portrait.json","query":"jenny","names_only":true,"nowhere":["what"]}
+  as {"skill":"Portraits","file":"portrait.json","query":"jenny","names_only":true}
+{"skill":"Portraits","file":"portrait.json","query":"jenny","names_only":true}
+  as {"skill":"Portraits","file":"portrait.json","query":"jenny","names_only":true}
+==== comfy_nodes
+(nothing)
+  told: "ComfyUI has 6 nodes, in these categories: (none) (6). Search with a word of a node's name, category or package."
+null
+  as (nothing)
+{}
+  as (nothing)
+{"search":"image"}
+  told: "3 of ComfyUI's nodes match \"image\":\n- ImageStitch\n- LoadImage\n- SaveImage\nAsk for one by its class name, the first on its line, to see its inputs."
+{"node":null,"search":"image"}
+  as {"search":"image"}
+{"node":"  ","search":"image"}
+  as {"search":"image"}
+{"node":"2","search":"image"}
+  told: "Error: ComfyUI has no node \"2\": it isn't installed, or is named otherwise. Search for it with a word of its name."
+{"node":"true","search":"image"}
+  told: "Error: ComfyUI has no node \"true\": it isn't installed, or is named otherwise. Search for it with a word of its name."
+{"node":2,"search":"image"}
+  as {"search":"image"}
+{"node":-1,"search":"image"}
+  as {"search":"image"}
+{"node":2.5,"search":"image"}
+  as {"search":"image"}
+{"node":true,"search":"image"}
+  as {"search":"image"}
+{"node":["nowhere"],"search":"image"}
+  as {"search":"image"}
+{"node":{"nowhere":1},"search":"image"}
+  as {"search":"image"}
+{"node":"SaveImage"}
+  told: "- SaveImage\n\nInputs:\n- images: IMAGE, from another node\n\nOutputs:\n- none"
+{"node":"SaveImage","search":null}
+  as {"node":"SaveImage"}
+{"node":"SaveImage","search":"  "}
+  as {"node":"SaveImage"}
+{"node":"SaveImage","search":"2"}
+  as {"node":"SaveImage"}
+{"node":"SaveImage","search":"true"}
+  as {"node":"SaveImage"}
+{"node":"SaveImage","search":2}
+  as {"node":"SaveImage"}
+{"node":"SaveImage","search":-1}
+  as {"node":"SaveImage"}
+{"node":"SaveImage","search":2.5}
+  as {"node":"SaveImage"}
+{"node":"SaveImage","search":true}
+  as {"node":"SaveImage"}
+{"node":"SaveImage","search":["nowhere"]}
+  as {"node":"SaveImage"}
+{"node":"SaveImage","search":{"nowhere":1}}
+  as {"node":"SaveImage"}
+{"node":"LoadImage"}
+  told: "- LoadImage\n\nInputs:\n- image: one of example.png, a picture in ComfyUI's input folder\n\nOutputs:\n- none"
+{"node":" LoadImage "}
+  as {"node":"LoadImage"}
+{"search":"image"}
+  as {"search":"image"}
+{"node":"SaveImage","search":"image","nowhere":["what"]}
+  as {"node":"SaveImage"}
+{"node":"SaveImage","search":"image"}
+  as {"node":"SaveImage"}
+==== training_status
+(nothing)
+  told: "The pod is ready: a NVIDIA RTX PRO 6000 Blackwell Server Edition at $2.69 an hour. It cost $0.00 so far, of at most $20. At that cap it ends in 7.4 hours. How long the trainings take isn't known yet. AI Toolkit's page on the pod is http://127.0.0.1:(port)/v2/proxy/fakepod1 and its password is (id).\nNot over, in their turn:\n- mira is trained now: step 600 of 1000 (Starting job..). Nektar has 2 checkpoints and 12 sample pictures of it."
+  step: {"kind":"training","action":"status","jobs":[],"overrides":{},"state":"ok"}
+null
+  as (nothing)
+{}
+  as (nothing)
+{}
+  as (nothing)
+{"name":null}
+  as (nothing)
+{"name":"  "}
+  as (nothing)
+{"name":"2"}
+  told: "Error: there is no training named 2: training_status without a name lists them."
+  step: {"kind":"training","action":"status","jobs":[],"overrides":{},"name":"2","state":"err","err":"there is no training named 2: training_status without a name lists them."}
+{"name":"true"}
+  told: "Error: there is no training named true: training_status without a name lists them."
+  step: {"kind":"training","action":"status","jobs":[],"overrides":{},"name":"true","state":"err","err":"there is no training named true: training_status without a name lists them."}
+{"name":2}
+  as (nothing)
+{"name":-1}
+  as (nothing)
+{"name":2.5}
+  as (nothing)
+{"name":true}
+  as (nothing)
+{"name":["nowhere"]}
+  as (nothing)
+{"name":{"nowhere":1}}
+  as (nothing)
+{"name":" Mira "}
+  told: "- mira is trained now: step 600 of 1000 (Starting job..). Nektar has 2 checkpoints and 12 sample pictures of it."
+  step: {"kind":"training","action":"status","jobs":[],"overrides":{},"name":"Mira","state":"ok"}
+{"name":"mira","nowhere":["what"]}
+  told: "- mira is trained now: step 600 of 1000 (Starting job..). Nektar has 2 checkpoints and 12 sample pictures of it."
+  step: {"kind":"training","action":"status","jobs":[],"overrides":{},"name":"mira","state":"ok"}
+{"name":"mira"}
+  as {"name":"mira","nowhere":["what"]}
+==== stop_training
+(nothing)
+  told: "Error: give the name of the training to stop, or pod: true."
+  step: {"kind":"training","action":"stop","jobs":[],"overrides":{},"state":"err","err":"give the name of the training to stop, or pod: true."}
+null
+  as (nothing)
+{}
+  as (nothing)
+{"pod":false}
+  as (nothing)
+{"name":null,"pod":false}
+  as (nothing)
+{"name":"  ","pod":false}
+  as (nothing)
+{"name":"2","pod":false}
+  told: "Error: there is no training named 2: training_status without a name lists them."
+  step: {"kind":"training","action":"stop","jobs":[],"overrides":{},"name":"2","state":"err","err":"there is no training named 2: training_status without a name lists them."}
+{"name":"true","pod":false}
+  told: "Error: there is no training named true: training_status without a name lists them."
+  step: {"kind":"training","action":"stop","jobs":[],"overrides":{},"name":"true","state":"err","err":"there is no training named true: training_status without a name lists them."}
+{"name":2,"pod":false}
+  as (nothing)
+{"name":-1,"pod":false}
+  as (nothing)
+{"name":2.5,"pod":false}
+  as (nothing)
+{"name":true,"pod":false}
+  as (nothing)
+{"name":["nowhere"],"pod":false}
+  as (nothing)
+{"name":{"nowhere":1},"pod":false}
+  as (nothing)
+{"name":"nova"}
+  told: "Error: there is no training named nova: training_status without a name lists them."
+  step: {"kind":"training","action":"stop","jobs":[],"overrides":{},"name":"nova","state":"err","err":"there is no training named nova: training_status without a name lists them."}
+{"name":"nova","pod":null}
+  as {"name":"nova"}
+{"name":"nova","pod":"  "}
+  as {"name":"nova"}
+{"name":"nova","pod":"2"}
+  as {"name":"nova"}
+{"name":"nova","pod":"true"}
+  as {"name":"nova"}
+{"name":"nova","pod":2}
+  as {"name":"nova"}
+{"name":"nova","pod":-1}
+  as {"name":"nova"}
+{"name":"nova","pod":2.5}
+  as {"name":"nova"}
+{"name":"nova","pod":true}
+  told: "The pod ends once the checkpoints made so far are fetched. What wasn't trained waits for another, which the user approves."
+  step: {"kind":"training","action":"stop","jobs":[],"overrides":{},"state":"ok"}
+{"name":"nova","pod":["nowhere"]}
+  as {"name":"nova"}
+{"name":"nova","pod":{"nowhere":1}}
+  as {"name":"nova"}
+{"name":"nova","pod":false,"nowhere":["what"]}
+  as {"name":"nova"}
+{"name":"nova","pod":false}
+  as {"name":"nova"}
+==== save_memory
+(nothing)
+  told: "Error: give the memory as line."
+  step: {"kind":"memory","did":"add","state":"err","err":"give the memory as line."}
+null
+  as (nothing)
+{}
+  as (nothing)
+{"details":"Since a child.","id":"m2","new":false,"everywhere":true}
+  told: "Updated m2. It applies in every chat."
+  step: {"kind":"memory","did":"update","change":"(id)","memory":2,"line":"Has two cats","state":"ok"}
+{"line":null,"details":"Since a child.","id":"m2","new":false,"everywhere":true}
+  told: "Error: m2 says that already."
+  step: {"kind":"memory","did":"update","memory":2,"line":"Has two cats","state":"err","err":"m2 says that already."}
+{"line":"  ","details":"Since a child.","id":"m2","new":false,"everywhere":true}
+  as {"line":null,"details":"Since a child.","id":"m2","new":false,"everywhere":true}
+{"line":"2","details":"Since a child.","id":"m2","new":false,"everywhere":true}
+  told: "Updated m2. It applies in every chat."
+  step: {"kind":"memory","did":"update","change":"(id)","memory":2,"line":"2","state":"ok"}
+{"line":"true","details":"Since a child.","id":"m2","new":false,"everywhere":true}
+  told: "Updated m2. It applies in every chat."
+  step: {"kind":"memory","did":"update","change":"(id)","memory":2,"line":"true","state":"ok"}
+{"line":2,"details":"Since a child.","id":"m2","new":false,"everywhere":true}
+  told: "Error: m2 says that already."
+  step: {"kind":"memory","did":"update","memory":2,"line":"true","state":"err","err":"m2 says that already."}
+{"line":-1,"details":"Since a child.","id":"m2","new":false,"everywhere":true}
+  as {"line":2,"details":"Since a child.","id":"m2","new":false,"everywhere":true}
+{"line":2.5,"details":"Since a child.","id":"m2","new":false,"everywhere":true}
+  as {"line":2,"details":"Since a child.","id":"m2","new":false,"everywhere":true}
+{"line":true,"details":"Since a child.","id":"m2","new":false,"everywhere":true}
+  as {"line":2,"details":"Since a child.","id":"m2","new":false,"everywhere":true}
+{"line":["nowhere"],"details":"Since a child.","id":"m2","new":false,"everywhere":true}
+  as {"line":2,"details":"Since a child.","id":"m2","new":false,"everywhere":true}
+{"line":{"nowhere":1},"details":"Since a child.","id":"m2","new":false,"everywhere":true}
+  as {"line":2,"details":"Since a child.","id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","id":"m2","new":false,"everywhere":true}
+  told: "Updated m2. It applies in every chat."
+  step: {"kind":"memory","did":"update","change":"(id)","memory":2,"line":"Likes the sea","state":"ok"}
+{"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+  told: "Error: m2 says that already."
+  step: {"kind":"memory","did":"update","memory":2,"line":"Likes the sea","state":"err","err":"m2 says that already."}
+{"line":"Likes the sea","details":"  ","id":"m2","new":false,"everywhere":true}
+  as {"line":"Likes the sea","id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"2","id":"m2","new":false,"everywhere":true}
+  as {"line":"Likes the sea","id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"true","id":"m2","new":false,"everywhere":true}
+  as {"line":"Likes the sea","id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":2,"id":"m2","new":false,"everywhere":true}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":-1,"id":"m2","new":false,"everywhere":true}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":2.5,"id":"m2","new":false,"everywhere":true}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":true,"id":"m2","new":false,"everywhere":true}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":["nowhere"],"id":"m2","new":false,"everywhere":true}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":{"nowhere":1},"id":"m2","new":false,"everywhere":true}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","new":false,"everywhere":true}
+  told: "Error: nothing was saved, as there is one like it:\n- m2 [+]: Likes the sea\nUpdate that one with id \"m2\" if this says more or something newer; or, if it is about something else, call save_memory again with new true."
+  step: {"kind":"memory","did":"add","line":"Likes the sea","state":"err","err":"nothing was saved, as there is one like it:\n- m2 [+]: Likes the sea\nUpdate that one with id \"m2\" if this says more or something newer; or, if it is about something else, call save_memory again with new true."}
+{"line":"Likes the sea","details":"Since a child.","id":null,"new":false,"everywhere":true}
+  as {"line":"Likes the sea","details":"Since a child.","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":"  ","new":false,"everywhere":true}
+  told: "Error: give the memory's id, as m12."
+  step: {"kind":"memory","did":"update","state":"err","err":"give the memory's id, as m12."}
+{"line":"Likes the sea","details":"Since a child.","id":"2","new":false,"everywhere":true}
+  as {"line":"Likes the sea","id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":"true","new":false,"everywhere":true}
+  as {"line":"Likes the sea","details":"Since a child.","id":"  ","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":2,"new":false,"everywhere":true}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":-1,"new":false,"everywhere":true}
+  told: "Error: there is no memory m-1: search for it with read_memory."
+  step: {"kind":"memory","did":"update","state":"err","err":"there is no memory m-1: search for it with read_memory."}
+{"line":"Likes the sea","details":"Since a child.","id":2.5,"new":false,"everywhere":true}
+  as {"line":"Likes the sea","details":"Since a child.","id":"  ","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":true,"new":false,"everywhere":true}
+  as {"line":"Likes the sea","details":"Since a child.","id":"  ","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":["nowhere"],"new":false,"everywhere":true}
+  as {"line":"Likes the sea","details":"Since a child.","id":"  ","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":{"nowhere":1},"new":false,"everywhere":true}
+  as {"line":"Likes the sea","details":"Since a child.","id":"  ","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":"m2","everywhere":true}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":"m2","new":null,"everywhere":true}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":"m2","new":"  ","everywhere":true}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":"m2","new":"2","everywhere":true}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":"m2","new":"true","everywhere":true}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":"m2","new":2,"everywhere":true}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":"m2","new":-1,"everywhere":true}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":"m2","new":2.5,"everywhere":true}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":"m2","new":true,"everywhere":true}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":"m2","new":["nowhere"],"everywhere":true}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":"m2","new":{"nowhere":1},"everywhere":true}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":"m2","new":false}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":"m2","new":false,"everywhere":null}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":"m2","new":false,"everywhere":"  "}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":"m2","new":false,"everywhere":"2"}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":"m2","new":false,"everywhere":"true"}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":"m2","new":false,"everywhere":2}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":"m2","new":false,"everywhere":-1}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":"m2","new":false,"everywhere":2.5}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":"m2","new":false,"everywhere":true}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":"m2","new":false,"everywhere":["nowhere"]}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":"m2","new":false,"everywhere":{"nowhere":1}}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Drinks tea"}
+  told: "Error: nothing was saved, as there is one like it:\n- m1 [+]: Drinks tea\nUpdate that one with id \"m1\" if this says more or something newer; or, if it is about something else, call save_memory again with new true."
+  step: {"kind":"memory","did":"add","line":"Drinks tea","state":"err","err":"nothing was saved, as there is one like it:\n- m1 [+]: Drinks tea\nUpdate that one with id \"m1\" if this says more or something newer; or, if it is about something else, call save_memory again with new true."}
+{"line":"Drinks tea","new":"true"}
+  as {"line":"Drinks tea"}
+{"line":"Drinks tea","new":true}
+  told: "Saved as m3. It applies in every chat."
+  step: {"kind":"memory","did":"add","change":"(id)","memory":3,"line":"Drinks tea","state":"ok"}
+{"line":"Drinks tea daily","id":"m1"}
+  told: "Updated m1. It applies in every chat."
+  step: {"kind":"memory","did":"update","change":"(id)","memory":1,"line":"Drinks tea daily","state":"ok"}
+{"line":"Drinks tea daily","id":" M1 "}
+  told: "Error: m1 says that already."
+  step: {"kind":"memory","did":"update","memory":1,"line":"Drinks tea daily","state":"err","err":"m1 says that already."}
+{"line":"Drinks tea daily","id":1}
+  as {"line":"Drinks tea daily","id":" M1 "}
+{"line":"Drinks tea daily","id":"1","details":null}
+  as {"line":"Drinks tea daily","id":" M1 "}
+{"line":"Drinks tea daily","id":"1","details":""}
+  as {"line":"Drinks tea daily","id":"m1"}
+{"line":"Drinks tea daily","id":"m99"}
+  told: "Error: there is no memory m99: search for it with read_memory."
+  step: {"kind":"memory","did":"update","state":"err","err":"there is no memory m99: search for it with read_memory."}
+{"line":"Drinks tea daily","id":""}
+  told: "Error: nothing was saved, as there is one like it:\n- m1: Drinks tea daily\nUpdate that one with id \"m1\" if this says more or something newer; or, if it is about something else, call save_memory again with new true."
+  step: {"kind":"memory","did":"add","line":"Drinks tea daily","state":"err","err":"nothing was saved, as there is one like it:\n- m1: Drinks tea daily\nUpdate that one with id \"m1\" if this says more or something newer; or, if it is about something else, call save_memory again with new true."}
+{"line":"Likes the sea","details":"Since a child.","id":"m2","new":false,"everywhere":true,"nowhere":["what"]}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+{"line":"Likes the sea","details":"Since a child.","id":"m2","new":false,"everywhere":true}
+  as {"line":"Likes the sea","details":null,"id":"m2","new":false,"everywhere":true}
+==== read_memory
+(nothing)
+  told: "Memories found: [+] has details: read them with read_memory by the id.\n- m2 [+]: Has two cats\n- m1 [+]: Drinks tea"
+  step: {"kind":"memory","did":"find","found":2,"state":"ok"}
+null
+  as (nothing)
+{}
+  as (nothing)
+{"query":"cats"}
+  told: "Memories found: [+] has details: read them with read_memory by the id.\n- m2 [+]: Has two cats"
+  step: {"kind":"memory","did":"find","query":"cats","found":1,"state":"ok"}
+{"id":null,"query":"cats"}
+  as {"query":"cats"}
+{"id":"  ","query":"cats"}
+  as {"query":"cats"}
+{"id":"2","query":"cats"}
+  told: "m2: Has two cats\n\nMore of: Has two cats."
+  step: {"kind":"memory","did":"read","memory":2,"state":"ok"}
+{"id":"true","query":"cats"}
+  as {"query":"cats"}
+{"id":2,"query":"cats"}
+  as {"id":"2","query":"cats"}
+{"id":-1,"query":"cats"}
+  told: "Error: there is no memory m-1: search for it with read_memory."
+  step: {"kind":"memory","did":"read","memory":-1,"state":"err","err":"there is no memory m-1: search for it with read_memory."}
+{"id":2.5,"query":"cats"}
+  as {"query":"cats"}
+{"id":true,"query":"cats"}
+  as {"query":"cats"}
+{"id":["nowhere"],"query":"cats"}
+  as {"query":"cats"}
+{"id":{"nowhere":1},"query":"cats"}
+  as {"query":"cats"}
+{"id":"m1"}
+  told: "m1: Drinks tea\n\nMore of: Drinks tea."
+  step: {"kind":"memory","did":"read","memory":1,"state":"ok"}
+{"id":"m1","query":null}
+  as {"id":"m1"}
+{"id":"m1","query":"  "}
+  as {"id":"m1"}
+{"id":"m1","query":"2"}
+  as {"id":"m1"}
+{"id":"m1","query":"true"}
+  as {"id":"m1"}
+{"id":"m1","query":2}
+  as {"id":"m1"}
+{"id":"m1","query":-1}
+  as {"id":"m1"}
+{"id":"m1","query":2.5}
+  as {"id":"m1"}
+{"id":"m1","query":true}
+  as {"id":"m1"}
+{"id":"m1","query":["nowhere"]}
+  as {"id":"m1"}
+{"id":"m1","query":{"nowhere":1}}
+  as {"id":"m1"}
+{"id":" M1 "}
+  as {"id":"m1"}
+{"id":1}
+  as {"id":"m1"}
+{"id":"1"}
+  as {"id":"m1"}
+{"id":"m99"}
+  told: "Error: there is no memory m99: search for it with read_memory."
+  step: {"kind":"memory","did":"read","memory":99,"state":"err","err":"there is no memory m99: search for it with read_memory."}
+{"query":"tea"}
+  told: "Memories found: [+] has details: read them with read_memory by the id.\n- m1 [+]: Drinks tea"
+  step: {"kind":"memory","did":"find","query":"tea","found":1,"state":"ok"}
+{"query":" tea "}
+  as {"query":"tea"}
+{"id":"nowhere","query":"tea"}
+  as {"query":"tea"}
+{"id":"m1","query":"cats","nowhere":["what"]}
+  as {"id":"m1"}
+{"id":"m1","query":"cats"}
+  as {"id":"m1"}
+==== forget_memory
+(nothing)
+  told: "Error: give the memory's id, as m12."
+  step: {"kind":"memory","did":"forget","state":"err","err":"give the memory's id, as m12."}
+null
+  as (nothing)
+{}
+  as (nothing)
+{}
+  as (nothing)
+{"id":null}
+  as (nothing)
+{"id":"  "}
+  as (nothing)
+{"id":"2"}
+  told: "Forgot m2."
+  step: {"kind":"memory","did":"forget","change":"(id)","memory":2,"line":"Has two cats","state":"ok"}
+{"id":"true"}
+  as (nothing)
+{"id":2}
+  told: "Error: there is no memory m2: search for it with read_memory."
+  step: {"kind":"memory","did":"forget","state":"err","err":"there is no memory m2: search for it with read_memory."}
+{"id":-1}
+  told: "Error: there is no memory m-1: search for it with read_memory."
+  step: {"kind":"memory","did":"forget","state":"err","err":"there is no memory m-1: search for it with read_memory."}
+{"id":2.5}
+  as (nothing)
+{"id":true}
+  as (nothing)
+{"id":["nowhere"]}
+  as (nothing)
+{"id":{"nowhere":1}}
+  as (nothing)
+{"id":1}
+  told: "Forgot m1."
+  step: {"kind":"memory","did":"forget","change":"(id)","memory":1,"line":"Drinks tea","state":"ok"}
+{"id":"m2","nowhere":["what"]}
+  as {"id":2}
+{"id":"m2"}
+  as {"id":2}

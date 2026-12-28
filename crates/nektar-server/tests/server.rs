@@ -26,6 +26,8 @@ mod bin_leftovers;
 mod checkpoint_notes;
 #[path = "server/memories.rs"]
 mod memories;
+#[path = "server/odd_arguments.rs"]
+mod odd_arguments;
 #[path = "server/one_download.rs"]
 mod one_download;
 #[path = "server/queue_kept.rs"]
@@ -44,6 +46,8 @@ mod settings_merge;
 mod tool_limits;
 #[path = "server/tool_rounds.rs"]
 mod tool_rounds;
+#[path = "server/tools_offered.rs"]
+mod tools_offered;
 #[path = "server/training_outlook.rs"]
 mod training_outlook;
 #[path = "server/training_samples.rs"]

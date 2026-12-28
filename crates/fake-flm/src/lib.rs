@@ -292,6 +292,11 @@ impl FakeFlm {
         self.shared.state.lock().unwrap().requests.clone()
     }
 
+    /// Forgets the chat requests it got so far, and answers them: for a test with many turns.
+    pub fn take_requests(&self) -> Vec<Value> {
+        std::mem::take(&mut self.shared.state.lock().unwrap().requests)
+    }
+
     /// Each chat request's Authorization header, in order: `None` where it had none.
     pub fn authorizations(&self) -> Vec<Option<String>> {
         self.shared.state.lock().unwrap().authorizations.clone()
