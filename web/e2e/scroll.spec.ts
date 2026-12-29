@@ -250,8 +250,8 @@ test.describe('a box opened while the reply is written', () => {
       const was = await isOpen(thinking)
       await thinking.locator('summary').click()
       // the next dozen words don't change it back
-      const words = await textLength(thinking)
-      await expect.poll(() => textLength(thinking)).toBeGreaterThan(words + 100)
+      const length = await textLength(thinking)
+      await expect.poll(() => textLength(thinking)).toBeGreaterThan(length + 100)
       expect(await isOpen(thinking), `click ${k + 1}`).toBe(!was)
     }
     await expect(thinking.locator('.tlabel')).toHaveText('Thinking')
@@ -265,7 +265,8 @@ test.describe('a box opened while the reply is written', () => {
     await chooseModel(app, TEXT_MODEL)
     await page.goto(app)
     flm.replyPieces = WORDS
-    flm.delay = 4
+    let words = 50
+    flm.hold(words)
     await page.setViewportSize({ width: 700, height: 600 })
     await send(page, 'A question with a long answer')
     const thinking = page.locator('details.thinking')
@@ -275,24 +276,28 @@ test.describe('a box opened while the reply is written', () => {
 
     // the thread follows the reply from the moment it is longer than the page
     const stage = page.locator('.stage')
-    await expect
-      .poll(() => stage.evaluate((el) => el.scrollHeight - el.clientHeight), { intervals: [20] })
-      .toBeGreaterThan(10)
-    // written for longer than the test takes, from here
-    flm.delay = 25
+    const reply = page.locator('.msg-asst').last()
+    while ((await stage.evaluate((el) => el.scrollHeight - el.clientHeight)) <= 10) {
+      flm.more(10)
+      words += 10
+      await expect(reply).toContainText(`word${words - 1} `)
+    }
     await stage.evaluate((el) => (el.scrollTop = el.scrollHeight))
     await head.hover()
     await page.mouse.down()
     const pressed = await topOf(head)
+    // written on from here, for longer than the test takes: a line before the press would have
+    // moved the head from under the mouse
+    flm.delay = 25
+    flm.release()
     const written = await stage.evaluate((el) => el.scrollHeight)
     await expect.poll(() => stage.evaluate((el) => el.scrollHeight)).toBeGreaterThan(written + 50)
     expect(await topOf(head)).toBe(pressed)
     await page.mouse.up()
     await expect.poll(() => isOpen(thinking)).toBe(true)
     // nor does it move with the next few lines of the reply
-    const reply = page.locator('.msg-asst').last()
-    const words = await textLength(reply)
-    await expect.poll(() => textLength(reply)).toBeGreaterThan(words + 200)
+    const length = await textLength(reply)
+    await expect.poll(() => textLength(reply)).toBeGreaterThan(length + 200)
     expect(await topOf(head)).toBe(pressed)
   })
 })
