@@ -24,8 +24,8 @@ use crate::pull_progress::{PullProgress, strip_ansi};
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
 /// How long `flm pull` has to stop before it is killed.
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
-/// How many 1 KiB blocks of the command's last output are kept, for a failure's message.
-const TAIL_BLOCKS: usize = 8;
+/// How much of the command's last output is kept, for a failure's message, in bytes.
+const TAIL_BYTES: usize = 8 << 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
 #[serde(rename_all = "lowercase")]
@@ -297,12 +297,12 @@ async fn wait(downloads: &Downloads, id: &str, child: &mut Child) -> std::io::Re
     }
 }
 
-/// Reads the command's output, in blocks, into the progress, keeping the last few blocks.
+/// Reads the command's output into the progress, as it comes, keeping the last of it in `tail`.
 fn read_output(
     mut output: std::io::PipeReader,
     downloads: &Downloads,
     id: &str,
-    tail: &Mutex<VecDeque<Vec<u8>>>,
+    tail: &Mutex<VecDeque<u8>>,
 ) {
     let mut pending: Vec<u8> = Vec::new();
     let mut block = [0; 1024];
@@ -311,13 +311,7 @@ fn read_output(
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
-        {
-            let mut tail = tail.lock();
-            if tail.len() == TAIL_BLOCKS {
-                tail.pop_front();
-            }
-            tail.push_back(block[..n].to_vec());
-        }
+        keep_last(&mut tail.lock(), &block[..n]);
         pending.extend_from_slice(&block[..n]);
         // Progress bars redraw with \r: each counts as a line.
         let Some(last) = pending.iter().rposition(|&b| b == b'\n' || b == b'\r') else {
@@ -332,6 +326,13 @@ fn read_output(
     if !pending.is_empty() {
         record_progress(downloads, id, std::iter::once(&pending[..]));
     }
+}
+
+/// Adds what was `read` to `tail`, which keeps the last [`TAIL_BYTES`], however little each read
+/// was: a command that prints line by line is read line by line.
+fn keep_last(tail: &mut VecDeque<u8>, read: &[u8]) {
+    tail.extend(read);
+    tail.drain(..tail.len().saturating_sub(TAIL_BYTES));
 }
 
 fn record_progress<'a>(downloads: &Downloads, id: &str, lines: impl Iterator<Item = &'a [u8]>) {
@@ -392,9 +393,9 @@ async fn check_ready(app: &App, id: &str) -> (Phase, Option<String>) {
 }
 
 /// A failure's message, with the end of the command's output.
-fn failure_message(message: String, tail: &VecDeque<Vec<u8>>) -> String {
+fn failure_message(message: String, tail: &VecDeque<u8>) -> String {
     let output = strip_ansi(&String::from_utf8_lossy(
-        &tail.iter().flatten().copied().collect::<Vec<u8>>(),
+        &tail.iter().copied().collect::<Vec<u8>>(),
     ));
     let mut message = if output.contains("Downloaded file size or hash did not match.") {
         "A downloaded file did not match FastFlowLM’s expected size or hash.".to_owned()
@@ -528,9 +529,9 @@ mod tests {
 
     #[test]
     fn a_failure_keeps_the_end_of_the_output() {
-        let tail = VecDeque::from([
+        let tail = VecDeque::from(
             b"[FLM]  Downloaded file size or hash did not match.\n\x1b[31mretry\x1b[0m\n".to_vec(),
-        ]);
+        );
         let message = failure_message("FastFlowLM exited with status 1.".into(), &tail);
         assert_eq!(
             message,
@@ -538,6 +539,25 @@ mod tests {
              [FLM]  Downloaded file size or hash did not match.\nretry"
         );
         assert_eq!(failure_message("Plain.".into(), &VecDeque::new()), "Plain.");
+    }
+
+    #[test]
+    fn the_end_of_the_output_is_kept_by_its_size_not_by_the_reads() {
+        let mut tail = VecDeque::new();
+        let lines: Vec<String> = (1..=12).map(|n| format!("line {n}\n")).collect();
+        for line in &lines {
+            keep_last(&mut tail, line.as_bytes());
+        }
+        let message = failure_message("Failed.".into(), &tail);
+        assert_eq!(message, format!("Failed.\n{}", lines.concat().trim()));
+        // and no more than so much of it
+        for _ in 0..TAIL_BYTES / 1000 {
+            keep_last(&mut tail, &[b'x'; 1000]);
+        }
+        keep_last(&mut tail, &[b'y'; 1000]);
+        assert_eq!(tail.len(), TAIL_BYTES);
+        assert!(tail.iter().rev().take(1000).all(|&b| b == b'y'));
+        assert_eq!(tail[0], b'x');
     }
 
     #[test]

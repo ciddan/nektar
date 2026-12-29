@@ -27,7 +27,6 @@
 //! - `fake_remove_seconds`: `remove` takes that long
 //! - `fake_remove_held`: `remove` puts up the file named here, and waits until it is taken away
 
-use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -241,32 +240,26 @@ impl Catalog {
             .filter_map(Value::as_str);
         let files: Vec<&str> = listed.filter(|name| !folder.join(name).is_file()).collect();
 
-        let mut out = std::io::stdout();
-        // written at once: Nektar keeps the last few blocks it reads
-        let mut head = format!(
-            "[FLM]  Model: {tag}\n[FLM]  Name: {}\n",
+        say(&format!("[FLM]  Model: {tag}"));
+        say(&format!(
+            "[FLM]  Name: {}",
             entry["name"].as_str().unwrap_or("")
-        );
+        ));
         if !files.is_empty() && !flag(entry, "fake_omit_total") {
-            let total: usize = files.iter().map(|name| file_size(name, &config)).sum();
-            let _ = writeln!(
-                head,
-                "[FLM]  Files to download ({:.2} MB):",
-                total as f64 / MIB
-            );
+            let mib = |size: usize| size as f64 / MIB;
+            let total = files.iter().map(|name| file_size(name, &config)).sum();
+            say(&format!("[FLM]  Files to download ({:.2} MB):", mib(total)));
             for name in &files {
-                let _ = writeln!(
-                    head,
-                    "  - {name} ({:.2} MB)",
-                    file_size(name, &config) as f64 / MIB
-                );
+                let size = mib(file_size(name, &config));
+                say(&format!("  - {name} ({size:.2} MB)"));
             }
         }
-        let _ = out.write_all(head.as_bytes());
-        let _ = out.flush();
         for (i, name) in files.iter().enumerate() {
-            let _ = writeln!(out, "[FLM]  Downloading {}/{}: {name}", i + 1, files.len());
-            let _ = out.flush();
+            say(&format!(
+                "[FLM]  Downloading {}/{}: {name}",
+                i + 1,
+                files.len()
+            ));
             let target_file = folder.join(name);
             if *name == "config.json" {
                 if let Err(error) = fs::write(&target_file, &config) {
@@ -316,6 +309,12 @@ impl Catalog {
         }
         ExitCode::SUCCESS
     }
+}
+
+/// Prints a line of a pull's, with a moment after it, so that Nektar reads each by itself.
+fn say(line: &str) {
+    println!("{line}");
+    sleep(Duration::from_millis(10));
 }
 
 /// Puts up the file `sign`, and waits until the test takes it away (two minutes at most, for a
