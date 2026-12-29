@@ -18,6 +18,7 @@ use crate::chat_folders::{ChatFolders, ChatStore, Staging, give, sweep};
 use crate::fetch::{Fetcher, Installer, Registries, Room, blocked_note};
 use crate::fetch_proxy::Blocked;
 use crate::manifests::{Language, Origins, Rebuilt};
+use crate::paths;
 use crate::sandbox::folder_size;
 
 /// The folders of installs being made, in a conversation's folder: `.installing-<set>`.
@@ -289,10 +290,7 @@ fn hint(installer: Installer, output: &str) -> String {
 /// Writes the rebuilt project's `files` into `project`: each by its path in it, within it.
 fn write_project(project: &Path, files: &[(String, String)]) -> io::Result<()> {
     for (path, text) in files {
-        let inside = Path::new(path)
-            .components()
-            .all(|c| matches!(c, Component::Normal(_)));
-        if !inside || path.is_empty() {
+        if path.is_empty() || !paths::only_names(Path::new(path)) {
             return Err(io::Error::other(format!("{path} isn't within the project")));
         }
         let path = project.join(path);
@@ -463,7 +461,7 @@ fn remove_links_out(root: &Path, folder: &Path) -> io::Result<()> {
             let link = std::fs::read_link(entry.path())?;
             let within = folder
                 .strip_prefix(root)
-                .is_ok_and(|dir| stays_within(dir, &link));
+                .is_ok_and(|dir| paths::stays_within(dir, &link));
             if !within {
                 std::fs::remove_file(entry.path())?;
             }
@@ -493,28 +491,13 @@ fn link_set(root: &Path, from: &Path, to: &Path) -> io::Result<()> {
             let within = source
                 .parent()
                 .and_then(|dir| dir.strip_prefix(root).ok())
-                .is_some_and(|dir| stays_within(dir, &link));
+                .is_some_and(|dir| paths::stays_within(dir, &link));
             if within {
                 std::os::unix::fs::symlink(&link, &target)?;
             }
         }
     }
     Ok(())
-}
-
-/// Whether `link`, read from the folder `dir` of a set, stays within the set.
-fn stays_within(dir: &Path, link: &Path) -> bool {
-    let mut depth = dir.components().count();
-    for part in link.components() {
-        match part {
-            Component::ParentDir if depth == 0 => return false,
-            Component::ParentDir => depth -= 1,
-            Component::Normal(_) => depth += 1,
-            Component::CurDir => {}
-            Component::RootDir | Component::Prefix(_) => return false,
-        }
-    }
-    true
 }
 
 #[cfg(test)]

@@ -7,13 +7,14 @@
 //! `nodeModulesDir` is set to `none`: Deno keeps its npm packages in its own folder
 //! (`DENO_DIR`), beside its jsr packages, where a script anywhere in the sandbox finds them.
 
-use std::path::{Component, Path};
+use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
 use super::npm::{self, split_at_version, valid_name, valid_range, without_trailing_commas};
 use super::{Dropped, Lock, Origins, Rebuilt, members, read_file};
 use crate::fetch::Installer;
+use crate::paths::stays_within;
 
 /// Why an import map's entry isn't one to keep, or none when it is: a package on npm or JSR by
 /// a range, perhaps a path within it; or a path within the project, from `dir`, a folder of
@@ -56,27 +57,10 @@ fn why_not(target: &str, dir: &str) -> Option<&'static str> {
         return Some("a URL import, which downloads from anywhere");
     }
     if target.starts_with("./") || target.starts_with("../") {
-        return (!inside(dir, target)).then_some("a path outside the project");
+        return (!stays_within(Path::new(dir), Path::new(target)))
+            .then_some("a path outside the project");
     }
     Some("not a package on npm or JSR")
-}
-
-/// Whether `path`, from the folder `dir` of the project, stays within it.
-fn inside(dir: &str, path: &str) -> bool {
-    let mut depth: usize = dir
-        .split('/')
-        .filter(|p| !p.is_empty() && *p != ".")
-        .count();
-    for part in Path::new(path).components() {
-        match part {
-            Component::ParentDir if depth == 0 => return false,
-            Component::ParentDir => depth -= 1,
-            Component::Normal(_) => depth += 1,
-            Component::CurDir => {}
-            _ => return false,
-        }
-    }
-    true
 }
 
 /// JSON with comments and trailing commas, as deno.jsonc may be, without them.
@@ -139,7 +123,7 @@ fn rebuild(config: &Value, dir: &str) -> (Map<String, Value>, Vec<Dropped>) {
     // a member's exports, within it: how the others import it
     let within = |v: &Value| {
         v.as_str()
-            .is_some_and(|p| p.starts_with("./") && inside(dir, p))
+            .is_some_and(|p| p.starts_with("./") && stays_within(Path::new(dir), Path::new(p)))
     };
     match &config["exports"] {
         exports @ Value::String(_) if within(exports) => {

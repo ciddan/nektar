@@ -23,10 +23,11 @@ mod yaml;
 
 pub use self::yaml::read as read_yaml;
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 pub use crate::ecosystems::Language;
 use crate::fetch::{Installer, Registries};
+use crate::paths::only_names_from_here;
 
 /// The most of a manifest or lockfile that is read, in bytes.
 pub const MAX_FILE: u64 = 16 << 20;
@@ -249,11 +250,7 @@ fn members(root: &Path, patterns: &[String], manifest: &str) -> (Vec<String>, Ve
         };
         let glob = glob.trim().trim_start_matches("./").trim_end_matches('/');
         let path = Path::new(glob);
-        let inside = !glob.is_empty()
-            && path
-                .components()
-                .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-        if !inside {
+        if glob.is_empty() || !only_names_from_here(path) {
             dropped.push(Dropped::new(
                 format!("workspace {pattern}"),
                 "it reaches outside the project's folder",

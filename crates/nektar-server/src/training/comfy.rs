@@ -13,7 +13,7 @@
 
 use std::fs;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::{Path as UrlPath, Request, State};
@@ -26,6 +26,7 @@ use super::files::{Named, TrainingFiles, mime, run_folder, whats_there};
 use super::parts::Parts;
 use crate::App;
 use crate::json::reply;
+use crate::paths::only_names;
 use crate::store::{FileKind, Training, TrainingFile};
 use crate::store_routes::{failure, json_body, parse, result};
 
@@ -458,10 +459,7 @@ fn check_name(name: &str) -> Result<(), String> {
 
 /// Whether `folder` can be one in ComfyUI's LoRAs, "" being their top one; if not, why not.
 pub(crate) fn check_folder(folder: &str) -> Result<(), String> {
-    let plain = Path::new(folder)
-        .components()
-        .all(|part| matches!(part, Component::Normal(_)));
-    if folder.is_empty() || (plain && folder.split('/').all(is_name)) {
+    if folder.is_empty() || (only_names(Path::new(folder)) && folder.split('/').all(is_name)) {
         return Ok(());
     }
     Err(format!(

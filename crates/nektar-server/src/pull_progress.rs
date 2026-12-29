@@ -16,9 +16,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use crate::num::count;
+use crate::paths::only_names_from_here;
 
 pub const MIB: f64 = 1024.0 * 1024.0;
 
@@ -96,10 +97,7 @@ impl PullProgress {
         let Some(directory) = &batch.directory else {
             return;
         };
-        let inside = path
-            .components()
-            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-        if !name.is_empty() && inside {
+        if !name.is_empty() && only_names_from_here(path) {
             batch.files.insert(directory.join(path));
         }
     }

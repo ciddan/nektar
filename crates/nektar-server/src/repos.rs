@@ -477,9 +477,7 @@ impl Repos {
     /// Where a conversation's repository `name` is kept, with `path` in it: None when the
     /// path would lead out of it.
     pub fn path_in(&self, conversation: &str, name: &str, path: &str) -> Option<PathBuf> {
-        let inside = Path::new(path)
-            .components()
-            .all(|c| matches!(c, std::path::Component::Normal(_)));
+        let inside = crate::paths::only_names(Path::new(path));
         let plain = !name.is_empty() && !name.starts_with('.') && !name.contains('/');
         (inside && plain)
             .then(|| self.folders.of(conversation))?

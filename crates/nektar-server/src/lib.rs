@@ -49,6 +49,7 @@ mod net;
 mod num;
 mod nvml;
 mod packages;
+mod paths;
 mod page;
 mod page_cache;
 mod page_limits;
