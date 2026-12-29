@@ -15,7 +15,7 @@ use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 
 use super::begin::start_reply;
-use super::{Begun, Kind, TurnSettings, empty_reply};
+use super::{Begun, Kind, TurnSettings, empty_reply, give_up};
 use crate::App;
 use crate::store::{Error, Message, Role, Store, TrainingNote, now_ms};
 
@@ -101,7 +101,7 @@ pub(super) async fn put_in_chat(app: &Arc<App>, note: Note) -> Posted {
     let end = match end {
         Ok(Some(end)) => end,
         nowhere => {
-            app.turns.forget(&turn);
+            give_up(app, &turn);
             return nowhere.map_or_else(|error| Posted::not(&error), |_| Posted::Nowhere);
         }
     };
@@ -121,7 +121,7 @@ pub(super) async fn put_in_chat(app: &Arc<App>, note: Note) -> Posted {
             .store
             .run(move |store| store.add_event(&conversation, saved, None))
             .await;
-        app.turns.forget(&turn);
+        give_up(app, &turn);
         return match posted {
             Ok(_) => Posted::Quiet(note),
             Err(error) => Posted::not(&error),

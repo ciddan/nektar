@@ -54,6 +54,57 @@ async fn a_queued_message_the_store_failed_to_start_is_kept_and_held_for_the_use
 }
 
 #[tokio::test]
+async fn a_message_let_go_while_a_note_goes_in_is_sent_once_it_is_in() {
+    let (nektar, _runpod) = nektar_to_rent().await;
+    let start = turn_request(
+        "c",
+        question("q1", None, "Hello"),
+        "r1",
+        json!({"model": "qwen3:0.6b"}),
+    );
+    whole_turn(&nektar, start).await;
+    // a message is held, as it couldn't be sent
+    let db = database(&nektar);
+    db.execute_batch(
+        "CREATE TRIGGER full BEFORE INSERT ON messages
+         BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END",
+    )
+    .unwrap();
+    let queued = enqueue(&nektar, "c", "n1", Some("r1")).await;
+    assert_eq!(queued.status, 200, "{}", queued.text());
+    queue_once(&nektar, true).await;
+    all_quiet(&nektar).await;
+    db.execute_batch("DROP TRIGGER full").unwrap();
+
+    // a note takes the runner, with no reply to follow, and waits to be saved
+    let writes = nektar.server.hold_writes();
+    training_note_waits(&db, "c", "r1");
+    // (the account's pods are looked at, and with them what there is to tell)
+    call(&nektar, "GET", "/runpod/account", None, &PAGE).await;
+    eventually("the note has the runner", async || {
+        let turns = call(&nektar, "GET", "/turns", None, &PAGE).await.json();
+        found_if(turns[0]["kind"] == "event", turns)
+    })
+    .await;
+    // the message is let go meanwhile, as `/queue/resume` does, which sends nothing while a turn
+    // runs
+    db.execute_batch("UPDATE queued SET held = 0").unwrap();
+    drop(writes);
+
+    let messages = messages_when(&nektar, "c", 5).await;
+    let of = |what: &str| {
+        messages
+            .iter()
+            .find(|m| m["event"] == what || m["id"] == what)
+    };
+    assert_eq!(of("training").unwrap()["content"], "A note", "{messages:?}");
+    let reply = messages.iter().find(|m| m["parent"] == "n1").unwrap();
+    assert_eq!(reply["finish"], "stop", "{messages:?}");
+    assert_eq!(queue_of(&nektar, "c").await, json!([]));
+    all_quiet(&nektar).await;
+}
+
+#[tokio::test]
 async fn a_queued_message_that_can_never_be_sent_is_still_dropped() {
     let nektar = nektar().await;
     nektar.flm.set_delay(Duration::ZERO);

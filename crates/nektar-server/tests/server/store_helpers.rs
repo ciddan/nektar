@@ -45,6 +45,17 @@ pub(super) async fn messages_when(nektar: &Nektar, conversation: &str, count: us
     messages
 }
 
+/// Has a training's note wait to go in `conversation`, about its reply `reply`, with no answer.
+pub(super) fn training_note_waits(db: &rusqlite::Connection, conversation: &str, reply: &str) {
+    let ask = "INSERT INTO training_asks (id, conversation, message, step, settings, created)
+               VALUES ('ask', ?1, ?2, 0, '{}', 1)";
+    db.execute(ask, [conversation, reply]).unwrap();
+    let note = json!({"text": "A note", "look": false, "shown": {"what": "done"}});
+    let waits =
+        "INSERT INTO training_notes (key, ask, note, created) VALUES ('note', 'ask', ?1, 1)";
+    db.execute(waits, [note.to_string()]).unwrap();
+}
+
 /// The status of a PUT from the page.
 pub(super) async fn put_status(nektar: &Nektar, path: &str, body: Value) -> u16 {
     call(nektar, "PUT", path, Some(body), &PAGE).await.status

@@ -1,6 +1,7 @@
 //! Messages written while Nektar answers, sent one at a time as the runner is free: each waits
 //! in its branch's queue in the store (store/queue.rs), and the server sends the next when a
-//! turn ends (`watch_turn`), as it posts a picture's note, whether or not a page is open.
+//! turn ends (`watch_turn`) or is given up (`give_up`), as it posts a picture's note, whether or
+//! not a page is open.
 //!
 //! - `POST /queue` queues a message, `{conversation, message}`: the conversation as the page has
 //!   it (saved first if it is new), and the message with `after`, what it follows, and the
@@ -197,8 +198,9 @@ pub async fn hold_if_cut_short(app: &Arc<App>, turn: &Turn) {
     }
 }
 
-/// Sends the next queued message, unless a turn runs or is ending: that one's end does.
-fn go_on(app: &Arc<App>) {
+/// Sends the next queued message, unless a turn runs or is ending: that one's end does, or its
+/// being given up ([`give_up`](super::give_up)).
+pub(super) fn go_on(app: &Arc<App>) {
     if app.turns.idle() {
         let app = app.clone();
         tokio::spawn(async move { start_next(&app).await });

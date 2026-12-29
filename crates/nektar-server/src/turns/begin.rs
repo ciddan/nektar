@@ -10,7 +10,9 @@ use serde_json::Value;
 
 use super::memories::{self, Remembered};
 use super::slots::{self, Slots};
-use super::{Turn, TurnSettings, prompt_of, request, run, suggest, summary, tools, watch_turn};
+use super::{
+    Turn, TurnSettings, give_up, prompt_of, request, run, suggest, summary, tools, watch_turn,
+};
 use crate::App;
 use crate::model_facts::ModelFacts;
 use crate::page_limits::AnswerLimits;
@@ -39,7 +41,14 @@ pub(super) async fn start_reply<T: Send + 'static>(
     save: impl FnOnce(&Store) -> Result<(Begins, T), Error> + Send + 'static,
 ) -> Result<T, Error> {
     let saved = app.store.run(save).await;
-    let (begins, besides) = saved.inspect_err(|_| app.turns.forget(turn))?;
+    let (begins, besides) = saved.inspect_err(|_| {
+        if queued.is_some() {
+            // (the queue sees to its own: this message is held or dropped before the next is sent)
+            app.turns.forget(turn);
+        } else {
+            give_up(app, turn);
+        }
+    })?;
     let setup = reply_setup(app, turn, begins, settings).await;
     let work = tokio::spawn(run::run(app.clone(), turn.clone(), setup, queued));
     tokio::spawn(watch_turn(app.clone(), turn.clone(), work));

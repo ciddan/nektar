@@ -215,6 +215,11 @@ pub struct Jobs {
 }
 
 impl Jobs {
+    /// Waits for the round that puts notes in their chats, if one is under way.
+    pub(super) async fn notes_are_in(&self) {
+        drop(self.posting.lock().await);
+    }
+
     pub fn add(&self, job: Arc<Job>) {
         let mut jobs = self.jobs.lock();
         jobs.retain(|j| {

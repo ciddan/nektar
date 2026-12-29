@@ -502,7 +502,7 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
         Ok(Err(refusal)) => refusal,
         Err(error) => {
             tracing::error!("starting a turn: {error}");
-            app.turns.forget(&turn);
+            give_up(&app, &turn);
             let error = json!({"error": "Nektar failed while starting the reply."});
             reply(StatusCode::INTERNAL_SERVER_ERROR, error)
         }
@@ -529,14 +529,14 @@ async fn start_summary(
         })
         .await;
     let stored = stored.map_err(|error| {
-        app.turns.forget(turn);
+        give_up(app, turn);
         failure(error)
     })?;
     let summarize = summarize_of(app, &turn.conversation, &stored, settings).await;
     let branch = stored.branch;
     let (size, pictures) = (summarize.size, summarize.pictures);
     let cut = summary_cut(turn.kind, &branch, message, size, pictures).map_err(|why| {
-        app.turns.forget(turn);
+        give_up(app, turn);
         refused(why)
     })?;
     let job = summary::summary_turn(
@@ -693,6 +693,18 @@ fn empty_reply(id: String, question: &str, created: i64) -> Message {
         content: String::new(),
         body,
     }
+}
+
+/// Forgets a turn that writes no reply after all ([`Turns::forget`]), and sends what was queued
+/// while it had the runner, which waits for the end of the turn it found running: this one has no
+/// other. The notes that are being put in their chats go first, as after a reply.
+fn give_up(app: &Arc<App>, turn: &Turn) {
+    app.turns.forget(turn);
+    let app = app.clone();
+    tokio::spawn(async move {
+        app.jobs.notes_are_in().await;
+        queue::go_on(&app);
+    });
 }
 
 /// Waits for a turn's task: then the runner is free for a note of pictures made in the
