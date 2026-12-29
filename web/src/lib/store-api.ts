@@ -1,28 +1,26 @@
-import { RequestError, request } from './http'
+import { getJson, postFile, postJson, request, RequestError, sendJson } from './http'
 import type { ConvSummary, Msg, Original, StoredConv } from './conv-types'
 import type { Project } from './projects.svelte'
 import type { Prompt } from './prompts.svelte'
 import type { Skill } from './skills.svelte'
-import type {
-  Approval,
-  DocumentEdit,
-  DocumentSummary,
-  DocumentVersion,
-  DocumentsImport,
-  Proposal,
-  ProposalView,
-  StoredDocument,
-} from './doc-store.svelte'
 import type { Settings } from './settings.svelte'
 import type {
+  Approval,
   BinnedChat,
   DiskUse,
+  DocumentEdit,
+  DocumentsImport,
+  DocumentSummary,
+  DocumentVersion,
   FileFilter,
   FilesPage,
   Memory,
   MemoryChange,
   MemoryList,
   MemoryText,
+  Proposal,
+  ProposalView,
+  StoredDocument,
 } from './server-types'
 
 const conversationPath = (id: string) => '/store/conversations/' + encodeURIComponent(id)
@@ -74,11 +72,10 @@ async function write(path: string, method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', 
   })
 }
 
-export const getConversations = async (q = ''): Promise<ConvSummary[]> =>
-  (await request('/store/conversations' + (q ? '?' + new URLSearchParams({ q }) : ''))).json()
+export const getConversations = (q = '') =>
+  getJson<ConvSummary[]>('/store/conversations' + (q ? '?' + new URLSearchParams({ q }) : ''))
 
-export const getConversation = async (id: string): Promise<StoredConv> =>
-  (await request(conversationPath(id))).json()
+export const getConversation = (id: string) => getJson<StoredConv>(conversationPath(id))
 
 /** A page has shown the conversation: what happened in it meanwhile is read. */
 export async function markRead(id: string) {
@@ -119,7 +116,7 @@ export async function restoreConversation(id: string) {
 }
 
 /** The chats in the bin, the latest binned first; those whose days are up have gone. */
-export const getBin = async (): Promise<BinnedChat[]> => (await request('/store/bin')).json()
+export const getBin = () => getJson<BinnedChat[]>('/store/bin')
 
 /** Deletes for good the chats `ids` the bin showed; one binned since stays. */
 export async function emptyBin(ids: string[]) {
@@ -130,7 +127,7 @@ export async function emptyBin(ids: string[]) {
 export const putConversationProject = (id: string, project: string | null) =>
   write(conversationPath(id) + '/project', 'PUT', { project })
 
-export const getProjects = async (): Promise<Project[]> => (await request('/store/projects')).json()
+export const getProjects = () => getJson<Project[]>('/store/projects')
 
 /** Makes a project, first among its siblings, inside `parent` or at the top; or renames one,
  * which stays where it is. */
@@ -160,14 +157,8 @@ export interface Fork {
   summary?: string
 }
 
-export const postFork = async (id: string, fork: Fork): Promise<StoredConv> =>
-  (
-    await request(conversationPath(id) + '/fork', {
-      method: 'POST',
-      body: JSON.stringify(fork),
-      headers: { 'Content-Type': 'application/json' },
-    })
-  ).json()
+export const postFork = (id: string, fork: Fork) =>
+  postJson<StoredConv>(conversationPath(id) + '/fork', fork)
 
 /** A draft as the server keeps it (drafts.svelte.ts): the documents that were read. */
 export interface StoredDraft {
@@ -215,33 +206,27 @@ export async function getFilesPage(asked: FilesAsked, signal?: AbortSignal): Pro
   if (asked.q) params.set('q', asked.q)
   if (asked.after) params.set('after', asked.after)
   if (asked.limit) params.set('limit', String(asked.limit))
-  return (await request('/store/files?' + params.toString(), { signal })).json()
+  return getJson('/store/files?' + params.toString(), signal)
 }
 
 /** Deletes files from every chat they're in, and their bytes. */
-export async function deleteStoredFiles(hashes: string[]) {
-  await request('/store/files/delete', {
-    method: 'POST',
-    body: JSON.stringify({ hashes }),
-    headers: { 'Content-Type': 'application/json' },
-  })
-}
+export const deleteStoredFiles = (hashes: string[]) =>
+  write('/store/files/delete', 'POST', { hashes })
 
-export const getPrompts = async (): Promise<Prompt[]> => (await request('/store/prompts')).json()
+export const getPrompts = () => getJson<Prompt[]>('/store/prompts')
 
 export const putPrompt = (prompt: Prompt) => write(promptPath(prompt.id), 'PUT', prompt)
 
 export const removePrompt = (id: string) => write(promptPath(id), 'DELETE')
 
-export const getSkills = async (): Promise<Skill[]> => (await request('/store/skills')).json()
+export const getSkills = () => getJson<Skill[]>('/store/skills')
 
 export const putSkill = (skill: Skill) => write(skillPath(skill.id), 'PUT', skill)
 
 export const removeSkill = (id: string) => write(skillPath(id), 'DELETE')
 
 /** Each shortcut typed after / in the message box, by the skill or + menu item it chooses. */
-export const getAliases = async (): Promise<Record<string, string>> =>
-  (await request('/store/aliases')).json()
+export const getAliases = () => getJson<Record<string, string>>('/store/aliases')
 
 /** Gives a skill or + menu item its shortcut, or with null clears it: refused (409) when another
  * has it. */
@@ -269,29 +254,15 @@ export interface ClientAppKey {
 
 const appPath = (id: string) => '/store/apps/' + encodeURIComponent(id)
 
-export const getApps = async (): Promise<ClientApp[]> => (await request('/store/apps')).json()
+export const getApps = () => getJson<ClientApp[]>('/store/apps')
 
 /** Makes an app: refused (409) when another has its name. */
-export async function addApp(name: string): Promise<ClientAppKey> {
-  const response = await request('/store/apps', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name }),
-  })
-  return response.json()
-}
+export const addApp = (name: string) => postJson<ClientAppKey>('/store/apps', { name })
 
 export const renameApp = (id: string, name: string) => write(appPath(id), 'PUT', { name })
 
 /** A new key for an app; the old one stops working. */
-export async function renewAppKey(id: string): Promise<ClientAppKey> {
-  const response = await request(appPath(id) + '/key', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: '{}',
-  })
-  return response.json()
-}
+export const renewAppKey = (id: string) => postJson<ClientAppKey>(appPath(id) + '/key', {})
 
 export const removeApp = (id: string) => write(appPath(id), 'DELETE')
 
@@ -300,109 +271,73 @@ export const putSkillApps = (skill: string, apps: string[]) =>
   write(skillPath(skill) + '/apps', 'PUT', { apps })
 
 /** Saves the skill an exported zip file holds as a new skill, and answers it as saved. */
-export async function importSkillZip(zip: Blob): Promise<Skill> {
-  const response = await request('/store/skills', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/zip' },
-    body: zip,
-  })
-  return response.json()
-}
+export const importSkillZip = (zip: Blob) =>
+  postFile<Skill>('/store/skills', zip, 'application/zip')
 
-/** Sends JSON, and answers the JSON the store answers. */
-async function exchange<T>(path: string, method: 'PUT' | 'POST', value: unknown): Promise<T> {
-  const response = await request(path, {
-    method,
-    body: JSON.stringify(value),
-    headers: { 'Content-Type': 'application/json' },
-  })
-  return response.json()
-}
+export const getDocuments = () => getJson<DocumentSummary[]>('/store/documents')
 
-export const getDocuments = async (): Promise<DocumentSummary[]> =>
-  (await request('/store/documents')).json()
-
-export const getDocument = async (id: string): Promise<StoredDocument> =>
-  (await request(documentPath(id))).json()
+export const getDocument = (id: string) => getJson<StoredDocument>(documentPath(id))
 
 /** Saves a document, new or edited: the document as saved, with the version it is now. */
 export const putDocument = (id: string, edit: DocumentEdit) =>
-  exchange<StoredDocument>(documentPath(id), 'PUT', edit)
+  sendJson<StoredDocument>(documentPath(id), 'PUT', edit)
 
 export const removeDocument = (id: string) => write(documentPath(id), 'DELETE')
 
-export const getDocumentVersions = async (id: string): Promise<DocumentVersion[]> =>
-  (await request(documentPath(id) + '/versions')).json()
+export const getDocumentVersions = (id: string) =>
+  getJson<DocumentVersion[]>(documentPath(id) + '/versions')
 
 /** Brings back an earlier version of a document as its newest. */
 export const restoreDocumentVersion = (id: string, version: number) =>
-  exchange<StoredDocument>(documentPath(id) + '/restore', 'POST', { version })
+  postJson<StoredDocument>(documentPath(id) + '/restore', { version })
 
 /** Saves the documents an exported zip file holds: what was added, and what updated. */
-export async function importDocumentsZip(zip: Blob): Promise<DocumentsImport> {
-  const response = await request('/store/documents', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/zip' },
-    body: zip,
-  })
-  return response.json()
-}
+export const importDocumentsZip = (zip: Blob) =>
+  postFile<DocumentsImport>('/store/documents', zip, 'application/zip')
 
 /** The model's proposals that wait for the user, oldest first. */
-export const getProposals = async (): Promise<Proposal[]> =>
-  (await request('/store/proposals')).json()
+export const getProposals = () => getJson<Proposal[]>('/store/proposals')
 
 /** A proposal, with the version it was made from and the version in use now. */
-export const getProposal = async (id: string): Promise<ProposalView> =>
-  (await request(proposalPath(id))).json()
+export const getProposal = (id: string) => getJson<ProposalView>(proposalPath(id))
 
 /** Approves a proposal, as it is or as the user edited it: it, settled, and the document saved. */
 export const postApproval = (id: string, edited: { document: unknown; files: unknown } | null) =>
-  exchange<Approval>(proposalPath(id) + '/approve', 'POST', edited ?? {})
+  postJson<Approval>(proposalPath(id) + '/approve', edited ?? {})
 
 /** Rejects a proposal: it, settled. */
-export const postRejection = (id: string) =>
-  exchange<Proposal>(proposalPath(id) + '/reject', 'POST', {})
+export const postRejection = (id: string) => postJson<Proposal>(proposalPath(id) + '/reject', {})
 
 /** The memories in use and removed, what waits for the user, and which don't fit where. */
-export const getMemories = async (): Promise<MemoryList> =>
-  (await request('/store/memories')).json()
+export const getMemories = () => getJson<MemoryList>('/store/memories')
 
-export const postMemory = (memory: MemoryText) =>
-  exchange<Memory>('/store/memories', 'POST', memory)
+export const postMemory = (memory: MemoryText) => postJson<Memory>('/store/memories', memory)
 
 export const putMemory = (id: number, memory: MemoryText) =>
-  exchange<Memory>(memoryPath(id), 'PUT', memory)
+  sendJson<Memory>(memoryPath(id), 'PUT', memory)
 
 /** Puts a memory among those removed. */
 export const removeMemory = (id: number) => write(memoryPath(id), 'DELETE')
 
-export const postMemoryRestore = (id: number) =>
-  exchange<Memory>(memoryPath(id) + '/restore', 'POST', {})
+export const postMemoryRestore = (id: number) => postJson<Memory>(memoryPath(id) + '/restore', {})
 
 /** Deletes a removed memory for good. */
 export const deleteMemory = (id: number) => write(memoryPath(id) + '/removed', 'DELETE')
 
 /** What the model did to a memory, or asked to do. */
-export const getMemoryChange = async (id: string): Promise<MemoryChange> =>
-  (await request(memoryChangePath(id))).json()
+export const getMemoryChange = (id: string) => getJson<MemoryChange>(memoryChangePath(id))
 
 export const postMemoryUndo = (id: string) =>
-  exchange<MemoryChange>(memoryChangePath(id) + '/undo', 'POST', {})
+  postJson<MemoryChange>(memoryChangePath(id) + '/undo', {})
 
 /** Saves what the model asked to, as it is or as the user edited it. */
 export const postMemoryApproval = (id: string, edited: MemoryText | null) =>
-  exchange<MemoryChange>(
-    memoryChangePath(id) + '/approve',
-    'POST',
-    edited ? { memory: edited } : {},
-  )
+  postJson<MemoryChange>(memoryChangePath(id) + '/approve', edited ? { memory: edited } : {})
 
 export const postMemoryDiscard = (id: string) =>
-  exchange<MemoryChange>(memoryChangePath(id) + '/discard', 'POST', {})
+  postJson<MemoryChange>(memoryChangePath(id) + '/discard', {})
 
-export const getSettings = async (): Promise<Partial<Settings>> =>
-  (await request('/store/settings')).json()
+export const getSettings = () => getJson<Partial<Settings>>('/store/settings')
 
 /** Saves the settings a page changed, each with its whole new value. The server keeps the others
  * as it has them, so a page doesn't put back what another page changed since it read them. */
@@ -411,16 +346,11 @@ export const patchSettings = (changed: Partial<Settings>) =>
 
 /** How much Nektar keeps on disk, and each chat: the folders as the server last measured them,
  * unless `again` asks it to measure them now. */
-export const getDiskUse = async (again = false): Promise<DiskUse> =>
-  (await request('/store/disk-use' + (again ? '?again=true' : ''))).json()
+export const getDiskUse = (again = false) =>
+  getJson<DiskUse>('/store/disk-use' + (again ? '?again=true' : ''))
 
 export async function uploadPicture(picture: Blob): Promise<string> {
-  const response = await request('/store/attachments', {
-    method: 'POST',
-    headers: { 'Content-Type': picture.type },
-    body: picture,
-  })
-  const { hash } = (await response.json()) as { hash: string }
+  const { hash } = await postFile<{ hash: string }>('/store/attachments', picture, picture.type)
   return hash
 }
 
@@ -430,12 +360,7 @@ export const MAX_ORIGINAL = 100 << 20
 /** Keeps a file as it is, of any type, for the sandbox and for saving again. */
 export async function uploadOriginal(file: File): Promise<Original> {
   const mime = file.type || 'application/octet-stream'
-  const response = await request('/store/files', {
-    method: 'POST',
-    headers: { 'Content-Type': mime },
-    body: file,
-  })
-  const { hash } = (await response.json()) as { hash: string }
+  const { hash } = await postFile<{ hash: string }>('/store/files', file, mime)
   return { hash, mime, size: file.size }
 }
 
@@ -446,5 +371,4 @@ export interface Recognized {
   warning?: string
 }
 
-export const recognize = async (hash: string): Promise<Recognized> =>
-  (await request(attachmentPath(hash) + '/recognized')).json()
+export const recognize = (hash: string) => getJson<Recognized>(attachmentPath(hash) + '/recognized')

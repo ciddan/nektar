@@ -34,17 +34,28 @@ export async function request(path: string, init?: RequestInit): Promise<Respons
 }
 
 /** The JSON at a path. */
-export const getJson = async <T>(path: string): Promise<T> => (await request(path)).json()
+export const getJson = async <T>(path: string, signal?: AbortSignal): Promise<T> =>
+  (await request(path, { signal })).json()
 
 /** What the server answers to JSON sent to a path. */
-export const postJson = async <T>(path: string, body: unknown): Promise<T> =>
+export const sendJson = async <T>(
+  path: string,
+  method: 'POST' | 'PUT',
+  body: unknown,
+): Promise<T> =>
   (
     await request(path, {
-      method: 'POST',
+      method,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     })
   ).json()
+
+export const postJson = <T>(path: string, body: unknown) => sendJson<T>(path, 'POST', body)
+
+/** What the server answers to a file sent to a path, as it is: `type` says what it is. */
+export const postFile = async <T>(path: string, file: Blob, type: string): Promise<T> =>
+  (await request(path, { method: 'POST', headers: { 'Content-Type': type }, body: file })).json()
 
 /** Server-sent events from a path, each with its number (0: not numbered), until the stream
  * ends or drops. `seen`: the number of the last one read before, for the server to go on after.
