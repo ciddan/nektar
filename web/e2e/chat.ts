@@ -5,19 +5,20 @@ import type { Locator, Page } from '@playwright/test'
 
 type Within = Page | Locator
 
-export const questionsIn = (within: Within) =>
-  within.getByRole('article', { name: 'Question', exact: true })
-export const repliesIn = (within: Within) =>
-  within.getByRole('article', { name: 'Reply', exact: true })
+/** Those the page holds but doesn't display are found too: it hides the thread of a chat with no
+ * messages (Chat.svelte), and "no replies" is to fail when old ones are left in it. */
+const named = (name: string) => ({ name, exact: true, includeHidden: true })
+
+export const questionsIn = (within: Within) => within.getByRole('article', named('Question'))
+export const repliesIn = (within: Within) => within.getByRole('article', named('Reply'))
 /** A question with the buttons under it, which are no part of what it says. */
 export const questionTurns = (within: Within) => within.locator('.turn-user')
 export const lastReply = (within: Within) => repliesIn(within).last()
 
 /** What a reply answers, without its work: one, or one for each stretch between its steps. */
-export const answerOf = (reply: Within) => reply.getByRole('group', { name: 'Answer', exact: true })
+export const answerOf = (reply: Within) => reply.getByRole('group', named('Answer'))
 /** The line under a reply: its speed, its tokens, the time to its first. */
-export const statsOf = (reply: Within) =>
-  reply.getByRole('group', { name: 'Reply statistics', exact: true })
+export const statsOf = (reply: Within) => reply.getByRole('group', named('Reply statistics'))
 
 /** What a step of a reply says was done. */
 export const stepTitle = (step: Locator) => step.locator('span').first()
