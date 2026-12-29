@@ -19,14 +19,9 @@ const focus = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event
 const readsSettings = (request: Request) =>
   request.method() === 'GET' && request.url().endsWith('/store/settings')
 
-/** The user comes back to the window, and the page reads the settings again. It doesn't while a
- * change of its own is still being saved, and the server may have that before the page has heard
- * so: then the user comes back once more. */
-async function comeBack(page: Page) {
-  await expect(async () => {
-    await Promise.all([page.waitForRequest(readsSettings, { timeout: 500 }), focus(page)])
-  }).toPass()
-}
+/** The user comes back to the window, and the page reads the settings again: at once, or as soon as
+ * a change of its own still on its way is saved. */
+const comeBack = (page: Page) => Promise.all([page.waitForRequest(readsSettings), focus(page)])
 
 /** The limit the tests change: how long a deleted chat waits in the bin, 3 days unless set. */
 const binDays = (page: Page) => page.getByLabel(/Deleted chats stay in the bin/)

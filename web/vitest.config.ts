@@ -7,7 +7,10 @@ import viteConfig from './vite.config.ts'
 export default mergeConfig(
   viteConfig,
   defineConfig({
+    // Svelte's own modules as a browser gets them (vitest.environment.ts)
+    resolve: { conditions: ['browser'] },
     test: {
+      environment: './vitest.environment.ts',
       include: ['src/**/*.test.ts'],
       coverage: {
         provider: 'v8',
