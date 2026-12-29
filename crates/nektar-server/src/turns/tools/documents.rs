@@ -6,11 +6,13 @@
 
 use std::sync::Arc;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::args::{text, text_if_any, whole_number};
 use super::outcome::{Failure, Outcome, failed};
 use super::shared::Calling;
-use super::{Call, IMAGE_TOOL, Offered, RUN_TOOL};
+use super::{IMAGE_TOOL, Offered, RUN_TOOL};
 use crate::App;
 use crate::page_limits::DocumentLimits;
 use crate::sandbox::DOCUMENTS_FOLDER;
@@ -119,18 +121,29 @@ pub(super) fn read_tool(types: &[String], offered: Offered, workflows: bool) -> 
     })
 }
 
-pub(super) fn args_of(call: &Call) -> Value {
-    serde_json::from_str(if call.args.is_empty() {
-        "{}"
-    } else {
-        &call.args
-    })
-    .unwrap_or(Value::Null)
+/// What a search of the documents asks for.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct FindArgs {
+    #[serde(deserialize_with = "text")]
+    query: String,
+    #[serde(deserialize_with = "text_if_any")]
+    document_type: Option<String>,
 }
 
-/// A string argument, trimmed; empty when there is none.
-pub(super) fn text_arg(args: &Value, key: &str) -> String {
-    args[key].as_str().unwrap_or_default().trim().to_owned()
+/// What a read of a document asks for.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ReadArgs {
+    #[serde(deserialize_with = "text")]
+    document_type: String,
+    #[serde(deserialize_with = "text")]
+    topic: String,
+    #[serde(deserialize_with = "text_if_any")]
+    path: Option<String>,
+    /// where to start, in characters
+    #[serde(deserialize_with = "whole_number")]
+    start: Option<u64>,
 }
 
 /// Why the answer can't search or read again, when it can't.
@@ -145,10 +158,11 @@ fn used_up(documents: &Documents) -> Option<String> {
 
 /// Searches the documents, with a step in the reply for it. Answers what the model is given.
 pub(super) async fn find_documents(at: Calling<'_>, documents: &mut Documents) -> Outcome {
-    let (app, call, reply) = (at.app, at.call, at.reply);
-    let args = args_of(call);
-    let query = text_arg(&args, "query");
-    let document_type = Some(text_arg(&args, "document_type")).filter(|t| !t.is_empty());
+    let (app, reply) = (at.app, at.reply);
+    let FindArgs {
+        query,
+        document_type,
+    } = at.args.read();
     let mut step = DocumentStep {
         action: DocumentAction::Find,
         query: Some(query.clone()).filter(|q| !q.is_empty()),
@@ -262,15 +276,12 @@ fn summary_line(summary: &DocumentSummary, most_chars: usize) -> String {
 /// Reads a document, with a step in the reply for it; a document read is added to
 /// those the answer read, for the code and the workflows. Answers what the model is given.
 pub(super) async fn read_document(at: Calling<'_>, documents: &mut Documents) -> Outcome {
-    let (app, call, reply, offered, shared) = (at.app, at.call, at.reply, at.offered, at.shared);
-    let args = args_of(call);
-    let document_type = text_arg(&args, "document_type");
-    let topic = text_arg(&args, "topic");
-    let path = Some(text_arg(&args, "path")).filter(|p| !p.is_empty() && p != "$");
-    let start = args["start"]
-        .as_u64()
-        .and_then(|n| usize::try_from(n).ok())
-        .unwrap_or(0);
+    let (app, reply, offered, shared) = (at.app, at.reply, at.offered, at.shared);
+    let asked: ReadArgs = at.args.read();
+    let (document_type, topic) = (asked.document_type, asked.topic);
+    let path = asked.path.filter(|path| path != "$");
+    let start = asked.start.and_then(|n| usize::try_from(n).ok());
+    let start = start.unwrap_or(0);
     let mut step = DocumentStep {
         action: DocumentAction::Read,
         query: None,

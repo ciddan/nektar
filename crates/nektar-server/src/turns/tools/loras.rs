@@ -4,8 +4,10 @@
 
 use std::sync::Arc;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::args::{text, yes};
 use super::documents::{self, ReadDocument};
 use super::family::no_tool;
 use super::outcome::{Failure, Outcome};
@@ -63,6 +65,20 @@ pub fn loras_tool() -> Value {
     })
 }
 
+/// What a search of the LoRAs asks for.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct LorasArgs {
+    #[serde(deserialize_with = "text")]
+    skill: String,
+    #[serde(deserialize_with = "text")]
+    file: String,
+    #[serde(deserialize_with = "text")]
+    query: String,
+    #[serde(deserialize_with = "yes")]
+    names_only: bool,
+}
+
 /// Searches the LoRAs a loaded skill's workflow may take, as a call asks. Answers what the model
 /// is given, with a note for each of the user's `documents` anchored on a LoRA it lists.
 pub(super) async fn find_loras(at: Calling<'_>) -> Outcome {
@@ -76,17 +92,8 @@ pub(super) async fn find_loras(at: Calling<'_>) -> Outcome {
     else {
         return no_tool(&call.name);
     };
-    let args: Value = serde_json::from_str(if call.args.is_empty() {
-        "{}"
-    } else {
-        &call.args
-    })
-    .unwrap_or(Value::Null);
-    let skill = args["skill"].as_str().unwrap_or("").trim();
-    let file = args["file"].as_str().unwrap_or("").trim();
-    let query = args["query"].as_str().unwrap_or("").trim();
-    let names_only = args["names_only"].as_bool().unwrap_or(false);
-    let answer = match search(app, base, loaded, (skill, file), query, names_only).await {
+    let asked: LorasArgs = at.args.read();
+    let answer = match search(app, base, loaded, &asked).await {
         Ok(answer) => answer,
         Err(why) => return Failure::from(why).into(),
     };
@@ -171,11 +178,10 @@ async fn search(
     app: &Arc<App>,
     base: &str,
     loaded: &[UsedSkill],
-    (skill, file): (&str, &str),
-    query: &str,
-    names_only: bool,
+    asked: &LorasArgs,
 ) -> Result<String, String> {
-    let (_, carried) = loaded_file(loaded, skill, file)?;
+    let (_, carried) = loaded_file(loaded, &asked.skill, &asked.file)?;
+    let query = asked.query.as_str();
     let bytes = file_bytes(app, carried).await?;
     let workflow = Workflow::read(&bytes)?;
     let info = app.comfy.object_info(base).await?;
@@ -197,7 +203,7 @@ async fn search(
          {trigger_words}"
     );
     match others(app, base, &info, &carried.description, &nominated).await {
-        Others::OfBase { base_models, names } if names_only => {
+        Others::OfBase { base_models, names } if asked.names_only => {
             Ok(names_of_base(query, &names, &base_models, &nominated, &how))
         }
         Others::OfBase { base_models, names } => {
@@ -212,7 +218,11 @@ async fn search(
             ))
         }
         Others::Unfiltered { names, why } => {
-            let most = if names_only { MOST_NAMES } else { MOST_FOUND };
+            let most = if asked.names_only {
+                MOST_NAMES
+            } else {
+                MOST_FOUND
+            };
             Ok(unfiltered(query, names, &why, &nominated, &how, most))
         }
         Others::NoBaseModel | Others::NotAsked => {

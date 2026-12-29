@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
+use super::args::Args;
 use super::code::{Coding, Sandboxed};
 use super::documents::ReadDocument;
 use super::view::{self, Viewed};
@@ -146,6 +147,7 @@ impl Showing {
 pub(super) struct Calling<'a> {
     pub(super) app: &'a Arc<App>,
     pub(super) call: &'a Call,
+    pub(super) args: &'a Args,
     pub(super) reply: &'a mut Reply,
     /// the user's stop, for a call that looks for it itself
     pub(super) stop: Stop,

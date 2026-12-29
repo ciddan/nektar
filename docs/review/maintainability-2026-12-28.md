@@ -197,7 +197,7 @@ stopping and for the step's bookkeeping. `src/turns/tools/memories.rs` already h
 so a round that proposed a document used up a search. A name no tool has is now refused, where with
 web search on it was run as a search (`tests/server/tool_rounds.rs`). The finding itself stands.
 
-**Partly done on `tool-shape`.** What the tools are to the model is held still first: every tool's
+**Fixed on `tool-shape`.** What the tools are to the model is held still first: every tool's
 definition, the system text, the rounds and the answer to a call of a tool that isn't offered, over
 288 mixes of settings, skills and models (`tests/server/tools_offered.txt`), and what each tool
 makes of arguments of the wrong kind (`tests/server/odd_arguments.txt`). The block that fails a step
@@ -211,7 +211,13 @@ does to a call of it, and the call. The ten families are listed once, in `src/tu
 and the request's tools, the rounds, the system text and the dispatch all go through that list. What
 a new tool leaves out doesn't compile: a new tool is a file and its line. The definitions stand with
 their tools, `searching_tool` and the bundled tuples are gone, and `request.rs` went from about 2,000
-lines to 1,233. What several families use is `Shared`. Still standing: the untyped arguments.
+lines to 1,233. What several families use is `Shared`.
+
+Last the arguments: a call's are parsed once, where it is found out whether they can be read
+(`src/turns/unread.rs`), and each tool reads them into a struct of its own. The structs' fields have
+readers named for what they take (`src/turns/tools/args.rs`), and a field given as another type is
+as if it were left out, so no call is refused that wasn't. Where two tools differed in what they
+take, a number written as text among them, they still do. Nothing of the finding is left standing.
 
 ### C2. Steps and the reply body are typed on write, read back by string key
 

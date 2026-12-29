@@ -4,9 +4,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::Call;
+use super::args::text;
 use super::family::{Family, Stopping, tools};
 use super::outcome::{Outcome, failed};
 use super::shared::{Calling, Given, Shared};
@@ -105,9 +106,11 @@ impl Family for Skills {
         Ok(match tool {
             Tool::Use => {
                 let loaded = &mut at.shared.loaded;
-                use_skill(at.call, at.reply, loaded, &self.offered, &self.what).into()
+                use_skill(at.args.read(), at.reply, loaded, &self.offered, &self.what).into()
             }
-            Tool::ReadFile => read_skill_file(at.app, at.call, at.reply, &at.shared.loaded).await,
+            Tool::ReadFile => {
+                read_skill_file(at.app, at.args.read(), at.reply, &at.shared.loaded).await
+            }
         })
     }
 
@@ -247,22 +250,28 @@ fn skills_system(skills: &[Skill]) -> String {
 /// Most of a skill's text file the model is given, in characters.
 const SKILL_FILE_TEXT: usize = 12_000;
 
+/// What names a skill's file.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct FileArgs {
+    #[serde(deserialize_with = "text")]
+    skill: String,
+    #[serde(deserialize_with = "text")]
+    file: String,
+}
+
 /// Reads a text file of a loaded skill, as the skill carried it when it was loaded, with a step
 /// in the reply for it. Answers what the model is given.
 async fn read_skill_file(
     app: &Arc<App>,
-    call: &Call,
+    asked: FileArgs,
     reply: &mut Reply,
     loaded: &[UsedSkill],
 ) -> Outcome {
-    let args: Value = serde_json::from_str(if call.args.is_empty() {
-        "{}"
-    } else {
-        &call.args
-    })
-    .unwrap_or(Value::Null);
-    let skill_name = args["skill"].as_str().unwrap_or("").trim().to_owned();
-    let file_name = args["file"].as_str().unwrap_or("").trim().to_owned();
+    let FileArgs {
+        skill: skill_name,
+        file: file_name,
+    } = asked;
     let read = read_skill_text(app, &skill_name, &file_name, loaded).await;
     let mut step = ReadStep {
         skill: skill_name,
@@ -383,21 +392,23 @@ async fn what_files_are<'a>(
     what
 }
 
+/// What names a skill.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct UseArgs {
+    #[serde(deserialize_with = "text")]
+    name: String,
+}
+
 /// Loads the skill a call names into the reply; answers what the model is given.
 fn use_skill(
-    call: &Call,
+    asked: UseArgs,
     reply: &mut Reply,
     loaded: &mut Vec<UsedSkill>,
     skills: &[Skill],
     what: &HashMap<String, String>,
 ) -> String {
-    let args: Value = serde_json::from_str(if call.args.is_empty() {
-        "{}"
-    } else {
-        &call.args
-    })
-    .unwrap_or(Value::Null);
-    let name = args["name"].as_str().unwrap_or("").trim().to_owned();
+    let name = asked.name;
     let same = |other: &str| other.trim().to_lowercase() == name.to_lowercase();
     let earlier = loaded.iter().position(|s| same(&s.name));
     let skill = match (earlier, skills.iter().find(|s| same(&s.name))) {

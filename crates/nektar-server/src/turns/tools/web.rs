@@ -7,16 +7,19 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use tracing::{Instrument as _, Span};
 
+use super::ReadCall;
+use super::args::{text_as_written, text_if_any, whole_number_or_text};
 use super::download::{file_type, name_from};
 use super::image_search::{ImageSearching, Next, search_images};
 use super::outcome::{CanFail, Outcome, failed};
 use super::searching::Searching;
 use super::shared::Calling;
-use super::{Call, DOWNLOAD_TOOL, Offered};
+use super::{DOWNLOAD_TOOL, Offered};
 use crate::App;
 use crate::page_limits::WebLimits;
 use crate::turns::answer::{Stop, Stopped, stopped};
@@ -46,6 +49,33 @@ impl WebLimits {
     }
 }
 
+/// What a call of `search` gives. A model may write a number as text.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct SearchArgs {
+    #[serde(deserialize_with = "text_as_written")]
+    query: Option<String>,
+    /// as other search tools name the query
+    #[serde(deserialize_with = "text_as_written")]
+    q: Option<String>,
+    #[serde(deserialize_with = "text_as_written")]
+    kind: Option<String>,
+    #[serde(deserialize_with = "text_if_any")]
+    engine: Option<String>,
+    #[serde(deserialize_with = "whole_number_or_text")]
+    page: Option<usize>,
+    #[serde(deserialize_with = "whole_number_or_text")]
+    count: Option<usize>,
+}
+
+/// What a call of `open` gives.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct OpenArgs {
+    #[serde(deserialize_with = "text_as_written")]
+    url: Option<String>,
+}
+
 /// What a call to `search` asks for.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Asked<'a> {
@@ -59,23 +89,13 @@ pub(super) struct Asked<'a> {
 }
 
 impl<'a> Asked<'a> {
-    fn from_args(args: &'a Value) -> Self {
-        // a model may write a number as text
-        let number = |key: &str| match &args[key] {
-            Value::String(text) => text.trim().parse().ok(),
-            given => given.as_u64().and_then(|n| usize::try_from(n).ok()),
-        };
+    fn from_args(args: &'a SearchArgs) -> Self {
+        let q = args.query.as_deref().or(args.q.as_deref());
         Asked {
-            q: args["query"]
-                .as_str()
-                .or_else(|| args["q"].as_str())
-                .unwrap_or(""),
-            engine: args["engine"]
-                .as_str()
-                .map(str::trim)
-                .filter(|name| !name.is_empty()),
-            page: number("page").unwrap_or(1).max(1),
-            count: number("count"),
+            q: q.unwrap_or(""),
+            engine: args.engine.as_deref(),
+            page: args.page.unwrap_or(1).max(1),
+            count: args.count,
         }
     }
 
@@ -94,22 +114,17 @@ pub(super) async fn web_tool(
     left: usize,
     next: Next,
 ) -> Outcome {
-    let (app, call, reply, offered) = (at.app, at.call, at.reply, at.offered);
+    let (app, reply, offered) = (at.app, at.reply, at.offered);
     let Searching {
         limits,
         pictures: searching,
         engines,
         ..
     } = searching;
-    let args: Value = serde_json::from_str(if call.args.is_empty() {
-        "{}"
-    } else {
-        &call.args
-    })
-    .unwrap_or(Value::Null);
+    let args: SearchArgs = at.args.read();
     let asked = Asked::from_args(&args);
     // an engine for pictures alone finds them, whether or not the call says so
-    let pictures = args["kind"] == "images"
+    let pictures = args.kind.as_deref() == Some("images")
         || asked
             .engine
             .is_some_and(|name| engines.finds_pictures_alone(name));
@@ -239,7 +254,7 @@ type Fetched = Result<Page, (String, String)>;
 /// was fastest. When the user ends the work, those that had come are kept: answers why, too.
 pub(in crate::turns) async fn open_pages(
     app: &Arc<App>,
-    calls: &[(&Call, Span)],
+    calls: &[(ReadCall<'_>, Span)],
     reply: &mut Reply,
     offered: Offered,
     // the rounds of searches and pages left after this one
@@ -252,8 +267,8 @@ pub(in crate::turns) async fn open_pages(
     let mut hosts: HashMap<String, Arc<Semaphore>> = HashMap::new();
     let mut fetching = FuturesUnordered::new();
     for (i, (call, span)) in calls.iter().enumerate() {
-        let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
-        let url = args["url"].as_str().unwrap_or("").to_owned();
+        let asked: OpenArgs = call.args.read();
+        let url = asked.url.unwrap_or_default();
         let step = WebStep {
             url: url.clone(),
             ..WebStep::begun(WebKind::Open)

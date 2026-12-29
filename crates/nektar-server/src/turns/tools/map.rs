@@ -10,9 +10,11 @@ use std::time::{Duration, Instant};
 
 use futures_util::future::join_all;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use url::Url;
 
+use super::args::{self, text_as_written};
 use super::outcome::{Failure, Outcome, failed};
 use super::pictures;
 use super::shared::Calling;
@@ -66,17 +68,34 @@ struct Found {
     article: Option<(String, String)>,
 }
 
+/// What a call of the map tool gives.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct MapArgs {
+    #[serde(deserialize_with = "places")]
+    places: Vec<AskedPlace>,
+    #[serde(deserialize_with = "text_as_written")]
+    language: Option<String>,
+    #[serde(deserialize_with = "args::number")]
+    zoom: Option<f64>,
+}
+
+/// The places, as [`asked_places`] reads them.
+fn places<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<AskedPlace>, D::Error> {
+    args::with(from, asked_places)
+}
+
 /// Shows the places a call names on a map, with a step in the reply for it. Answers what the
 /// model is given: what was found, what wasn't, and how many maps the answer has left
 /// (`left`, after this one, of Settings' `limits`).
 pub(super) async fn show_map(at: Calling<'_>, left: usize, limits: WebLimits) -> Outcome {
-    let (app, call, reply) = (at.app, at.call, at.reply);
-    let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
-    let mut asked = asked_places(&args["places"]);
+    let (app, reply) = (at.app, at.reply);
+    let asked: MapArgs = at.args.read();
+    let language = language(asked.language.as_deref());
+    let zoom = asked.zoom.map(|z| z.clamp(1.0, 18.0));
+    let mut asked = asked.places;
     let dropped = asked.len().saturating_sub(limits.places);
     asked.truncate(limits.places);
-    let language = language(args["language"].as_str());
-    let zoom = args["zoom"].as_f64().map(|z| z.clamp(1.0, 18.0));
     let mut step = MapStep {
         asked: asked.iter().map(AskedPlace::text).collect(),
         state: State::Run,

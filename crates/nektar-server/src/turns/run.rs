@@ -47,8 +47,8 @@ use super::suggest::{self, Suggesting};
 use super::summary::{self, Summarize};
 use super::title::{self, Naming};
 use super::tools::{
-    Call, Given, ImageSearching, Outcome, Sandboxed, Settled, Tools, memory_settled, settled_notes,
-    told,
+    Args, Call, Given, ImageSearching, Outcome, ReadCall, Sandboxed, Settled, Tools,
+    memory_settled, settled_notes, told,
 };
 use super::unread::{self, Unread, sent_args};
 use super::{End, Kind, Phase, Turn, TurnEvent, TurnSettings};
@@ -975,13 +975,9 @@ async fn write_rounds(
         }
         let said = round_written(last, &live, round);
         request.sent.push(said);
-        let called = Called {
-            live: &live,
-            round,
-            cut_off: last.finish == Some(Finish::Length),
-        };
+        let called = Called::of(&live, round, last.finish == Some(Finish::Length));
         // (a call that can't be read isn't sent again as it was written)
-        if (0..live.len()).all(|i| called.unread(i).is_none()) {
+        if called.args.iter().all(Result::is_ok) {
             room.measure
                 .counted_with_reply(last.usage.as_ref(), request.sent.guess());
         }
@@ -1081,15 +1077,23 @@ fn say_room(sent: &mut Sent, room: &mut Room<'_>, last: bool) {
 /// The tool calls of a round.
 struct Called<'a> {
     live: &'a [Call],
+    /// the arguments of each, or why it can't be read
+    args: Vec<Result<Args, Unread>>,
     round: usize,
-    /// the round's output reached its limit, so the last of them may be cut off
-    cut_off: bool,
 }
 
-impl Called<'_> {
-    /// Why call `i` can't be read, if it can't.
-    fn unread(&self, i: usize) -> Option<Unread> {
-        unread::unread(&self.live[i], self.cut_off && i + 1 == self.live.len())
+impl<'a> Called<'a> {
+    /// The calls of a round. When its output reached its limit (`cut_off`), the last of them may
+    /// be cut off.
+    fn of(live: &'a [Call], round: usize, cut_off: bool) -> Self {
+        let last = |i: usize| i + 1 == live.len();
+        let args = live.iter().enumerate();
+        let args = args.map(|(i, call)| unread::read(call, cut_off && last(i)));
+        Called {
+            live,
+            args: args.collect(),
+            round,
+        }
     }
 }
 
@@ -1115,35 +1119,38 @@ async fn answer_calls(
     called: Called<'_>,
     stop: &mut Stop,
 ) -> Result<Answered, Stopped> {
-    let Called { live, round, .. } = called;
+    let Called { live, args, round } = called;
     let (sent, tools) = (&mut request.sent, &mut request.tools);
     room.rounds.begin();
     let mut answered = Answered::default();
     let mut run: Vec<Call> = Vec::new();
     let mut cut_short = false;
-    let unread = |i: usize| called.unread(i);
     let mut next = 0;
     while let Some(call) = live.get(next) {
         let skipped = cut_short || answered.left_out > 0 || steer::waits(app, reply).await;
-        let why = unread(next).filter(|_| !skipped);
-        let ran = !skipped && why.is_none();
+        let ran = !skipped && args[next].is_ok();
         // the call did nothing, being past its tool's limit: only one answered alone is
         let mut past = false;
         let results = if skipped {
             answered.left_out += 1;
             vec![steer::NOT_RUN.to_owned()]
-        } else if let Some(why) = why {
+        } else if let Err(why) = &args[next] {
             answered.idle += 1;
-            vec![refused_call(call, &why, reply)]
+            vec![refused_call(call, why, reply)]
         } else {
-            let read = (next..live.len()).take_while(|&i| unread(i).is_none());
-            let opens = tools.opens(&live[next..next + read.count()]);
-            let calls = &live[next..next + opens.max(1)];
-            run.extend_from_slice(calls);
+            let read = live[next..].iter().zip(&args[next..]);
+            let read = read.map_while(|(call, args)| {
+                let args = args.as_ref().ok()?;
+                Some(ReadCall { call, args })
+            });
+            let mut calls: Vec<ReadCall<'_>> = read.collect();
+            let opens = tools.opens(&live[next..next + calls.len()]);
+            calls.truncate(opens.max(1));
+            run.extend(calls.iter().map(|read| read.call.clone()));
             let (results, ended) = if opens > 0 {
-                traced_opens(tools, app, calls, reply, stop).await
+                traced_opens(tools, app, &calls, reply, stop).await
             } else {
-                match traced_call(tools, app, call, reply, stop).await {
+                match traced_call(tools, app, calls[0], reply, stop).await {
                     Ok(outcome) => {
                         past = outcome.past_limit;
                         (vec![Some(outcome.told)], None)
@@ -1291,17 +1298,17 @@ fn trace_turn(
 async fn traced_call(
     tools: &mut Tools,
     app: &Arc<App>,
-    call: &Call,
+    read: ReadCall<'_>,
     reply: &mut Reply,
     stop: &mut Stop,
 ) -> Result<Outcome, Stopped> {
-    let span = call_span(call);
+    let span = call_span(read);
     let started = Instant::now();
     let result = tools
-        .call(app, call, reply, stop)
+        .call(app, read, reply, stop)
         .instrument(span.clone())
         .await;
-    call_ended(&span, call, result.as_ref().err(), started.elapsed());
+    call_ended(&span, read.call, result.as_ref().err(), started.elapsed());
     result
 }
 
@@ -1310,22 +1317,23 @@ async fn traced_call(
 async fn traced_opens(
     tools: &Tools,
     app: &Arc<App>,
-    calls: &[Call],
+    calls: &[ReadCall<'_>],
     reply: &mut Reply,
     stop: &mut Stop,
 ) -> (Vec<Option<String>>, Option<Stopped>) {
-    let spanned: Vec<(&Call, Span)> = calls.iter().map(|call| (call, call_span(call))).collect();
+    let spanned = calls.iter().map(|&call| (call, call_span(call)));
+    let spanned: Vec<(ReadCall<'_>, Span)> = spanned.collect();
     let (opened, ended) = tools.open(app, &spanned, reply, stop).await;
     let results = spanned.iter().zip(opened).map(|((call, span), opened)| {
         let why = ended.as_ref().filter(|_| opened.answer.is_none());
-        call_ended(span, call, why, opened.took);
+        call_ended(span, call.call, why, opened.took);
         opened.answer
     });
     (results.collect(), ended)
 }
 
 /// The span of a tool call: the tool's name, and for one that opens a page, the page's host.
-fn call_span(call: &Call) -> Span {
+fn call_span(ReadCall { call, args }: ReadCall<'_>) -> Span {
     let span = tracing::info_span!(
         "tool call",
         otel.name = format!("execute_tool {}", call.name).as_str(),
@@ -1334,7 +1342,7 @@ fn call_span(call: &Call) -> Span {
         server.address = Empty,
         nektar.outcome = Empty,
     );
-    if let Some(host) = host_of(&call.args) {
+    if let Some(host) = host_of(args) {
         span.record("server.address", host.as_str());
     }
     span
@@ -1357,9 +1365,8 @@ fn call_ended(span: &Span, call: &Call, why: Option<&Stopped>, took: Duration) {
 
 /// The host of the page a tool call's arguments name, if they name one: `url`, as `open` and
 /// `download` have it. Only the host: the rest may say what the chat is about.
-fn host_of(args: &str) -> Option<String> {
-    let args: Value = serde_json::from_str(args).ok()?;
-    let url = reqwest::Url::parse(args.get("url")?.as_str()?).ok()?;
+fn host_of(args: &Args) -> Option<String> {
+    let url = reqwest::Url::parse(args.text("url")?).ok()?;
     url.host_str().map(str::to_owned)
 }
 
@@ -1687,7 +1694,7 @@ fn stats(last: &Round, clock: &Clock, out_total: Option<u64>, from: usize) -> Va
 mod tests {
     use serde_json::json;
 
-    use super::{MOST_CALLS, call_place};
+    use super::{Args, MOST_CALLS, call_place, host_of};
 
     #[test]
     fn a_tool_call_goes_where_its_number_says_within_reason() {
@@ -1699,5 +1706,15 @@ mod tests {
         assert_eq!(call_place(&json!({"index": MOST_CALLS}), 0), None);
         assert_eq!(call_place(&json!({"index": u64::MAX}), 0), None);
         assert_eq!(call_place(&json!({}), MOST_CALLS), None);
+    }
+
+    #[test]
+    fn telemetry_has_the_host_a_tool_call_names_and_no_more() {
+        let host = |args: &str| host_of(&Args::parse(args).unwrap());
+        let page = r#"{"url": "https://example.com:8080/a?q=secret"}"#;
+        assert_eq!(host(page).as_deref(), Some("example.com"));
+        for none in ["{}", r#"{"url": "nowhere"}"#, r#"{"url": 2}"#] {
+            assert_eq!(host(none), None, "{none}");
+        }
     }
 }

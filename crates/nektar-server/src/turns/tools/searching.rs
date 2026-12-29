@@ -7,6 +7,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use tracing::Span;
 
+use super::ReadCall;
 use super::family::{Family, Named as _, Stopping, tools};
 use super::image_search::Next;
 use super::outcome::Outcome;
@@ -83,7 +84,7 @@ impl Searching {
     pub(super) async fn open(
         &self,
         app: &Arc<App>,
-        calls: &[(&Call, Span)],
+        calls: &[(ReadCall<'_>, Span)],
         reply: &mut Reply,
         offered: Offered,
         stop: &mut Stop,
@@ -169,7 +170,11 @@ impl Family for Searching {
             }
             // (the loop opens pages before it comes to this, one alone too)
             Tool::Open => {
-                let calls = [(at.call, Span::current())];
+                let call = ReadCall {
+                    call: at.call,
+                    args: at.args,
+                };
+                let calls = [(call, Span::current())];
                 let opened = self.open(at.app, &calls, at.reply, at.offered, &mut at.stop);
                 match opened.await {
                     (_, Some(why)) => Err(why),

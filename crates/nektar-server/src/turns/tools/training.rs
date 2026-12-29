@@ -15,12 +15,14 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 pub(super) use self::offer::Offer;
 pub use self::samples::SAMPLES_TOOL;
 pub use self::save::SAVE_TOOL;
 use super::RUN_TOOL;
+use super::args::{anything, list, text_if_any, yes};
 use super::code::{self, Coding};
 use super::family::no_tool;
 use super::outcome::{Outcome, failed};
@@ -51,22 +53,23 @@ pub(super) async fn training_call(
     at: Calling<'_>,
     offer: &Offer,
 ) -> Outcome {
-    let (app, call, reply, shared) = (at.app, at.call, at.reply, at.shared);
+    let (app, call, args, reply, shared) = (at.app, at.call, at.args, at.reply, at.shared);
     let Some(coding) = &mut shared.coding else {
         return no_tool(&call.name);
     };
     let loaded = &shared.loaded;
-    let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
-    let mut step = TrainingStep::new(action, named(&args, "name"));
+    let mut step = TrainingStep::new(action, args.read::<NameArg>().name);
     let answer = match step.action {
         TrainingAction::Stop if offer.looking => {
-            stop_at_checkpoint(app, &args, offer, &mut step).await
+            stop_at_checkpoint(app, args.read(), offer, &mut step).await
         }
         _ if offer.looking && step.action != TrainingAction::Status => Err(NOT_ASKED.to_owned()),
-        TrainingAction::Train => train(app, &args, reply, (coding, loaded), offer, &mut step).await,
+        TrainingAction::Train => {
+            train(app, args.read(), reply, (coding, loaded), offer, &mut step).await
+        }
         TrainingAction::Status | TrainingAction::Samples => status(app, step.name.as_deref()).await,
-        TrainingAction::Stop => stop(app, &args, &mut step).await,
-        TrainingAction::Save => save::save_lora(app, &args, &mut step).await,
+        TrainingAction::Stop => stop(app, args.read(), &mut step).await,
+        TrainingAction::Save => save::save_lora(app, args.read(), &mut step).await,
     };
     let answer = answer.map_or_else(|why| failed(&mut step, why), Outcome::from);
     reply.add_step(Step::Training(step.clone()));
@@ -74,38 +77,79 @@ pub(super) async fn training_call(
     answer
 }
 
-fn named(args: &Value, key: &str) -> Option<String> {
-    let text = args[key].as_str().map(str::trim)?;
-    (!text.is_empty()).then(|| text.to_owned())
+/// What every tool of these takes: the name of a training.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct NameArg {
+    #[serde(deserialize_with = "text_if_any")]
+    name: Option<String>,
+}
+
+/// What a call that asks for trainings gives.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct TrainArgs {
+    #[serde(deserialize_with = "list")]
+    jobs: Vec<JobArgs>,
+    #[serde(deserialize_with = "text_if_any")]
+    gpu: Option<String>,
+    /// every job's config
+    #[serde(deserialize_with = "anything")]
+    overrides: Option<Value>,
+}
+
+/// One training that is asked for.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct JobArgs {
+    /// a zip's path
+    #[serde(deserialize_with = "text_if_any")]
+    dataset: Option<String>,
+    #[serde(deserialize_with = "text_if_any")]
+    name: Option<String>,
+    /// this job's config, over those for all
+    #[serde(deserialize_with = "anything")]
+    overrides: Option<Value>,
+    #[serde(deserialize_with = "yes")]
+    keep_optimizer: bool,
+}
+
+/// What a call that stops a training gives, besides its name.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct StopArgs {
+    /// to end the pod instead
+    #[serde(deserialize_with = "yes")]
+    pod: bool,
 }
 
 /// The overrides given: an object, or its JSON as a text, as small models now and then write it.
-fn overrides(given: &Value) -> Result<Map<String, Value>, String> {
+fn overrides(given: Option<&Value>) -> Result<Map<String, Value>, String> {
     let wrong =
         || "overrides is an object of paths and values, as {\"train.steps\": 1500}.".to_owned();
     match given {
-        Value::Null => Ok(Map::new()),
-        Value::Object(map) => Ok(map.clone()),
-        Value::String(text) => serde_json::from_str(text).map_err(|_| wrong()),
-        _ => Err(wrong()),
+        None | Some(Value::Null) => Ok(Map::new()),
+        Some(Value::Object(map)) => Ok(map.clone()),
+        Some(Value::String(text)) => serde_json::from_str(text).map_err(|_| wrong()),
+        Some(_) => Err(wrong()),
     }
 }
 
 async fn train(
     app: &Arc<App>,
-    args: &Value,
+    asked: TrainArgs,
     reply: &Reply,
     (coding, loaded): (&mut Coding, &[UsedSkill]),
     offer: &Offer,
     step: &mut TrainingStep,
 ) -> Result<String, String> {
-    let jobs = args["jobs"].as_array().map_or(&[][..], Vec::as_slice);
+    let jobs = asked.jobs;
     let limits = offer.limits;
     let most = limits.trainings_asked;
     if jobs.is_empty() || jobs.len() > most as usize {
         return Err(format!("give 1 to {most} jobs, each with its dataset."));
     }
-    if let Some(gpu) = named(args, "gpu") {
+    if let Some(gpu) = asked.gpu {
         if !offer.gpus.contains(&gpu) {
             return Err(format!(
                 "the GPUs in Settings are {}: name one of them, or none.",
@@ -114,14 +158,15 @@ async fn train(
         }
         step.gpu = Some(gpu);
     }
-    step.overrides = overrides(&args["overrides"])?;
+    step.overrides = overrides(asked.overrides.as_ref())?;
     let root = code::folder(app, reply, coding, loaded).await?;
     let root = root.path().to_owned();
     let mut trainings = Vec::with_capacity(jobs.len());
     for job in jobs {
-        let dataset = named(job, "dataset")
+        let dataset = job
+            .dataset
             .ok_or("each job needs its dataset: a zip's path, as /work/out/mira.zip.")?;
-        let own = overrides(&job["overrides"])?;
+        let own = overrides(job.overrides.as_ref())?;
         let (from, given) = (root.clone(), dataset.clone());
         let zip = tokio::task::spawn_blocking(move || read_zip(&from, &given, &limits));
         let zip = zip.await.map_err(|error| error.to_string())??;
@@ -133,18 +178,18 @@ async fn train(
             .map_err(|error| format!("{dataset} couldn't be kept: {error}"))?;
         trainings.push(AskedTraining {
             file,
-            name: named(job, "name"),
+            name: job.name.clone(),
             overrides: own.clone(),
-            keep_optimizer: job["keep_optimizer"] == true,
+            keep_optimizer: job.keep_optimizer,
         });
         step.jobs.push(TrainingAsked {
             dataset,
-            name: named(job, "name").unwrap_or_default(),
+            name: job.name.unwrap_or_default(),
             overrides: own,
             steps: 0,
             pictures: 0,
             excluded: 0,
-            keep_optimizer: job["keep_optimizer"] == true,
+            keep_optimizer: job.keep_optimizer,
         });
     }
     let ask = Ask {
@@ -419,7 +464,7 @@ pub(super) fn at_checkpoint(note: &Map<String, Value>) -> Option<String> {
 /// Stops the training whose checkpoint a note told of, in the answer to that note, and no other.
 async fn stop_at_checkpoint(
     app: &Arc<App>,
-    args: &Value,
+    asked: StopArgs,
     offer: &Offer,
     step: &mut TrainingStep,
 ) -> Result<String, String> {
@@ -430,19 +475,19 @@ async fn stop_at_checkpoint(
         Some(training) => offer.may_stop.as_ref() == Some(&training.id),
         None => false,
     };
-    if args["pod"] == true || !its_own {
+    if asked.pod || !its_own {
         return Err(NOT_ASKED.to_owned());
     }
-    stop(app, args, step).await
+    stop(app, asked, step).await
 }
 
-async fn stop(app: &Arc<App>, args: &Value, step: &mut TrainingStep) -> Result<String, String> {
+async fn stop(app: &Arc<App>, asked: StopArgs, step: &mut TrainingStep) -> Result<String, String> {
     let read = app
         .store
         .run(|store| Ok((store.latest_rental()?, store.trainings(200)?)));
     let (rental, all) = read.await.map_err(|error| error.to_string())?;
     let now = app.clock.now_ms();
-    if args["pod"] == true {
+    if asked.pod {
         step.name = None;
         let rental = rental
             .filter(|rental| rental.closed.is_none())
@@ -581,10 +626,13 @@ mod tests {
     #[test]
     fn overrides_may_come_as_text() {
         let map = json!({"train.steps": 10});
-        assert_eq!(json!(overrides(&map).unwrap()), map);
-        assert_eq!(json!(overrides(&json!(map.to_string())).unwrap()), map);
-        assert!(overrides(&json!("train.steps=10")).is_err());
-        assert!(overrides(&json!(["train.steps"])).is_err());
-        assert!(overrides(&Value::Null).unwrap().is_empty());
+        assert_eq!(json!(overrides(Some(&map)).unwrap()), map);
+        assert_eq!(
+            json!(overrides(Some(&json!(map.to_string()))).unwrap()),
+            map
+        );
+        assert!(overrides(Some(&json!("train.steps=10"))).is_err());
+        assert!(overrides(Some(&json!(["train.steps"]))).is_err());
+        assert!(overrides(Some(&Value::Null)).unwrap().is_empty());
     }
 }

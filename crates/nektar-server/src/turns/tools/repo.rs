@@ -3,8 +3,10 @@
 
 use std::sync::Arc;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::args::{text, text_if_any};
 use super::family::no_tool;
 use super::outcome::{Outcome, failed};
 use super::shared::Calling;
@@ -48,6 +50,17 @@ pub fn clone_tool(most_mb: u64, own_hosts: &[String]) -> Value {
     })
 }
 
+/// What a call of the clone tool gives.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct CloneArgs {
+    #[serde(deserialize_with = "text")]
+    url: String,
+    /// a branch, a tag or a commit
+    #[serde(rename = "ref", deserialize_with = "text_if_any")]
+    reference: Option<String>,
+}
+
 /// Clones the repository a call names, with a step in the reply for it. Answers what the model
 /// is given: where the code finds it, and what is in it. A file's or folder's page in a
 /// repository is cloned at the branch its address names, and the answer says where the file
@@ -57,15 +70,14 @@ pub(super) async fn clone_repo(at: Calling<'_>) -> Outcome {
     let Some(coding) = &mut shared.coding else {
         return no_tool(&call.name);
     };
-    let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
-    let url = args["url"].as_str().unwrap_or_default().trim();
+    let asked: CloneArgs = at.args.read();
+    let url = asked.url.as_str();
     let own_hosts = &coding.sandboxed.git_hosts;
     let mut page = repos::repo_page(url, own_hosts);
-    let given = args["ref"]
-        .as_str()
-        .map(str::trim)
-        .filter(|r| !r.is_empty());
-    let reference = given.or(page.as_ref().map(|p| p.reference.as_str()));
+    let given = asked.reference;
+    let reference = given
+        .as_deref()
+        .or(page.as_ref().map(|p| p.reference.as_str()));
     let repository = page.as_ref().map_or(url, |p| p.repo.as_str());
     let source = repos::source(repository, own_hosts).and_then(|source| {
         reference.map_or(Ok(()), repos::check_ref)?;
@@ -105,8 +117,8 @@ pub(super) async fn clone_repo(at: Calling<'_>) -> Outcome {
             Err(CloneError::Failed(why))
         }
         Ok(source) => {
-            place = match (given, page.as_mut()) {
-                (Some(given), _) => At::Named(given.to_owned()),
+            place = match (&given, page.as_mut()) {
+                (Some(given), _) => At::Named(given.clone()),
                 (None, None) => At::Default,
                 (None, Some(page)) => {
                     let (place, said) = page_at(app, &source, page).await;

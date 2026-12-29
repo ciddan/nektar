@@ -5,8 +5,10 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
+use super::args::{self, text_if_any};
 use super::code::{self, Coding};
 use super::family::no_tool;
 use super::outcome::{CanFail, Outcome, failed};
@@ -81,12 +83,11 @@ pub(super) async fn install_packages(at: Calling<'_>) -> Outcome {
         return no_tool(&call.name);
     };
     let loaded = &shared.loaded;
-    let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
     let Asked {
         manifest,
         packages,
         language,
-    } = asked(&args);
+    } = at.args.read();
     let manifest = manifest.as_deref();
     let mut step = InstallStep {
         manifest: manifest.map(str::to_owned),
@@ -144,19 +145,20 @@ pub(super) async fn install_packages(at: Calling<'_>) -> Outcome {
 }
 
 /// What a call asks to install: a manifest, or packages and their language.
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct Asked {
+    #[serde(deserialize_with = "text_if_any")]
     manifest: Option<String>,
+    #[serde(deserialize_with = "packages")]
     packages: Vec<String>,
+    #[serde(deserialize_with = "language")]
     language: Option<Language>,
 }
 
-fn asked(args: &Value) -> Asked {
-    let manifest = args["manifest"]
-        .as_str()
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-        .map(str::to_owned);
-    let packages: Vec<String> = match &args["packages"] {
+/// The packages, as a list of texts or as one text.
+fn packages<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<String>, D::Error> {
+    args::with(from, |given| match given {
         Value::Array(list) => list
             .iter()
             .filter_map(Value::as_str)
@@ -169,18 +171,17 @@ fn asked(args: &Value) -> Asked {
             .map(str::to_owned)
             .collect(),
         _ => Vec::new(),
-    };
-    let language = match args["language"].as_str().map(str::trim) {
+    })
+}
+
+/// The language, by its name or by that of what runs it or installs for it.
+fn language<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Language>, D::Error> {
+    args::with(from, |given| match given.as_str().map(str::trim) {
         Some("node" | "nodejs" | "javascript" | "js" | "bun" | "npm") => Some(Language::Node),
         Some("deno" | "typescript" | "ts") => Some(Language::Deno),
         Some("python" | "python3" | "pip") => Some(Language::Python),
         _ => None,
-    };
-    Asked {
-        manifest,
-        packages,
-        language,
-    }
+    })
 }
 
 /// Installs the project `rebuilt` for the conversation, and says so on its `step`. Answers what

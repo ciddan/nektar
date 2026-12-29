@@ -7,9 +7,11 @@
 
 use std::sync::Arc;
 
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::SKILL_TOOL;
+use super::args::{anything, list, list_if_given, text, text_as_written, trimmed_text, yes};
 use super::documents::{Segment, document_file, path_segments};
 use super::image::{find_picture, scratch_file};
 use super::outcome::{Failure, Outcome, failed};
@@ -184,26 +186,65 @@ pub(super) struct Sources<'a> {
     pub(super) pictures: &'a [Picture],
 }
 
+/// What a proposal gives: the document whole, or changes to the one there is, and its files.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ProposeArgs {
+    #[serde(deserialize_with = "text")]
+    document_type: String,
+    #[serde(deserialize_with = "text")]
+    topic: String,
+    #[serde(deserialize_with = "text")]
+    why: String,
+    #[serde(deserialize_with = "anything")]
+    document: Option<Value>,
+    #[serde(deserialize_with = "list")]
+    changes: Vec<ChangeArgs>,
+    #[serde(deserialize_with = "list_if_given")]
+    files: Option<Vec<FileArgs>>,
+}
+
+/// One change to a document: the value at a path, or its removal.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ChangeArgs {
+    #[serde(deserialize_with = "text_as_written")]
+    path: Option<String>,
+    #[serde(deserialize_with = "anything")]
+    value: Option<Value>,
+    #[serde(deserialize_with = "yes")]
+    remove: bool,
+}
+
+/// One of the files a proposal adds, replaces or removes.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct FileArgs {
+    #[serde(deserialize_with = "text")]
+    name: String,
+    #[serde(deserialize_with = "anything")]
+    path: Option<Value>,
+    /// none leaves that of the file it replaces
+    #[serde(deserialize_with = "trimmed_text")]
+    description: Option<String>,
+    #[serde(deserialize_with = "yes")]
+    remove: bool,
+}
+
 /// Proposes a document, with a step in the reply for it. Answers what the model is given.
 pub(super) async fn propose_document(at: Calling<'_>, proposing: &mut Proposing) -> Outcome {
-    let (app, call, reply, shared) = (at.app, at.call, at.reply, at.shared);
+    let (app, reply, shared) = (at.app, at.reply, at.shared);
     let sources = &Sources {
         loaded: &shared.loaded,
         pictures: &shared.in_chat,
     };
-    let args: Value = serde_json::from_str(if call.args.is_empty() {
-        "{}"
-    } else {
-        &call.args
-    })
-    .unwrap_or(Value::Null);
-    let text = |key: &str| args[key].as_str().unwrap_or_default().trim().to_owned();
+    let asked: ProposeArgs = at.args.read();
     let mut step = ProposalStep {
         proposal: None,
-        document_type: text("document_type"),
-        topic: text("topic"),
+        document_type: asked.document_type.clone(),
+        topic: asked.topic.clone(),
         new: false,
-        why: text("why"),
+        why: asked.why.clone(),
         changes: Vec::new(),
         more_changes: 0,
         files: Vec::new(),
@@ -212,7 +253,7 @@ pub(super) async fn propose_document(at: Calling<'_>, proposing: &mut Proposing)
         err: None,
     };
     let at = reply.field("steps").len();
-    let proposed = propose(app, &args, reply, proposing, sources, &mut step, at).await;
+    let proposed = propose(app, &asked, reply, proposing, sources, &mut step, at).await;
     let answer = proposed.map_or_else(|why| failed(&mut step, why), Outcome::from);
     reply.add_step(Step::Proposal(step.clone()));
     reply.save().await;
@@ -221,7 +262,7 @@ pub(super) async fn propose_document(at: Calling<'_>, proposing: &mut Proposing)
 
 async fn propose(
     app: &Arc<App>,
-    args: &Value,
+    asked: &ProposeArgs,
     reply: &Reply,
     proposing: &mut Proposing,
     sources: &Sources<'_>,
@@ -270,10 +311,10 @@ async fn propose(
         step.topic.clone_from(&current.topic);
     }
     step.new = current.is_none();
-    let document = proposed_document(args, current.as_ref())?;
+    let document = proposed_document(asked, current.as_ref())?;
     let files = proposed_files(
         app,
-        args,
+        asked,
         reply,
         current.as_ref(),
         proposing.limits,
@@ -430,12 +471,9 @@ fn settled_line(proposal: &Proposal) -> String {
 
 /// The document as the proposal would have it: `document` whole, or `changes` made to the one
 /// there is, or that one as it is, for a proposal of its files alone.
-fn proposed_document(args: &Value, current: Option<&Document>) -> Result<Value, String> {
-    let whole = args.get("document").filter(|d| !d.is_null());
-    let changes = args
-        .get("changes")
-        .and_then(Value::as_array)
-        .filter(|c| !c.is_empty());
+fn proposed_document(asked: &ProposeArgs, current: Option<&Document>) -> Result<Value, String> {
+    let whole = asked.document.as_ref().filter(|d| !d.is_null());
+    let changes = Some(&asked.changes).filter(|c| !c.is_empty());
     match (whole, changes, current) {
         (Some(_), Some(_), _) => {
             Err("give the document whole, or changes to it, not both.".to_owned())
@@ -454,16 +492,15 @@ fn proposed_document(args: &Value, current: Option<&Document>) -> Result<Value, 
             }
             Ok(document)
         }
-        (None, None, Some(current)) if args.get("files").is_some() => Ok(current.document.clone()),
+        (None, None, Some(current)) if asked.files.is_some() => Ok(current.document.clone()),
         (None, None, _) => Err("give the document, or changes to it.".to_owned()),
     }
 }
 
 /// One change, made to `document`: the value set at its path, or removed.
-fn apply_change(document: &mut Value, change: &Value) -> Result<(), String> {
-    let path = change["path"].as_str().unwrap_or_default();
-    let remove = change["remove"] == true;
-    let value = change.get("value");
+fn apply_change(document: &mut Value, change: &ChangeArgs) -> Result<(), String> {
+    let path = change.path.as_deref().unwrap_or_default();
+    let (remove, value) = (change.remove, change.value.as_ref());
     if !remove && value.is_none() {
         return Err(format!(
             "the change at \"{path}\" has no value: give value, or remove."
@@ -542,18 +579,16 @@ fn apply_change(document: &mut Value, change: &Value) -> Result<(), String> {
 /// removed.
 async fn proposed_files(
     app: &Arc<App>,
-    args: &Value,
+    asked: &ProposeArgs,
     reply: &Reply,
     current: Option<&Document>,
     limits: DocumentLimits,
     sources: &Sources<'_>,
 ) -> Result<Vec<DocumentFile>, String> {
     let mut files: Vec<DocumentFile> = current.map(|c| c.files.clone()).unwrap_or_default();
-    let given = args.get("files").and_then(Value::as_array);
-    for entry in given.into_iter().flatten() {
-        let name = entry["name"].as_str().map(str::trim).unwrap_or_default();
-        let description = entry["description"].as_str().map(str::trim);
-        if entry["remove"] == true {
+    for entry in asked.files.iter().flatten() {
+        let name = entry.name.as_str();
+        if entry.remove {
             let at = files.iter().position(|f| f.name.eq_ignore_ascii_case(name));
             let Some(at) = at else {
                 return Err(format!("the document has no file \"{name}\" to remove."));
@@ -561,7 +596,7 @@ async fn proposed_files(
             files.remove(at);
             continue;
         }
-        let path = &entry["path"];
+        let path = entry.path.as_ref().unwrap_or(&Value::Null);
         let mut file = file_at(app, path, reply, limits, sources).await?;
         if !name.is_empty() {
             name.clone_into(&mut file.name);
@@ -569,8 +604,8 @@ async fn proposed_files(
         let at = files
             .iter()
             .position(|f| f.name.eq_ignore_ascii_case(&file.name));
-        if let Some(description) = description {
-            description.clone_into(&mut file.description);
+        if let Some(description) = &entry.description {
+            file.description.clone_from(description);
         } else if let Some(at) = at {
             // a file replaced keeps what it was said to be
             file.description.clone_from(&files[at].description);
@@ -663,10 +698,15 @@ fn changed_files(before: &[DocumentFile], after: &[DocumentFile]) -> Vec<String>
 
 #[cfg(test)]
 mod tests {
+    use super::super::args::Args;
     use super::*;
 
+    fn asked(args: &Value) -> ProposeArgs {
+        Args::from(args).read()
+    }
+
     fn change(document: &mut Value, change: Value) -> Result<(), String> {
-        apply_change(document, &change)
+        apply_change(document, &Args::from(&change).read())
     }
 
     #[test]
@@ -717,33 +757,33 @@ mod tests {
         };
         let whole = json!({"document": {"look": "auburn"}});
         assert_eq!(
-            proposed_document(&whole, Some(&current)).unwrap(),
+            proposed_document(&asked(&whole), Some(&current)).unwrap(),
             json!({"look": "auburn"})
         );
         let changes = json!({"changes": [{"path": "$.age", "value": 27}]});
         assert_eq!(
-            proposed_document(&changes, Some(&current)).unwrap(),
+            proposed_document(&asked(&changes), Some(&current)).unwrap(),
             json!({"look": "red hair", "age": 27})
         );
         assert!(
-            proposed_document(&changes, None)
+            proposed_document(&asked(&changes), None)
                 .unwrap_err()
                 .contains("propose it whole")
         );
         let both = json!({"document": {}, "changes": [{"path": "$.a", "value": 1}]});
         assert!(
-            proposed_document(&both, Some(&current))
+            proposed_document(&asked(&both), Some(&current))
                 .unwrap_err()
                 .contains("not both")
         );
         assert!(
-            proposed_document(&json!({"document": [1]}), None)
+            proposed_document(&asked(&json!({"document": [1]})), None)
                 .unwrap_err()
                 .contains("object")
         );
         let files_only = json!({"files": [{"path": "/work/scratch/a.png"}]});
         assert_eq!(
-            proposed_document(&files_only, Some(&current)).unwrap(),
+            proposed_document(&asked(&files_only), Some(&current)).unwrap(),
             current.document
         );
     }

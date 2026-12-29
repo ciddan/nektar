@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::code;
 use super::family::{Family, Stopping, tools};
-use super::image::{self, ImageRuns};
+use super::image::{self, ImageArgs, ImageRuns};
 use super::loras::{self, LORAS_TOOL, loras_tool, with_lora_notes};
 use super::outcome::Outcome;
 use super::shared::{Calling, Given, Shared};
@@ -106,9 +106,10 @@ impl Making {
     /// Runs a skill's workflow; the pictures it makes are there for the code that runs after it,
     /// and shown to the model when the round is over.
     async fn make(&mut self, mut at: Calling<'_>) -> Result<Outcome, Stopped> {
-        let (mut answer, made) = image::generate_image(&mut at, &mut self.images).await?;
-        let (app, call, reply, shared) = (at.app, at.call, at.reply, at.shared);
-        let switched_on = image::loras_switched_on(call);
+        let asked: ImageArgs = at.args.read();
+        let (mut answer, made) = image::generate_image(&mut at, &asked, &mut self.images).await?;
+        let (app, reply, shared) = (at.app, at.reply, at.shared);
+        let switched_on = image::loras_switched_on(&asked.slots);
         answer = with_lora_notes(app, answer, &switched_on, shared.read.as_deref()).await;
         if let Some(coding) = &mut shared.coding
             && let Some(given) = code::give_pictures(app, reply, coding, &made)

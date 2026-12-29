@@ -7,10 +7,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use percent_encoding::percent_decode_str;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use url::Url;
 
 use super::Offered;
+use super::args::{text, text_if_any};
 use super::code::{Coding, Written, slot_pictures};
 use super::family::no_tool;
 use super::outcome::{Outcome, failed};
@@ -82,6 +84,16 @@ pub fn download_tool(limits: DownloadLimits, offered: Offered) -> Value {
     })
 }
 
+/// What a call of the download tool gives.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct DownloadArgs {
+    #[serde(deserialize_with = "text")]
+    url: String,
+    #[serde(deserialize_with = "text_if_any")]
+    name: Option<String>,
+}
+
 /// Downloads the file a call names, with a step in the reply for it, and gives it to the code
 /// that runs after it. Answers what the model is given: where the code finds it, its type and
 /// size, and what's left of the answer's downloads. A file's page on GitHub or GitLab is
@@ -96,12 +108,8 @@ pub(super) async fn download_file(at: Calling<'_>) -> Outcome {
     // downloaded joins them
     let pictures = shared.comfy.as_ref().map(|_| &mut shared.in_chat);
     let limits = coding.sandboxed.downloads;
-    let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
-    let url = args["url"].as_str().unwrap_or_default().trim();
-    let given = args["name"]
-        .as_str()
-        .map(str::trim)
-        .filter(|n| !n.is_empty());
+    let asked: DownloadArgs = at.args.read();
+    let (url, given) = (asked.url.as_str(), asked.name.as_deref());
     // a file's page in a repository: the file itself is at another address
     let raw = repos::repo_page(url, &[]).and_then(|page| page.raw());
     let fetched_from = raw.as_deref().unwrap_or(url);

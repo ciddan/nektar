@@ -1,8 +1,10 @@
 //! The nodes tool: what ComfyUI's nodes are, as ComfyUI's `/object_info` says, searched or one
 //! by one (comfy/nodes.rs).
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::args::text;
 use super::family::{Family, Stopping, no_tool, tools};
 use super::outcome::{Failure, Outcome};
 use super::shared::{Calling, Given, Shared};
@@ -96,20 +98,24 @@ fn nodes_tool() -> Value {
     })
 }
 
+/// What a call of the nodes tool gives: a node, or a search.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct NodesArgs {
+    #[serde(deserialize_with = "text")]
+    node: String,
+    #[serde(deserialize_with = "text")]
+    search: String,
+}
+
 /// Answers a call of the nodes tool: a search, or one node in full.
 async fn comfy_nodes(at: Calling<'_>) -> Outcome {
     let (app, call, shared) = (at.app, at.call, at.shared);
     let Some(base) = &shared.comfy else {
         return no_tool(&call.name);
     };
-    let args: Value = serde_json::from_str(if call.args.is_empty() {
-        "{}"
-    } else {
-        &call.args
-    })
-    .unwrap_or(Value::Null);
-    let node = args["node"].as_str().unwrap_or_default().trim();
-    let search = args["search"].as_str().unwrap_or_default().trim();
+    let asked: NodesArgs = at.args.read();
+    let (node, search) = (asked.node.as_str(), asked.search.as_str());
     let info = match app.comfy.object_info(base).await {
         Ok(info) => info,
         Err(why) => {

@@ -6,16 +6,18 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
 use sha2::Digest as _;
 
+use super::RUN_TOOL;
+use super::args::{object, text, yes};
 use super::documents;
 use super::family::no_tool;
 use super::loras;
 use super::outcome::{CanFail, Failure, Outcome, failed};
 use super::shared::Calling;
 use super::skills::{file_bytes, loaded_file};
-use super::{Call, RUN_TOOL};
 use crate::comfy::{self, JobState, Workflow};
 use crate::page_limits::{AppPictureLimits, ImageLimits};
 use crate::turns::answer::{Stop, Stopped, stopped};
@@ -39,6 +41,22 @@ impl ImageLimits {
 const NO_PICTURES_NOW: &str = "Don't make pictures now: tell the user how those you made came \
     out. They ask for others if they want them.";
 
+/// What a call of the image tool gives.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(super) struct ImageArgs {
+    #[serde(deserialize_with = "text")]
+    skill: String,
+    #[serde(deserialize_with = "text")]
+    file: String,
+    /// a value for each slot to set, by its name
+    #[serde(deserialize_with = "object")]
+    pub(super) slots: Map<String, Value>,
+    /// the reply waits for the pictures
+    #[serde(deserialize_with = "yes")]
+    wait: bool,
+}
+
 /// Runs the workflow a call names, with a step in the reply for it; the pictures are kept in the
 /// store and named on the reply (`files`). Answers what the model is given and the pictures'
 /// hashes; stops the job when the user stops the turn. When ComfyUI shares the GPU side by side
@@ -46,6 +64,7 @@ const NO_PICTURES_NOW: &str = "Don't make pictures now: tell the user how those 
 /// call answers at once.
 pub(super) async fn generate_image(
     at: &mut Calling<'_>,
+    asked: &ImageArgs,
     images: &mut ImageRuns,
 ) -> Result<(Outcome, Vec<String>), Stopped> {
     let (app, call, reply, stop) = (at.app, at.call, &mut *at.reply, &mut at.stop);
@@ -54,17 +73,13 @@ pub(super) async fn generate_image(
     let Some(base) = &shared.comfy else {
         return Ok((no_tool(&call.name), Vec::new()));
     };
-    let args: Value = serde_json::from_str(if call.args.is_empty() {
-        "{}"
-    } else {
-        &call.args
-    })
-    .unwrap_or(Value::Null);
-    let skill = args["skill"].as_str().unwrap_or("").trim().to_owned();
-    let file = args["file"].as_str().unwrap_or("").trim().to_owned();
-    let values = args["slots"].as_object().cloned().unwrap_or_default();
-    let wait = args["wait"].as_bool().unwrap_or(false);
-    let mut step = ImageStep::asked(&skill, &file, values.clone());
+    let ImageArgs {
+        skill,
+        file,
+        slots: values,
+        wait,
+    } = asked;
+    let mut step = ImageStep::asked(skill, file, values.clone());
     let at = reply.add_step(Step::Image(step.clone()));
 
     if images.looking {
@@ -81,12 +96,12 @@ pub(super) async fn generate_image(
         conversation: &reply.conversation,
         pictures: in_chat,
     };
-    let filled = match fill_workflow(app, base, loaded, (&skill, &file), &values, &givable).await {
+    let filled = match fill_workflow(app, base, loaded, (skill, file), values, &givable).await {
         Ok(filled) => filled,
         Err(why) => return Ok(not_made(reply, at, step, why)),
     };
     images.runs += 1;
-    if let Ok((used, carried)) = loaded_file(loaded, &skill, &file) {
+    if let Ok((used, carried)) = loaded_file(loaded, skill, file) {
         step.skill = used.name.clone();
         step.file = carried.name.clone();
     }
@@ -498,11 +513,7 @@ fn not_made(
 
 /// The LoRAs a call of the image tool switches on, by name: a slot's `{"jenny_v2": 0.8}` or
 /// `<lora:jenny_v2:0.8>`.
-pub(super) fn loras_switched_on(call: &Call) -> Vec<String> {
-    let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
-    let Some(slots) = args["slots"].as_object() else {
-        return Vec::new();
-    };
+pub(super) fn loras_switched_on(slots: &Map<String, Value>) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for loras in slots.values().filter_map(comfy::wanted_loras) {
         for (name, strength) in loras {
@@ -909,9 +920,9 @@ pub(super) fn pictures_parts(hashes: &[String]) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, json};
+    use serde_json::{Map, Value, json};
 
-    use super::{Call, ImageLimits, find_picture, loras_switched_on, previews_from};
+    use super::{ImageLimits, find_picture, loras_switched_on, previews_from};
     use crate::comfy::PreviewFrom;
     use crate::turns::request::Picture;
 
@@ -1020,16 +1031,15 @@ mod tests {
 
     #[test]
     fn the_loras_a_call_switches_on_are_read_from_either_form() {
-        let call = Call {
-            args: json!({"slots": {
-                "loras": {"jenny_v2": 0.8, "grain": 0.5, "off": "no"},
-                "more": "<lora:Film:0.4> and <lora:jenny_v2:1>",
-                "prompt": "a woman on a bridge",
-            }})
-            .to_string(),
-            ..Call::default()
-        };
-        assert_eq!(loras_switched_on(&call), ["jenny_v2", "grain", "Film"]);
-        assert!(loras_switched_on(&Call::default()).is_empty());
+        let slots = json!({
+            "loras": {"jenny_v2": 0.8, "grain": 0.5, "off": "no"},
+            "more": "<lora:Film:0.4> and <lora:jenny_v2:1>",
+            "prompt": "a woman on a bridge",
+        });
+        assert_eq!(
+            loras_switched_on(slots.as_object().unwrap()),
+            ["jenny_v2", "grain", "Film"]
+        );
+        assert!(loras_switched_on(&Map::new()).is_empty());
     }
 }

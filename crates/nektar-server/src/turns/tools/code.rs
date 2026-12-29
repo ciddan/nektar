@@ -5,8 +5,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::args::{text_as_written, yes};
 use super::family::no_tool;
 use super::outcome::{Outcome, failed};
 use super::shared::Calling;
@@ -148,6 +150,19 @@ pub(super) fn give_pictures(
     (!names.is_empty()).then(|| format!("(In /work/in: {}.)", names.join(", ")))
 }
 
+/// What a call of the run tool gives.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RunArgs {
+    #[serde(deserialize_with = "text_as_written")]
+    language: Option<String>,
+    #[serde(deserialize_with = "text_as_written")]
+    code: Option<String>,
+    /// a new sandbox for this run, without the state the answer's earlier runs left
+    #[serde(deserialize_with = "yes")]
+    fresh: bool,
+}
+
 /// Runs the code a call gives in the sandbox, with a step in the reply for it; the files it writes
 /// are kept in the store and named on the reply (`files`). Answers what the model is given.
 pub(super) async fn run_code(at: Calling<'_>) -> Outcome {
@@ -165,16 +180,9 @@ pub(super) async fn run_code(at: Calling<'_>) -> Outcome {
         return Outcome::past_limit(told);
     }
     coding.runs += 1;
-    let args: Value = serde_json::from_str(if call.args.is_empty() {
-        "{}"
-    } else {
-        &call.args
-    })
-    .unwrap_or(Value::Null);
-    let code = args["code"].as_str().unwrap_or_default();
-    // a new sandbox for this run, without the state the answer's earlier runs left
-    let fresh = args["fresh"].as_bool().unwrap_or(false);
-    let language = match args["language"].as_str() {
+    let asked: RunArgs = at.args.read();
+    let (code, fresh) = (asked.code.unwrap_or_default(), asked.fresh);
+    let language = match asked.language.as_deref() {
         Some("bash" | "sh" | "shell") => Some(Language::Bash),
         Some("python" | "python3") | None => Some(Language::Python),
         Some("node" | "nodejs" | "javascript" | "js") => Some(Language::Node),
@@ -185,7 +193,7 @@ pub(super) async fn run_code(at: Calling<'_>) -> Outcome {
     };
     let mut step = RunStep {
         language: language.map_or("python", Language::as_str).to_owned(),
-        code: code.to_owned(),
+        code: code.clone(),
         state: State::Run,
         err: None,
         exit: None,
@@ -202,7 +210,7 @@ pub(super) async fn run_code(at: Calling<'_>) -> Outcome {
         Some(_) if code.trim().is_empty() => Err("There is no code to run.".to_owned()),
         Some(language) => match folder(app, reply, coding, loaded).await {
             Ok(folder) => {
-                let ran = app.sandbox.run_with(folder, language, code, fresh).await;
+                let ran = app.sandbox.run_with(folder, language, &code, fresh).await;
                 ran.map_err(|why| why.to_string())
             }
             Err(why) => Err(why),

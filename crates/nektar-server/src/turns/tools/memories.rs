@@ -8,9 +8,10 @@
 
 use std::sync::Arc;
 
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
-use super::documents::{args_of, text_arg};
+use super::args::{self, text, trimmed_text, yes};
 use super::family::{Family, Stopping, tools};
 use super::outcome::{Failure, Outcome, failed};
 use super::shared::{Calling, Given, Shared};
@@ -226,23 +227,102 @@ fn described(name: &str, description: &str, properties: Value, required: &[&str]
 
 /// Answers a call of one of the tools, with a step in the reply for it.
 async fn memory_call(tool: Tool, at: Calling<'_>, remembering: &mut Remembering) -> Outcome {
-    let (app, call, reply) = (at.app, at.call, at.reply);
-    let args = args_of(call);
-    let mut step = MemoryStep::new(match tool {
-        Tool::Read if id_of(&args["id"]).is_none() => MemoryDid::Find,
-        Tool::Read => MemoryDid::Read,
-        Tool::Forget => MemoryDid::Forget,
-        Tool::Save if args["id"].is_null() || args["id"] == "" => MemoryDid::Add,
-        Tool::Save => MemoryDid::Update,
-    });
-    let answer = match step.did {
-        MemoryDid::Read | MemoryDid::Find => read(app, &args, reply, remembering, &mut step).await,
-        _ => change(app, &args, reply, remembering, &mut step).await,
+    let (app, reply) = (at.app, at.reply);
+    let (mut step, answer) = match tool {
+        Tool::Save => {
+            let asked: SaveArgs = at.args.read();
+            let mut step = MemoryStep::new(match asked.id {
+                Which::LeftOut => MemoryDid::Add,
+                Which::Unreadable | Which::Memory(_) => MemoryDid::Update,
+            });
+            let changed = change(app, asked.id, Some(&asked), reply, remembering, &mut step).await;
+            (step, changed)
+        }
+        Tool::Forget => {
+            let ForgetArgs { id } = at.args.read();
+            let mut step = MemoryStep::new(MemoryDid::Forget);
+            let changed = change(app, id, None, reply, remembering, &mut step).await;
+            (step, changed)
+        }
+        Tool::Read => {
+            let asked: ReadArgs = at.args.read();
+            let mut step = MemoryStep::new(match asked.id {
+                Which::LeftOut | Which::Unreadable => MemoryDid::Find,
+                Which::Memory(_) => MemoryDid::Read,
+            });
+            let read = read(app, asked, reply, remembering, &mut step).await;
+            (step, read)
+        }
     };
     let answer = answer.map_or_else(|why| failed(&mut step, why), Outcome::from);
     reply.add_step(Step::Memory(step.clone()));
     reply.save().await;
     answer
+}
+
+/// What a call that saves a memory gives.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct SaveArgs {
+    /// the one to update
+    #[serde(deserialize_with = "which")]
+    id: Which,
+    #[serde(deserialize_with = "text")]
+    line: String,
+    /// none leaves those of the one it updates
+    #[serde(deserialize_with = "trimmed_text")]
+    details: Option<String>,
+    #[serde(deserialize_with = "yes")]
+    everywhere: bool,
+    /// saved though there is one like it
+    #[serde(deserialize_with = "yes")]
+    new: bool,
+}
+
+/// What a call that reads one, or searches them, gives.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ReadArgs {
+    #[serde(deserialize_with = "which")]
+    id: Which,
+    #[serde(deserialize_with = "text")]
+    query: String,
+}
+
+/// What a call that forgets one gives.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ForgetArgs {
+    #[serde(deserialize_with = "which")]
+    id: Which,
+}
+
+/// The memory a call names.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Which {
+    /// none, or an empty text
+    #[default]
+    LeftOut,
+    /// what can't be a memory's id
+    Unreadable,
+    Memory(i64),
+}
+
+impl Which {
+    fn known(self) -> Option<i64> {
+        match self {
+            Which::Memory(id) => Some(id),
+            Which::LeftOut | Which::Unreadable => None,
+        }
+    }
+}
+
+fn which<'de, D: Deserializer<'de>>(from: D) -> Result<Which, D::Error> {
+    args::with(from, |given| match id_of(given) {
+        Some(id) => Which::Memory(id),
+        None if given.is_null() || given == "" => Which::LeftOut,
+        None => Which::Unreadable,
+    })
 }
 
 /// The number of a memory as the model names it: `m12`, or 12.
@@ -282,9 +362,12 @@ fn path_of(places: &[MemoryPlace], project: Option<&str>) -> Option<String> {
     place.map(|(_, path)| path.clone())
 }
 
+/// Changes the memories: the one of that `id` as `asked`, or forgotten when nothing is asked of
+/// it, or a new one.
 async fn change(
     app: &Arc<App>,
-    args: &Value,
+    id: Which,
+    asked: Option<&SaveArgs>,
     reply: &Reply,
     remembering: &mut Remembering,
     step: &mut MemoryStep,
@@ -300,14 +383,14 @@ async fn change(
     let was = match step.did {
         MemoryDid::Add => None,
         _ => {
-            let id = id_of(&args["id"]).ok_or("give the memory's id, as m12.")?;
+            let id = id.known().ok_or("give the memory's id, as m12.")?;
             Some(find(&places, id)?.clone())
         }
     };
     step.memory = was.as_ref().map(|memory| memory.id);
-    let after = match step.did {
-        MemoryDid::Forget => None,
-        _ => Some(written(args, was.as_ref(), &places, limits)?),
+    let after = match asked {
+        None => None,
+        Some(asked) => Some(written(asked, was.as_ref(), &places, limits)?),
     };
     let shown = after.clone().or_else(|| was.as_ref().map(Memory::text));
     if let Some(shown) = shown {
@@ -327,7 +410,7 @@ async fn change(
             )
             .into());
         }
-        if args["new"] != true
+        if asked.is_some_and(|asked| !asked.new)
             && let Some(like) = places
                 .iter()
                 .flat_map(|place| &place.memories)
@@ -371,23 +454,20 @@ async fn change(
 
 /// The memory a call writes: over `was`, what it doesn't give stays as it is.
 fn written(
-    args: &Value,
+    asked: &SaveArgs,
     was: Option<&Memory>,
     places: &[MemoryPlace],
     limits: MemoryLimits,
 ) -> Result<MemoryText, String> {
-    let line = text_arg(args, "line")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let line = asked.line.split_whitespace().collect::<Vec<_>>().join(" ");
     let line = match was {
         Some(was) if line.is_empty() => was.line.clone(),
         _ if line.is_empty() => return Err("give the memory as line.".to_owned()),
         _ => line,
     };
-    let details = match (args.get("details").filter(|d| d.is_string()), was) {
+    let details = match (&asked.details, was) {
         (None, Some(was)) => was.details.clone(),
-        _ => text_arg(args, "details"),
+        (given, _) => given.clone().unwrap_or_default(),
     };
     let long = line.chars().count();
     if long > limits.line_chars && was.is_none_or(|was| was.line != line) {
@@ -406,7 +486,7 @@ fn written(
     }
     let here = places.first().and_then(|place| place.project.as_ref());
     let project_id = match was {
-        _ if args["everywhere"] == true => None,
+        _ if asked.everywhere => None,
         Some(was) => was.project_id.clone(),
         None => here.map(|(id, _)| id.clone()),
     };
@@ -481,13 +561,13 @@ fn alike(a: &str, b: &str) -> bool {
 
 async fn read(
     app: &Arc<App>,
-    args: &Value,
+    asked: ReadArgs,
     reply: &Reply,
     remembering: &mut Remembering,
     step: &mut MemoryStep,
 ) -> Result<String, Failure> {
     let limits = remembering.limits;
-    let query = text_arg(args, "query");
+    let query = asked.query;
     if step.did == MemoryDid::Find {
         step.query = Some(query.clone()).filter(|query| !query.is_empty());
     }
@@ -498,7 +578,7 @@ async fn read(
         )));
     }
     remembering.reads += 1;
-    if let Some(id) = id_of(&args["id"]) {
+    if let Some(id) = asked.id.known() {
         step.memory = Some(id);
         let places = seen(app, reply).await?;
         let memory = find(&places, id)?;

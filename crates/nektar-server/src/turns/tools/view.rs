@@ -11,13 +11,15 @@ use std::sync::Arc;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use image::{ImageFormat, ImageReader};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::RUN_TOOL;
+use super::args::{Args, text, text_if_any};
 use super::code::{self, Coding};
 use super::outcome::{Failure, Outcome, failed};
 use super::shared::{Calling, Shared};
-use super::{Call, RUN_TOOL};
 use crate::App;
 use crate::preview::{self, PREVIEW_SIDE};
 use crate::turns::reply::Reply;
@@ -136,29 +138,30 @@ pub(super) fn viewed_parts(why: &str, viewed: &[Viewed]) -> Vec<Value> {
 }
 
 /// What the model is told when it calls the tool and isn't offered it, as it can't see pictures.
-pub(super) fn cant_see(reply: &mut Reply, call: &Call) -> Outcome {
-    let mut step = asked(call);
+pub(super) fn cant_see(reply: &mut Reply, args: &Args) -> Outcome {
+    let mut step = asked(args);
     let at = reply.add_step(Step::View(step.clone()));
     let answer = failed(&mut step, CANT_SEE);
     reply.set_step(at, Step::View(step.clone()));
     answer
 }
 
+/// What a call of the view tool gives: a path in the sandbox, or the id of a picture a search found.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ViewArgs {
+    #[serde(deserialize_with = "text")]
+    path: String,
+    #[serde(deserialize_with = "text_if_any")]
+    picture: Option<String>,
+}
+
 /// The step of a call, as the model made it.
-fn asked(call: &Call) -> ViewStep {
-    let args: Value = serde_json::from_str(if call.args.is_empty() {
-        "{}"
-    } else {
-        &call.args
-    })
-    .unwrap_or(Value::Null);
-    let picture = args["picture"]
-        .as_str()
-        .map(str::trim)
-        .filter(|id| !id.is_empty());
+fn asked(args: &Args) -> ViewStep {
+    let ViewArgs { path, picture } = args.read();
     ViewStep {
-        path: args["path"].as_str().unwrap_or_default().trim().to_owned(),
-        picture: picture.map(str::to_owned),
+        path,
+        picture,
         title: None,
         state: State::Run,
         err: None,
@@ -175,7 +178,7 @@ fn asked(call: &Call) -> ViewStep {
 pub(super) async fn view_image(at: Calling<'_>, found: &[FoundPicture], most: usize) -> Outcome {
     let Calling {
         app,
-        call,
+        args,
         reply,
         shared:
             Shared {
@@ -187,7 +190,7 @@ pub(super) async fn view_image(at: Calling<'_>, found: &[FoundPicture], most: us
             },
         ..
     } = at;
-    let mut step = asked(call);
+    let mut step = asked(args);
     let at = reply.add_step(Step::View(step.clone()));
     let looked = match (&step.picture, coding) {
         (Some(id), _) => match found_picture(found, id) {

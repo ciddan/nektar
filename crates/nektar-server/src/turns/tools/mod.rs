@@ -9,6 +9,7 @@
 //! trains (training.rs); and the memories it keeps (memories.rs). [`Tools`] holds those an answer
 //! has. What more than one family uses is in shared.rs, and what a call comes to in outcome.rs.
 
+mod args;
 mod code;
 mod coding;
 mod documents;
@@ -41,6 +42,7 @@ use std::sync::Arc;
 use serde_json::Value;
 use tracing::Span;
 
+pub(super) use self::args::Args;
 pub use self::code::{Attached, Sandboxed};
 pub use self::coding::RUN_TOOL;
 pub(crate) use self::documents::{FIND_TOOL, READ_TOOL};
@@ -213,7 +215,7 @@ impl Tools {
     pub(super) async fn call(
         &mut self,
         app: &Arc<App>,
-        call: &Call,
+        ReadCall { call, args }: ReadCall<'_>,
         reply: &mut Reply,
         stop: &mut Stop,
     ) -> Result<Outcome, Stopped> {
@@ -221,6 +223,7 @@ impl Tools {
         let at = Calling {
             app,
             call,
+            args,
             reply,
             stop: stop.clone(),
             offered: Offered {
@@ -244,7 +247,7 @@ impl Tools {
     pub(super) async fn open(
         &self,
         app: &Arc<App>,
-        calls: &[(&Call, Span)],
+        calls: &[(ReadCall<'_>, Span)],
         reply: &mut Reply,
         stop: &mut Stop,
     ) -> (Vec<Opened>, Option<Stopped>) {
@@ -297,6 +300,13 @@ pub(super) struct Call {
     pub(super) id: String,
     pub(super) name: String,
     pub(super) args: String,
+}
+
+/// A call whose arguments could be read.
+#[derive(Clone, Copy)]
+pub(super) struct ReadCall<'a> {
+    pub(super) call: &'a Call,
+    pub(super) args: &'a Args,
 }
 
 #[cfg(test)]

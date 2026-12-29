@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
 use super::{find, training_line};
@@ -18,6 +19,7 @@ use crate::training::files::{TrainingFiles, prompt_number, run_folder, whats_the
 use crate::turns::reply::Reply;
 use crate::turns::request::Picture;
 use crate::turns::steps::{SamplesGot, Step, TrainingAction, TrainingStep};
+use crate::turns::tools::args::{self, text_if_any, whole_number};
 use crate::turns::tools::code::{self};
 use crate::turns::tools::family::no_tool;
 use crate::turns::tools::image::keep_pictures;
@@ -53,6 +55,31 @@ pub(super) fn tool() -> Value {
     })
 }
 
+/// What a call that gets the samples gives.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct SamplesArgs {
+    #[serde(deserialize_with = "text_if_any")]
+    name: Option<String>,
+    /// those of the latest step when left out
+    #[serde(deserialize_with = "steps")]
+    steps: Option<BTreeSet<u64>>,
+    /// the number of a prompt, from 1
+    #[serde(deserialize_with = "whole_number")]
+    prompt: Option<u64>,
+}
+
+/// The steps, as a list or as one number; empty for anything else.
+fn steps<'de, D: Deserializer<'de>>(from: D) -> Result<Option<BTreeSet<u64>>, D::Error> {
+    args::with(from, |given| match given {
+        Value::Null => None,
+        // as small models now and then write it
+        Value::Number(one) => Some(one.as_u64().into_iter().collect()),
+        Value::Array(all) => Some(all.iter().filter_map(Value::as_u64).collect()),
+        _ => Some(BTreeSet::new()),
+    })
+}
+
 /// Gets the samples a call names, with a step in the reply for it. Answers what the model is told.
 /// The pictures are in the reply, in the sandbox, there for a workflow to be handed, and, as many
 /// as Settings lets a model look at in one answer, shown to one that reads pictures.
@@ -61,9 +88,9 @@ pub(super) async fn training_samples(at: Calling<'_>) -> Outcome {
     let Some(coding) = &mut shared.coding else {
         return no_tool(&call.name);
     };
-    let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
-    let mut step = TrainingStep::new(TrainingAction::Samples, super::named(&args, "name"));
-    let answered = match get(app, &args, reply, &mut step).await {
+    let asked: SamplesArgs = at.args.read();
+    let mut step = TrainingStep::new(TrainingAction::Samples, asked.name.clone());
+    let answered = match get(app, &asked, reply, &mut step).await {
         Ok(got) => {
             let most = coding.sandboxed.limits.views;
             let mut answer = got.answer;
@@ -111,7 +138,7 @@ struct Got {
 
 async fn get(
     app: &Arc<App>,
-    args: &Value,
+    asked: &SamplesArgs,
     reply: &mut Reply,
     step: &mut TrainingStep,
 ) -> Result<Got, String> {
@@ -128,7 +155,7 @@ async fn get(
     let id = training.id.clone();
     let there = app.store.run(move |store| whats_there(store, &id)).await;
     let TrainingFiles { files, prompts } = there.map_err(|error| error.to_string())?;
-    let chosen = choose(&files, args, training)?;
+    let chosen = choose(&files, asked, training)?;
 
     let folder = |file: &TrainingFile| run_folder(&app.config.data_dir, &training.id, file.run);
     let mut made = Vec::with_capacity(chosen.len());
@@ -160,7 +187,7 @@ async fn get(
     let steps: BTreeSet<u32> = chosen.iter().map(|file| file.step).collect();
     step.samples = Some(SamplesGot {
         steps: steps.into_iter().collect(),
-        prompt: args["prompt"].as_u64().and_then(|n| u32::try_from(n).ok()),
+        prompt: asked.prompt.and_then(|n| u32::try_from(n).ok()),
         pictures: kept.hashes.clone(),
     });
     let lines = kept.lines.iter().zip(&labels);
@@ -182,7 +209,7 @@ async fn get(
 /// begun again, those of the last time it got to a step.
 fn choose<'a>(
     files: &'a [TrainingFile],
-    args: &Value,
+    asked: &SamplesArgs,
     training: &Training,
 ) -> Result<Vec<&'a TrainingFile>, String> {
     let samples: Vec<&TrainingFile> = files
@@ -195,17 +222,14 @@ fn choose<'a>(
             training_line(training)
         ));
     };
-    let steps: BTreeSet<u64> = match &args["steps"] {
-        Value::Null => [u64::from(latest.step)].into(),
-        // as small models now and then write it
-        Value::Number(one) => one.as_u64().into_iter().collect(),
-        Value::Array(all) => all.iter().filter_map(Value::as_u64).collect(),
-        _ => BTreeSet::new(),
+    let steps = match &asked.steps {
+        None => [u64::from(latest.step)].into(),
+        Some(steps) => steps.clone(),
     };
     if steps.is_empty() {
         return Err("steps is a list of whole numbers, as [250, 500].".to_owned());
     }
-    let prompt = args["prompt"].as_u64();
+    let prompt = asked.prompt;
     let mut chosen = Vec::new();
     for step in steps {
         let of_step = samples.iter().filter(|f| u64::from(f.step) == step);

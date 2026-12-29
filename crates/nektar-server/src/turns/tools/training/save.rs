@@ -3,14 +3,16 @@
 
 use std::sync::Arc;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{find, named};
+use super::find;
 use crate::App;
 use crate::store::{FileKind, TrainingFile};
 use crate::training::comfy::{Saving, lora_places, read, save};
 use crate::training::files::{Named, prompt_number};
 use crate::turns::steps::{LoraSaved, TrainingStep};
+use crate::turns::tools::args::{text_if_any, whole_number};
 
 pub const SAVE_TOOL: &str = "save_lora";
 
@@ -37,9 +39,27 @@ pub(super) fn tool() -> Value {
     })
 }
 
+/// What a call that saves a LoRA gives, besides the name of its training.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(super) struct SaveArgs {
+    /// the checkpoint
+    #[serde(deserialize_with = "whole_number")]
+    step: Option<u64>,
+    /// the name it is saved as
+    #[serde(rename = "as", deserialize_with = "text_if_any")]
+    named: Option<String>,
+    /// among ComfyUI's LoRAs
+    #[serde(deserialize_with = "text_if_any")]
+    folder: Option<String>,
+    /// the number of the sample it is shown by
+    #[serde(deserialize_with = "whole_number")]
+    preview: Option<u64>,
+}
+
 pub(super) async fn save_lora(
     app: &Arc<App>,
-    args: &Value,
+    asked: SaveArgs,
     step: &mut TrainingStep,
 ) -> Result<String, String> {
     let name = step.name.clone();
@@ -49,18 +69,20 @@ pub(super) async fn save_lora(
     let training = find(&all, &name)?;
     step.name = Some(training.name.clone());
     let (_, files) = read(app, &training.id).await?;
-    let lora = checkpoint(&files, args["step"].as_u64())?;
+    let lora = checkpoint(&files, asked.step)?;
 
-    let folder = named(args, "folder").map(|folder| folder.trim_matches('/').to_owned());
+    let folder = asked
+        .folder
+        .map(|folder| folder.trim_matches('/').to_owned());
     let known_folder = folder.is_some();
     let folder = match folder {
         Some(folder) => folder,
         None => lora_places(app).await.folder,
     };
-    let preview = args["preview"].as_u64().unwrap_or(1);
+    let preview = asked.preview.unwrap_or(1);
     let saved = LoraSaved {
         step: lora.step,
-        named: named(args, "as").unwrap_or_else(|| training.name.clone()),
+        named: asked.named.unwrap_or_else(|| training.name.clone()),
         folder,
         preview: u32::try_from(preview).unwrap_or(u32::MAX),
     };

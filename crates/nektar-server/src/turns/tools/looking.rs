@@ -82,7 +82,7 @@ impl Family for Looking {
 
     async fn call(&mut self, Tool::View: Tool, at: Calling<'_>) -> Result<Outcome, Stopped> {
         if !at.shared.sees {
-            return Ok(view::cant_see(at.reply, at.call));
+            return Ok(view::cant_see(at.reply, at.args));
         }
         // this answer's searches, then the chat's
         let mut found = found_in(&at.reply.message);
