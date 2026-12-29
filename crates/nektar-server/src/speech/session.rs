@@ -27,6 +27,7 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 use super::text::Cutter;
 use super::{Pace, Text, Voice, make};
 use crate::App;
+use crate::responses::SseLines;
 use crate::serve_settings::{KokoroSettings, SPEEDS, check_voice};
 
 /// How long a session's audio waits to be opened.
@@ -139,7 +140,7 @@ pub fn begin(
     });
     let feed = Feed {
         cutter: Cutter::new(),
-        events: Vec::new(),
+        events: SseLines::default(),
         thinking: false,
         text: Some(spoken.text),
         stop: spoken.stop,
@@ -182,8 +183,7 @@ fn session_span(voice: &Voice) -> tracing::Span {
 /// `<think>` in its content) or tool calls.
 pub struct Feed {
     cutter: Cutter,
-    /// an event not ended yet, without carriage returns
-    events: Vec<u8>,
+    events: SseLines,
     /// within the content's `<think>`
     thinking: bool,
     /// the session's text, until the reply ends
@@ -194,14 +194,8 @@ pub struct Feed {
 impl Feed {
     /// Reads `piece` of the reply's events, split anywhere.
     pub fn read(&mut self, piece: &[u8]) {
-        self.events.extend(piece.iter().filter(|&&b| b != b'\r'));
-        while let Some(end) = self.events.windows(2).position(|w| w == b"\n\n") {
-            let event: Vec<u8> = self.events.drain(..end + 2).collect();
-            for line in event.split(|&b| b == b'\n') {
-                if let Some(data) = line.strip_prefix(b"data:") {
-                    self.read_data(data.trim_ascii());
-                }
-            }
+        for data in self.events.feed(piece) {
+            self.read_data(&data);
         }
     }
 
@@ -283,7 +277,7 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let feed = Feed {
             cutter: Cutter::new(),
-            events: Vec::new(),
+            events: SseLines::default(),
             thinking: false,
             text: Some(text),
             stop: stop.clone(),
