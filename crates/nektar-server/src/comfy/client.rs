@@ -4,12 +4,15 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 
 use super::answers::{Ended, Failure, Outcome, Picture, Queue};
 use super::lora::LoraInfo;
+use super::wait::MISSES;
 use super::workflow::UPLOAD_FOLDER;
+use crate::http::{Answer, JsonBody, Lost, ok_body};
 use crate::telemetry::http::SendTraced;
 
 /// How long ComfyUI's `/object_info` is kept before it is asked again.
@@ -69,7 +72,8 @@ pub struct Made {
 }
 
 /// ComfyUI, as the server asks it: what it has, and the jobs it runs. Only these paths are asked:
-/// `/object_info`, `/prompt`, `/queue`, `/history/{id}`, `/view`, `/interrupt`, the websocket
+/// `/object_info`, `/prompt`, `/queue`, `/history/{id}`, `/view`, `/interrupt`, `/free` and
+/// `/system_stats` (room.rs), the websocket
 /// `/ws`, and LoraManager's `/api/lm/loras/list`, with what a LoRA is added by in
 /// lora_manager.rs; the address is the one in the settings, never the model's.
 pub struct Comfy {
@@ -200,16 +204,13 @@ impl Comfy {
         let address = reqwest::Url::parse_with_params(&url(base, LORA_LIST), params)
             .map_err(|e| e.to_string())?;
         let didnt = |why: String| format!("LoraManager didn't answer: {why}");
-        let response = self
+        let sent = self
             .client
             .get(address)
             .timeout(ASK_TIMEOUT)
             .send_traced()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|e| didnt(e.without_url().to_string()))?;
-        let bytes = response
-            .bytes()
+            .await;
+        let bytes = ok_body(sent)
             .await
             .map_err(|e| didnt(e.without_url().to_string()))?;
         serde_json::from_slice::<Value>(&bytes)
@@ -234,15 +235,11 @@ impl Comfy {
         if !extra.is_empty() {
             prompt["extra_data"] = Value::Object(extra);
         }
-        let response = self
-            .post(base, "/prompt", &prompt)
-            .await
-            .map_err(unreachable)?;
-        let ok = response.status().is_success();
-        let body: Value = serde_json::from_slice(&response.bytes().await.map_err(unreachable)?)
-            .unwrap_or(Value::Null);
+        let sent = self.post(base, "/prompt", &prompt).await;
+        let answer = Answer::of(sent).await.map_err(lost)?;
+        let body = answer.value();
         match body["prompt_id"].as_str() {
-            Some(id) if ok => Ok(id.to_owned()),
+            Some(id) if answer.is_ok() => Ok(id.to_owned()),
             _ => Err(refusal(&body)),
         }
     }
@@ -268,18 +265,16 @@ impl Comfy {
             .text("type", "input")
             .text("subfolder", UPLOAD_FOLDER)
             .text("overwrite", "true");
-        let response = self
+        let sent = self
             .client
             .post(url(base, "/upload/image"))
             .multipart(form)
             .timeout(ASK_TIMEOUT)
             .send_traced()
-            .await
-            .map_err(unreachable)?;
-        let ok = response.status().is_success();
-        let body: Value = serde_json::from_slice(&response.bytes().await.map_err(unreachable)?)
-            .unwrap_or(Value::Null);
-        match (ok, body["name"].as_str()) {
+            .await;
+        let answer = Answer::of(sent).await.map_err(lost)?;
+        let body = answer.value();
+        match (answer.is_ok(), body["name"].as_str()) {
             (true, Some(stored)) => {
                 let folder = body["subfolder"].as_str().unwrap_or(UPLOAD_FOLDER);
                 Ok(if folder.is_empty() {
@@ -322,7 +317,8 @@ impl Comfy {
         id: &str,
         graph: &Map<String, Value>,
     ) -> Result<Vec<Made>, String> {
-        let history = self.get(base, &format!("/history/{id}")).await?;
+        let path = format!("/history/{id}");
+        let history = json_of(&path, &self.fetch(&url(base, &path)).await?)?;
         let job = Ended::read(&history, id);
         if let Some(job) = &job
             && job.outcome == Some(Outcome::Error)
@@ -341,15 +337,7 @@ impl Comfy {
                 ],
             )
             .map_err(|e| e.to_string())?;
-            let response = self
-                .client
-                .get(view)
-                .timeout(ASK_TIMEOUT)
-                .send_traced()
-                .await
-                .and_then(reqwest::Response::error_for_status)
-                .map_err(unreachable)?;
-            let bytes = response.bytes().await.map_err(unreachable)?;
+            let bytes = self.fetch(view.as_str()).await?;
             made.push(Made {
                 filename: picture.filename.clone(),
                 bytes: bytes.to_vec(),
@@ -370,18 +358,47 @@ impl Comfy {
     /// each poll while ComfyUI still has it, for as long as a question to it may take. A stop
     /// can be lost: ComfyUI lists a job as running a moment before the job can be stopped, and
     /// a job taken off the queue may have started meanwhile. ComfyUI's own answers don't
-    /// matter: the job is let go either way.
+    /// matter: the job is let go either way. Where the job is, left unanswered, is asked again,
+    /// as while it is waited for: a stop that gave up at once would leave it the GPU.
     pub async fn cancel(&self, base: &str, id: &str) {
         let start = Instant::now();
+        let mut missed = 0;
         loop {
-            let (path, body) = match self.place(base, id).await {
-                Ok(Place::At(JobState::Running)) => ("/interrupt", json!({"prompt_id": id})),
-                Ok(Place::At(JobState::Queued { .. })) => ("/queue", json!({"delete": [id]})),
-                Ok(Place::At(JobState::Done) | Place::Between | Place::Unread) | Err(_) => return,
+            let stop = match self.place(base, id).await {
+                Ok(Place::At(JobState::Running)) => Some(("/interrupt", json!({"prompt_id": id}))),
+                Ok(Place::At(JobState::Queued { .. })) => Some(("/queue", json!({"delete": [id]}))),
+                Ok(Place::At(JobState::Done) | Place::Between | Place::Unread) => return,
+                Err(_) => None,
             };
-            let _ = self.post(base, path, &body).await;
-            if start.elapsed() > ASK_TIMEOUT {
+            if let Some((path, body)) = stop {
+                missed = 0;
+                let _ = self.post(base, path, &body).await;
+            } else {
+                missed += 1;
+            }
+            if missed >= MISSES || start.elapsed() > ASK_TIMEOUT {
                 return;
+            }
+            tokio::time::sleep(self.poll).await;
+        }
+    }
+
+    /// What an ended job left at `address`, asked for again while ComfyUI leaves that unanswered,
+    /// a few times at most: the job is done, and its picture is lost with the answer.
+    async fn fetch(&self, address: &str) -> Result<Bytes, String> {
+        let mut missed = 0;
+        loop {
+            let request = self.client.get(address).timeout(ASK_TIMEOUT);
+            match ok_body(request.send_traced().await).await {
+                Ok(bytes) => return Ok(bytes),
+                Err(error) => {
+                    missed += 1;
+                    let why = unreachable(error);
+                    if missed >= MISSES {
+                        return Err(why);
+                    }
+                    tracing::warn!("what a job made, to be asked for again: {why}");
+                }
             }
             tokio::time::sleep(self.poll).await;
         }
@@ -395,8 +412,7 @@ impl Comfy {
     ) -> Result<reqwest::Response, reqwest::Error> {
         self.client
             .post(url(base, path))
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(body.to_string())
+            .json_body(body)
             .timeout(ASK_TIMEOUT)
             .send_traced()
             .await
@@ -414,13 +430,14 @@ impl Comfy {
         } else {
             request.send().await
         };
-        let response = sent
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(unreachable)?;
-        let bytes = response.bytes().await.map_err(unreachable)?;
-        serde_json::from_slice(&bytes)
-            .map_err(|_| format!("ComfyUI's answer to {path} isn't JSON."))
+        let bytes = ok_body(sent).await.map_err(unreachable)?;
+        json_of(path, &bytes)
     }
+}
+
+/// ComfyUI's answer to `path`, which is `bytes`, as JSON.
+fn json_of(path: &str, bytes: &[u8]) -> Result<Value, String> {
+    serde_json::from_slice(bytes).map_err(|_| format!("ComfyUI's answer to {path} isn't JSON."))
 }
 
 /// The LoRAs a page of LoraManager's list has.
@@ -439,6 +456,10 @@ pub(super) fn url(base: &str, path: &str) -> String {
 
 fn unreachable(error: reqwest::Error) -> String {
     format!("ComfyUI didn't answer: {error}")
+}
+
+fn lost(answer: Lost) -> String {
+    unreachable(answer.into_error())
 }
 
 /// Why ComfyUI refused a job: its error, and each node's.

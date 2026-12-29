@@ -1,0 +1,126 @@
+## ComfyUI isn't there
+200 {"comfyui":false,"workflows":[]}
+
+## LoraManager isn't there
+502 {"error":{"message":"LoraManager didn't answer: error sending request"}}
+
+## Hugging Face isn't there
+502 {"error":{"message":"Couldn't reach Hugging Face: error sending request for url (URL/api/models/me/tiny)"}}
+
+## Kokoro's voices isn't there
+502 {"error":{"message":"Kokoro didn't answer: error sending request for url (URL/v1/audio/voices)"}}
+
+## Kokoro isn't there
+502 {"error":{"message":"Kokoro didn't answer: error sending request for url (URL/v1/audio/speech)"}}
+
+## llama.cpp isn't there
+200 {"router_error":"error sending request for url (URL/v1/models): client error (Connect): tcp connect error: Connection refused (os error 111)"}
+
+## RunPod isn't there
+200 {"balance":null,"template":null,"gpus":null,"problems":["RunPod can't be reached: error sending request for url (URL/v2/billing/balance): client error (Connect): tcp connect error: Connection refused (os error 111)","RunPod can't be reached: error sending request for url (URL/v2/catalog/gpus?include=AVAILABILITY&product=POD&cloud=SECURE&count=1&minCudaVersion=13.0): client error (Connect): tcp connect error: Connection refused (os error 111)","RunPod can't be reached: error sending request for url (URL/v2/pods): client error (Connect): tcp connect error: Connection refused (os error 111)"],"strays":[]}
+
+## ComfyUI hangs up
+200 {"comfyui":false,"workflows":[]}
+
+## LoraManager hangs up
+502 {"error":{"message":"LoraManager didn't answer: error sending request"}}
+
+## Hugging Face hangs up
+502 {"error":{"message":"Couldn't reach Hugging Face: error sending request for url (URL/api/models/me/tiny)"}}
+
+## Kokoro's voices hangs up
+502 {"error":{"message":"Kokoro didn't answer: error sending request for url (URL/v1/audio/voices)"}}
+
+## Kokoro hangs up
+502 {"error":{"message":"Kokoro didn't answer: error sending request for url (URL/v1/audio/speech)"}}
+
+## llama.cpp hangs up
+200 {"router_error":"error sending request for url (URL/v1/models): client error (SendRequest): connection closed before message completed"}
+
+## RunPod hangs up
+200 {"balance":null,"template":null,"gpus":null,"problems":["RunPod can't be reached: error sending request for url (URL/v2/billing/balance): client error (SendRequest): connection closed before message completed","RunPod can't be reached: error sending request for url (URL/v2/catalog/gpus?include=AVAILABILITY&product=POD&cloud=SECURE&count=1&minCudaVersion=13.0): client error (SendRequest): connection closed before message completed","RunPod can't be reached: error sending request for url (URL/v2/pods): client error (SendRequest): connection closed before message completed"],"strays":[]}
+
+## ComfyUI refuses
+200 {"comfyui":false,"workflows":[]}
+
+## LoraManager refuses
+502 {"error":{"message":"LoraManager didn't answer: HTTP status server error (500 Said)"}}
+
+## Hugging Face refuses
+502 {"error":{"message":"Hugging Face answered HTTP 500 Internal Server Error for me/tiny."}}
+
+## Kokoro's voices refuses
+502 {"error":{"message":"Kokoro didn't list its voices (500 Internal Server Error)."}}
+
+## Kokoro refuses
+502 {"error":{"message":"Kokoro refused the text (500 Internal Server Error): it is broken"}}
+
+## llama.cpp refuses
+200 {"router_error":"llama-server answered HTTP 500 Internal Server Error"}
+
+## RunPod refuses
+200 {"balance":null,"template":null,"gpus":null,"problems":["RunPod answered: it is broken"],"strays":[]}
+
+## ComfyUI refuses without a word
+200 {"comfyui":false,"workflows":[]}
+
+## LoraManager refuses without a word
+502 {"error":{"message":"LoraManager didn't answer: HTTP status client error (403 Said)"}}
+
+## Hugging Face refuses without a word
+404 {"error":{"message":"Hugging Face has no repository me/tiny that Nektar can read. A gated or private one needs HF_TOKEN set where Nektar starts."}}
+
+## Kokoro's voices refuses without a word
+502 {"error":{"message":"Kokoro didn't list its voices (403 Forbidden)."}}
+
+## Kokoro refuses without a word
+502 {"error":{"message":"Kokoro refused the text (403 Forbidden)."}}
+
+## llama.cpp refuses without a word
+200 {"router_error":"llama-server answered HTTP 403 Forbidden"}
+
+## RunPod refuses without a word
+200 {"balance":null,"template":null,"gpus":null,"problems":["The API key lacks a permission RunPod wants for this: billing:read.","The API key lacks a permission RunPod wants for this: catalog:read.","The API key lacks a permission RunPod wants for this: pods:read."],"strays":[]}
+
+## ComfyUI answers something else
+200 {"comfyui":false,"workflows":[]}
+
+## LoraManager answers something else
+502 {"error":{"message":"LoraManager didn't answer: its answer isn't a list of LoRAs"}}
+
+## Hugging Face answers something else
+502 {"error":{"message":"Hugging Face's answer wasn't JSON."}}
+
+## Kokoro's voices answers something else
+502 {"error":{"message":"Kokoro's voice list isn't JSON: expected value at line 1 column 1"}}
+
+## Kokoro answers something else
+200 <html>
+
+## llama.cpp answers something else
+200 {"router_error":"not JSON: expected value at line 1 column 1"}
+
+## RunPod answers something else
+200 {"balance":null,"template":null,"gpus":null,"problems":["RunPod's answer isn't what Nektar expects: expected value at line 1 column 1"],"strays":[]}
+
+## ComfyUI breaks off
+200 {"comfyui":false,"workflows":[]}
+
+## LoraManager breaks off
+502 {"error":{"message":"LoraManager didn't answer: error decoding response body"}}
+
+## Hugging Face breaks off
+502 {"error":{"message":"Couldn't read Hugging Face's answer: error decoding response body for url (URL/api/models/me/tiny)"}}
+
+## Kokoro's voices breaks off
+502 {"error":{"message":"Kokoro's voice list broke off: error decoding response body for url (URL/v1/audio/voices)"}}
+
+## Kokoro breaks off
+502 {"error":{"message":"Kokoro's audio broke off: error decoding response body for url (URL/v1/audio/speech)"}}
+
+## llama.cpp breaks off
+200 {"router_error":"error decoding response body for url (URL/v1/models): request or response body error: error reading a body from connection: end of file before message length reached"}
+
+## RunPod breaks off
+200 {"balance":null,"template":null,"gpus":null,"problems":["RunPod's answer broke off: error decoding response body for url (URL/v2/billing/balance): request or response body error: error reading a body from connection: end of file before message length reached","RunPod's answer broke off: error decoding response body for url (URL/v2/catalog/gpus?include=AVAILABILITY&product=POD&cloud=SECURE&count=1&minCudaVersion=13.0): request or response body error: error reading a body from connection: end of file before message length reached","RunPod's answer broke off: error decoding response body for url (URL/v2/pods): request or response body error: error reading a body from connection: end of file before message length reached"],"strays":[]}
+

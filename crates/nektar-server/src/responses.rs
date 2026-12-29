@@ -24,8 +24,8 @@ use futures_util::{Stream, StreamExt};
 use serde_json::{Map, Value, json};
 
 use crate::guards::session_auth;
+use crate::http::describe;
 use crate::json::{is_truthy, reply};
-use crate::upstream::describe;
 use crate::{App, random_hex};
 
 const MAX_BODY: usize = 32 << 20;

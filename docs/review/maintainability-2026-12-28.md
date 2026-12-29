@@ -941,6 +941,16 @@ after a poll that fails, five in a row at most, and stops the job on ComfyUI bef
 Still standing: `cancel` returns silently at its first unanswered request, `pictures()` isn't asked
 again, and the rest of the finding.
 
+**Partly done on `server-components`.** `src/http.rs` has an error in words, a JSON body, an answer
+read whole and one read up to a limit; ComfyUI, LoraManager, RunPod, AI Toolkit and the web search
+read their answers through it, and each keeps its own words for one that didn't come (held by
+`src/service_errors.txt` and `tests/server/service_errors.txt`). ComfyUI is spoken to from
+`src/comfy/` alone: what `gpu.rs` asked is in `src/comfy/room.rs`. `cancel` and an ended job's
+pictures are asked again, five times in a row at most. RunPod and the pods' AI Toolkit are asked
+through one client for as long as the server runs. Still standing: Hugging Face's list, Kokoro's two
+clients and the upstream's read their answers themselves, as each looks at the status or the stream
+in a way of its own; there is no one `get_json` with an error type, as the texts differ by service.
+
 ### E11. Running a child under a time and size limit is written per module
 
 Duplication and brittleness · medium · M, piecemeal · a sub-reviewer's reading unless marked

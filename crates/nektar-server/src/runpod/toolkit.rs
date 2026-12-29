@@ -12,12 +12,12 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::client::{Answer, Failed, JsonBody};
+use super::client::{Answer, Failed};
 use super::statuses::JobStatus;
+use crate::http::{Answer as Whole, JsonBody, describe};
 use crate::store::FileKind;
 use crate::telemetry::http::SendTraced;
 use crate::training::TRAINING_FOLDER;
-use crate::upstream::describe;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// For what takes a while to send: RunPod's proxy cuts a request off at 100 seconds.
@@ -154,17 +154,13 @@ pub fn refused(failed: &Failed) -> bool {
 }
 
 impl Toolkit {
-    pub fn new(address: String, password: String) -> Result<Self, String> {
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(TIMEOUT)
-            .build()
-            .map_err(|e| describe(&e))?;
-        Ok(Self {
+    /// `http` is [`super::client::client`]'s.
+    pub fn new(http: reqwest::Client, address: String, password: String) -> Self {
+        Self {
             http,
             address,
             password,
-        })
+        }
     }
 
     /// Whether it answers, first asked without the password.
@@ -172,11 +168,9 @@ impl Toolkit {
         let url = format!("{}/api/settings", self.address);
         // the proxy has pages of its own: AI Toolkit's settings are JSON
         let open = async |request: reqwest::RequestBuilder| {
-            let response = request.send_traced().await.ok()?;
-            let status = response.status();
-            let body = response.bytes().await.ok()?;
-            let settings = serde_json::from_slice::<Value>(&body).is_ok_and(|b| b.is_object());
-            Some((status, settings))
+            let sent = request.timeout(TIMEOUT).send_traced().await;
+            let answer = Whole::of(sent).await.ok()?;
+            Some((answer.status, answer.value().is_object()))
         };
         match open(self.http.get(&url)).await {
             Some((StatusCode::OK, true)) => Answers::Anyone,
@@ -328,6 +322,7 @@ impl Toolkit {
     fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
         self.http
             .request(method, format!("{}{path}", self.address))
+            .timeout(TIMEOUT)
             .header(header::ACCEPT, "application/json")
             .bearer_auth(&self.password)
     }
@@ -342,20 +337,20 @@ impl Toolkit {
     }
 
     async fn answer(&self, request: reqwest::RequestBuilder) -> Answer<Vec<u8>> {
-        let lost = |e| not_ready(&format!("AI Toolkit can't be reached: {}", describe(&e)));
-        let response = request.send_traced().await.map_err(lost)?;
-        let status = response.status();
-        let body = response.bytes().await.map_err(lost)?;
-        if status.is_success() {
-            return Ok(body.to_vec());
+        let sent = request.send_traced().await;
+        let answer = Whole::of(sent).await.map_err(|lost| {
+            let why = describe(&lost.into_error());
+            not_ready(&format!("AI Toolkit can't be reached: {why}"))
+        })?;
+        if answer.is_ok() {
+            return Ok(answer.body.to_vec());
         }
-        let said = serde_json::from_slice::<Value>(&body).ok();
-        let said = said.as_ref().and_then(|body| body["error"].as_str());
+        let status = answer.status.as_u16();
         Err(Failed {
-            status: Some(status),
-            why: match said {
-                Some(said) => format!("AI Toolkit answered {}: {said}", status.as_u16()),
-                None => format!("AI Toolkit answered {}.", status.as_u16()),
+            status: Some(answer.status),
+            why: match answer.value()["error"].as_str() {
+                Some(said) => format!("AI Toolkit answered {status}: {said}"),
+                None => format!("AI Toolkit answered {status}."),
             },
         })
     }

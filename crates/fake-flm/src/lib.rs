@@ -16,12 +16,14 @@
 //! The usage chunk counts 42 prompt tokens, unless [`FakeFlm::count_prompts`] has it count them
 //! as a tokenizer would ([`prompt_count`]).
 
+mod broken;
 mod hf;
 mod kokoro;
 mod llama;
 mod openai;
 mod runpod;
 
+pub use broken::{Broken, BrokenService};
 pub use hf::{FakeHf, HF_COMMIT};
 pub use kokoro::{AUDIO_PER_CHAR, FakeKokoro, KOKORO_VOICES};
 pub use llama::{

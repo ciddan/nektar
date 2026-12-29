@@ -6,6 +6,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::client::{Comfy, url};
+use crate::http::{JsonBody, ok_body};
 use crate::telemetry::http::SendTraced;
 
 const API: &str = "/api/lm/loras";
@@ -58,9 +59,7 @@ impl Comfy {
     ) -> Result<(), String> {
         what["file_path"] = json!(path);
         let request = self.client.post(url(base, &format!("{API}/save-metadata")));
-        let request = request
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(what.to_string());
+        let request = request.json_body(&what);
         self.lora_ask(request).await.map(drop)
     }
 
@@ -93,11 +92,8 @@ impl Comfy {
 
     async fn lora_ask(&self, request: reqwest::RequestBuilder) -> Result<Value, String> {
         let failed = |error: reqwest::Error| didnt(&error.without_url().to_string());
-        let response = request.timeout(TIMEOUT).send_traced().await;
-        let response = response
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(failed)?;
-        let bytes = response.bytes().await.map_err(failed)?;
+        let sent = request.timeout(TIMEOUT).send_traced().await;
+        let bytes = ok_body(sent).await.map_err(failed)?;
         let answer: Value =
             serde_json::from_slice(&bytes).map_err(|_| didnt("its answer isn't JSON"))?;
         if answer["success"] == false {

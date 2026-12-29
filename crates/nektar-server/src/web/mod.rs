@@ -52,6 +52,7 @@ use self::guard::{PublicResolver, check_literal_address, check_public_url};
 use self::page_text::PageText;
 
 pub use self::page_text::{Link, markdown_link};
+use crate::http::{describe, read_capped};
 use crate::store::SearchChoices;
 use crate::telemetry::http::SendTraced;
 
@@ -1067,7 +1068,9 @@ impl WebSearch {
             .await
             .map_err(WebError::failed)?;
         let status = response.status();
-        let body = read_at_most(response, RESULTS_MAX_BYTES).await?;
+        let body = read_capped(response, RESULTS_MAX_BYTES)
+            .await
+            .map_err(WebError::failed)?;
         let html = String::from_utf8_lossy(&body);
         let bot_check = status == StatusCode::ACCEPTED
             || html.contains("anomaly-modal")
@@ -1254,7 +1257,9 @@ impl WebSearch {
     /// what it answered, read whole.
     pub async fn json(&self, address: &str) -> Result<Value, WebError> {
         let response = self.fetch(address, "application/json", JSON_TIME).await?;
-        let body = read_at_most(response, JSON_MAX_BYTES + 1).await?;
+        let body = read_capped(response, JSON_MAX_BYTES + 1)
+            .await
+            .map_err(WebError::failed)?;
         if body.len() > JSON_MAX_BYTES {
             return Err(WebError::Failed("the service's answer was too long".into()));
         }
@@ -1518,20 +1523,8 @@ fn failed(error: &reqwest::Error, time: Duration) -> WebError {
     if error.is_timeout() {
         timed_out(time)
     } else {
-        WebError::Failed(why_not(error))
+        WebError::Failed(describe(error))
     }
-}
-
-/// Why a request failed, with its causes: reqwest's own error says little beyond "error sending
-/// request".
-fn why_not(error: &reqwest::Error) -> String {
-    let mut why = error.to_string();
-    let mut source = std::error::Error::source(error);
-    while let Some(inner) = source {
-        why = format!("{why}: {inner}");
-        source = inner.source();
-    }
-    why
 }
 
 /// DuckDuckGo's bot check, for the chat and the model: search is off for a while.
@@ -1560,20 +1553,6 @@ fn is_web_address(url: &str) -> bool {
     };
     !rest.starts_with(['/', '\\'])
         && Url::parse(url).is_ok_and(|url| url.host_str().is_some_and(|h| !h.is_empty()))
-}
-
-/// A reply's body, up to `max` bytes.
-async fn read_at_most(response: reqwest::Response, max: usize) -> Result<Vec<u8>, WebError> {
-    let mut body = Vec::new();
-    let mut stream = response.bytes_stream();
-    while let Some(piece) = stream.next().await {
-        body.extend_from_slice(&piece.map_err(WebError::failed)?);
-        if body.len() >= max {
-            body.truncate(max);
-            break;
-        }
-    }
-    Ok(body)
 }
 
 /// Text in the charset its Content-Type names, UTF-8 when it names none.

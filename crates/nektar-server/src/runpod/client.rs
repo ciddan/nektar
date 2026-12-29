@@ -13,9 +13,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::statuses::PodStatus;
+use crate::http::{Answer as Whole, JsonBody, Lost, describe};
 use crate::store::iso_time;
 use crate::telemetry::http::SendTraced;
-use crate::upstream::describe;
 
 /// How long an answer may take.
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -214,19 +214,24 @@ struct Prices {
     secure: Option<f64>,
 }
 
+/// The client RunPod and the pods' AI Toolkit are asked with, one for as long as the server
+/// runs: its connections outlast a look.
+pub fn client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        // a key, or a password, is for its own address alone
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| describe(&e))
+}
+
 impl RunPod {
-    pub fn new(base: &str, key: String) -> Result<Self, String> {
-        let http = reqwest::Client::builder()
-            // the key is for this address alone
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(TIMEOUT)
-            .build()
-            .map_err(|e| describe(&e))?;
-        Ok(Self {
+    /// `http` is [`client`]'s.
+    pub fn new(http: reqwest::Client, base: &str, key: String) -> Self {
+        Self {
             http,
             base: base.trim_end_matches('/').to_owned(),
             key,
-        })
+        }
     }
 
     pub async fn balance(&self) -> Answer<Balance> {
@@ -353,6 +358,7 @@ impl RunPod {
     fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
         self.http
             .request(method, format!("{}{path}", self.base))
+            .timeout(TIMEOUT)
             .header(header::ACCEPT, "application/json")
             .bearer_auth(&self.key)
     }
@@ -363,45 +369,31 @@ impl RunPod {
     }
 
     /// Sends a request to RunPod, and gives the body of its answer when it did what was asked.
-    async fn answer(&self, request: reqwest::RequestBuilder, scope: &str) -> Answer<Vec<u8>> {
-        let lost = |why: String| Failed { status: None, why };
-        let response = request
-            .send_traced()
-            .await
-            .map_err(|e| lost(format!("RunPod can't be reached: {}", describe(&e))))?;
-        let status = response.status();
-        let body = response
-            .bytes()
-            .await
-            .map_err(|e| lost(format!("RunPod's answer broke off: {}", describe(&e))))?;
-        if status.is_success() {
-            return Ok(body.to_vec());
+    async fn answer(&self, request: reqwest::RequestBuilder, scope: &str) -> Answer<Whole> {
+        let sent = request.send_traced().await;
+        let answer = Whole::of(sent).await.map_err(|lost| Failed {
+            status: None,
+            why: match lost {
+                Lost::Unanswered(e) => format!("RunPod can't be reached: {}", describe(&e)),
+                Lost::BrokeOff(e) => format!("RunPod's answer broke off: {}", describe(&e)),
+            },
+        })?;
+        if answer.is_ok() {
+            return Ok(answer);
         }
         Err(Failed {
-            status: Some(status),
-            why: refusal(status, &body, scope),
+            status: Some(answer.status),
+            why: refusal(answer.status, &answer.body, scope),
         })
     }
 }
 
 /// RunPod's answer, as `T`. One that can't be read says nothing of whether it was done.
-fn read<T: DeserializeOwned>(body: Vec<u8>) -> Answer<T> {
-    serde_json::from_slice(&body).map_err(|e| Failed {
+fn read<T: DeserializeOwned>(answer: Whole) -> Answer<T> {
+    answer.json().map_err(|e| Failed {
         status: None,
         why: format!("RunPod's answer isn't what Nektar expects: {e}"),
     })
-}
-
-/// A JSON body for `reqwest`, whose own feature for it isn't built in.
-pub(super) trait JsonBody {
-    fn json_body(self, body: &Value) -> Self;
-}
-
-impl JsonBody for reqwest::RequestBuilder {
-    fn json_body(self, body: &Value) -> Self {
-        self.header(header::CONTENT_TYPE, "application/json")
-            .body(body.to_string())
-    }
 }
 
 /// What an error answer says, for the user.
@@ -429,6 +421,33 @@ fn refusal(status: StatusCode, body: &[u8], scope: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn one_look_after_another_uses_the_same_connection() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (met, mut meets) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                met.send(()).unwrap();
+                tokio::spawn(async move {
+                    let mut asked = [0; 4096];
+                    while stream.read(&mut asked).await.is_ok_and(|n| n > 0) {
+                        let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"pods\":[]}";
+                        stream.write_all(answer).await.unwrap();
+                    }
+                });
+            }
+        });
+        let pods = crate::runpod::watch::Pods::default();
+        for _ in 0..3 {
+            let runpod = RunPod::new(pods.client().unwrap(), &url, "a key".to_owned());
+            assert!(runpod.pods().await.unwrap().is_empty());
+        }
+        assert!(meets.try_recv().is_ok());
+        assert!(meets.try_recv().is_err(), "it connected again");
+    }
 
     #[test]
     fn a_stock_runpod_names_anew_is_unknown() {

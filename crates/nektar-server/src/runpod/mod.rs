@@ -48,7 +48,7 @@ mod fetch;
 mod room;
 mod statuses;
 mod tell;
-mod toolkit;
+pub mod toolkit;
 mod train;
 pub mod watch;
 
@@ -123,7 +123,7 @@ pub async fn account(State(app): State<Arc<App>>) -> Response {
             || Ok(RunPodSettings::default()),
             serve_settings::read_runpod,
         )
-        .and_then(|settings| Ok((settings, RunPod::new(&app.config.runpod_url, key)?)));
+        .and_then(|settings| Ok((settings, app.pods.runpod(&app.config, key)?)));
     let account = match asked {
         Ok((settings, runpod)) => {
             let (mut account, strays) =
@@ -249,7 +249,7 @@ async fn may_change_key(app: &Arc<App>, key: Option<&str>) -> Result<(), String>
     let Some(key) = key.map(str::trim).filter(|key| !key.is_empty()) else {
         return Err("A pod is still rented, and ending it takes the key. End it first.".to_owned());
     };
-    let runpod = RunPod::new(&app.config.runpod_url, key.to_owned())?;
+    let runpod = app.pods.runpod(&app.config, key.to_owned())?;
     let pods = runpod.pods().await.map_err(|failed| failed.why)?;
     if pods.iter().any(|found| found.name == pod.name) {
         Ok(())

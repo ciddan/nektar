@@ -41,7 +41,7 @@ use super::toolkit::{Answers, Job, Toolkit};
 use super::train::{Look, Trainer};
 use crate::serve_settings::{RunPodLimits, RunPodSettings};
 use crate::store::{Approved, Error, FileKind, Files, POD_PREFIX, Pod, PodState, Rental, Training};
-use crate::{App, random_hex, serve_settings};
+use crate::{App, Config, random_hex, serve_settings};
 
 const MINUTE: i64 = 60_000;
 
@@ -107,6 +107,8 @@ pub struct Pods {
     wake: Notify,
     seen: Mutex<Seen>,
     kept: Mutex<kept::Kept>,
+    /// what RunPod and the pods are asked with, once it has been needed
+    client: Mutex<Option<reqwest::Client>>,
 }
 
 #[derive(Default, Clone)]
@@ -133,6 +135,23 @@ pub struct Seen {
 }
 
 impl Pods {
+    /// What RunPod and the pods' AI Toolkit are asked with: one for as long as the server runs,
+    /// so its connections outlast a look.
+    pub fn client(&self) -> Result<reqwest::Client, String> {
+        let mut kept = self.client.lock();
+        if let Some(client) = &*kept {
+            return Ok(client.clone());
+        }
+        let client = super::client::client()?;
+        *kept = Some(client.clone());
+        Ok(client)
+    }
+
+    /// RunPod, asked with `key`.
+    pub fn runpod(&self, config: &Config, key: String) -> Result<RunPod, String> {
+        Ok(RunPod::new(self.client()?, &config.runpod_url, key))
+    }
+
     /// Has the watcher look now.
     pub fn nudge(&self) {
         self.wake.notify_one();
@@ -297,7 +316,7 @@ pub fn runpod(app: &App) -> Result<RunPod, String> {
     let key = file
         .and_then(serve_settings::read_runpod_key)
         .ok_or_else(|| "There is no RunPod API key in Settings.".to_owned())?;
-    RunPod::new(&app.config.runpod_url, key)
+    app.pods.runpod(&app.config, key)
 }
 
 /// One step. False when there is nothing left to tend.
@@ -558,7 +577,11 @@ impl Step<'_> {
 
     fn toolkit(&self, pod: &Pod, id: &str) -> Result<Toolkit, String> {
         let address = super::toolkit_address(&self.app.config, id);
-        Toolkit::new(address, pod.password.clone())
+        Ok(Toolkit::new(
+            self.app.pods.client()?,
+            address,
+            pod.password.clone(),
+        ))
     }
 
     async fn starting(&self, pod: &Pod, id: &str, rental: &Rental, status: &PodStatus) -> Done {

@@ -10,7 +10,7 @@ use crate::sandbox::spoken;
 
 /// How many questions in a row ComfyUI may leave unanswered before the job is given up. One
 /// that timed out, or met a broken connection, says nothing of a job that takes minutes.
-const MISSES: u32 = 5;
+pub(super) const MISSES: u32 = 5;
 
 /// Said of a job given up while ComfyUI's answers didn't tell Nektar where it was: it may still
 /// be there, as only a job that was found can be stopped.
@@ -98,6 +98,10 @@ mod tests {
     struct Fake {
         /// whether each of the next questions about the job gets an answer, in turn
         answers: VecDeque<bool>,
+        /// how many questions it was asked about the job
+        asked: usize,
+        /// how many times yet its pictures aren't given
+        no_picture: usize,
         /// after those, the job has ended, with a picture
         done: bool,
         /// its queue, in place of the one with the job in it
@@ -112,6 +116,7 @@ mod tests {
 
     async fn history(State(fake): State<Shared>) -> Result<axum::Json<Value>, StatusCode> {
         let mut fake = fake.lock();
+        fake.asked += 1;
         let running = match fake.answers.pop_front() {
             Some(false) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
             Some(true) => true,
@@ -141,13 +146,22 @@ mod tests {
         axum::Json(json!({"queue_running": running, "queue_pending": []}))
     }
 
+    async fn view(State(fake): State<Shared>) -> Result<&'static str, StatusCode> {
+        let left = &mut fake.lock().no_picture;
+        if *left > 0 {
+            *left -= 1;
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        Ok("a fox")
+    }
+
     /// Starts the stand-in; answers it, a ComfyUI client that asks it often, and its address.
     async fn start(fake: Fake) -> (Shared, Comfy, String) {
         let fake = Arc::new(Mutex::new(fake));
         let app = axum::Router::new()
             .route("/history/{id}", get(history))
             .route("/queue", get(queue))
-            .route("/view", get(|| async { "a fox" }))
+            .route("/view", get(view))
             .route(
                 "/interrupt",
                 post(|State(fake): State<Shared>, body: String| async move {
@@ -217,6 +231,73 @@ mod tests {
             .unwrap_err();
         assert!(why.starts_with("ComfyUI didn't answer"), "{why}");
         assert_eq!(fake.lock().stopped, [json!({"prompt_id": "job-1"})]);
+    }
+
+    #[tokio::test]
+    async fn a_stop_comfyui_leaves_unanswered_at_first_is_said_again() {
+        let (fake, comfy, url) = start(Fake {
+            answers: unanswered(0).into(),
+            ..Fake::default()
+        })
+        .await;
+        comfy.cancel(&url, "job-1").await;
+        assert_eq!(fake.lock().stopped, [json!({"prompt_id": "job-1"})]);
+
+        // and is given up when it goes on: whoever asked for it waits
+        let (fake, comfy, url) = start(Fake {
+            answers: vec![false; 100].into(),
+            ..Fake::default()
+        })
+        .await;
+        comfy.cancel(&url, "job-1").await;
+        assert!(fake.lock().stopped.is_empty());
+        assert_eq!(fake.lock().asked, MISSES as usize);
+    }
+
+    #[tokio::test]
+    async fn a_stop_goes_on_as_long_as_comfyui_answers_now_and_then() {
+        // it keeps the job however often it is told, and leaves as many questions unanswered in
+        // a row as it may, twice
+        let (fake, comfy, url) = start(Fake {
+            answers: [unanswered(0), vec![true], unanswered(0)].concat().into(),
+            queue: Some(json!({"queue_running": [[1, "job-1"]], "queue_pending": []})),
+            ..Fake::default()
+        })
+        .await;
+        let told_twice = async {
+            while fake.lock().stopped.len() < 2 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        tokio::select! {
+            () = comfy.cancel(&url, "job-1") => panic!("it gave up"),
+            () = told_twice => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ended_job_s_picture_is_asked_for_again() {
+        let wait = async |fake: Fake| {
+            let (fake, comfy, url) = start(fake).await;
+            let limit = Duration::from_secs(5);
+            let made = comfy.wait(&url, "job-1", &Map::new(), limit, |_| {}).await;
+            (made.map(|made| made.len()), fake)
+        };
+        let ended = |no_picture| Fake {
+            done: true,
+            no_picture,
+            ..Fake::default()
+        };
+        let (made, _) = wait(ended(MISSES as usize - 1)).await;
+        assert_eq!(made, Ok(1));
+        // a few times at most
+        let (made, fake) = wait(ended(100)).await;
+        let why = made.unwrap_err();
+        assert!(
+            why.starts_with("ComfyUI didn't answer: HTTP status"),
+            "{why}"
+        );
+        assert_eq!(fake.lock().no_picture, 100 - MISSES as usize);
     }
 
     #[tokio::test]

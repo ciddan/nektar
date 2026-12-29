@@ -29,6 +29,7 @@ mod gguf;
 mod gpu;
 mod guards;
 mod hf;
+mod http;
 mod json;
 mod kokoro_serve;
 mod library;
@@ -65,6 +66,8 @@ mod sampling;
 mod sandbox;
 mod scratch;
 mod serve_settings;
+#[cfg(test)]
+mod service_errors;
 mod speech;
 mod store;
 mod store_images;
@@ -564,9 +567,9 @@ impl App {
         // waits for ComfyUI's work, if it has the GPU, and has it free its models for a load
         let span = tracing::info_span!("take back the GPU");
         let taken = async {
-            let share = self.gpu.share(&comfy).await;
+            let share = self.gpu.share(&self.comfy, &comfy).await;
             if self.runners.will_load(runner, model).await {
-                self.gpu.free_comfy(&comfy).await;
+                self.comfy.free(&comfy).await;
             }
             share
         };
@@ -576,7 +579,7 @@ impl App {
     /// Whether ComfyUI has the GPU now, so a reply from llama.cpp would wait for it.
     async fn comfy_has_gpu(&self, runner: runner::Runner) -> bool {
         match self.hands_over_to() {
-            Some(comfy) if runner == runner::Runner::Llama => self.gpu.comfy_busy(&comfy).await,
+            Some(comfy) if runner == runner::Runner::Llama => self.comfy.is_busy(&comfy).await,
             _ => false,
         }
     }

@@ -50,6 +50,8 @@ mod runpod_limits;
 mod save_lora;
 #[path = "server/searx_status.rs"]
 mod searx_status;
+#[path = "server/service_errors.rs"]
+mod service_errors;
 #[path = "server/settings_merge.rs"]
 mod settings_merge;
 #[path = "server/spent_tools.rs"]

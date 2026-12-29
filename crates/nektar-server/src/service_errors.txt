@@ -1,0 +1,270 @@
+## ComfyUI isn't there
+Err("ComfyUI didn't answer: error sending request for url (http://127.0.0.1:PORT/object_info)")
+
+## ComfyUI, sent a job, isn't there
+Err("ComfyUI didn't answer: error sending request for url (http://127.0.0.1:PORT/prompt)")
+
+## ComfyUI, sent a picture, isn't there
+Err("ComfyUI didn't answer: error sending request for url (http://127.0.0.1:PORT/upload/image)")
+
+## AI Toolkit isn't there
+Err(Failed { status: None, why: "AI Toolkit can't be reached: error sending request for url (http://127.0.0.1:PORT/api/jobs): client error (Connect): tcp connect error: Connection refused (os error 111)" })
+
+## AI Toolkit's file isn't there
+Err(Failed { status: None, why: "AI Toolkit can't be reached: error sending request for url (http://127.0.0.1:PORT/api/files//a): client error (Connect): tcp connect error: Connection refused (os error 111)" })
+
+## AI Toolkit, first asked, isn't there
+Ok(NotYet)
+
+## DuckDuckGo isn't there
+Err(Failed("error sending request for url (http://127.0.0.1:PORT/)"))
+
+## SearXNG isn't there
+Ok(false)
+
+## A page over http isn't there
+Err(Failed("error sending request for url (http://page.example:PORT/): client error (Connect): tcp connect error: Connection refused (os error 111)"))
+
+## A page over https isn't there
+Err(Failed("error sending request for url (https://page.example:PORT/): client error (Connect): tcp connect error: Connection refused (os error 111)"))
+
+## ComfyUI hangs up
+Err("ComfyUI didn't answer: error sending request for url (http://127.0.0.1:PORT/object_info)")
+
+## ComfyUI, sent a job, hangs up
+Err("ComfyUI didn't answer: error sending request for url (http://127.0.0.1:PORT/prompt)")
+
+## ComfyUI, sent a picture, hangs up
+Err("ComfyUI didn't answer: error sending request for url (http://127.0.0.1:PORT/upload/image)")
+
+## AI Toolkit hangs up
+Err(Failed { status: None, why: "AI Toolkit can't be reached: error sending request for url (http://127.0.0.1:PORT/api/jobs): client error (SendRequest): connection closed before message completed" })
+
+## AI Toolkit's file hangs up
+Err(Failed { status: None, why: "AI Toolkit can't be reached: error sending request for url (http://127.0.0.1:PORT/api/files//a): client error (SendRequest): connection closed before message completed" })
+
+## AI Toolkit, first asked, hangs up
+Ok(NotYet)
+
+## DuckDuckGo hangs up
+Err(Failed("error sending request for url (http://127.0.0.1:PORT/)"))
+
+## SearXNG hangs up
+Ok(false)
+
+## A page over http hangs up
+Err(Failed("error sending request for url (http://page.example:PORT/): client error (SendRequest): connection closed before message completed"))
+
+## A page over https hangs up
+Err(Failed("error sending request for url (https://page.example:PORT/): client error (Connect): tls handshake eof"))
+
+## ComfyUI refuses
+Err("ComfyUI didn't answer: HTTP status server error (500 Said) for url (http://127.0.0.1:PORT/object_info)")
+
+## ComfyUI, sent a job, refuses
+Err("ComfyUI refused the workflow.")
+
+## ComfyUI, sent a picture, refuses
+Err("ComfyUI didn't take the picture: ComfyUI refused the workflow.")
+
+## AI Toolkit refuses
+Err(Failed { status: Some(500), why: "AI Toolkit answered 500: it is broken" })
+
+## AI Toolkit's file refuses
+Err(Failed { status: Some(500), why: "AI Toolkit answered 500: it is broken" })
+
+## AI Toolkit, first asked, refuses
+Ok(NotYet)
+
+## DuckDuckGo refuses
+Ok(Object {"q": String("a fox"), "results": Array [], "answers": Array []})
+
+## SearXNG refuses
+Ok(false)
+
+## A page over http refuses
+Err(Failed("the server answered 500 Internal Server Error"))
+
+## A page over https refuses
+Err(Failed("error sending request for url (https://page.example:PORT/): client error (Connect): received corrupt message of type InvalidContentType"))
+
+## ComfyUI refuses without a word
+Err("ComfyUI didn't answer: HTTP status client error (403 Said) for url (http://127.0.0.1:PORT/object_info)")
+
+## ComfyUI, sent a job, refuses without a word
+Err("ComfyUI refused the workflow.")
+
+## ComfyUI, sent a picture, refuses without a word
+Err("ComfyUI didn't take the picture: ComfyUI refused the workflow.")
+
+## AI Toolkit refuses without a word
+Err(Failed { status: Some(403), why: "AI Toolkit answered 403." })
+
+## AI Toolkit's file refuses without a word
+Err(Failed { status: Some(403), why: "AI Toolkit answered 403." })
+
+## AI Toolkit, first asked, refuses without a word
+Ok(NotYet)
+
+## DuckDuckGo refuses without a word
+Ok(Object {"q": String("a fox"), "results": Array [], "answers": Array []})
+
+## SearXNG refuses without a word
+Ok(false)
+
+## A page over http refuses without a word
+Err(Failed("the server answered 403 Forbidden"))
+
+## A page over https refuses without a word
+Err(Failed("error sending request for url (https://page.example:PORT/): client error (Connect): received corrupt message of type InvalidContentType"))
+
+## ComfyUI is asked too often
+Err("ComfyUI didn't answer: HTTP status client error (429 Said) for url (http://127.0.0.1:PORT/object_info)")
+
+## ComfyUI, sent a job, is asked too often
+Err("ComfyUI refused the workflow.")
+
+## ComfyUI, sent a picture, is asked too often
+Err("ComfyUI didn't take the picture: ComfyUI refused the workflow.")
+
+## AI Toolkit is asked too often
+Err(Failed { status: Some(429), why: "AI Toolkit answered 429." })
+
+## AI Toolkit's file is asked too often
+Err(Failed { status: Some(429), why: "AI Toolkit answered 429." })
+
+## AI Toolkit, first asked, is asked too often
+Ok(NotYet)
+
+## DuckDuckGo is asked too often
+Ok(Object {"q": String("a fox"), "results": Array [], "answers": Array []})
+
+## SearXNG is asked too often
+Ok(false)
+
+## A page over http is asked too often
+Err(Failed("the server answered 429 Too Many Requests"))
+
+## A page over https is asked too often
+Err(Failed("error sending request for url (https://page.example:PORT/): client error (Connect): received corrupt message of type InvalidContentType"))
+
+## ComfyUI answers something else
+Err("ComfyUI's answer to /object_info isn't JSON.")
+
+## ComfyUI, sent a job, answers something else
+Err("ComfyUI refused the workflow.")
+
+## ComfyUI, sent a picture, answers something else
+Err("ComfyUI didn't take the picture: ComfyUI refused the workflow.")
+
+## AI Toolkit answers something else
+Err(Failed { status: None, why: "AI Toolkit's answer isn't what Nektar expects: expected value at line 1 column 1" })
+
+## AI Toolkit's file answers something else
+Ok([60, 104, 116, 109, 108, 62])
+
+## AI Toolkit, first asked, answers something else
+Ok(NotYet)
+
+## DuckDuckGo answers something else
+Ok(Object {"q": String("a fox"), "results": Array [], "answers": Array []})
+
+## SearXNG answers something else
+Ok(false)
+
+## A page over http answers something else
+Ok(Object {"url": String("http://page.example:PORT/"), "title": String(""), "kind": String("page"), "text": String(""), "truncated": Bool(false), "chars": Number(0), "whole": Bool(true), "links": Array [], "file": Null})
+
+## A page over https answers something else
+Err(Failed("error sending request for url (https://page.example:PORT/): client error (Connect): received corrupt message of type InvalidContentType"))
+
+## ComfyUI breaks off
+Err("ComfyUI didn't answer: error decoding response body for url (http://127.0.0.1:PORT/object_info)")
+
+## ComfyUI, sent a job, breaks off
+Err("ComfyUI didn't answer: error decoding response body for url (http://127.0.0.1:PORT/prompt)")
+
+## ComfyUI, sent a picture, breaks off
+Err("ComfyUI didn't answer: error decoding response body for url (http://127.0.0.1:PORT/upload/image)")
+
+## AI Toolkit breaks off
+Err(Failed { status: None, why: "AI Toolkit can't be reached: error decoding response body for url (http://127.0.0.1:PORT/api/jobs): request or response body error: error reading a body from connection: end of file before message length reached" })
+
+## AI Toolkit's file breaks off
+Err(Failed { status: None, why: "AI Toolkit can't be reached: error decoding response body for url (http://127.0.0.1:PORT/api/files//a): request or response body error: error reading a body from connection: end of file before message length reached" })
+
+## AI Toolkit, first asked, breaks off
+Ok(NotYet)
+
+## DuckDuckGo breaks off
+Err(Failed("error decoding response body"))
+
+## SearXNG breaks off
+Ok(false)
+
+## A page over http breaks off
+Err(Failed("error decoding response body: request or response body error: error reading a body from connection: end of file before message length reached"))
+
+## A page over https breaks off
+Err(Failed("error sending request for url (https://page.example:PORT/): client error (Connect): received corrupt message of type InvalidContentType"))
+
+## ComfyUI leads round in circles
+Err("ComfyUI didn't answer: error following redirect for url (http://127.0.0.1:PORT/)")
+
+## ComfyUI, sent a job, leads round in circles
+Err("ComfyUI didn't answer: error following redirect for url (http://127.0.0.1:PORT/)")
+
+## ComfyUI, sent a picture, leads round in circles
+Err("ComfyUI didn't answer: error following redirect for url (http://127.0.0.1:PORT/)")
+
+## AI Toolkit leads round in circles
+Err(Failed { status: Some(302), why: "AI Toolkit answered 302." })
+
+## AI Toolkit's file leads round in circles
+Err(Failed { status: Some(302), why: "AI Toolkit answered 302." })
+
+## AI Toolkit, first asked, leads round in circles
+Ok(NotYet)
+
+## DuckDuckGo leads round in circles
+Err(Failed("error following redirect for url (http://127.0.0.1:PORT/)"))
+
+## SearXNG leads round in circles
+Ok(false)
+
+## A page over http leads round in circles
+Err(Failed("error following redirect for url (http://page.example:PORT/): too many redirects"))
+
+## A page over https leads round in circles
+Err(Failed("error sending request for url (https://page.example:PORT/): client error (Connect): received corrupt message of type InvalidContentType"))
+
+## ComfyUI leads to this machine
+Err("ComfyUI didn't answer: error sending request for url (http://127.0.0.1:PORT/object_info)")
+
+## ComfyUI, sent a job, leads to this machine
+Err("ComfyUI didn't answer: error sending request for url (http://127.0.0.1:PORT/prompt)")
+
+## ComfyUI, sent a picture, leads to this machine
+Err("ComfyUI didn't answer: error sending request for url (http://127.0.0.1:PORT/upload/image)")
+
+## AI Toolkit leads to this machine
+Err(Failed { status: Some(302), why: "AI Toolkit answered 302." })
+
+## AI Toolkit's file leads to this machine
+Err(Failed { status: Some(302), why: "AI Toolkit answered 302." })
+
+## AI Toolkit, first asked, leads to this machine
+Ok(NotYet)
+
+## DuckDuckGo leads to this machine
+Err(Failed("error sending request for url (http://127.0.0.1:PORT/)"))
+
+## SearXNG leads to this machine
+Ok(false)
+
+## A page over http leads to this machine
+Err(Failed("error following redirect for url (http://page.example:PORT/): not a public address: 127.0.0.1"))
+
+## A page over https leads to this machine
+Err(Failed("error sending request for url (https://page.example:PORT/): client error (Connect): received corrupt message of type InvalidContentType"))
+

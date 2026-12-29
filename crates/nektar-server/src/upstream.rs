@@ -9,7 +9,6 @@
 //! An API elsewhere is an outside service: it gets the request's body and its own key, and
 //! nothing else of the caller's, neither their headers nor a key meant for this machine.
 
-use std::error::Error;
 use std::fmt::Display;
 use std::time::Duration;
 
@@ -20,6 +19,7 @@ use bytes::Bytes;
 use reqwest::Url;
 use serde_json::Value;
 
+use crate::http::describe;
 use crate::json;
 use crate::telemetry::http::SendTraced;
 
@@ -230,20 +230,6 @@ pub fn relay(status: StatusCode, upstream_headers: &HeaderMap, body: Body) -> Re
     }
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
-}
-
-/// An error and its causes, for a message: reqwest's own says only which request failed.
-pub fn describe(error: &dyn Error) -> String {
-    let mut message = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        let cause_text = cause.to_string();
-        if !message.contains(&cause_text) {
-            message += &format!(": {cause_text}");
-        }
-        source = cause.source();
-    }
-    message
 }
 
 #[cfg(test)]
