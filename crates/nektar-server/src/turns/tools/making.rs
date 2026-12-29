@@ -60,15 +60,6 @@ impl Family for Making {
         }
     }
 
-    /// A workflow is asked for though no skill carries one: the call says which skill isn't
-    /// loaded.
-    fn answers_unoffered(&self, tool: Tool, _shared: &Shared) -> bool {
-        match tool {
-            Tool::Make => true,
-            Tool::Loras => false,
-        }
-    }
-
     fn definition(&self, tool: Tool, _shared: &Shared) -> Value {
         match tool {
             Tool::Make => image_tool(self.images.background, self.images.limits.runs),

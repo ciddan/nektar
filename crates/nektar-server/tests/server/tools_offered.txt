@@ -422,11 +422,11 @@ answered though not offered:
 == ComfyUI, sees, a skill with a file
 system: system#1 system#2 system#3
 tools: use_skill#1 read_skill_file#1 comfy_nodes#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, a skill with a file
 system: system#1 system#2 system#3
 tools: use_skill#1 read_skill_file#1 comfy_nodes#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, sees, a skill with a workflow
 system: system#1 system#2 system#4
 tools: use_skill#2 read_skill_file#1 generate_image#1 find_loras#1 comfy_nodes#1
@@ -439,11 +439,11 @@ answered though not offered:
 == ComfyUI, sees, a skill for documents
 system: system#1 system#2 system#5 system#6
 tools: use_skill#3 propose_document#1 comfy_nodes#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, a skill for documents
 system: system#1 system#2 system#5 system#6
 tools: use_skill#3 propose_document#1 comfy_nodes#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, sees, a skill for documents only the user chooses
 system: system#7
 tools: 
@@ -455,29 +455,29 @@ answered though not offered:
 == ComfyUI, sees, a skill for documents the user chose
 system: system#8
 tools: propose_document#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, a skill for documents the user chose
 system: system#8
 tools: propose_document#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, web, sees
 system: system#9
 tools: search#1 open#1 show_map#1
-answered though not offered: generate_image
+answered though not offered: 
 rounds: 8
 == ComfyUI, web
 system: system#9
 tools: search#1 open#1 show_map#1
-answered though not offered: generate_image
+answered though not offered: 
 rounds: 8
 == ComfyUI, web, sees, a skill with a file
 system: system#9 system#1 system#2 system#3
 tools: search#1 open#1 show_map#1 use_skill#1 read_skill_file#1 comfy_nodes#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, web, a skill with a file
 system: system#9 system#1 system#2 system#3
 tools: search#1 open#1 show_map#1 use_skill#1 read_skill_file#1 comfy_nodes#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, web, sees, a skill with a workflow
 system: system#9 system#1 system#2 system#4
 tools: search#1 open#1 show_map#1 use_skill#2 read_skill_file#1 generate_image#1 find_loras#1 comfy_nodes#1
@@ -490,46 +490,46 @@ answered though not offered:
 == ComfyUI, web, sees, a skill for documents
 system: system#9 system#1 system#2 system#5 system#6
 tools: search#1 open#1 show_map#1 use_skill#3 propose_document#1 comfy_nodes#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, web, a skill for documents
 system: system#9 system#1 system#2 system#5 system#6
 tools: search#1 open#1 show_map#1 use_skill#3 propose_document#1 comfy_nodes#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, web, sees, a skill for documents only the user chooses
 system: system#9 system#7
 tools: search#1 open#1 show_map#1
-answered though not offered: propose_document generate_image
+answered though not offered: propose_document
 rounds: 9
 == ComfyUI, web, a skill for documents only the user chooses
 system: system#9 system#7
 tools: search#1 open#1 show_map#1
-answered though not offered: propose_document generate_image
+answered though not offered: propose_document
 == ComfyUI, web, sees, a skill for documents the user chose
 system: system#9 system#8
 tools: search#1 open#1 show_map#1 propose_document#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, web, a skill for documents the user chose
 system: system#9 system#8
 tools: search#1 open#1 show_map#1 propose_document#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, documents, memories, RunPod, sees
 system: system#10 system#11 system#12
 tools: find_documents#1 read_document#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 rounds: 9
 == ComfyUI, documents, memories, RunPod
 system: system#10 system#11 system#12
 tools: find_documents#1 read_document#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 rounds: 9
 == ComfyUI, documents, memories, RunPod, sees, a skill with a file
 system: system#1 system#2 system#3 system#10 system#11 system#12
 tools: use_skill#1 read_skill_file#1 find_documents#1 read_document#1 comfy_nodes#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, documents, memories, RunPod, a skill with a file
 system: system#1 system#2 system#3 system#10 system#11 system#12
 tools: use_skill#1 read_skill_file#1 find_documents#1 read_document#1 comfy_nodes#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, documents, memories, RunPod, sees, a skill with a workflow
 system: system#1 system#2 system#4 system#10 system#11 system#12
 tools: use_skill#2 read_skill_file#1 find_documents#1 read_document#3 generate_image#1 find_loras#1 comfy_nodes#1 save_memory#1 read_memory#1 forget_memory#1
@@ -542,46 +542,46 @@ answered though not offered:
 == ComfyUI, documents, memories, RunPod, sees, a skill for documents
 system: system#1 system#2 system#5 system#10 system#6 system#12
 tools: use_skill#3 find_documents#1 read_document#1 propose_document#1 comfy_nodes#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, documents, memories, RunPod, a skill for documents
 system: system#1 system#2 system#5 system#10 system#6 system#12
 tools: use_skill#3 find_documents#1 read_document#1 propose_document#1 comfy_nodes#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, documents, memories, RunPod, sees, a skill for documents only the user chooses
 system: system#10 system#7 system#12
 tools: find_documents#1 read_document#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: propose_document generate_image
+answered though not offered: propose_document
 rounds: 10
 == ComfyUI, documents, memories, RunPod, a skill for documents only the user chooses
 system: system#10 system#7 system#12
 tools: find_documents#1 read_document#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: propose_document generate_image
+answered though not offered: propose_document
 == ComfyUI, documents, memories, RunPod, sees, a skill for documents the user chose
 system: system#10 system#8 system#12
 tools: find_documents#1 read_document#1 propose_document#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, documents, memories, RunPod, a skill for documents the user chose
 system: system#10 system#8 system#12
 tools: find_documents#1 read_document#1 propose_document#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, documents, memories, RunPod, web, sees
 system: system#9 system#10 system#11 system#12
 tools: search#1 open#1 show_map#1 find_documents#1 read_document#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 rounds: 11
 == ComfyUI, documents, memories, RunPod, web
 system: system#9 system#10 system#11 system#12
 tools: search#1 open#1 show_map#1 find_documents#1 read_document#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 rounds: 11
 == ComfyUI, documents, memories, RunPod, web, sees, a skill with a file
 system: system#9 system#1 system#2 system#3 system#10 system#11 system#12
 tools: search#1 open#1 show_map#1 use_skill#1 read_skill_file#1 find_documents#1 read_document#1 comfy_nodes#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, documents, memories, RunPod, web, a skill with a file
 system: system#9 system#1 system#2 system#3 system#10 system#11 system#12
 tools: search#1 open#1 show_map#1 use_skill#1 read_skill_file#1 find_documents#1 read_document#1 comfy_nodes#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, documents, memories, RunPod, web, sees, a skill with a workflow
 system: system#9 system#1 system#2 system#4 system#10 system#11 system#12
 tools: search#1 open#1 show_map#1 use_skill#2 read_skill_file#1 find_documents#1 read_document#3 generate_image#1 find_loras#1 comfy_nodes#1 save_memory#1 read_memory#1 forget_memory#1
@@ -594,46 +594,46 @@ answered though not offered:
 == ComfyUI, documents, memories, RunPod, web, sees, a skill for documents
 system: system#9 system#1 system#2 system#5 system#10 system#6 system#12
 tools: search#1 open#1 show_map#1 use_skill#3 find_documents#1 read_document#1 propose_document#1 comfy_nodes#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, documents, memories, RunPod, web, a skill for documents
 system: system#9 system#1 system#2 system#5 system#10 system#6 system#12
 tools: search#1 open#1 show_map#1 use_skill#3 find_documents#1 read_document#1 propose_document#1 comfy_nodes#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, documents, memories, RunPod, web, sees, a skill for documents only the user chooses
 system: system#9 system#10 system#7 system#12
 tools: search#1 open#1 show_map#1 find_documents#1 read_document#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: propose_document generate_image
+answered though not offered: propose_document
 rounds: 12
 == ComfyUI, documents, memories, RunPod, web, a skill for documents only the user chooses
 system: system#9 system#10 system#7 system#12
 tools: search#1 open#1 show_map#1 find_documents#1 read_document#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: propose_document generate_image
+answered though not offered: propose_document
 == ComfyUI, documents, memories, RunPod, web, sees, a skill for documents the user chose
 system: system#9 system#10 system#8 system#12
 tools: search#1 open#1 show_map#1 find_documents#1 read_document#1 propose_document#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, documents, memories, RunPod, web, a skill for documents the user chose
 system: system#9 system#10 system#8 system#12
 tools: search#1 open#1 show_map#1 find_documents#1 read_document#1 propose_document#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, code, sees
 system: system#13
 tools: comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#1 view_image#1
-answered though not offered: generate_image
+answered though not offered: 
 rounds: 23
 == ComfyUI, code
 system: system#13
 tools: comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#1
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 rounds: 21
 == ComfyUI, code, sees, a skill with a file
 system: system#1 system#2 system#3 system#13
 tools: use_skill#1 read_skill_file#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#1 view_image#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, code, a skill with a file
 system: system#1 system#2 system#3 system#13
 tools: use_skill#1 read_skill_file#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#1
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 == ComfyUI, code, sees, a skill with a workflow
 system: system#1 system#2 system#4 system#13
 tools: use_skill#2 read_skill_file#1 generate_image#1 find_loras#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#1 view_image#1
@@ -646,46 +646,46 @@ answered though not offered: view_image
 == ComfyUI, code, sees, a skill for documents
 system: system#1 system#2 system#5 system#6 system#13
 tools: use_skill#3 propose_document#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#1 view_image#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, code, a skill for documents
 system: system#1 system#2 system#5 system#6 system#13
 tools: use_skill#3 propose_document#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#1
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 == ComfyUI, code, sees, a skill for documents only the user chooses
 system: system#7 system#13
 tools: comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#1 view_image#1
-answered though not offered: propose_document generate_image
+answered though not offered: propose_document
 rounds: 24
 == ComfyUI, code, a skill for documents only the user chooses
 system: system#7 system#13
 tools: comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#1
-answered though not offered: propose_document generate_image view_image
+answered though not offered: propose_document view_image
 == ComfyUI, code, sees, a skill for documents the user chose
 system: system#8 system#13
 tools: propose_document#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#1 view_image#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, code, a skill for documents the user chose
 system: system#8 system#13
 tools: propose_document#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#1
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 == ComfyUI, code, web, sees
 system: system#9 system#13
 tools: search#1 open#2 show_map#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 view_image#1
-answered though not offered: generate_image
+answered though not offered: 
 rounds: 25
 == ComfyUI, code, web
 system: system#9 system#13
 tools: search#1 open#2 show_map#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 rounds: 23
 == ComfyUI, code, web, sees, a skill with a file
 system: system#9 system#1 system#2 system#3 system#13
 tools: search#1 open#2 show_map#2 use_skill#1 read_skill_file#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 view_image#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, code, web, a skill with a file
 system: system#9 system#1 system#2 system#3 system#13
 tools: search#1 open#2 show_map#2 use_skill#1 read_skill_file#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 == ComfyUI, code, web, sees, a skill with a workflow
 system: system#9 system#1 system#2 system#4 system#13
 tools: search#1 open#2 show_map#2 use_skill#2 read_skill_file#1 generate_image#1 find_loras#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 view_image#1
@@ -698,46 +698,46 @@ answered though not offered: view_image
 == ComfyUI, code, web, sees, a skill for documents
 system: system#9 system#1 system#2 system#5 system#6 system#13
 tools: search#1 open#2 show_map#2 use_skill#3 propose_document#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 view_image#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, code, web, a skill for documents
 system: system#9 system#1 system#2 system#5 system#6 system#13
 tools: search#1 open#2 show_map#2 use_skill#3 propose_document#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 == ComfyUI, code, web, sees, a skill for documents only the user chooses
 system: system#9 system#7 system#13
 tools: search#1 open#2 show_map#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 view_image#1
-answered though not offered: propose_document generate_image
+answered though not offered: propose_document
 rounds: 26
 == ComfyUI, code, web, a skill for documents only the user chooses
 system: system#9 system#7 system#13
 tools: search#1 open#2 show_map#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2
-answered though not offered: propose_document generate_image view_image
+answered though not offered: propose_document view_image
 == ComfyUI, code, web, sees, a skill for documents the user chose
 system: system#9 system#8 system#13
 tools: search#1 open#2 show_map#2 propose_document#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 view_image#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, code, web, a skill for documents the user chose
 system: system#9 system#8 system#13
 tools: search#1 open#2 show_map#2 propose_document#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 == ComfyUI, code, documents, memories, RunPod, sees
 system: system#10 system#11 system#13 system#12
 tools: find_documents#1 read_document#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#1 view_image#1 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 rounds: 30
 == ComfyUI, code, documents, memories, RunPod
 system: system#10 system#11 system#13 system#12
 tools: find_documents#1 read_document#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#1 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 rounds: 28
 == ComfyUI, code, documents, memories, RunPod, sees, a skill with a file
 system: system#1 system#2 system#3 system#10 system#11 system#13 system#12
 tools: use_skill#1 read_skill_file#1 find_documents#1 read_document#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#1 view_image#1 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, code, documents, memories, RunPod, a skill with a file
 system: system#1 system#2 system#3 system#10 system#11 system#13 system#12
 tools: use_skill#1 read_skill_file#1 find_documents#1 read_document#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#1 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 == ComfyUI, code, documents, memories, RunPod, sees, a skill with a workflow
 system: system#1 system#2 system#4 system#10 system#11 system#13 system#12
 tools: use_skill#2 read_skill_file#1 find_documents#1 read_document#4 generate_image#1 find_loras#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#1 view_image#1 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
@@ -750,46 +750,46 @@ answered though not offered: view_image
 == ComfyUI, code, documents, memories, RunPod, sees, a skill for documents
 system: system#1 system#2 system#5 system#10 system#6 system#13 system#12
 tools: use_skill#3 find_documents#1 read_document#2 propose_document#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#1 view_image#1 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, code, documents, memories, RunPod, a skill for documents
 system: system#1 system#2 system#5 system#10 system#6 system#13 system#12
 tools: use_skill#3 find_documents#1 read_document#2 propose_document#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#1 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 == ComfyUI, code, documents, memories, RunPod, sees, a skill for documents only the user chooses
 system: system#10 system#7 system#13 system#12
 tools: find_documents#1 read_document#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#1 view_image#1 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: propose_document generate_image
+answered though not offered: propose_document
 rounds: 31
 == ComfyUI, code, documents, memories, RunPod, a skill for documents only the user chooses
 system: system#10 system#7 system#13 system#12
 tools: find_documents#1 read_document#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#1 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: propose_document generate_image view_image
+answered though not offered: propose_document view_image
 == ComfyUI, code, documents, memories, RunPod, sees, a skill for documents the user chose
 system: system#10 system#8 system#13 system#12
 tools: find_documents#1 read_document#2 propose_document#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#1 view_image#1 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, code, documents, memories, RunPod, a skill for documents the user chose
 system: system#10 system#8 system#13 system#12
 tools: find_documents#1 read_document#2 propose_document#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#1 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 == ComfyUI, code, documents, memories, RunPod, web, sees
 system: system#9 system#10 system#11 system#13 system#12
 tools: search#1 open#2 show_map#2 find_documents#1 read_document#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 view_image#1 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 rounds: 32
 == ComfyUI, code, documents, memories, RunPod, web
 system: system#9 system#10 system#11 system#13 system#12
 tools: search#1 open#2 show_map#2 find_documents#1 read_document#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 rounds: 30
 == ComfyUI, code, documents, memories, RunPod, web, sees, a skill with a file
 system: system#9 system#1 system#2 system#3 system#10 system#11 system#13 system#12
 tools: search#1 open#2 show_map#2 use_skill#1 read_skill_file#1 find_documents#1 read_document#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 view_image#1 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, code, documents, memories, RunPod, web, a skill with a file
 system: system#9 system#1 system#2 system#3 system#10 system#11 system#13 system#12
 tools: search#1 open#2 show_map#2 use_skill#1 read_skill_file#1 find_documents#1 read_document#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 == ComfyUI, code, documents, memories, RunPod, web, sees, a skill with a workflow
 system: system#9 system#1 system#2 system#4 system#10 system#11 system#13 system#12
 tools: search#1 open#2 show_map#2 use_skill#2 read_skill_file#1 find_documents#1 read_document#4 generate_image#1 find_loras#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 view_image#1 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
@@ -802,28 +802,28 @@ answered though not offered: view_image
 == ComfyUI, code, documents, memories, RunPod, web, sees, a skill for documents
 system: system#9 system#1 system#2 system#5 system#10 system#6 system#13 system#12
 tools: search#1 open#2 show_map#2 use_skill#3 find_documents#1 read_document#2 propose_document#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 view_image#1 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, code, documents, memories, RunPod, web, a skill for documents
 system: system#9 system#1 system#2 system#5 system#10 system#6 system#13 system#12
 tools: search#1 open#2 show_map#2 use_skill#3 find_documents#1 read_document#2 propose_document#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 == ComfyUI, code, documents, memories, RunPod, web, sees, a skill for documents only the user chooses
 system: system#9 system#10 system#7 system#13 system#12
 tools: search#1 open#2 show_map#2 find_documents#1 read_document#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 view_image#1 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: propose_document generate_image
+answered though not offered: propose_document
 rounds: 33
 == ComfyUI, code, documents, memories, RunPod, web, a skill for documents only the user chooses
 system: system#9 system#10 system#7 system#13 system#12
 tools: search#1 open#2 show_map#2 find_documents#1 read_document#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: propose_document generate_image view_image
+answered though not offered: propose_document view_image
 == ComfyUI, code, documents, memories, RunPod, web, sees, a skill for documents the user chose
 system: system#9 system#10 system#8 system#13 system#12
 tools: search#1 open#2 show_map#2 find_documents#1 read_document#2 propose_document#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 view_image#1 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 == ComfyUI, code, documents, memories, RunPod, web, a skill for documents the user chose
 system: system#9 system#10 system#8 system#13 system#12
 tools: search#1 open#2 show_map#2 find_documents#1 read_document#2 propose_document#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 == SearXNG, web, sees
 system: system#14
 tools: search#2 open#1 show_map#1 view_image#2
@@ -1035,21 +1035,21 @@ answered though not offered: view_image save_lora
 == SearXNG, ComfyUI, web, sees
 system: system#14
 tools: search#2 open#1 show_map#1 view_image#2
-answered though not offered: generate_image
+answered though not offered: 
 rounds: 10
 == SearXNG, ComfyUI, web
 system: system#14
 tools: search#2 open#1 show_map#1
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 rounds: 8
 == SearXNG, ComfyUI, web, sees, a skill with a file
 system: system#14 system#1 system#2 system#3
 tools: search#2 open#1 show_map#1 use_skill#1 read_skill_file#1 comfy_nodes#1 view_image#2
-answered though not offered: generate_image
+answered though not offered: 
 == SearXNG, ComfyUI, web, a skill with a file
 system: system#14 system#1 system#2 system#3
 tools: search#2 open#1 show_map#1 use_skill#1 read_skill_file#1 comfy_nodes#1
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 == SearXNG, ComfyUI, web, sees, a skill with a workflow
 system: system#14 system#1 system#2 system#4
 tools: search#2 open#1 show_map#1 use_skill#2 read_skill_file#1 generate_image#1 find_loras#1 comfy_nodes#1 view_image#2
@@ -1062,46 +1062,46 @@ answered though not offered: view_image
 == SearXNG, ComfyUI, web, sees, a skill for documents
 system: system#14 system#1 system#2 system#5 system#6
 tools: search#2 open#1 show_map#1 use_skill#3 propose_document#1 comfy_nodes#1 view_image#2
-answered though not offered: generate_image
+answered though not offered: 
 == SearXNG, ComfyUI, web, a skill for documents
 system: system#14 system#1 system#2 system#5 system#6
 tools: search#2 open#1 show_map#1 use_skill#3 propose_document#1 comfy_nodes#1
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 == SearXNG, ComfyUI, web, sees, a skill for documents only the user chooses
 system: system#14 system#7
 tools: search#2 open#1 show_map#1 view_image#2
-answered though not offered: propose_document generate_image
+answered though not offered: propose_document
 rounds: 11
 == SearXNG, ComfyUI, web, a skill for documents only the user chooses
 system: system#14 system#7
 tools: search#2 open#1 show_map#1
-answered though not offered: propose_document generate_image view_image
+answered though not offered: propose_document view_image
 == SearXNG, ComfyUI, web, sees, a skill for documents the user chose
 system: system#14 system#8
 tools: search#2 open#1 show_map#1 propose_document#1 view_image#2
-answered though not offered: generate_image
+answered though not offered: 
 == SearXNG, ComfyUI, web, a skill for documents the user chose
 system: system#14 system#8
 tools: search#2 open#1 show_map#1 propose_document#1
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 == SearXNG, ComfyUI, documents, memories, RunPod, web, sees
 system: system#14 system#10 system#11 system#12
 tools: search#2 open#1 show_map#1 find_documents#1 read_document#1 view_image#2 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 rounds: 13
 == SearXNG, ComfyUI, documents, memories, RunPod, web
 system: system#14 system#10 system#11 system#12
 tools: search#2 open#1 show_map#1 find_documents#1 read_document#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 rounds: 11
 == SearXNG, ComfyUI, documents, memories, RunPod, web, sees, a skill with a file
 system: system#14 system#1 system#2 system#3 system#10 system#11 system#12
 tools: search#2 open#1 show_map#1 use_skill#1 read_skill_file#1 find_documents#1 read_document#1 comfy_nodes#1 view_image#2 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 == SearXNG, ComfyUI, documents, memories, RunPod, web, a skill with a file
 system: system#14 system#1 system#2 system#3 system#10 system#11 system#12
 tools: search#2 open#1 show_map#1 use_skill#1 read_skill_file#1 find_documents#1 read_document#1 comfy_nodes#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 == SearXNG, ComfyUI, documents, memories, RunPod, web, sees, a skill with a workflow
 system: system#14 system#1 system#2 system#4 system#10 system#11 system#12
 tools: search#2 open#1 show_map#1 use_skill#2 read_skill_file#1 find_documents#1 read_document#3 generate_image#1 find_loras#1 comfy_nodes#1 view_image#2 save_memory#1 read_memory#1 forget_memory#1
@@ -1114,46 +1114,46 @@ answered though not offered: view_image
 == SearXNG, ComfyUI, documents, memories, RunPod, web, sees, a skill for documents
 system: system#14 system#1 system#2 system#5 system#10 system#6 system#12
 tools: search#2 open#1 show_map#1 use_skill#3 find_documents#1 read_document#1 propose_document#1 comfy_nodes#1 view_image#2 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 == SearXNG, ComfyUI, documents, memories, RunPod, web, a skill for documents
 system: system#14 system#1 system#2 system#5 system#10 system#6 system#12
 tools: search#2 open#1 show_map#1 use_skill#3 find_documents#1 read_document#1 propose_document#1 comfy_nodes#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 == SearXNG, ComfyUI, documents, memories, RunPod, web, sees, a skill for documents only the user chooses
 system: system#14 system#10 system#7 system#12
 tools: search#2 open#1 show_map#1 find_documents#1 read_document#1 view_image#2 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: propose_document generate_image
+answered though not offered: propose_document
 rounds: 14
 == SearXNG, ComfyUI, documents, memories, RunPod, web, a skill for documents only the user chooses
 system: system#14 system#10 system#7 system#12
 tools: search#2 open#1 show_map#1 find_documents#1 read_document#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: propose_document generate_image view_image
+answered though not offered: propose_document view_image
 == SearXNG, ComfyUI, documents, memories, RunPod, web, sees, a skill for documents the user chose
 system: system#14 system#10 system#8 system#12
 tools: search#2 open#1 show_map#1 find_documents#1 read_document#1 propose_document#1 view_image#2 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 == SearXNG, ComfyUI, documents, memories, RunPod, web, a skill for documents the user chose
 system: system#14 system#10 system#8 system#12
 tools: search#2 open#1 show_map#1 find_documents#1 read_document#1 propose_document#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 == SearXNG, ComfyUI, code, web, sees
 system: system#14 system#13
 tools: search#2 open#2 show_map#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 view_image#3
-answered though not offered: generate_image
+answered though not offered: 
 rounds: 25
 == SearXNG, ComfyUI, code, web
 system: system#14 system#13
 tools: search#2 open#2 show_map#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 rounds: 23
 == SearXNG, ComfyUI, code, web, sees, a skill with a file
 system: system#14 system#1 system#2 system#3 system#13
 tools: search#2 open#2 show_map#2 use_skill#1 read_skill_file#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 view_image#3
-answered though not offered: generate_image
+answered though not offered: 
 == SearXNG, ComfyUI, code, web, a skill with a file
 system: system#14 system#1 system#2 system#3 system#13
 tools: search#2 open#2 show_map#2 use_skill#1 read_skill_file#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 == SearXNG, ComfyUI, code, web, sees, a skill with a workflow
 system: system#14 system#1 system#2 system#4 system#13
 tools: search#2 open#2 show_map#2 use_skill#2 read_skill_file#1 generate_image#1 find_loras#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 view_image#3
@@ -1166,46 +1166,46 @@ answered though not offered: view_image
 == SearXNG, ComfyUI, code, web, sees, a skill for documents
 system: system#14 system#1 system#2 system#5 system#6 system#13
 tools: search#2 open#2 show_map#2 use_skill#3 propose_document#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 view_image#3
-answered though not offered: generate_image
+answered though not offered: 
 == SearXNG, ComfyUI, code, web, a skill for documents
 system: system#14 system#1 system#2 system#5 system#6 system#13
 tools: search#2 open#2 show_map#2 use_skill#3 propose_document#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 == SearXNG, ComfyUI, code, web, sees, a skill for documents only the user chooses
 system: system#14 system#7 system#13
 tools: search#2 open#2 show_map#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 view_image#3
-answered though not offered: propose_document generate_image
+answered though not offered: propose_document
 rounds: 26
 == SearXNG, ComfyUI, code, web, a skill for documents only the user chooses
 system: system#14 system#7 system#13
 tools: search#2 open#2 show_map#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2
-answered though not offered: propose_document generate_image view_image
+answered though not offered: propose_document view_image
 == SearXNG, ComfyUI, code, web, sees, a skill for documents the user chose
 system: system#14 system#8 system#13
 tools: search#2 open#2 show_map#2 propose_document#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 view_image#3
-answered though not offered: generate_image
+answered though not offered: 
 == SearXNG, ComfyUI, code, web, a skill for documents the user chose
 system: system#14 system#8 system#13
 tools: search#2 open#2 show_map#2 propose_document#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 == SearXNG, ComfyUI, code, documents, memories, RunPod, web, sees
 system: system#14 system#10 system#11 system#13 system#12
 tools: search#2 open#2 show_map#2 find_documents#1 read_document#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 view_image#3 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 rounds: 32
 == SearXNG, ComfyUI, code, documents, memories, RunPod, web
 system: system#14 system#10 system#11 system#13 system#12
 tools: search#2 open#2 show_map#2 find_documents#1 read_document#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 rounds: 30
 == SearXNG, ComfyUI, code, documents, memories, RunPod, web, sees, a skill with a file
 system: system#14 system#1 system#2 system#3 system#10 system#11 system#13 system#12
 tools: search#2 open#2 show_map#2 use_skill#1 read_skill_file#1 find_documents#1 read_document#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 view_image#3 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 == SearXNG, ComfyUI, code, documents, memories, RunPod, web, a skill with a file
 system: system#14 system#1 system#2 system#3 system#10 system#11 system#13 system#12
 tools: search#2 open#2 show_map#2 use_skill#1 read_skill_file#1 find_documents#1 read_document#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 == SearXNG, ComfyUI, code, documents, memories, RunPod, web, sees, a skill with a workflow
 system: system#14 system#1 system#2 system#4 system#10 system#11 system#13 system#12
 tools: search#2 open#2 show_map#2 use_skill#2 read_skill_file#1 find_documents#1 read_document#4 generate_image#1 find_loras#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 view_image#3 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
@@ -1218,28 +1218,28 @@ answered though not offered: view_image
 == SearXNG, ComfyUI, code, documents, memories, RunPod, web, sees, a skill for documents
 system: system#14 system#1 system#2 system#5 system#10 system#6 system#13 system#12
 tools: search#2 open#2 show_map#2 use_skill#3 find_documents#1 read_document#2 propose_document#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 view_image#3 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 == SearXNG, ComfyUI, code, documents, memories, RunPod, web, a skill for documents
 system: system#14 system#1 system#2 system#5 system#10 system#6 system#13 system#12
 tools: search#2 open#2 show_map#2 use_skill#3 find_documents#1 read_document#2 propose_document#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 == SearXNG, ComfyUI, code, documents, memories, RunPod, web, sees, a skill for documents only the user chooses
 system: system#14 system#10 system#7 system#13 system#12
 tools: search#2 open#2 show_map#2 find_documents#1 read_document#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 view_image#3 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: propose_document generate_image
+answered though not offered: propose_document
 rounds: 33
 == SearXNG, ComfyUI, code, documents, memories, RunPod, web, a skill for documents only the user chooses
 system: system#14 system#10 system#7 system#13 system#12
 tools: search#2 open#2 show_map#2 find_documents#1 read_document#2 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: propose_document generate_image view_image
+answered though not offered: propose_document view_image
 == SearXNG, ComfyUI, code, documents, memories, RunPod, web, sees, a skill for documents the user chose
 system: system#14 system#10 system#8 system#13 system#12
 tools: search#2 open#2 show_map#2 find_documents#1 read_document#2 propose_document#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 view_image#3 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image
+answered though not offered: 
 == SearXNG, ComfyUI, code, documents, memories, RunPod, web, a skill for documents the user chose
 system: system#14 system#10 system#8 system#13 system#12
 tools: search#2 open#2 show_map#2 find_documents#1 read_document#2 propose_document#1 comfy_nodes#1 run#1 clone_repo#1 install_packages#1 download_file#2 train_loras#1 training_status#1 stop_training#1 training_samples#1 save_lora#1 save_memory#1 read_memory#1 forget_memory#1
-answered though not offered: generate_image view_image
+answered though not offered: view_image
 -- system#1
 You have skills: instructions for particular kinds of tasks. When the request fits one of them, call use_skill with its name before you answer, and follow its instructions. Use a skill only when it fits; for anything else, answer as usual.
 -- system#2
