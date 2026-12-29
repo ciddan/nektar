@@ -5,9 +5,8 @@
   // reply.
   import type { Msg } from './convs.svelte'
   import DeletedFiles from './DeletedFiles.svelte'
-  import Icon from './Icon.svelte'
-  import { goToStep } from './reveal'
   import { storedPreview } from './stored-image'
+  import ThreadNote from './ThreadNote.svelte'
 
   let {
     note,
@@ -37,21 +36,15 @@
     return new Date(started).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   })
   const why = $derived(note.state === 'err' && step?.kind === 'image' ? step.err : undefined)
-
-  function goTo() {
-    if (note.about && note.step !== undefined) void goToStep(note.about, note.step)
-  }
 </script>
 
-<div class="note is-{note.state}" id="msg-{note.id}" role="note">
-  <p class="note__line">
-    <Icon name={note.state === 'ok' ? 'image' : 'x'} size="sm" />
-    <span>{said}{when ? ` · asked for at ${when}` : ''}</span>
-    {#if asked}
-      <button class="note__go" onclick={goTo}><Icon name="up" size="xs" />Go to it</button>
-    {/if}
-  </p>
-  {#if why}<p class="note__why">{why}</p>{/if}
+<ThreadNote
+  {note}
+  {asked}
+  icon={note.state === 'ok' ? 'image' : 'x'}
+  said="{said}{when ? ` · asked for at ${when}` : ''}"
+  {why}
+>
   {#if images.length}
     <div class="note__pictures">
       {#each images as hash, k (k)}
@@ -64,48 +57,9 @@
   {#if note.deleted?.length}
     <DeletedFiles deleted={note.deleted} small />
   {/if}
-</div>
+</ThreadNote>
 
 <style>
-  .note {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 2px 0 2px 12px;
-    border-left: 2px solid var(--accent);
-    font-size: 13px;
-    color: var(--ink-muted);
-  }
-  .note.is-err {
-    border-left-color: var(--del);
-  }
-  .note.is-stopped {
-    border-left-color: var(--line);
-  }
-  .note__line {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin: 0;
-  }
-  .note__go {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    padding: 0;
-    border: none;
-    background: none;
-    color: var(--accent-text);
-    font: inherit;
-    cursor: pointer;
-  }
-  .note__go:hover {
-    text-decoration: underline;
-  }
-  .note__why {
-    margin: 0;
-    color: var(--del);
-  }
   .note__pictures {
     display: flex;
     flex-wrap: wrap;

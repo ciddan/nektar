@@ -3,6 +3,7 @@
   // stands. While it waits, the user approves it, edits it first, or rejects it; nothing changes
   // until they approve it. ProposalCards.svelte lists them and does what the buttons ask.
   import { type DocumentFile, type ProposalView } from '../doc-store.svelte'
+  import ApprovalCard from '../ApprovalCard.svelte'
   import Icon from '../Icon.svelte'
   import { changes, shortText } from '../json-doc'
 
@@ -66,15 +67,29 @@
   } as const
 </script>
 
-<article class="proposal is-{view.state}" aria-label="Proposal: {view.document_type} {view.topic}">
-  <div class="proposal__head">
-    <Icon name="layers" size="sm" />
-    <span>
+{#snippet decide()}
+  <button class="sbtn sbtn--primary" disabled={busy} onclick={onapprove}>
+    <Icon name="check" size="sm" />Approve
+  </button>
+  <button class="sbtn" disabled={busy} onclick={onedit}>Edit, then approve</button>
+  <button class="sbtn" disabled={busy} onclick={onreject}>Reject</button>
+{/snippet}
+
+<ApprovalCard
+  kind="proposal"
+  label="Proposal: {view.document_type} {view.topic}"
+  icon="layers"
+  waiting={pending}
+  stands={STATES[view.state]}
+  actions={pending && decide}
+  {problem}
+>
+  {#snippet head()}
+    <span class="what">
       {isNew ? 'New' : 'Change to'}
       {view.document_type} <b>{view.topic}</b>
     </span>
-    <span class="badge" class:badge--plain={!pending}>{STATES[view.state]}</span>
-  </div>
+  {/snippet}
   {#if view.why}<p class="proposal__why">{view.why}</p>{/if}
 
   {#if list.length}
@@ -117,57 +132,25 @@
     </p>
   {/if}
 
-  {#if pending}
-    <div class="row proposal__actions">
-      <button class="sbtn sbtn--primary" disabled={busy} onclick={onapprove}>
-        <Icon name="check" size="sm" />Approve
-      </button>
-      <button class="sbtn" disabled={busy} onclick={onedit}>Edit, then approve</button>
-      <button class="sbtn" disabled={busy} onclick={onreject}>Reject</button>
-    </div>
-  {:else if view.state === 'approved'}
+  {#if view.state === 'approved'}
     <p class="sub">
       Saved as version {view.version}{view.edited ? ', as you edited it' : ''}.
     </p>
   {:else if view.state === 'rejected'}
     <p class="sub">The document stays as it was.</p>
-  {:else}
+  {:else if !pending}
     <p class="sub">A later proposal of the same document in this chat took its place.</p>
   {/if}
-  {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
-</article>
+</ApprovalCard>
 
 <style>
-  .proposal {
-    display: grid;
-    gap: 6px;
-    padding: 10px 12px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--surface);
-    font-size: 13px;
-  }
-  .proposal.is-pending {
-    border-color: var(--accent);
-  }
-  .proposal__head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-  }
-  .proposal__head span:first-of-type {
-    min-width: 0;
+  /* a long topic is cut short, for the badge */
+  .what {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .proposal__head .badge {
-    margin-left: auto;
-    flex: none;
-  }
   .proposal__why {
-    margin: 0;
     color: var(--ink-soft);
   }
   .proposal__changes {
@@ -191,19 +174,10 @@
     color: var(--ink-soft);
   }
   .proposal__files {
-    margin: 0;
     display: flex;
     align-items: center;
     gap: 6px;
     color: var(--ink-muted);
-  }
-  .proposal p.sub,
-  .proposal p.notice,
-  .proposal p.problem {
-    margin: 0;
-  }
-  .proposal__actions {
-    gap: 6px;
   }
   .linklike {
     justify-self: start;

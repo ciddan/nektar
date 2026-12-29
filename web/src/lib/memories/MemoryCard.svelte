@@ -1,6 +1,7 @@
 <script lang="ts">
   // Something the model asked to remember, change or forget, which waits for the user: they save it,
   // edit it first, or discard it, and nothing is saved until they do. MemoryCards.svelte lists them.
+  import ApprovalCard from '../ApprovalCard.svelte'
   import Icon from '../Icon.svelte'
   import { approveChange, discardChange, placeName, reason } from '../memories.svelte'
   import type { MemoryChange } from '../server-types'
@@ -43,12 +44,32 @@
   }
 </script>
 
-<article class="memory" class:is-pending={pending} aria-label="{ASKS[change.action]}: {text?.line ?? ''}">
-  <div class="memory__head">
-    <Icon name="mem" size="sm" />
-    <span>{ASKS[change.action]}</span>
-    <span class="badge" class:badge--plain={!pending}>{stands}</span>
-  </div>
+{#snippet decide()}
+  <button
+    class="sbtn sbtn--primary"
+    disabled={busy}
+    onclick={() => settle(() => approveChange(change.id))}
+    ><Icon name="check" size="sm" />{change.action === 'forget' ? 'Forget it' : 'Save'}</button
+  >
+  {#if change.after}
+    <button class="sbtn" disabled={busy} onclick={() => (editing = true)}>Edit</button>
+  {/if}
+  <button class="sbtn" disabled={busy} onclick={() => settle(() => discardChange(change.id))}
+    >Discard</button
+  >
+{/snippet}
+
+<ApprovalCard
+  kind="memory"
+  label="{ASKS[change.action]}: {text?.line ?? ''}"
+  icon="mem"
+  caption
+  waiting={pending}
+  {stands}
+  actions={pending && !(editing && change.after) && decide}
+  {problem}
+>
+  {#snippet head()}<span>{ASKS[change.action]}</span>{/snippet}
   {#if editing && change.after}
     <MemoryEditor
       memory={change.after}
@@ -72,53 +93,10 @@
         {placeName(text.project_id)}
       </p>
     {/if}
-    {#if pending}
-      <div class="row memory__actions">
-        <button
-          class="sbtn sbtn--primary"
-          disabled={busy}
-          onclick={() => settle(() => approveChange(change.id))}
-          ><Icon name="check" size="sm" />{change.action === 'forget' ? 'Forget it' : 'Save'}</button
-        >
-        {#if change.after}
-          <button class="sbtn" disabled={busy} onclick={() => (editing = true)}>Edit</button>
-        {/if}
-        <button class="sbtn" disabled={busy} onclick={() => settle(() => discardChange(change.id))}
-          >Discard</button
-        >
-      </div>
-    {/if}
   {/if}
-  {#if problem}<p class="memory__problem" role="alert">{problem}</p>{/if}
-</article>
+</ApprovalCard>
 
 <style>
-  .memory {
-    display: grid;
-    gap: 6px;
-    padding: 10px 12px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--surface);
-    font-size: 13px;
-  }
-  .memory.is-pending {
-    border-color: var(--accent);
-  }
-  .memory__head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    color: var(--ink-muted);
-  }
-  .memory__head .badge {
-    margin-left: auto;
-    flex: none;
-  }
-  .memory p {
-    margin: 0;
-    overflow-wrap: anywhere;
-  }
   .memory__line {
     color: var(--ink);
     font-size: 14px;
@@ -136,11 +114,5 @@
   .was {
     color: var(--del);
     text-decoration: line-through;
-  }
-  .memory__actions {
-    gap: 6px;
-  }
-  .memory__problem {
-    color: var(--warn-text);
   }
 </style>

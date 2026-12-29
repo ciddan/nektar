@@ -1644,6 +1644,12 @@ approving and refusing do while busy or after a failure already differs by kind 
 **Change.** An `ApprovalCard.svelte` (head, state badge, a body snippet, an actions snippet, the
 problem) and a `ThreadNote.svelte`.
 
+**Fixed on `shared-components`.** What waits for the user is drawn by `lib/ApprovalCard.svelte`:
+the frame, the head with where it stands, the row of buttons and why the last one didn't work. A note
+under a reply is drawn by `lib/ThreadNote.svelte`, with its line, its link up and its reasons. The
+proposal's, memory's and training's cards and the two notes keep what is their own: their words, what
+there is to see, and the calls they make, which are still made in the components (U5).
+
 ### U9. The three serve cards are drifted copies, and On/Off is done three ways
 
 Duplication · medium · S–M, piecemeal · confirmed
