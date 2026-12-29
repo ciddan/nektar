@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { strToU8, zipSync } from 'fflate'
 import { FAKE_RUNPOD_KEY, FAKE_RUNPOD_TEMPLATE } from './backend'
 import { expect, test } from './fixtures'
+import { holdClock, learns } from './page-clock'
 
 test('RunPod is set up in Settings, and says what the account has', async ({
   page,
@@ -124,6 +125,7 @@ test('a rented pod is shown with what it costs, and ended', async ({
     expect(response.status).toBe(200)
   }
   await post('/runpod/settings', { template: FAKE_RUNPOD_TEMPLATE, key: FAKE_RUNPOD_KEY })
+  await holdClock(page)
   await page.goto(app + '#settings/runpod')
   const card = page.locator('#runpod')
   await expect(card.locator('.status')).toHaveText('Ready · $42.18 left')
@@ -148,57 +150,57 @@ test('a rented pod is shown with what it costs, and ended', async ({
   await rental.getByRole('button', { name: 'Cancel' }).click()
   await rental.getByRole('button', { name: 'End', exact: true }).click()
   await rental.getByRole('button', { name: 'End the pod' }).click()
+  await learns(page, rental, 'The last pod cost about')
   await expect(rental).toHaveText('The last pod cost about $0.00. You ended it.')
 })
 
-test('trainings are shown in their turn, and one can be stopped', async ({
-  page,
-  appWithRunPod: app,
-}) => {
-  test.setTimeout(70_000)
-  const post = async (path: string, body: string | Uint8Array<ArrayBuffer>, type: string) => {
-    const headers = { 'X-Nektar-UI': '1', 'Content-Type': type }
-    const response = await fetch(app + path, { method: 'POST', headers, body })
-    expect(response.status, path).toBe(200)
-    return response.json()
-  }
-  const postJson = (path: string, body: unknown) =>
-    post(path, JSON.stringify(body), 'application/json')
-  await postJson('/runpod/settings', { template: FAKE_RUNPOD_TEMPLATE, key: FAKE_RUNPOD_KEY })
+test.describe('trainings that go on for longer than the test', () => {
+  test.use({ trainingLooks: 1000 })
 
-  const template = join(import.meta.dirname, '../../crates/nektar-server/tests/ostris_config.yml')
-  const config = readFileSync(template, 'utf8').replaceAll(/<\w+>/g, 'mira')
-  const set = zipSync({
-    'ostris_config.yml': strToU8(config),
-    'images/mira-01.jpg': new Uint8Array([0xff, 0xd8, 0xff, 0xe0]),
-    'images/mira-01.txt': strToU8('mira at sea'),
-  })
-  const { hash } = await post('/store/files', new Uint8Array(set), 'application/zip')
-  const names = ['mira', 'nova', 'orla']
-  const trainings = names.map((name) => ({ file: hash, name }))
-  await postJson('/trainings', { trainings, overrides: { 'train.steps': 1000 } })
+  test('trainings are shown in their turn, and one can be stopped', async ({
+    page,
+    appWithRunPod: app,
+  }) => {
+    const post = async (path: string, body: string | Uint8Array<ArrayBuffer>, type: string) => {
+      const headers = { 'X-Nektar-UI': '1', 'Content-Type': type }
+      const response = await fetch(app + path, { method: 'POST', headers, body })
+      expect(response.status, path).toBe(200)
+      return response.json()
+    }
+    const postJson = (path: string, body: unknown) =>
+      post(path, JSON.stringify(body), 'application/json')
+    await postJson('/runpod/settings', { template: FAKE_RUNPOD_TEMPLATE, key: FAKE_RUNPOD_KEY })
 
-  await page.goto(app + '#settings/runpod')
-  const card = page.locator('#runpod')
-  const listed = card.getByRole('list', { name: 'Trainings' }).getByRole('listitem')
-  await expect(listed).toHaveCount(3)
-  await expect(listed.nth(0)).toContainText('mira Waiting for a pod · 1,000 steps')
+    const template = join(import.meta.dirname, '../../crates/nektar-server/tests/ostris_config.yml')
+    const config = readFileSync(template, 'utf8').replaceAll(/<\w+>/g, 'mira')
+    const set = zipSync({
+      'ostris_config.yml': strToU8(config),
+      'images/mira-01.jpg': new Uint8Array([0xff, 0xd8, 0xff, 0xe0]),
+      'images/mira-01.txt': strToU8('mira at sea'),
+    })
+    const { hash } = await post('/store/files', new Uint8Array(set), 'application/zip')
+    const names = ['mira', 'nova', 'orla']
+    const trainings = names.map((name) => ({ file: hash, name }))
+    await postJson('/trainings', { trainings, overrides: { 'train.steps': 1000 } })
 
-  await postJson('/runpod/pods', {
-    cap_usd: 20,
-    gpus: [{ id: 'NVIDIA RTX PRO 6000 Blackwell Server Edition', price: 2.69 }],
+    await holdClock(page)
+    await page.goto(app + '#settings/runpod')
+    const card = page.locator('#runpod')
+    const listed = card.getByRole('list', { name: 'Trainings' }).getByRole('listitem')
+    await expect(listed).toHaveCount(3)
+    await expect(listed.nth(0)).toContainText('mira Waiting for a pod · 1,000 steps')
+
+    await postJson('/runpod/pods', {
+      cap_usd: 20,
+      gpus: [{ id: 'NVIDIA RTX PRO 6000 Blackwell Server Edition', price: 2.69 }],
+    })
+    await page.reload()
+    await learns(page, listed.nth(0), /Step \d+ of 1,000|Starting job|Next on the pod/)
+    await learns(page, listed.nth(2), 'In line on the pod, after 2 others')
+    await card.getByRole('button', { name: 'Stop orla' }).click()
+    await learns(page, listed.nth(2), 'You stopped it.')
+    await expect(card.getByRole('button', { name: 'Stop orla' })).toHaveCount(0)
   })
-  await page.reload()
-  // the server looks at a pod every ten seconds
-  await expect(listed.nth(0)).toContainText(/Step \d+ of 1,000|Starting job|Next on the pod/, {
-    timeout: 20_000,
-  })
-  await expect(listed.nth(2)).toContainText('In line on the pod, after 2 others', {
-    timeout: 20_000,
-  })
-  await card.getByRole('button', { name: 'Stop orla' }).click()
-  await expect(listed.nth(2)).toContainText('You stopped it.', { timeout: 20_000 })
-  await expect(card.getByRole('button', { name: 'Stop orla' })).toHaveCount(0)
 })
 
 test('a training with buttons of its own is readable on a phone', async ({

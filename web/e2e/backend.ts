@@ -324,6 +324,8 @@ export async function startBackend(
   env.NEKTAR_JSR_NPM_REGISTRY = registries + '/jsr-npm/'
   env.NEKTAR_PYPI_INDEX = registries + '/pypi/simple'
   if (registryCa) env.NEKTAR_REGISTRY_CA = registryCa
+  // a pod is looked at often, not every ten seconds: a training goes on a step at each look
+  env.NEKTAR_RUNPOD_EVERY_MS = '100'
   // none of the skills that come with Nektar, unless the test is of them: a test's skills are
   // those it adds
   env.NEKTAR_BUILTIN_SKILLS = builtinSkills ? '1' : '0'
