@@ -11,8 +11,16 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock('./store-api', async (actual) => ({ ...(await actual<object>()), ...api }))
 
-const { openConv, newConv, refreshConversations, renameListed, shownConversations, store } =
-  await import('./convs.svelte')
+const {
+  chooseReasoning,
+  openConv,
+  newConv,
+  refreshConversations,
+  renameConversation,
+  renameListed,
+  shownConversations,
+  store,
+} = await import('./convs.svelte')
 const { afterAllWrites } = await import('./store-writes.svelte')
 
 const summary = (id: string, updated: number, title = id): ConvSummary => ({
@@ -100,7 +108,7 @@ test('a new chat isn’t taken over by one still being opened', async () => {
   expect(store.cur?.id).toBe(id)
 })
 
-test('a rename sends none of the options another page may have changed since', async () => {
+test('a rename from the list sends none of the options another page may have changed', async () => {
   const listed = {
     ...summary('herbs', 1),
     reasoning: 'low',
@@ -114,4 +122,19 @@ test('a rename sends none of the options another page may have changed since', a
   expect(api.putConversation.mock.lastCall).toEqual([
     { ...summary('herbs', 1, 'Thyme'), projectId: null },
   ])
+})
+
+test('nor does a rename of the open chat, by either way, though a change to one sends it', async () => {
+  api.getConversation.mockResolvedValue({ ...stored('soil'), reasoning: 'low', memories: true })
+  await openConv('soil')
+  const sent = (title: string) => ({ ...summary('soil', 1, title), projectId: null })
+  renameConversation('Loam')
+  await afterAllWrites()
+  expect(api.putConversation.mock.lastCall).toEqual([sent('Loam')])
+  renameListed('soil', 'Clay')
+  await afterAllWrites()
+  expect(api.putConversation.mock.lastCall).toEqual([sent('Clay')])
+  chooseReasoning('high')
+  await afterAllWrites()
+  expect(api.putConversation.mock.lastCall).toMatchObject([{ reasoning: 'high', memories: true }])
 })

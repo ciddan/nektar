@@ -234,12 +234,18 @@ export function choosePrompt(id: string | null) {
   setOption({ promptId: id })
 }
 
+/** What a rename sends. The server keeps the options it doesn't: another page may have changed
+ * them since this one read the conversation. */
+const named = ({ id, title, created, updated, promptId, projectId }: ConvSummary) =>
+  putConversation({ id, title, created, updated, promptId, projectId: projectId ?? null })
+
 /** Renames a conversation: the open one, unless another is given. */
 export function renameConversation(title: string, conv = store.cur) {
   const name = title.trim()
   if (!conv?.messages.length || !name || name === conv.title) return
   conv.title = name
-  saveSummary(conv)
+  const summary = summaryOf(conv)
+  save(conv, () => named(summary))
 }
 
 /** Renames a conversation from the list, open or not. */
@@ -251,13 +257,10 @@ export function renameListed(id: string, title: string) {
   const listed = store.convs.find((c) => c.id === id)
   if (!listed || copies.every((c) => c.title === name)) return
   for (const copy of copies) copy.title = name
-  // the server keeps the options a rename doesn't send, which another page may have changed since
-  // the list was read
-  const { created, updated, promptId, projectId } = listed
-  const summary = { id, title: name, created, updated, promptId, projectId: projectId ?? null }
+  const summary = { ...summaryOf(listed), title: name }
   queueWrite(queueKey(id), {
     label: 'the conversation’s name',
-    run: () => putConversation(summary),
+    run: () => named(summary),
   })
 }
 
