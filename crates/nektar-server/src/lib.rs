@@ -49,12 +49,12 @@ mod net;
 mod num;
 mod nvml;
 mod packages;
-mod paths;
 mod page;
 mod page_cache;
 mod page_limits;
 #[cfg(test)]
 mod page_types;
+mod paths;
 mod podman;
 #[cfg(test)]
 mod podman_calls;
