@@ -1916,6 +1916,38 @@ by the review after the agent reported them, and none was run:
   offered is answered "There is no tool named" (`answers_unoffered` in each family). Meant, by
   their comments; whether "no such tool" would serve a model better is open.
 
+Found while the page's shared components were built (`shared-components`). Each was read in the
+code by the review after the agent reported it. The agent saw the first three on a page; the
+others were not run:
+
+- **Two quick saves of a server's settings lose the first.** `saveKokoroServe`
+  (`web/src/lib/kokoro-serve.svelte.ts`), `saveLlamaServe` (`llama-serve.svelte.ts`) and
+  `saveServe` (`flm-serve.svelte.ts`) each send every setting as the page last knew it, with the
+  one that changed. A save sent before the one before it is answered carries that one's old value,
+  and whichever is answered last stands; a late success also clears a newer error. The agent saw
+  it once in 24 runs of Kokoro's card. It is P1 again, a card at a time.
+- **A stopped map reads "Showed a map of 0 places".** `mapShown` in `web/src/lib/WorkPanel.svelte`
+  says a stopped map as one that was shown, as the row did before it had a table of verbs.
+- **A stopped step says so in three ways.** A picture says nothing (`ending` in
+  `ImageStep.svelte`), a run says "stopped" (`RunStep.svelte`), and every step that is a line
+  says "stopped by you" (`StepLine.svelte`).
+- **Most errors under a card have no colour.** `class="problem"` has no rule in
+  `web/src/styles/`. `ApprovalCard.svelte` and `memories/MemoryLine.svelte` colour their own;
+  `RaiseCap.svelte` and `TrainingFiles.svelte` set only a margin; and `views/Documents.svelte`
+  (three places, the New document dialog among them), `SaveToComfy.svelte`, `PodBox.svelte`,
+  `TrainingApproval.svelte` and `documents/ProposalCards.svelte` have no rule at all, so why
+  something didn't work is in the colour of the text around it.
+- **Jobs in the background aren't followed from a page that has just loaded.** `loadJobs` is
+  called from two places only, both in `web/src/lib/chat.svelte.ts`: when a step of a turn makes a
+  picture in the background (289), and when a turn the page followed ends (379). A page opened
+  while a job runs learns of it at the end of its next turn.
+- **A number of Kokoro's left empty stays empty.** The field keeps what was typed
+  (`after="typed"` in `NumberField.svelte`), and for an empty field the card saves the number
+  there was (`numberOr`, `wholeOr`), which doesn't change, so nothing writes it back into the
+  field (`KokoroServeCard.svelte`).
+- **A document can be deleted twice.** `remove` in `views/Documents.svelte` says nothing of a
+  delete under way, so the dialog's button stays as it is until the server has answered.
+
 ## The 12 December actions
 
 Where each open action of [README.md](README.md) stands. The security actions (S1 to S6) were
