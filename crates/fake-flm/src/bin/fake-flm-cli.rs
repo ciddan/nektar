@@ -25,13 +25,15 @@
 //!   the model folder's parent is deleted
 //! - `fake_remove_failure`: `remove` leaves the folder (or `FAKE_FLM_REMOVE=failure`)
 //! - `fake_remove_seconds`: `remove` takes that long
+//! - `fake_remove_held`: `remove` puts up the file named here, and waits until it is taken away
 
+use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
@@ -240,26 +242,27 @@ impl Catalog {
         let files: Vec<&str> = listed.filter(|name| !folder.join(name).is_file()).collect();
 
         let mut out = std::io::stdout();
-        let _ = writeln!(
-            out,
-            "[FLM]  Model: {tag}\n[FLM]  Name: {}",
+        // written at once: Nektar keeps the last few blocks it reads
+        let mut head = format!(
+            "[FLM]  Model: {tag}\n[FLM]  Name: {}\n",
             entry["name"].as_str().unwrap_or("")
         );
         if !files.is_empty() && !flag(entry, "fake_omit_total") {
             let total: usize = files.iter().map(|name| file_size(name, &config)).sum();
             let _ = writeln!(
-                out,
+                head,
                 "[FLM]  Files to download ({:.2} MB):",
                 total as f64 / MIB
             );
             for name in &files {
                 let _ = writeln!(
-                    out,
+                    head,
                     "  - {name} ({:.2} MB)",
                     file_size(name, &config) as f64 / MIB
                 );
             }
         }
+        let _ = out.write_all(head.as_bytes());
         let _ = out.flush();
         for (i, name) in files.iter().enumerate() {
             let _ = writeln!(out, "[FLM]  Downloading {}/{}: {name}", i + 1, files.len());
@@ -299,6 +302,9 @@ impl Catalog {
         if let Some(seconds) = entry["fake_remove_seconds"].as_f64() {
             sleep(Duration::from_secs_f64(seconds));
         }
+        if let Some(sign) = entry["fake_remove_held"].as_str().map(Path::new) {
+            wait_until_taken(sign);
+        }
         let folder = self.folder(entry);
         if flag(entry, "fake_remove_failure") || env_is("FAKE_FLM_REMOVE", "failure") {
             println!("[ERROR]  Failed to remove model directory.");
@@ -309,6 +315,16 @@ impl Catalog {
             return ExitCode::FAILURE;
         }
         ExitCode::SUCCESS
+    }
+}
+
+/// Puts up the file `sign`, and waits until the test takes it away (two minutes at most, for a
+/// test that is gone).
+fn wait_until_taken(sign: &Path) {
+    let up = fs::write(sign, "").is_ok();
+    let since = Instant::now();
+    while up && sign.exists() && since.elapsed() < Duration::from_mins(2) {
+        sleep(Duration::from_millis(10));
     }
 }
 

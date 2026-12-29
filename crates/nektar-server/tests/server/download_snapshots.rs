@@ -167,14 +167,10 @@ async fn removing(seen: &mut Seen, hf: &FakeHf) {
     call(&nektar, "DELETE", &this, None, &PAGE).await;
     nektar.follow_pull(&job).await;
 
-    nektar.edit_catalog(|models| models["qwen3"]["0.6b"]["fake_remove_seconds"] = json!(2));
+    let held = nektar.hold_removal();
     let removal = nektar.remove(remove().unwrap());
     let meanwhile = async {
-        eventually("the removal has begun", async || {
-            let pull = call(&nektar, "POST", FLM, Some(json!({"model": "no:1b"})), &PAGE).await;
-            pull.text().contains("removal")
-        })
-        .await;
+        eventually("the removal has begun", async || held.exists()).await;
         let title = format!("{FLM}: while a model is removed");
         seen.ask(&nektar, &title, ("POST", FLM), flm_model()).await;
         let title = "/flm/remove: while a model is removed";
@@ -184,6 +180,7 @@ async fn removing(seen: &mut Seen, hf: &FakeHf) {
         let title = format!("{HF}: while one of FLM's models is removed");
         let tiny = Some(nektar.tiny_pull("tiny"));
         seen.ask(&nektar, &title, ("POST", HF), tiny).await;
+        fs::remove_file(&held).unwrap();
     };
     let (removed, ()) = tokio::join!(removal, meanwhile);
     assert_eq!(removed.status, 200, "{}", removed.text());

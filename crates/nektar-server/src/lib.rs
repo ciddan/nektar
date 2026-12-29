@@ -641,6 +641,13 @@ impl Running {
         self.app.clock.pass(time);
     }
 
+    /// Whether no turn runs, nor one that has ended is still at its last work, such as naming its
+    /// conversation: for tests, which can't see that from outside.
+    #[doc(hidden)]
+    pub fn is_idle(&self) -> bool {
+        self.app.turns.idle()
+    }
+
     /// Serves until the server fails.
     pub async fn wait(&mut self) -> io::Result<()> {
         (&mut self.task).await.map_err(io::Error::other)?

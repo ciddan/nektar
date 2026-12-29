@@ -95,13 +95,15 @@ async fn an_answer_searches_for_pictures_as_settings_say() {
 #[tokio::test]
 async fn a_queued_message_whose_settings_no_turn_can_have_is_never_put_in_the_chat() {
     let nektar = nektar().await;
-    nektar.flm.set_delay(Duration::from_millis(5));
+    nektar.flm.set_delay(Duration::ZERO);
+    let held = nektar.flm.hold_answer(1);
     let turn = start_turn(&nektar, "c", "q1", "r1").await;
     let queued = enqueue(&nektar, "c", "n1", Some("r1")).await;
     assert_eq!(queued.status, 200, "{}", queued.text());
     let database = rusqlite::Connection::open(nektar.dir.path().join("data/nektar.db")).unwrap();
     let no_model = "UPDATE queued SET body = json_set(body, '$.settings.model', ' ')";
     assert_eq!(database.execute(no_model, []).unwrap(), 1);
+    drop(held);
     let events = followed(&nektar, &turn).await;
     assert!(next_of(&events).is_none(), "{events:?}");
     all_quiet(&nektar).await;
@@ -133,11 +135,13 @@ async fn telemetry_is_told_that_one_fewer_waits_when_a_queued_message_is_sent() 
         return;
     };
     let nektar = nektar().await;
-    nektar.flm.set_delay(Duration::from_millis(5));
+    nektar.flm.set_delay(Duration::ZERO);
+    let held = nektar.flm.hold_answer(1);
     let turn = start_turn(&nektar, "c", "q1", "r1").await;
     let queued = enqueue(&nektar, "c", "n1", Some("r1")).await;
     assert_eq!(queued.status, 200, "{}", queued.text());
     assert_eq!(last_queue_length(&exported), Some(1));
+    drop(held);
     followed(&nektar, &turn).await;
     all_quiet(&nektar).await;
     assert_eq!(last_queue_length(&exported), Some(0));

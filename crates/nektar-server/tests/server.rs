@@ -84,7 +84,7 @@ mod waiting;
 mod whole_requests;
 
 use memories::without_memories;
-use waiting::{PATIENCE, eventually, found_if, in_time};
+use waiting::{PATIENCE, comes_to_rest, eventually, found_if, in_time, never_within};
 
 // ------------------------------------------------------------------ setup
 
@@ -473,14 +473,28 @@ async fn call_at(
     body: Option<&[u8]>,
     headers: &[(&str, &str)],
 ) -> Reply {
+    let stream = sent(addr, method, path, body, headers).await;
+    in_time(format!("{method} {path}"), answer_on(stream)).await
+}
+
+/// A request to `addr`, sent whole on a connection of its own: its answer is still to be read.
+async fn sent(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    body: Option<&[u8]>,
+    headers: &[(&str, &str)],
+) -> TcpStream {
     let mut stream = TcpStream::connect(addr).await.unwrap();
+    let request = request_bytes(addr.port(), method, path, body, headers);
+    stream.write_all(&request).await.unwrap();
     stream
-        .write_all(&request_bytes(addr.port(), method, path, body, headers))
-        .await
-        .unwrap();
+}
+
+/// The answer that comes on `stream`, to its end.
+async fn answer_on(mut stream: TcpStream) -> Reply {
     let mut raw = Vec::new();
-    let read = stream.read_to_end(&mut raw);
-    in_time(format!("{method} {path}"), read).await.unwrap();
+    stream.read_to_end(&mut raw).await.unwrap();
 
     let split = raw
         .windows(4)
@@ -886,6 +900,7 @@ async fn bad_chat_body_is_400() {
 async fn stopping_a_reply_closes_the_upstream_connection() {
     let nektar = nektar().await;
     nektar.flm.set_delay(Duration::from_millis(20));
+    let _held = nektar.flm.hold_answer(100);
     let body = chat_body("please be slow").to_string();
     let mut stream = TcpStream::connect(nektar.server.addr).await.unwrap();
     stream
@@ -1178,6 +1193,8 @@ struct FakeComfy {
 #[derive(Default)]
 struct ComfyState {
     busy: bool,
+    /// how often its queue was asked for
+    asked: usize,
     vram: u64,
     frees: usize,
     /// the jobs queued, as sent
@@ -1298,7 +1315,8 @@ impl FakeComfy {
             .route(
                 "/queue",
                 get(|State(comfy): State<Self>| async move {
-                    let state = comfy.state.lock().unwrap();
+                    let mut state = comfy.state.lock().unwrap();
+                    state.asked += 1;
                     let running = if state.busy {
                         json!([[0, "a-prompt", {}, {}, []]])
                     } else {
@@ -1474,6 +1492,11 @@ impl FakeComfy {
     fn frees(&self) -> usize {
         self.state.lock().unwrap().frees
     }
+
+    /// How often it was asked for its queue.
+    fn asked(&self) -> usize {
+        self.state.lock().unwrap().asked
+    }
 }
 
 /// A nektar with llama.cpp and ComfyUI sharing the GPU, as `sharing` (the config's lines) says.
@@ -1501,7 +1524,8 @@ async fn handing_over_a_chat_waits_for_comfyui_s_work_then_frees_its_models() {
             &[],
         ),
         async {
-            tokio::time::sleep(Duration::from_millis(1500)).await;
+            // the chat has asked for its work, and asked again
+            eventually("ComfyUI is asked again", async || comfy.asked() >= 4).await;
             assert!(llama.loads().is_empty(), "no load while ComfyUI works");
             assert_eq!(comfy.frees(), 0);
             comfy.set_busy(false, 8 << 30);
@@ -1597,24 +1621,21 @@ async fn side_by_side_neither_waits_for_the_other() {
 #[tokio::test]
 async fn saves_of_one_entry_are_made_in_the_order_they_came() {
     let nektar = nektar().await;
-    let save = |name: String| {
+    let save = async |name: String| {
         let skill = json!({"name": name, "description": "", "text": "x".repeat(200_000),
                            "updated": 1, "files": []});
-        call(&nektar, "PUT", "/store/skills/one", Some(skill), &PAGE)
+        let skill = skill.to_string().into_bytes();
+        let path = "/store/skills/one";
+        sent(nektar.server.addr, "PUT", path, Some(&skill), &PAGE).await
     };
     for round in 0..10 {
         let mut saves = Vec::new();
         for n in 0..6 {
-            // each a moment after the one before it, which is still being saved
-            let later = Duration::from_millis(n * 3);
-            let name = format!("round {round}, save {n}");
-            let sent = save(name);
-            saves.push(async move {
-                tokio::time::sleep(later).await;
-                sent.await
-            });
+            // each as soon as the one before it is sent, which is still being saved
+            saves.push(save(format!("round {round}, save {n}")).await);
         }
-        for saved in futures_util::future::join_all(saves).await {
+        for saved in saves {
+            let saved = in_time("a save", answer_on(saved)).await;
             assert_eq!(saved.status, 204, "{}", saved.text());
         }
         let skills = call(&nektar, "GET", "/store/skills", None, &PAGE)
@@ -2912,6 +2933,7 @@ async fn responses_refuse_what_is_not_a_request() {
 async fn codex_going_away_stops_flm() {
     let nektar = nektar().await;
     nektar.flm.set_delay(Duration::from_millis(20));
+    let _held = nektar.flm.hold_answer(100);
     let body =
         json!({"model": "qwen3:0.6b", "input": "please be slow", "stream": true}).to_string();
     let mut stream = TcpStream::connect(nektar.server.addr).await.unwrap();
@@ -2994,6 +3016,14 @@ async fn nektar_with_cli() -> Nektar {
 impl Nektar {
     fn models_dir(&self) -> PathBuf {
         self.dir.path().join("models")
+    }
+
+    /// Has FLM's removal of the small model wait until the file answered is taken away, which is
+    /// there once it has begun.
+    fn hold_removal(&self) -> PathBuf {
+        let sign = self.dir.path().join("removing");
+        self.edit_catalog(|models| models["qwen3"]["0.6b"]["fake_remove_held"] = json!(sign));
+        sign
     }
 
     /// Changes the catalog: `change` gets its "models".
@@ -3461,6 +3491,7 @@ async fn model_removal_refuses_a_chat_or_responses_in_flight() {
         ),
     ];
     for (path, body) in requests {
+        let _held = nektar.flm.hold_answer(1);
         let body = body.to_string();
         let mut stream = TcpStream::connect(nektar.server.addr).await.unwrap();
         stream
@@ -3494,7 +3525,7 @@ async fn model_removal_refuses_a_chat_or_responses_in_flight() {
 #[tokio::test]
 async fn model_removal_refuses_new_replies_while_it_runs() {
     let nektar = nektar_with_cli().await;
-    nektar.edit_catalog(|models| models["qwen3"]["0.6b"]["fake_remove_seconds"] = json!(1.5));
+    let held = nektar.hold_removal();
     let removing = tokio::spawn({
         let port = nektar.port();
         let addr = nektar.server.addr;
@@ -3516,7 +3547,7 @@ async fn model_removal_refuses_new_replies_while_it_runs() {
             String::from_utf8_lossy(&raw).into_owned()
         }
     });
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    eventually("the removal has begun", async || held.exists()).await;
     let pull = call(
         &nektar,
         "POST",
@@ -3556,6 +3587,7 @@ async fn model_removal_refuses_new_replies_while_it_runs() {
             .status,
         200
     );
+    fs::remove_file(&held).unwrap();
     let answer = removing.await.unwrap();
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
 }
@@ -3764,7 +3796,8 @@ async fn a_failed_start_says_why() {
 #[tokio::test]
 async fn flm_serve_waits_when_its_settings_say_so() {
     let nektar = nektar_starting_flm(nowhere(), Some("[flm_serve]\nstart = false\n")).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let started = async || nektar.serve_status().await["state"] != "stopped";
+    never_within("flm serve is started", Duration::from_millis(300), started).await;
     assert_eq!(nektar.serve_status().await["state"], "stopped");
     // the page's button starts it
     let start = call(
@@ -3850,8 +3883,8 @@ async fn a_llama_turns_parts_are_counted_by_its_models_tokenizer_when_asked_for(
     let reply = call(&nektar, "POST", "/v1/chat/completions", Some(chat), &[]).await;
     assert_eq!(reply.status, 200, "{}", reply.text());
     // nothing counted until the turn is asked for
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(llama.tokenized().is_empty());
+    let counted = async || !llama.tokenized().is_empty();
+    never_within("its parts are counted", Duration::from_millis(50), counted).await;
 
     let profile =
         || async { call(&nektar, "GET", "/profile", None, &[]).await.json()["turns"].clone() };
@@ -5100,7 +5133,13 @@ async fn flm_serve_s_arguments_that_name_a_place_are_the_config_file_s_too() {
 #[tokio::test]
 async fn llama_server_waits_when_its_settings_say_so() {
     let nektar = nektar_starting_llama("start = false\n").await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let started = async || nektar.llama_serve_status().await["state"] != "stopped";
+    never_within(
+        "llama-server is started",
+        Duration::from_millis(300),
+        started,
+    )
+    .await;
     assert_eq!(nektar.llama_serve_status().await["state"], "stopped");
     let trouble = nektar.llama_listing().await["router_error"].clone();
     assert!(
@@ -10604,9 +10643,26 @@ async fn lease_moved(runpod: &FakeRunPod, first: &str) -> String {
     .await
 }
 
-/// Lets the watcher look a few times.
-async fn a_few_looks() {
-    tokio::time::sleep(Duration::from_millis(200)).await;
+/// Lets the watcher look a few times at the pod there is. A look asks RunPod for the pod, and at
+/// most three times more, so that at least two have been made whole since this was called.
+async fn a_few_looks(runpod: &FakeRunPod) {
+    let asked = || {
+        let requests = runpod.requests();
+        let of_pods = requests.iter().filter(|r| r.contains(" /v2/pods"));
+        of_pods.count()
+    };
+    let enough = asked() + 12;
+    eventually("the watcher looks a few times", async || {
+        found_if(asked() >= enough, format!("{} of {enough}", asked()))
+    })
+    .await;
+}
+
+/// Checks that RunPod is asked nothing where nothing is rented, which gives no sign.
+async fn left_alone(runpod: &FakeRunPod) {
+    let had = runpod.requests();
+    let asked = async || runpod.requests() != had;
+    never_within("RunPod is asked", Duration::from_millis(200), asked).await;
 }
 
 const MINUTE: Duration = Duration::from_mins(1);
@@ -10616,7 +10672,7 @@ async fn a_pod_is_rented_when_approved_and_ends_when_told() {
     let (nektar, runpod) = nektar_to_rent().await;
     let none = call(&nektar, "GET", "/runpod/pods", None, &PAGE).await;
     assert_eq!(none.json(), Value::Null);
-    a_few_looks().await;
+    left_alone(&runpod).await;
     assert_eq!(runpod.requests(), Vec::<String>::new(), "nothing to tend");
 
     rent(&nektar, approval()).await;
@@ -10650,10 +10706,12 @@ async fn a_pod_is_rented_when_approved_and_ends_when_told() {
     assert_eq!(over["pods"][0]["toolkit"], Value::Null);
     assert!(runpod.pods().is_empty());
     // and then RunPod is left alone
-    a_few_looks().await;
-    let asked = runpod.requests().len();
-    a_few_looks().await;
-    assert_eq!(runpod.requests().len(), asked);
+    comes_to_rest(
+        "what RunPod is asked",
+        Duration::from_millis(200),
+        async || runpod.requests().len(),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -10674,7 +10732,7 @@ async fn an_approval_that_makes_no_sense_rents_nothing() {
         let reply = call(&nektar, "POST", "/runpod/pods", Some(approval), &CHANGE).await;
         assert_eq!(reply.status, 400, "{field}: {}", reply.text());
     }
-    a_few_looks().await;
+    left_alone(&runpod).await;
     assert_eq!(runpod.requests(), Vec::<String>::new());
 }
 
@@ -10694,7 +10752,7 @@ async fn a_pod_that_was_never_made_is_looked_for_a_while_and_then_asked_for_agai
     let (nektar, runpod) = nektar_to_rent().await;
     runpod.creates([Create::Lost]);
     rent(&nektar, approval()).await;
-    a_few_looks().await;
+    a_few_looks(&runpod).await;
     assert!(runpod.pods().is_empty(), "it may still come");
     nektar.server.pass_time(3 * MINUTE);
     let ready = when_ready(&nektar).await;
@@ -10721,7 +10779,7 @@ async fn a_server_cut_off_while_making_a_pod_goes_on_with_it() {
     let name = runpod.pods()[0].name.clone();
     assert!(ending["trouble"].as_str().unwrap().contains(&name));
     let nektar = nektar.restart().await;
-    a_few_looks().await;
+    a_few_looks(&runpod).await;
     assert_eq!(runpod.pods().len(), 1);
     runpod.undying(false);
     when_over(&nektar).await;
@@ -10743,7 +10801,7 @@ async fn slow_pods_are_thrown_away_and_three_are_tried_under_one_approval() {
         // elsewhere than where the first was slow, while there is somewhere else
         let center = if tried == 2 { "EU-RO-1" } else { "US-NC-1" };
         assert_eq!(pods[0].data_center, center);
-        a_few_looks().await;
+        a_few_looks(&runpod).await;
         assert_eq!(runpod.pods()[0].id, pods[0].id, "it has its five minutes");
         nektar.server.pass_time(5 * MINUTE);
     }
@@ -10812,9 +10870,9 @@ async fn an_idle_pod_ends_after_the_minutes_in_settings() {
     let (nektar, runpod) = nektar_to_rent().await;
     rent(&nektar, approval()).await;
     when_ready(&nektar).await;
-    a_few_looks().await;
+    a_few_looks(&runpod).await;
     nektar.server.pass_time(9 * MINUTE);
-    a_few_looks().await;
+    a_few_looks(&runpod).await;
     assert_eq!(runpod.pods().len(), 1);
     nektar.server.pass_time(MINUTE);
     let over = when_over(&nektar).await;
@@ -10834,14 +10892,14 @@ async fn a_pod_is_leased_a_while_at_a_time_and_ends_at_its_cap() {
     when_ready(&nektar).await;
     let first = runpod.pods()[0].stop_at.clone();
     nektar.server.pass_time(10 * MINUTE);
-    a_few_looks().await;
+    a_few_looks(&runpod).await;
     assert_eq!(runpod.pods()[0].stop_at, first, "not for a few minutes");
     nektar.server.pass_time(55 * MINUTE);
     let moved = lease_moved(&runpod, &first).await;
     // to the end of the cap, which is sooner than three hours on
     assert!(moved > first);
     nektar.server.pass_time(90 * MINUTE);
-    a_few_looks().await;
+    a_few_looks(&runpod).await;
     assert_eq!(runpod.pods()[0].stop_at, moved, "never past the cap");
     nektar.server.pass_time(65 * MINUTE);
     let over = when_over(&nektar).await;
@@ -11003,7 +11061,7 @@ async fn trainings_wait_for_a_pod_and_are_trained_one_after_another() {
     runpod.downloaded(26_300_000_000, true);
     give_at_once(&nektar, 2).await;
     train(&nektar, &["mira", "nova", "orla"]).await;
-    a_few_looks().await;
+    left_alone(&runpod).await;
     assert_eq!(runpod.requests(), Vec::<String>::new(), "they rent nothing");
     let waiting = training_is(&nektar, "mira", "waiting").await;
     assert_eq!(waiting["pictures"], 2);
@@ -11043,7 +11101,7 @@ async fn trainings_wait_for_a_pod_and_are_trained_one_after_another() {
     // the rest by themselves, and one more of a name there is already: sent when Settings lets a
     // pod have more
     train(&nektar, &["Mira"]).await;
-    a_few_looks().await;
+    a_few_looks(&runpod).await;
     training_is(&nektar, "Mira_2", "waiting").await;
     give_at_once(&nektar, 3).await;
     // through a restart, as with a newer Nektar: the pod and what it trains are taken up again
@@ -11052,6 +11110,9 @@ async fn trainings_wait_for_a_pod_and_are_trained_one_after_another() {
     training_is(&nektar, "Mira_2", "queued").await;
     training_is(&nektar, "nova", "training").await;
     training_is(&nektar, "orla", "queued").await;
+    // (what mira made is fetched before it goes from the pod)
+    let on_pod = |name: &str| runpod.pods()[0].jobs.iter().any(|job| job.name == name);
+    eventually("mira has gone from the pod", async || !on_pod("mira")).await;
     let pods = runpod.pods();
     assert_eq!((pods.len(), &pods[0].id), (1, &had.id));
     let jobs: Vec<&str> = pods[0].jobs.iter().map(|job| job.name.as_str()).collect();
@@ -11061,7 +11122,7 @@ async fn trainings_wait_for_a_pod_and_are_trained_one_after_another() {
     training_is(&nektar, "orla", "done").await;
     // and the pod isn't kept for nothing
     when_ready(&nektar).await;
-    a_few_looks().await;
+    a_few_looks(&runpod).await;
     nektar.server.pass_time(10 * MINUTE);
     assert_eq!(when_over(&nektar).await["why"], "It had nothing to train.");
 }
@@ -11229,7 +11290,7 @@ async fn a_pod_that_trains_is_kept_until_nothing_comes_of_it() {
         training_when(&nektar, "mira", "further", |t| t["step"] == step).await;
     }
     // 12 s a step: 700 and nova's 1000 take 5.7 hours, and two more; the cap comes before
-    a_few_looks().await;
+    a_few_looks(&runpod).await;
     assert_eq!(runpod.pods().len(), 1, "it isn't idle");
     let stop_at = runpod.pods()[0].stop_at.clone();
     // the ISO times of one day or the next, in minutes
@@ -11302,7 +11363,7 @@ async fn what_a_training_makes_is_fetched_as_it_goes_and_chosen_from() {
     assert_eq!(lora_steps(&files_of(&nektar, &mira).await), [250]);
     // one that is on its way there isn't taken for whole
     runpod.set_job("mira", |job| job.step = 500);
-    a_few_looks().await;
+    a_few_looks(&runpod).await;
     assert_eq!(lora_steps(&files_of(&nektar, &mira).await), [250]);
     runpod.set_job("mira", |job| job.status = "completed".to_owned());
     let mira = all_here(&nektar, "mira").await;
@@ -11352,7 +11413,7 @@ async fn what_a_training_makes_is_fetched_as_it_goes_and_chosen_from() {
     assert_eq!(deleted.status, 200, "{}", deleted.text());
     assert_eq!(deleted.json()[0]["loras"], 1);
     let nektar = nektar.restart().await;
-    a_few_looks().await;
+    a_few_looks(&runpod).await;
     let kept = files_of(&nektar, &mira).await;
     assert_eq!((lora_steps(&kept), kept.len()), (vec![750], 5));
     let folder = nektar.dir.path().join("data/trainings");
@@ -11376,7 +11437,7 @@ async fn a_checkpoint_cut_short_is_left_and_the_optimizer_is_kept_when_asked_for
     runpod.set_file("mira_000000500.safetensors", |bytes| bytes.truncate(30_000));
     runpod.set_job("mira", |job| job.status = "stopped".to_owned());
     training_is(&nektar, "mira", "stopped").await;
-    a_few_looks().await;
+    a_few_looks(&runpod).await;
     let mira = training_is(&nektar, "mira", "stopped").await;
     assert_eq!(mira["coming"], true, "it may still be whole");
     nektar.server.pass_time(2 * MINUTE);
@@ -11435,7 +11496,7 @@ async fn a_pod_runpod_stopped_is_started_again_for_what_is_on_it() {
     .await;
     assert_eq!(steps, [250, 500, 750, 1000]);
     // AI Toolkit may be unsteady at first: the pod isn't ended on its first word
-    a_few_looks().await;
+    a_few_looks(&runpod).await;
     assert_eq!(runpod.pods().len(), 1);
     nektar.server.pass_time(2 * MINUTE);
     let over = when_over(&nektar).await;
@@ -11476,7 +11537,7 @@ async fn files_that_can_t_be_had_are_the_user_s_to_give_up() {
     assert_eq!(messages[4]["what"], "stuck");
     // it costs nothing but its disk, and nothing happens to it by itself
     nektar.server.pass_time(5 * 60 * MINUTE);
-    a_few_looks().await;
+    a_few_looks(&runpod).await;
     let still = rental_when(&nektar, "stuck", |r| r["stuck"] == true).await;
     assert_eq!(still["spent"], stuck["spent"]);
     assert_eq!((runpod.pods().len(), runpod.pods()[0].starts), (1, 1));
@@ -11580,7 +11641,7 @@ async fn a_chat_s_training_waits_for_the_user_and_the_model_prints_how_to_connec
     assert!(told.contains("wait for the user's approval"), "{told}");
     let asked = training_is(&nektar, "mira", "asked").await;
     assert_eq!(asked["ask"], step["ask"]);
-    a_few_looks().await;
+    left_alone(&runpod).await;
     assert_eq!(runpod.requests(), Vec::<String>::new(), "nothing is rented");
 
     // only the page approves
@@ -11699,7 +11760,7 @@ async fn more_trainings_join_the_pod_until_they_would_cost_more_than_approved() 
     let told = tool_answers(&nektar).pop().unwrap();
     assert!(told.contains(password.as_str().unwrap()), "{told}");
     training_is(&nektar, "nova", "queued").await;
-    a_few_looks().await;
+    a_few_looks(&runpod).await;
     assert_eq!(all_messages(&nektar, "two").await.len(), 2);
 
     // at 12 s a step, with 7.4 hours to $20: 5000 more take 16
@@ -11735,7 +11796,7 @@ async fn more_trainings_join_the_pod_until_they_would_cost_more_than_approved() 
     assert_eq!(raise(10).await.status, 409, "it only goes up");
     assert_eq!(raise(2000).await.status, 400);
     assert_eq!(raise(80).await.json()["cap_usd"], 80);
-    a_few_looks().await;
+    a_few_looks(&runpod).await;
     let messages = all_messages(&nektar, "one").await;
     let asks = messages.iter().filter(|m| m["what"] == "cap").count();
     assert_eq!(asks, 1, "all fits now");
@@ -11932,10 +11993,18 @@ async fn saved_message(nektar: &Nektar, conversation: &str, id: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// The reply once it is no longer being written.
+/// The reply once it is no longer being written, and its turn makes room for the next: that is a
+/// moment after the reply is saved.
 async fn finished_reply(nektar: &Nektar, conversation: &str, id: &str) -> Value {
     let ended = |reply: &Value| reply["finish"] != "running" && !reply.is_null();
-    once_saved(nektar, conversation, id, ended).await
+    let reply = once_saved(nektar, conversation, id, ended).await;
+    eventually(format!("the turn of {id} is over"), async || {
+        let running = call(nektar, "GET", "/turns", None, &PAGE).await.json();
+        let mut running = running.as_array().unwrap().iter();
+        running.all(|turn| turn["reply"] != id)
+    })
+    .await;
+    reply
 }
 
 /// Reply `id` of the conversation, as saved, once it is as `is` has it.
@@ -11975,6 +12044,7 @@ async fn a_turn_is_saved_as_it_streams_and_its_events_replay() {
     let nektar = nektar().await;
     without_memories(&nektar).await;
     nektar.flm.set_delay(Duration::from_millis(10));
+    let held = nektar.flm.hold_answer(1);
     let start = turn_request(
         "chat",
         question("q1", None, "Tell me something slow"),
@@ -12037,6 +12107,7 @@ async fn a_turn_is_saved_as_it_streams_and_its_events_replay() {
     assert_eq!(refused.json()["turn"]["turn"], turn.as_str());
 
     // the events, from the start, to its end
+    drop(held);
     let events = call(
         &nektar,
         "GET",
@@ -12106,6 +12177,7 @@ async fn a_turn_is_saved_as_it_streams_and_its_events_replay() {
 async fn a_turn_goes_on_with_no_page_watching_and_stops_when_asked() {
     let nektar = nektar().await;
     nektar.flm.set_delay(Duration::from_millis(30));
+    let _held = nektar.flm.hold_answer(100);
     let start = turn_request(
         "chat",
         question("q1", None, "slow please"),
@@ -12176,19 +12248,41 @@ async fn start_turn(nektar: &Nektar, conversation: &str, q: &str, r: &str) -> St
 
 /// Waits until no turn runs, nor ends.
 async fn all_quiet(nektar: &Nektar) {
-    eventually("no turn runs", async || {
-        let running = call(nektar, "GET", "/turns", None, &PAGE).await.json();
-        found_if(running == json!([]), running)
-    })
-    .await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    eventually("no turn runs, nor ends", async || nektar.server.is_idle()).await;
+}
+
+/// Follows a turn until it has said something that `is` so.
+async fn once_told(nektar: &Nektar, turn: &str, what: &str, is: impl Fn(&Value) -> bool) {
+    let url = format!("{}/turns/{turn}/events", nektar.server.url());
+    let (name, value) = PAGE[0];
+    let asked = reqwest::Client::new().get(url).header(name, value);
+    let mut events = asked.send().await.unwrap();
+    let told = async {
+        let mut read = Vec::new();
+        while let Some(more) = events.chunk().await.unwrap() {
+            read.extend_from_slice(&more);
+            let text = String::from_utf8_lossy(&read);
+            let mut said = text.lines().filter_map(|line| {
+                serde_json::from_str::<Value>(line.strip_prefix("data: ")?).ok()
+            });
+            if said.any(|event| is(&event)) {
+                return true;
+            }
+        }
+        false
+    };
+    assert!(
+        in_time(what, told).await,
+        "the turn ended, and never: {what}"
+    );
 }
 
 #[tokio::test]
 async fn messages_queued_while_nektar_answers_are_sent_in_turn_each_after_its_reply() {
     let nektar = nektar().await;
     without_memories(&nektar).await;
-    nektar.flm.set_delay(Duration::from_millis(5));
+    nektar.flm.set_delay(Duration::ZERO);
+    let held = nektar.flm.hold_answer(1);
     let turn = start_turn(&nektar, "chat", "q1", "r1").await;
     // two in the branch being answered, and one in another chat between them
     let first = enqueue(&nektar, "chat", "n1", Some("r1")).await;
@@ -12213,6 +12307,7 @@ async fn messages_queued_while_nektar_answers_are_sent_in_turn_each_after_its_re
     };
     assert_eq!(count("chat"), Some(json!(2)));
     assert_eq!(count("other"), Some(json!(1)));
+    drop(held);
 
     // each turn says which runs next: oldest first, across chats
     let events = followed(&nektar, &turn).await;
@@ -12269,7 +12364,8 @@ async fn messages_queued_while_nektar_answers_are_sent_in_turn_each_after_its_re
 #[tokio::test]
 async fn a_stopped_reply_holds_its_queue_until_resumed_and_send_sends_one_alone() {
     let nektar = nektar().await;
-    nektar.flm.set_delay(Duration::from_millis(20));
+    nektar.flm.set_delay(Duration::ZERO);
+    let held = nektar.flm.hold_answer(1);
     let turn = start_turn(&nektar, "chat", "q1", "r1").await;
     for id in ["n1", "n2"] {
         assert_eq!(enqueue(&nektar, "chat", id, Some("r1")).await.status, 200);
@@ -12277,6 +12373,7 @@ async fn a_stopped_reply_holds_its_queue_until_resumed_and_send_sends_one_alone(
     let stopped = call(&nektar, "POST", &format!("/turns/{turn}/stop"), None, &PAGE).await;
     assert_eq!(stopped.status, 204);
     let events = followed(&nektar, &turn).await;
+    drop(held);
     assert!(next_of(&events).is_none());
     assert_eq!(
         finished_reply(&nektar, "chat", "r1").await["finish"],
@@ -12300,13 +12397,12 @@ async fn a_stopped_reply_holds_its_queue_until_resumed_and_send_sends_one_alone(
     let sent = call(&nektar, "POST", "/queue/n2/send", None, &PAGE).await;
     assert_eq!(sent.status, 204);
     let r_n2 = eventually("n2 is sent", async || {
-        let turns = call(&nektar, "GET", "/turns?conversation=chat", None, &PAGE).await;
-        turns.json()[0]["reply"].as_str().map(str::to_owned)
+        let messages = all_messages(&nektar, "chat").await;
+        let reply = messages.iter().find(|m| m["parent"] == "n2")?;
+        reply["id"].as_str().map(str::to_owned)
     })
     .await;
-    // (its turn is there a moment before it is saved)
-    let sent_n2 = once_saved(&nektar, "chat", "n2", |n2| !n2.is_null()).await;
-    assert_eq!(sent_n2["parent"], "r1");
+    assert_eq!(saved_message(&nektar, "chat", "n2").await["parent"], "r1");
     finished_reply(&nektar, "chat", &r_n2).await;
     all_quiet(&nektar).await;
     let left = queue_of(&nektar, "chat").await;
@@ -12328,13 +12424,15 @@ async fn a_stopped_reply_holds_its_queue_until_resumed_and_send_sends_one_alone(
 #[tokio::test]
 async fn send_stops_the_reply_being_written_and_goes_first() {
     let nektar = nektar().await;
-    nektar.flm.set_delay(Duration::from_millis(20));
+    nektar.flm.set_delay(Duration::ZERO);
+    let held = nektar.flm.hold_answer(1);
     let turn = start_turn(&nektar, "chat", "q1", "r1").await;
     assert_eq!(enqueue(&nektar, "chat", "n1", Some("r1")).await.status, 200);
     assert_eq!(enqueue(&nektar, "other", "o1", None).await.status, 200);
     let sent = call(&nektar, "POST", "/queue/o1/send", None, &PAGE).await;
     assert_eq!(sent.status, 204);
     let events = followed(&nektar, &turn).await;
+    drop(held);
     let next = next_of(&events).expect("o1 runs next");
     assert_eq!(next["question"]["id"], "o1");
     assert_eq!(
@@ -12582,6 +12680,16 @@ fn states_of(reply: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Waits until the pages the turn's reply opened are in these states.
+async fn once_opened(nektar: &Nektar, turn: &str, states: &[&str]) {
+    let what = format!("the pages are {states:?}");
+    let is = |event: &Value| {
+        let reply = &event["fields"];
+        reply["steps"].is_array() && states_of(reply) == states
+    };
+    once_told(nektar, turn, &what, is).await;
+}
+
 #[tokio::test]
 async fn pages_opened_together_are_fetched_side_by_side_and_told_in_the_order_of_the_calls() {
     let (nektar, gated, other) = two_slow_hosts().await;
@@ -12598,7 +12706,7 @@ async fn pages_opened_together_are_fetched_side_by_side_and_told_in_the_order_of
         gated.asked_for(2).await;
         other.asked_for(1).await;
         other.let_go.add_permits(1);
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        once_opened(&nektar, &turn, &["run", "err", "run", "ok"]).await;
         gated.let_go.add_permits(2);
     };
     let (events, ()) = tokio::join!(followed(&nektar, &turn), let_go);
@@ -12640,9 +12748,14 @@ async fn no_more_than_two_pages_of_a_host_and_four_in_all_are_fetched_at_once() 
     let turn = start_steerable(&nektar, "q1", None, "r1").await;
     gated.asked_for(2).await;
     other.asked_for(1).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
     // c waits for a or b, and e for the first four
-    assert_eq!((gated.asked(), other.asked()), (2, 1));
+    let more = async || (gated.asked(), other.asked()) != (2, 1);
+    never_within(
+        "another page is asked for",
+        Duration::from_millis(100),
+        more,
+    )
+    .await;
     gated.let_go.add_permits(3);
     other.let_go.add_permits(2);
     followed(&nektar, &turn).await;
@@ -12658,7 +12771,7 @@ async fn pages_that_had_come_are_kept_when_the_user_stops_or_steers_the_reply_at
         gated.asked_for(1).await;
         other.asked_for(1).await;
         other.let_go.add_permits(1);
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        once_opened(&nektar, &turn, &["run", "ok"]).await;
         if sent_now {
             steer_with(&nektar, "n1", "r1", json!({})).await;
             let sent = call(&nektar, "POST", "/queue/n1/send", None, &PAGE).await;
@@ -12696,17 +12809,17 @@ async fn a_conversation_whose_first_reply_was_steered_is_still_named() {
 #[tokio::test]
 async fn a_message_written_as_the_model_calls_its_tools_leaves_them_all_out() {
     let (nektar, pages) = steerable().await;
-    nektar.flm.set_delay(Duration::from_millis(300));
+    let held = nektar.flm.hold_calls(0);
     nektar.flm.call_tools(&[open_page("a"), open_page("b")]);
-    // (the stand-in writes slowly when the question says so)
     let settings = json!({"model": STEERED_WITH, "web": true});
     let start = turn_request("chat", question("q1", None, "slow please"), "r1", settings);
     let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
     let turn = started.json()["turn"].as_str().unwrap().to_owned();
     flm_asked(&nektar).await;
-    // the calls being written keep their pace, and what follows them is quick
-    nektar.flm.set_delay(Duration::ZERO);
+    // while the calls are being written
     steer_with(&nektar, "n1", "r1", json!({})).await;
+    nektar.flm.set_delay(Duration::ZERO);
+    drop(held);
     pages.let_go.add_permits(100);
     let events = followed(&nektar, &turn).await;
     assert_eq!(steers_of(&events).len(), 1);
@@ -12956,6 +13069,7 @@ async fn start_slow(nektar: &Nektar, pace: u64) -> String {
 #[tokio::test]
 async fn a_message_sent_now_cuts_the_text_short_and_the_model_goes_on_from_there() {
     let (nektar, _pages) = steerable().await;
+    let _held = nektar.flm.hold_answer(100);
     let turn = start_slow(&nektar, 20).await;
     once_saved(&nektar, "chat", "r1", |r| {
         r["content"].as_str().is_some_and(|c| c.starts_with('x'))
@@ -13003,11 +13117,10 @@ async fn a_message_sent_now_cuts_the_text_short_and_the_model_goes_on_from_there
 #[tokio::test]
 async fn a_message_sent_before_the_reply_has_begun_is_read_with_the_question() {
     let (nektar, _pages) = steerable().await;
-    // a second to the first piece
-    let turn = start_slow(&nektar, 1000).await;
+    let _held = nektar.flm.hold_answer(0);
+    let turn = start_slow(&nektar, 0).await;
     flm_asked(&nektar).await;
     steer_with(&nektar, "n1", "r1", json!({})).await;
-    nektar.flm.set_delay(Duration::ZERO);
     send_it_now(&nektar, "n1").await;
     let events = followed(&nektar, &turn).await;
     assert_eq!(steers_of(&events).len(), 1);
@@ -13073,7 +13186,7 @@ async fn a_message_sent_now_waits_for_the_context_s_summary() {
     let (nektar, _pages) = steerable().await;
     let mut start = long_conversation(&nektar).await;
     start["settings"]["web"] = json!(true);
-    // the summary is asked for at a slow pace
+    // the summary is a slow answer, which is held
     start["question"]["content"] = json!("slow please");
     let (chat, first) = (start["conversation"].clone(), start["reply"].clone());
     let model = start["settings"]["model"].clone();
@@ -13082,7 +13195,8 @@ async fn a_message_sent_now_waits_for_the_context_s_summary() {
     let path = "/store/conversations/long/messages/q1";
     let put = call(&nektar, "PUT", path, Some(slow), &PAGE).await;
     assert_eq!(put.status, 204);
-    nektar.flm.set_delay(Duration::from_millis(5));
+    nektar.flm.set_delay(Duration::ZERO);
+    let held = nektar.flm.hold_answer(1);
     let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
     assert_eq!(started.status, 200, "{}", started.text());
     let turn = started.json()["turn"].as_str().unwrap().to_owned();
@@ -13094,6 +13208,7 @@ async fn a_message_sent_now_waits_for_the_context_s_summary() {
     let queued = call(&nektar, "POST", "/queue", Some(steer), &PAGE).await;
     assert_eq!(queued.status, 200, "{}", queued.text());
     send_it_now(&nektar, "n1").await;
+    drop(held);
     let events = followed(&nektar, &turn).await;
     let at = |kind: &str| events.iter().position(|e| e["type"] == kind);
     assert!(at("summary").expect("the summary, whole") < at("steer").unwrap());
@@ -13106,6 +13221,7 @@ async fn a_message_sent_now_waits_for_the_context_s_summary() {
 #[tokio::test]
 async fn a_message_the_turn_cannot_take_stops_the_reply_when_sent_now() {
     let (nektar, _pages) = steerable().await;
+    let _held = nektar.flm.hold_answer(100);
     let turn = start_slow(&nektar, 20).await;
     once_saved(&nektar, "chat", "r1", |r| r["content"] != "").await;
     steer_with(&nektar, "w", "r1", json!({"steer": false})).await;
@@ -13131,7 +13247,8 @@ async fn a_message_the_turn_cannot_take_stops_the_reply_when_sent_now() {
 #[tokio::test]
 async fn a_queued_edit_is_sent_beside_the_question_it_edits_and_the_rest_follow_it() {
     let nektar = nektar().await;
-    nektar.flm.set_delay(Duration::from_millis(5));
+    nektar.flm.set_delay(Duration::ZERO);
+    let held = nektar.flm.hold_answer(1);
     let turn = start_turn(&nektar, "chat", "q1", "r1").await;
     let edit = json!({
         "conversation": {"id": "chat", "title": "Queue", "created": 1, "updated": 1, "promptId": null},
@@ -13144,6 +13261,7 @@ async fn a_queued_edit_is_sent_beside_the_question_it_edits_and_the_rest_follow_
     assert_eq!(queued.status, 200, "{}", queued.text());
     assert_eq!(queued.json()["edits"], "q1");
     assert_eq!(enqueue(&nektar, "chat", "n1", Some("r1")).await.status, 200);
+    drop(held);
 
     let events = followed(&nektar, &turn).await;
     let next = next_of(&events).expect("the edit runs next");
@@ -13179,7 +13297,10 @@ async fn turn_at(nektar: &Nektar, conversation: &str, level: Option<&str>, model
     start["conversation"]["reasoning"] = json!(level);
     let started = call(nektar, "POST", "/turns", Some(start), &PAGE).await;
     assert_eq!(started.status, 200, "{}", started.text());
-    finished_reply(nektar, conversation, "r1").await
+    let reply = finished_reply(nektar, conversation, "r1").await;
+    // the model is asked for its title too, which is not to count among a later turn's requests
+    all_quiet(nektar).await;
+    reply
 }
 
 #[tokio::test]
@@ -13453,7 +13574,8 @@ async fn a_level_a_remote_model_refuses_is_dropped_for_it_and_the_chat_is_told()
 #[tokio::test]
 async fn a_queued_message_takes_the_level_its_chat_has_when_it_is_sent() {
     let nektar = nektar().await;
-    nektar.flm.set_delay(Duration::from_millis(5));
+    nektar.flm.set_delay(Duration::ZERO);
+    let held = nektar.flm.hold_answer(1);
     let turn = start_turn(&nektar, "chat", "q1", "r1").await;
     // queued as the page did before there were levels: its settings say reasoning is on
     let asked = json!({
@@ -13478,6 +13600,7 @@ async fn a_queued_message_takes_the_level_its_chat_has_when_it_is_sent() {
     )
     .await;
     assert_eq!(saved.status, 204, "{}", saved.text());
+    drop(held);
     let events = followed(&nektar, &turn).await;
     let next = next_of(&events).expect("the queued message runs next");
     let reply = next["reply"]["id"].as_str().unwrap().to_owned();
@@ -13860,8 +13983,8 @@ async fn a_reply_waiting_to_try_again_stops_at_once() {
     );
     let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
     let turn = started.json()["turn"].as_str().unwrap().to_owned();
-    flm_asked(&nektar).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let waits = |event: &Value| event["phase"] == "retrying";
+    once_told(&nektar, &turn, "it waits to try again", waits).await;
     let asked = std::time::Instant::now();
     let stopped = call(&nektar, "POST", &format!("/turns/{turn}/stop"), None, &PAGE).await;
     assert_eq!(stopped.status, 204, "{}", stopped.text());
@@ -14565,7 +14688,8 @@ async fn the_meter_falls_once_a_long_tool_turn_is_done() {
 async fn while_a_reply_is_written_the_meter_shows_all_that_its_turn_has_in_the_context() {
     let nektar = nektar().await;
     reading_notes(&nektar, 4).await;
-    nektar.flm.set_delay(Duration::from_millis(20));
+    nektar.flm.set_delay(Duration::from_millis(5));
+    let held = nektar.flm.hold_answer(1);
     let settings = json!({"model": "qwen3:0.6b"});
     let start = turn_request(
         "chat",
@@ -14589,6 +14713,7 @@ async fn while_a_reply_is_written_the_meter_shows_all_that_its_turn_has_in_the_c
     .await;
     // of another model's context the turn says nothing
     assert!(used("nobody").await < 6_000);
+    drop(held);
     // and once it has ended, what a later turn would be sent
     finished_reply(&nektar, "chat", "r1").await;
     assert!(used("qwen3:0.6b").await < 6_000);
@@ -17510,7 +17635,8 @@ async fn the_look_waits_for_the_reply_being_written_and_can_be_skipped() {
         .unwrap()
         .to_owned();
     // a slow reply in another chat holds the runner while the picture lands
-    nektar.flm.set_delay(Duration::from_millis(15));
+    nektar.flm.set_delay(Duration::ZERO);
+    let held = nektar.flm.hold_answer(1);
     let other = call(
         &nektar,
         "POST",
@@ -17542,6 +17668,7 @@ async fn the_look_waits_for_the_reply_being_written_and_can_be_skipped() {
     );
     let skipped = call(&nektar, "POST", &format!("/jobs/{job}/skip"), None, &PAGE).await;
     assert_eq!(skipped.status, 204);
+    drop(held);
 
     call(
         &nektar,
@@ -17836,7 +17963,8 @@ async fn projects_hold_chats_and_deleting_one_waits_for_a_reply_then_bins_its_ch
     assert_eq!(listed[1]["count"], 0);
 
     // a chat started in a project is in it; another is moved in, then out
-    nektar.flm.set_delay(Duration::from_millis(40));
+    nektar.flm.set_delay(Duration::ZERO);
+    let held = nektar.flm.hold_answer(1);
     let mut start = turn_request(
         "slow",
         question("q1", None, "Tell me something slow"),
@@ -17876,6 +18004,7 @@ async fn projects_hold_chats_and_deleting_one_waits_for_a_reply_then_bins_its_ch
     // while Nektar answers in one of its chats, the project stays
     let refused = call(&nektar, "DELETE", "/store/projects/thesis", None, &PAGE).await;
     assert_eq!(refused.status, 409, "{}", refused.text());
+    drop(held);
     finished_reply(&nektar, "slow", "r1").await;
     let deleted = call(&nektar, "DELETE", "/store/projects/thesis", None, &PAGE).await;
     assert_eq!(deleted.status, 204, "{}", deleted.text());
@@ -18065,7 +18194,8 @@ async fn projects_nest_three_deep_never_inside_themselves_and_go_with_all_inside
     assert_eq!(parent_of(&listed, "garden"), Value::Null);
 
     // a reply being written in a chat two levels down keeps the whole tree
-    nektar.flm.set_delay(Duration::from_millis(40));
+    nektar.flm.set_delay(Duration::ZERO);
+    let held = nektar.flm.hold_answer(1);
     let mut start = turn_request(
         "deep",
         question("q1", None, "Tell me something slow"),
@@ -18091,6 +18221,7 @@ async fn projects_nest_three_deep_never_inside_themselves_and_go_with_all_inside
     );
     let refused = call(&nektar, "DELETE", "/store/projects/garden", None, &PAGE).await;
     assert_eq!(refused.status, 409, "{}", refused.text());
+    drop(held);
     finished_reply(&nektar, "deep", "r1").await;
     let deleted = call(&nektar, "DELETE", "/store/projects/garden", None, &PAGE).await;
     assert_eq!(deleted.status, 204, "{}", deleted.text());
@@ -18777,7 +18908,8 @@ async fn a_deleted_chat_waits_in_the_bin_with_its_files_until_restored_or_delete
 #[tokio::test]
 async fn a_chat_being_answered_is_not_binned() {
     let nektar = nektar().await;
-    nektar.flm.set_delay(Duration::from_millis(40));
+    nektar.flm.set_delay(Duration::ZERO);
+    let held = nektar.flm.hold_answer(1);
     let start = turn_request(
         "slow",
         question("q1", None, "Tell me something slow"),
@@ -18795,6 +18927,7 @@ async fn a_chat_being_answered_is_not_binned() {
     )
     .await;
     assert_eq!(refused.status, 409, "{}", refused.text());
+    drop(held);
     finished_reply(&nektar, "slow", "r1").await;
     assert_eq!(
         status_of(&nektar, "POST", "/store/conversations/slow/bin").await,
@@ -19503,7 +19636,8 @@ async fn a_queued_message_s_turn_is_a_trace_of_its_own_linked_to_the_request_tha
         return;
     };
     let nektar = nektar().await;
-    nektar.flm.set_delay(Duration::from_millis(5));
+    nektar.flm.set_delay(Duration::ZERO);
+    let held = nektar.flm.hold_answer(1);
     let turn = start_turn(&nektar, "chat", "q1", "r1").await;
     let asked = json!({
         "conversation": {"id": "chat", "title": "Queue", "created": 1, "updated": 1, "promptId": null},
@@ -19516,6 +19650,7 @@ async fn a_queued_message_s_turn_is_a_trace_of_its_own_linked_to_the_request_tha
     let headers = [PAGE[0], ("traceparent", traceparent.as_str())];
     let queued = call(&nektar, "POST", "/queue", Some(asked), &headers).await;
     assert_eq!(queued.status, 200, "{}", queued.text());
+    drop(held);
     let events = followed(&nektar, &turn).await;
     let next = next_of(&events).expect("the queued message runs next");
     let next = next["turn"].as_str().unwrap().to_owned();
@@ -19740,32 +19875,40 @@ async fn open_speech(nektar: &Nektar, body: Value) -> TcpStream {
     stream
 }
 
+/// How many pieces Kokoro was asked for, once it has been asked for no more for `still`.
+async fn at_rest(kokoro: &fake_flm::FakeKokoro, still: Duration) -> usize {
+    let asked = async || kokoro.inputs().len();
+    comes_to_rest("what Kokoro is asked for", still, asked).await
+}
+
 #[tokio::test]
 async fn kokoro_keeps_just_ahead_of_the_listener() {
     let (nektar, kokoro) = nektar_with_kokoro("ahead_seconds = 2").await;
     // twenty pieces of about 150 characters: 1.5 s of audio each, 30 s in all
     let text = sentences("Paced", 20, 9).join(" ");
+    let opened = std::time::Instant::now();
     let stream = open_speech(&nektar, json!({"input": text})).await;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    // 1.5 s of listening and 2 s ahead: three pieces, give or take one
-    let made = kokoro.requests().len();
-    assert!((2..=5).contains(&made), "{made} pieces made 1.5 s in");
-    tokio::time::sleep(Duration::from_millis(3000)).await;
-    let later = kokoro.requests().len();
-    assert!(
-        (made + 1..=made + 4).contains(&later),
-        "{later} pieces 4.5 s in, {made} at 1.5 s"
-    );
+    // it goes on as the audio plays: the fifth piece is for 4 s of listening
+    eventually("five pieces are made", async || kokoro.inputs().len() >= 5).await;
+    // and none before the audio there is lasts no more than 2 s on, however soon it plays
+    let mut there = Duration::ZERO;
+    for (n, (input, came)) in kokoro.inputs().iter().zip(kokoro.came()).enumerate() {
+        let played = came - opened;
+        let ahead = there.saturating_sub(played);
+        assert!(
+            ahead <= Duration::from_secs(2),
+            "piece {n}: {ahead:?} ahead, {played:?} in"
+        );
+        there += fake_flm::AUDIO_PER_CHAR * u32::try_from(input.chars().count()).unwrap();
+    }
 
     // hanging up stops it
+    let made = kokoro.inputs().len();
     drop(stream);
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let left = kokoro.requests().len();
-    tokio::time::sleep(Duration::from_millis(3000)).await;
-    assert_eq!(
-        kokoro.requests().len(),
-        left,
-        "Kokoro went on after the listener left"
+    let left = at_rest(&kokoro, Duration::from_secs(3)).await;
+    assert!(
+        left <= made + 1,
+        "Kokoro went on after the listener left: {left} pieces, {made} before"
     );
     nektar.server.shutdown().await;
 }
@@ -19784,10 +19927,22 @@ async fn kokoro_makes_one_piece_at_a_time_in_turn() {
             &[],
         )
     };
+    let held = kokoro.hold();
     let first = speak("First");
     let second = async {
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        speak("Second").await
+        eventually("the first is being made", async || {
+            !kokoro.inputs().is_empty()
+        })
+        .await;
+        let second = speak("Second");
+        let let_go = async {
+            // sent after it, and answered: the server has read the second by then
+            for _ in 0..3 {
+                call(&nektar, "GET", "/health", None, &[]).await;
+            }
+            drop(held);
+        };
+        tokio::join!(second, let_go).0
     };
     let (first, second) = tokio::join!(first, second);
     assert_eq!((first.status, second.status), (200, 200));
@@ -20149,12 +20304,12 @@ async fn a_stopped_reply_ends_its_speech() {
         .find_map(|rest| rest.split('"').next().filter(|id| id.starts_with("sp_")))
         .expect("the speech object came first")
         .to_owned();
-    // the reader stops the reply
+    // the reader stops the reply, whose first sentence is being said
+    eventually("a piece is made", async || !kokoro.inputs().is_empty()).await;
     drop(stream);
     assert!(nektar.flm.stream_ended(PATIENCE).await);
-    tokio::time::sleep(Duration::from_millis(300)).await;
 
-    // what was made stays playable, and nothing more is made
+    // what was made stays playable, to its end, and nothing more is made
     let audio = call(&nektar, "GET", &format!("/v1/audio/speech/{id}"), None, &[]).await;
     assert_eq!(audio.status, 200, "{}", audio.text());
     let inputs = kokoro.inputs();
@@ -20164,8 +20319,8 @@ async fn a_stopped_reply_ends_its_speech() {
     );
     let said: usize = inputs.iter().map(|p| audio_bytes(p.chars().count())).sum();
     assert_eq!(audio.body.len(), said);
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(kokoro.inputs(), inputs);
+    let more = async || kokoro.inputs() != inputs;
+    never_within("more is made", Duration::from_millis(500), more).await;
     nektar.server.shutdown().await;
 }
 
@@ -20196,15 +20351,12 @@ async fn hanging_up_a_reply_s_audio_stops_its_making() {
         "{}",
         String::from_utf8_lossy(&head)
     );
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    let before = kokoro.inputs().len();
     drop(stream);
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    let made = kokoro.requests().len();
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    assert_eq!(
-        kokoro.requests().len(),
-        made,
-        "Kokoro went on after the listener left"
+    let made = at_rest(&kokoro, Duration::from_millis(1500)).await;
+    assert!(
+        made <= before + 1,
+        "Kokoro went on after the listener left: {made} pieces, {before} before"
     );
     assert!(made < RECITAL_PIECES.len(), "{made}");
     nektar.server.shutdown().await;

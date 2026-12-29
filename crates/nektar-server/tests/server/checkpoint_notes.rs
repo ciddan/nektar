@@ -44,7 +44,7 @@ async fn a_chat_is_told_of_a_checkpoint_once_its_samples_are_here_and_the_model_
     assert_eq!(answer["files"].as_array().unwrap().len(), 4);
     let err = answer["steps"][1]["err"].as_str().unwrap();
     assert!(err.contains("no one asked for this"), "{err}");
-    a_few_looks().await;
+    a_few_looks(&runpod).await;
     assert_eq!(
         messages_when(&nektar, "chat", 6).await.len(),
         6,
@@ -79,6 +79,6 @@ async fn chats_aren_t_told_of_checkpoints_when_settings_say_so() {
 
     at_step(&runpod, 510);
     training_when(&nektar, "mira", "fetched", |t| t["samples"] == 12).await;
-    a_few_looks().await;
+    a_few_looks(&runpod).await;
     assert_eq!(messages_when(&nektar, "chat", 4).await.len(), 4);
 }

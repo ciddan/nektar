@@ -611,8 +611,14 @@ async fn all_of(tool: &'static str) -> String {
         let started = turn_request(&id, asked, &id, settings);
         let mut reply = ended_reply(&whole_turn(nektar, started).await);
         assert_eq!(reply["finish"], "stop", "{tool} {args}: {reply}");
-        // the turn's last request, not that of the look at a picture made meanwhile
+        // the turn's last request, not that of the look at a picture made meanwhile, which has
+        // the turn's answer after its results
         let requests = nektar.flm.take_requests();
+        let own = |request: &&Value| {
+            let messages = request["messages"].as_array().unwrap();
+            let mut after = messages.iter().rev().take_while(|m| m["role"] != "tool");
+            after.all(|m| m["role"] != "assistant")
+        };
         let results = |request: &Value| -> Vec<String> {
             let messages = request["messages"].as_array().unwrap().iter();
             let results = messages.filter(|m| m["role"] == "tool");
@@ -620,7 +626,12 @@ async fn all_of(tool: &'static str) -> String {
                 |m: &Value| (m["name"] == tool).then(|| m["content"].as_str().map(str::to_owned));
             results.filter_map(|m| of(m).flatten()).collect()
         };
-        let told = requests.iter().rev().map(results).find(|r| !r.is_empty());
+        let told = requests
+            .iter()
+            .rev()
+            .filter(own)
+            .map(results)
+            .find(|r| !r.is_empty());
         let mut told = told.unwrap_or_else(|| panic!("{tool} {args} isn't answered"));
         if tool == "generate_image" {
             reply = once_made(nektar, &id).await;

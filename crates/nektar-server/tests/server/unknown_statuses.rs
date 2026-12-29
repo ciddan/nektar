@@ -11,7 +11,7 @@ async fn a_pod_in_a_state_nektar_doesn_t_know_is_kept_and_named_when_it_isn_t_up
     // one that is ready isn't ended for it
     let ready = runpod.pods()[0].id.clone();
     runpod.set_status("MIGRATING");
-    a_few_looks().await;
+    a_few_looks(&runpod).await;
     assert_eq!(runpod.pods()[0].id, ready);
     runpod.set_status("RUNNING");
     let rental = when_ready(&nektar).await;
@@ -25,7 +25,7 @@ async fn a_pod_in_a_state_nektar_doesn_t_know_is_kept_and_named_when_it_isn_t_up
     eventually("a pod is made", async || !runpod.pods().is_empty()).await;
     let first = runpod.pods()[0].id.clone();
     runpod.set_status("MIGRATING");
-    a_few_looks().await;
+    a_few_looks(&runpod).await;
     assert_eq!(runpod.pods()[0].id, first);
     nektar.server.pass_time(5 * MINUTE);
     let given_up = |r: &Value| r["open"] == true && r["pods"][0]["why"].is_string();
@@ -47,7 +47,7 @@ async fn a_training_in_a_state_nektar_doesn_t_know_waits_and_is_named_when_nothi
     training_is(&nektar, "mira", "training").await;
     when_ready(&nektar).await;
     runpod.set_job("mira", |job| job.status = "resting".to_owned());
-    a_few_looks().await;
+    a_few_looks(&runpod).await;
     training_is(&nektar, "mira", "training").await;
     nektar.server.pass_time(30 * MINUTE);
     let failed = training_is(&nektar, "mira", "failed").await;

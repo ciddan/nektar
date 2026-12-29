@@ -360,7 +360,7 @@ impl Turns {
     /// isn't: the new turn needs the runner.
     /// No turn is running, nor is one that ended still at its last work (naming its
     /// conversation, saying what runs next).
-    fn idle(&self) -> bool {
+    pub fn idle(&self) -> bool {
         self.turns
             .lock()
             .iter()

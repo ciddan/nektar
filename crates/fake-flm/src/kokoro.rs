@@ -7,7 +7,8 @@
 //!   each character of the input, after [`FakeKokoro::set_delay`]. A voice it doesn't have is
 //!   refused with 400, and an input with "kokoro fails" in it with 500.
 //!
-//! Each request body is kept, and how many it was making at once, at most.
+//! Each request body is kept, with when it came, and how many it was making at once, at most. A
+//! test holds what is being made with [`FakeKokoro::hold`].
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -23,6 +24,8 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
+use crate::hold::{Held, Hold, hold};
+
 /// The voices it has.
 pub const KOKORO_VOICES: [&str; 4] = ["af_heart", "af_nicole", "am_michael", "bm_george"];
 /// The audio made for each character of the input.
@@ -31,6 +34,10 @@ pub const AUDIO_PER_CHAR: Duration = Duration::from_millis(10);
 #[derive(Default)]
 struct Recorded {
     requests: Vec<Value>,
+    /// when each of them came
+    came: Vec<Instant>,
+    /// until when nothing is made (see `FakeKokoro::hold`)
+    held: Option<Held>,
     delay: Duration,
     making: usize,
     most_at_once: usize,
@@ -80,6 +87,18 @@ impl FakeKokoro {
     /// The speech requests' bodies, in order.
     pub fn requests(&self) -> Vec<Value> {
         self.lock().requests.clone()
+    }
+
+    /// When each speech request came, in order.
+    pub fn came(&self) -> Vec<Instant> {
+        self.lock().came.clone()
+    }
+
+    /// Has it make nothing, whatever it is asked, until what this answers is dropped.
+    pub fn hold(&self) -> Hold {
+        let (hold, held) = hold();
+        self.lock().held = Some(held);
+        hold
     }
 
     /// The speech requests' inputs, in order.
@@ -144,10 +163,11 @@ async fn speech(State(state): State<Shared>, body: Bytes) -> Response {
     let Ok(request) = serde_json::from_slice::<Value>(&body) else {
         return (StatusCode::UNPROCESSABLE_ENTITY, "not JSON").into_response();
     };
-    let delay = {
+    let (delay, held) = {
         let mut recorded = state.lock().expect("the fake's state");
         recorded.requests.push(request.clone());
-        recorded.delay
+        recorded.came.push(Instant::now());
+        (recorded.delay, recorded.held.clone())
     };
     let voice = request["voice"].as_str().unwrap_or("af_heart");
     let known = voice
@@ -164,6 +184,9 @@ async fn speech(State(state): State<Shared>, body: Bytes) -> Response {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     let _making = Making::new(state.clone());
+    if let Some(held) = held {
+        held.let_go().await;
+    }
     tokio::time::sleep(delay).await;
     let samples = input.chars().count() * 24_000 * AUDIO_PER_CHAR.as_millis() as usize / 1000;
     (

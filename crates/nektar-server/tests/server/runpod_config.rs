@@ -9,15 +9,6 @@ async fn limit(nektar: &Nektar, limits: Value) {
     assert_eq!(saved.status, 200, "{}", saved.text());
 }
 
-/// Waits until the watcher has asked RunPod a few times more: it has looked at the pod since.
-async fn looked_again(runpod: &FakeRunPod) {
-    let asked = runpod.requests().len();
-    eventually("the watcher looks at the pod again", async || {
-        runpod.requests().len() >= asked + 3
-    })
-    .await;
-}
-
 /// Puts a mistake in the config file, in a table that isn't RunPod's. Answers the file as it was.
 fn mistype(nektar: &Nektar) -> String {
     let file = nektar.dir.path().join("config.toml");
@@ -38,7 +29,7 @@ async fn a_pod_keeps_the_limits_it_had_when_the_config_file_can_no_longer_be_rea
     mistype(&nektar);
     // by the defaults it would be given up after 5 minutes, and two more tried after it
     nektar.server.pass_time(19 * MINUTE);
-    looked_again(&runpod).await;
+    a_few_looks(&runpod).await;
     let waiting = call(&nektar, "GET", "/runpod/pods", None, &PAGE)
         .await
         .json();

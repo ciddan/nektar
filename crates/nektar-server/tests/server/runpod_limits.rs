@@ -62,7 +62,7 @@ async fn a_slow_pod_gets_the_minutes_and_the_tries_settings_give() {
     let longer = json!({"pods_tried": 1, "judged_minutes": 20, "ready_minutes": 30});
     limit(&nektar, longer).await;
     nektar.server.pass_time(19 * MINUTE);
-    a_few_looks().await;
+    a_few_looks(&runpod).await;
     assert_eq!(runpod.pods().len(), 1);
     nektar.server.pass_time(MINUTE);
     let over = when_over(&nektar).await;

@@ -56,7 +56,8 @@ async fn a_queued_message_the_store_failed_to_start_is_kept_and_held_for_the_use
 #[tokio::test]
 async fn a_queued_message_that_can_never_be_sent_is_still_dropped() {
     let nektar = nektar().await;
-    nektar.flm.set_delay(Duration::from_millis(5));
+    nektar.flm.set_delay(Duration::ZERO);
+    let held = nektar.flm.hold_answer(1);
     // a turn runs, so the message waits
     let turn = start_turn(&nektar, "c", "q1", "r1").await;
     let queued = enqueue(&nektar, "c", "n1", Some("r1")).await;
@@ -68,6 +69,7 @@ async fn a_queued_message_that_can_never_be_sent_is_still_dropped() {
             [],
         )
         .unwrap();
+    drop(held);
     followed(&nektar, &turn).await;
     all_quiet(&nektar).await;
     assert_eq!(queue_of(&nektar, "c").await, json!([]));
@@ -77,7 +79,8 @@ async fn a_queued_message_that_can_never_be_sent_is_still_dropped() {
 #[tokio::test]
 async fn a_queued_message_with_settings_not_known_is_listed_and_dropped() {
     let nektar = nektar().await;
-    nektar.flm.set_delay(Duration::from_millis(5));
+    nektar.flm.set_delay(Duration::ZERO);
+    let held = nektar.flm.hold_answer(1);
     let turn = start_turn(&nektar, "c", "q1", "r1").await;
     let queued = enqueue(&nektar, "c", "n1", Some("r1")).await;
     assert_eq!(queued.status, 200, "{}", queued.text());
@@ -89,6 +92,7 @@ async fn a_queued_message_with_settings_not_known_is_listed_and_dropped() {
         .unwrap();
     let queue = queue_of(&nektar, "c").await;
     assert_eq!(queue[0]["id"], "n1", "{queue}");
+    drop(held);
     followed(&nektar, &turn).await;
     all_quiet(&nektar).await;
     assert_eq!(queue_of(&nektar, "c").await, json!([]));

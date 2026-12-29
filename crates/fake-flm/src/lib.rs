@@ -13,11 +13,15 @@
 //! with "in circles aloud" writes it; [`FakeFlm::circle_times`] has it stop doing so. One
 //! containing "recite" answers [`RECITAL`] a word at a time, at that pace too with "slow".
 //!
+//! A test that does something while a reply is written holds it: [`FakeFlm::hold_answer`],
+//! [`FakeFlm::hold_calls`].
+//!
 //! The usage chunk counts 42 prompt tokens, unless [`FakeFlm::count_prompts`] has it count them
 //! as a tokenizer would ([`prompt_count`]).
 
 mod broken;
 mod hf;
+mod hold;
 mod kokoro;
 mod llama;
 mod openai;
@@ -25,12 +29,15 @@ mod runpod;
 
 pub use broken::{Broken, BrokenService};
 pub use hf::{FakeHf, HF_COMMIT};
+pub use hold::Hold;
 pub use kokoro::{AUDIO_PER_CHAR, FakeKokoro, KOKORO_VOICES};
 pub use llama::{
     CALL_TOKEN, FakeLlama, LLAMA_HELP, LLAMA_MODELS, llama_usage, presets_from, timings,
 };
 pub use openai::{FakeOpenAi, OPENAI_KEY, OPENAI_MODELS, OPENAI_REPLY};
 pub use runpod::{Create, FakeJob, FakePod, FakeRunPod, FakeToolkit, RUNPOD_KEY, RUNPOD_TEMPLATE};
+
+use hold::Held;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -176,6 +183,10 @@ struct Recorded {
     circles: Option<usize>,
     /// how the next requests go wrong, in order
     faults: std::collections::VecDeque<Fault>,
+    /// after how many events the next "slow" answer waits (see `FakeFlm::hold_answer`)
+    answer_held: Option<(usize, Held)>,
+    /// after how many the next reply that makes calls does
+    calls_held: Option<(usize, Held)>,
 }
 
 impl Recorded {
@@ -241,6 +252,8 @@ impl Default for Recorded {
             regardless: false,
             circles: None,
             faults: std::collections::VecDeque::new(),
+            answer_held: None,
+            calls_held: None,
         }
     }
 }
@@ -331,6 +344,21 @@ impl FakeFlm {
     /// The time between the pieces of a "slow" reply.
     pub fn set_delay(&self, delay: Duration) {
         self.shared.state.lock().unwrap().delay = delay;
+    }
+
+    /// Has the next "slow" reply that makes no calls wait after its first `events` until what this
+    /// answers is dropped: it is being written for as long as the test wants it to be.
+    pub fn hold_answer(&self, events: usize) -> Hold {
+        let (hold, held) = hold::hold();
+        self.shared.state.lock().unwrap().answer_held = Some((events, held));
+        hold
+    }
+
+    /// As [`FakeFlm::hold_answer`], for the next reply that makes calls.
+    pub fn hold_calls(&self, events: usize) -> Hold {
+        let (hold, held) = hold::hold();
+        self.shared.state.lock().unwrap().calls_held = Some((events, held));
+        hold
     }
 
     /// Has a later streamed reply call tool `name` with `args` instead of answering: the first
@@ -490,6 +518,14 @@ async fn chat(
     let slow = said.contains("slow");
     let circles =
         calls.is_none() && said.contains("in circles") && shared.state.lock().unwrap().circle();
+    let held = {
+        let mut state = shared.state.lock().unwrap();
+        match &calls {
+            Some(_) => state.calls_held.take(),
+            None if slow => state.answer_held.take(),
+            None => None,
+        }
+    };
     let events = match calls {
         Some(calls) => call_events(&request, &model, &calls, usage),
         None if circles => circle_events(&model, said.contains("in circles aloud")),
@@ -501,16 +537,32 @@ async fn chat(
     } else {
         Duration::ZERO
     };
+    streamed(events, pace, held, shared)
+}
+
+/// A reply of these `events`, each `pace` after the one before, which waits where it is `held`.
+fn streamed(
+    events: Vec<std::io::Result<Bytes>>,
+    pace: Duration,
+    held: Option<(usize, Held)>,
+    shared: Arc<Shared>,
+) -> Response {
     let stream = futures_util::stream::unfold(
         (
-            events.into_iter(),
+            events.into_iter().enumerate(),
             StreamEnd {
                 shared,
                 finished: false,
             },
+            held,
         ),
-        move |(mut events, mut end)| async move {
-            let Some(event) = events.next() else {
+        move |(mut events, mut end, mut held)| async move {
+            let next = events.next();
+            let at = next.as_ref().map_or(usize::MAX, |(at, _)| *at);
+            if let Some((_, held)) = held.take_if(|(after, _)| at >= *after) {
+                held.let_go().await;
+            }
+            let Some((_, event)) = next else {
                 end.finish();
                 return None;
             };
@@ -522,7 +574,7 @@ async fn chat(
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 end.finish();
             }
-            Some((event, (events, end)))
+            Some((event, (events, end, held)))
         },
     );
     (
