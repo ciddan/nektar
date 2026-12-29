@@ -8,6 +8,8 @@
     restartLlamaServe,
     saveLlamaServe,
   } from './llama-serve.svelte'
+  import NumberField from './NumberField.svelte'
+  import { wholeOrNone } from './numbers'
   import { textOrNull } from './util'
 
   const router = $derived(llamaServe.status)
@@ -100,22 +102,17 @@
         />
       </div>
       <div class="grid2">
-        <div class="field">
-          <label for="llama-idle">Free a model after <small>minutes unused</small></label>
-          <input
-            id="llama-idle"
-            class="input"
-            type="number"
-            min="1"
-            step="5"
-            placeholder="never"
-            value={router.settings.idle_minutes ?? ''}
-            onchange={(e) => {
-              const n = parseInt(e.currentTarget.value, 10)
-              void saveLlamaServe({ idle_minutes: n > 0 ? n : null })
-            }}
-          />
-        </div>
+        <NumberField
+          id="llama-idle"
+          label="Free a model after"
+          hint="minutes unused"
+          value={router.settings.idle_minutes}
+          read={wholeOrNone}
+          save={(idle_minutes) => saveLlamaServe({ idle_minutes })}
+          min={1}
+          step={5}
+          placeholder="never"
+        />
         <div class="field">
           <label for="llama-extra">Extra arguments <small>for llama-server, as in a shell</small></label>
           <input

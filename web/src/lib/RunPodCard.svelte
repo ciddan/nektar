@@ -4,6 +4,8 @@
   import { loraPlaces } from './api'
   import LimitField from './LimitField.svelte'
   import LoraFolder from './LoraFolder.svelte'
+  import NumberField from './NumberField.svelte'
+  import { countIn } from './numbers'
   import { runpod, runpodReady, runpodText, saveRunPod } from './runpod.svelte'
   import { dollars, STOCK } from './runpod-rental'
   import RunPodLimits from './RunPodLimits.svelte'
@@ -46,13 +48,6 @@
     const key = field.value.trim()
     field.value = ''
     if (key) void saveRunPod({}, key)
-  }
-
-  /** saves a whole number, or puts the saved one back in the field */
-  async function saveNumber(field: HTMLInputElement, name: 'disk_gb' | 'cap_usd' | 'idle_minutes' | 'at_once') {
-    const n = Number(field.value)
-    if (field.value.trim() && Number.isInteger(n) && n > 0) await saveRunPod({ [name]: n })
-    field.value = String(runpod.status?.settings[name] ?? '')
   }
 </script>
 
@@ -151,55 +146,51 @@
       {/if}
     </div>
 
-    <div class="field">
-      <label for="runpod-cap">Most a pod may cost <small>dollars; Nektar asks before going past it</small></label>
-      <input
-        id="runpod-cap"
-        class="input"
-        type="number"
-        min="1"
-        value={settings.cap_usd}
-        disabled={locked}
-        onchange={(e) => saveNumber(e.currentTarget, 'cap_usd')}
-      />
-    </div>
+    <NumberField
+      id="runpod-cap"
+      label="Most a pod may cost"
+      hint="dollars; Nektar asks before going past it"
+      value={settings.cap_usd}
+      read={countIn}
+      save={(n) => saveRunPod({ cap_usd: n })}
+      after="saved"
+      min={1}
+      disabled={locked}
+    />
     <div class="grid2">
-      <div class="field">
-        <label for="runpod-idle">Ends when idle <small>minutes</small></label>
-        <input
-          id="runpod-idle"
-          class="input"
-          type="number"
-          min="1"
-          value={settings.idle_minutes}
-          disabled={locked}
-          onchange={(e) => saveNumber(e.currentTarget, 'idle_minutes')}
-        />
-      </div>
-      <div class="field">
-        <label for="runpod-at-once">Trainings on a pod at once <small>the others wait here</small></label>
-        <input
-          id="runpod-at-once"
-          class="input"
-          type="number"
-          min="1"
-          value={settings.at_once}
-          disabled={locked}
-          onchange={(e) => saveNumber(e.currentTarget, 'at_once')}
-        />
-      </div>
-      <div class="field">
-        <label for="runpod-disk">Disk <small>GB, for the models</small></label>
-        <input
-          id="runpod-disk"
-          class="input"
-          type="number"
-          min="50"
-          value={settings.disk_gb}
-          disabled={locked}
-          onchange={(e) => saveNumber(e.currentTarget, 'disk_gb')}
-        />
-      </div>
+      <NumberField
+        id="runpod-idle"
+        label="Ends when idle"
+        hint="minutes"
+        value={settings.idle_minutes}
+        read={countIn}
+        save={(n) => saveRunPod({ idle_minutes: n })}
+        after="saved"
+        min={1}
+        disabled={locked}
+      />
+      <NumberField
+        id="runpod-at-once"
+        label="Trainings on a pod at once"
+        hint="the others wait here"
+        value={settings.at_once}
+        read={countIn}
+        save={(n) => saveRunPod({ at_once: n })}
+        after="saved"
+        min={1}
+        disabled={locked}
+      />
+      <NumberField
+        id="runpod-disk"
+        label="Disk"
+        hint="GB, for the models"
+        value={settings.disk_gb}
+        read={countIn}
+        save={(n) => saveRunPod({ disk_gb: n })}
+        after="saved"
+        min={50}
+        disabled={locked}
+      />
     </div>
     <div class="field">
       <label for="runpod-lora-folder"

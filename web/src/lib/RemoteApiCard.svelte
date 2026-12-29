@@ -1,6 +1,8 @@
 <script lang="ts">
   // Settings' "Remote API": an OpenAI-compatible API elsewhere, whose models are offered beside
   // the local ones. Its key goes to the server and is never shown again.
+  import NumberField from './NumberField.svelte'
+  import { wholeOrNone } from './numbers'
   import { remoteApi, remoteText, saveRemote } from './remote-api.svelte'
   import { textOrNull } from './util'
 
@@ -99,23 +101,18 @@
           onchange={(e) => saveRemote({ name: textOrNull(e.currentTarget.value) })}
         />
       </div>
-      <div class="field">
-        <label for="remote-context">Context <small>tokens, for a model its list doesn't say</small></label>
-        <input
-          id="remote-context"
-          class="input"
-          type="number"
-          min="1024"
-          step="1024"
-          placeholder="32768"
-          value={remote.settings.context ?? ''}
-          disabled={locked}
-          onchange={(e) => {
-            const n = parseInt(e.currentTarget.value, 10)
-            void saveRemote({ context: n > 0 ? n : null })
-          }}
-        />
-      </div>
+      <NumberField
+        id="remote-context"
+        label="Context"
+        hint="tokens, for a model its list doesn't say"
+        value={remote.settings.context}
+        read={wholeOrNone}
+        save={(context) => saveRemote({ context })}
+        min={1024}
+        step={1024}
+        placeholder="32768"
+        disabled={locked}
+      />
     </div>
     <div class="field">
       <span>Reads pictures <small>for a model its list doesn't say</small></span>

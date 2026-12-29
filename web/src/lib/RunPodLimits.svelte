@@ -1,7 +1,9 @@
 <script lang="ts">
   // Settings' "RunPod": when Nektar gives up on a pod or a training, and how much is asked for at
   // once. Folded away, as the defaults mostly do.
-  import { runpod, saveRunPod } from './runpod.svelte'
+  import NumberField from './NumberField.svelte'
+  import { countIn } from './numbers'
+  import { saveRunPodLimits } from './runpod.svelte'
   import type { RunPodLimits } from './server-types'
 
   let { limits, locked }: { limits: RunPodLimits; locked: boolean } = $props()
@@ -45,16 +47,10 @@
     },
   ]
 
-  /** saves a whole number, or puts the saved one back in the field */
-  async function save(field: HTMLInputElement, name: keyof RunPodLimits) {
-    const n = Number(field.value)
+  /** what is typed; the last problem goes as something is */
+  function read(text: string) {
     problem = ''
-    if (field.value.trim() && Number.isInteger(n) && n > 0) {
-      await saveRunPod({ limits: { ...limits, [name]: n } })
-      problem = runpod.error
-      runpod.error = ''
-    }
-    field.value = String(runpod.status?.settings.limits[name] ?? '')
+    return countIn(text)
   }
 </script>
 
@@ -68,18 +64,19 @@
         <h3>{group.title}</h3>
         <div class="grid2">
           {#each group.limits as { name, label, unit } (name)}
-            <div class="field">
-              <label for="runpod-{name}">{label} <small>{unit}</small></label>
-              <input
-                id="runpod-{name}"
-                class="input"
-                type="number"
-                min="1"
-                value={limits[name]}
-                disabled={locked}
-                onchange={(e) => save(e.currentTarget, name)}
-              />
-            </div>
+            <NumberField
+              id="runpod-{name}"
+              {label}
+              hint={unit}
+              value={limits[name]}
+              {read}
+              save={async (n) => {
+                problem = await saveRunPodLimits({ ...limits, [name]: n })
+              }}
+              after="saved"
+              min={1}
+              disabled={locked}
+            />
           {/each}
         </div>
       </div>

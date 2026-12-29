@@ -9,6 +9,7 @@
   import LlamaRunOptions from './LlamaRunOptions.svelte'
   import { llama, loadLlama } from './llama-models.svelte'
   import ModelSampling from './ModelSampling.svelte'
+  import { wholeOrNone } from './numbers'
   import { levelChoices } from './reasoning'
   import ReasoningPicker from './ReasoningPicker.svelte'
   import { sampling } from './sampling.svelte'
@@ -60,10 +61,7 @@
         step="16"
         placeholder="no limit"
         value={settings.maxTok ?? ''}
-        oninput={(e) => {
-          const n = parseInt(e.currentTarget.value, 10)
-          settings.maxTok = n > 0 ? n : null
-        }}
+        oninput={(e) => (settings.maxTok = wholeOrNone(e.currentTarget.value))}
       />
     </div>
   </div>

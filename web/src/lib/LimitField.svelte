@@ -3,7 +3,9 @@
   // counts and may be, and its number. What is typed is kept within the limit's bounds, and
   // anything else puts its default back.
   import type { Snippet } from 'svelte'
-  import { type Bounds, within } from './limits'
+  import type { Bounds } from './limits'
+  import NumberField from './NumberField.svelte'
+  import { boundedBy } from './numbers'
   import { LIMITS, type LimitKey } from './server-types'
   import { settings } from './settings.svelte'
 
@@ -25,23 +27,21 @@
 
   const bounds = $derived(LIMITS[limit])
 
-  function set(input: HTMLInputElement) {
-    settings[limit] = within(input.valueAsNumber, bounds)
-    input.value = String(settings[limit])
+  function save(n: number) {
+    settings[limit] = n
     onchanged?.()
   }
 </script>
 
-<div class="field">
-  <label for={id}>{label} <small>{hint(bounds)}</small></label>
-  <input
-    {id}
-    class="input"
-    type="number"
-    min={bounds.least}
-    max={bounds.most}
-    value={settings[limit]}
-    onchange={(e) => set(e.currentTarget)}
-  />
-  {@render children?.()}
-</div>
+<NumberField
+  {id}
+  {label}
+  hint={hint(bounds)}
+  value={settings[limit]}
+  read={boundedBy(bounds)}
+  {save}
+  after="read"
+  min={bounds.least}
+  max={bounds.most}
+  {children}
+/>

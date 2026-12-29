@@ -1,6 +1,8 @@
 <script lang="ts">
   // Settings' "flm serve": whether the flm serve Nektar starts runs, and what it starts with.
   import { flmServe, restartServe, saveServe } from './flm-serve.svelte'
+  import NumberField from './NumberField.svelte'
+  import { wholeOrNone } from './numbers'
   import { serveStateText } from './runners'
   import { pretty } from './util'
 
@@ -71,22 +73,17 @@
       </select>
     </div>
     <div class="grid2">
-      <div class="field">
-        <label for="serve-ctx">Context length <small>--ctx-len</small></label>
-        <input
-          id="serve-ctx"
-          class="input"
-          type="number"
-          min="512"
-          step="1024"
-          placeholder="the model's own"
-          value={serve.settings.ctx_len ?? ''}
-          onchange={(e) => {
-            const n = parseInt(e.currentTarget.value, 10)
-            void saveServe({ ctx_len: n > 0 ? n : null })
-          }}
-        />
-      </div>
+      <NumberField
+        id="serve-ctx"
+        label="Context length"
+        hint="--ctx-len"
+        value={serve.settings.ctx_len}
+        read={wholeOrNone}
+        save={(ctx_len) => saveServe({ ctx_len })}
+        min={512}
+        step={1024}
+        placeholder="the model's own"
+      />
       <div class="field">
         <label for="serve-pmode">Power mode <small>--pmode</small></label>
         <select

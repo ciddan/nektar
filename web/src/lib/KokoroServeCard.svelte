@@ -11,6 +11,8 @@
     saveKokoroServe,
     trySample,
   } from './kokoro-serve.svelte'
+  import NumberField from './NumberField.svelte'
+  import { numberOr, wholeOr } from './numbers'
   import { textOrNull } from './util'
 
   const kokoro = $derived(kokoroServe.status)
@@ -43,16 +45,6 @@
     } finally {
       sampling = false
     }
-  }
-
-  function number(value: string, fallback: number): number {
-    const n = parseInt(value, 10)
-    return Number.isFinite(n) ? n : fallback
-  }
-
-  function decimal(value: string, fallback: number): number {
-    const n = parseFloat(value)
-    return Number.isFinite(n) ? n : fallback
   }
 </script>
 
@@ -143,64 +135,50 @@
       {#if sampleError}<small class="serve-problem">{sampleError}</small>{/if}
     </div>
     <div class="grid2">
-      <div class="field">
-        <label for="kokoro-speed">Speed <small>when a request gives none; 1 is Kokoro's own pace</small></label>
-        <input
-          id="kokoro-speed"
-          class="input"
-          type="number"
-          min="0.25"
-          max="4"
-          step="0.05"
-          value={kokoro.settings.speed}
-          onchange={(e) =>
-            saveKokoroServe({ speed: decimal(e.currentTarget.value, kokoro.settings.speed) })}
-        />
-      </div>
+      <NumberField
+        id="kokoro-speed"
+        label="Speed"
+        hint="when a request gives none; 1 is Kokoro's own pace"
+        value={kokoro.settings.speed}
+        read={numberOr(kokoro.settings.speed)}
+        save={(speed) => saveKokoroServe({ speed })}
+        min={0.25}
+        max={4}
+        step={0.05}
+      />
       {#if kokoro.available}
-        <div class="field">
-          <label for="kokoro-threads">CPU threads <small>Kokoro may use</small></label>
-          <input
-            id="kokoro-threads"
-            class="input"
-            type="number"
-            min="1"
-            max="64"
-            value={kokoro.settings.threads}
-            onchange={(e) =>
-              saveKokoroServe({ threads: number(e.currentTarget.value, kokoro.settings.threads) })}
-          />
-        </div>
+        <NumberField
+          id="kokoro-threads"
+          label="CPU threads"
+          hint="Kokoro may use"
+          value={kokoro.settings.threads}
+          read={wholeOr(kokoro.settings.threads)}
+          save={(threads) => saveKokoroServe({ threads })}
+          min={1}
+          max={64}
+        />
       {/if}
-      <div class="field">
-        <label for="kokoro-ahead">Made ahead <small>seconds of audio, at most, before the listener</small></label>
-        <input
-          id="kokoro-ahead"
-          class="input"
-          type="number"
-          min="2"
-          max="600"
-          value={kokoro.settings.ahead_seconds}
-          onchange={(e) =>
-            saveKokoroServe({
-              ahead_seconds: number(e.currentTarget.value, kokoro.settings.ahead_seconds),
-            })}
-        />
-      </div>
-      <div class="field">
-        <label for="kokoro-max">Longest text <small>characters a request may send</small></label>
-        <input
-          id="kokoro-max"
-          class="input"
-          type="number"
-          min="100"
-          max="1000000"
-          step="1000"
-          value={kokoro.settings.max_chars}
-          onchange={(e) =>
-            saveKokoroServe({ max_chars: number(e.currentTarget.value, kokoro.settings.max_chars) })}
-        />
-      </div>
+      <NumberField
+        id="kokoro-ahead"
+        label="Made ahead"
+        hint="seconds of audio, at most, before the listener"
+        value={kokoro.settings.ahead_seconds}
+        read={wholeOr(kokoro.settings.ahead_seconds)}
+        save={(ahead_seconds) => saveKokoroServe({ ahead_seconds })}
+        min={2}
+        max={600}
+      />
+      <NumberField
+        id="kokoro-max"
+        label="Longest text"
+        hint="characters a request may send"
+        value={kokoro.settings.max_chars}
+        read={wholeOr(kokoro.settings.max_chars)}
+        save={(max_chars) => saveKokoroServe({ max_chars })}
+        min={100}
+        max={1000000}
+        step={1000}
+      />
     </div>
   </div>
 {/if}

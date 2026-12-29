@@ -5,7 +5,8 @@
   // the others.
   import { hasLlamaCard, llamaServe, saveLlamaServe } from './llama-serve.svelte'
   import LimitField from './LimitField.svelte'
-  import { within } from './limits'
+  import NumberField from './NumberField.svelte'
+  import { boundedBy } from './numbers'
   import { textOrNull } from './util'
 
   /** How many latest requests the kept prompt cache is chosen from: the server's default and bounds. */
@@ -151,28 +152,24 @@
       >
     </div>
     {#if handOver && router.settings.keep_cache}
-      <div class="field">
-        <label for="keep-cache-from">Kept from the latest <small>chat requests</small></label>
-        <input
-          id="keep-cache-from"
-          class="input"
-          type="number"
-          min={KEEP_FROM.least}
-          max={KEEP_FROM.most}
-          value={router.settings.keep_cache_from}
-          disabled={llamaServe.busy}
-          onchange={(e) => {
-            const n = within(e.currentTarget.valueAsNumber, KEEP_FROM)
-            e.currentTarget.value = String(n)
-            void saveLlamaServe({ keep_cache_from: n })
-          }}
-        />
+      <NumberField
+        id="keep-cache-from"
+        label="Kept from the latest"
+        hint="chat requests"
+        value={router.settings.keep_cache_from}
+        read={boundedBy(KEEP_FROM)}
+        save={(keep_cache_from) => saveLlamaServe({ keep_cache_from })}
+        after="read"
+        min={KEEP_FROM.least}
+        max={KEEP_FROM.most}
+        disabled={llamaServe.busy}
+      >
         <small class="sub"
           >The chat's follow-up requests push its prompt out of llama-server's slots, so before keeping
           it Nektar asks the chat's newest of these again, for one token. More reaches past a burst of
           short requests.</small
         >
-      </div>
+      </NumberField>
     {/if}
   </div>
 {/if}

@@ -132,22 +132,36 @@ export const runpodReady = (): boolean =>
   !!runpod.account &&
   !runpod.account.problems.length
 
-/** Saves a change to the settings. `key`: a new key; null takes the saved one away; left out,
- * the saved one stays. */
+/** Saves a change to the settings, and says on the card why when it is refused. `key`: a new key;
+ * null takes the saved one away; left out, the saved one stays. */
 export async function saveRunPod(change: Partial<api.RunPodSettings>, key?: string | null) {
+  runpod.error = await save(change, key)
+  await checkAccount()
+}
+
+/** Saves the limits; answers why they were refused, which is said beside them and not on the
+ * card, or nothing. */
+export async function saveRunPodLimits(limits: api.RunPodSettings['limits']): Promise<string> {
+  const refused = await save({ limits })
+  if (!refused) runpod.error = ''
+  await checkAccount()
+  return refused
+}
+
+/** Saves a change; answers why it was refused, or nothing. */
+async function save(change: Partial<api.RunPodSettings>, key?: string | null): Promise<string> {
   const status = runpod.status
-  if (!status) return
+  if (!status) return ''
   runpod.busy = true
   try {
     const settings = { ...status.settings, ...change }
     runpod.status = await api.saveRunPodSettings(
       key === undefined ? settings : { ...settings, key },
     )
-    runpod.error = ''
+    return ''
   } catch (e) {
-    runpod.error = e instanceof Error ? e.message : String(e)
+    return e instanceof Error ? e.message : String(e)
   } finally {
     runpod.busy = false
   }
-  await checkAccount()
 }

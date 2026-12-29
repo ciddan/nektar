@@ -1439,9 +1439,14 @@ page added most often, and each copy can clamp, label or revert differently.
 
 **Fixed on `settings-table`.** `lib/LimitField.svelte` draws a limit of the page's settings, with
 its bounds from the server's table, on the seven cards that have them; the two cards' own snippets
-are gone. Still standing: the numbers of the config file, which are saved in another way
-(`lib/RunPodLimits.svelte`, `lib/RunPodCard.svelte`, the runners' cards, and `keep_cache_from` on
-`lib/ComfyCard.svelte`), each with its own parsing.
+are gone.
+
+**Fixed on `shared-components`.** The numbers of the config file have one field too,
+`lib/NumberField.svelte`, which `LimitField` is a use of, and what is typed is read in one place,
+`lib/numbers.ts`, with a named reader for each kind of number. Two differences between the cards
+are kept, as a user can see them: RunPod's fields go back to the saved number when one is refused
+and the runners' keep what was typed (`after`), and a fraction is refused by RunPod's and cut by the
+runners'. The page still has its own copy of these numbers' bounds, passed in where a card had one.
 
 ### U3. Turn steps: one line shape written about 14 times, and step shells copied between components
 
@@ -1819,7 +1824,7 @@ Leave these alone.
 ## Found while fixing
 
 Defects that turned up while the findings above were being fixed, and were left alone because
-they were outside the change at hand. None is fixed.
+they were outside the change at hand. None is fixed unless it says so.
 
 - **A limit's error lands under another field.** `save` in `web/src/lib/RunPodLimits.svelte:49-55`
   waits for the save and then takes whatever is in the shared `runpod.error`. When another field of
@@ -1827,6 +1832,7 @@ they were outside the change at hand. None is fixed.
   `e2e/runpod.spec.ts:97` fail now and then: 11 of 60 runs when repeated side by side, by the agent
   that built `typed-reads`, which didn't measure how often it failed before. Read, and the
   mechanism confirmed in the code; the count is the agent's.
+  **Fixed on `shared-components`**: a save answers why it was refused, so the limits show their own.
 - **A stopped search for pictures stays "running".** `search` runs both kinds of search, and
   `stopping` in `src/turns/tools/searching.rs` marks the step of a call the user stopped only when
   it is a search of the web's pages (`WebKind::Search`). Read in the code, not run.
