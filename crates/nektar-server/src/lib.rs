@@ -45,6 +45,7 @@ mod managed;
 mod manifests;
 mod memory_routes;
 mod models;
+mod net;
 mod num;
 mod nvml;
 mod packages;

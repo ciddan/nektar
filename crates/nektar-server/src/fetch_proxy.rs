@@ -16,7 +16,7 @@
 //! any. What is refused is recorded, and the install says which hosts it wanted.
 
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::sync::Arc;
@@ -27,6 +27,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UnixStream};
 
 use crate::fetch::Registries;
+use crate::net::is_public;
 
 /// The longest a request's head may be.
 const MAX_HEAD: usize = 8 * 1024;
@@ -533,7 +534,7 @@ async fn open(head: &str, allowed: &[Allowed]) -> Result<(TcpStream, String, u16
     let addresses: Vec<SocketAddr> =
         match tokio::time::timeout(WAIT, tokio::net::lookup_host((host.as_str(), port))).await {
             Ok(Ok(found)) => found
-                .filter(|a| entry.any_address || public(a.ip()))
+                .filter(|a| entry.any_address || is_public(a.ip()))
                 .collect(),
             _ => return Err(refused("its name couldn't be resolved")),
         };
@@ -573,74 +574,6 @@ fn target(head: &str) -> Result<(String, u16), Refused> {
         target: target.to_owned(),
         why: "not a host and port".to_owned(),
     })
-}
-
-/// Whether `ip` is an address on the internet: not this machine's, nor a private network's,
-/// link-local, shared (as Tailscale's), reserved or multicast.
-fn public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => public_v4(ip),
-        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
-            Some(v4) => public_v4(v4),
-            None => public_v6(ip),
-        },
-    }
-}
-
-fn public_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, c, _] = ip.octets();
-    !(ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_unspecified()
-        || ip.is_broadcast()
-        || ip.is_documentation()
-        || ip.is_multicast()
-        || a == 0
-        // shared address space (carrier-grade NAT, Tailscale's)
-        || (a == 100 && (64..128).contains(&b))
-        || (a == 192 && b == 0 && c == 0)
-        // 6to4 relays
-        || (a == 192 && b == 88 && c == 99)
-        // benchmarking
-        || (a == 198 && (18..20).contains(&b))
-        // reserved
-        || a >= 240)
-}
-
-fn public_v6(ip: Ipv6Addr) -> bool {
-    let s = ip.segments();
-    let [a, b, c, d] = ip.octets()[12..] else {
-        unreachable!("an IPv6 address has 16 bytes")
-    };
-    let last_v4 = Ipv4Addr::new(a, b, c, d);
-    match s {
-        // NAT64's well-known prefix: the IPv4 address it reaches is its last 32 bits
-        [0x64, 0xff9b, 0, 0, 0, 0, _, _] => return public_v4(last_v4),
-        // 6to4: the IPv4 address is the next 32 bits
-        [0x2002, hi, lo, ..] => {
-            let [a, b] = hi.to_be_bytes();
-            let [c, d] = lo.to_be_bytes();
-            return public_v4(Ipv4Addr::new(a, b, c, d));
-        }
-        _ => {}
-    }
-    !(ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        // IPv4-compatible (::a.b.c.d), long deprecated
-        || s[..6] == [0; 6]
-        // NAT64 for a network's own use
-        || (s[0] == 0x64 && s[1] == 0xff9b && s[2] == 1)
-        // unique local
-        || (s[0] & 0xfe00) == 0xfc00
-        // link-local, and site-local, long deprecated
-        || (s[0] & 0xffc0) == 0xfe80
-        || (s[0] & 0xffc0) == 0xfec0
-        // Teredo, which hides an IPv4 address
-        || (s[0] == 0x2001 && s[1] == 0)
-        // documentation
-        || (s[0] == 0x2001 && s[1] == 0x0db8))
 }
 
 #[cfg(test)]
@@ -689,7 +622,7 @@ mod tests {
     }
 
     #[test]
-    fn connect_alone_is_let_through_and_nothing_private() {
+    fn connect_alone_is_let_through() {
         assert_eq!(
             target("CONNECT registry.npmjs.org:443 HTTP/1.1\r\nHost: x\r\n\r\n"),
             Ok(("registry.npmjs.org".into(), 443))
@@ -701,41 +634,6 @@ mod tests {
         let get = target("GET http://evil.example/x.tgz HTTP/1.1\r\n\r\n").unwrap_err();
         assert_eq!(get.target, "evil.example:80");
         assert!(target("CONNECT nowhere HTTP/1.1\r\n\r\n").is_err());
-
-        for private in [
-            "127.0.0.1",
-            "10.1.2.3",
-            "172.16.0.1",
-            "192.168.1.1",
-            "169.254.169.254",
-            "100.100.100.100",
-            "0.0.0.0",
-            "::1",
-            "fd7a:115c:a1e0::1",
-            "fe80::1",
-            "::ffff:192.168.1.1",
-            "192.88.99.1",
-            "64:ff9b::a9fe:a9fe",
-            "64:ff9b::7f00:1",
-            "64:ff9b:1::1",
-            "2002:c0a8:0101::1",
-            "2002:7f00:1::1",
-            "::7f00:1",
-            "::8.8.8.8",
-            "fec0::1",
-            "2001:0:4136:e378::1",
-        ] {
-            assert!(!public(private.parse().unwrap()), "{private}");
-        }
-        for open in [
-            "104.16.0.1",
-            "151.101.0.223",
-            "2606:4700::6810:1",
-            "64:ff9b::6810:1",
-            "2002:6810:1::1",
-        ] {
-            assert!(public(open.parse().unwrap()), "{open}");
-        }
     }
 
     #[test]
