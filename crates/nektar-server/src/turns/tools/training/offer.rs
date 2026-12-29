@@ -4,8 +4,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    SAMPLES_TOOL, SAVE_TOOL, STATUS_TOOL, STOP_TOOL, TRAIN_TOOL, at_checkpoint, samples, save,
-    training_call,
+    SAMPLES_TOOL, SAVE_TOOL, STATUS_TOOL, STOP_TOOL, TRAIN_TOOL, ToldOfPod, at_checkpoint, samples,
+    save, training_call,
 };
 use crate::serve_settings::RunPodLimits;
 use crate::store::Message;
@@ -42,6 +42,8 @@ pub(in crate::turns::tools) struct Offer {
     pub(super) comfy: bool,
     /// how many more rounds training gives the answer
     rounds: usize,
+    /// what a call's answer told the model of the pod, until the reply ends
+    pub(super) told_of_pod: Option<ToldOfPod>,
 }
 
 impl Family for Offer {
@@ -60,6 +62,7 @@ impl Family for Offer {
             may_stop: at_checkpoint(given.answered),
             comfy: shared.comfy.is_some(),
             rounds: given.limits.rounds.training,
+            told_of_pod: None,
         })
     }
 
@@ -120,7 +123,11 @@ impl Family for Offer {
         Ok(training_call(action, at, self).await)
     }
 
-    fn steered(&mut self, _ended: &Message) {}
+    fn steered(&mut self, ended: &Message) {
+        if let Some(told) = &mut self.told_of_pod {
+            told.passed_on |= told.is_in(ended);
+        }
+    }
 }
 
 fn train_tool(offer: &Offer) -> Value {

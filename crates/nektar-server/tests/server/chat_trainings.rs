@@ -194,6 +194,36 @@ async fn more_trainings_join_the_pod_until_they_would_cost_more_than_approved() 
 }
 
 #[tokio::test]
+async fn a_reply_stopped_before_it_says_how_to_connect_leaves_that_to_the_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let (nektar, _runpod) = nektar_that_trains(dir.path()).await;
+    let first = chat_asks_to_train(&nektar, "one", &["mira"], 1000).await;
+    let approved = approve_ask(&nektar, &first, json!({"rent": approval()})).await;
+    assert_eq!(approved.status, 200, "{}", approved.text());
+    messages_when(&nektar, "one", 4).await;
+
+    // the model has the pod's address, and the user stops it before it says a word
+    nektar.flm.set_delay(Duration::ZERO);
+    let held = nektar.flm.hold_answer(1);
+    let start = request_to_train(&nektar, "two", "Train this, slow", &["nova"], 1000).await;
+    let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
+    let turn = started.json()["turn"].as_str().unwrap().to_owned();
+    let asked = |reply: &Value| reply["steps"][0]["joined"] == true;
+    once_saved(&nektar, "two", "two-r", asked).await;
+    let stopped = call(&nektar, "POST", &format!("/turns/{turn}/stop"), None, &PAGE).await;
+    assert_eq!(stopped.status, 204);
+    let stopped = finished_reply(&nektar, "two", "two-r").await;
+    drop(held);
+    assert_eq!(stopped["finish"], "aborted");
+
+    let messages = messages_when(&nektar, "two", 4).await;
+    let password = when_ready(&nektar).await["pods"][0]["toolkit"]["password"].clone();
+    assert_eq!(messages[2]["what"], "up");
+    let text = messages[2]["content"].as_str().unwrap();
+    assert!(text.contains(password.as_str().unwrap()), "{text}");
+}
+
+#[tokio::test]
 async fn a_pod_that_takes_a_slow_one_s_place_is_told_with_its_own_password() {
     let dir = tempfile::tempdir().unwrap();
     let (nektar, runpod) = nektar_that_trains(dir.path()).await;

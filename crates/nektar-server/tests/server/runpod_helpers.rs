@@ -251,6 +251,21 @@ pub(super) async fn chat_asks_to_train(
     names: &[&str],
     steps: u32,
 ) -> Value {
+    let start = request_to_train(nektar, chat, "Train these, please", names, steps).await;
+    whole_turn(nektar, start).await;
+    let reply = finished_reply(nektar, chat, &format!("{chat}-r")).await;
+    assert_eq!(reply["finish"], "stop", "{reply}");
+    reply["steps"][0].clone()
+}
+
+/// The start of that turn, for the question `words`; its reply is `<chat>-r`.
+pub(super) async fn request_to_train(
+    nektar: &Nektar,
+    chat: &str,
+    words: &str,
+    names: &[&str],
+    steps: u32,
+) -> Value {
     let (mut files, mut jobs) = (Vec::new(), Vec::new());
     for name in names {
         let hash = upload_file(nektar, "application/zip", &training_zip(name, &[])).await;
@@ -262,14 +277,10 @@ pub(super) async fn chat_asks_to_train(
         "train_loras",
         json!({"jobs": jobs, "overrides": {"train.steps": steps}}),
     );
-    let mut asked = question(&format!("{chat}-q"), None, "Train these, please");
+    let mut asked = question(&format!("{chat}-q"), None, words);
     asked["files"] = json!(files);
-    let reply = format!("{chat}-r");
-    let start = turn_request(chat, asked, &reply, json!({"model": "qwen3:0.6b"}));
-    whole_turn(nektar, start).await;
-    let reply = finished_reply(nektar, chat, &reply).await;
-    assert_eq!(reply["finish"], "stop", "{reply}");
-    reply["steps"][0].clone()
+    let model = json!({"model": "qwen3:0.6b"});
+    turn_request(chat, asked, &format!("{chat}-r"), model)
 }
 
 pub(super) async fn approve_ask(nektar: &Nektar, step: &Value, approving: Value) -> Reply {

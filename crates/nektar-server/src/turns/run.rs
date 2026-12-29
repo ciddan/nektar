@@ -178,6 +178,8 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
     let outcome = rounds.await;
     let reasoning = reasoning_used(&app, &settings.model, reasoning, room.last, &reply).await;
     finish(&mut reply, outcome, &written, &request, reasoning).await;
+    // while the runner is still the turn's, as the notes that wait go in once it is free
+    request.tools.answered(&app, &reply.message).await;
     turn.finish(End::reply(&reply.message));
 
     // what follows gives way to a message sent now

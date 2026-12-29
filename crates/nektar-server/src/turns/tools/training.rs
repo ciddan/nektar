@@ -30,8 +30,9 @@ use super::shared::Calling;
 use crate::App;
 use crate::runpod::{More, Room, log_end, outlook, time_text, told_of_pod, up_key};
 use crate::serve_settings::RunPodLimits;
-use crate::store::{Ask, AskNews, Files, Pod, PodState, Rental, Training, TrainingState};
+use crate::store::{Ask, AskNews, Files, Message, Pod, PodState, Rental, Training, TrainingState};
 use crate::training::{self, Asked, AskedTraining, NotAdded, too_large};
+use crate::turns::finish::Finish;
 use crate::turns::reply::Reply;
 use crate::turns::request::UsedSkill;
 use crate::turns::steps::{State, Step, TrainingAction, TrainingAsked, TrainingStep};
@@ -51,7 +52,7 @@ const NOT_ASKED: &str =
 pub(super) async fn training_call(
     action: TrainingAction,
     at: Calling<'_>,
-    offer: &Offer,
+    offer: &mut Offer,
 ) -> Outcome {
     let (app, call, args, reply, shared) = (at.app, at.call, at.args, at.reply, at.shared);
     let Some(coding) = &mut shared.coding else {
@@ -140,7 +141,7 @@ async fn train(
     asked: TrainArgs,
     reply: &Reply,
     (coding, loaded): (&mut Coding, &[UsedSkill]),
-    offer: &Offer,
+    offer: &mut Offer,
     step: &mut TrainingStep,
 ) -> Result<String, String> {
     let jobs = asked.jobs;
@@ -230,26 +231,67 @@ async fn train(
         ));
     }
     if step.joined
-        && let Some(pod) = tell_of_pod(app, &reply.conversation, &id).await
+        && let Some((told, connect)) = ToldOfPod::of(app, &reply.conversation, id).await
     {
         answer.push_str(&format!(
-            " {pod}: give the user both, copied exactly, each in a code block."
+            " {connect}: give the user both, copied exactly, each in a code block."
         ));
+        offer.told_of_pod = Some(told);
     }
     Ok(answer)
 }
 
-/// Where the user connects to the pod that is up. The note that would say so isn't to come.
-async fn tell_of_pod(app: &Arc<App>, conversation: &str, ask: &str) -> Option<String> {
-    let rental = app.store.run(|store| store.latest_rental()).await.ok()??;
-    let (pod, text) = told_of_pod(app, &rental)?;
-    let (key, ask) = (up_key(&pod, conversation), ask.to_owned());
-    let now = app.clock.now_ms();
-    let told = app
-        .store
-        .run(move |store| store.told_without_note(&key, &ask, now));
-    told.await.ok()?;
-    Some(text)
+/// Where the user connects to the pod that is up, as a call's answer told the model. A note says
+/// the same to a chat that isn't told ([`up_key`]): it isn't to come once the reply has passed it
+/// on, and comes after all when the reply ends before that.
+struct ToldOfPod {
+    /// the note's key
+    key: String,
+    /// the ask whose answer told it
+    ask: String,
+    password: String,
+    /// a reply the user steered has it already
+    passed_on: bool,
+}
+
+impl ToldOfPod {
+    /// What the answer to `ask` is to say of the pod, when one is up: with where to connect.
+    async fn of(app: &Arc<App>, conversation: &str, ask: String) -> Option<(Self, String)> {
+        let rental = app.store.run(|store| store.latest_rental()).await.ok()??;
+        let (pod, connect) = told_of_pod(app, &rental)?;
+        let told = ToldOfPod {
+            key: up_key(&pod, conversation),
+            ask,
+            password: rental.live()?.password.clone(),
+            passed_on: false,
+        };
+        Some((told, connect))
+    }
+
+    fn is_in(&self, reply: &Message) -> bool {
+        reply.content.contains(&self.password)
+    }
+}
+
+impl Offer {
+    /// The answer ended with `reply`: when it said how to connect to the pod, or the model ended
+    /// it as it meant to, no note is to say so.
+    pub(super) async fn answered(&mut self, app: &Arc<App>, reply: &Message) {
+        let Some(told) = self.told_of_pod.take() else {
+            return;
+        };
+        let whole = Finish::of(&reply.body) == Some(Finish::Stop);
+        if !whole && !told.passed_on && !told.is_in(reply) {
+            return;
+        }
+        let now = app.clock.now_ms();
+        let marked = app
+            .store
+            .run(move |store| store.told_without_note(&told.key, &told.ask, now));
+        if let Err(error) = marked.await {
+            tracing::warn!("the note of a pod that the chat was told of: {error}");
+        }
+    }
 }
 
 /// What the model is told of trainings it asked for: the same when the answer is sent again.

@@ -282,6 +282,13 @@ impl Tools {
         self.extra_rounds += self.limits.steer;
     }
 
+    /// The answer ended, with `reply`, before another turn may begin.
+    pub(super) async fn answered(&mut self, app: &Arc<App>, reply: &Message) {
+        if let Some(trainings) = &mut self.families.trainings {
+            trainings.answered(app, reply).await;
+        }
+    }
+
     /// Ends a round whose `calls` were answered: a round that searched counts against the
     /// answer's searches. Answers the message that shows the model the pictures the round made
     /// and those it looked at, when it `reads_pictures`.
