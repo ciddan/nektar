@@ -615,7 +615,8 @@ impl Store {
     }
 
     /// The pictures being made in the background when the server stopped, marked failed: no one
-    /// follows them any more.
+    /// follows them any more. A reply that can't be read is passed over, and doesn't keep the
+    /// others' from being marked.
     pub(super) fn fail_background_pictures(db: &Writing<'_>) -> Result<()> {
         let mut stmt = db.prepare(
             "SELECT conversation_id, id, body FROM messages
@@ -627,7 +628,16 @@ impl Store {
             })?
             .collect::<rusqlite::Result<_>>()?;
         for (conversation, id, body) in rows {
-            let mut body: Map<String, Value> = serde_json::from_str(&body)?;
+            let mut body: Map<String, Value> = match serde_json::from_str(&body) {
+                Ok(body) => body,
+                Err(error) => {
+                    tracing::warn!(
+                        "the pictures of reply {id} in conversation {conversation}, made at the \
+                         last stop, are left as they are: it can't be read: {error}"
+                    );
+                    continue;
+                }
+            };
             let Some(steps) = body.get_mut("steps").and_then(Value::as_array_mut) else {
                 continue;
             };
@@ -1264,6 +1274,30 @@ pub(super) mod tests {
         // one done stays so, and one in a turn is the turn's
         assert_eq!(steps[1]["state"], "ok");
         assert_eq!(steps[2]["state"], "running");
+    }
+
+    #[test]
+    fn a_reply_that_can_t_be_read_at_a_restart_keeps_no_other_s_pictures_from_failing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        for id in ["before", "odd", "after"] {
+            store.save_conversation(chat(id), true).unwrap();
+            let reply: Message = serde_json::from_value(json!({"id": id, "parent": null,
+                "role": "assistant", "content": "It's on its way.", "finish": "stop", "steps": [
+                    {"kind": "image", "state": "running", "background": true}]}))
+            .unwrap();
+            store.save_message(id, reply).unwrap();
+        }
+        // JSON, but not a message's
+        let odd = "UPDATE messages SET body = json_array(json(body)) WHERE id = 'odd'";
+        assert_eq!(store.connect().unwrap().execute(odd, []).unwrap(), 1);
+        drop(store);
+
+        let store = Store::open(dir.path()).unwrap();
+        for id in ["before", "after"] {
+            let (_, messages) = store.conversation(id).unwrap();
+            assert_eq!(messages[0].body["steps"][0]["state"], "err", "{id}");
+        }
     }
 
     #[test]
