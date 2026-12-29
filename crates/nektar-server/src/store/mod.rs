@@ -84,6 +84,7 @@ pub use self::training_asks::{Approve, Ask, AskNews, NOT_APPROVED, TrainingNote}
 pub use self::training_files::{FileKind, Files, TrainingFile};
 pub use self::training_paces::TrainingPace;
 pub use self::trainings::{NewTraining, STOPPED, Training, TrainingState, checkpoint_key};
+pub use self::writing::WritesHeld;
 use self::writing::{Db, Line, Reads, Writing};
 /// for the page's types (page_types.rs)
 #[cfg(test)]

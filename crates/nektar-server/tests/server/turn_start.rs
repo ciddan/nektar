@@ -121,8 +121,7 @@ async fn a_turn_whose_skills_can_t_be_read_saves_nothing() {
 async fn a_page_that_goes_away_as_its_turn_starts_leaves_the_runner_free_once_it_is_written() {
     let nektar = nektar().await;
     // the turn has the runner, and waits to save what it begins with
-    let db = database(&nektar);
-    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let writes = nektar.server.hold_writes();
     let settings = json!({"model": "qwen3:0.6b"});
     let start = turn_request("c", question("q1", None, "Hello"), "r1", settings);
     let start = start.to_string();
@@ -142,6 +141,8 @@ async fn a_page_that_goes_away_as_its_turn_starts_leaves_the_runner_free_once_it
     drop(page);
     // a request that comes after is answered, so the server has seen the page go
     call(&nektar, "GET", "/turns", None, &PAGE).await;
-    db.execute_batch("COMMIT").unwrap();
+    drop(writes);
     all_quiet(&nektar).await;
+    let reply = saved_message(&nektar, "c", "r1").await;
+    assert_eq!(reply["finish"], "stop", "{reply}");
 }

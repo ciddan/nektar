@@ -18,6 +18,8 @@ use rusqlite::{
     Connection, Error, Params, Result, Row, Statement, Transaction, TransactionBehavior,
 };
 
+use super::Store;
+
 /// The line of a store's writers: who came first writes first.
 pub(super) type Line = Arc<FairMutex<()>>;
 
@@ -46,6 +48,20 @@ impl Reads {
     /// The version of the schema the database has.
     pub(super) fn schema_version(&self) -> Result<i64> {
         self.query_row("PRAGMA user_version", [], |row| row.get(0))
+    }
+}
+
+/// The turn of a writer that writes nothing: the others wait until it is dropped.
+pub struct WritesHeld<'a> {
+    _turn: FairMutexGuard<'a, ()>,
+}
+
+impl Store {
+    /// For tests, by way of [`Running::hold_writes`](crate::Running::hold_writes).
+    pub(crate) fn hold_writes(&self) -> WritesHeld<'_> {
+        WritesHeld {
+            _turn: self.line.lock(),
+        }
     }
 }
 
@@ -194,7 +210,6 @@ impl Deref for Writing<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Store;
     use super::*;
 
     /// With no wait in SQLite, a writer that finds another one writing fails at once.

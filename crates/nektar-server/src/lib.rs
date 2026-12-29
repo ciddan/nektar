@@ -669,6 +669,13 @@ impl Running {
         self.app.turns.idle()
     }
 
+    /// Has whatever the server writes to its store wait, as long as what this answers is kept: for
+    /// tests of what comes meanwhile. Nothing gives up for it, however long that is.
+    #[doc(hidden)]
+    pub fn hold_writes(&self) -> store::WritesHeld<'_> {
+        self.app.store.hold_writes()
+    }
+
     /// Serves until the server fails.
     pub async fn wait(&mut self) -> io::Result<()> {
         (&mut self.task).await.map_err(io::Error::other)?
