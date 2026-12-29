@@ -1,5 +1,19 @@
-//! A stand-in for FastFlowLM's `flm serve`, for tests and for working on the page without an
-//! NPU. It answers the routes nektar uses, in FLM 1.0.14's shapes:
+//! Stand-ins for what Nektar talks to, for tests and for working on the page without the hardware,
+//! an account or a bill. Each answers what Nektar asks of the real one, in its shapes:
+//!
+//! - FastFlowLM's `flm serve` ([`FakeFlm`], here), and its command (`fake-flm-cli`)
+//! - llama.cpp's `llama-server` ([`FakeLlama`])
+//! - Kokoro's server ([`FakeKokoro`])
+//! - an OpenAI-compatible API elsewhere ([`FakeOpenAi`])
+//! - RunPod's API, and AI Toolkit on its pods ([`FakeRunPod`], [`FakeToolkit`])
+//! - Hugging Face ([`FakeHf`])
+//! - any service that doesn't do as it should ([`BrokenService`])
+//!
+//! [`serve()`] runs them, and the tests' own little servers; [`Record`] keeps what one was asked.
+//!
+//! # `flm serve`
+//!
+//! It answers the routes nektar uses, in FLM 1.0.14's shapes:
 //!
 //! - `GET /v1/version`, `/api/ps`, `/api/npu/status`
 //! - `GET /v1/models`: every model in [`models`], installed or not, the way FLM lists them
