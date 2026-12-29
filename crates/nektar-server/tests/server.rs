@@ -10652,6 +10652,13 @@ async fn a_few_looks(runpod: &FakeRunPod) {
     .await;
 }
 
+/// Passes `time`, and lets a look under way end: one that began before it, and finds the pod as it
+/// is made to be after, would keep that with the time before.
+async fn pass_time_there(nektar: &Nektar, runpod: &FakeRunPod, time: Duration) {
+    nektar.server.pass_time(time);
+    a_few_looks(runpod).await;
+}
+
 /// Checks that RunPod is asked nothing where nothing is rented, which gives no sign.
 async fn left_alone(runpod: &FakeRunPod) {
     let had = runpod.requests();
@@ -11279,7 +11286,7 @@ async fn a_pod_that_trains_is_kept_until_nothing_comes_of_it() {
     training_is(&nektar, "mira", "training").await;
     let first = runpod.pods()[0].stop_at.clone();
     for step in [100, 200, 300] {
-        nektar.server.pass_time(20 * MINUTE);
+        pass_time_there(&nektar, &runpod, 20 * MINUTE).await;
         runpod.set_job("mira", |job| job.step = step);
         training_when(&nektar, "mira", "further", |t| t["step"] == step).await;
     }
@@ -11760,7 +11767,7 @@ async fn more_trainings_join_the_pod_until_they_would_cost_more_than_approved() 
     // at 12 s a step, with 7.4 hours to $20: 5000 more take 16
     runpod.set_job("mira", |job| job.step = 1);
     training_when(&nektar, "mira", "begun", |t| t["step"] == 1).await;
-    nektar.server.pass_time(20 * MINUTE);
+    pass_time_there(&nektar, &runpod, 20 * MINUTE).await;
     runpod.set_job("mira", |job| job.step = 101);
     training_when(&nektar, "mira", "further", |t| t["step"] == 101).await;
     let third = chat_asks_to_train(&nektar, "three", &["orla"], 5000).await;
@@ -11987,17 +11994,21 @@ async fn saved_message(nektar: &Nektar, conversation: &str, id: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Waits until no turn that `is` so runs.
+async fn once_no_turn(nektar: &Nektar, is: impl Fn(&Value) -> bool) {
+    eventually("such a turn is over", async || {
+        let running = call(nektar, "GET", "/turns", None, &PAGE).await.json();
+        found_if(!running.as_array().unwrap().iter().any(&is), running)
+    })
+    .await;
+}
+
 /// The reply once it is no longer being written, and its turn makes room for the next: that is a
 /// moment after the reply is saved.
 async fn finished_reply(nektar: &Nektar, conversation: &str, id: &str) -> Value {
     let ended = |reply: &Value| reply["finish"] != "running" && !reply.is_null();
     let reply = once_saved(nektar, conversation, id, ended).await;
-    eventually(format!("the turn of {id} is over"), async || {
-        let running = call(nektar, "GET", "/turns", None, &PAGE).await.json();
-        let mut running = running.as_array().unwrap().iter();
-        running.all(|turn| turn["reply"] != id)
-    })
-    .await;
+    once_no_turn(nektar, |turn| turn["reply"] == id).await;
     reply
 }
 
@@ -17313,10 +17324,11 @@ async fn all_messages(nektar: &Nektar, conversation: &str) -> Vec<Value> {
     detail["messages"].as_array().cloned().unwrap_or_default()
 }
 
-/// Waits until the conversation has `count` messages, the last finished; answers them.
+/// Waits until the conversation has `count` messages, the last finished, and its turn makes room
+/// for another; answers them.
 async fn messages_when(nektar: &Nektar, conversation: &str, count: usize) -> Vec<Value> {
     let what = format!("{conversation} has {count} messages, all written");
-    eventually(what, async || {
+    let messages = eventually(what, async || {
         let messages = all_messages(nektar, conversation).await;
         let done = messages.len() == count
             && messages
@@ -17328,7 +17340,9 @@ async fn messages_when(nektar: &Nektar, conversation: &str, count: usize) -> Vec
             Err(format!("{:#}", json!(messages)))
         }
     })
-    .await
+    .await;
+    once_no_turn(nektar, |turn| turn["conversation"] == conversation).await;
+    messages
 }
 
 /// The jobs not over yet, in a conversation.

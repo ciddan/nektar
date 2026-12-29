@@ -12,7 +12,7 @@ async fn pace(nektar: &Nektar, field: &str) -> Option<f64> {
 
 /// mira is at `step`, `minutes` after it was last seen to be anywhere.
 async fn after(nektar: &Nektar, runpod: &FakeRunPod, minutes: u32, step: u64) {
-    nektar.server.pass_time(MINUTE * minutes);
+    pass_time_there(nektar, runpod, MINUTE * minutes).await;
     runpod.set_job("mira", |job| job.step = step);
     training_when(nektar, "mira", "further", |t| t["step"] == step).await;
 }
