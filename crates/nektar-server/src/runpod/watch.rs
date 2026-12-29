@@ -330,19 +330,50 @@ async fn tend(app: &Arc<App>) -> Result<bool, Error> {
     let done = match (live.into_iter().next(), rental) {
         (Some(pod), rental) => {
             app.pods.look_at(&pod.name, step.now);
-            step.pod(pod, rental).await?
+            step.pod(pod, rental).await
         }
-        (None, Some(rental)) => step.rent(rental).await?,
+        (None, Some(rental)) => step.rent(rental).await,
         (None, None) => Ok(()),
     };
-    app.pods.trouble(done.err());
+    app.pods.trouble(match done {
+        Ok(()) => None,
+        Err(Undone::InTheWay(why)) => Some(why),
+        Err(Undone::Store(error)) => return Err(error),
+    });
     Ok(true)
 }
 
 const ALL_FAILED: &str = "Every training on it failed.";
+const NOT_FOUND_YET: &str = "RunPod doesn't find the pod it lists.";
 
-/// What a step came to: done, or what stands in the way until the next.
-type Done = Result<Result<(), String>, Error>;
+/// What a step came to.
+type Done = Result<(), Undone>;
+
+/// Why a step isn't done.
+enum Undone {
+    /// what stands in the way until the next, for the user
+    InTheWay(String),
+    /// the data store failed
+    Store(Error),
+}
+
+impl From<String> for Undone {
+    fn from(why: String) -> Self {
+        Self::InTheWay(why)
+    }
+}
+
+impl From<Failed> for Undone {
+    fn from(failed: Failed) -> Self {
+        Self::InTheWay(failed.why)
+    }
+}
+
+impl From<Error> for Undone {
+    fn from(error: Error) -> Self {
+        Self::Store(error)
+    }
+}
 
 struct Step<'a> {
     app: &'a Arc<App>,
@@ -365,7 +396,7 @@ impl Step<'_> {
         if let Ok(Some(status)) = &status
             && self.is_written_down(&pod, status).await?
         {
-            return Ok(Ok(()));
+            return Ok(());
         }
         let rental = rental.filter(|rental| rental.pods.iter().any(|p| p.name == pod.name));
         let open = pod.state != PodState::Ending;
@@ -386,21 +417,15 @@ impl Step<'_> {
             );
             return self.end(&rental, why).await;
         }
-        let status = match status {
-            Ok(status) => status,
-            Err(why) => return Ok(Err(why)),
-        };
-        match (status, pod.state) {
-            (None, _) => match self.is_gone(&id).await {
-                Ok(true) => {
-                    self.end(&rental, "RunPod ended the pod.".to_owned())
-                        .await?
-                        .ok();
-                    self.gone(&pod).await
+        match (status?, pod.state) {
+            (None, _) => {
+                if !self.is_gone(&id).await? {
+                    return Err(NOT_FOUND_YET.to_owned().into());
                 }
-                Ok(false) => Ok(Err("RunPod doesn't find the pod it lists.".to_owned())),
-                Err(why) => Ok(Err(why)),
-            },
+                self.end(&rental, "RunPod ended the pod.".to_owned())
+                    .await?;
+                self.gone(&pod).await
+            }
             (Some(PodStatus::Exited), _) => {
                 self.end(&rental, "RunPod stopped the pod.".to_owned())
                     .await
@@ -416,10 +441,7 @@ impl Step<'_> {
 
     /// A pod RunPod never answered for: it is there under its name, or was never made.
     async fn find(&self, pod: Pod) -> Done {
-        let pods = match self.runpod.pods().await {
-            Ok(pods) => pods,
-            Err(failed) => return Ok(Err(failed.why)),
-        };
+        let pods = self.runpod.pods().await?;
         if let Some(found) = pods.iter().find(|p| p.name == pod.name && !p.is_gone()) {
             let (id, center) = (found.id.clone(), found.data_center_id.clone());
             let price = found.cost.unwrap_or(pod.price);
@@ -428,10 +450,11 @@ impl Step<'_> {
                 .run(move |store| store.pod_placed(&pod.name, &id, price, center.as_deref()))
                 .await?;
             self.app.pods.nudge();
-            return Ok(Ok(()));
+            return Ok(());
         }
         if self.now - pod.created < LOST_AFTER {
-            return Ok(Err("RunPod hasn't said whether it made the pod.".to_owned()));
+            let why = "RunPod hasn't said whether it made the pod.";
+            return Err(why.to_owned().into());
         }
         self.gone(&pod).await
     }
@@ -484,14 +507,13 @@ impl Step<'_> {
     /// Terminates a pod, and believes it gone only when RunPod neither finds nor lists it.
     async fn terminate(&self, pod: &Pod, id: &str) -> Done {
         let asked = self.runpod.terminate(id).await;
-        match self.is_gone(id).await {
-            Ok(true) => self.gone(pod).await,
-            Ok(false) => Ok(Err(match asked {
-                Ok(()) => format!("Waiting for RunPod to end {}.", pod.name),
-                Err(failed) => format!("{} isn't ended yet: {}", pod.name, failed.why),
-            })),
-            Err(why) => Ok(Err(why)),
+        if self.is_gone(id).await? {
+            return self.gone(pod).await;
         }
+        Err(Undone::InTheWay(match asked {
+            Ok(()) => format!("Waiting for RunPod to end {}.", pod.name),
+            Err(failed) => format!("{} isn't ended yet: {}", pod.name, failed.why),
+        }))
     }
 
     async fn is_gone(&self, id: &str) -> Result<bool, String> {
@@ -511,7 +533,7 @@ impl Step<'_> {
             .run(move |store| store.pod_gone(&name, now))
             .await?;
         self.app.pods.nudge();
-        Ok(Ok(()))
+        Ok(())
     }
 
     /// Closes the approval, and has its pod end.
@@ -522,7 +544,7 @@ impl Step<'_> {
             .run(move |store| store.end_rental(&id, &why, now))
             .await?;
         self.app.pods.nudge();
-        Ok(Ok(()))
+        Ok(())
     }
 
     async fn give_up(&self, pod: &Pod, why: &str) -> Done {
@@ -532,7 +554,7 @@ impl Step<'_> {
             .run(move |store| store.give_up_pod(&name, &why))
             .await?;
         self.app.pods.nudge();
-        Ok(Ok(()))
+        Ok(())
     }
 
     /// Sees how far the pod's trainings are, and gives it the next.
@@ -570,17 +592,14 @@ impl Step<'_> {
     async fn starting(&self, pod: &Pod, id: &str, rental: &Rental, status: &PodStatus) -> Done {
         let elapsed = self.now - pod.created;
         let limits = &self.settings.limits;
-        let toolkit = match self.toolkit(pod, id) {
-            Ok(toolkit) => toolkit,
-            Err(why) => return Ok(Err(why)),
-        };
+        let toolkit = self.toolkit(pod, id)?;
         if !self.app.pods.seen(Some(&pod.name)).toolkit {
             match toolkit.answers().await {
                 Answers::NotYet if elapsed >= minutes(limits.judged_minutes) => {
                     let why = format!("AI Toolkit wasn't up in time.{}", status.unknown());
                     return self.give_up(pod, &why).await;
                 }
-                Answers::NotYet => return Ok(Ok(())),
+                Answers::NotYet => return Ok(()),
                 Answers::Yes => self.app.pods.seen.lock().toolkit = true,
                 Answers::Anyone => {
                     let why = "AI Toolkit let Nektar in without the password, as it would anyone. \
@@ -594,7 +613,7 @@ impl Step<'_> {
             Err(_) if elapsed >= minutes(limits.ready_minutes) => {
                 return self.give_up(pod, "AI Toolkit stopped answering.").await;
             }
-            Err(failed) => return Ok(Err(failed.why)),
+            Err(failed) => return Err(failed.into()),
         };
         if look.all_failed {
             return self.end(rental, ALL_FAILED.to_owned()).await;
@@ -617,7 +636,7 @@ impl Step<'_> {
                     .await?;
             }
         }
-        Ok(look.trouble.map_or(Ok(()), Err))
+        look.trouble.map_or(Ok(()), |why| Err(why.into()))
     }
 
     /// Sees how much of a base model the pod has.
@@ -637,10 +656,7 @@ impl Step<'_> {
     }
 
     async fn ready(&self, pod: &Pod, id: &str, rental: &Rental) -> Done {
-        let toolkit = match self.toolkit(pod, id) {
-            Ok(toolkit) => toolkit,
-            Err(why) => return Ok(Err(why)),
-        };
+        let toolkit = self.toolkit(pod, id)?;
         let (look, trouble) = match self.look(pod, &toolkit).await? {
             Ok(mut look) => {
                 let fetched = self.fetch(pod, &toolkit, &look.jobs, false).await?;
@@ -685,10 +701,8 @@ impl Step<'_> {
         let ahead = takes.map_or(minutes(limits.off_unknown_minutes), |takes| {
             takes.saturating_add(minutes(limits.off_minutes))
         });
-        if let Err(why) = self.lease(pod, id, rental, ahead).await? {
-            return Ok(Err(why));
-        }
-        Ok(trouble.map_or(Ok(()), Err))
+        self.lease(pod, id, rental, ahead).await?;
+        trouble.map_or(Ok(()), |why| Err(why.into()))
     }
 
     /// Has RunPod stop the pod by itself `ahead` ms from now, but not past the cap.
@@ -696,17 +710,15 @@ impl Step<'_> {
         let cap = rental.cap_reached(pod.price, self.now);
         let stop_at = self.now.saturating_add(ahead).min(cap);
         if stop_at < pod.stop_at + LEASE_STEP {
-            return Ok(Ok(()));
+            return Ok(());
         }
-        if let Err(failed) = self.runpod.lease(id, stop_at).await {
-            return Ok(Err(failed.why));
-        }
+        self.runpod.lease(id, stop_at).await?;
         let name = pod.name.clone();
         self.app
             .store
             .run(move |store| store.pod_leased(&name, stop_at))
             .await?;
-        Ok(Ok(()))
+        Ok(())
     }
 
     /// Rents a pod for an approval that has none: its first, or the one after a slow one.
@@ -727,7 +739,7 @@ impl Step<'_> {
         let stop = match self.runpod.gpus().await {
             Err(failed) => Stop::ForNow(failed.why),
             Ok(gpus) => match self.rent_one_of(&rental, &gpus).await? {
-                None => return Ok(Ok(())),
+                None => return Ok(()),
                 Some(stop) => stop,
             },
         };
@@ -738,7 +750,7 @@ impl Step<'_> {
                 self.end(&rental, format!("No pod could be rented. {why}"))
                     .await
             }
-            Stop::ForNow(why) => Ok(Err(why)),
+            Stop::ForNow(why) => Err(why.into()),
         }
     }
 

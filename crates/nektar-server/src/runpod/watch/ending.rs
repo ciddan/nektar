@@ -27,17 +27,13 @@ impl Step<'_> {
         let Some(rental) = rental.filter(|_| !left.is_empty()) else {
             return self.terminate(pod, id).await;
         };
-        match status {
-            Err(why) => Ok(Err(why)),
-            Ok(None) => match self.is_gone(id).await {
-                Ok(true) => self.gone(pod).await,
-                Ok(false) => Ok(Err("RunPod doesn't find the pod it lists.".to_owned())),
-                Err(why) => Ok(Err(why)),
-            },
-            Ok(Some(PodStatus::Exited | PodStatus::Error)) => {
+        match status? {
+            None if self.is_gone(id).await? => self.gone(pod).await,
+            None => Err(NOT_FOUND_YET.to_owned().into()),
+            Some(PodStatus::Exited | PodStatus::Error) => {
                 self.start_again(pod, id, &rental, &left).await
             }
-            Ok(Some(_)) => self.empty(pod, id, &rental).await,
+            Some(_) => self.empty(pod, id, &rental).await,
         }
     }
 
@@ -69,7 +65,7 @@ impl Step<'_> {
                 .restarted
                 .is_some_and(|at| self.now - at < SETTLED_AFTER)
             {
-                return Ok(Ok(()));
+                return Ok(());
             }
             let (name, now) = (pod.name.clone(), self.now);
             let store = &self.app.store;
@@ -77,7 +73,7 @@ impl Step<'_> {
                 .run(move |store| store.pod_stopped(&name, now))
                 .await?;
             self.app.pods.nudge();
-            return Ok(Ok(()));
+            return Ok(());
         }
         let cap = rental.cap_reached(pod.price, self.now);
         let wont_start = self.app.pods.seen(Some(&pod.name)).wont_start;
@@ -98,12 +94,12 @@ impl Step<'_> {
                 names.join(", ")
             );
             self.app.pods.seen.lock().stuck = Some(why);
-            return Ok(Err(trouble));
+            return Err(trouble.into());
         }
         let stop_at = (self.now + self.fetch_within()).min(cap);
         if let Err(failed) = self.runpod.start(id, stop_at).await {
             self.app.pods.seen.lock().wont_start.get_or_insert(self.now);
-            return Ok(Err(format!(
+            return Err(Undone::InTheWay(format!(
                 "{} isn't started again yet, to fetch what is on it: {}",
                 pod.name, failed.why
             )));
@@ -115,7 +111,7 @@ impl Step<'_> {
             .await?;
         let mut seen = self.app.pods.seen.lock();
         (seen.missed, seen.wont_start, seen.stuck) = (None, None, None);
-        Ok(Ok(()))
+        Ok(())
     }
 
     /// Fetches what is on a pod that is to end, and writes down once that is all.
@@ -124,19 +120,14 @@ impl Step<'_> {
         // one started by other means than Nektar's may have no time to stop at
         if pod.stop_at > within || pod.stop_at <= self.now {
             let within = within.min(rental.cap_reached(pod.price, self.now));
-            if let Err(failed) = self.runpod.lease(id, within).await {
-                return Ok(Err(failed.why));
-            }
+            self.runpod.lease(id, within).await?;
             let name = pod.name.clone();
             let store = &self.app.store;
             store
                 .run(move |store| store.pod_leased(&name, within))
                 .await?;
         }
-        let toolkit = match self.toolkit(pod, id) {
-            Ok(toolkit) => toolkit,
-            Err(why) => return Ok(Err(why)),
-        };
+        let toolkit = self.toolkit(pod, id)?;
         let look = match self.look(pod, &toolkit).await? {
             Ok(look) => look,
             Err(failed) => {
@@ -144,19 +135,17 @@ impl Step<'_> {
                 let silent = missed.is_some_and(|(_, since)| self.now - since >= SILENT_FOR);
                 // its files are on the volume disk, and AI Toolkit begins anew with a start
                 if silent && pod.starts < STARTS {
-                    if let Err(failed) = self.runpod.stop(id).await {
-                        return Ok(Err(failed.why));
-                    }
+                    self.runpod.stop(id).await?;
                     self.app.pods.nudge();
                 }
-                return Ok(Err(failed.why));
+                return Err(failed.into());
             }
         };
         let near_cap = self.now >= rental.cap_reached(pod.price, self.now) - WRAP_UP;
         let saving = near_cap && self.last_save(pod, &toolkit, &look.jobs).await?;
         let fetched = self.fetch(pod, &toolkit, &look.jobs, true).await?;
         if let Some(why) = fetched.trouble {
-            return Ok(Err(why));
+            return Err(why.into());
         }
         // AI Toolkit isn't steady at first, and may say that there is nothing
         let settled = pod
@@ -168,7 +157,7 @@ impl Step<'_> {
             store.run(move |store| store.pod_emptied(&name)).await?;
             self.app.pods.nudge();
         }
-        Ok(Ok(()))
+        Ok(())
     }
 
     /// Has the training that runs leave a checkpoint of how far it is, as its pod ends for its
