@@ -248,11 +248,13 @@ test('folded projects stay folded after a reload', async ({ page, app }) => {
   await projectRow(page, 'Garden').click()
   await expect.poll(() => titles(chatsIn(page, 'Garden'))).toEqual(['Gamma'])
   await expect(projectRow(page, 'Garden')).toHaveAttribute('aria-expanded', 'true')
+  await settingsSaved(app, { openProjects: ['garden'] })
 
   await openList(page, app)
   await expect.poll(() => titles(chatsIn(page, 'Garden'))).toEqual(['Gamma'])
   await projectRow(page, 'Garden').click()
   await expect(chatsIn(page, 'Garden')).toHaveCount(0)
+  await settingsSaved(app, { openProjects: [] })
   await openList(page, app)
   await expect(projectRow(page, 'Garden')).toHaveAttribute('aria-expanded', 'false')
 })
@@ -281,6 +283,7 @@ test('the Projects and Chats sections fold to their headings, and stay folded', 
   await list(page).getByPlaceholder('Search conversations').fill('Beta')
   await expect(chatRow(page, 'Beta')).toBeVisible()
   await list(page).getByPlaceholder('Search conversations').fill('')
+  await settingsSaved(app, { projectsFolded: true, chatsFolded: true })
 
   await openList(page, app)
   await expect(projectRow(page, 'Garden')).toHaveCount(0)
