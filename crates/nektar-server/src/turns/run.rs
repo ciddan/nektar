@@ -47,7 +47,8 @@ use super::suggest::{self, Suggesting};
 use super::summary::{self, Summarize};
 use super::title::{self, Naming};
 use super::tools::{
-    Call, ImageSearching, Picturing, Sandboxed, Settled, Tools, memory_settled, settled_notes, told,
+    Call, ImageSearching, Outcome, Picturing, Sandboxed, Settled, Tools, memory_settled,
+    settled_notes, told,
 };
 use super::unread::{self, Unread, sent_args};
 use super::{End, Kind, Phase, Turn, TurnEvent, TurnSettings};
@@ -1143,10 +1144,11 @@ async fn answer_calls(
             let (results, ended) = if opens > 0 {
                 traced_opens(tools, app, calls, reply, stop).await
             } else {
-                let result = traced_call(tools, app, call, reply, stop).await;
-                past = reply.was_past_limit();
-                match result {
-                    Ok(result) => (vec![Some(result)], None),
+                match traced_call(tools, app, call, reply, stop).await {
+                    Ok(outcome) => {
+                        past = outcome.past_limit;
+                        (vec![Some(outcome.told)], None)
+                    }
                     Err(why) => (vec![None], Some(why)),
                 }
             };
@@ -1293,7 +1295,7 @@ async fn traced_call(
     call: &Call,
     reply: &mut Reply,
     stop: &mut Stop,
-) -> Result<String, Stopped> {
+) -> Result<Outcome, Stopped> {
     let span = call_span(call);
     let started = Instant::now();
     let result = tools

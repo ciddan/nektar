@@ -19,6 +19,7 @@ use serde_json::{Map, Value, json};
 pub use self::samples::SAMPLES_TOOL;
 pub use self::save::SAVE_TOOL;
 use super::code::{self, Coding};
+use super::outcome::{Outcome, failed};
 use super::{Call, UsedSkill};
 use crate::App;
 use crate::runpod::{More, Room, log_end, outlook, time_text, told_of_pod, up_key};
@@ -150,7 +151,7 @@ pub(super) async fn training_call(
     coding: &mut Coding,
     loaded: &[UsedSkill],
     offer: &Offer,
-) -> String {
+) -> Outcome {
     let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
     let action = match call.name.as_str() {
         TRAIN_TOOL => TrainingAction::Train,
@@ -169,11 +170,7 @@ pub(super) async fn training_call(
         TrainingAction::Stop => stop(app, &args, &mut step).await,
         TrainingAction::Save => save::save_lora(app, &args, &mut step).await,
     };
-    let answer = answer.unwrap_or_else(|why| {
-        step.state = State::Err;
-        step.err = Some(why.clone());
-        format!("Error: {why}")
-    });
+    let answer = answer.map_or_else(|why| failed(&mut step, why), Outcome::from);
     reply.add_step(Step::Training(step.clone()));
     reply.save().await;
     answer

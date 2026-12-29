@@ -42,6 +42,8 @@ mod save_lora;
 mod searx_status;
 #[path = "server/settings_merge.rs"]
 mod settings_merge;
+#[path = "server/spent_tools.rs"]
+mod spent_tools;
 #[path = "server/tool_limits.rs"]
 mod tool_limits;
 #[path = "server/tool_rounds.rs"]

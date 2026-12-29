@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use url::Url;
 
 use super::code::{Coding, Written, slot_pictures};
+use super::outcome::{Outcome, failed};
 use super::{Call, Offered};
 use crate::App;
 use crate::page_limits::DownloadLimits;
@@ -46,7 +47,7 @@ pub(super) async fn download_file(
     // downloaded joins them
     pictures: Option<&mut Vec<Picture>>,
     offered: Offered,
-) -> String {
+) -> Outcome {
     let limits = coding.sandboxed.downloads;
     let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
     let url = args["url"].as_str().unwrap_or_default().trim();
@@ -61,7 +62,7 @@ pub(super) async fn download_file(
     // doesn't count
     let fetchable = Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
     if fetchable && let Some(refused) = used_up(coding, limits.count) {
-        return reply.past_limit(refused);
+        return Outcome::past_limit(refused);
     }
     let mut step = DownloadStep {
         url: url.to_owned(),
@@ -139,14 +140,9 @@ pub(super) async fn download_file(
             step.size = Some(file.size);
             step.hash = Some(file.hash);
             step.path = Some(path);
-            format!("{answer}\n\n{left}")
+            format!("{answer}\n\n{left}").into()
         }
-        Err(why) => {
-            let answer = format!("Error: {why}{next}\n\n{left}");
-            step.state = State::Err;
-            step.err = Some(why);
-            answer
-        }
+        Err(why) => failed(&mut step, why).and(&format!("{next}\n\n{left}")),
     };
     reply.set_step(at, Step::Download(step.clone()));
     reply.save().await;

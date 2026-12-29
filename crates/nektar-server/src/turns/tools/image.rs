@@ -12,6 +12,7 @@ use sha2::Digest as _;
 use super::Call;
 use super::documents;
 use super::loras;
+use super::outcome::{CanFail, Failure, Outcome, failed};
 use super::skills::{file_bytes, loaded_file};
 use crate::App;
 use crate::comfy::{self, JobState, Workflow};
@@ -51,7 +52,7 @@ pub(super) async fn generate_image(
     base: &str,
     stop: &mut Stop,
     images: &mut ImageRuns,
-) -> Result<(String, Vec<String>), Stopped> {
+) -> Result<(Outcome, Vec<String>), Stopped> {
     let args: Value = serde_json::from_str(if call.args.is_empty() {
         "{}"
     } else {
@@ -66,15 +67,14 @@ pub(super) async fn generate_image(
     let at = reply.add_step(Step::Image(step.clone()));
 
     if images.looking {
-        return Ok(failed(reply, at, step, NO_PICTURES_NOW.to_owned()));
+        return Ok(not_made(reply, at, step, NO_PICTURES_NOW));
     }
     if let Some(why) = images.used_up() {
-        let why = reply.past_limit(why);
-        return Ok(failed(reply, at, step, why));
+        return Ok(not_made(reply, at, step, Failure::past_limit(why)));
     }
     let background = images.background && !wait;
     if background && let Some(why) = images.full(app.jobs.making_in(&reply.conversation)) {
-        return Ok(failed(reply, at, step, why));
+        return Ok(not_made(reply, at, step, why));
     }
     let givable = Givable {
         conversation: &reply.conversation,
@@ -82,7 +82,7 @@ pub(super) async fn generate_image(
     };
     let filled = match fill_workflow(app, base, loaded, (&skill, &file), &values, &givable).await {
         Ok(filled) => filled,
-        Err(why) => return Ok(failed(reply, at, step, why)),
+        Err(why) => return Ok(not_made(reply, at, step, why)),
     };
     images.runs += 1;
     if let Ok((used, carried)) = loaded_file(loaded, &skill, &file) {
@@ -117,7 +117,7 @@ pub(super) async fn generate_image(
         .await
     {
         Ok(id) => id,
-        Err(why) => return Ok(failed(reply, at, step, why)),
+        Err(why) => return Ok(not_made(reply, at, step, why)),
     };
 
     let comfy = Queued {
@@ -139,7 +139,7 @@ pub(super) async fn generate_image(
         app.jobs.add(job.clone());
         reply.set_step(at, Step::Image(step.clone()));
         tokio::spawn(run_job(app.clone(), job, comfy, step));
-        return Ok((QUEUED.to_owned(), Vec::new()));
+        return Ok((QUEUED.to_owned().into(), Vec::new()));
     }
     make_in_reply(app, reply, comfy, (at, step), stop, images).await
 }
@@ -153,7 +153,7 @@ async fn make_in_reply(
     (at, mut step): (usize, ImageStep),
     stop: &mut Stop,
     images: &mut ImageRuns,
-) -> Result<(String, Vec<String>), Stopped> {
+) -> Result<(Outcome, Vec<String>), Stopped> {
     let started = Instant::now();
     let made = follow_comfy(
         app,
@@ -166,7 +166,7 @@ async fn make_in_reply(
     .await?;
     let made = match made {
         Ok(made) => made,
-        Err(why) => return Ok(failed(reply, at, step, why)),
+        Err(why) => return Ok(not_made(reply, at, step, why)),
     };
     let seconds = started.elapsed().as_secs_f64();
     let kept = keep_pictures(app, made).await;
@@ -194,7 +194,7 @@ async fn make_in_reply(
         kept.lines.join("\n"),
         slots_set(&comfy.filled),
     );
-    Ok((answer, kept.hashes))
+    Ok((answer.into(), kept.hashes))
 }
 
 /// The slots a run set, as the model is told them.
@@ -410,8 +410,7 @@ async fn run_job(app: Arc<App>, job: Arc<Job>, mut comfy: Queued, mut step: Imag
             pictures: Vec::new(),
         },
         Ok(Err(why)) => {
-            step.state = State::Err;
-            step.err = Some(why.clone());
+            step.fail(why.clone());
             Landed {
                 note: format!(
                     "(Nektar: the pictures you queued with {file} couldn't be made: {why})"
@@ -486,10 +485,13 @@ pub(crate) async fn next_progress(
 }
 
 /// Marks the reply's step `at` failed, and answers what the model is told.
-fn failed(reply: &mut Reply, at: usize, mut step: ImageStep, why: String) -> (String, Vec<String>) {
-    let answer = format!("Error: {why}");
-    step.state = State::Err;
-    step.err = Some(why);
+fn not_made(
+    reply: &mut Reply,
+    at: usize,
+    mut step: ImageStep,
+    why: impl Into<Failure>,
+) -> (Outcome, Vec<String>) {
+    let answer = failed(&mut step, why);
     reply.set_step(at, Step::Image(step.clone()));
     (answer, Vec::new())
 }

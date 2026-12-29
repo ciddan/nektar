@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::Call;
+use super::outcome::{Outcome, failed};
 use crate::App;
 use crate::fetch;
 use crate::page_limits::{CodeLimits, DownloadLimits};
@@ -142,11 +143,11 @@ pub(super) async fn run_code(
     // the pictures a workflow may be handed, where the conversation runs workflows: the
     // pictures the code writes join them
     pictures: Option<&mut Vec<Picture>>,
-) -> String {
+) -> Outcome {
     let limits = coding.sandboxed.limits;
     if coding.runs >= limits.runs {
         let told = "Run limit reached for this answer: answer now with what you have.";
-        return reply.past_limit(told.to_owned());
+        return Outcome::past_limit(told);
     }
     coding.runs += 1;
     let args: Value = serde_json::from_str(if call.args.is_empty() {
@@ -225,14 +226,9 @@ pub(super) async fn run_code(
             step.stderr = Some(cut(&run.stderr, limits.output));
             step.files = Some(given);
             step.notes = Some(run.notes);
-            answer
+            answer.into()
         }
-        Err(why) => {
-            let answer = format!("Error: {why}");
-            step.state = State::Err;
-            step.err = Some(why);
-            answer
-        }
+        Err(why) => failed(&mut step, why),
     };
     reply.set_step(at, Step::Run(step.clone()));
     reply.save().await;

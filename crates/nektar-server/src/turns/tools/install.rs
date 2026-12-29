@@ -8,6 +8,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::code::{self, Coding};
+use super::outcome::{CanFail, Outcome, failed};
 use super::{Call, Offered};
 use crate::App;
 use crate::fetch::{blocked_lines, blocked_note};
@@ -43,7 +44,7 @@ pub(super) async fn install_packages(
     coding: &mut Coding,
     loaded: &[UsedSkill],
     offered: Offered,
-) -> String {
+) -> Outcome {
     let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
     let Asked {
         manifest,
@@ -83,27 +84,22 @@ pub(super) async fn install_packages(
     };
     let most = coding.sandboxed.limits.installs;
     let answer = match rebuilt {
-        Err(why) => {
-            step.state = State::Err;
-            step.err = Some(why.clone());
-            format!("Error: {why}")
-        }
+        Err(why) => failed(&mut step, why),
         // (calls refused before anything is asked of the network, for no manifest there or nothing
         // to install, don't count)
         Ok(_) if coding.installs >= most => {
-            step.state = State::Err;
-            step.err = Some("Install limit reached for this answer.".to_owned());
+            step.fail("Install limit reached for this answer.".to_owned());
             let told = "Install limit reached for this answer: go on with the packages you have.";
-            reply.past_limit(told.to_owned())
+            Outcome::past_limit(told)
         }
         Ok(rebuilt) => {
             coding.installs += 1;
             reply.set_step(at, Step::Install(step.clone()));
             let answer = install(app, reply, coding, &rebuilt, &mut step, offered).await;
-            format!(
-                "{answer}\n\n{} of {most} installs left in this answer.",
+            answer.and(&format!(
+                "\n\n{} of {most} installs left in this answer.",
                 most.saturating_sub(coding.installs)
-            )
+            ))
         }
     };
     reply.set_step(at, Step::Install(step.clone()));
@@ -160,7 +156,7 @@ async fn install(
     rebuilt: &Rebuilt,
     step: &mut InstallStep,
     offered: Offered,
-) -> String {
+) -> Outcome {
     let language = rebuilt.language();
     let path = set_of(language).1;
     step.language = Some(language_name(language).to_owned());
@@ -192,29 +188,27 @@ async fn install(
             step.count = Some(installed.count);
             step.size = Some(installed.size);
             step.path = Some(path.to_owned());
-            answer
+            answer.into()
         }
-        Err(failed) => {
-            let mut answer = format!("Error: {}", failed.why);
-            if failed.output.as_deref().is_some_and(not_found) {
-                answer.push_str(not_found_hint(offered));
+        Err(wrong) => {
+            let mut more = String::new();
+            if wrong.output.as_deref().is_some_and(not_found) {
+                more.push_str(not_found_hint(offered));
             }
-            answer.push_str(&dropped_text(&rebuilt.dropped));
-            if let Some(output) = &failed.output {
-                answer.push_str(&format!(
+            more.push_str(&dropped_text(&rebuilt.dropped));
+            if let Some(output) = &wrong.output {
+                more.push_str(&format!(
                     "\n\nThe end of what it printed:\n{}",
                     tail(output, MODEL_OUTPUT)
                 ));
             }
-            step.state = State::Err;
-            step.err = Some(failed.why);
             // the hosts blocked for the user to see, not the model: a package chooses them
-            let output = failed.output.map(|o| tail(&o, STEP_OUTPUT));
-            step.output = match (blocked_lines(&failed.blocked), output) {
+            let output = wrong.output.map(|o| tail(&o, STEP_OUTPUT));
+            step.output = match (blocked_lines(&wrong.blocked), output) {
                 (lines, output) if lines.is_empty() => output,
                 (lines, output) => Some(lines + &output.unwrap_or_default()),
             };
-            answer
+            failed(step, wrong.why).and(&more)
         }
     }
 }

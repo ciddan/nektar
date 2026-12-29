@@ -16,6 +16,7 @@ mod loras;
 mod map;
 mod memories;
 mod nodes;
+mod outcome;
 mod pictures;
 mod proposals;
 mod repo;
@@ -41,6 +42,7 @@ pub(crate) use self::image_search::found_then;
 pub(crate) use self::map::place_line;
 use self::memories::{FORGET_MEMORY_TOOL, READ_MEMORY_TOOL, Remembering, SAVE_MEMORY_TOOL};
 pub(crate) use self::memories::{earlier_memory, settled as memory_settled};
+pub(super) use self::outcome::Outcome;
 use self::proposals::{Described, Proposing, Sources};
 pub(crate) use self::proposals::{PROPOSE_TOOL, earlier_proposal};
 pub use self::proposals::{Settled, settled_notes};
@@ -51,7 +53,7 @@ pub use self::view::VIEW_TOOL;
 use self::view::Viewed;
 pub(crate) use self::view::earlier_view;
 pub(super) use self::web::Opened;
-use super::answer::{Stop, Stopped, stopped};
+use super::answer::{Stop, Stopped, until_stopped};
 use super::reply::Reply;
 use super::request::{
     CLONE_TOOL, DOWNLOAD_TOOL, IMAGE_TOOL, INSTALL_TOOL, InPaths, LORAS_TOOL, MAP_TOOL, NODES_TOOL,
@@ -609,10 +611,10 @@ impl Tools {
         call: &Call,
         reply: &mut Reply,
         offered: Offered,
-    ) -> String {
+    ) -> Outcome {
         let workflows = self.workflows;
         let Some(documents) = self.documents.as_mut() else {
-            return format!("There is no tool named {}.", call.name);
+            return no_tool(&call.name);
         };
         if call.name == FIND_TOOL {
             return documents::find_documents(app, call, reply, documents).await;
@@ -626,9 +628,9 @@ impl Tools {
     }
 
     /// A change proposed to a document, or a new one, while the answer may propose them.
-    async fn propose_call(&mut self, app: &Arc<App>, call: &Call, reply: &mut Reply) -> String {
+    async fn propose_call(&mut self, app: &Arc<App>, call: &Call, reply: &mut Reply) -> Outcome {
         let Some(proposing) = self.proposing.as_mut() else {
-            return format!("There is no tool named {}.", call.name);
+            return no_tool(&call.name);
         };
         let sources = Sources {
             loaded: &self.loaded,
@@ -638,9 +640,9 @@ impl Tools {
     }
 
     /// Saves, reads or forgets a memory.
-    async fn memory_call(&mut self, app: &Arc<App>, call: &Call, reply: &mut Reply) -> String {
+    async fn memory_call(&mut self, app: &Arc<App>, call: &Call, reply: &mut Reply) -> Outcome {
         let Some(remembering) = &mut self.memories else {
-            return format!("There is no tool named {}.", call.name);
+            return no_tool(&call.name);
         };
         memories::memory_call(app, call, reply, remembering).await
     }
@@ -653,7 +655,7 @@ impl Tools {
         call: &Call,
         reply: &mut Reply,
         stop: &mut Stop,
-    ) -> Result<String, Stopped> {
+    ) -> Result<Outcome, Stopped> {
         let nodes = self.nodes();
         // what the answer can still use: a next step names search or open only while a round of
         // them is left
@@ -673,15 +675,13 @@ impl Tools {
         } = self;
         match (call.name.as_str(), coding, comfy.as_deref()) {
             (SKILL_TOOL, _, _) if !skills.is_empty() => {
-                Ok(skills::use_skill(call, reply, loaded, skills, what))
+                Ok(skills::use_skill(call, reply, loaded, skills, what).into())
             }
             (IMAGE_TOOL, _, Some(_)) => self.make_pictures(app, call, reply, stop).await,
             (LORAS_TOOL, _, Some(base)) if self.workflows => {
                 let documents = self.documents.as_ref();
-                tokio::select! {
-                    answer = loras::find_loras(app, call, loaded, base, documents) => Ok(answer),
-                    why = stopped(stop) => Err(why),
-                }
+                let found = loras::find_loras(app, call, loaded, base, documents);
+                until_stopped(stop, found).await
             }
             (FIND_TOOL | READ_TOOL, _, _) if self.documents.is_some() => {
                 Ok(self.documents_call(app, call, reply, offered).await)
@@ -693,10 +693,8 @@ impl Tools {
                 Ok(self.memory_call(app, call, reply).await)
             }
             (NODES_TOOL, _, Some(base)) if nodes => {
-                tokio::select! {
-                    answer = nodes::comfy_nodes(app, call, base) => Ok(answer),
-                    why = stopped(stop) => Err(why),
-                }
+                let found = nodes::comfy_nodes(app, call, base);
+                until_stopped(stop, found).await
             }
             (SKILL_FILE_TOOL, _, _) if self.files => {
                 Ok(skills::read_skill_file(app, call, reply, loaded).await)
@@ -704,36 +702,32 @@ impl Tools {
             (RUN_TOOL, Some(coding), base) => {
                 reply.phase(Phase::Running);
                 let pictures = base.map(|_| &mut images.in_chat);
-                let ran = tokio::select! {
-                    result = code::run_code(app, call, reply, coding, loaded, pictures) => Ok(result),
-                    why = stopped(stop) => Err(why),
+                let ran = async |reply: &mut Reply| {
+                    code::run_code(app, call, reply, coding, loaded, pictures).await
                 };
-                ran.map_err(|why| stop_step(reply, |s| matches!(s, Step::Run(_)), why))
+                or_stop_step(reply, stop, |s| matches!(s, Step::Run(_)), ran).await
             }
             (CLONE_TOOL, Some(coding), _) => {
                 reply.phase(Phase::Cloning);
-                let cloned = tokio::select! {
-                    result = repo::clone_repo(app, call, reply, coding, offered) => Ok(result),
-                    why = stopped(stop) => Err(why),
+                let cloned = async |reply: &mut Reply| {
+                    repo::clone_repo(app, call, reply, coding, offered).await
                 };
-                cloned.map_err(|why| stop_step(reply, |s| matches!(s, Step::Clone(_)), why))
+                or_stop_step(reply, stop, |s| matches!(s, Step::Clone(_)), cloned).await
             }
             (INSTALL_TOOL, Some(coding), _) => {
                 reply.phase(Phase::Installing);
-                let installed = tokio::select! {
-                    result = install::install_packages(app, call, reply, coding, loaded, offered) => Ok(result),
-                    why = stopped(stop) => Err(why),
+                let installed = async |reply: &mut Reply| {
+                    install::install_packages(app, call, reply, coding, loaded, offered).await
                 };
-                installed.map_err(|why| stop_step(reply, |s| matches!(s, Step::Install(_)), why))
+                or_stop_step(reply, stop, |s| matches!(s, Step::Install(_)), installed).await
             }
             (DOWNLOAD_TOOL, Some(coding), base) => {
                 reply.phase(Phase::Downloading);
                 let pictures = base.map(|_| &mut images.in_chat);
-                let downloaded = tokio::select! {
-                    result = download::download_file(app, call, reply, coding, pictures, offered) => Ok(result),
-                    why = stopped(stop) => Err(why),
+                let downloaded = async |reply: &mut Reply| {
+                    download::download_file(app, call, reply, coding, pictures, offered).await
                 };
-                downloaded.map_err(|why| stop_step(reply, |s| matches!(s, Step::Download(_)), why))
+                or_stop_step(reply, stop, |s| matches!(s, Step::Download(_)), downloaded).await
             }
             (TRAIN_TOOL | STATUS_TOOL | STOP_TOOL | SAVE_TOOL, Some(coding), _)
                 if let Some(offer) = training =>
@@ -747,9 +741,7 @@ impl Tools {
                 Ok(self.view_image(app, call, reply).await)
             }
             (MAP_TOOL, _, _) if self.web => self.show_map(app, call, reply, stop).await,
-            (name, _, _) if !self.web || !searching_tool(name) => {
-                Ok(format!("There is no tool named {name}."))
-            }
+            (name, _, _) if !self.web || !searching_tool(name) => Ok(no_tool(name)),
             _ => self.web_call(app, call, reply, stop, offered).await,
         }
     }
@@ -761,7 +753,7 @@ impl Tools {
         call: &Call,
         reply: &mut Reply,
         stop: &mut Stop,
-    ) -> Result<String, Stopped> {
+    ) -> Result<Outcome, Stopped> {
         let base = self.comfy.as_deref().unwrap_or_default();
         let images = &mut self.images;
         let made = image::generate_image(app, call, reply, &self.loaded, base, stop, images);
@@ -772,7 +764,7 @@ impl Tools {
         if let Some(coding) = &mut self.coding
             && let Some(given) = code::give_pictures(app, reply, coding, &made)
         {
-            answer = format!("{answer}\n\n{given}");
+            answer = answer.and(&format!("\n\n{given}"));
         }
         self.made.extend(made);
         Ok(answer)
@@ -786,11 +778,11 @@ impl Tools {
         reply: &mut Reply,
         stop: &mut Stop,
         offered: Offered,
-    ) -> Result<String, Stopped> {
+    ) -> Result<Outcome, Stopped> {
         if self.searches >= self.web_limits.rounds {
             let told = "Search limit reached for this answer: answer now with what you found, \
                         citing the sources.";
-            return Ok(reply.past_limit(told.to_owned()));
+            return Ok(Outcome::past_limit(told));
         }
         // this round is one of them
         let left = self.web_limits.rounds - self.searches - 1;
@@ -800,11 +792,19 @@ impl Tools {
         };
         let images = (self.image_search, next);
         reply.phase(Phase::Searching);
-        let found = tokio::select! {
-            result = web::web_tool(app, call, reply, offered, (left, self.web_limits), images, &self.engines) => Ok(result),
-            why = stopped(stop) => Err(why),
+        let found = async |reply: &mut Reply| {
+            web::web_tool(
+                app,
+                call,
+                reply,
+                offered,
+                (left, self.web_limits),
+                images,
+                &self.engines,
+            )
+            .await
         };
-        found.map_err(|why| stop_step(reply, is_search, why))
+        or_stop_step(reply, stop, is_search, found).await
     }
 
     /// How many of `calls`, from the first, open pages that are fetched side by side: none when
@@ -839,7 +839,7 @@ impl Tools {
     /// Shows the model the picture a call names, after the round: one in the sandbox, or one an
     /// image search found. A model that can't see pictures isn't offered the tool: should it
     /// call it, it is told why.
-    async fn view_image(&mut self, app: &Arc<App>, call: &Call, reply: &mut Reply) -> String {
+    async fn view_image(&mut self, app: &Arc<App>, call: &Call, reply: &mut Reply) -> Outcome {
         if !self.sees {
             return view::cant_see(reply, call);
         }
@@ -859,9 +859,14 @@ impl Tools {
 
     /// Gets the sample pictures of a training a call names: in the reply, in the sandbox, and for
     /// the model to see after the round. A workflow may be handed them too.
-    async fn training_samples(&mut self, app: &Arc<App>, call: &Call, reply: &mut Reply) -> String {
+    async fn training_samples(
+        &mut self,
+        app: &Arc<App>,
+        call: &Call,
+        reply: &mut Reply,
+    ) -> Outcome {
         let Some(coding) = &mut self.coding else {
-            return format!("There is no tool named {}.", call.name);
+            return no_tool(&call.name);
         };
         let seeing = (self.sees, &mut self.views);
         let got = training::samples::training_samples(app, call, reply, coding, seeing);
@@ -882,19 +887,17 @@ impl Tools {
         call: &Call,
         reply: &mut Reply,
         stop: &mut Stop,
-    ) -> Result<String, Stopped> {
+    ) -> Result<Outcome, Stopped> {
         if self.maps >= self.web_limits.maps {
             let told = "Map limit reached for this answer: answer with the maps shown.";
-            return Ok(reply.past_limit(told.to_owned()));
+            return Ok(Outcome::past_limit(told));
         }
         self.maps += 1;
         reply.phase(Phase::Locating);
         let left = self.web_limits.maps - self.maps;
-        let shown = tokio::select! {
-            answer = map::show_map(app, call, reply, left, self.web_limits) => Ok(answer),
-            why = stopped(stop) => Err(why),
-        };
-        shown.map_err(|why| stop_step(reply, |s| matches!(s, Step::Map(_)), why))
+        let shown =
+            async |reply: &mut Reply| map::show_map(app, call, reply, left, self.web_limits).await;
+        or_stop_step(reply, stop, |s| matches!(s, Step::Map(_)), shown).await
     }
 
     /// The user steered the answer: `ended` is the reply so far, and `messages` what they wrote,
@@ -993,31 +996,47 @@ fn found_in(message: &Message) -> Vec<FoundPicture> {
         .collect()
 }
 
+/// Does a tool's `work` on the reply, unless the user ends it before it's done: the step it was
+/// at, one of `its` kind, is then marked stopped.
+async fn or_stop_step(
+    reply: &mut Reply,
+    stop: &mut Stop,
+    its: fn(&Step) -> bool,
+    work: impl AsyncFnOnce(&mut Reply) -> Outcome,
+) -> Result<Outcome, Stopped> {
+    let done = until_stopped(stop, work(reply)).await;
+    done.map_err(|why| stop_step(reply, its, why))
+}
+
+/// What a call of a tool there isn't is answered, or of one the answer doesn't have.
+fn no_tool(name: &str) -> Outcome {
+    format!("There is no tool named {name}.").into()
+}
+
 /// Whether a tool is one of web search's that searches or reads pages: a round that calls one
 /// counts against the answer's searches. No other does, nor a name that is no tool's.
 fn searching_tool(name: &str) -> bool {
     matches!(name, SEARCH_TOOL | OPEN_TOOL)
 }
 
-/// The notes for the documents anchored on the LoRAs named, that the answer hasn't `read`.
 /// A tool's answer that came across LoRAs, with a note for each document anchored on one the
 /// answer hasn't read.
 async fn with_lora_notes(
     app: &Arc<App>,
-    answer: String,
+    answer: Outcome,
     names: &[String],
     documents: Option<&Documents>,
-) -> String {
+) -> Outcome {
     let Some(documents) = documents else {
         return answer;
     };
     let notes = lora_notes(app, names, &documents.read).await;
-    std::iter::once(answer)
-        .chain(notes)
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    notes
+        .into_iter()
+        .fold(answer, |answer, note| answer.and(&format!("\n\n{note}")))
 }
 
+/// The notes for the documents anchored on the LoRAs named, that the answer hasn't `read`.
 async fn lora_notes(
     app: &Arc<App>,
     names: &[String],

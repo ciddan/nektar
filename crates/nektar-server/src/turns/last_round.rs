@@ -6,7 +6,7 @@
 use serde_json::{Value, json};
 
 /// How many rounds in a row may do nothing, as no call in them can be read (unread.rs) or each is
-/// past its tool's limit (`Reply::past_limit`), before the model is asked to answer. Told only
+/// past its tool's limit (`Outcome::past_limit`), before the model is asked to answer. Told only
 /// that the limit was reached, Gemma 4 made the call over 30 times more, thinking anew each time.
 const MOST_IDLE_ROUNDS: usize = 3;
 

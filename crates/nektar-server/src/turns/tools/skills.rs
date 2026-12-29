@@ -7,6 +7,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::Call;
+use super::outcome::{Outcome, failed};
 use crate::App;
 use crate::comfy;
 use crate::store::{Skill, SkillFile};
@@ -27,7 +28,7 @@ pub(super) async fn read_skill_file(
     call: &Call,
     reply: &mut Reply,
     loaded: &[UsedSkill],
-) -> String {
+) -> Outcome {
     let args: Value = serde_json::from_str(if call.args.is_empty() {
         "{}"
     } else {
@@ -37,32 +38,26 @@ pub(super) async fn read_skill_file(
     let skill_name = args["skill"].as_str().unwrap_or("").trim().to_owned();
     let file_name = args["file"].as_str().unwrap_or("").trim().to_owned();
     let read = read_skill_text(app, &skill_name, &file_name, loaded).await;
-    let (step, answer) = match read {
+    let mut step = ReadStep {
+        skill: skill_name,
+        file: file_name,
+        state: State::Ok,
+        err: None,
+        chars: None,
+    };
+    let answer = match read {
         Ok((skill, file, text)) => {
-            let answer = format!(
-                "The file \"{file}\" of the skill \"{skill}\":\n\n{}",
+            step.chars = Some(text.chars().count());
+            (step.skill, step.file) = (skill, file);
+            format!(
+                "The file \"{}\" of the skill \"{}\":\n\n{}",
+                step.file,
+                step.skill,
                 cut(&text, SKILL_FILE_TEXT)
-            );
-            let step = ReadStep {
-                skill,
-                file,
-                state: State::Ok,
-                err: None,
-                chars: Some(text.chars().count()),
-            };
-            (step, answer)
+            )
+            .into()
         }
-        Err(why) => {
-            let answer = format!("Error: {why}");
-            let step = ReadStep {
-                skill: skill_name,
-                file: file_name,
-                state: State::Err,
-                err: Some(why),
-                chars: None,
-            };
-            (step, answer)
-        }
+        Err(why) => failed(&mut step, why),
     };
     reply.add_step(Step::Read(step.clone()));
     reply.save().await;

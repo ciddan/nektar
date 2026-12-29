@@ -7,6 +7,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::documents::Documents;
+use super::outcome::{Failure, Outcome};
 use super::skills::{file_bytes, loaded_file};
 use super::{Call, with_lora_notes};
 use crate::App;
@@ -33,7 +34,7 @@ pub(super) async fn find_loras(
     loaded: &[UsedSkill],
     base: &str,
     documents: Option<&Documents>,
-) -> String {
+) -> Outcome {
     let args: Value = serde_json::from_str(if call.args.is_empty() {
         "{}"
     } else {
@@ -46,10 +47,10 @@ pub(super) async fn find_loras(
     let names_only = args["names_only"].as_bool().unwrap_or(false);
     let answer = match search(app, base, loaded, (skill, file), query, names_only).await {
         Ok(answer) => answer,
-        Err(why) => return format!("Error: {why}"),
+        Err(why) => return Failure::from(why).into(),
     };
     let names = listed(&answer);
-    with_lora_notes(app, answer, &names, documents).await
+    with_lora_notes(app, answer.into(), &names, documents).await
 }
 
 /// The names an answer of `find_loras` may list LoRAs by: each line `- <name>`, then the end

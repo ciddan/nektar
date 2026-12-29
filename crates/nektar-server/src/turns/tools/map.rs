@@ -14,6 +14,7 @@ use serde_json::Value;
 use url::Url;
 
 use super::Call;
+use super::outcome::{Failure, Outcome, failed};
 use super::pictures;
 use crate::App;
 use crate::num::counted;
@@ -75,7 +76,7 @@ pub(super) async fn show_map(
     reply: &mut Reply,
     left: usize,
     limits: WebLimits,
-) -> String {
+) -> Outcome {
     let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
     let mut asked = asked_places(&args["places"]);
     let dropped = asked.len().saturating_sub(limits.places);
@@ -91,20 +92,21 @@ pub(super) async fn show_map(
         zoom,
     };
     if asked.is_empty() {
-        return "Error: no places to show. Name each place, or give its lat and lon.".to_owned();
+        let why = "no places to show. Name each place, or give its lat and lon.";
+        return Failure::from(why).into();
     }
     let at = reply.add_step(Step::Map(step.clone()));
 
     // the geocoder one place at a time, as Nominatim asks; then the cards, all at once
     let mut found = Vec::new();
-    let mut failed = None;
+    let mut wrong = None;
     for place in &asked {
         match locate(app, place, &language).await {
             Ok(Some(one)) => found.push(one),
             Ok(None) => step.missing.push(place.text()),
             Err(why) => {
                 step.missing.push(place.text());
-                failed.get_or_insert(why);
+                wrong.get_or_insert(why);
             }
         }
     }
@@ -114,26 +116,23 @@ pub(super) async fn show_map(
     step.places = join_all(cards).await;
 
     let answer = if step.places.is_empty() {
-        let why = match failed {
+        let why = match wrong {
             Some(why) => format!("the places couldn't be looked up: {why}"),
             None => "not found".to_owned(),
         };
-        let answer = format!(
-            "Error: {why}. No map is shown. Don't guess where {} {}: say so, or try another \
-             name.",
+        let next = format!(
+            ". No map is shown. Don't guess where {} {}: say so, or try another name.",
             step.missing.join(", "),
             if step.missing.len() == 1 { "is" } else { "are" }
         );
-        step.state = State::Err;
-        step.err = Some(why);
-        answer
+        failed(&mut step, why).and(&next)
     } else {
         step.state = State::Ok;
-        map_answer(&step, (dropped, limits.places), failed.as_deref())
+        map_answer(&step, (dropped, limits.places), wrong.as_deref()).into()
     };
     reply.set_step(at, Step::Map(step.clone()));
     reply.save().await;
-    format!("{answer}\n\n{}", maps_left(left, limits.maps))
+    answer.and(&format!("\n\n{}", maps_left(left, limits.maps)))
 }
 
 /// How many more maps the answer may show, of the `most` it may.

@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 
 use super::Call;
 use super::code::{self, Coding};
+use super::outcome::{Failure, Outcome, failed};
 use crate::App;
 use crate::preview::{self, PREVIEW_SIDE};
 use crate::turns::reply::Reply;
@@ -134,13 +135,12 @@ pub(super) fn viewed_parts(why: &str, viewed: &[Viewed]) -> Vec<Value> {
 }
 
 /// What the model is told when it calls the tool and isn't offered it, as it can't see pictures.
-pub(super) fn cant_see(reply: &mut Reply, call: &Call) -> String {
+pub(super) fn cant_see(reply: &mut Reply, call: &Call) -> Outcome {
     let mut step = asked(call);
     let at = reply.add_step(Step::View(step.clone()));
-    step.state = State::Err;
-    step.err = Some(CANT_SEE.to_owned());
+    let answer = failed(&mut step, CANT_SEE);
     reply.set_step(at, Step::View(step.clone()));
-    format!("Error: {CANT_SEE}")
+    answer
 }
 
 /// The step of a call, as the model made it.
@@ -179,7 +179,7 @@ pub(super) async fn view_image(
     (coding, loaded): (Option<&mut Coding>, &[UsedSkill]),
     found: &[FoundPicture],
     (views, most): (&mut usize, usize),
-) -> (String, Option<Viewed>) {
+) -> (Outcome, Option<Viewed>) {
     let mut step = asked(call);
     let at = reply.add_step(Step::View(step.clone()));
     let looked = match (&step.picture, coding) {
@@ -188,21 +188,21 @@ pub(super) async fn view_image(
                 step.picture = Some(picture.id.clone());
                 step.title = Some(picture.title.clone());
                 let name = format!("picture {} (\"{}\")", picture.id, picture.title);
-                read_found(app, reply, picture, (*views, most))
+                read_found(app, picture, (*views, most))
                     .await
                     .map(|read| (name, read, Some(picture.thumb.clone())))
             }
             None => Err(format!(
                 "No picture an image search found in this chat has the id {id}: give one of the \
                  ids the search's results gave."
-            )),
+            )
+            .into()),
         },
         (None, Some(coding)) => find(app, reply, coding, loaded, &step.path, (*views, most))
             .await
             .map(|(path, picture)| (path, picture, None)),
         (None, None) => Err(
-            "Give the id of a picture an image search found, such as picture: \"a1b2c3d4\"."
-                .to_owned(),
+            "Give the id of a picture an image search found, such as picture: \"a1b2c3d4\".".into(),
         ),
     };
     let (answer, viewed) = match looked {
@@ -228,14 +228,9 @@ pub(super) async fn view_image(
                 label,
                 url: picture.url,
             };
-            (answer, Some(viewed))
+            (answer.into(), Some(viewed))
         }
-        Err(why) => {
-            let answer = format!("Error: {why}");
-            step.state = State::Err;
-            step.err = Some(why);
-            (answer, None)
-        }
+        Err(why) => (failed(&mut step, why), None),
     };
     reply.set_step(at, Step::View(step.clone()));
     reply.save().await;
@@ -251,11 +246,11 @@ fn found_picture<'a>(found: &'a [FoundPicture], given: &str) -> Option<&'a Found
 }
 
 /// Refuses a look past the `most` an answer has, after `views` of them, with why.
-fn check_views(reply: &Reply, (views, most): (usize, usize)) -> Result<(), String> {
+fn check_views((views, most): (usize, usize)) -> Result<(), Failure> {
     if views < most {
         return Ok(());
     }
-    Err(reply.past_limit(format!(
+    Err(Failure::past_limit(format!(
         "At most {most} {} can be viewed in one answer: answer with what you've seen.",
         pictures(most)
     )))
@@ -264,11 +259,10 @@ fn check_views(reply: &Reply, (views, most): (usize, usize)) -> Result<(), Strin
 /// A found picture's thumbnail, read from the store, as the model is shown it.
 async fn read_found(
     app: &Arc<App>,
-    reply: &Reply,
     picture: &FoundPicture,
     views: (usize, usize),
-) -> Result<Picture, String> {
-    check_views(reply, views)?;
+) -> Result<Picture, Failure> {
+    check_views(views)?;
     let hash = picture.thumb.clone();
     let read = app.store.run(move |store| store.attachment(&hash)).await;
     let (_, bytes) = read.map_err(|_| {
@@ -276,9 +270,8 @@ async fn read_found(
          without it."
             .to_owned()
     })?;
-    tokio::task::spawn_blocking(move || Picture::of(&bytes))
-        .await
-        .map_err(|error| error.to_string())?
+    let read = tokio::task::spawn_blocking(move || Picture::of(&bytes)).await;
+    Ok(read.map_err(|error| error.to_string())??)
 }
 
 /// "picture" or "pictures", for `n` of them.
@@ -304,13 +297,13 @@ async fn find(
     loaded: &[UsedSkill],
     given: &str,
     views: (usize, usize),
-) -> Result<(String, Picture), String> {
-    check_views(reply, views)?;
+) -> Result<(String, Picture), Failure> {
+    check_views(views)?;
     let places = places(given)?;
     // the folder, made if no code has run yet: /work/in has the conversation's files then too
     let folder = code::folder(app, reply, coding, loaded).await?;
     let root = folder.path().to_owned();
-    tokio::task::spawn_blocking(move || {
+    let found = tokio::task::spawn_blocking(move || {
         let mut missing = None;
         for (place, relative) in places {
             match read(&root, place, &relative) {
@@ -337,9 +330,8 @@ async fn find(
                 format!("There is no {path}: check its name with a {RUN_TOOL} that lists /work/in.")
             }
         })
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    });
+    Ok(found.await.map_err(|error| error.to_string())??)
 }
 
 /// Where in the sandbox the view tool reads.

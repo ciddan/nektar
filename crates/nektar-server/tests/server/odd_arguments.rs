@@ -14,7 +14,7 @@ const KEPT: &str = concat!(
 );
 
 /// A model that reads pictures, so that it may look at one.
-const MODEL: &str = "qwen3.6-hauhau:35b-a3b";
+pub(super) const MODEL: &str = "qwen3.6-hauhau:35b-a3b";
 
 /// How many of the tools are tried at once.
 const THREADS: usize = 4;
@@ -65,32 +65,32 @@ fn odd_values() -> Vec<Value> {
 
 /// A tool to try: its arguments as they should be, then others to try besides the odd ones made
 /// of those.
-struct Tried {
-    before: Vec<(&'static str, Value)>,
-    good: Value,
+pub(super) struct Tried {
+    pub(super) before: Vec<(&'static str, Value)>,
+    pub(super) good: Value,
     others: Vec<Value>,
 }
 
 /// What a server has that a tool needs, kept for as long as it is asked.
-struct Served {
-    nektar: Nektar,
+pub(super) struct Served {
+    pub(super) nektar: Nektar,
     host: Option<GitHost>,
     _registry: Option<Registry>,
     _runpod: Option<FakeRunPod>,
     /// the files a question comes with
-    files: Value,
+    pub(super) files: Value,
     files_port: u16,
     loras: Option<PathBuf>,
 }
 
-async fn set(nektar: &Nektar, settings: Value) {
+pub(super) async fn set(nektar: &Nektar, settings: Value) {
     let saved = call(nektar, "PATCH", "/store/settings", Some(settings), &PAGE).await;
     assert_eq!(saved.status, 204, "{}", saved.text());
 }
 
 /// A server that has all a tool may need: every stand-in there is, but for those that take a
 /// while and only `tool` needs.
-async fn served(dir: &Path, tool: &str) -> Served {
+pub(super) async fn served(dir: &Path, tool: &str) -> Served {
     let trains = ["training_samples", "training_status", "stop_training"].contains(&tool);
     let (searx, _task, _searches) = fake_searx().await;
     let pictures: SocketAddr = searx.trim_start_matches("http://").parse().unwrap();
@@ -211,7 +211,7 @@ async fn saving(dir: &Path) -> Served {
 }
 
 /// How each tool is tried, its arguments as they should be first.
-fn tried(tool: &str, served: &Served) -> Tried {
+pub(super) fn tried(tool: &str, served: &Served) -> Tried {
     let skill = |name: &str| ("use_skill", json!({"name": name}));
     let file = |path: &str| format!("http://files.test:{}/{path}", served.files_port);
     let repo = |name: &str| served.host.as_ref().map(|host| host.url(name));

@@ -6,7 +6,7 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use super::answer::{Stop, Stopped, stopped};
+use super::answer::{Stop, Stopped, until_stopped};
 use super::{Phase, Turn};
 
 /// The waits before each more try at a call.
@@ -57,10 +57,7 @@ impl Tries {
 pub(super) async fn wait(turn: &Turn, wait: Duration, stop: &mut Stop) -> Result<(), Stopped> {
     turn.retries.fetch_add(1, Ordering::Relaxed);
     turn.phase(Phase::Retrying);
-    tokio::select! {
-        () = tokio::time::sleep(wait) => Ok(()),
-        why = stopped(stop) => Err(why),
-    }
+    until_stopped(stop, tokio::time::sleep(wait)).await
 }
 
 /// A wait of more than a minute, in words.

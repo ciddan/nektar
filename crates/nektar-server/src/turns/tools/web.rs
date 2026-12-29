@@ -13,6 +13,7 @@ use tracing::{Instrument as _, Span};
 
 use super::download::{file_type, name_from};
 use super::image_search::{ImageSearching, Next, search_images};
+use super::outcome::{CanFail, Outcome, failed};
 use super::{Call, Offered};
 use crate::App;
 use crate::page_limits::WebLimits;
@@ -95,7 +96,7 @@ pub(super) async fn web_tool(
     images: (ImageSearching, Next),
     // the search engines the model may name
     engines: &SearchEngines,
-) -> String {
+) -> Outcome {
     let args: Value = serde_json::from_str(if call.args.is_empty() {
         "{}"
     } else {
@@ -110,7 +111,7 @@ pub(super) async fn web_tool(
             .is_some_and(|name| engines.finds_pictures_alone(name));
     if pictures {
         let answer = image_search(app, asked, reply, offered, images).await;
-        return with_rounds_left(&answer, (left, limits.rounds));
+        return answer.and(&rounds_left(left, limits.rounds));
     }
     let mut step = WebStep {
         q: asked.q.to_owned(),
@@ -123,23 +124,18 @@ pub(super) async fn web_tool(
     let answer = match search(app, asked, limits.results, &mut step, &mut sources).await {
         Ok(text) => {
             step.state = State::Ok;
-            text
+            text.into()
         }
-        Err(why) => {
-            let answer = format!("Error: {why}");
-            step.state = State::Err;
-            step.err = Some(why);
-            answer
-        }
+        Err(why) => failed(&mut step, why),
     };
     reply.set("sources", json!(sources));
     reply.set_step(at, Step::Web(step.clone()));
-    with_rounds_left(&answer, (left, limits.rounds))
+    answer.and(&rounds_left(left, limits.rounds))
 }
 
-/// A web tool's `answer`, with the rounds left for more.
-fn with_rounds_left(answer: &str, (left, most): (usize, usize)) -> String {
-    format!("{answer}\n\n{left} of {most} rounds of searches and pages left in this answer.")
+/// What a web tool's answer ends with: the rounds left for more.
+fn rounds_left(left: usize, most: usize) -> String {
+    format!("\n\n{left} of {most} rounds of searches and pages left in this answer.")
 }
 
 impl WebStep {
@@ -170,7 +166,7 @@ async fn image_search(
     reply: &mut Reply,
     offered: Offered,
     (searching, next): (ImageSearching, Next),
-) -> String {
+) -> Outcome {
     let mut step = ImageSearchStep {
         q: asked.q.to_owned(),
         engine: asked.engine.map(str::to_owned),
@@ -193,14 +189,9 @@ async fn image_search(
     let answer = match result {
         Ok(text) => {
             step.state = State::Ok;
-            text
+            text.into()
         }
-        Err(why) => {
-            let answer = format!("Error: {why}");
-            step.state = State::Err;
-            step.err = Some(why);
-            answer
-        }
+        Err(why) => failed(&mut step, why),
     };
     reply.set_step(at, Step::ImageSearch(step.clone()));
     reply.save().await;
@@ -310,7 +301,7 @@ pub(in crate::turns) async fn open_pages(
         };
         reply.set_step(page.at, Step::Web(page.step.clone()));
         opened.push(Opened {
-            answer: answer.map(|answer| with_rounds_left(&answer, (left, limits.rounds))),
+            answer: answer.map(|answer| answer + &rounds_left(left, limits.rounds)),
             took: took.unwrap_or_else(|| began.elapsed()),
         });
     }
@@ -339,8 +330,7 @@ impl WebStep {
         let page = match fetched {
             Ok(page) => page,
             Err((why, _)) => {
-                self.state = State::Err;
-                self.err = Some(why.clone());
+                self.fail(why.clone());
                 return;
             }
         };

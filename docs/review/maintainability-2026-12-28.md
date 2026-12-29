@@ -197,6 +197,15 @@ stopping and for the step's bookkeeping. `src/turns/tools/memories.rs` already h
 so a round that proposed a document used up a search. A name no tool has is now refused, where with
 web search on it was run as a search (`tests/server/tool_rounds.rs`). The finding itself stands.
 
+**Partly done on `tool-shape`.** What the tools are to the model is held still first: every tool's
+definition, the system text, the rounds and the answer to a call of a tool that isn't offered, over
+288 mixes of settings, skills and models (`tests/server/tools_offered.txt`), and what each tool
+makes of arguments of the wrong kind (`tests/server/odd_arguments.txt`). The block that fails a step
+and tells the model why is `failed` (`src/turns/tools/outcome.rs`), and the race between a tool and
+the user's stop is `until_stopped` (`src/turns/answer.rs`), with the step it was at marked by
+`or_stop_step` (`src/turns/tools/mod.rs`). "There is no tool named" is written once. Still standing:
+the shape itself, the definitions' two homes, and the untyped arguments.
+
 ### C2. Steps and the reply body are typed on write, read back by string key
 
 Brittleness · high · M, one kind at a time · confirmed · re-read (the derive, `FROM_OUTSIDE`, the
@@ -269,6 +278,10 @@ by the text's suffix, and a tool answers a string, not a typed outcome (C1).
 **Partly done on `typed-reads`.** The request knows that its round is the last, and the notice is
 only put after the latest result as the request is written out (`src/turns/sent.rs`), so nothing
 takes it back by its suffix any more. Still standing: a tool answers a string (C1).
+
+**Fixed on `tool-shape`.** Every tool answers an `Outcome` (`src/turns/tools/outcome.rs`): what the
+model is told, and whether the call was past its tool's limit. The loop reads it there, and
+`Reply::past_limit` and its flag are gone. Nothing of this finding stands.
 
 ### C4. Starting a turn in the store is several separate writes
 

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::code::Coding;
+use super::outcome::{Outcome, failed};
 use super::{Call, Offered};
 use crate::App;
 use crate::repos::{self, At, CloneError, Cloned, RepoPage, Source};
@@ -24,7 +25,7 @@ pub(super) async fn clone_repo(
     reply: &mut Reply,
     coding: &mut Coding,
     offered: Offered,
-) -> String {
+) -> Outcome {
     let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
     let url = args["url"].as_str().unwrap_or_default().trim();
     let own_hosts = &coding.sandboxed.git_hosts;
@@ -44,7 +45,7 @@ pub(super) async fn clone_repo(
         // or a host not allowed, doesn't count)
         if coding.clones >= coding.sandboxed.limits.clones {
             let told = "Clone limit reached for this answer: go on with the repositories you have.";
-            return reply.past_limit(told.to_owned());
+            return Outcome::past_limit(told);
         }
         coding.clones += 1;
     }
@@ -115,14 +116,9 @@ pub(super) async fn clone_repo(
             step.path = Some(path);
             step.commit = cloned.commit;
             step.size = Some(cloned.size);
-            format!("{answer}\n\n{left}")
+            format!("{answer}\n\n{left}").into()
         }
-        Err(why) => {
-            let answer = format!("Error: {why}{next}\n\n{left}");
-            step.state = State::Err;
-            step.err = Some(why.to_string());
-            answer
-        }
+        Err(why) => failed(&mut step, why.to_string()).and(&format!("{next}\n\n{left}")),
     };
     reply.set_step(at, Step::Clone(step.clone()));
     reply.save().await;

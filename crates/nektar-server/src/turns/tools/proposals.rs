@@ -11,6 +11,7 @@ use serde_json::{Map, Value, json};
 
 use super::documents::{Segment, document_file, path_segments};
 use super::image::{find_picture, scratch_file};
+use super::outcome::{Failure, Outcome, failed};
 use super::{Call, UsedSkill};
 use crate::App;
 use crate::page_limits::DocumentLimits;
@@ -169,7 +170,7 @@ pub(super) async fn propose_document(
     reply: &mut Reply,
     proposing: &mut Proposing,
     sources: &Sources<'_>,
-) -> String {
+) -> Outcome {
     let args: Value = serde_json::from_str(if call.args.is_empty() {
         "{}"
     } else {
@@ -191,14 +192,8 @@ pub(super) async fn propose_document(
         err: None,
     };
     let at = reply.field("steps").len();
-    let answer = match propose(app, &args, reply, proposing, sources, &mut step, at).await {
-        Ok(answer) => answer,
-        Err(why) => {
-            step.state = State::Err;
-            step.err = Some(why.clone());
-            format!("Error: {why}")
-        }
-    };
+    let proposed = propose(app, &args, reply, proposing, sources, &mut step, at).await;
+    let answer = proposed.map_or_else(|why| failed(&mut step, why), Outcome::from);
     reply.add_step(Step::Proposal(step.clone()));
     reply.save().await;
     answer
@@ -212,7 +207,7 @@ async fn propose(
     sources: &Sources<'_>,
     step: &mut ProposalStep,
     at: usize,
-) -> Result<String, String> {
+) -> Result<String, Failure> {
     let document_type = step.document_type.clone();
     let types = proposing.types(sources.loaded);
     let described = proposing
@@ -225,23 +220,25 @@ async fn propose(
             "no skill describes documents of type \"{document_type}\": the types you can \
              propose are {}.",
             types.join(", ")
-        ));
+        )
+        .into());
     };
     if !is_loaded(sources.loaded, &described.skill) {
         return Err(format!(
             "load the skill \"{}\" with {SKILL_TOOL} first: it says how a {document_type} is \
              written.",
             described.skill
-        ));
+        )
+        .into());
     }
     if proposing.made >= proposing.limits.proposals {
-        return Err(reply.past_limit(format!(
+        return Err(Failure::past_limit(format!(
             "at most {} proposals an answer: answer now, and say what's left to propose.",
             proposing.limits.proposals
         )));
     }
     if step.topic.is_empty() {
-        return Err("give the document's topic: what it is about, as a name.".to_owned());
+        return Err("give the document's topic: what it is about, as a name.".into());
     }
     let (asked_type, asked_topic) = (document_type.clone(), step.topic.clone());
     let current = app
@@ -274,7 +271,8 @@ async fn propose(
         return Err(format!(
             "that is the {document_type} \"{}\" as it is: propose a change to it.",
             step.topic
-        ));
+        )
+        .into());
     }
     step.changes = changes.iter().take(LISTED_CHANGES).cloned().collect();
     step.more_changes = changes.len().saturating_sub(LISTED_CHANGES);

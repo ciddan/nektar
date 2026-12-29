@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
+use super::outcome::{Failure, Outcome, failed};
 use super::{Call, Offered};
 use crate::App;
 use crate::page_limits::DocumentLimits;
@@ -150,7 +151,7 @@ pub(super) async fn find_documents(
     call: &Call,
     reply: &mut Reply,
     documents: &mut Documents,
-) -> String {
+) -> Outcome {
     let args = args_of(call);
     let query = text_arg(&args, "query");
     let document_type = Some(text_arg(&args, "document_type")).filter(|t| !t.is_empty());
@@ -168,7 +169,7 @@ pub(super) async fn find_documents(
         chars: None,
     };
     let answer = match used_up(documents) {
-        Some(why) => Err(reply.past_limit(why)),
+        Some(why) => Err(Failure::past_limit(why)),
         None => {
             documents.used += 1;
             let most = documents.limits.listed;
@@ -176,7 +177,9 @@ pub(super) async fn find_documents(
             app.store
                 .run(move |store| store.search_documents(&asked_query, asked_type.as_deref(), most))
                 .await
-                .map_err(|error| format!("The documents couldn't be searched: {error}"))
+                .map_err(|error| {
+                    Failure::from(format!("The documents couldn't be searched: {error}"))
+                })
                 .map(|(found, total)| {
                     step.found = Some(total);
                     let most = documents.limits.read_chars;
@@ -185,11 +188,7 @@ pub(super) async fn find_documents(
                 })
         }
     };
-    let answer = answer.unwrap_or_else(|why| {
-        step.state = State::Err;
-        step.err = Some(why.clone());
-        format!("Error: {why}")
-    });
+    let answer = answer.map_or_else(|why| failed(&mut step, why), Outcome::from);
     reply.add_step(Step::Document(step.clone()));
     reply.save().await;
     answer
@@ -274,7 +273,7 @@ pub(super) async fn read_document(
     reply: &mut Reply,
     documents: &mut Documents,
     (offered, workflows): (Offered, bool),
-) -> String {
+) -> Outcome {
     let args = args_of(call);
     let document_type = text_arg(&args, "document_type");
     let topic = text_arg(&args, "topic");
@@ -297,10 +296,12 @@ pub(super) async fn read_document(
         chars: None,
     };
     let read = match used_up(documents) {
-        Some(why) => Err(reply.past_limit(why)),
+        Some(why) => Err(Failure::past_limit(why)),
         None => {
             documents.used += 1;
-            find_document(app, &document_type, &topic, documents.limits.listed).await
+            let most = documents.limits.listed;
+            let found = find_document(app, &document_type, &topic, most).await;
+            found.map_err(Failure::from)
         }
     };
     let most = documents.limits.read_chars;
@@ -344,11 +345,7 @@ pub(super) async fn read_document(
             document.document_type, document.topic, document.version
         ))
     });
-    let answer = answer.unwrap_or_else(|why| {
-        step.state = State::Err;
-        step.err = Some(why.clone());
-        format!("Error: {why}")
-    });
+    let answer = answer.map_or_else(|why| failed(&mut step, why), Outcome::from);
     reply.add_step(Step::Document(step.clone()));
     reply.save().await;
     answer

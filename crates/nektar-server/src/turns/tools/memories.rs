@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use super::Call;
 use super::documents::{args_of, text_arg};
+use super::outcome::{Failure, Outcome, failed};
 use crate::App;
 use crate::page_limits::MemoryLimits;
 use crate::store::{
@@ -21,7 +22,7 @@ use crate::store::{
 use crate::turns::context::guess_tokens;
 use crate::turns::memories::line_of;
 use crate::turns::reply::Reply;
-use crate::turns::steps::{MemoryDid, MemoryStep, State, Step};
+use crate::turns::steps::{MemoryDid, MemoryStep, Step};
 
 pub const SAVE_MEMORY_TOOL: &str = "save_memory";
 pub const READ_MEMORY_TOOL: &str = "read_memory";
@@ -183,7 +184,7 @@ pub(super) async fn memory_call(
     call: &Call,
     reply: &mut Reply,
     remembering: &mut Remembering,
-) -> String {
+) -> Outcome {
     let args = args_of(call);
     let mut step = MemoryStep::new(match call.name.as_str() {
         READ_MEMORY_TOOL if id_of(&args["id"]).is_none() => MemoryDid::Find,
@@ -196,11 +197,7 @@ pub(super) async fn memory_call(
         MemoryDid::Read | MemoryDid::Find => read(app, &args, reply, remembering, &mut step).await,
         _ => change(app, &args, reply, remembering, &mut step).await,
     };
-    let answer = answer.unwrap_or_else(|why| {
-        step.state = State::Err;
-        step.err = Some(why.clone());
-        format!("Error: {why}")
-    });
+    let answer = answer.map_or_else(|why| failed(&mut step, why), Outcome::from);
     reply.add_step(Step::Memory(step.clone()));
     reply.save().await;
     answer
@@ -249,10 +246,10 @@ async fn change(
     reply: &Reply,
     remembering: &mut Remembering,
     step: &mut MemoryStep,
-) -> Result<String, String> {
+) -> Result<String, Failure> {
     let limits = remembering.limits;
     if remembering.saves >= limits.saves {
-        return Err(reply.past_limit(format!(
+        return Err(Failure::past_limit(format!(
             "at most {} memories are saved, updated or forgotten in one answer: go on without.",
             limits.saves
         )));
@@ -278,14 +275,15 @@ async fn change(
     if let (Some(was), Some(after)) = (&was, &after)
         && was.text() == *after
     {
-        return Err(format!("m{} says that already.", was.id));
+        return Err(format!("m{} says that already.", was.id).into());
     }
     if let (None, Some(after)) = (&was, &after) {
         let waiting = waiting_here(app, reply).await?;
         if let Some(same) = waiting.iter().find(|line| alike(line, &after.line)) {
             return Err(format!(
                 "you asked to save this already: \"{same}\". It waits for the user."
-            ));
+            )
+            .into());
         }
         if args["new"] != true
             && let Some(like) = places
@@ -299,7 +297,8 @@ async fn change(
                  else, call {SAVE_MEMORY_TOOL} again with new true.",
                 line_of(like),
                 like.id
-            ));
+            )
+            .into());
         }
     }
 
@@ -444,14 +443,14 @@ async fn read(
     reply: &Reply,
     remembering: &mut Remembering,
     step: &mut MemoryStep,
-) -> Result<String, String> {
+) -> Result<String, Failure> {
     let limits = remembering.limits;
     let query = text_arg(args, "query");
     if step.did == MemoryDid::Find {
         step.query = Some(query.clone()).filter(|query| !query.is_empty());
     }
     if remembering.reads >= limits.reads {
-        return Err(reply.past_limit(format!(
+        return Err(Failure::past_limit(format!(
             "at most {} reads and searches of memories an answer: go on with what you have.",
             limits.reads
         )));

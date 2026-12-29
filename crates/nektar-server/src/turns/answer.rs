@@ -104,10 +104,8 @@ impl Answer {
         own: Own,
         stop: &mut Stop,
     ) -> Result<Self, Stopped> {
-        let events = tokio::select! {
-            events = chat::ask(app, body, own) => events.map_err(Stopped::Failed)?,
-            why = stopped(stop) => return Err(why),
-        };
+        let events = until_stopped(stop, chat::ask(app, body, own)).await?;
+        let events = events.map_err(Stopped::Failed)?;
         Ok(Answer {
             events,
             lines: SseLines::default(),
@@ -148,11 +146,7 @@ impl Answer {
                 self.finished |= chunk["choices"][0]["finish_reason"].is_string();
                 return Ok(Some(Said::Chunk(chunk)));
             }
-            let event = tokio::select! {
-                event = self.events.next() => event,
-                why = stopped(stop) => return Err(why),
-            };
-            match event {
+            match until_stopped(stop, self.events.next()).await? {
                 None | Some(Err(Broken::Cut(_))) if self.finished => return Ok(None),
                 None => {
                     return Err(Stopped::Unavailable {
@@ -196,6 +190,18 @@ pub(super) async fn answer_text(
         }
     }
     Ok(text)
+}
+
+/// Does `work`, unless the user ends it before it's done: answers why, then, and the work is
+/// dropped where it was.
+pub(super) async fn until_stopped<T>(
+    stop: &mut Stop,
+    work: impl Future<Output = T>,
+) -> Result<T, Stopped> {
+    tokio::select! {
+        done = work => Ok(done),
+        why = stopped(stop) => Err(why),
+    }
 }
 
 /// Settles when the user ends the work: answers why.

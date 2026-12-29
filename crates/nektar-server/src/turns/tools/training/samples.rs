@@ -16,9 +16,10 @@ use crate::comfy::Made;
 use crate::store::{FileKind, Training, TrainingFile, TrainingState};
 use crate::training::files::{TrainingFiles, prompt_number, run_folder, whats_there};
 use crate::turns::reply::Reply;
-use crate::turns::steps::{SamplesGot, State, Step, TrainingAction, TrainingStep};
+use crate::turns::steps::{SamplesGot, Step, TrainingAction, TrainingStep};
 use crate::turns::tools::code::{self, Coding};
 use crate::turns::tools::image::keep_pictures;
+use crate::turns::tools::outcome::{Outcome, failed};
 use crate::turns::tools::view::Viewed;
 use crate::turns::tools::{Call, view};
 
@@ -59,7 +60,7 @@ pub(in crate::turns::tools) async fn training_samples(
     reply: &mut Reply,
     coding: &mut Coding,
     (sees, views): (bool, &mut usize),
-) -> (String, Vec<String>, Vec<Viewed>) {
+) -> (Outcome, Vec<String>, Vec<Viewed>) {
     let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
     let mut step = TrainingStep::new(TrainingAction::Samples, super::named(&args, "name"));
     let answered = match get(app, &args, reply, &mut step).await {
@@ -88,13 +89,9 @@ pub(in crate::turns::tools) async fn training_samples(
             if let Some(given) = code::give_pictures(app, reply, coding, &got.hashes) {
                 let _ = write!(answer, "\n{given}");
             }
-            (answer, got.hashes, viewed)
+            (answer.into(), got.hashes, viewed)
         }
-        Err(why) => {
-            step.state = State::Err;
-            step.err = Some(why.clone());
-            (format!("Error: {why}"), Vec::new(), Vec::new())
-        }
+        Err(why) => (failed(&mut step, why), Vec::new(), Vec::new()),
     };
     reply.add_step(Step::Training(step.clone()));
     reply.save().await;
