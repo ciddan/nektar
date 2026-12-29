@@ -12,10 +12,11 @@ use super::documents::{self, ReadDocument};
 use super::family::no_tool;
 use super::outcome::{Failure, Outcome};
 use super::shared::{Calling, Shared};
-use super::skills::{file_bytes, loaded_file};
+use super::skills::loaded_file;
 use crate::App;
 use crate::comfy::{self, LoraInfo, NO_BASE_MODEL, Others, Workflow};
 use crate::turns::request::{UsedSkill, cut};
+use crate::workflow_fill::{file_bytes, other_loras};
 
 /// Most LoRAs one search answers with, each with what it is.
 const MOST_FOUND: usize = 20;
@@ -153,25 +154,6 @@ fn listed(answer: &str) -> Vec<String> {
     names
 }
 
-/// The LoRAs a workflow's slots take besides their own (`nominated`), as ComfyUI (`info`) and
-/// LoraManager say: those of the base model its file's `description` names, or that its own are
-/// for.
-pub(super) async fn others(
-    app: &Arc<App>,
-    base: &str,
-    info: &Value,
-    description: &str,
-    nominated: &[String],
-) -> Others {
-    let installed = comfy::installed_loras(info);
-    let library = app.comfy.loras(base).await;
-    let library = library
-        .as_deref()
-        .map(Vec::as_slice)
-        .map_err(String::as_str);
-    comfy::other_loras(installed.as_deref(), library, description, nominated)
-}
-
 /// The search's answer, or why there is none: each LoRA with what it is, or only their names
 /// (`names_only`).
 async fn search(
@@ -202,7 +184,7 @@ async fn search(
         "Give the slot {slots} a LoRA by its name, with a strength: {{\"name\": 0.8}}. \
          {trigger_words}"
     );
-    match others(app, base, &info, &carried.description, &nominated).await {
+    match other_loras(app, base, &info, &carried.description, &nominated).await {
         Others::OfBase { base_models, names } if asked.names_only => {
             Ok(names_of_base(query, &names, &base_models, &nominated, &how))
         }

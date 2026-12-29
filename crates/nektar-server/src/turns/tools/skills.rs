@@ -21,6 +21,7 @@ use crate::turns::request::{
     load_skill, skill_exchange, skill_text, used_skill,
 };
 use crate::turns::steps::{ReadStep, State, Step};
+use crate::workflow_fill::file_bytes;
 
 /// The tool the model loads a skill with.
 pub const SKILL_TOOL: &str = "use_skill";
@@ -350,13 +351,6 @@ pub(super) fn loaded_file<'a>(
         });
     };
     Ok((used, carried))
-}
-
-/// A skill's file, as the store keeps it.
-pub(super) async fn file_bytes(app: &Arc<App>, file: &UsedFile) -> Result<Vec<u8>, String> {
-    let gone = || format!("The file \"{}\" is no longer kept.", file.name);
-    let path = app.store.attachment_path(&file.hash).ok_or_else(gone)?;
-    tokio::fs::read(&path).await.map_err(|_| gone())
 }
 
 /// What the skills' files are to the model, by hash, for those Nektar recognizes: a ComfyUI

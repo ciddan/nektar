@@ -32,11 +32,10 @@ use serde_json::{Map, Value, json};
 
 use super::notes::{Note, Posted, post_training_notes, put_in_chat};
 use super::steps::{ImageStep, State as StepState, Step};
-use super::{
-    After, End, KEPT_FOR, Kind, Turn, TurnEvent, TurnSettings, Which, event_stream, model_facts,
-};
+use super::{After, End, KEPT_FOR, Kind, Turn, TurnEvent, TurnSettings, Which, event_stream};
 use crate::App;
 use crate::json::reply;
+use crate::model_facts::ModelFacts;
 use crate::store::Message;
 use crate::store_routes::check_page;
 
@@ -297,7 +296,7 @@ async fn post_note(app: &Arc<App>, job: &Arc<Job>) -> bool {
         )
     };
     let look =
-        state == StepState::Ok && !skip_look && model_facts(app, &job.settings.model).await.0;
+        state == StepState::Ok && !skip_look && ModelFacts::of(app, &job.settings.model).await.sees;
     let mut body = Map::new();
     body.insert("event".into(), json!("picture"));
     body.insert("about".into(), json!(job.feed.first));

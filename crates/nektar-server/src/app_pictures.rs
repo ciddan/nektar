@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime};
 use sha2::Digest;
 
 use crate::App;
+use crate::launch;
 use crate::page_limits::AppPictureLimits;
 
 /// How often the pictures kept too long are looked for.
@@ -118,10 +119,10 @@ impl AppPictures {
 /// Sweeps the pictures apps gave now and then, from the start, as long as the server runs.
 pub fn watch(app: &Arc<App>) {
     let app = app.clone();
-    tokio::spawn(async move {
-        let mut every = tokio::time::interval(SWEEP_EVERY);
-        loop {
-            every.tick().await;
+    let what = "clearing away the pictures apps gave";
+    launch::again_and_again(what, SWEEP_EVERY, move || {
+        let app = app.clone();
+        async move {
             let limits = AppPictureLimits::now(&app).await;
             app.app_pictures.sweep(limits.keep()).await;
         }

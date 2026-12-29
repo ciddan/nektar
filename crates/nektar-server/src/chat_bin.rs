@@ -18,6 +18,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
 use crate::App;
+use crate::launch;
 use crate::num::millis;
 use crate::page_limits::BinLimits;
 use crate::store::now_ms;
@@ -110,10 +111,9 @@ pub async fn forget_left_behind(app: &Arc<App>) {
 /// Sweeps the bin at launch and now and then, as long as the server runs.
 pub fn watch(app: &Arc<App>) {
     let app = app.clone();
-    tokio::spawn(async move {
-        let mut every = tokio::time::interval(SWEEP_EVERY);
-        loop {
-            every.tick().await;
+    launch::again_and_again("emptying the bin", SWEEP_EVERY, move || {
+        let app = app.clone();
+        async move {
             sweep(&app).await;
             forget_left_behind(&app).await;
         }

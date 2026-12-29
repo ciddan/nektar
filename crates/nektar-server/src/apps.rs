@@ -53,7 +53,7 @@ use crate::page_limits::{AppPictureLimits, ImageLimits};
 use crate::store::Skill;
 use crate::telemetry::metrics;
 use crate::turns::request::UsedSkill;
-use crate::turns::tools::image::fill_for_app;
+use crate::workflow_fill::{Pictures, SlotPicture, fill};
 
 /// The version of the routes here: raised when one changes in a way an app would notice.
 pub const VERSION: u32 = 5;
@@ -476,7 +476,12 @@ async fn prepare(
     id: &str,
     limit: Duration,
 ) -> Result<(comfy::Run, Map<String, Value>), Response> {
-    let filled = fill_for_app(app, base, carried, values, caller)
+    let pictures = SentPictures {
+        app,
+        caller,
+        limits: AppPictureLimits::now(app).await,
+    };
+    let filled = fill(app, base, carried, values, &pictures)
         .await
         .map_err(|why| error(StatusCode::BAD_REQUEST, why))?;
     let client = format!("nektar-app-{id}");
@@ -486,6 +491,39 @@ async fn prepare(
         .await
         .map_err(|why| error(StatusCode::BAD_GATEWAY, why))?;
     Ok((making, filled.set))
+}
+
+/// The pictures an app may give a workflow's picture slot: those `caller` sent to
+/// `/apps/pictures`, by their ids (see [`crate::app_pictures`]).
+struct SentPictures<'a> {
+    app: &'a Arc<App>,
+    caller: &'a str,
+    limits: AppPictureLimits,
+}
+
+impl Pictures for SentPictures<'_> {
+    async fn picture(&self, slot: &str, given: &Value) -> Result<SlotPicture, String> {
+        let Some(id) = given.as_str().map(|id| id.trim().to_owned()) else {
+            return Err(format!(
+                "The slot {slot} takes a picture by the id POST /apps/pictures answered for it."
+            ));
+        };
+        let kept = &self.app.app_pictures;
+        let Some(picture) = kept.take(self.caller, &id, self.limits.keep()).await else {
+            return Err(format!(
+                "The slot {slot}: Nektar has no picture {id}. Send it to /apps/pictures again: a \
+                 picture is kept {} minutes after it was last sent or used.",
+                self.limits.minutes
+            ));
+        };
+        Ok(SlotPicture {
+            named: id.clone(),
+            id,
+            extension: crate::app_pictures::extension(picture.mime),
+            mime: picture.mime.to_owned(),
+            bytes: picture.bytes,
+        })
+    }
 }
 
 /// What telemetry is told of a run: its span, and its metrics' labels.

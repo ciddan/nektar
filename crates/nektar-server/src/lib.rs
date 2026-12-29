@@ -36,6 +36,7 @@ mod hf;
 mod http;
 mod json;
 mod kokoro_serve;
+mod launch;
 mod library;
 mod llama;
 mod llama_models;
@@ -45,6 +46,7 @@ mod load_log;
 mod managed;
 mod manifests;
 mod memory_routes;
+mod model_facts;
 mod models;
 mod net;
 mod num;
@@ -88,6 +90,7 @@ mod training;
 mod turns;
 mod upstream;
 mod web;
+mod workflow_fill;
 mod xrt;
 mod zip;
 
@@ -855,19 +858,30 @@ fn start_at_launch(app: &Arc<App>) {
     chat_bin::watch(app);
     app_pictures::watch(app);
     let starting = app.clone();
-    tokio::spawn(async move { starting.flm_serve.start_at_launch(&starting.library).await });
-    let starting = app.clone();
-    tokio::spawn(async move { starting.sandbox.clean_up().await });
-    let starting = app.clone();
-    tokio::task::spawn_blocking(move || {
-        for store in starting.chat_stores() {
-            store.clean_up();
-        }
+    launch::once("starting flm serve", async move {
+        starting.flm_serve.start_at_launch(&starting.library).await;
     });
     let starting = app.clone();
-    tokio::spawn(async move { starting.llama_serve.start_at_launch(&starting).await });
+    launch::once("clearing away the sandbox's containers", async move {
+        starting.sandbox.clean_up().await;
+    });
     let starting = app.clone();
-    tokio::spawn(async move { starting.kokoro_serve.start_at_launch().await });
+    launch::once_blocking(
+        "clearing away what the chats' folders were left half made",
+        move || {
+            for store in starting.chat_stores() {
+                store.clean_up();
+            }
+        },
+    );
+    let starting = app.clone();
+    launch::once("starting llama-server", async move {
+        starting.llama_serve.start_at_launch(&starting).await;
+    });
+    let starting = app.clone();
+    launch::once("starting Kokoro", async move {
+        starting.kokoro_serve.start_at_launch().await;
+    });
 }
 
 fn new_session_token() -> String {

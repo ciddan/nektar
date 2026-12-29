@@ -10,10 +10,9 @@ use serde_json::Value;
 
 use super::memories::{self, Remembered};
 use super::slots::{self, Slots};
-use super::{
-    Turn, TurnSettings, model_facts, prompt_of, request, run, suggest, summary, tools, watch_turn,
-};
+use super::{Turn, TurnSettings, prompt_of, request, run, suggest, summary, tools, watch_turn};
 use crate::App;
+use crate::model_facts::ModelFacts;
 use crate::page_limits::AnswerLimits;
 use crate::reasoning::{Effort, chat_level};
 use crate::store::{Conversation, Error, MemorySettings, Message, Role, Skill, Store};
@@ -284,7 +283,10 @@ pub(super) async fn summarize_of(
     stored: &Stored,
     settings: &TurnSettings,
 ) -> summary::Summarize {
-    let (pictures, size) = model_facts(app, &settings.model).await;
+    let ModelFacts {
+        sees: pictures,
+        context: size,
+    } = ModelFacts::of(app, &settings.model).await;
     let (given, branch) = (stored.memories, &stored.branch);
     let memories = Remembered::of(app, given, &settings.model, conversation, branch).await;
     summary::Summarize {

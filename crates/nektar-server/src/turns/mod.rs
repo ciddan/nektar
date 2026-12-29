@@ -75,6 +75,7 @@ use finish::Finish;
 
 use crate::App;
 use crate::json::reply;
+use crate::model_facts::ModelFacts;
 use crate::store::{Conversation, Error, Message, Prompt, Role, Steering, Store, now_ms};
 use crate::store_routes::{check_page, failure};
 pub use events::{End, Phase, TurnEvent};
@@ -801,7 +802,10 @@ async fn context_use(State(app): State<Arc<App>>, Query(counted): Query<Counted>
         Ok(stored) => stored,
         Err(error) => return failure(error),
     };
-    let (pictures, size) = model_facts(&app, &model).await;
+    let ModelFacts {
+        sees: pictures,
+        context: size,
+    } = ModelFacts::of(&app, &model).await;
     let given = memories::counted(&app, settings, &model, chat, &branch).await;
     let mut told = context::Use::of(&branch, &format!("{prompt}{given}"), size, pictures);
     // while a reply is written, what the model has before it now
@@ -812,27 +816,6 @@ async fn context_use(State(app): State<Arc<App>>, Query(counted): Query<Counted>
         told.used = now;
     }
     reply(StatusCode::OK, json!(told))
-}
-
-/// Whether a model reads pictures, and its context in tokens: as `/v1/models` lists it, or as
-/// `/health` has it for the model loaded.
-async fn model_facts(app: &Arc<App>, model: &str) -> (bool, Option<u64>) {
-    let listed = crate::routes::listed_models(app).await;
-    let entry = listed.iter().find(|m| m["id"] == model);
-    let pictures = entry
-        .and_then(|m| m["input_modalities"].as_array())
-        .is_some_and(|kinds| kinds.iter().any(|k| k == "image"));
-    let mut size = entry
-        .and_then(|m| m["context_length"].as_u64())
-        .filter(|&size| size > 0);
-    if size.is_none() {
-        size = crate::routes::health_now(app)
-            .await
-            .filter(|health| health.model.as_deref() == Some(model))
-            .map(|health| health.context_tokens)
-            .filter(|&size| size > 0);
-    }
-    (pictures, size)
 }
 
 #[derive(Deserialize)]

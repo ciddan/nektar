@@ -14,22 +14,20 @@ use super::RUN_TOOL;
 use super::args::{object, text, yes};
 use super::documents;
 use super::family::no_tool;
-use super::loras;
 use super::outcome::{CanFail, Failure, Outcome, failed};
 use super::shared::Calling;
-use super::skills::{file_bytes, loaded_file};
-use crate::comfy::{self, News, Workflow};
+use super::skills::loaded_file;
+use crate::comfy::{self, News};
 use crate::fs_util::mime_for;
-use crate::page_limits::{AppPictureLimits, ImageLimits};
+use crate::page_limits::ImageLimits;
 use crate::paths::only_names;
 use crate::turns::answer::{Stop, Stopped, stopped};
 use crate::turns::jobs::{self, Job, Landed};
 use crate::turns::reply::Reply;
-use crate::turns::request::{
-    LABEL_LENGTH, Picture, QUEUED, UsedFile, UsedSkill, count_pictures, picture_label,
-};
+use crate::turns::request::{LABEL_LENGTH, Picture, QUEUED, count_pictures, picture_label};
 use crate::turns::steps::{ImageStep, State, Step};
 use crate::turns::{Phase, TurnSettings};
+use crate::workflow_fill::{Pictures, SlotPicture, fill};
 use crate::{App, preview};
 
 impl ImageLimits {
@@ -94,11 +92,16 @@ pub(super) async fn generate_image(
     if background && let Some(why) = images.full(app.jobs.making_in(&reply.conversation)) {
         return Ok(not_made(reply, at, step, why));
     }
-    let givable = Givable {
+    let pictures = ChatPictures {
+        app,
         conversation: &reply.conversation,
         pictures: in_chat,
     };
-    let filled = match fill_workflow(app, base, loaded, (skill, file), values, &givable).await {
+    let filled = match loaded_file(loaded, skill, file) {
+        Ok((_, carried)) => fill(app, base, carried, values, &pictures).await,
+        Err(why) => Err(why),
+    };
+    let filled = match filled {
         Ok(filled) => filled,
         Err(why) => return Ok(not_made(reply, at, step, why)),
     };
@@ -465,188 +468,58 @@ pub(super) fn loras_switched_on(slots: &Map<String, Value>) -> Vec<String> {
     names
 }
 
-/// The pictures a workflow's picture slot may be given: besides these, a document's picture by
-/// its path (documents.rs).
-struct Givable<'a> {
-    /// the conversation, whose scratch folder's pictures it may be given by their paths
+/// The pictures the model may give a workflow's picture slot: the chat's, by their labels or file
+/// names, those in its scratch folder by their paths, and a document's by its path (documents.rs).
+struct ChatPictures<'a> {
+    app: &'a Arc<App>,
     conversation: &'a str,
-    /// the chat's pictures, by their labels or file names
     pictures: &'a [Picture],
 }
 
-/// A loaded skill's workflow filled in with the values a call gives; or why it can't be. A picture
-/// slot takes one of the `givable`.
-async fn fill_workflow(
-    app: &Arc<App>,
-    base: &str,
-    loaded: &[UsedSkill],
-    (skill, file): (&str, &str),
-    values: &serde_json::Map<String, Value>,
-    givable: &Givable<'_>,
-) -> Result<comfy::Filled, String> {
-    let (_, carried) = loaded_file(loaded, skill, file)?;
-    let bytes = file_bytes(app, carried).await?;
-    let workflow = Workflow::read(&bytes)?;
-    let (mut info, mut kinds) = slot_kinds(app, base, &workflow, carried, values).await?;
-    // a LoRA added in ComfyUI since its lists were kept isn't in them: they're asked again, once
-    if !workflow.takes_loras(&kinds, values) {
-        app.comfy.forget(base);
-        (info, kinds) = slot_kinds(app, base, &workflow, carried, values).await?;
-    }
-    // each picture the model hands a slot, by its label, put in ComfyUI's input folder first
-    let mut values = values.clone();
-    let mut labels = Vec::new();
-    // and each it doesn't, bypassed: a Load Image without a picture would fail the run
-    let mut left = Vec::new();
-    for slot in workflow.picture_slots(&kinds) {
-        let given = values
-            .get(slot)
-            .filter(|v| !v.is_null() && v.as_str() != Some(""));
-        let Some(given) = given else {
-            values.remove(slot);
-            left.push(slot);
-            continue;
-        };
-        let scratch = scratch_picture(app, givable.conversation, given)
+impl Pictures for ChatPictures<'_> {
+    async fn picture(&self, slot: &str, given: &Value) -> Result<SlotPicture, String> {
+        let app = self.app;
+        let in_slot = |why: String| format!("The slot {slot}: {why}");
+        let scratch = scratch_picture(app, self.conversation, given)
             .await
-            .map_err(|why| format!("The slot {slot}: {why}"))?;
+            .map_err(in_slot)?;
+        if let Some((shown, hash, mime, bytes)) = scratch {
+            return Ok(slot_picture(shown, hash, mime, bytes));
+        }
         let document = documents::document_picture(app, given)
             .await
-            .map_err(|why| format!("The slot {slot}: {why}"))?;
-        let (label, hash, mime, bytes) = if let Some(found) = scratch {
-            found
-        } else if let Some((label, hash, mime)) = document {
-            let stored = hash.clone();
-            let (_, bytes) = app
-                .store
-                .run(move |store| store.attachment(&stored))
-                .await
-                .map_err(|error| format!("The picture {label} couldn't be read: {error}"))?;
-            (label, hash, mime, bytes)
+            .map_err(in_slot)?;
+        let (named, hash, known) = if let Some((named, hash, mime)) = document {
+            (named, hash, Some(mime))
         } else {
-            let picture = find_picture(givable.pictures, given)
-                .map_err(|why| format!("The slot {slot}: {why}"))?;
-            let hash = picture.hash.clone();
-            let (mime, bytes) = app
-                .store
-                .run(move |store| store.attachment(&hash))
-                .await
-                .map_err(|error| {
-                    format!(
-                        "The picture {} couldn't be read: {error}",
-                        picture_label(&picture.hash)
-                    )
-                })?;
-            (
-                picture_label(&picture.hash),
-                picture.hash.clone(),
-                mime,
-                bytes,
-            )
+            let picture = find_picture(self.pictures, given).map_err(in_slot)?;
+            (picture_label(&picture.hash), picture.hash.clone(), None)
         };
-        let extension = match mime.as_str() {
-            "image/png" => "png",
-            "image/webp" => "webp",
-            "image/gif" => "gif",
-            "image/avif" => "avif",
-            _ => "jpg",
-        };
-        let name = format!("{}.{extension}", &hash[..16.min(hash.len())]);
-        let uploaded = app.comfy.upload(base, &name, &mime, bytes).await?;
-        values.insert(slot.to_owned(), json!(uploaded));
-        labels.push((slot.to_owned(), label));
+        let stored = hash.clone();
+        let (mime, bytes) = app
+            .store
+            .run(move |store| store.attachment(&stored))
+            .await
+            .map_err(|error| format!("The picture {named} couldn't be read: {error}"))?;
+        Ok(slot_picture(named, hash, known.unwrap_or(mime), bytes))
     }
-    let mut filled = workflow.fill(&kinds, &values)?;
-    workflow.leave_out(&mut filled.graph, &left, &info)?;
-    // the step and the model's answer name the picture as the model does, not as ComfyUI does
-    for (slot, label) in labels {
-        filled.set.insert(slot, json!(label));
-    }
-    Ok(filled)
 }
 
-/// A skill's workflow filled in with the values an app gives its slots (see [`crate::apps`]), as
-/// [`fill_workflow`] fills one for the model. A picture slot takes a picture `caller` sent to
-/// `/apps/pictures`, by its id (see [`crate::app_pictures`]); one left out is bypassed.
-pub(crate) async fn fill_for_app(
-    app: &Arc<App>,
-    base: &str,
-    carried: &UsedFile,
-    values: &serde_json::Map<String, Value>,
-    caller: &str,
-) -> Result<comfy::Filled, String> {
-    let bytes = file_bytes(app, carried).await?;
-    let workflow = Workflow::read(&bytes)?;
-    let (mut info, mut kinds) = slot_kinds(app, base, &workflow, carried, values).await?;
-    if !workflow.takes_loras(&kinds, values) {
-        app.comfy.forget(base);
-        (info, kinds) = slot_kinds(app, base, &workflow, carried, values).await?;
+fn slot_picture(named: String, hash: String, mime: String, bytes: Vec<u8>) -> SlotPicture {
+    let extension = match mime.as_str() {
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "image/avif" => "avif",
+        _ => "jpg",
+    };
+    SlotPicture {
+        named,
+        id: hash,
+        extension,
+        mime,
+        bytes,
     }
-    // each picture the app gives a slot, by the id it was sent as, put in ComfyUI's input folder
-    // first; each it doesn't, bypassed
-    let mut values = values.clone();
-    let mut ids = Vec::new();
-    let mut left = Vec::new();
-    let limits = AppPictureLimits::now(app).await;
-    for slot in workflow.picture_slots(&kinds) {
-        let given = values
-            .get(slot)
-            .filter(|v| !v.is_null() && v.as_str() != Some(""));
-        let Some(given) = given else {
-            values.remove(slot);
-            left.push(slot);
-            continue;
-        };
-        let Some(id) = given.as_str().map(|id| id.trim().to_owned()) else {
-            return Err(format!(
-                "The slot {slot} takes a picture by the id POST /apps/pictures answered for it."
-            ));
-        };
-        let Some(picture) = app.app_pictures.take(caller, &id, limits.keep()).await else {
-            return Err(format!(
-                "The slot {slot}: Nektar has no picture {id}. Send it to /apps/pictures again: a \
-                 picture is kept {} minutes after it was last sent or used.",
-                limits.minutes
-            ));
-        };
-        let extension = crate::app_pictures::extension(picture.mime);
-        let name = format!("{}.{extension}", &id[..16.min(id.len())]);
-        let uploaded = app
-            .comfy
-            .upload(base, &name, picture.mime, picture.bytes)
-            .await?;
-        values.insert(slot.to_owned(), json!(uploaded));
-        ids.push((slot.to_owned(), id));
-    }
-    let mut filled = workflow.fill(&kinds, &values)?;
-    workflow.leave_out(&mut filled.graph, &left, &info)?;
-    // the values set name a picture as the app gave it, not as ComfyUI does
-    for (slot, id) in ids {
-        filled.set.insert(slot, json!(id));
-    }
-    Ok(filled)
-}
-
-/// What ComfyUI says each of a workflow's slots takes, and what its nodes take. A slot of LoRAs
-/// given a value may take others than its own: which, LoraManager says.
-pub(crate) async fn slot_kinds(
-    app: &Arc<App>,
-    base: &str,
-    workflow: &Workflow,
-    carried: &UsedFile,
-    values: &serde_json::Map<String, Value>,
-) -> Result<(Arc<Value>, Vec<comfy::Kind>), String> {
-    let info = app.comfy.object_info(base).await?;
-    let mut kinds = workflow.kinds(&info)?;
-    let sets_loras = workflow
-        .lora_slots(&kinds)
-        .iter()
-        .any(|slot| values.contains_key(*slot));
-    if sets_loras && let Some(nominated) = workflow.nominated_loras(&kinds) {
-        let others = loras::others(app, base, &info, &carried.description, &nominated).await;
-        comfy::allow_loras(&mut kinds, &others);
-    }
-    Ok((info, kinds))
 }
 
 /// A picture in the chat's scratch folder that a slot's value names, as `/work/scratch/a.png`:
