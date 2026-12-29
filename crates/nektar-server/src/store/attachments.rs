@@ -7,11 +7,12 @@ use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{Db, Error, Result, Store};
+use super::writing::{Db, Reads, Writing};
+use super::{Error, Result, Store};
 use crate::preview;
 
 /// How long a picture may wait for a message that names it: one attached and never sent goes
@@ -49,7 +50,7 @@ pub fn valid_hash(hash: &str) -> bool {
 }
 
 impl Store {
-    pub(super) fn queue_unused_files(db: &Connection, candidates: &[String]) -> Result<()> {
+    pub(super) fn queue_unused_files(db: &Writing<'_>, candidates: &[String]) -> Result<()> {
         let mut delete = db.prepare(
             "DELETE FROM attachments WHERE hash = ?1
              AND NOT EXISTS (SELECT 1 FROM message_attachments WHERE hash = ?1)
@@ -134,7 +135,7 @@ impl Store {
         }
     }
 
-    pub(super) fn has_attachment(db: &Connection, hash: &str) -> Result<bool> {
+    pub(super) fn has_attachment(db: &Reads, hash: &str) -> Result<bool> {
         Ok(db.query_row(
             "SELECT EXISTS(SELECT 1 FROM attachments WHERE hash = ?1)",
             [hash],

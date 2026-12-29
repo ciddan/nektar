@@ -4,10 +4,11 @@
 
 use std::collections::HashSet;
 
-use rusqlite::{Connection, params};
+use rusqlite::params;
 use serde::Serialize;
 
 use super::trainings::ON_POD;
+use super::writing::Writing;
 use super::{Error, Result, Store};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
@@ -176,7 +177,7 @@ impl Store {
 }
 
 /// What a pod that is gone hadn't given is lost. One that never got to a step had nothing.
-pub(super) fn lose_files(db: &Connection, pod: &str) -> Result<()> {
+pub(super) fn lose_files(db: &Writing<'_>, pod: &str) -> Result<()> {
     db.execute(
         &format!(
             "UPDATE trainings SET files = CASE WHEN step > 0 THEN 'lost' ELSE 'home' END

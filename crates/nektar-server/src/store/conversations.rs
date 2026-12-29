@@ -1,11 +1,12 @@
 //! Conversations and their messages: a tree, of which one branch is shown.
 
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::attachments::valid_hash;
 use super::skills::skill_files_of;
+use super::writing::{Reads, Writing};
 use super::{Error, Result, Store, now_ms};
 use crate::chat_folders::is_id;
 use crate::reasoning::Effort;
@@ -234,7 +235,7 @@ impl Store {
 
     pub fn conversation(&self, id: &str) -> Result<(Conversation, Vec<Message>)> {
         let mut db = self.connect()?;
-        let tx = db.transaction()?;
+        let tx = db.snapshot()?;
         let conversation = Self::entry(&tx, id)?;
         let messages = Self::messages(&tx, id)?;
         Ok((conversation, messages))
@@ -245,7 +246,7 @@ impl Store {
         Self::entry(&*self.connect()?, id)
     }
 
-    fn entry(db: &Connection, id: &str) -> Result<Conversation> {
+    fn entry(db: &Reads, id: &str) -> Result<Conversation> {
         db.query_row(
             &format!("SELECT {COLUMNS} FROM conversations AS c WHERE id = ?1"),
             [id],
@@ -256,7 +257,7 @@ impl Store {
     }
 
     /// A conversation's messages, every branch's, oldest first.
-    fn messages(db: &Connection, id: &str) -> Result<Vec<Message>> {
+    fn messages(db: &Reads, id: &str) -> Result<Vec<Message>> {
         let mut stmt = db.prepare(
             "SELECT id, parent_id, created, role, content, body FROM messages
              WHERE conversation_id = ?1 ORDER BY created, id",
@@ -384,7 +385,7 @@ impl Store {
         Ok(Self::outside_kept(&*self.connect()?, id)?)
     }
 
-    fn outside_kept(db: &Connection, id: &str) -> rusqlite::Result<bool> {
+    fn outside_kept(db: &Reads, id: &str) -> rusqlite::Result<bool> {
         db.query_row(
             "SELECT EXISTS(SELECT 1 FROM conversations WHERE id = ?1 AND outside)",
             [id],
@@ -395,7 +396,7 @@ impl Store {
     /// Keeps the conversation's prompt, reasoning level, reading aloud and memories as the page
     /// has them when a turn starts in it. A page that doesn't send one of these leaves the one
     /// kept.
-    fn set_prompt(db: &Connection, entry: &Conversation) -> Result<()> {
+    fn set_prompt(db: &Writing<'_>, entry: &Conversation) -> Result<()> {
         Self::not_binned(db, &entry.id)?;
         let count = db.execute(
             "UPDATE conversations SET prompt_id = ?1, reasoning = COALESCE(?3, reasoning),
@@ -416,7 +417,7 @@ impl Store {
     }
 
     /// Makes `leaf` the end of the conversation's shown branch in `tx`; answers the branch to `to`.
-    fn lead_to(tx: &Connection, id: &str, leaf: &str, to: &str) -> Result<Vec<Message>> {
+    fn lead_to(tx: &Writing<'_>, id: &str, leaf: &str, to: &str) -> Result<Vec<Message>> {
         tx.execute(
             "UPDATE conversations SET leaf_id = ?1 WHERE id = ?2",
             params![leaf, id],
@@ -615,7 +616,7 @@ impl Store {
 
     /// The pictures being made in the background when the server stopped, marked failed: no one
     /// follows them any more.
-    pub(super) fn fail_background_pictures(db: &Connection) -> Result<()> {
+    pub(super) fn fail_background_pictures(db: &Writing<'_>) -> Result<()> {
         let mut stmt = db.prepare(
             "SELECT conversation_id, id, body FROM messages
              WHERE role = 'assistant' AND instr(body, ?1)",
@@ -651,11 +652,7 @@ impl Store {
 
     /// Saves a reply's text and the rest in `tx`, keeping whether the reader left its Reasoning
     /// block open, and the files it names.
-    pub(super) fn write_reply(
-        tx: &rusqlite::Transaction<'_>,
-        id: &str,
-        reply: &Message,
-    ) -> Result<()> {
+    pub(super) fn write_reply(tx: &Writing<'_>, id: &str, reply: &Message) -> Result<()> {
         let mut body = reply.body.clone();
         body.remove("thinkOpen");
         let mut files = attachments_of(&body)?;
@@ -698,9 +695,10 @@ impl Store {
 
     /// Keeps a summary, of the messages before it, on message `message`.
     pub fn save_summary(&self, id: &str, message: &str, summary: &str) -> Result<()> {
-        let db = self.connect()?;
-        Self::not_binned(&db, id)?;
-        let count = db.execute(
+        let mut db = self.connect()?;
+        let tx = db.write()?;
+        Self::not_binned(&tx, id)?;
+        let count = tx.execute(
             "UPDATE messages SET body = json_set(body, '$.summary', ?1)
              WHERE conversation_id = ?2 AND id = ?3",
             params![summary, id, message],
@@ -708,7 +706,8 @@ impl Store {
         if count == 0 {
             return Err(Error::Missing("Message not found."));
         }
-        Self::touch(&db, id, now_ms())?;
+        Self::touch(&tx, id, now_ms())?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -747,7 +746,7 @@ impl Store {
     /// Writes `message` into conversation `id` within `tx`, for save_message and add_event.
     /// Answers the attachments the message had before, which may be left unused now.
     pub(super) fn write_message(
-        tx: &rusqlite::Transaction<'_>,
+        tx: &Writing<'_>,
         id: &str,
         message: Message,
     ) -> Result<Vec<String>> {
@@ -993,7 +992,7 @@ impl Store {
     }
 
     /// Puts the messages `kept` of conversation `from` in conversation `into`, with their files.
-    fn copy_messages(db: &Connection, from: &str, into: &str, kept: &[Message]) -> Result<()> {
+    fn copy_messages(db: &Writing<'_>, from: &str, into: &str, kept: &[Message]) -> Result<()> {
         for message in kept {
             db.execute(
                 "INSERT INTO messages (conversation_id, id, parent_id, created, role, content, body)
@@ -1031,7 +1030,7 @@ impl Store {
 
     /// Deletes a conversation within `tx`, its messages and draft with it. Answers the pictures
     /// its messages named, for the caller to queue once nothing else it deletes names them.
-    pub(super) fn delete_in(tx: &Connection, id: &str) -> Result<Vec<String>> {
+    pub(super) fn delete_in(tx: &Writing<'_>, id: &str) -> Result<Vec<String>> {
         let old_images = Self::message_attachments(tx, id, None)?;
         tx.execute("DELETE FROM conversations WHERE id = ?1", [id])?;
         // its draft's pictures are left for the sweep, as an unsent upload is
@@ -1041,7 +1040,7 @@ impl Store {
     }
 
     /// Marks a conversation changed, or answers that there is none.
-    fn touch(db: &Connection, id: &str, now: i64) -> Result<()> {
+    fn touch(db: &Writing<'_>, id: &str, now: i64) -> Result<()> {
         if db.execute(
             "UPDATE conversations SET updated = MAX(updated, ?1) WHERE id = ?2",
             params![now, id],
@@ -1052,7 +1051,7 @@ impl Store {
         Ok(())
     }
 
-    pub(super) fn has_conversation(db: &Connection, id: &str) -> Result<bool> {
+    pub(super) fn has_conversation(db: &Reads, id: &str) -> Result<bool> {
         Ok(db.query_row(
             "SELECT EXISTS(SELECT 1 FROM conversations WHERE id = ?1)",
             [id],
@@ -1060,7 +1059,7 @@ impl Store {
         )?)
     }
 
-    pub(super) fn has_message(db: &Connection, id: &str, message: &str) -> Result<bool> {
+    pub(super) fn has_message(db: &Reads, id: &str, message: &str) -> Result<bool> {
         Ok(db.query_row(
             "SELECT EXISTS(SELECT 1 FROM messages WHERE conversation_id = ?1 AND id = ?2)",
             params![id, message],
@@ -1069,11 +1068,7 @@ impl Store {
     }
 
     /// The pictures a conversation's messages name: one message's, or all of them.
-    fn message_attachments(
-        db: &Connection,
-        id: &str,
-        message: Option<&str>,
-    ) -> Result<Vec<String>> {
+    fn message_attachments(db: &Reads, id: &str, message: Option<&str>) -> Result<Vec<String>> {
         let mut stmt = db.prepare(
             "SELECT DISTINCT hash FROM message_attachments
              WHERE conversation_id = ?1 AND (?2 IS NULL OR message_id = ?2)",
@@ -1317,6 +1312,26 @@ pub(super) mod tests {
             invalid(message("chat-0", None, "x", &[missing])),
             Error::Missing(_)
         ));
+    }
+
+    #[test]
+    fn a_summary_whose_saving_fails_halfway_isn_t_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store.save_conversation(chat("chat"), true).unwrap();
+        store
+            .save_message("chat", message("q", None, "first", &[]))
+            .unwrap();
+        let db = store.connect().unwrap();
+        db.execute(
+            "CREATE TRIGGER full BEFORE UPDATE OF updated ON conversations
+             BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END",
+            [],
+        )
+        .unwrap();
+        assert!(store.save_summary("chat", "q", "Earlier").is_err());
+        let (_, messages) = store.conversation("chat").unwrap();
+        assert_eq!(messages[0].body.get("summary"), None);
     }
 
     #[test]

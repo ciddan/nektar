@@ -1,9 +1,10 @@
 //! The files a skill or a document carries, checked before they are kept.
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::OptionalExtension;
 
 use super::attachments::valid_hash;
 use super::skills::SKILL_FILE_DESCRIPTION;
+use super::writing::Reads;
 use super::{Error, Result};
 
 /// A file as it is checked; its `size` is set from what the store has.
@@ -28,7 +29,7 @@ pub(super) struct Rules {
 
 /// Refuses files that can't be carried. Answers how large they are together.
 pub(super) fn check<'a>(
-    db: &Connection,
+    db: &Reads,
     files: impl ExactSizeIterator<Item = Carried<'a>>,
     rules: &Rules,
 ) -> Result<i64> {
@@ -62,7 +63,7 @@ pub(super) fn check<'a>(
 }
 
 /// How large the store's file `hash` is; none when it has none.
-fn uploaded_size(db: &Connection, hash: &str) -> Result<Option<i64>> {
+fn uploaded_size(db: &Reads, hash: &str) -> Result<Option<i64>> {
     if !valid_hash(hash) {
         return Ok(None);
     }

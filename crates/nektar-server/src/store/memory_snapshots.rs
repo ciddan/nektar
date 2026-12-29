@@ -8,9 +8,10 @@
 //! changes drops them all: every chat has it from its next message, and none keeps what the user
 //! removed.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{OptionalExtension, params};
 
 use super::memories::MemoryPlace;
+use super::writing::{Reads, Writing};
 use super::{Result, Store};
 
 impl Store {
@@ -54,7 +55,7 @@ impl Store {
         }
     }
 
-    fn snapshot_in(db: &Connection, conversation: &str, message: &str) -> Result<Option<String>> {
+    fn snapshot_in(db: &Reads, conversation: &str, message: &str) -> Result<Option<String>> {
         Ok(db
             .query_row(
                 "SELECT text FROM memory_snapshots WHERE conversation_id = ?1 AND message = ?2",
@@ -65,13 +66,13 @@ impl Store {
     }
 
     /// Every chat is given its memories anew from its next message.
-    pub(super) fn drop_memory_snapshots(db: &Connection) -> Result<()> {
+    pub(super) fn drop_memory_snapshots(db: &Writing<'_>) -> Result<()> {
         db.execute("DELETE FROM memory_snapshots", [])?;
         Ok(())
     }
 
     /// One chat is: it was moved to another project.
-    pub(super) fn drop_chat_memory_snapshots(db: &Connection, conversation: &str) -> Result<()> {
+    pub(super) fn drop_chat_memory_snapshots(db: &Writing<'_>, conversation: &str) -> Result<()> {
         db.execute(
             "DELETE FROM memory_snapshots WHERE conversation_id = ?1",
             [conversation],
@@ -112,8 +113,13 @@ mod tests {
         assert_eq!(given("a", "q1"), "One");
 
         // saved without the user: only a request that begins elsewhere has it
-        let db = store.connect().unwrap();
-        Store::insert_memory(&db, text("Two", None), Some(("b", "r")), limits).unwrap();
+        let without_the_user = |memory, from| {
+            let mut db = store.connect().unwrap();
+            let tx = db.write().unwrap();
+            Store::insert_memory(&tx, memory, from, limits).unwrap();
+            tx.commit().unwrap();
+        };
+        without_the_user(text("Two", None), Some(("b", "r")));
         assert_eq!(given("a", "q1"), "One");
         assert_eq!(given("a", "q5"), "One|Two");
         assert_eq!(given("a", "q1"), "One");
@@ -129,11 +135,12 @@ mod tests {
         assert_eq!(given("a", "q1"), "Uno|Two");
         assert_eq!(given("b", "q"), "Uno|Two");
 
-        Store::insert_memory(&db, text("Roses", Some("p")), None, limits).unwrap();
+        without_the_user(text("Roses", Some("p")), None);
         store.move_conversation("a", Some("p")).unwrap();
         assert_eq!(given("a", "q1"), "Roses|Uno|Two");
         // renaming the project does too, as its name is given
         store.save_project("p", "Allotment", None).unwrap();
+        let db = store.connect().unwrap();
         let count = |table: &str| -> i64 {
             db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
                 .unwrap()

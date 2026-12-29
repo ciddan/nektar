@@ -2,11 +2,12 @@
 
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::attachments::{Original, valid_hash};
 use super::conversations::valid_message_id;
+use super::writing::Writing;
 use super::{Error, Result, Store, now_ms};
 use crate::num::millis;
 
@@ -135,7 +136,7 @@ impl Store {
     }
 
     /// Drops the drafts not saved in DRAFTS_KEPT, and those of conversations that are gone.
-    pub(super) fn drop_old_drafts(db: &Connection) -> Result<()> {
+    pub(super) fn drop_old_drafts(db: &Writing<'_>) -> Result<()> {
         let before = now_ms() - millis(DRAFTS_KEPT);
         db.execute(
             "DELETE FROM drafts WHERE updated < ?1

@@ -9,12 +9,13 @@
 //! What the model did to them is in memory_changes.rs; the lines each chat was given, word for
 //! word, in memory_snapshots.rs.
 
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::documents::match_query;
 use super::projects::{ancestry, subtree};
+use super::writing::{Reads, Writing};
 use super::{Error, Result, Store, now_ms};
 use crate::page_limits::MemoryLimits;
 
@@ -250,10 +251,7 @@ impl Store {
         Self::memories_of_chat(&*self.connect()?, conversation)
     }
 
-    pub(super) fn memories_of_chat(
-        db: &Connection,
-        conversation: &str,
-    ) -> Result<Vec<MemoryPlace>> {
+    pub(super) fn memories_of_chat(db: &Reads, conversation: &str) -> Result<Vec<MemoryPlace>> {
         let project = Self::project_of_chat(db, conversation)?;
         Self::memories_under(db, project.as_deref())
     }
@@ -263,7 +261,7 @@ impl Store {
         Self::memories_under(&*self.connect()?, project)
     }
 
-    fn memories_under(db: &Connection, project: Option<&str>) -> Result<Vec<MemoryPlace>> {
+    fn memories_under(db: &Reads, project: Option<&str>) -> Result<Vec<MemoryPlace>> {
         let chain = match project {
             Some(project) => ancestry(db, project)?,
             None => Vec::new(),
@@ -301,7 +299,7 @@ impl Store {
     }
 
     /// The project a chat is in; none for a chat that isn't there.
-    pub(super) fn project_of_chat(db: &Connection, conversation: &str) -> Result<Option<String>> {
+    pub(super) fn project_of_chat(db: &Reads, conversation: &str) -> Result<Option<String>> {
         let project: Option<Option<String>> = db
             .query_row(
                 "SELECT project_id FROM conversations WHERE id = ?1",
@@ -358,7 +356,7 @@ impl Store {
 
     /// Removes, at time `now`, the memories of a project and of those inside it, before they are
     /// deleted: restored, each applies everywhere. Changes to them that wait are dropped.
-    pub(super) fn remove_project_memories(tx: &Connection, id: &str, now: i64) -> Result<()> {
+    pub(super) fn remove_project_memories(tx: &Writing<'_>, id: &str, now: i64) -> Result<()> {
         for (project, _) in subtree(tx, id)? {
             Self::drop_waiting_in_project(tx, &project)?;
             tx.execute(
@@ -378,7 +376,7 @@ impl Store {
     /// Makes a change of the user's to the memories: every chat is given them anew.
     pub(super) fn changing_memories<T>(
         &self,
-        change: impl FnOnce(&Connection) -> Result<T>,
+        change: impl FnOnce(&Writing<'_>) -> Result<T>,
     ) -> Result<T> {
         let mut db = self.connect()?;
         let tx = db.write()?;
@@ -388,7 +386,7 @@ impl Store {
         Ok(changed)
     }
 
-    pub(super) fn memory_there(db: &Connection, id: i64) -> Result<Memory> {
+    pub(super) fn memory_there(db: &Reads, id: i64) -> Result<Memory> {
         db.query_row(
             &format!("SELECT {COLUMNS} FROM memories AS m WHERE m.id = ?1"),
             [id],
@@ -398,7 +396,7 @@ impl Store {
         .ok_or(NOT_FOUND)
     }
 
-    pub(super) fn memory_in_use(db: &Connection, id: i64) -> Result<Memory> {
+    pub(super) fn memory_in_use(db: &Reads, id: i64) -> Result<Memory> {
         let memory = Self::memory_there(db, id)?;
         match memory.removed {
             None => Ok(memory),
@@ -408,7 +406,7 @@ impl Store {
 
     /// Adds a memory, `from` a chat and its reply when the model saved it. Answers its number.
     pub(super) fn insert_memory(
-        tx: &Connection,
+        tx: &Writing<'_>,
         text: MemoryText,
         from: Option<(&str, &str)>,
         limits: MemoryLimits,
@@ -435,7 +433,7 @@ impl Store {
 
     /// Writes `text` over the memory `was`.
     pub(super) fn write_memory(
-        tx: &Connection,
+        tx: &Writing<'_>,
         was: &Memory,
         text: &MemoryText,
         limits: MemoryLimits,
@@ -450,14 +448,14 @@ impl Store {
         Self::index_memory(tx, was.id)
     }
 
-    fn check_project(db: &Connection, text: &MemoryText) -> Result<()> {
+    fn check_project(db: &Reads, text: &MemoryText) -> Result<()> {
         match &text.project_id {
             Some(project) => ancestry(db, project).map(drop),
             None => Ok(()),
         }
     }
 
-    pub(super) fn mark_removed(tx: &Connection, id: i64, now: i64) -> Result<()> {
+    pub(super) fn mark_removed(tx: &Writing<'_>, id: i64, now: i64) -> Result<()> {
         tx.execute(
             "UPDATE memories SET removed = ?2 WHERE id = ?1",
             params![id, now],
@@ -465,13 +463,13 @@ impl Store {
         Self::index_memory(tx, id)
     }
 
-    pub(super) fn mark_in_use(tx: &Connection, id: i64) -> Result<()> {
+    pub(super) fn mark_in_use(tx: &Writing<'_>, id: i64) -> Result<()> {
         tx.execute("UPDATE memories SET removed = NULL WHERE id = ?1", [id])?;
         Self::index_memory(tx, id)
     }
 
     /// Writes what a search reads of a memory: nothing of one removed.
-    fn index_memory(tx: &Connection, id: i64) -> Result<()> {
+    fn index_memory(tx: &Writing<'_>, id: i64) -> Result<()> {
         tx.execute("DELETE FROM memories_text WHERE rowid = ?1", [id])?;
         tx.execute(
             "INSERT INTO memories_text (rowid, line, details)

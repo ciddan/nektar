@@ -2,9 +2,10 @@
 //! levels deep. A conversation is in one or none; projects keep the order the user gives them
 //! among their siblings, and deleting one deletes everything inside it.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
+use super::writing::Reads;
 use super::{Error, Result, Store, now_ms};
 
 /// The longest a project's name may be, in characters.
@@ -43,7 +44,7 @@ fn project_name(name: &str) -> Result<&str> {
 const TOO_DEEP: Error = Error::Invalid("Projects go at most three levels deep.");
 
 /// The project and every project inside it, with how far down each is: the project itself 0.
-pub(super) fn subtree(db: &Connection, id: &str) -> Result<Vec<(String, usize)>> {
+pub(super) fn subtree(db: &Reads, id: &str) -> Result<Vec<(String, usize)>> {
     let mut stmt = db.prepare(
         "WITH RECURSIVE tree(id, depth) AS (
              SELECT id, 0 FROM projects WHERE id = ?1
@@ -61,7 +62,7 @@ pub(super) fn subtree(db: &Connection, id: &str) -> Result<Vec<(String, usize)>>
 }
 
 /// The project and those it is inside, nearest first; a missing project is `Error::Missing`.
-pub(super) fn ancestry(db: &Connection, id: &str) -> Result<Vec<String>> {
+pub(super) fn ancestry(db: &Reads, id: &str) -> Result<Vec<String>> {
     let mut chain = Vec::new();
     let mut next = Some(id.to_owned());
     while let Some(id) = next {
@@ -85,7 +86,7 @@ pub(super) fn ancestry(db: &Connection, id: &str) -> Result<Vec<String>> {
 }
 
 /// A place first among any project's siblings: above every project there is.
-fn first_place(db: &Connection) -> Result<i64> {
+fn first_place(db: &Reads) -> Result<i64> {
     Ok(db.query_row(
         "SELECT COALESCE(MIN(position), 1) - 1 FROM projects",
         [],
@@ -247,10 +248,11 @@ impl Store {
     /// Puts a conversation in a project, or with None takes it out of the one it is in. Its
     /// time stays as it is: moving a chat doesn't make it the newest.
     pub fn move_conversation(&self, id: &str, project: Option<&str>) -> Result<()> {
-        let db = self.connect()?;
-        Self::not_binned(&db, id)?;
+        let mut db = self.connect()?;
+        let tx = db.write()?;
+        Self::not_binned(&tx, id)?;
         if let Some(project) = project {
-            let known = db
+            let known = tx
                 .query_row(
                     "SELECT 1 FROM projects WHERE id = ?1",
                     [project],
@@ -261,14 +263,16 @@ impl Store {
                 return Err(Error::Missing("Project not found."));
             }
         }
-        if db.execute(
+        if tx.execute(
             "UPDATE conversations SET project_id = ?1 WHERE id = ?2",
             params![project, id],
         )? == 0
         {
             return Err(Error::Missing("Conversation not found."));
         }
-        Self::drop_chat_memory_snapshots(&db, id)
+        Self::drop_chat_memory_snapshots(&tx, id)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// The conversations in a project and in every project inside it.
@@ -278,7 +282,7 @@ impl Store {
         Self::conversations_under(&db, id)
     }
 
-    fn conversations_under(db: &Connection, id: &str) -> Result<Vec<String>> {
+    fn conversations_under(db: &Reads, id: &str) -> Result<Vec<String>> {
         let mut chats = Vec::new();
         let mut stmt = db.prepare("SELECT id FROM conversations WHERE project_id = ?1")?;
         for (project, _) in subtree(db, id)? {
@@ -404,6 +408,26 @@ mod tests {
             store.move_conversation("nope", Some("p")),
             Err(Error::Missing(_))
         ));
+    }
+
+    #[test]
+    fn a_chat_whose_move_fails_halfway_stays_where_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store.save_project("p", "Garden", None).unwrap();
+        store.save_conversation(chat("loose"), true).unwrap();
+        store
+            .memory_snapshot("loose", "q", |_| "Given".to_owned())
+            .unwrap();
+        let db = store.connect().unwrap();
+        db.execute(
+            "CREATE TRIGGER full BEFORE DELETE ON memory_snapshots
+             BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END",
+            [],
+        )
+        .unwrap();
+        assert!(store.move_conversation("loose", Some("p")).is_err());
+        assert_eq!(project_of(&store, "loose"), None);
     }
 
     #[test]

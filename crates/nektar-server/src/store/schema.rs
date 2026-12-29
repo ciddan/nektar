@@ -7,9 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use parking_lot::Mutex;
-use rusqlite::Connection;
 
-use super::writing::Line;
+use super::writing::{Db, Line, Writing};
 use super::{Result, Store};
 use crate::turns::finish::Finish;
 
@@ -88,14 +87,14 @@ impl Store {
         let mut db = store.connect()?;
         store.back_up_before_migrating(&db)?;
         let tx = db.write()?;
-        let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let version = tx.schema_version()?;
         match version {
             0..SCHEMA_VERSION => {
                 let done = usize::try_from(version).unwrap_or_default();
                 for migration in MIGRATIONS.iter().skip(done) {
                     tx.execute_batch(migration)?;
                 }
-                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+                tx.set_schema_version(SCHEMA_VERSION)?;
             }
             SCHEMA_VERSION => {}
             _ => return Err(io::Error::other(format!(
@@ -106,7 +105,7 @@ impl Store {
         tx.commit()?;
         // Do this outside the migration transaction. A second opener can encounter a reader
         // of the old journal mode, so let SQLite wait for it.
-        db.pragma_update(None, "journal_mode", "WAL")?;
+        db.write_to_a_log()?;
         // a reply being written when the server stopped won't be finished
         db.execute(
             "UPDATE messages SET body = json_set(body, '$.finish', ?1)
@@ -114,14 +113,14 @@ impl Store {
             [Finish::Incomplete.word(), Finish::Running.word()],
         )?;
         // nor a picture ComfyUI was making for one in the background
-        if let Err(error) = Self::fail_background_pictures(&db) {
+        if let Err(error) = in_a_turn(&mut db, Self::fail_background_pictures) {
             tracing::warn!("could not mark pictures made at the last stop failed: {error}");
         }
         // nor a queued message sent without the user there to see it go
-        if let Err(error) = Self::hold_all_queued(&db) {
+        if let Err(error) = in_a_turn(&mut db, Self::hold_all_queued) {
             tracing::warn!("could not hold the queued messages: {error}");
         }
-        if let Err(error) = Self::drop_old_drafts(&db) {
+        if let Err(error) = in_a_turn(&mut db, Self::drop_old_drafts) {
             tracing::warn!("could not drop old drafts: {error}");
         }
         if let Err(error) = store.queue_abandoned_files(&mut db) {
@@ -135,8 +134,8 @@ impl Store {
     /// Before a store that has data is migrated, a copy of it as it was, beside it: `nektar.db.v2`
     /// before version 2 becomes 3. Made once; a later start leaves it. A copy another server
     /// made meanwhile will do. Without a copy, the store isn't migrated.
-    fn back_up_before_migrating(&self, db: &Connection) -> Result<()> {
-        let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    fn back_up_before_migrating(&self, db: &Db) -> Result<()> {
+        let version = db.schema_version()?;
         if version == 0 || version >= SCHEMA_VERSION {
             return Ok(());
         }
@@ -152,6 +151,14 @@ impl Store {
             result => Ok(result.map(drop)?),
         }
     }
+}
+
+/// Does what `write` does, whole or not at all.
+fn in_a_turn(db: &mut Db, write: impl FnOnce(&Writing<'_>) -> Result<()>) -> Result<()> {
+    let tx = db.write()?;
+    write(&tx)?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// How long a temporary file goes unwritten before it's taken for one a stopped server left: well
@@ -190,6 +197,8 @@ fn clear_temporary_files(dir: &Path) {
 mod tests {
     use std::time::SystemTime;
 
+    use rusqlite::Connection;
+
     use super::super::skills::Skill;
     use super::*;
 
@@ -198,21 +207,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let db = store.connect().unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        assert!(
+            db.query_row("PRAGMA foreign_keys", [], |r| r.get::<_, bool>(0))
+                .unwrap()
+        );
+        let raw = Connection::open(dir.path().join("nektar.db")).unwrap();
         assert_eq!(
-            db.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))
+            raw.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))
                 .unwrap(),
             "wal"
         );
-        assert_eq!(
-            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-                .unwrap(),
-            SCHEMA_VERSION
-        );
-        assert!(
-            db.pragma_query_value(None, "foreign_keys", |r| r.get::<_, bool>(0))
-                .unwrap()
-        );
-        db.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+        raw.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
             .unwrap();
         assert!(
             Store::open(dir.path())
@@ -221,11 +227,7 @@ mod tests {
                 .to_string()
                 .contains("newer than supported")
         );
-        assert_eq!(
-            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-                .unwrap(),
-            SCHEMA_VERSION + 1
-        );
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION + 1);
     }
 
     #[test]
@@ -261,10 +263,7 @@ mod tests {
             .unwrap();
         assert_eq!(store.skills().unwrap()[0].name, "Technical writing");
         let db = store.connect().unwrap();
-        let version: i64 = db
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .unwrap();
-        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
         // opened again, it is as it was
         drop(Store::open(dir.path()).unwrap());
         assert_eq!(store.skills().unwrap().len(), 1);

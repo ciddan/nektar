@@ -1,6 +1,6 @@
 //! Skills: instructions the model loads when a task calls for them, and the files they carry.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -8,6 +8,7 @@ use super::attachments::valid_hash;
 use super::builtin_skills::{builtin_file, builtins, is_builtin};
 use super::carried::{self, Carried, Rules};
 use super::documents::valid_type;
+use super::writing::Reads;
 use super::{Error, Result, Store};
 
 /// What a model may load when a request fits it: its name and when to use it, which the model
@@ -242,7 +243,7 @@ impl Store {
     }
 
     /// Refuses files a skill can't carry; sets each one's size from what the store has.
-    fn check_skill_files(db: &Connection, files: &mut [SkillFile]) -> Result<()> {
+    fn check_skill_files(db: &Reads, files: &mut [SkillFile]) -> Result<()> {
         let rules = Rules {
             most: SKILL_FILES,
             too_many: "A skill carries at most 10 files.",
@@ -269,7 +270,7 @@ impl Store {
         Ok(())
     }
 
-    fn skill_file_hashes(db: &Connection, id: &str) -> Result<Vec<String>> {
+    fn skill_file_hashes(db: &Reads, id: &str) -> Result<Vec<String>> {
         let mut stmt = db.prepare("SELECT DISTINCT hash FROM skill_files WHERE skill_id = ?1")?;
         Ok(stmt
             .query_map([id], |row| row.get(0))?

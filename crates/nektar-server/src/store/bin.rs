@@ -4,9 +4,10 @@
 //! files, and the scratch folder, repositories and packages its code had (the caller forgets
 //! those once it goes for good).
 
-use rusqlite::{Connection, params};
+use rusqlite::params;
 use serde::Serialize;
 
+use super::writing::{Reads, Writing};
 use super::{Error, Result, Store};
 use crate::page_limits::BinLimits;
 
@@ -68,7 +69,7 @@ impl Store {
 
     /// Puts a chat in the bin within `tx`, as [`Store::bin_conversation`] does. One already there
     /// keeps its time and the project it came from, and is in no project either way.
-    pub(super) fn bin_in(tx: &Connection, id: &str, now: i64) -> Result<()> {
+    pub(super) fn bin_in(tx: &Writing<'_>, id: &str, now: i64) -> Result<()> {
         tx.execute(
             "UPDATE conversations SET binned = COALESCE(binned, ?2),
                  binned_from = CASE WHEN binned IS NULL THEN project_id ELSE binned_from END,
@@ -198,7 +199,7 @@ impl Store {
     /// Refuses a change that would bring a binned chat back to the model or change it: a turn
     /// started, a message queued, written or deleted, a fork or a move. A chat not saved yet
     /// isn't in the bin.
-    pub(super) fn not_binned(db: &Connection, id: &str) -> Result<()> {
+    pub(super) fn not_binned(db: &Reads, id: &str) -> Result<()> {
         let binned: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM conversations WHERE id = ?1 AND binned IS NOT NULL)",
             [id],

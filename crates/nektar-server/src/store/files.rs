@@ -11,11 +11,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::{Connection, params};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::attachments::valid_hash;
+use super::writing::Reads;
 use super::{Error, Result, Store};
 use crate::turns::steps::{Step, steps_of};
 
@@ -622,7 +623,7 @@ impl Store {
     }
 
     /// The attachments kept, by hash: their type and size.
-    fn kept_attachments(db: &Connection) -> Result<HashMap<String, (String, u64)>> {
+    fn kept_attachments(db: &Reads) -> Result<HashMap<String, (String, u64)>> {
         Ok(db
             .prepare("SELECT hash, mime, bytes FROM attachments")?
             .query_map([], |row| {

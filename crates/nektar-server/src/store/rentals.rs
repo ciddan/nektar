@@ -5,9 +5,10 @@
 //! gone, but for one found alive after all. The database itself refuses a second open rental,
 //! and a second pod while one is left.
 
-use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
+use rusqlite::{ErrorCode, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
+use super::writing::Writing;
 use super::{Error, Result, Store};
 use crate::random_hex;
 
@@ -427,7 +428,7 @@ impl Store {
     }
 }
 
-pub(super) fn insert_rental(db: &Connection, new: &NewRental, now: i64) -> Result<String> {
+pub(super) fn insert_rental(db: &Writing<'_>, new: &NewRental, now: i64) -> Result<String> {
     let busy: bool = db.query_row(
         "SELECT EXISTS (SELECT 1 FROM rentals WHERE closed IS NULL)
              OR EXISTS (SELECT 1 FROM pods WHERE state <> 'gone')",
@@ -456,7 +457,7 @@ pub(super) fn insert_rental(db: &Connection, new: &NewRental, now: i64) -> Resul
     Ok(id)
 }
 
-fn close(db: &Connection, id: &str, why: &str, now: i64) -> Result<()> {
+fn close(db: &Writing<'_>, id: &str, why: &str, now: i64) -> Result<()> {
     db.execute(
         "UPDATE rentals SET closed = ?2, why = ?3 WHERE id = ?1 AND closed IS NULL",
         params![id, now, why],

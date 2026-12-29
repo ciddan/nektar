@@ -4,12 +4,13 @@
 //! As with the pods (rentals.rs), each change is one conditional write, so that what the watcher
 //! saw a moment ago can't undo what the user has asked for since.
 
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 use serde_json::Value;
 
 use super::training_asks::insert_ask;
 use super::training_files::Files;
+use super::writing::{Reads, Writing};
 use super::{Ask, Error, NOT_APPROVED, Result, Store};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
@@ -402,7 +403,7 @@ pub const STOPPED: &str = "You stopped it.";
 
 /// What a pod that is gone had yet to train waits again, from the start; or is over, when it was
 /// to be stopped. What was fetched of a training stays beside what it makes the next time.
-pub(super) fn back_in_the_queue(db: &Connection, pod: &str, now: i64) -> Result<()> {
+pub(super) fn back_in_the_queue(db: &Writing<'_>, pod: &str, now: i64) -> Result<()> {
     db.execute(
         &format!(
             "UPDATE trainings SET state = 'stopped', why = ?2, ended = ?3
@@ -424,7 +425,7 @@ pub(super) fn back_in_the_queue(db: &Connection, pod: &str, now: i64) -> Result<
 }
 
 /// `name`, or it with the first number after it that no training has: `mira_2`.
-fn free_name(db: &Connection, name: &str) -> Result<String> {
+fn free_name(db: &Reads, name: &str) -> Result<String> {
     let mut taken = db.prepare("SELECT EXISTS (SELECT 1 FROM trainings WHERE name = ?1)")?;
     let mut free = name.to_owned();
     let mut n = 1;

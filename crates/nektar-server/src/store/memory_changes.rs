@@ -5,11 +5,12 @@
 //! only while the memory is still as the change has it: one changed since is left alone, and the
 //! user told so.
 
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::document_export::new_id;
 use super::memories::{Memory, MemoryText};
+use super::writing::{Reads, Writing};
 use super::{Error, Result, Store, now_ms};
 use crate::page_limits::MemoryLimits;
 
@@ -213,7 +214,7 @@ impl Store {
     /// Does what a change says to the memory it is of: adds one, writes `after` over `was`, or
     /// removes that. Answers its number.
     fn make_change(
-        tx: &Connection,
+        tx: &Writing<'_>,
         was: Option<&Memory>,
         after: Option<&MemoryText>,
         from: Option<(&str, &str)>,
@@ -234,7 +235,7 @@ impl Store {
     }
 
     /// A memory in use that a chat may see.
-    fn seen_memory(db: &Connection, conversation: &str, id: i64) -> Result<Memory> {
+    fn seen_memory(db: &Reads, conversation: &str, id: i64) -> Result<Memory> {
         Self::memories_of_chat(db, conversation)?
             .into_iter()
             .flat_map(|place| place.memories)
@@ -246,7 +247,7 @@ impl Store {
         Self::change_in(&*self.connect()?, id)
     }
 
-    fn change_in(db: &Connection, id: &str) -> Result<MemoryChange> {
+    fn change_in(db: &Reads, id: &str) -> Result<MemoryChange> {
         db.query_row(
             &format!("SELECT {COLUMNS} FROM memory_changes WHERE id = ?1"),
             [id],
@@ -372,7 +373,7 @@ impl Store {
         Ok(change)
     }
 
-    fn waiting_change(db: &Connection, id: &str) -> Result<MemoryChange> {
+    fn waiting_change(db: &Reads, id: &str) -> Result<MemoryChange> {
         let change = Self::change_in(db, id)?;
         match change.state {
             ChangeState::Pending => Ok(change),
@@ -381,7 +382,7 @@ impl Store {
         }
     }
 
-    fn settle_change(tx: &Connection, id: &str, state: ChangeState) -> Result<()> {
+    fn settle_change(tx: &Writing<'_>, id: &str, state: ChangeState) -> Result<()> {
         tx.execute(
             "UPDATE memory_changes SET state = ?2, settled = ?3 WHERE id = ?1",
             params![id, state.name(), now_ms()],
@@ -390,7 +391,7 @@ impl Store {
     }
 
     /// Discards the waiting changes `filter` takes, with their texts.
-    fn discard(tx: &Connection, filter: &str, value: &str) -> Result<()> {
+    fn discard(tx: &Writing<'_>, filter: &str, value: &str) -> Result<()> {
         tx.execute(
             &format!(
                 "UPDATE memory_changes
@@ -403,7 +404,7 @@ impl Store {
     }
 
     /// Discards what waits to change the memories of a project, or to add one, as it is deleted.
-    pub(super) fn drop_waiting_in_project(tx: &Connection, project: &str) -> Result<()> {
+    pub(super) fn drop_waiting_in_project(tx: &Writing<'_>, project: &str) -> Result<()> {
         Self::discard(
             tx,
             "(json_extract(after, '$.project_id') = ?1
@@ -413,7 +414,7 @@ impl Store {
     }
 
     /// Forgets the changes of a chat deleted for good: nothing shows them any more.
-    pub(super) fn drop_chat_memory_changes(tx: &Connection, conversation: &str) -> Result<()> {
+    pub(super) fn drop_chat_memory_changes(tx: &Writing<'_>, conversation: &str) -> Result<()> {
         tx.execute(
             "DELETE FROM memory_changes WHERE conversation = ?1",
             [conversation],
@@ -423,7 +424,7 @@ impl Store {
 
     /// Clears what earlier changes kept of a memory's text, as the user edits it: what they
     /// took out isn't kept anywhere.
-    pub(super) fn forget_changed_text(tx: &Connection, memory: i64) -> Result<()> {
+    pub(super) fn forget_changed_text(tx: &Writing<'_>, memory: i64) -> Result<()> {
         tx.execute(
             "UPDATE memory_changes SET before = NULL, after = NULL
              WHERE memory = ?1 AND state != 'pending'",

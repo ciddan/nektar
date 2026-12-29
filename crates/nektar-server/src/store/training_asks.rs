@@ -1,11 +1,12 @@
 //! Trainings asked for in a chat: the user's approval of them, and the notes that tell the chat
 //! what became of them (runpod/tell.rs, turns/notes.rs).
 
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{OptionalExtension, Row, params};
 use serde_json::Value;
 
 use super::rentals::insert_rental;
 use super::trainings::{ON_POD, STOPPED};
+use super::writing::{Reads, Writing};
 use super::{Error, NewRental, Result, Store};
 
 /// Why a training ended that the user didn't approve.
@@ -50,7 +51,7 @@ pub struct TrainingNote {
 
 const COLUMNS: &str = "a.id, a.conversation, a.message, a.step, a.settings";
 
-pub(super) fn insert_ask(db: &Connection, ask: &Ask, now: i64) -> Result<()> {
+pub(super) fn insert_ask(db: &Writing<'_>, ask: &Ask, now: i64) -> Result<()> {
     db.execute(
         "INSERT INTO training_asks (id, conversation, message, step, settings, created)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -301,7 +302,7 @@ impl Store {
 
 /// An ask has something that still waits, for an approval or a pod: else there is nothing to
 /// approve.
-fn waits(db: &Connection, ask: &str) -> Result<()> {
+fn waits(db: &Reads, ask: &str) -> Result<()> {
     let waits: bool = db.query_row(
         "SELECT EXISTS (SELECT 1 FROM trainings
              WHERE ask = ?1 AND state IN ('asked', 'waiting'))",
@@ -316,7 +317,7 @@ fn waits(db: &Connection, ask: &str) -> Result<()> {
 }
 
 /// The first word counts: a second pod approved for the same ask is no news.
-fn settle(db: &Connection, ask: &str, approved: bool, now: i64) -> Result<()> {
+fn settle(db: &Writing<'_>, ask: &str, approved: bool, now: i64) -> Result<()> {
     db.execute(
         "UPDATE training_asks SET settled = ?2, approved = ?3 WHERE id = ?1 AND settled IS NULL",
         params![ask, now, approved],
@@ -358,7 +359,10 @@ mod tests {
             step: 0,
             settings: json!({}),
         };
-        insert_ask(&store.connect().unwrap(), &ask, 0).unwrap();
+        let mut db = store.connect().unwrap();
+        let tx = db.write().unwrap();
+        insert_ask(&tx, &ask, 0).unwrap();
+        tx.commit().unwrap();
         (dir, store)
     }
 

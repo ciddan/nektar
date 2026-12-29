@@ -7,7 +7,7 @@
 //! document hasn't changed that key or file since. Where it has, the approval is refused and
 //! says which, for the user to edit the proposal instead.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -15,6 +15,7 @@ use super::document_export::new_id;
 use super::documents::{
     DocumentEdit, DocumentFile, DocumentVersion, check_files, valid_topic, valid_type,
 };
+use super::writing::{Reads, Writing};
 use super::{Document, Error, Result, Store, now_ms};
 use crate::page_limits::DocumentLimits;
 
@@ -370,7 +371,7 @@ impl Store {
     }
 
     /// The document of a type and topic, case aside, as it is now.
-    fn current(db: &Connection, document_type: &str, topic: &str) -> Result<Option<Document>> {
+    fn current(db: &Reads, document_type: &str, topic: &str) -> Result<Option<Document>> {
         let id: Option<String> = db
             .query_row(
                 "SELECT id FROM documents WHERE document_type = ?1 AND topic = ?2",
@@ -384,11 +385,7 @@ impl Store {
         }
     }
 
-    fn version_in(
-        db: &Connection,
-        document: &str,
-        version: i64,
-    ) -> Result<Option<DocumentVersion>> {
+    fn version_in(db: &Reads, document: &str, version: i64) -> Result<Option<DocumentVersion>> {
         let row: Option<(i64, String, Option<String>)> = db
             .query_row(
                 "SELECT saved, body, proposal FROM document_versions
@@ -409,7 +406,7 @@ impl Store {
         }))
     }
 
-    fn proposal_in(db: &Connection, id: &str) -> Result<Option<Proposal>> {
+    fn proposal_in(db: &Reads, id: &str) -> Result<Option<Proposal>> {
         let found = db
             .query_row(
                 &format!("SELECT {COLUMNS} FROM proposals WHERE id = ?1"),
@@ -425,7 +422,7 @@ impl Store {
     }
 
     /// A proposal waiting for the user; why it isn't, when it isn't.
-    fn pending_in(db: &Connection, id: &str) -> Result<Proposal> {
+    fn pending_in(db: &Reads, id: &str) -> Result<Proposal> {
         let proposal = Self::proposal_in(db, id)?.ok_or(Error::Missing("Proposal not found."))?;
         match proposal.state {
             ProposalState::Pending => Ok(proposal),
@@ -437,7 +434,7 @@ impl Store {
         }
     }
 
-    fn proposal_files(db: &Connection, id: &str) -> Result<Vec<DocumentFile>> {
+    fn proposal_files(db: &Reads, id: &str) -> Result<Vec<DocumentFile>> {
         let mut stmt = db.prepare(
             "SELECT f.name, f.hash, f.mime, a.bytes, f.description
              FROM proposal_files AS f JOIN attachments AS a ON a.hash = f.hash
@@ -460,7 +457,7 @@ impl Store {
     /// Settles a proposal: its files go, unless a document's version or another proposal
     /// names them.
     fn settle(
-        db: &Connection,
+        db: &Writing<'_>,
         id: &str,
         state: ProposalState,
         version: Option<i64>,

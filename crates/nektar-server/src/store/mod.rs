@@ -84,7 +84,7 @@ pub use self::training_asks::{Approve, Ask, AskNews, NOT_APPROVED, TrainingNote}
 pub use self::training_files::{FileKind, Files, TrainingFile};
 pub use self::training_paces::TrainingPace;
 pub use self::trainings::{NewTraining, STOPPED, Training, TrainingState, checkpoint_key};
-use self::writing::{Db, Line};
+use self::writing::{Db, Line, Reads, Writing};
 /// for the page's types (page_types.rs)
 #[cfg(test)]
 pub use self::{
@@ -327,7 +327,7 @@ const SEARCH: &str = "search";
 const SAMPLING: &str = "sampling";
 
 /// What the settings have under `key`; the default when there is nothing yet.
-fn kept<T: DeserializeOwned + Default>(db: &Connection, key: &str) -> Result<T> {
+fn kept<T: DeserializeOwned + Default>(db: &Reads, key: &str) -> Result<T> {
     let value: Option<String> = db
         .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
             row.get(0)
@@ -341,7 +341,7 @@ fn kept<T: DeserializeOwned + Default>(db: &Connection, key: &str) -> Result<T> 
 }
 
 /// Puts `value` under `key` in the settings.
-fn keep(db: &Connection, key: &str, value: &impl Serialize) -> Result<()> {
+fn keep(db: &Writing<'_>, key: &str, value: &impl Serialize) -> Result<()> {
     db.execute(
         "INSERT INTO settings (key, value) VALUES (?1, ?2)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",

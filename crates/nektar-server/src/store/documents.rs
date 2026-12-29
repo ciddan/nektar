@@ -6,12 +6,13 @@
 //! `aliases`, other names its topic goes by, for search; and `anchors`, keys such as
 //! `lora:<name>` that tools look documents up by.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::carried::{self, Carried, Rules};
 use super::skills::valid_file_name;
+use super::writing::{Reads, Writing};
 use super::{Error, Result, Store, now_ms};
 use crate::page_limits::DocumentLimits;
 
@@ -185,7 +186,7 @@ impl Store {
 
     /// The documents a `where` clause over `d` and `v` takes, by type and topic.
     fn summaries<P: rusqlite::Params>(
-        db: &Connection,
+        db: &Reads,
         filter: &str,
         values: P,
     ) -> Result<Vec<DocumentSummary>> {
@@ -251,7 +252,7 @@ impl Store {
         Self::document_in(&db, id)?.ok_or(Error::Missing("Document not found."))
     }
 
-    pub(super) fn document_in(db: &Connection, id: &str) -> Result<Option<Document>> {
+    pub(super) fn document_in(db: &Reads, id: &str) -> Result<Option<Document>> {
         let found = db
             .query_row(
                 &format!(
@@ -286,11 +287,7 @@ impl Store {
         }))
     }
 
-    pub(super) fn version_files(
-        db: &Connection,
-        id: &str,
-        version: i64,
-    ) -> Result<Vec<DocumentFile>> {
+    pub(super) fn version_files(db: &Reads, id: &str, version: i64) -> Result<Vec<DocumentFile>> {
         let mut stmt = db.prepare(
             "SELECT f.name, f.hash, f.mime, a.bytes, f.description
              FROM document_files AS f JOIN attachments AS a ON a.hash = f.hash
@@ -360,7 +357,7 @@ impl Store {
 
     /// Saves a document as [`Store::save_document`] does, in a transaction of the caller's.
     pub(super) fn save_in(
-        tx: &Connection,
+        tx: &Writing<'_>,
         id: &str,
         mut edit: DocumentEdit,
         limits: DocumentLimits,
@@ -442,7 +439,7 @@ impl Store {
         Self::index_document(tx, id)
     }
 
-    fn next_version(db: &Connection, id: &str) -> Result<i64> {
+    fn next_version(db: &Reads, id: &str) -> Result<i64> {
         Ok(db.query_row(
             "SELECT coalesce(max(version), 0) + 1 FROM document_versions WHERE document_id = ?1",
             [id],
@@ -452,7 +449,7 @@ impl Store {
 
     /// Adds `edit`'s document and files as version `version` of document `id`.
     fn insert_version(
-        db: &Connection,
+        db: &Writing<'_>,
         id: &str,
         version: i64,
         edit: &DocumentEdit,
@@ -490,7 +487,7 @@ impl Store {
     }
 
     /// Writes what a search reads of the document's version in use.
-    fn index_document(db: &Connection, id: &str) -> Result<()> {
+    fn index_document(db: &Writing<'_>, id: &str) -> Result<()> {
         db.execute("DELETE FROM documents_text WHERE document_id = ?1", [id])?;
         let Some(document) = Self::document_in(db, id)? else {
             return Ok(());
@@ -636,7 +633,7 @@ impl Store {
     }
 
     /// The ids of the documents an FTS5 query matches, best first.
-    fn matching(db: &Connection, query: &str) -> Result<Vec<String>> {
+    fn matching(db: &Reads, query: &str) -> Result<Vec<String>> {
         let mut stmt = db.prepare(
             "SELECT document_id FROM documents_text WHERE documents_text MATCH ?1 ORDER BY rank",
         )?;
@@ -702,7 +699,7 @@ fn same_files(a: &[DocumentFile], b: &[DocumentFile]) -> bool {
 
 /// Refuses files a document can't carry; sets each one's size from what the store has.
 pub(super) fn check_files(
-    db: &Connection,
+    db: &Reads,
     files: &mut [DocumentFile],
     limits: DocumentLimits,
 ) -> Result<()> {

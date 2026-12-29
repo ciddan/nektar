@@ -6,12 +6,13 @@
 //! the branch it was written on all the same. A message that steers doesn't wait for the reply
 //! being written to end: its turn takes it up between tool calls ([`Store::steer_reply`]).
 
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use super::attachments::valid_hash;
 use super::conversations::{Conversation, Message, Role, attachments_of, branch, valid_message_id};
+use super::writing::{Reads, Writing};
 use super::{Error, Result, Store, now_ms};
 use crate::turns::TurnSettings;
 use crate::turns::finish::Finish;
@@ -161,7 +162,7 @@ fn end_from(links: &[Link], from: &str) -> String {
 
 /// Where a message that names `after` goes: after it, or after the reply that goes on from it
 /// when it was steered, which the page that queued the message hadn't heard of yet.
-fn past_steering(db: &Connection, conversation: &str, after: &str) -> Result<String> {
+fn past_steering(db: &Reads, conversation: &str, after: &str) -> Result<String> {
     let steered: bool = db.query_row(
         "SELECT json_extract(body, '$.finish') IS ?3 FROM messages
          WHERE conversation_id = ?1 AND id = ?2",
@@ -183,7 +184,7 @@ fn past_steering(db: &Connection, conversation: &str, after: &str) -> Result<Str
 /// The queued messages the turn writing a reply can take up now, in the order they go: those
 /// that steer it, up to the first it can't take, as the user meant that one to be read before
 /// the rest.
-fn steering_now(db: &Connection, turn: &Steering) -> Result<Vec<Queued>> {
+fn steering_now(db: &Reads, turn: &Steering) -> Result<Vec<Queued>> {
     let mut stmt = db.prepare(&format!(
         "SELECT {COLUMNS} FROM queued
          WHERE conversation_id = ?1 AND after_id = ?2
@@ -204,7 +205,7 @@ fn steering_now(db: &Connection, turn: &Steering) -> Result<Vec<Queued>> {
 }
 
 /// A queued edit's question: saved in `conversation`, and a question, not a reply.
-fn check_edited(db: &Connection, conversation: &str, edits: &str) -> Result<()> {
+fn check_edited(db: &Reads, conversation: &str, edits: &str) -> Result<()> {
     let role: Option<String> = db
         .query_row(
             "SELECT role FROM messages WHERE conversation_id = ?1 AND id = ?2",
@@ -506,7 +507,7 @@ impl Store {
 
     /// Holds every queue, as the store opens: nothing is sent after a restart until the user
     /// says so.
-    pub(super) fn hold_all_queued(db: &Connection) -> Result<()> {
+    pub(super) fn hold_all_queued(db: &Writing<'_>) -> Result<()> {
         db.execute("UPDATE queued SET held = 1, ahead = 0", [])?;
         Ok(())
     }
