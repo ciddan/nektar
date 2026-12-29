@@ -33,7 +33,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::begin::{Begins, Chat, start_reply, stored_from};
+use super::begin::{Begins, Chat, start_reply, stored_for};
 use super::finish::Finish;
 use super::{Kind, Turn, TurnSettings, empty_reply};
 use crate::App;
@@ -135,15 +135,17 @@ async fn send(app: &Arc<App>, turn: &Arc<Turn>, item: Queued) -> Result<Next, No
     let checked = settings.check();
     let link = queued::take(&item.id);
     let (id, reply_id, skill) = (item.id, turn.reply(), item.skill);
+    let conversation = turn.conversation.clone();
     let save = move |store: &Store| {
         checked.map_err(Error::Invalid)?;
-        let started = store.start_queued(&id, |q| empty_reply(reply_id, &q.id, q.created + 1))?;
         // the conversation as it is now: a level chosen since the message was queued counts
-        let chat = Chat::of(&started.conversation);
+        let chat = Chat::of(&store.conversation_entry(&conversation)?);
+        let stored = stored_for(store, &chat, skill)?;
+        let started = store.start_queued(&id, |q| empty_reply(reply_id, &q.id, q.created + 1))?;
         let begins = Begins {
             given: started.conversation.title,
             reply: started.answer.clone(),
-            stored: stored_from(store, started.branch, &chat, skill)?,
+            stored: stored.on(store, started.branch),
         };
         Ok((begins, (started.question, started.answer)))
     };

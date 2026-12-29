@@ -95,8 +95,13 @@ fn first_place(db: &Connection) -> Result<i64> {
 
 impl Store {
     /// A conversation's title and the project it is in, as its path from the top ("Work /
-    /// Research"); none outside a project. An empty title for a conversation that isn't there.
-    pub fn conversation_place(&self, id: &str) -> Result<(String, Option<String>)> {
+    /// Research"); none outside a project. One that isn't saved yet has the `title` and the project given.
+    pub fn conversation_place(
+        &self,
+        id: &str,
+        title: &str,
+        project: Option<&str>,
+    ) -> Result<(String, Option<String>)> {
         let db = self.connect()?;
         let row = db
             .query_row(
@@ -105,9 +110,8 @@ impl Store {
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
             )
             .optional()?;
-        let Some((title, mut next)) = row else {
-            return Ok((String::new(), None));
-        };
+        let given = || (title.to_owned(), project.map(str::to_owned));
+        let (title, mut next) = row.unwrap_or_else(given);
         let mut names = Vec::new();
         while let Some(project) = next.take() {
             let row = db

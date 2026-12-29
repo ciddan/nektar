@@ -1,5 +1,6 @@
 //! A turn that can't be started leaves nothing of itself in the store: no question without its
-//! reply, and no reply saved as being written that no turn writes.
+//! reply, and no reply saved as being written that no turn writes. And one whose page went away as
+//! it was started is written all the same.
 
 use super::*;
 
@@ -93,4 +94,54 @@ async fn a_reply_that_can_t_end_the_shown_branch_isn_t_left_as_being_written() {
         "stop",
         "written to its end"
     );
+}
+
+#[tokio::test]
+async fn a_turn_whose_skills_can_t_be_read_saves_nothing() {
+    let nektar = nektar().await;
+    let db = database(&nektar);
+    db.execute_batch("ALTER TABLE skills RENAME TO skills_away")
+        .unwrap();
+    let settings = json!({"model": "qwen3:0.6b"});
+    let start = turn_request("c", question("q1", None, "Hello"), "r1", settings);
+    let refused = call(&nektar, "POST", "/turns", Some(start.clone()), &PAGE).await;
+    assert_eq!(refused.status, 500, "{}", refused.text());
+    all_quiet(&nektar).await;
+    let chat = conversation(&nektar, "c").await;
+    assert_eq!(chat.status, 404, "{}", chat.text());
+
+    db.execute_batch("ALTER TABLE skills_away RENAME TO skills")
+        .unwrap();
+    whole_turn(&nektar, start).await;
+    let reply = saved_message(&nektar, "c", "r1").await;
+    assert_eq!(reply["finish"], "stop", "{reply}");
+}
+
+#[tokio::test]
+async fn a_page_that_goes_away_as_its_turn_starts_leaves_the_runner_free_once_it_is_written() {
+    let nektar = nektar().await;
+    // the turn has the runner, and waits to save what it begins with
+    let db = database(&nektar);
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let settings = json!({"model": "qwen3:0.6b"});
+    let start = turn_request("c", question("q1", None, "Hello"), "r1", settings);
+    let start = start.to_string();
+    let page = sent(
+        nektar.server.addr,
+        "POST",
+        "/turns",
+        Some(start.as_bytes()),
+        &PAGE,
+    )
+    .await;
+    eventually("the turn begins", async || {
+        let turns = call(&nektar, "GET", "/turns", None, &PAGE).await.json();
+        found_if(turns[0]["reply"] == "r1", turns)
+    })
+    .await;
+    drop(page);
+    // a request that comes after is answered, so the server has seen the page go
+    call(&nektar, "GET", "/turns", None, &PAGE).await;
+    db.execute_batch("COMMIT").unwrap();
+    all_quiet(&nektar).await;
 }

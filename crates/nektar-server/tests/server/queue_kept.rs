@@ -108,3 +108,18 @@ async fn a_queued_message_with_settings_not_known_is_listed_and_dropped() {
     let refused = call(&nektar, "POST", "/queue", Some(odd), &PAGE).await;
     assert_eq!(refused.json()["error"], "Choose a model first.");
 }
+
+#[tokio::test]
+async fn a_queued_message_whose_turn_can_t_be_read_is_kept_and_not_half_sent() {
+    let nektar = nektar().await;
+    let db = database(&nektar);
+    db.execute_batch("ALTER TABLE skills RENAME TO skills_away")
+        .unwrap();
+    let queued = enqueue(&nektar, "c", "n1", None).await;
+    assert_eq!(queued.status, 200, "{}", queued.text());
+    let queue = queue_once(&nektar, true).await;
+    assert_eq!(queue[0]["id"], "n1", "{queue}");
+    all_quiet(&nektar).await;
+    let chat = call(&nektar, "GET", "/store/conversations/c", None, &PAGE).await;
+    assert_eq!(chat.json()["messages"], json!([]));
+}

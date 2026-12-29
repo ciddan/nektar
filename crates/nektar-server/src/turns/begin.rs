@@ -85,6 +85,8 @@ pub(super) struct Stored {
 /// reasoning level, whether its replies are read aloud, and whether it has memories.
 pub(super) struct Chat {
     id: String,
+    title: String,
+    project_id: Option<String>,
     prompt_id: Option<String>,
     reasoning: Option<Effort>,
     /// none: as the store has it
@@ -97,6 +99,8 @@ impl Chat {
     pub(super) fn of(conversation: &Conversation) -> Self {
         Chat {
             id: conversation.id.clone(),
+            title: conversation.title.clone(),
+            project_id: conversation.project_id.clone(),
             prompt_id: conversation.prompt_id.clone(),
             reasoning: conversation.reasoning,
             speak: conversation.speak,
@@ -105,17 +109,18 @@ impl Chat {
     }
 }
 
-/// What a turn begun in the store is written with, of its branch.
-pub(super) fn stored_from(
+/// What a turn in `chat` is written with, but for its branch ([`Stored::on`]). It is read before
+/// the turn saves anything: a turn that can't be started leaves nothing of itself.
+pub(super) fn stored_for(
     store: &Store,
-    branch: Vec<Message>,
     chat: &Chat,
     chosen: Option<String>,
 ) -> Result<Stored, Error> {
     let prompt = prompt_of(store, chat.prompt_id.as_deref())?;
     let suggest = prompt.as_ref().and_then(suggest::steering);
     let prompt = prompt.map(|p| p.text).unwrap_or_default();
-    let (title, project) = store.conversation_place(&chat.id)?;
+    let (title, project) =
+        store.conversation_place(&chat.id, &chat.title, chat.project_id.as_deref())?;
     let settings = store.settings()?;
     let reasoning = chat_level(chat.reasoning, &settings);
     let speak = match chat.speak {
@@ -139,11 +144,6 @@ pub(super) fn stored_from(
     let advanced = settings.get("advancedTools") != Some(&Value::Bool(false));
     // on unless turned off
     let auto_compact = settings.get("autoCompact") != Some(&Value::Bool(false));
-    let originals = if advanced {
-        originals_in(store, &branch)
-    } else {
-        Vec::new()
-    };
     let git_hosts = settings
         .get("gitHosts")
         .and_then(Value::as_array)
@@ -156,7 +156,7 @@ pub(super) fn stored_from(
         .collect();
     let limits = AnswerLimits::from_settings(&settings);
     Ok(Stored {
-        branch,
+        branch: Vec::new(),
         prompt,
         title,
         project,
@@ -165,13 +165,24 @@ pub(super) fn stored_from(
         chosen,
         advanced,
         auto_compact,
-        originals,
+        originals: Vec::new(),
         git_hosts,
         limits,
         reasoning,
         speak,
         memories,
     })
+}
+
+impl Stored {
+    /// With the branch the turn goes on from, and the files it names.
+    pub(super) fn on(mut self, store: &Store, branch: Vec<Message>) -> Self {
+        if self.advanced {
+            self.originals = originals_in(store, &branch);
+        }
+        self.branch = branch;
+        self
+    }
 }
 
 /// The files the branch's messages name (`files`), each once, that the store has: the originals

@@ -67,9 +67,10 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
+use tracing::Instrument;
 
 use answer::Stop;
-use begin::{Begins, Chat, start_reply, stored_from, summarize_of};
+use begin::{Begins, Chat, start_reply, stored_for, summarize_of};
 use finish::Finish;
 
 use crate::App;
@@ -473,17 +474,33 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
             );
         }
     };
-    let started = match begun {
-        Some(begun) => {
-            let save = move |store: &Store| Ok((begun.save(store, conversation, skill)?, ()));
-            let started = start_reply(&app, &turn, settings, None, save).await;
-            started.map_err(failure)
-        }
-        None => start_summary(&app, &turn, conversation, message, &settings).await,
+    // a task of its own: a page that goes away meanwhile ends this request, and would leave the
+    // turn with the runner and no one writing it
+    let begins = {
+        let (app, turn) = (app.clone(), turn.clone());
+        let starting = async move {
+            match begun {
+                Some(begun) => {
+                    let save =
+                        move |store: &Store| Ok((begun.save(store, conversation, skill)?, ()));
+                    let started = start_reply(&app, &turn, settings, None, save).await;
+                    started.map_err(failure)
+                }
+                None => start_summary(&app, &turn, conversation, message, &settings).await,
+            }
+        };
+        // (in the request's span, under which the turn's is)
+        tokio::spawn(starting.in_current_span())
     };
-    match started {
-        Ok(()) => reply(StatusCode::OK, json!({"turn": turn.id})),
-        Err(refusal) => refusal,
+    match begins.await {
+        Ok(Ok(())) => reply(StatusCode::OK, json!({"turn": turn.id})),
+        Ok(Err(refusal)) => refusal,
+        Err(error) => {
+            tracing::error!("starting a turn: {error}");
+            app.turns.forget(&turn);
+            let error = json!({"error": "Nektar failed while starting the reply."});
+            reply(StatusCode::INTERNAL_SERVER_ERROR, error)
+        }
     }
 }
 
@@ -503,7 +520,7 @@ async fn start_summary(
             store.refuse_binned(&conversation.id)?;
             let (entry, mut messages) = store.conversation(&conversation.id)?;
             let branch = crate::store::branch(&mut messages, entry.leaf.as_deref());
-            stored_from(store, branch, &Chat::of(&conversation), None)
+            Ok(stored_for(store, &Chat::of(&conversation), None)?.on(store, branch))
         })
         .await;
     let stored = stored.map_err(|error| {
@@ -624,8 +641,8 @@ impl Begun {
         }
     }
 
-    /// Saves what the turn begins with, and reads what its reply is written from, with the skill
-    /// `chosen` for it.
+    /// Reads what the turn's reply is written from, with the skill `chosen` for it, and saves what
+    /// the turn begins with.
     fn save(
         self,
         store: &Store,
@@ -634,7 +651,8 @@ impl Begun {
     ) -> Result<Begins, Error> {
         // the turn has begun: a chat binned before it is refused, and none is binned after it
         store.refuse_binned(&conversation.id)?;
-        let (chat, given) = (Chat::of(&conversation), conversation.title.clone());
+        let stored = stored_for(store, &Chat::of(&conversation), chosen)?;
+        let given = conversation.title.clone();
         let (branch, reply) = match self {
             Begun::Send(question, answer) => (
                 store.start_turn(conversation, question, answer.clone())?,
@@ -652,7 +670,7 @@ impl Begun {
         Ok(Begins {
             given,
             reply,
-            stored: stored_from(store, branch, &chat, chosen)?,
+            stored: stored.on(store, branch),
         })
     }
 }

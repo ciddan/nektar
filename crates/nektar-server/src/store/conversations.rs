@@ -82,6 +82,12 @@ pub struct Message {
     pub body: Map<String, Value>,
 }
 
+/// What [`conversation`] reads, in its order, of `conversations AS c`.
+const COLUMNS: &str = "c.id, c.title, c.created, c.updated, c.prompt_id, c.leaf_id,
+    EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = c.id), c.unread,
+    (SELECT COUNT(*) FROM queued AS q WHERE q.conversation_id = c.id), c.reasoning,
+    c.project_id, c.speak, c.memories";
+
 fn conversation(row: &Row<'_>) -> rusqlite::Result<Conversation> {
     Ok(Conversation {
         id: row.get(0)?,
@@ -209,18 +215,14 @@ impl Store {
     /// The chats in the list, those the search finds with `query`: not those in the bin.
     pub fn conversations(&self, query: Option<&str>) -> Result<Vec<Conversation>> {
         let db = self.connect()?;
-        let mut stmt = db.prepare(
-            "SELECT id, title, created, updated, prompt_id, leaf_id,
-                 EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = c.id), unread,
-                 (SELECT COUNT(*) FROM queued AS q WHERE q.conversation_id = c.id), reasoning,
-                 project_id, speak, memories
-             FROM conversations AS c
+        let mut stmt = db.prepare(&format!(
+            "SELECT {COLUMNS} FROM conversations AS c
              WHERE c.binned IS NULL
                AND (?1 IS NULL OR c.title LIKE ?1 ESCAPE '!'
                     OR EXISTS (SELECT 1 FROM messages AS m WHERE m.conversation_id = c.id
                                AND m.content LIKE ?1 ESCAPE '!'))
-             ORDER BY updated DESC, id",
-        )?;
+             ORDER BY updated DESC, id"
+        ))?;
         let pattern = query.filter(|q| !q.is_empty()).map(|q| {
             format!(
                 "%{}%",
@@ -235,21 +237,24 @@ impl Store {
     pub fn conversation(&self, id: &str) -> Result<(Conversation, Vec<Message>)> {
         let mut db = self.connect()?;
         let tx = db.transaction()?;
-        let conversation = tx
-            .query_row(
-                "SELECT id, title, created, updated, prompt_id, leaf_id,
-                 EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = conversations.id),
-                 unread,
-                 (SELECT COUNT(*) FROM queued AS q WHERE q.conversation_id = conversations.id),
-                 reasoning, project_id, speak, memories
-                 FROM conversations WHERE id = ?1",
-                [id],
-                conversation,
-            )
-            .optional()?
-            .ok_or(Error::Missing("Conversation not found."))?;
+        let conversation = Self::entry(&tx, id)?;
         let messages = Self::messages(&tx, id)?;
         Ok((conversation, messages))
+    }
+
+    /// A conversation without its messages.
+    pub fn conversation_entry(&self, id: &str) -> Result<Conversation> {
+        Self::entry(&*self.connect()?, id)
+    }
+
+    fn entry(db: &Connection, id: &str) -> Result<Conversation> {
+        db.query_row(
+            &format!("SELECT {COLUMNS} FROM conversations AS c WHERE id = ?1"),
+            [id],
+            conversation,
+        )
+        .optional()?
+        .ok_or(Error::Missing("Conversation not found."))
     }
 
     /// A conversation's messages, every branch's, oldest first.
