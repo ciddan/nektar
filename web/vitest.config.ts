@@ -15,7 +15,12 @@ export default mergeConfig(
       coverage: {
         provider: 'v8',
         include: ['src/lib/**/*.{ts,js}'],
-        exclude: ['src/**/*.test.ts', 'src/**/*.d.ts', 'src/lib/server-types.ts'],
+        exclude: [
+          'src/**/*.test.ts',
+          'src/**/*.test-*.ts',
+          'src/**/*.d.ts',
+          'src/lib/server-types.ts',
+        ],
         reporter: ['text-summary', 'html'],
         reportsDirectory: 'coverage',
       },

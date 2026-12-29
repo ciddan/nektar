@@ -1,7 +1,8 @@
 <script lang="ts">
   import Icon from './Icon.svelte'
   import PoseCanvas from './mascot/PoseCanvas.svelte'
-  import { isActive, library, pullPercent } from './model-library.svelte'
+  import { library } from './model-library.svelte'
+  import { isPulling, pullPercent } from './pulls'
   import { go, route, type View } from './router.svelte'
 
   const items: { view: View; icon: string; tip: string }[] = [
@@ -14,7 +15,7 @@
     { view: 'monitor', icon: 'pulse', tip: 'Monitor' },
   ]
 
-  const pull = $derived(isActive(library.pull) ? library.pull : null)
+  const pull = $derived(isPulling(library.pull) ? library.pull : null)
   const progress = $derived(pull ? pullPercent(pull) : null)
 </script>
 

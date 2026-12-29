@@ -2,7 +2,7 @@
 // answers. The requests themselves are http.ts's.
 
 import type { Msg } from './conv-types'
-import { followEvents, getJson, postJson, request, type Follower } from './http'
+import { getJson, postJson, request } from './http'
 import type {
   ComfySaved,
   ContextUse,
@@ -255,18 +255,15 @@ export const removeLlamaModel = (id: string) =>
 export const hfRepo = (repo: string) =>
   getJson<HfRepo>('/llama/hf?' + new URLSearchParams({ repo }))
 
-const llamaPullUrl = (id: string) => '/llama/pull?' + new URLSearchParams({ id })
+/** Where a download is: its snapshots are streamed from there. */
+export const llamaPullPath = (id: string) => '/llama/pull?' + new URLSearchParams({ id })
 
 export const currentLlamaPull = () => getJson<LlamaPull | null>('/llama/pull')
-
-/** Follows a download's snapshots, until `signal` aborts. */
-export const followLlamaPull = (id: string, signal: AbortSignal, follower: Follower<LlamaPull>) =>
-  followEvents(llamaPullUrl(id), signal, follower)
 
 export const beginLlamaPull = (pull: HfPullRequest) => postJson<LlamaPull>('/llama/pull', pull)
 
 export async function cancelLlamaPull(id: string): Promise<void> {
-  await request(llamaPullUrl(id), { method: 'DELETE' })
+  await request(llamaPullPath(id), { method: 'DELETE' })
 }
 
 export const setLlamaOptions = (id: string, options: LlamaRunOptions) =>
@@ -285,18 +282,15 @@ export const modelSampling = () => getJson<SamplingListing>('/models/sampling')
 export const saveModelSampling = (model: string, sampling: Record<keyof Sampling, number | null>) =>
   postJson<SamplingListing>('/models/sampling', { model, ...sampling })
 
-const pullUrl = (id: string) => '/flm/pull?' + new URLSearchParams({ id })
+/** Where a download is: its snapshots are streamed from there. */
+export const pullPath = (id: string) => '/flm/pull?' + new URLSearchParams({ id })
 
 export const currentPull = () => getJson<ModelPull | null>('/flm/pull')
-
-/** Follows a download's snapshots, until `signal` aborts. */
-export const followPull = (id: string, signal: AbortSignal, follower: Follower<ModelPull>) =>
-  followEvents(pullUrl(id), signal, follower)
 
 export const beginPull = (model: string) => postJson<ModelPull>('/flm/pull', { model })
 
 export async function cancelPull(id: string): Promise<void> {
-  await request(pullUrl(id), { method: 'DELETE' })
+  await request(pullPath(id), { method: 'DELETE' })
 }
 
 export const serveStatus = () => getJson<ServeStatus>('/flm/serve')

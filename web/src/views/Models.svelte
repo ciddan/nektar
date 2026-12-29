@@ -7,7 +7,8 @@
   import { llama, loadLlama } from '../lib/llama-models.svelte'
   import LlamaModels from '../lib/LlamaModels.svelte'
   import { mascotAct } from '../lib/mascot/mascot'
-  import { download, isActive, library as modelState, loadLibrary, pullPercent, remove, stopPull } from '../lib/model-library.svelte'
+  import { download, library as modelState, loadLibrary, remove, stopPull } from '../lib/model-library.svelte'
+  import { isPulling, pullPercent } from '../lib/pulls'
   import { go } from '../lib/router.svelte'
   import { levelsSaid } from '../lib/reasoning'
   import { settings } from '../lib/settings.svelte'
@@ -20,7 +21,7 @@
   let images = $state(false)
   let query = $state('')
   const library = $derived(modelState.data)
-  const activePull = $derived(isActive(modelState.pull) ? modelState.pull : null)
+  const activePull = $derived(isPulling(modelState.pull) ? modelState.pull : null)
   const failedPull = $derived(modelState.pull?.phase === 'failed' ? modelState.pull : null)
   const unconfirmed = $derived(modelState.pull?.phase === 'unconfirmed' ? modelState.pull : null)
   let removeDialog = $state<ConfirmDialog<string>>()

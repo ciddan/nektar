@@ -1,7 +1,7 @@
 // Turns run by the server (crates/nektar-server/src/turns): the page starts one, follows its
 // events, and stops it. The reply is written and saved whether or not a page follows it. And the
 // pictures ComfyUI makes in the background after a turn (turns/jobs.rs), followed the same way.
-import { getJson, postJson, request, serverEvents } from './http'
+import { getJson, postJson, request } from './http'
 import type { ConvSummary, Msg } from './conv-types'
 import type { ImageStep, TurnEvent, TurnKind } from './server-types'
 
@@ -72,15 +72,8 @@ export async function runningTurn(conversation: string): Promise<TurnInfo | unde
   return ((await response.json()) as TurnInfo[])[0]
 }
 
-/** A turn's events after the first `seen`, each with its number, until the turn ends or the
- * stream drops; a preview, which isn't numbered, with 0. */
-export function turnEvents(
-  turn: string,
-  seen: number,
-  signal: AbortSignal,
-): AsyncGenerator<{ id: number; event: TurnEvent }> {
-  return serverEvents(`/turns/${encodeURIComponent(turn)}/events`, signal, seen)
-}
+/** Where a turn's events (`TurnEvent`) are streamed from, each with a number but the previews. */
+export const turnEventsPath = (turn: string) => `/turns/${encodeURIComponent(turn)}/events`
 
 /** Pictures being made in the background, for step `at` of a reply, as the server lists them. */
 export interface JobInfo {
@@ -108,13 +101,8 @@ export async function listJobs(conversation?: string): Promise<JobInfo[]> {
   return getJson('/jobs' + query)
 }
 
-export function jobEvents(
-  job: string,
-  seen: number,
-  signal: AbortSignal,
-): AsyncGenerator<{ id: number; event: JobEvent }> {
-  return serverEvents(`/jobs/${encodeURIComponent(job)}/events`, signal, seen)
-}
+/** Where a job's events (`JobEvent`) are streamed from, as a turn's are. */
+export const jobEventsPath = (job: string) => `/jobs/${encodeURIComponent(job)}/events`
 
 export async function stopJob(job: string) {
   await request(`/jobs/${encodeURIComponent(job)}/stop`, { method: 'POST' })

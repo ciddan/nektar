@@ -19,12 +19,13 @@ import { engine } from './engine.svelte'
 import { getConversation, markRead } from './store-api'
 import { loadJobs } from './jobs.svelte'
 import { afterAllWrites } from './store-writes.svelte'
+import { followStream } from './follow-stream'
 import { RequestError } from './http'
 import {
   runningTurn,
   startTurn,
   stopTurn,
-  turnEvents,
+  turnEventsPath,
   type TurnEnd,
   type TurnEvent,
   type TurnNext,
@@ -180,25 +181,6 @@ export function stop() {
 /** The turn run by the server whose events the page follows, to stop it. */
 let following: string | null = null
 
-/** How long the stream of a turn's events may be quiet: the server says it's there every 15 s. */
-const QUIET_FOR = 25_000
-
-/** Waits before following a turn again: longer after each try, until the page is shown again. */
-function beforeRetry(tries: number) {
-  return new Promise<void>((resolve) => {
-    const done = () => {
-      clearTimeout(timer)
-      document.removeEventListener('visibilitychange', shown)
-      resolve()
-    }
-    const shown = () => {
-      if (document.visibilityState === 'visible') done()
-    }
-    const timer = setTimeout(done, Math.min(500 * 2 ** tries, 5000))
-    document.addEventListener('visibilitychange', shown)
-  })
-}
-
 /** Before a model's load ends: the wait for ComfyUI to be done with the GPU, then the load. */
 const beforeLoaded = (phase: Phase) => phase === 'waiting' || phase === 'loading'
 
@@ -303,61 +285,28 @@ function applyEvent(conv: Conv, into: Writing | null, event: TurnEvent) {
 
 /**
  * Follows a turn's events with `apply`; answers its end, or nothing when the server no longer
- * has the turn (it restarted). A stream that drops, or goes quiet, is followed again from the
- * last event, at once when the page is shown again. What comes after the end (a conversation's
- * new title) is followed on, but not again once the stream drops.
+ * has the turn (it restarted). What comes after the end (a conversation's new title) is followed
+ * on.
  */
 function followTurn(turn: string, apply: (event: TurnEvent) => void): Promise<TurnEnd | null> {
-  return new Promise((ended) => void follow(turn, apply, ended))
-}
-
-async function follow(
-  turn: string,
-  apply: (event: TurnEvent) => void,
-  ended: (end: TurnEnd | null) => void,
-) {
   following = turn
-  let finished = false
-  let seen = 0
-  let heard = Date.now()
-  let stream: AbortController | null = null
-  const watch = setInterval(() => {
-    if (Date.now() - heard > QUIET_FOR) stream?.abort()
-  }, 5000)
-  const shown = () => {
-    if (document.visibilityState === 'visible' && Date.now() - heard > 5000) stream?.abort()
-  }
-  document.addEventListener('visibilitychange', shown)
-  try {
-    for (let tries = 0; ; tries++) {
-      stream = new AbortController()
-      heard = Date.now()
-      try {
-        for await (const { id, event } of turnEvents(turn, seen, stream.signal)) {
-          heard = Date.now()
-          // a preview isn't numbered: the stream goes on from the last event that is
-          if (id) seen = id
-          tries = 0
-          apply(event)
-          if (event.type === 'end') {
-            finished = true
-            if (following === turn) following = null
-            ended(event)
-          }
-        }
-        // the server closed the stream: there is no more
-        if (finished) return
-      } catch (e) {
-        if (finished || (e instanceof RequestError && e.status === 404)) return
-      }
-      await beforeRetry(tries)
-    }
-  } finally {
+  const over = () => {
     if (following === turn) following = null
-    clearInterval(watch)
-    document.removeEventListener('visibilitychange', shown)
-    if (!finished) ended(null)
   }
+  return new Promise((ended) => {
+    const each = (event: TurnEvent) => {
+      apply(event)
+      if (event.type !== 'end') return false
+      over()
+      ended(event)
+      return true
+    }
+    void followStream(turnEventsPath(turn), each).then(() => {
+      over()
+      // (settled already, if its end came)
+      ended(null)
+    })
+  })
 }
 
 /** A reply whose turn the server no longer has, as it saved it. */

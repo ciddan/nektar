@@ -6,8 +6,8 @@ import { SvelteMap } from 'svelte/reactivity'
 import { noteArrived } from './chat.svelte'
 import { store } from './convs.svelte'
 import type { Conv, Msg } from './conv-types'
-import { RequestError } from './http'
-import { jobEvents, listJobs, type JobEvent, type JobInfo } from './turns-api'
+import { followStream } from './follow-stream'
+import { jobEventsPath, listJobs, type JobEvent, type JobInfo } from './turns-api'
 
 export interface Job extends JobInfo {
   /** the newest preview of the picture, as a data URL */
@@ -36,33 +36,16 @@ export async function loadJobs() {
   }
 }
 
-const pause = (tries: number) =>
-  new Promise((resolve) => setTimeout(resolve, Math.min(500 * 2 ** tries, 5000)))
-
-/** Follows a job's events until its note is in; from the last event again when the stream
- * drops. */
+/** Follows a job's events until its note is in, or the server no longer has it (it restarted):
+ * the store has what became of it. */
 async function follow(job: Job) {
-  let seen = 0
-  for (let tries = 0; ; tries++) {
-    try {
-      for await (const { id, event } of jobEvents(job.job, seen, new AbortController().signal)) {
-        if (id) seen = id
-        tries = 0
-        apply(job, event)
-        if (event.type === 'end') {
-          jobs.delete(job.job)
-          return
-        }
-      }
-    } catch (e) {
-      // the server no longer has it (it restarted): the store has what became of it
-      if (e instanceof RequestError && e.status === 404) {
-        jobs.delete(job.job)
-        return
-      }
-    }
-    await pause(tries)
-  }
+  await followStream<JobEvent>(jobEventsPath(job.job), (event) => {
+    apply(job, event)
+    if (event.type !== 'end') return false
+    jobs.delete(job.job)
+    return true
+  })
+  jobs.delete(job.job)
 }
 
 function apply(job: Job, event: JobEvent) {

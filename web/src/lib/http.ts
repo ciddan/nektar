@@ -47,11 +47,13 @@ export const postJson = async <T>(path: string, body: unknown): Promise<T> =>
   ).json()
 
 /** Server-sent events from a path, each with its number (0: not numbered), until the stream
- * ends or drops. `seen`: the number of the last one read before, for the server to go on after. */
+ * ends or drops. `seen`: the number of the last one read before, for the server to go on after.
+ * `heard` is told of whatever comes, a comment that only keeps the stream open too. */
 export async function* serverEvents<E>(
   path: string,
   signal: AbortSignal,
   seen?: number,
+  heard?: () => void,
 ): AsyncGenerator<{ id: number; event: E }> {
   const headers: Record<string, string> =
     seen === undefined ? {} : { 'Last-Event-ID': String(seen) }
@@ -63,6 +65,7 @@ export async function* serverEvents<E>(
   try {
     for (;;) {
       const { value, done } = await reader.read()
+      heard?.()
       buffer += decoder.decode(value ?? new Uint8Array(), { stream: !done })
       const frames = buffer.split(/\r?\n\r?\n/)
       buffer = frames.pop() ?? ''
@@ -81,50 +84,5 @@ export async function* serverEvents<E>(
     }
   } finally {
     reader.cancel().catch(() => {})
-  }
-}
-
-/** What to do with a stream `followEvents` reads. */
-export interface Follower<E> {
-  /** each event, as it comes */
-  event(event: E): void
-  /** the stream ended, dropped, or wasn't let open: the stream is read again after this, in a
-   * moment, unless it aborts the signal */
-  dropped(): Promise<void>
-}
-
-/** How long `followEvents` waits to read a stream again, as `EventSource` does. */
-export const RETRY_MS = 3000
-
-/** Follows a stream of server-sent events as `EventSource` does, but with the page's header:
- * reads it again when it drops, until `signal` aborts. */
-export async function followEvents<E>(
-  path: string,
-  signal: AbortSignal,
-  follower: Follower<E>,
-): Promise<void> {
-  while (!signal.aborted) {
-    try {
-      for await (const { event } of serverEvents<E>(path, signal)) {
-        if (signal.aborted) return
-        follower.event(event)
-      }
-    } catch {
-      // the stream dropped, or the server refused it: the follower asks what became of it
-    }
-    if (signal.aborted) return
-    await follower.dropped()
-    if (signal.aborted) return
-    await new Promise<void>((resume) => {
-      const timer = setTimeout(resume, RETRY_MS)
-      signal.addEventListener(
-        'abort',
-        () => {
-          clearTimeout(timer)
-          resume()
-        },
-        { once: true },
-      )
-    })
   }
 }

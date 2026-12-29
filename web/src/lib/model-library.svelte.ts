@@ -1,5 +1,6 @@
 import * as api from './api'
 import { refresh } from './engine.svelte'
+import { isPulling, pullFollower } from './pulls'
 import { settings } from './settings.svelte'
 
 export const library = $state({
@@ -11,21 +12,7 @@ export const library = $state({
   actionError: '',
 })
 
-export function isActive(pull: api.ModelPull | null) {
-  return (
-    pull?.phase === 'downloading' || pull?.phase === 'verifying' || pull?.phase === 'cancelling'
-  )
-}
-
-export function pullPercent(pull: api.ModelPull) {
-  return pull.bytes_total
-    ? Math.min(100, Math.floor((100 * pull.bytes_done) / pull.bytes_total))
-    : null
-}
-
 let loading: Promise<void> | null = null
-/** the download being followed: aborted to stop following it */
-let following: AbortController | null = null
 
 export function loadLibrary(fresh = false): Promise<void> {
   if (fresh && loading) return loading.then(() => loadLibrary(true))
@@ -35,9 +22,14 @@ export function loadLibrary(fresh = false): Promise<void> {
     try {
       library.data = await api.modelLibrary(fresh)
       const current = library.data.pull
-      if (!current && !isActive(library.pull) && !library.working) library.pull = null
-      if (current && !isActive(library.pull) && !library.working && current.id !== library.pull?.id)
-        watch(current)
+      if (!current && !isPulling(library.pull) && !library.working) library.pull = null
+      if (
+        current &&
+        !isPulling(library.pull) &&
+        !library.working &&
+        current.id !== library.pull?.id
+      )
+        void watch(current)
       const last = library.pull
       if (
         last &&
@@ -76,62 +68,38 @@ export function loadLibrary(fresh = false): Promise<void> {
 export async function resumePull() {
   try {
     const pull = await api.currentPull()
-    if (!library.pull && pull) watch(pull)
+    if (!library.pull && pull) void watch(pull)
   } catch {
     // The catalog shows the connection error if the user opens Models.
   }
 }
 
-function watch(pull: api.ModelPull) {
-  following?.abort()
-  following = null
-  library.pull = pull
-  if (!isActive(pull)) return
-
-  const controller = new AbortController()
-  following = controller
-  void api.followPull(pull.id, controller.signal, {
-    async event(next) {
-      library.pull = next
-      if (isActive(next)) return
-      controller.abort()
-      following = null
-      await loading
-      if (library.data) void loadLibrary()
-      void refresh(true)
-    },
-    async dropped() {
-      try {
-        const current = await api.currentPull()
-        if (following !== controller) return
-        if (current && (current.id !== pull.id || !isActive(current))) {
-          watch(current)
-          await loading
-          if (library.data) void loadLibrary()
-          void refresh(true)
-        } else if (!current) {
-          controller.abort()
-          following = null
-          library.pull = null
-          library.actionError =
-            'The download is no longer available. Refresh the catalog to check the model.'
-        }
-      } catch {
-        // The stream is read again when the local server connection returns.
-      }
-    },
-  })
-}
+/** Shows a download, and follows it until it ends; then reads the models again. */
+const watch = pullFollower<api.ModelPull>({
+  path: api.pullPath,
+  current: api.currentPull,
+  show: (pull) => (library.pull = pull),
+  async over() {
+    await loading
+    if (library.data) void loadLibrary()
+    void refresh(true)
+  },
+  gone() {
+    library.pull = null
+    library.actionError =
+      'The download is no longer available. Refresh the catalog to check the model.'
+  },
+})
 
 export async function download(model: string) {
   library.working = true
   library.actionError = ''
   try {
-    watch(await api.beginPull(model))
+    void watch(await api.beginPull(model))
   } catch (e) {
     library.actionError = e instanceof Error ? e.message : String(e)
     const current = await api.currentPull().catch(() => null)
-    if (current && isActive(current)) watch(current)
+    if (current && isPulling(current)) void watch(current)
   } finally {
     library.working = false
   }

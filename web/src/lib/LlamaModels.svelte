@@ -9,14 +9,13 @@
   import { engine } from './engine.svelte'
   import Icon from './Icon.svelte'
   import {
-    isPulling,
     llama,
     loadLlama,
-    pullPercent,
     removeModel,
     stopDownload,
   } from './llama-models.svelte'
   import { mascotAct } from './mascot/mascot'
+  import { isPulling, pullPercent } from './pulls'
   import { go } from './router.svelte'
   import { levelsSaid } from './reasoning'
   import { settings } from './settings.svelte'

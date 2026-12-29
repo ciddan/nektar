@@ -3,6 +3,7 @@
 // comes back.
 import * as api from './api'
 import { refresh } from './engine.svelte'
+import { pullFollower } from './pulls'
 
 export const llama = $state({
   data: null as api.LlamaListing | null,
@@ -15,12 +16,6 @@ export const llama = $state({
   pullError: '',
 })
 
-export const isPulling = (pull: api.LlamaPull | null) =>
-  pull?.phase === 'downloading' || pull?.phase === 'verifying' || pull?.phase === 'cancelling'
-
-export const pullPercent = (pull: api.LlamaPull) =>
-  pull.bytes_total ? Math.min(100, Math.floor((100 * pull.bytes_done) / pull.bytes_total)) : null
-
 export async function loadLlama(): Promise<void> {
   llama.loading = true
   try {
@@ -28,7 +23,7 @@ export async function loadLlama(): Promise<void> {
     llama.data = data
     llama.error = ''
     // a download started elsewhere, or before the page was reloaded
-    if (data.pull && data.pull.id !== llama.pull?.id) follow(data.pull)
+    if (data.pull && data.pull.id !== llama.pull?.id) void follow(data.pull)
   } catch (e) {
     llama.error = e instanceof Error ? e.message : String(e)
   } finally {
@@ -55,43 +50,22 @@ export const removeModel = (id: string) => change(() => api.removeLlamaModel(id)
 export const setOptions = (id: string, options: api.LlamaRunOptions) =>
   change(() => api.setLlamaOptions(id, options)).then((r) => r.model)
 
-/** the download being followed: aborted to stop following it */
-let following: AbortController | null = null
-
 /** Shows a download, and follows it until it ends; then reads the models again. */
-function follow(pull: api.LlamaPull) {
-  following?.abort()
-  following = null
-  llama.pull = pull
-  if (!isPulling(pull)) return
-  const controller = new AbortController()
-  following = controller
-  void api.followLlamaPull(pull.id, controller.signal, {
-    event(next) {
-      llama.pull = next
-      if (isPulling(next)) return
-      controller.abort()
-      following = null
-      void Promise.all([loadLlama(), refresh(true)])
-    },
-    async dropped() {
-      // the server went away a moment, or the download did
-      const current = await api.currentLlamaPull().catch(() => undefined)
-      if (following !== controller || current === undefined) return
-      if (!current || current.id !== pull.id || !isPulling(current)) {
-        controller.abort()
-        following = null
-        llama.pull = current
-        void loadLlama()
-      }
-    },
-  })
-}
+const follow = pullFollower<api.LlamaPull>({
+  path: api.llamaPullPath,
+  current: api.currentLlamaPull,
+  show: (pull) => (llama.pull = pull),
+  over: () => void Promise.all([loadLlama(), refresh(true)]),
+  gone() {
+    llama.pull = null
+    void loadLlama()
+  },
+})
 
 /** Starts downloading a model from Hugging Face. */
 export async function download(request: api.HfPullRequest): Promise<void> {
   llama.pullError = ''
-  follow(await api.beginLlamaPull(request))
+  void follow(await api.beginLlamaPull(request))
 }
 
 export async function stopDownload(id: string): Promise<void> {
