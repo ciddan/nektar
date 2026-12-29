@@ -26,12 +26,26 @@ mod bin_leftovers;
 mod checkpoint_notes;
 #[path = "server/download_snapshots.rs"]
 mod download_snapshots;
+#[path = "server/fake_comfy.rs"]
+mod fake_comfy;
+#[path = "server/fake_hosts.rs"]
+mod fake_hosts;
+#[path = "server/fake_web.rs"]
+mod fake_web;
 #[path = "server/forked_folders.rs"]
 mod forked_folders;
+#[path = "server/harness.rs"]
+mod harness;
+#[path = "server/http.rs"]
+mod http;
+#[path = "server/long_chats.rs"]
+mod long_chats;
 #[path = "server/manifest_in_folder.rs"]
 mod manifest_in_folder;
 #[path = "server/memories.rs"]
 mod memories;
+#[path = "server/model_helpers.rs"]
+mod model_helpers;
 #[path = "server/odd_arguments.rs"]
 mod odd_arguments;
 #[path = "server/one_download.rs"]
@@ -50,8 +64,12 @@ mod round_limits;
 mod runner_cards;
 #[path = "server/runpod_config.rs"]
 mod runpod_config;
+#[path = "server/runpod_helpers.rs"]
+mod runpod_helpers;
 #[path = "server/runpod_limits.rs"]
 mod runpod_limits;
+#[path = "server/sandbox_helpers.rs"]
+mod sandbox_helpers;
 #[path = "server/save_lora.rs"]
 mod save_lora;
 #[path = "server/searx_status.rs"]
@@ -68,6 +86,12 @@ mod stand_ins;
 mod starts;
 #[path = "server/steered_outside.rs"]
 mod steered_outside;
+#[path = "server/steering_helpers.rs"]
+mod steering_helpers;
+#[path = "server/store_helpers.rs"]
+mod store_helpers;
+#[path = "server/telemetry.rs"]
+mod telemetry;
 #[path = "server/tool_limits.rs"]
 mod tool_limits;
 #[path = "server/tool_rounds.rs"]
@@ -78,6 +102,8 @@ mod tools_offered;
 mod training_outlook;
 #[path = "server/training_samples.rs"]
 mod training_samples;
+#[path = "server/turn_helpers.rs"]
+mod turn_helpers;
 #[path = "server/turn_start.rs"]
 mod turn_start;
 #[path = "server/unknown_statuses.rs"]
@@ -87,227 +113,23 @@ mod waiting;
 #[path = "server/whole_requests.rs"]
 mod whole_requests;
 
+use fake_comfy::*;
+use fake_hosts::*;
+use fake_web::*;
+use harness::*;
+use http::*;
+use long_chats::*;
 use memories::without_memories;
+use model_helpers::*;
+use runpod_helpers::*;
+use sandbox_helpers::*;
+use steering_helpers::*;
+use store_helpers::*;
+use telemetry::*;
+use turn_helpers::*;
 use waiting::{PATIENCE, comes_to_rest, eventually, found_if, in_time, never_within};
 
 // ------------------------------------------------------------------ setup
-
-/// A catalog and a models folder where hauhau and qwen3:0.6b are installed, and the 27b is half
-/// downloaded.
-fn write_catalog(dir: &Path) -> (PathBuf, PathBuf) {
-    let list = dir.join("model_list.json");
-    fs::write(&list, fake_flm::catalog().to_string()).unwrap();
-    let models = dir.join("models");
-    for name in [
-        "Qwen3.6-35B-A3B-Hauhau-NPU2",
-        "Qwen3-0.6B-NPU2",
-        "Qwen3.6-27B_gpuep",
-    ] {
-        fs::create_dir_all(models.join(name)).unwrap();
-        fs::write(models.join(name).join("config.json"), "{}").unwrap();
-    }
-    fs::write(models.join("Qwen3.6-27B_gpuep/weights.bin.part"), "partial").unwrap();
-    (list, models)
-}
-
-struct Nektar {
-    server: Running,
-    flm: FakeFlm,
-    dir: TempDir,
-    config: Config,
-}
-
-impl Nektar {
-    /// Ends the server where it is, as a crash would, and starts it again on the same data.
-    async fn restart(self) -> Self {
-        let Self {
-            server,
-            flm,
-            dir,
-            config,
-        } = self;
-        drop(server);
-        let server = nektar_server::start(config.clone()).await.unwrap();
-        Self {
-            server,
-            flm,
-            dir,
-            config,
-        }
-    }
-
-    fn port(&self) -> u16 {
-        self.server.addr.port()
-    }
-}
-
-/// How a test's nektar differs from the default.
-#[derive(Default)]
-struct Options {
-    /// the skills that come with Nektar are listed; off by default, so a test's skills are
-    /// those it adds
-    builtin_skills: bool,
-    ctx: u64,
-    all_models: bool,
-    /// the `flm` command; by default one that doesn't exist, so the files on disk decide
-    flm_bin: Option<String>,
-    /// FLM's address; by default the stand-in's
-    flm_url: Option<String>,
-    /// llama.cpp's server; by default none
-    llama_url: Option<String>,
-    /// Kokoro's server; by default none
-    kokoro_url: Option<String>,
-    /// the built page; by default `static/` in the test's folder
-    static_dir: Option<PathBuf>,
-    /// a SearXNG instance for web search
-    searx: Option<String>,
-    /// the stand-in `flm` command (fake-flm-cli), over the test's catalog and models
-    flm_cli: bool,
-    /// start flm serve when it isn't running
-    start_flm: bool,
-    /// start llama-server
-    start_llama: bool,
-    /// start Kokoro
-    start_kokoro: bool,
-    /// the config file's text
-    config_file: Option<&'static str>,
-    /// Hugging Face; by default an address where nothing answers
-    hf_url: Option<String>,
-    /// an OpenAI-compatible API elsewhere, and its key, as the environment gives them
-    remote_url: Option<String>,
-    remote_key: Option<String>,
-    /// RunPod; by default an address where nothing answers
-    runpod_url: Option<String>,
-    /// NVIDIA's NVML library; by default none
-    nvml: Option<String>,
-    /// names besides this machine's own that nektar answers to
-    allowed_hosts: Vec<String>,
-    /// the key FLM asks for (NEKTAR_API_KEY); by default none
-    flm_key: Option<&'static str>,
-    /// the address served on; by default loopback
-    listen: Option<IpAddr>,
-    /// DuckDuckGo's result pages; by default none, so no test asks the real one
-    duckduckgo: Vec<String>,
-    /// the podman command; by default none, so no test runs the real one
-    podman: Option<PathBuf>,
-    /// a CA certificate those clones trust: the stand-in git host's
-    git_ca: Option<PathBuf>,
-    /// the registries packages are installed from; by default nowhere, so no test asks the
-    /// real ones
-    registries: Option<nektar_server::Registries>,
-    /// a CA certificate the package managers trust: the stand-in registry's
-    registry_ca: Option<PathBuf>,
-    /// names the pages and files the model fetches are at, past the public-address check: the
-    /// stand-in web servers
-    web_resolve: Vec<(String, std::net::SocketAddr)>,
-    /// the geocoders and Wikipedia the map tool asks: by default nowhere that answers
-    map_services: Option<nektar_server::MapServices>,
-}
-
-async fn nektar_with(options: Options) -> Nektar {
-    nektar_server::PORTS.get_or_init(|| fake_flm::held_port);
-    let flm = FakeFlm::start(0).await.unwrap();
-    flm.set_delay(Duration::from_millis(50));
-    let dir = tempfile::tempdir().unwrap();
-    let (list, models) = write_catalog(dir.path());
-    let (flm_bin, flm_paths) = if options.flm_cli {
-        let paths = FlmPaths {
-            config: Some(list.clone()),
-            model_root: Some(dir.path().to_owned()),
-        };
-        (Some(fake_flm_cli().display().to_string()), paths)
-    } else {
-        (options.flm_bin, FlmPaths::default())
-    };
-    let config = Config {
-        port: 0,
-        listen: options.listen.unwrap_or(nektar_server::DEFAULT_LISTEN),
-        flm_url: options.flm_url.unwrap_or_else(|| flm.url()),
-        llama_url: options.llama_url,
-        kokoro_url: options.kokoro_url,
-        model_lists: vec![list],
-        models_dirs: vec![models],
-        flm_bin: flm_bin.unwrap_or_else(|| dir.path().join("no-flm").display().to_string()),
-        flm_paths,
-        ctx: options.ctx,
-        all_models: options.all_models,
-        api_key: options.flm_key.unwrap_or_default().to_owned(),
-        static_dir: Some(
-            options
-                .static_dir
-                .unwrap_or_else(|| dir.path().join("static")),
-        ),
-        searx: options.searx.unwrap_or_default(),
-        duckduckgo: options.duckduckgo,
-        start_flm: options.start_flm,
-        start_llama: options.start_llama,
-        start_kokoro: options.start_kokoro,
-        config_file: Some(dir.path().join("config.toml")),
-        flm_log: dir.path().join("flm-serve.log"),
-        llama_log: dir.path().join("llama-server.log"),
-        kokoro_log: dir.path().join("kokoro.log"),
-        llama_store: dir.path().join("llama-store"),
-        llama_presets: dir.path().join("llama-models.ini"),
-        drm_dir: dir.path().join("drm"),
-        nvml: options.nvml,
-        allowed_hosts: options.allowed_hosts,
-        hf_url: options
-            .hf_url
-            .unwrap_or_else(|| "http://127.0.0.1:9".to_owned()),
-        hf_token: None,
-        remote_url: options.remote_url,
-        remote_key: options.remote_key,
-        runpod_url: options
-            .runpod_url
-            .unwrap_or_else(|| "http://127.0.0.1:9/v2".to_owned()),
-        runpod_every: Duration::from_millis(20),
-        data_dir: dir.path().join("data"),
-        podman: options.podman,
-        git_ca: options.git_ca,
-        registries: options
-            .registries
-            .unwrap_or_else(|| nektar_server::Registries {
-                npm: "https://127.0.0.1:9/npm/".to_owned(),
-                jsr: "https://127.0.0.1:9/jsr/".to_owned(),
-                jsr_npm: "https://127.0.0.1:9/jsr-npm/".to_owned(),
-                pypi: "https://127.0.0.1:9/pypi/simple".to_owned(),
-            }),
-        registry_ca: options.registry_ca,
-        builtin_skills: options.builtin_skills,
-        web_resolve: options.web_resolve,
-        map_services: options
-            .map_services
-            .unwrap_or_else(|| nektar_server::MapServices {
-                nominatim: "http://127.0.0.1:9".to_owned(),
-                photon: "http://127.0.0.1:9".to_owned(),
-                wikipedia: "http://127.0.0.1:9/{lang}".to_owned(),
-                nominatim_every: Duration::ZERO,
-            }),
-        retry_waits: vec![Duration::from_millis(10); 3],
-    };
-    if let Some(text) = options.config_file {
-        fs::write(dir.path().join("config.toml"), text).unwrap();
-    }
-    let server = nektar_server::start(config.clone()).await.unwrap();
-    Nektar {
-        server,
-        flm,
-        dir,
-        config,
-    }
-}
-
-/// The stand-in `flm` command, built once.
-fn fake_flm_cli() -> PathBuf {
-    static PATH: OnceLock<PathBuf> = OnceLock::new();
-    PATH.get_or_init(|| fake_bin("fake-flm-cli")).clone()
-}
-
-/// The stand-in `llama-server` command, built once.
-fn fake_llama_server() -> PathBuf {
-    static PATH: OnceLock<PathBuf> = OnceLock::new();
-    PATH.get_or_init(|| fake_bin("fake-llama-server")).clone()
-}
 
 /// The stand-in NVML library (fake-nvml), built once.
 fn fake_nvml() -> PathBuf {
@@ -341,38 +163,6 @@ fn fake_nvml() -> PathBuf {
     .clone()
 }
 
-/// One of the fake-flm crate's commands, built.
-fn fake_bin(name: &str) -> PathBuf {
-    let output = std::process::Command::new(env!("CARGO"))
-        .args([
-            "build",
-            "--quiet",
-            "--message-format=json",
-            "-p",
-            "fake-flm",
-            "--bin",
-            name,
-        ])
-        .output()
-        .expect("cargo runs");
-    assert!(output.status.success(), "{name} builds");
-    // cargo names what it built, among its other messages
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find_map(|message| {
-            let built = message["target"]["name"] == name;
-            built
-                .then(|| message["executable"].as_str().map(PathBuf::from))
-                .flatten()
-        })
-        .unwrap_or_else(|| panic!("cargo names {name}"))
-}
-
-async fn nektar() -> Nektar {
-    nektar_with(Options::default()).await
-}
-
 /// A stand-in for the built page, so the tests don't depend on `pnpm build`.
 fn build_page(dir: &Path) -> Vec<(&'static str, &'static [u8])> {
     let files: Vec<(&str, &[u8])> = vec![
@@ -388,199 +178,6 @@ fn build_page(dir: &Path) -> Vec<(&'static str, &'static [u8])> {
         fs::write(file, bytes).unwrap();
     }
     files
-}
-
-// ------------------------------------------------------------------ HTTP, by hand
-// By hand, so a test can send what a browser or an attacker would: any Host, any path.
-
-struct Reply {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body)
-            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&self.body)))
-    }
-
-    fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.as_str())
-    }
-
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.body).into_owned()
-    }
-}
-
-fn request_bytes(
-    port: u16,
-    method: &str,
-    path: &str,
-    body: Option<&[u8]>,
-    headers: &[(&str, &str)],
-) -> Vec<u8> {
-    let mut head = format!("{method} {path} HTTP/1.1\r\n");
-    if !headers
-        .iter()
-        .any(|(name, _)| name.eq_ignore_ascii_case("host"))
-    {
-        head += &format!("Host: 127.0.0.1:{port}\r\n");
-    }
-    for (name, value) in headers {
-        head += &format!("{name}: {value}\r\n");
-    }
-    if let Some(body) = body {
-        if !headers
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-        {
-            head += "Content-Type: application/json\r\n";
-        }
-        head += &format!("Content-Length: {}\r\n", body.len());
-    }
-    head += "Connection: close\r\n\r\n";
-    let mut bytes = head.into_bytes();
-    bytes.extend_from_slice(body.unwrap_or_default());
-    bytes
-}
-
-async fn call(
-    nektar: &Nektar,
-    method: &str,
-    path: &str,
-    body: Option<Value>,
-    headers: &[(&str, &str)],
-) -> Reply {
-    let body = body.map(|b| b.to_string().into_bytes());
-    call_raw(nektar, method, path, body.as_deref(), headers).await
-}
-
-async fn call_raw(
-    nektar: &Nektar,
-    method: &str,
-    path: &str,
-    body: Option<&[u8]>,
-    headers: &[(&str, &str)],
-) -> Reply {
-    call_at(nektar.server.addr, method, path, body, headers).await
-}
-
-/// A request to `addr`, which may be another of the server's addresses than the one it gives.
-async fn call_at(
-    addr: SocketAddr,
-    method: &str,
-    path: &str,
-    body: Option<&[u8]>,
-    headers: &[(&str, &str)],
-) -> Reply {
-    let stream = sent(addr, method, path, body, headers).await;
-    in_time(format!("{method} {path}"), answer_on(stream)).await
-}
-
-/// A request to `addr`, sent whole on a connection of its own: its answer is still to be read.
-async fn sent(
-    addr: SocketAddr,
-    method: &str,
-    path: &str,
-    body: Option<&[u8]>,
-    headers: &[(&str, &str)],
-) -> TcpStream {
-    let mut stream = TcpStream::connect(addr).await.unwrap();
-    let request = request_bytes(addr.port(), method, path, body, headers);
-    stream.write_all(&request).await.unwrap();
-    stream
-}
-
-/// The answer that comes on `stream`, to its end.
-async fn answer_on(mut stream: TcpStream) -> Reply {
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).await.unwrap();
-
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .expect("a complete head");
-    let head = String::from_utf8_lossy(&raw[..split]).into_owned();
-    let mut lines = head.split("\r\n");
-    let status = lines
-        .next()
-        .unwrap()
-        .split(' ')
-        .nth(1)
-        .unwrap()
-        .parse()
-        .unwrap();
-    let headers: Vec<(String, String)> = lines
-        .filter_map(|line| line.split_once(':'))
-        .map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned()))
-        .collect();
-    let mut reply = Reply {
-        status,
-        headers,
-        body: raw[split + 4..].to_vec(),
-    };
-    if reply
-        .header("transfer-encoding")
-        .is_some_and(|te| te.eq_ignore_ascii_case("chunked"))
-    {
-        reply.body = dechunk(&reply.body);
-    }
-    reply
-}
-
-fn dechunk(mut raw: &[u8]) -> Vec<u8> {
-    let mut body = Vec::new();
-    loop {
-        let line_end = raw
-            .windows(2)
-            .position(|w| w == b"\r\n")
-            .expect("a chunk size");
-        let size = usize::from_str_radix(std::str::from_utf8(&raw[..line_end]).unwrap().trim(), 16)
-            .unwrap();
-        if size == 0 {
-            return body;
-        }
-        let start = line_end + 2;
-        body.extend_from_slice(&raw[start..start + size]);
-        raw = &raw[start + size + 2..];
-    }
-}
-
-fn chat_body(text: &str) -> Value {
-    json!({"model": "qwen3:0.6b", "messages": [{"role": "user", "content": text}],
-           "temperature": 0.7, "stream": true})
-}
-
-fn with(mut body: Value, fields: Value) -> Value {
-    body.as_object_mut()
-        .unwrap()
-        .extend(fields.as_object().unwrap().clone());
-    body
-}
-
-fn sse_events(reply: &Reply) -> Vec<Value> {
-    reply
-        .text()
-        .lines()
-        .filter_map(|line| line.strip_prefix("data: "))
-        .filter(|data| *data != "[DONE]")
-        .map(|data| serde_json::from_str(data).unwrap())
-        .collect()
-}
-
-/// The client can finish reading a reply before the server has recorded the turn.
-async fn recorded_turns(nektar: &Nektar) -> Vec<Value> {
-    eventually("a turn is recorded", async || {
-        let profile = call(nektar, "GET", "/profile", None, &[]).await.json();
-        let turns = profile["turns"].as_array().cloned();
-        turns.filter(|t| !t.is_empty())
-    })
-    .await
 }
 
 // ------------------------------------------------------------------ /health
@@ -699,15 +296,6 @@ async fn ctx_option_overrides_the_catalog() {
 }
 
 // ------------------------------------------------------------------ /v1/models
-
-fn model_ids(reply: &Reply) -> Vec<String> {
-    reply.json()["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|m| m["id"].as_str().unwrap().to_owned())
-        .collect()
-}
 
 #[tokio::test]
 async fn models_lists_only_installed_ones() {
@@ -1185,336 +773,6 @@ async fn static_files_cannot_escape_their_folder() {
 
 // ------------------------------------------------------------------ the GPU, shared with ComfyUI
 
-/// A stand-in ComfyUI: its queue, busy or not, and the GPU memory its models hold, which
-/// `POST /free` gives back.
-#[derive(Clone, Default)]
-struct FakeComfy {
-    state: std::sync::Arc<std::sync::Mutex<ComfyState>>,
-    served: Option<std::sync::Arc<Served>>,
-}
-
-#[derive(Default)]
-struct ComfyState {
-    busy: bool,
-    /// how often its queue was asked for
-    asked: usize,
-    vram: u64,
-    frees: usize,
-    /// the jobs queued, as sent
-    prompts: Vec<Value>,
-    /// a job queued stays in the queue
-    hold: bool,
-    /// the websocket tells the last job's node and steps
-    progress: bool,
-    /// the picture it makes is a large one
-    large: bool,
-    /// what was taken off the queue, and interrupted
-    deleted: Vec<Value>,
-    interrupted: Vec<Value>,
-    /// the pictures put in its input folder: the form's fields, and the file's name and bytes
-    uploads: Vec<(Value, String, Vec<u8>)>,
-    /// LoraManager's list of LoRAs, when it has LoraManager; and what the list was asked
-    loras: Option<Vec<Value>>,
-    lora_asks: Vec<String>,
-    /// LoRA files added to those it has from the start, and how often /object_info was asked
-    added_loras: Vec<String>,
-    info_asks: usize,
-}
-
-/// The LoRA files the stand-in ComfyUI has, as its LoRA loader lists them.
-const COMFY_LORAS: [&str; 4] = [
-    "krea 2/style/FieldHush_SoloLoRA_Kr2v1.safetensors",
-    "krea 2/fictional/CrunchyBanana_Character_Jenny2.safetensors",
-    "ZiT/ZIMAGE_jenny_zit.safetensors",
-    "mystery_jenny.safetensors",
-];
-
-/// What LoraManager says of those LoRAs: two for Krea 2, one for another base model, and one
-/// whose base model it doesn't know; and one the stand-in ComfyUI doesn't have.
-fn lora_manager_list() -> Vec<Value> {
-    vec![
-        json!({"file_name": "FieldHush_SoloLoRA_Kr2v1", "model_name": "FieldHush SoloLoRA",
-               "base_model": "Krea 2", "folder": "krea 2/style", "tags": ["illustration", "style"],
-               "civitai": {"trainedWords": ["FieldHush style"]}, "notes": "", "usage_tips": "{}",
-               "exclude": false}),
-        json!({"file_name": "CrunchyBanana_Character_Jenny2",
-               "model_name": "[KREA2] Fictional Character - Jenny", "base_model": "Krea 2",
-               "folder": "krea 2/fictional", "tags": ["woman", "character"],
-               "civitai": {"trainedWords": ["woman"]}, "notes": "Best in close ups.",
-               "usage_tips": "{\"strength\": 0.8}", "exclude": false}),
-        json!({"file_name": "ZIMAGE_jenny_zit", "model_name": "Jenny ZIT",
-               "base_model": "ZImageTurbo", "folder": "ZiT", "tags": ["character"],
-               "civitai": {}, "notes": "", "usage_tips": "{}", "exclude": false}),
-        json!({"file_name": "mystery_jenny", "model_name": "mystery_jenny",
-               "base_model": "Unknown", "folder": "", "tags": [], "civitai": {}, "notes": "",
-               "usage_tips": "{}", "exclude": false}),
-        json!({"file_name": "Jenny_gone_krea2", "model_name": "Jenny, deleted",
-               "base_model": "Krea 2", "folder": "", "tags": [], "civitai": {}, "notes": "",
-               "usage_tips": "{}", "exclude": false}),
-    ]
-}
-
-/// A page of LoraManager's list, as `query` asks: those of its base models whose name, title
-/// (or tags, with search_tags) have each word searched for.
-fn lora_manager_page(loras: &[Value], query: &str) -> Value {
-    let url = reqwest::Url::parse(&format!("http://comfy/?{query}")).unwrap();
-    let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
-    let asked = |key: &str| pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
-    let bases: Vec<&String> = pairs
-        .iter()
-        .filter(|(k, _)| k == "base_model")
-        .map(|(_, v)| v)
-        .collect();
-    let search = asked("search").unwrap_or_default().to_lowercase();
-    let tags = asked("search_tags").as_deref() == Some("true");
-    let found: Vec<Value> = loras
-        .iter()
-        .filter(|lora| bases.is_empty() || bases.iter().any(|b| lora["base_model"] == b.as_str()))
-        .filter(|lora| {
-            let mut text = format!("{} {}", lora["file_name"], lora["model_name"]);
-            if tags {
-                text.push_str(&lora["tags"].to_string());
-            }
-            let text = text.to_lowercase();
-            search.split_whitespace().all(|word| text.contains(word))
-        })
-        .cloned()
-        .collect();
-    json!({"items": found, "total": found.len(), "page": 1, "page_size": 100, "total_pages": 1})
-}
-
-/// A PNG of 64×48, for its size to be read.
-fn png_picture() -> Vec<u8> {
-    let mut png = std::io::Cursor::new(Vec::new());
-    image::RgbaImage::new(64, 48)
-        .write_to(&mut png, image::ImageFormat::Png)
-        .unwrap();
-    png.into_inner()
-}
-
-/// A noisy PNG of 1600×900, megabytes as ComfyUI's are.
-fn large_picture() -> Vec<u8> {
-    let mut seed = 9u32;
-    let noisy = image::RgbImage::from_fn(1600, 900, |_, _| {
-        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
-        let [a, b, c, _] = seed.to_le_bytes();
-        image::Rgb([a, b, c])
-    });
-    let mut png = std::io::Cursor::new(Vec::new());
-    noisy.write_to(&mut png, image::ImageFormat::Png).unwrap();
-    png.into_inner()
-}
-
-impl FakeComfy {
-    async fn start() -> Self {
-        use axum::extract::State;
-        use axum::routing::{get, post};
-        let comfy = Self::default();
-        let app = axum::Router::new()
-            .route(
-                "/queue",
-                get(|State(comfy): State<Self>| async move {
-                    let mut state = comfy.state.lock().unwrap();
-                    state.asked += 1;
-                    let running = if state.busy {
-                        json!([[0, "a-prompt", {}, {}, []]])
-                    } else {
-                        json!([])
-                    };
-                    // a job taken off the queue is no longer listed
-                    let taken_off = |id: &str| {
-                        state.deleted.iter().any(|body| {
-                            body["delete"].as_array().is_some_and(|ids| ids.iter().any(|d| d == id))
-                        })
-                    };
-                    let pending: Vec<Value> = if state.hold {
-                        (1..=state.prompts.len())
-                            .map(|n| format!("job-{n}"))
-                            .filter(|id| !taken_off(id))
-                            .enumerate()
-                            .map(|(n, id)| json!([n + 1, id, {}, {}, []]))
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
-                    axum::Json(json!({"queue_running": running, "queue_pending": pending}))
-                })
-                .post(|State(comfy): State<Self>, body: String| async move {
-                    let body: Value = serde_json::from_str(&body).unwrap();
-                    comfy.state.lock().unwrap().deleted.push(body);
-                }),
-            )
-            .route(
-                "/prompt",
-                post(|State(comfy): State<Self>, body: String| async move {
-                    let mut state = comfy.state.lock().unwrap();
-                    state.prompts.push(serde_json::from_str(&body).unwrap());
-                    axum::Json(json!({"prompt_id": format!("job-{}", state.prompts.len())}))
-                }),
-            )
-            .route(
-                "/history/{id}",
-                get(|State(comfy): State<Self>, axum::extract::Path(id): axum::extract::Path<String>| async move {
-                    if comfy.state.lock().unwrap().hold {
-                        return axum::Json(json!({}));
-                    }
-                    let images = json!([{"filename": "nektar_00001_.png", "subfolder": "", "type": "output"}]);
-                    let mut history = serde_json::Map::new();
-                    history.insert(id, json!({"status": {"status_str": "success", "completed": true},
-                                              "outputs": {"9": {"images": images}}}));
-                    axum::Json(Value::Object(history))
-                }),
-            )
-            .route(
-                "/view",
-                get(|State(comfy): State<Self>| async move {
-                    let large = comfy.state.lock().unwrap().large;
-                    if large { large_picture() } else { png_picture() }
-                }),
-            )
-            .route(
-                "/upload/image",
-                post(|State(comfy): State<Self>, mut form: axum::extract::Multipart| async move {
-                    let mut fields = serde_json::Map::new();
-                    let (mut name, mut bytes) = (String::new(), Vec::new());
-                    while let Some(field) = form.next_field().await.unwrap() {
-                        let key = field.name().unwrap_or_default().to_owned();
-                        if key == "image" {
-                            name = field.file_name().unwrap_or_default().to_owned();
-                            bytes = field.bytes().await.unwrap().to_vec();
-                        } else {
-                            fields.insert(key, json!(field.text().await.unwrap()));
-                        }
-                    }
-                    let answer = json!({"name": name, "subfolder": fields["subfolder"], "type": "input"});
-                    comfy.state.lock().unwrap().uploads.push((Value::Object(fields), name, bytes));
-                    axum::Json(answer)
-                }),
-            )
-            .route(
-                "/ws",
-                get(|ws: axum::extract::ws::WebSocketUpgrade, State(comfy): State<Self>| async move {
-                    ws.on_upgrade(move |socket| comfy.tell_progress(socket))
-                }),
-            )
-            .route(
-                "/interrupt",
-                post(|State(comfy): State<Self>, body: String| async move {
-                    let body: Value = serde_json::from_str(&body).unwrap();
-                    comfy.state.lock().unwrap().interrupted.push(body);
-                }),
-            )
-            .route(
-                "/free",
-                post(|State(comfy): State<Self>| async move {
-                    let mut state = comfy.state.lock().unwrap();
-                    state.frees += 1;
-                    state.vram = 0;
-                }),
-            )
-            .route(
-                "/object_info",
-                get(|State(comfy): State<Self>| async move {
-                    let mut state = comfy.state.lock().unwrap();
-                    state.info_asks += 1;
-                    let mut loras: Vec<&str> = COMFY_LORAS.to_vec();
-                    loras.extend(state.added_loras.iter().map(String::as_str));
-                    axum::Json(json!({
-                        "CLIPTextEncode": {"input": {"required": {
-                            "text": ["STRING", {"multiline": true}], "clip": ["CLIP"]}}},
-                        "SaveImage": {"input": {"required": {"images": ["IMAGE"]}}},
-                        "LoadImage": {"input": {"required": {
-                            "image": [["example.png"], {"image_upload": true}]}}},
-                        "ImageStitch": {"input": {"required": {"image1": ["IMAGE"]},
-                                                  "optional": {"image2": ["IMAGE"]}}},
-                        "LoraLoader": {"input": {"required": {"lora_name": [loras]}}},
-                        "Lora Stacker (LoraManager)": {"input": {"required": {
-                            "text": ["AUTOCOMPLETE_TEXT_LORAS", {}]}}},
-                    }))
-                }),
-            )
-            .route(
-                "/api/lm/loras/list",
-                get(|State(comfy): State<Self>, axum::extract::RawQuery(query): axum::extract::RawQuery| async move {
-                    let query = query.unwrap_or_default();
-                    let mut state = comfy.state.lock().unwrap();
-                    state.lora_asks.push(query.clone());
-                    match &state.loras {
-                        Some(loras) => Ok(axum::Json(lora_manager_page(loras, &query))),
-                        None => Err(axum::http::StatusCode::NOT_FOUND),
-                    }
-                }),
-            )
-            .route(
-                "/system_stats",
-                get(|State(comfy): State<Self>| async move {
-                    let vram = comfy.state.lock().unwrap().vram;
-                    axum::Json(json!({"devices": [{"name": "cuda:0", "torch_vram_total": vram}]}))
-                }),
-            )
-            .with_state(comfy.clone());
-        let served = serve(0, app).await.unwrap();
-        Self {
-            served: Some(served.into()),
-            ..comfy
-        }
-    }
-
-    /// Once `progress` is set and a job is queued: that the job is on node 6, and 3 of its 20
-    /// steps are done.
-    async fn tell_progress(self, mut socket: axum::extract::ws::WebSocket) {
-        use axum::extract::ws::Message;
-        let job = loop {
-            let jobs = {
-                let state = self.state.lock().unwrap();
-                state.prompts.len() * usize::from(state.progress)
-            };
-            if jobs > 0 {
-                break format!("job-{jobs}");
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        };
-        for message in [
-            json!({"type": "executing", "data": {"node": "6", "prompt_id": job}}),
-            json!({"type": "progress", "data": {"value": 3, "max": 20, "node": "6", "prompt_id": job}}),
-        ] {
-            let _ = socket.send(Message::Text(message.to_string().into())).await;
-        }
-        while let Some(Ok(_)) = socket.recv().await {}
-    }
-
-    fn set_busy(&self, busy: bool, vram: u64) {
-        let mut state = self.state.lock().unwrap();
-        state.busy = busy;
-        state.vram = vram;
-    }
-
-    fn frees(&self) -> usize {
-        self.state.lock().unwrap().frees
-    }
-
-    fn url(&self) -> String {
-        self.served.as_ref().unwrap().url()
-    }
-
-    /// How often it was asked for its queue.
-    fn asked(&self) -> usize {
-        self.state.lock().unwrap().asked
-    }
-}
-
-/// A nektar with llama.cpp and ComfyUI sharing the GPU, as `sharing` (the config's lines) says.
-async fn nektar_sharing_the_gpu(sharing: &str) -> (Nektar, FakeLlama, FakeComfy) {
-    let comfy = FakeComfy::start().await;
-    let config = format!("[llama_server]\ncomfyui = \"{}\"\n{sharing}", comfy.url());
-    let (nektar, llama) = nektar_with_llama(Options {
-        config_file: Some(Box::leak(config.into_boxed_str())),
-        ..Options::default()
-    })
-    .await;
-    (nektar, llama, comfy)
-}
-
 #[tokio::test]
 async fn handing_over_a_chat_waits_for_comfyui_s_work_then_frees_its_models() {
     let (nektar, llama, comfy) = nektar_sharing_the_gpu("hand_over = true\n").await;
@@ -1651,146 +909,6 @@ async fn saves_of_one_entry_are_made_in_the_order_they_came() {
 }
 
 // ------------------------------------------------------------------ web search
-
-/// A stand-in SearXNG: healthy, with one answer, a duplicate result and a non-web link. Its
-/// general engines are bing and brave. It keeps the query strings of the searches it is sent.
-/// Searched for pictures (`engines=bing+images`), it finds three, with their thumbnails at
-/// `pics.test`, which it serves itself: a PNG, one too large to keep, and a page. For "gallery"
-/// it finds eight, of which the first and the fourth have no thumbnail. Yahoo, asked alone,
-/// doesn't answer.
-async fn fake_searx() -> (
-    String,
-    Served,
-    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-) {
-    use axum::routing::get;
-    let searches = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let seen = searches.clone();
-    let app = axum::Router::new()
-        .route("/healthz", get(|| async { "OK" }))
-        .route(
-            "/config",
-            get(|| async {
-                axum::Json(json!({"engines": [
-                    {"name": "brave", "categories": ["general", "web"], "enabled": true},
-                    {"name": "bing", "categories": ["general", "web"], "enabled": true},
-                    {"name": "bing images", "categories": ["images"], "enabled": true},
-                    {"name": "yahoo", "categories": ["general"], "enabled": false},
-                ]}))
-            }),
-        )
-        .route(
-            "/thumb/{name}",
-            get(|axum::extract::Path(name): axum::extract::Path<String>| async move {
-                use axum::http::header::CONTENT_TYPE;
-                match name.as_str() {
-                    "castle.png" => ([(CONTENT_TYPE, "image/png")], png_picture()),
-                    // a picture each, by its number
-                    name if name.starts_with("gallery") => {
-                        let mut picture = png_picture();
-                        picture.extend(name.as_bytes());
-                        ([(CONTENT_TYPE, "image/png")], picture)
-                    }
-                    "huge.jpg" => ([(CONTENT_TYPE, "image/jpeg")], vec![0xff; 2 << 20]),
-                    _ => ([(CONTENT_TYPE, "text/html")], b"<html>not a picture</html>".to_vec()),
-                }
-            }),
-        )
-        .route(
-            "/search",
-            get(move |uri: axum::http::Uri, headers: axum::http::HeaderMap| async move {
-                let query = uri.query().unwrap_or("").to_owned();
-                seen.lock().unwrap().push(query.clone());
-                if query.contains("engines=bing+images") {
-                    let port = headers
-                        .get(axum::http::header::HOST)
-                        .and_then(|h| h.to_str().ok())
-                        .and_then(|h| h.rsplit(':').next())
-                        .unwrap_or_default()
-                        .to_owned();
-                    let thumb = |name: &str| format!("http://pics.test:{port}/thumb/{name}");
-                    if query.contains("q=gallery") {
-                        let picture = |n: usize| {
-                            let name = if n == 1 || n == 4 { "page.html".to_owned() } else { format!("gallery{n}.png") };
-                            json!({"title": format!("Picture {n}"), "url": "https://example.com/gallery",
-                                   "img_src": format!("https://example.com/{n}.png"),
-                                   "thumbnail_src": thumb(&name), "engine": "bing images"})
-                        };
-                        return axum::Json(json!({
-                            "results": (1..=8).map(picture).collect::<Vec<_>>(),
-                            "unresponsive_engines": [],
-                        }));
-                    }
-                    return axum::Json(json!({
-                        "results": [
-                            {"title": "Kalmar  slott", "url": "https://example.com/kalmar",
-                             "img_src": "https://example.com/kalmar.jpg", "thumbnail_src": thumb("castle.png"),
-                             "resolution": "1600 x 1067", "img_format": "jpeg", "engine": "bing images"},
-                            {"title": "Too large", "url": "https://example.com/huge",
-                             "img_src": "https://example.com/huge.jpg", "thumbnail_src": thumb("huge.jpg"),
-                             "engine": "bing images"},
-                            {"title": "A page", "url": "https://example.com/page",
-                             "img_src": "https://example.com/page.jpg", "thumbnail_src": thumb("page.html"),
-                             "engine": "bing images"},
-                        ],
-                        "unresponsive_engines": [],
-                    }));
-                }
-                // more results than one page of Nektar's: 1 to 8, then 7 to 14, then no more
-                if query.contains("q=many") {
-                    let numbers = match query.split("pageno=").nth(1) {
-                        None => 1..=8,
-                        Some("2") => 7..=14,
-                        Some(_) => return axum::Json(json!({"results": [], "unresponsive_engines": []})),
-                    };
-                    let result = |n| json!({"title": format!("Result {n}"), "content": "",
-                                            "url": format!("https://example.com/{n}"), "engine": "brave"});
-                    return axum::Json(json!({
-                        "results": numbers.map(result).collect::<Vec<_>>(),
-                        "answers": ["42"],
-                        "unresponsive_engines": [],
-                    }));
-                }
-                if query.ends_with("engines=yahoo") {
-                    return axum::Json(json!({
-                        "results": [],
-                        "unresponsive_engines": [["yahoo", "too many requests"]],
-                    }));
-                }
-                axum::Json(json!({
-                    "results": [
-                        {"title": "First  <b>result</b>", "url": "https://example.com/a",
-                         "content": "About   a", "engine": "brave", "publishedDate": "2026-11-30T08:00:00"},
-                        {"title": "Again", "url": "https://example.com/a", "content": "", "engine": "bing"},
-                        {"title": "Mail", "url": "mailto:someone@example.com", "content": "", "engine": "bing"},
-                        {"title": "Second", "url": "https://example.org/b", "content": "About b", "engine": "bing"},
-                    ],
-                    "answers": ["42", {"answer": "forty-two"}, "more"],
-                    "unresponsive_engines": [["duckduckgo", "CAPTCHA"]],
-                }))
-            }),
-        );
-    let served = serve(0, app).await.unwrap();
-    (served.url(), served, searches)
-}
-
-/// A stand-in SearXNG whose thumbnails are at `pics.test`, and Nektar asking it: its address
-/// and the searches it was sent.
-async fn searching_pictures() -> (
-    Nektar,
-    Served,
-    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-) {
-    let (searx, task, searches) = fake_searx().await;
-    let address: std::net::SocketAddr = searx.trim_start_matches("http://").parse().unwrap();
-    let nektar = nektar_with(Options {
-        searx: Some(searx),
-        web_resolve: vec![("pics.test".to_owned(), address)],
-        ..Options::default()
-    })
-    .await;
-    (nektar, task, searches)
-}
 
 #[tokio::test]
 async fn an_image_search_keeps_the_thumbnails_with_the_chat_and_the_model_may_look_at_them() {
@@ -2964,118 +2082,6 @@ async fn codex_going_away_stops_flm() {
 
 // ------------------------------------------------------------------ the Models section
 
-const PULL_MODEL: &str = "qwen3.6-oga-hipep:27b";
-const REMOVE_MODEL: &str = "qwen3:0.6b";
-const PAGE: [(&str, &str); 1] = [("X-Nektar-UI", "1")];
-
-/// Makes an app in Settings, offers it these skills, and gives its key as an Authorization
-/// header's value: `Bearer nk_...`.
-async fn bearer(nektar: &Nektar, name: &str, skills: &[&str]) -> String {
-    let made = call(
-        nektar,
-        "POST",
-        "/store/apps",
-        Some(json!({"name": name})),
-        &PAGE,
-    )
-    .await;
-    assert_eq!(made.status, 200, "{}", made.text());
-    let made = made.json();
-    let id = made["app"]["id"].as_str().unwrap().to_owned();
-    for skill in skills {
-        // what's offered already stays: the page sends the whole list
-        let listed = call(nektar, "GET", "/store/apps", None, &PAGE).await.json();
-        let mut apps: Vec<Value> = listed
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|app| app["skills"].as_array().unwrap().contains(&json!(skill)))
-            .map(|app| app["id"].clone())
-            .collect();
-        apps.push(json!(id));
-        let path = format!("/store/skills/{skill}/apps");
-        let offered = call(nektar, "PUT", &path, Some(json!({"apps": apps})), &PAGE).await;
-        assert_eq!(offered.status, 204, "{}", offered.text());
-    }
-    format!("Bearer {}", made["key"].as_str().unwrap())
-}
-
-async fn nektar_with_cli() -> Nektar {
-    nektar_with(Options {
-        flm_cli: true,
-        ..Options::default()
-    })
-    .await
-}
-
-impl Nektar {
-    fn models_dir(&self) -> PathBuf {
-        self.dir.path().join("models")
-    }
-
-    /// Has FLM's removal of the small model wait until the file answered is taken away, which is
-    /// there once it has begun.
-    fn hold_removal(&self) -> PathBuf {
-        let sign = self.dir.path().join("removing");
-        self.edit_catalog(|models| models["qwen3"]["0.6b"]["fake_remove_held"] = json!(sign));
-        sign
-    }
-
-    /// Changes the catalog: `change` gets its "models".
-    fn edit_catalog(&self, change: impl FnOnce(&mut Value)) {
-        let path = self.dir.path().join("model_list.json");
-        let mut data: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        change(&mut data["models"]);
-        fs::write(&path, data.to_string()).unwrap();
-    }
-
-    async fn picker(&self) -> Vec<String> {
-        let models = call(self, "GET", "/v1/models", None, &[]).await.json();
-        models["data"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|m| m["id"].as_str().unwrap().to_owned())
-            .collect()
-    }
-
-    async fn library_model(&self, tag: &str) -> Value {
-        let listing = call(self, "GET", "/flm/models", None, &PAGE).await.json();
-        listing["models"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|m| m["tag"] == tag)
-            .unwrap()
-            .clone()
-    }
-
-    async fn start_pull(&self) -> Value {
-        let reply = call(
-            self,
-            "POST",
-            "/flm/pull",
-            Some(json!({"model": PULL_MODEL})),
-            &PAGE,
-        )
-        .await;
-        assert_eq!(reply.status, 202, "{}", reply.text());
-        reply.json()
-    }
-
-    /// A download's snapshots, until it ends.
-    async fn follow_pull(&self, job: &Value) -> Vec<Value> {
-        let path = format!("/flm/pull?id={}", job["id"].as_str().unwrap());
-        let reply = call(self, "GET", &path, None, &PAGE).await;
-        assert_eq!(reply.status, 200);
-        sse_events(&reply)
-    }
-
-    async fn remove(&self, body: Value) -> Reply {
-        call(self, "POST", "/flm/remove", Some(body), &PAGE).await
-    }
-}
-
 #[tokio::test]
 async fn model_library_joins_ready_on_disk_and_loaded_states() {
     let nektar = nektar_with_cli().await;
@@ -3623,11 +2629,6 @@ async fn model_removal_reports_a_folder_left_behind() {
 
 // ------------------------------------------------------------------ flm serve
 
-/// An address on this machine where nothing answers.
-fn nowhere() -> String {
-    format!("http://127.0.0.1:{}", fake_flm::held_port().unwrap())
-}
-
 /// A nektar that starts flm serve (the stand-in) at `flm_url`, with `config` in its config file.
 async fn nektar_starting_flm(flm_url: String, config: Option<&'static str>) -> Nektar {
     nektar_with(Options {
@@ -3638,32 +2639,6 @@ async fn nektar_starting_flm(flm_url: String, config: Option<&'static str>) -> N
         ..Options::default()
     })
     .await
-}
-
-impl Nektar {
-    async fn serve_status(&self) -> Value {
-        let reply = call(self, "GET", "/flm/serve", None, &PAGE).await;
-        assert_eq!(reply.status, 200, "{}", reply.text());
-        reply.json()
-    }
-
-    /// flm serve's status, once it's in `state`.
-    async fn serve_state(&self, state: &str) -> Value {
-        eventually(format!("flm serve is {state}"), async || {
-            let status = self.serve_status().await;
-            found_if(status["state"] == state, status)
-        })
-        .await
-    }
-
-    fn serve_log(&self) -> String {
-        fs::read_to_string(self.dir.path().join("flm-serve.log")).unwrap_or_default()
-    }
-}
-
-async fn answers(url: &str) -> bool {
-    let address = url.trim_start_matches("http://");
-    TcpStream::connect(address).await.is_ok()
 }
 
 #[tokio::test]
@@ -3838,35 +2813,6 @@ async fn flm_serve_is_the_page_s_to_manage_and_only_where_it_may_be() {
 }
 
 // ------------------------------------------------------------------ llama.cpp
-
-/// A nektar with the stand-in llama.cpp router beside the stand-in FLM.
-async fn nektar_with_llama(options: Options) -> (Nektar, FakeLlama) {
-    let llama = FakeLlama::start(0).await.unwrap();
-    let nektar = nektar_with(Options {
-        llama_url: Some(llama.url()),
-        ..options
-    })
-    .await;
-    (nektar, llama)
-}
-
-fn llama_chat(model: &str) -> Value {
-    json!({"model": model, "messages": [{"role": "user", "content": "hi"}],
-           "enable_thinking": false, "max_completion_tokens": 64, "stream": true,
-           "stream_options": {"include_usage": true}})
-}
-
-fn content_of(reply: &Reply) -> String {
-    sse_events(reply)
-        .iter()
-        .filter_map(|event| {
-            event
-                .pointer("/choices/0/delta/content")?
-                .as_str()
-                .map(str::to_owned)
-        })
-        .collect()
-}
 
 #[tokio::test]
 async fn a_llama_turns_parts_are_counted_by_its_models_tokenizer_when_asked_for() {
@@ -4298,53 +3244,6 @@ async fn the_flm_serve_nektar_started_gives_up_its_model_for_llama_cpp() {
 
 // ---- llama.cpp's registry
 
-/// A GGUF file's start: a header saying its architecture and name, and no tensors.
-fn write_gguf(path: &Path, architecture: &str, name: &str) {
-    let mut bytes = b"GGUF".to_vec();
-    bytes.extend(3u32.to_le_bytes());
-    bytes.extend(0u64.to_le_bytes());
-    bytes.extend(2u64.to_le_bytes());
-    for (key, value) in [
-        ("general.architecture", architecture),
-        ("general.name", name),
-    ] {
-        bytes.extend((key.len() as u64).to_le_bytes());
-        bytes.extend(key.as_bytes());
-        bytes.extend(8u32.to_le_bytes());
-        bytes.extend((value.len() as u64).to_le_bytes());
-        bytes.extend(value.as_bytes());
-    }
-    fs::write(path, bytes).unwrap();
-}
-
-impl Nektar {
-    /// A folder of GGUF files: a model, its projector and an MTP draft.
-    fn gguf_folder(&self) -> PathBuf {
-        let folder = self.dir.path().join("gguf");
-        fs::create_dir_all(&folder).unwrap();
-        write_gguf(
-            &folder.join("gemma-4-26B-A4B-it-Q4_K_M.gguf"),
-            "gemma4",
-            "Gemma 4 26B A4B",
-        );
-        write_gguf(
-            &folder.join("mmproj-gemma-4-BF16.gguf"),
-            "clip",
-            "Gemma 4 projector",
-        );
-        write_gguf(
-            &folder.join("mtp-gemma-4.gguf"),
-            "gemma4-assistant",
-            "Gemma 4 draft",
-        );
-        folder
-    }
-
-    async fn add_llama_model(&self, body: Value) -> Reply {
-        call(self, "POST", "/llama/models/add", Some(body), &PAGE).await
-    }
-}
-
 #[tokio::test]
 async fn files_on_this_computer_are_registered_and_given_to_the_router() {
     let (nektar, _llama) = nektar_with_llama(Options::default()).await;
@@ -4541,31 +3440,6 @@ async fn nektar_starting_llama(settings: &str) -> Nektar {
         ..Options::default()
     })
     .await
-}
-
-impl Nektar {
-    async fn llama_serve_status(&self) -> Value {
-        let reply = call(self, "GET", "/llama/serve", None, &PAGE).await;
-        assert_eq!(reply.status, 200, "{}", reply.text());
-        reply.json()
-    }
-
-    /// llama-server's status, once it's in `state`.
-    async fn llama_serve_state(&self, state: &str) -> Value {
-        eventually(format!("llama-server is {state}"), async || {
-            let status = self.llama_serve_status().await;
-            found_if(status["state"] == state, status)
-        })
-        .await
-    }
-
-    fn llama_log(&self) -> String {
-        fs::read_to_string(self.dir.path().join("llama-server.log")).unwrap_or_default()
-    }
-
-    async fn llama_listing(&self) -> Value {
-        call(self, "GET", "/llama/models", None, &PAGE).await.json()
-    }
 }
 
 #[tokio::test]
@@ -4887,11 +3761,6 @@ async fn a_llama_server_that_fails_or_isn_t_there_says_why() {
     // the rest of nektar works
     let reply = call(&nektar, "GET", "/v1/models", None, &[]).await;
     assert_eq!(reply.status, 200);
-}
-
-/// The config file, as it is.
-fn config_text(nektar: &Nektar) -> String {
-    fs::read_to_string(nektar.dir.path().join("config.toml")).unwrap()
 }
 
 #[tokio::test]
@@ -5299,57 +4168,6 @@ async fn the_servers_nektar_started_stop_when_it_is_killed() {
 }
 
 // ---- llama.cpp's models from Hugging Face
-
-/// A repository on the stand-in Hugging Face, `unsloth/tiny-GGUF`: two quantizations of a
-/// model, a projector, an MTP draft in a folder, and a README. Each GGUF is a header and 64 KiB.
-fn hf_repo(root: &Path) -> PathBuf {
-    let repo = root.join("unsloth/tiny-GGUF");
-    fs::create_dir_all(repo.join("MTP")).unwrap();
-    for (file, architecture, name) in [
-        ("tiny-Q4_K_M.gguf", "llama", "Tiny"),
-        ("tiny-Q8_0.gguf", "llama", "Tiny"),
-        ("mmproj-BF16.gguf", "clip", "Tiny projector"),
-        ("MTP/mtp-tiny.gguf", "llama-assistant", "Tiny draft"),
-    ] {
-        let path = repo.join(file);
-        write_gguf(&path, architecture, name);
-        let mut bytes = fs::read(&path).unwrap();
-        let padding = if file.contains("Q8") { 128 } else { 64 } << 10;
-        bytes.extend(std::iter::repeat_n(7u8, padding));
-        fs::write(&path, bytes).unwrap();
-    }
-    fs::write(repo.join("README.md"), "# Tiny").unwrap();
-    repo
-}
-
-async fn nektar_with_hf(hf: &FakeHf) -> Nektar {
-    nektar_with(Options {
-        hf_url: Some(hf.url()),
-        ..Options::default()
-    })
-    .await
-}
-
-impl Nektar {
-    /// The last Hugging Face download, once it has ended.
-    async fn pull_ended(&self) -> Value {
-        eventually("the download ends", async || {
-            let pull = call(self, "GET", "/llama/pull", None, &PAGE).await.json();
-            let goes_on = ["downloading", "verifying", "cancelling"];
-            let ended = !goes_on.iter().any(|phase| pull["phase"] == *phase);
-            found_if(ended, pull)
-        })
-        .await
-    }
-
-    fn tiny_pull(&self, id: &str) -> Value {
-        json!({
-            "repo": "unsloth/tiny-GGUF", "revision": HF_COMMIT, "id": id,
-            "model": ["tiny-Q4_K_M.gguf"], "projector": "mmproj-BF16.gguf",
-            "draft": "MTP/mtp-tiny.gguf",
-        })
-    }
-}
 
 #[tokio::test]
 async fn a_repository_s_files_are_listed_grouped() {
@@ -6373,20 +5191,6 @@ async fn a_draft_is_kept_for_the_page_only() {
     assert_eq!(call(&nektar, "GET", draft, None, &PAGE).await.status, 404);
 }
 
-/// The stand-in podman (tests/fake-podman), its state in `state`: a script to run in its place.
-fn fake_podman(dir: &Path) -> PathBuf {
-    programs::stand_in_podman(dir, &dir.join("podman"))
-}
-
-/// Waits until the stand-in podman, its state in `dir`, was called with arguments that begin so.
-async fn podman_called(dir: &Path, with: &str) {
-    eventually(format!("podman {with}"), async || {
-        let log = fs::read_to_string(dir.join("podman/log")).unwrap_or_default();
-        found_if(log.lines().any(|call| call.starts_with(with)), log)
-    })
-    .await;
-}
-
 #[tokio::test]
 async fn settings_build_the_sandbox_and_follow_the_build() {
     let without = nektar().await;
@@ -6441,20 +5245,6 @@ async fn settings_build_the_sandbox_and_follow_the_build() {
             .unwrap()
             .starts_with("Python 3.13")
     );
-}
-
-/// A server with the stand-in podman, its image built, and Settings' "Running code" on.
-async fn sandboxed(dir: &Path) -> Nektar {
-    let nektar = nektar_with(Options {
-        podman: Some(fake_podman(dir)),
-        ..Options::default()
-    })
-    .await;
-    fs::write(dir.join("podman/image"), "").unwrap();
-    let on = json!({"advancedTools": true});
-    let saved = call(&nektar, "PUT", "/store/settings", Some(on), &PAGE).await;
-    assert_eq!(saved.status, 204, "{}", saved.text());
-    nektar
 }
 
 #[tokio::test]
@@ -6789,150 +5579,6 @@ async fn a_model_that_can_t_see_pictures_isn_t_offered_view_image() {
     }
 }
 
-/// The stand-in git host (tests/git-server): https on 127.0.0.1, serving the bare repositories
-/// in `repos`. Stopped when dropped.
-struct GitHost {
-    child: std::process::Child,
-    port: u16,
-    repos: PathBuf,
-    /// the certificate the server under test is to trust
-    ca: PathBuf,
-}
-
-impl GitHost {
-    fn start(dir: &Path) -> Self {
-        use std::io::BufRead;
-        let repos = dir.join("git-host");
-        let certificates = dir.join("git-host-certificates");
-        fs::create_dir_all(&repos).unwrap();
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/git-server");
-        let mut child = std::process::Command::new(script)
-            .arg(&repos)
-            .arg(&certificates)
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut line = String::new();
-        std::io::BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut line)
-            .unwrap();
-        let port = line.trim().parse().expect("the git host's port");
-        GitHost {
-            child,
-            port,
-            repos,
-            ca: certificates.join("cert.pem"),
-        }
-    }
-
-    fn url(&self, name: &str) -> String {
-        format!("https://127.0.0.1:{}/{name}.git", self.port)
-    }
-
-    /// The same repository's URL by the name `localhost`, which its certificate has too.
-    fn named_url(&self, name: &str) -> String {
-        format!("https://localhost:{}/{name}.git", self.port)
-    }
-
-    /// A repository with no commits yet.
-    fn empty(&self, name: &str) {
-        let bare = self.repos.join(format!("{name}.git"));
-        let made = std::process::Command::new("git")
-            .args(["init", "--quiet", "--bare"])
-            .arg(&bare)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .status()
-            .unwrap();
-        assert!(made.success());
-    }
-
-    /// Has each answer wait a minute, as a host that stalls.
-    fn stall(&self) {
-        fs::write(self.repos.join("stall"), "").unwrap();
-    }
-
-    /// Puts a commit with `files` (each a path and its bytes) on repository `name`'s main
-    /// branch, made the first time. Answers the commit.
-    fn commit(&self, name: &str, files: &[(&str, &[u8])]) -> String {
-        let work = self.repos.join(format!("{name}.work"));
-        let bare = self.repos.join(format!("{name}.git"));
-        let git = |args: &[&str], dir: &Path| {
-            let out = std::process::Command::new("git")
-                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
-                .args(args)
-                .current_dir(dir)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "git {args:?}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            String::from_utf8_lossy(&out.stdout).trim().to_owned()
-        };
-        if !work.exists() {
-            fs::create_dir_all(&work).unwrap();
-            git(&["init", "--quiet", "--initial-branch=main"], &work);
-        }
-        for (path, bytes) in files {
-            let path = work.join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, bytes).unwrap();
-        }
-        git(&["add", "--all"], &work);
-        git(&["commit", "--quiet", "--message=change"], &work);
-        if !bare.exists() {
-            git(
-                &["clone", "--quiet", "--bare", ".", bare.to_str().unwrap()],
-                &work,
-            );
-        } else {
-            git(&["push", "--quiet", bare.to_str().unwrap(), "main"], &work);
-        }
-        git(&["rev-parse", "HEAD"], &work)
-    }
-
-    /// Puts `files` on a new `branch` of repository `name`, from its main branch.
-    fn branch(&self, name: &str, branch: &str, files: &[(&str, &[u8])]) {
-        let work = self.repos.join(format!("{name}.work"));
-        let bare = self.repos.join(format!("{name}.git"));
-        let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
-                .args(args)
-                .current_dir(&work)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "git {args:?}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        };
-        git(&["checkout", "--quiet", "-b", branch, "main"]);
-        for (path, bytes) in files {
-            let path = work.join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, bytes).unwrap();
-        }
-        git(&["add", "--all"]);
-        git(&["commit", "--quiet", "--message=branch"]);
-        git(&["push", "--quiet", bare.to_str().unwrap(), branch]);
-        git(&["checkout", "--quiet", "main"]);
-    }
-}
-
-impl Drop for GitHost {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
 #[tokio::test]
 async fn a_file_s_address_is_cloned_at_its_commit_or_its_branch_even_with_a_slash() {
     let dir = tempfile::tempdir().unwrap();
@@ -7007,23 +5653,6 @@ async fn a_file_s_address_is_cloned_at_its_commit_or_its_branch_even_with_a_slas
         "{}",
         told[2]
     );
-}
-
-/// A server with the stand-in podman, its image built, Settings' "Running code" on,
-/// and clones trusting the stand-in git host, of at most `clone_mb` (Settings), from GitHub,
-/// GitLab and the user's `own` hosts.
-async fn cloning(dir: &Path, host: &GitHost, clone_mb: u64, own: &[&str]) -> Nektar {
-    let nektar = nektar_with(Options {
-        podman: Some(fake_podman(dir)),
-        git_ca: Some(host.ca.clone()),
-        ..Options::default()
-    })
-    .await;
-    fs::write(dir.join("podman/image"), "").unwrap();
-    let on = json!({"advancedTools": true, "gitHosts": own, "cloneMb": clone_mb});
-    let saved = call(&nektar, "PUT", "/store/settings", Some(on), &PAGE).await;
-    assert_eq!(saved.status, 204, "{}", saved.text());
-    nektar
 }
 
 #[tokio::test]
@@ -7178,181 +5807,6 @@ async fn the_server_clones_a_repository_that_the_conversation_s_later_code_reads
             .any(|t| t.starts_with(&format!("Cloned {repo} at commit {second}"))),
         "{told:?}"
     );
-}
-
-/// A PNG's first bytes, which is all the stand-in web server's map has.
-const MAP_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR a map";
-
-/// A stand-in web server for files, its address: a CSV file, a picture at a link without an
-/// extension that redirects, a file of 2 MB, and a link that redirects to this machine.
-async fn fake_files() -> (std::net::SocketAddr, Served) {
-    use axum::http::header;
-    use axum::response::Redirect;
-    use axum::routing::get;
-    let app = axum::Router::new()
-        .route(
-            "/data/towns.csv",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/csv; charset=utf-8")],
-                    "name,people\nKalmar,41000\n",
-                )
-            }),
-        )
-        // two files of one name, a year apart
-        .route(
-            "/2023/towns.csv",
-            get(|| async { ([(header::CONTENT_TYPE, "text/csv")], "Kalmar,40000\n") }),
-        )
-        .route(
-            "/2024/towns.csv",
-            get(|| async { ([(header::CONTENT_TYPE, "text/csv")], "Kalmar,41000\n") }),
-        )
-        // a name longer, in bytes, than a file system takes
-        .route(
-            "/long",
-            get(|| async {
-                let name: String = "中".repeat(100);
-                let encoded: String = format!("{name}.csv")
-                    .bytes()
-                    .map(|b| format!("%{b:02X}"))
-                    .collect();
-                (
-                    [
-                        (header::CONTENT_TYPE, "text/csv".to_owned()),
-                        (
-                            header::CONTENT_DISPOSITION,
-                            format!("attachment; filename*=UTF-8''{encoded}"),
-                        ),
-                    ],
-                    "long,name\n",
-                )
-            }),
-        )
-        // like Overpass: no file for anything that claims to be a browser
-        .route(
-            "/picky",
-            get(|headers: header::HeaderMap| async move {
-                let agent = headers
-                    .get(header::USER_AGENT)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or_default()
-                    .to_owned();
-                if agent.starts_with("Mozilla/") {
-                    return (axum::http::StatusCode::NOT_ACCEPTABLE, String::new());
-                }
-                (axum::http::StatusCode::OK, format!("agent\n{agent}\n"))
-            }),
-        )
-        // a page that links to its data, and the data
-        .route(
-            "/stats/kalmar",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-                    r#"<html><head><title>Kalmar in numbers</title></head><body>
-                    <nav><a href="/">Home</a></nav>
-                    <main><h1>Kalmar</h1><p>About 41,000 people live in Kalmar, as the
-                    <a href="../data/towns.csv">table of towns</a> shows; all of it is in
-                    <a href="/stats/all.zip">one archive</a>. See also
-                    <a href="/stats/about.html">how it was counted</a>.</p></main>
-                    </body></html>"#,
-                )
-            }),
-        )
-        .route(
-            "/stats/all.zip",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "application/zip")],
-                    b"PK\x03\x04\x14\0\0\0\x08\0rest of the archive".to_vec(),
-                )
-            }),
-        )
-        .route(
-            "/stats/towns.json",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "application/json")],
-                    r#"{"Kalmar": 41000, "Växjö": 97000}"#,
-                )
-            }),
-        )
-        .route(
-            "/stats/report.pdf",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "application/pdf")],
-                    b"%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\n".to_vec(),
-                )
-            }),
-        )
-        // a table longer than the 8 kB its type is told by, its columns apart by tabs
-        .route(
-            "/stats/long.tsv",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/tab-separated-values")],
-                    long_table(),
-                )
-            }),
-        )
-        // a page nested deeper than any page is
-        .route(
-            "/stats/deep",
-            get(|| async {
-                let depth = 100_000;
-                (
-                    [(header::CONTENT_TYPE, "text/html")],
-                    format!(
-                        "<html><body>{}deep{}</body></html>",
-                        "<div>".repeat(depth),
-                        "</div>".repeat(depth)
-                    ),
-                )
-            }),
-        )
-        // the page about Kalmar, moved: its links are relative to where it is now
-        .route(
-            "/a/b/c/kalmar",
-            get(|| async { Redirect::to("/stats/kalmar") }),
-        )
-        .route(
-            "/stats/gone",
-            get(|| async { (axum::http::StatusCode::NOT_FOUND, "Not here") }),
-        )
-        .route("/export", get(|| async { Redirect::to("/tiles/export") }))
-        .route(
-            "/tiles/export",
-            get(|| async { ([(header::CONTENT_TYPE, "image/png")], MAP_PNG) }),
-        )
-        .route(
-            "/big",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "application/octet-stream")],
-                    vec![7u8; 2 << 20],
-                )
-            }),
-        )
-        .route(
-            "/away",
-            get(|| async { Redirect::to("http://127.0.0.1:9/secret") }),
-        )
-        // no length said: a stream that never ends
-        .route(
-            "/endless",
-            get(|| async {
-                let piece = bytes::Bytes::from(vec![7u8; 64 << 10]);
-                let pieces =
-                    futures_util::StreamExt::map(futures_util::stream::repeat(piece), |piece| {
-                        Ok::<_, std::io::Error>(piece)
-                    });
-                axum::body::Body::from_stream(pieces)
-            }),
-        );
-    let served = serve(0, app).await.unwrap();
-    (served.addr, served)
 }
 
 #[tokio::test]
@@ -7773,57 +6227,6 @@ async fn files_one_run_writes_take_names_no_other_file_of_the_reply_has() {
     );
 }
 
-/// A table of 1,200 lines, more than 8 kB: each line's number, two tabs, and the number again.
-fn long_table() -> String {
-    (1..=1200).map(|n| format!("line {n}\t\t{n}\n")).collect()
-}
-
-/// Nektar with web search and running code, its pages and files fetched from `fake_files`.
-async fn fetching(dir: &Path) -> (Nektar, u16, Served) {
-    let (address, files) = fake_files().await;
-    let nektar = nektar_with(Options {
-        podman: Some(fake_podman(dir)),
-        web_resolve: vec![("files.test".to_owned(), address)],
-        ..Options::default()
-    })
-    .await;
-    fs::write(dir.join("podman/image"), "").unwrap();
-    let settings = json!({"advancedTools": true, "webRounds": FETCHING_ROUNDS});
-    let saved = call(&nektar, "PUT", "/store/settings", Some(settings), &PAGE).await;
-    assert_eq!(saved.status, 204, "{}", saved.text());
-    (nektar, address.port(), files)
-}
-
-/// The rounds of searches and pages an answer has in the tests with [`fetching`]'s Nektar.
-const FETCHING_ROUNDS: u64 = 3;
-
-/// Asks a question with web search on, and answers the reply when it's done.
-async fn asked_with_web(nektar: &Nektar, id: &str, parent: Option<&str>, reply: &str) -> Value {
-    let settings = json!({"model": "qwen3:0.6b", "web": true});
-    let start = turn_request("chat", question(id, parent, "Find it."), reply, settings);
-    let started = call(nektar, "POST", "/turns", Some(start), &PAGE).await;
-    assert_eq!(started.status, 200, "{}", started.text());
-    finished_reply(nektar, "chat", reply).await
-}
-
-/// What `request` has the model saying and calling: each of its messages, with its calls' names
-/// and arguments.
-fn said_and_called(request: &Value) -> Vec<(String, Vec<(String, String)>)> {
-    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
-    request["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|m| m["role"] == "assistant")
-        .map(|m| {
-            let calls = m["tool_calls"].as_array().into_iter().flatten();
-            let calls = calls.map(|call| &call["function"]);
-            let calls = calls.map(|f| (text(&f["name"]), text(&f["arguments"])));
-            (text(&m["content"]), calls.collect())
-        })
-        .collect()
-}
-
 #[tokio::test]
 async fn the_next_turn_reads_a_reply_in_the_rounds_it_was_written_in() {
     let nektar = nektar().await;
@@ -7843,125 +6246,6 @@ async fn the_next_turn_reads_a_reply_in_the_rounds_it_was_written_in() {
     // the same again, and then its answer
     written.push(("Hello there!".to_owned(), Vec::new()));
     assert_eq!(said_and_called(&last_with_tools(&nektar)), written);
-}
-
-/// A stand-in for the services the map tool asks, at `places.test`: Nominatim (which fails for
-/// Öland), Photon, and Wikipedia in English and Swedish, with a picture. It keeps the
-/// User-Agent and query of each request to the geocoders.
-async fn fake_places() -> (
-    std::net::SocketAddr,
-    std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
-    Served,
-) {
-    use axum::extract::{Path as UrlPath, Query};
-    use axum::http::{HeaderMap, StatusCode, header};
-    use axum::response::IntoResponse;
-    use axum::routing::get;
-    use std::collections::HashMap;
-    use std::sync::{Arc, Mutex};
-
-    let asked: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
-    let agent = |headers: &HeaderMap| {
-        headers
-            .get(header::USER_AGENT)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default()
-            .to_owned()
-    };
-    let nominatim = {
-        let asked = asked.clone();
-        move |headers: HeaderMap, Query(q): Query<HashMap<String, String>>| async move {
-            let query = q.get("q").cloned().unwrap_or_default();
-            asked.lock().unwrap().push((agent(&headers), query.clone()));
-            let found = match query.as_str() {
-                "Kalmar" => json!([{
-                    "osm_type": "relation", "osm_id": 935_485, "lat": "56.6634", "lon": "16.3567",
-                    "type": "administrative", "addresstype": "city", "name": "Kalmar",
-                    "address": {"county": "Kalmar County", "country": "Sweden"},
-                    "extratags": {"wikipedia": "sv:Kalmar"},
-                    "boundingbox": ["56.62", "56.71", "16.25", "16.42"],
-                }]),
-                "Kalmar slott" => json!([{
-                    "osm_type": "way", "osm_id": 2_486_771, "lat": "56.6589", "lon": "16.3540",
-                    "type": "castle", "addresstype": "historic", "name": "Kalmar slott",
-                    "address": {"county": "Kalmar County", "country": "Sweden"},
-                    "extratags": {"wikipedia": "sv:Kalmar slott"},
-                }]),
-                "Öland" => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-                _ => json!([]),
-            };
-            axum::Json(found).into_response()
-        }
-    };
-    let photon = {
-        let asked = asked.clone();
-        move |headers: HeaderMap, Query(q): Query<HashMap<String, String>>| async move {
-            let query = q.get("q").cloned().unwrap_or_default();
-            asked
-                .lock()
-                .unwrap()
-                .push((agent(&headers), format!("photon {query}")));
-            let features = if query == "Öland" {
-                json!([{
-                    "geometry": {"type": "Point", "coordinates": [16.65, 56.75]},
-                    "properties": {"osm_type": "R", "osm_id": 1_430_587, "osm_value": "island",
-                                   "name": "Öland", "state": "Kalmar County", "country": "Sweden"},
-                }])
-            } else {
-                json!([])
-            };
-            axum::Json(json!({"type": "FeatureCollection", "features": features}))
-        }
-    };
-    let langlinks = |UrlPath(lang): UrlPath<String>, Query(q): Query<HashMap<String, String>>| async move {
-        let title = q.get("titles").cloned().unwrap_or_default();
-        let links = if lang == "sv"
-            && title == "Kalmar"
-            && q.get("lllang").map(String::as_str) == Some("en")
-        {
-            json!([{"lang": "en", "title": "Kalmar"}])
-        } else {
-            json!([])
-        };
-        axum::Json(json!({"query": {"pages": [{"title": title, "langlinks": links}]}}))
-    };
-    let summary = |headers: HeaderMap, UrlPath((lang, title)): UrlPath<(String, String)>| async move {
-        let host = headers
-            .get(header::HOST)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default()
-            .to_owned();
-        match (lang.as_str(), title.as_str()) {
-            ("en", "Kalmar") => axum::Json(json!({
-                "type": "standard", "title": "Kalmar",
-                "extract": "Kalmar is a city in the southeast of Sweden. It has a castle.",
-                "content_urls": {"desktop": {"page": "https://en.wikipedia.org/wiki/Kalmar"}},
-                "thumbnail": {"source": format!("http://{host}/thumb/kalmar.png")},
-            }))
-            .into_response(),
-            ("sv", "Kalmar_slott") => axum::Json(json!({
-                "type": "standard", "title": "Kalmar slott",
-                "extract": "Kalmar slott är ett slott i Kalmar.",
-                "content_urls": {"desktop": {"page": "https://sv.wikipedia.org/wiki/Kalmar_slott"}},
-            }))
-            .into_response(),
-            _ => StatusCode::NOT_FOUND.into_response(),
-        }
-    };
-    let app = axum::Router::new()
-        .route("/nominatim/search", get(nominatim))
-        .route("/photon/api", get(photon))
-        .route("/wiki/{lang}/w/api.php", get(langlinks))
-        .route(
-            "/wiki/{lang}/api/rest_v1/page/summary/{title}",
-            get(summary),
-        )
-        .route(
-            "/thumb/kalmar.png",
-            get(|| async { ([(header::CONTENT_TYPE, "image/png")], MAP_PNG) }),
-        );
-    let served = serve(0, app).await.unwrap();
-    (served.addr, asked, served)
 }
 
 #[tokio::test]
@@ -8400,22 +6684,6 @@ async fn a_call_cut_off_or_written_wrong_isn_t_run_and_the_model_is_told_why() {
     assert!(!sent.contains("Not run"), "{sent}");
 }
 
-/// The requests of the turn's rounds: those that end with the question or a tool's result.
-fn round_requests(nektar: &Nektar) -> Vec<Value> {
-    let mut requests = nektar.flm.requests();
-    requests.retain(|request| {
-        let last = request["messages"].as_array().and_then(|m| m.last());
-        request.get("tools").is_some()
-            && last.is_some_and(|m| m["role"] == "tool" || m["content"] == "Find it.")
-    });
-    requests
-}
-
-/// What the last tool result says in the last round.
-const LAST_CALL: &str = "That was the last tool call of this answer: answer now. If the results \
-                         don't hold all of it, don't guess the rest: say what you found and what \
-                         is left to do, and that the user can ask you to go on.";
-
 #[tokio::test]
 async fn in_its_last_round_an_answer_is_asked_for_and_told_to_call_nothing() {
     let nektar = nektar().await;
@@ -8812,23 +7080,6 @@ async fn an_answer_downloads_no_more_than_settings_allow() {
     );
 }
 
-/// What the model was told of the earlier tool calls, in the request that asked `question`.
-fn sent_tool_answers(nektar: &Nektar, question: &str) -> Vec<String> {
-    let sent = nektar
-        .flm
-        .requests()
-        .into_iter()
-        .rfind(|r| r["messages"].as_array().unwrap().last().unwrap()["content"] == question)
-        .expect("the question asked");
-    sent["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|m| m["role"] == "tool")
-        .map(|m| m["content"].as_str().unwrap().to_owned())
-        .collect()
-}
-
 /// A size as the model is told it (`size_text` in turns/request.rs).
 fn size_of(bytes: u64) -> String {
     match bytes {
@@ -9053,80 +7304,6 @@ async fn a_clone_the_user_stops_is_saved_stopped_and_leaves_nothing() {
     eventually("the clone's folder is gone", async || !staging.exists()).await;
 }
 
-/// The stand-in registry (tests/registry), on 127.0.0.1: npm's, JSR's and PyPI's packages for
-/// the tests' installs. Stopped when dropped.
-struct Registry {
-    child: std::process::Child,
-    port: u16,
-    /// its certificates: its CA's is `ca.pem`, which the package managers are given to trust
-    certificates: tempfile::TempDir,
-}
-
-impl Registry {
-    fn start() -> Self {
-        Self::with_elsewhere("127.0.0.1:9")
-    }
-
-    /// One whose nektar-elsewhere packages have their files on `elsewhere`, a host and port that
-    /// isn't a registry's.
-    fn with_elsewhere(elsewhere: &str) -> Self {
-        use std::io::BufRead;
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/registry");
-        let certificates = tempfile::tempdir().unwrap();
-        let mut child = std::process::Command::new(script)
-            .arg(certificates.path())
-            .env("NEKTAR_ELSEWHERE", elsewhere)
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut line = String::new();
-        std::io::BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut line)
-            .unwrap();
-        let port = line.trim().parse().expect("the registry's port");
-        Registry {
-            child,
-            port,
-            certificates,
-        }
-    }
-
-    fn ca(&self) -> PathBuf {
-        self.certificates.path().join("ca.pem")
-    }
-
-    fn registries(&self) -> nektar_server::Registries {
-        let base = format!("https://127.0.0.1:{}", self.port);
-        nektar_server::Registries {
-            npm: format!("{base}/npm/"),
-            jsr: format!("{base}/jsr/"),
-            jsr_npm: format!("{base}/jsr-npm/"),
-            pypi: format!("{base}/pypi/simple"),
-        }
-    }
-}
-
-impl Drop for Registry {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-/// Fails the test unless this machine has `command`, which the stand-in podman installs with:
-/// one that passed without it would have tested nothing.
-fn need(command: &str) {
-    let found = std::process::Command::new("sh")
-        .args(["-c", &format!("command -v {command}")])
-        .stdout(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    assert!(
-        found,
-        "this test needs {command} on PATH: the stand-in podman installs with it"
-    );
-}
-
 /// The folders a podman run in the `log` line `run` mounts: each its source and where.
 fn mounts_of(run: &str) -> Vec<(&str, &str)> {
     let words: Vec<&str> = run.split(' ').collect();
@@ -9138,43 +7315,6 @@ fn mounts_of(run: &str) -> Vec<(&str, &str)> {
             Some((parts.next()?, parts.next()?))
         })
         .collect()
-}
-
-/// A server with the stand-in podman, its image built, Settings' "Running code" on,
-/// and packages installed from the stand-in `registry`, at most `packages_mb` a set (Settings).
-async fn installing(dir: &Path, registry: &Registry, packages_mb: u64) -> Nektar {
-    let nektar = nektar_with(Options {
-        podman: Some(fake_podman(dir)),
-        registries: Some(registry.registries()),
-        registry_ca: Some(registry.ca()),
-        ..Options::default()
-    })
-    .await;
-    fs::write(dir.join("podman/image"), "").unwrap();
-    let on = json!({"advancedTools": true, "packagesMb": packages_mb});
-    let saved = call(&nektar, "PUT", "/store/settings", Some(on), &PAGE).await;
-    assert_eq!(saved.status, 204, "{}", saved.text());
-    nektar
-}
-
-/// Asks `question` in `conversation` as reply `id`, after `parent`, and answers the reply once
-/// it is done.
-async fn ask(
-    nektar: &Nektar,
-    conversation: &str,
-    parent: Option<&str>,
-    question_text: &str,
-    id: &str,
-) -> Value {
-    let start = turn_request(
-        conversation,
-        question(&format!("q{id}"), parent, question_text),
-        id,
-        json!({"model": "qwen3:0.6b"}),
-    );
-    let started = call(nektar, "POST", "/turns", Some(start), &PAGE).await;
-    assert_eq!(started.status, 200, "{}", started.text());
-    finished_reply(nektar, conversation, id).await
 }
 
 #[tokio::test]
@@ -9740,9 +7880,6 @@ async fn an_original_of_any_type_is_kept_and_served_only_for_saving() {
     );
 }
 
-/// What a browser says of a link on the page that it follows, in place of the page's header.
-const LINK: [(&str, &str); 1] = [("Sec-Fetch-Site", "same-origin")];
-
 #[tokio::test]
 async fn a_stored_file_downloads_from_a_link_under_its_name() {
     let nektar = nektar().await;
@@ -10120,22 +8257,6 @@ async fn a_stored_picture_reaches_a_llama_cpp_model_as_data() {
 
 // ------------------------------------------------------------------ the remote API
 
-/// nektar with the stand-in OpenAI-compatible API beside the stand-in FLM, and its key.
-async fn nektar_with_remote() -> (Nektar, FakeOpenAi) {
-    let api = FakeOpenAi::start(0).await.unwrap();
-    let nektar = nektar_with(Options {
-        remote_url: Some(api.url()),
-        remote_key: Some(OPENAI_KEY.to_owned()),
-        ..Options::default()
-    })
-    .await;
-    (nektar, api)
-}
-
-fn remote_chat(model: &str) -> Value {
-    with(chat_body("hi"), json!({"model": model}))
-}
-
 #[tokio::test]
 async fn the_remote_api_s_models_are_listed_beside_flm_s() {
     let (nektar, _api) = nektar_with_remote().await;
@@ -10405,18 +8526,6 @@ async fn the_remote_settings_are_only_for_the_page() {
 
 // ------------------------------------------------------------------ RunPod
 
-/// What the page sends with a change.
-const CHANGE: [(&str, &str); 2] = [("X-Nektar-UI", "1"), ("Content-Type", "application/json")];
-
-async fn nektar_with_runpod() -> (Nektar, FakeRunPod) {
-    let runpod = FakeRunPod::start(0).await.unwrap();
-    let options = Options {
-        runpod_url: Some(runpod.url()),
-        ..Options::default()
-    };
-    (nektar_with(options).await, runpod)
-}
-
 #[tokio::test]
 async fn runpod_is_set_up_from_the_page_and_its_key_kept_apart() {
     use std::os::unix::fs::PermissionsExt;
@@ -10544,108 +8653,6 @@ async fn runpod_settings_that_make_no_sense_are_refused_and_nothing_is_saved() {
     assert!(!nektar.dir.path().join("config.toml").exists());
     assert!(!nektar.dir.path().join("runpod-api-key").exists());
 }
-
-/// The GPUs of an approval, as the page sends them, at the stand-in's prices.
-fn approval() -> Value {
-    json!({"cap_usd": 20, "gpus": [
-        {"id": "NVIDIA RTX PRO 6000 Blackwell Server Edition", "price": 2.69},
-        {"id": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition", "price": 2.79},
-    ]})
-}
-
-/// Nektar with RunPod set up, ready to rent.
-async fn nektar_to_rent() -> (Nektar, FakeRunPod) {
-    let (nektar, runpod) = nektar_with_runpod().await;
-    let settings = json!({"template": RUNPOD_TEMPLATE, "key": RUNPOD_KEY});
-    let saved = call(&nektar, "POST", "/runpod/settings", Some(settings), &CHANGE).await;
-    assert_eq!(saved.status, 200);
-    (nektar, runpod)
-}
-
-/// Has a pod given this many trainings at once.
-async fn give_at_once(nektar: &Nektar, trainings: u32) {
-    let settings = json!({"template": RUNPOD_TEMPLATE, "at_once": trainings});
-    let saved = call(nektar, "POST", "/runpod/settings", Some(settings), &CHANGE).await;
-    assert_eq!(saved.status, 200, "{}", saved.text());
-}
-
-async fn rent(nektar: &Nektar, approval: Value) -> Value {
-    let reply = call(nektar, "POST", "/runpod/pods", Some(approval), &CHANGE).await;
-    assert_eq!(reply.status, 200, "{}", reply.text());
-    reply.json()
-}
-
-async fn end_rental(nektar: &Nektar, rental: &Value) {
-    let path = format!("/runpod/pods/{}/end", rental["id"].as_str().unwrap());
-    let reply = call(nektar, "POST", &path, Some(json!({})), &CHANGE).await;
-    assert_eq!(reply.status, 200, "{}", reply.text());
-}
-
-/// The rental, once `done` says so of it.
-async fn rental_when(nektar: &Nektar, what: &str, done: impl Fn(&Value) -> bool) -> Value {
-    eventually(format!("the rental is {what}"), async || {
-        let rental = call(nektar, "GET", "/runpod/pods", None, &PAGE).await;
-        let rental = rental.json();
-        found_if(done(&rental), rental)
-    })
-    .await
-}
-
-async fn when_ready(nektar: &Nektar) -> Value {
-    rental_when(nektar, "ready", |r| state_of(r) == "ready").await
-}
-
-async fn when_over(nektar: &Nektar) -> Value {
-    rental_when(nektar, "over", |r| r["open"] == false).await
-}
-
-/// The state of the rental's latest pod.
-fn state_of(rental: &Value) -> &str {
-    let pods = rental["pods"].as_array().map_or(&[][..], Vec::as_slice);
-    pods.last()
-        .and_then(|pod| pod["state"].as_str())
-        .unwrap_or_default()
-}
-
-/// When RunPod stops the pod by itself, once that is another time than `first`.
-async fn lease_moved(runpod: &FakeRunPod, first: &str) -> String {
-    eventually("the pod's lease is moved", async || {
-        let stop_at = runpod.pods()[0].stop_at.clone();
-        found_if(stop_at != first, stop_at)
-    })
-    .await
-}
-
-/// Lets the watcher look a few times at the pod there is. A look asks RunPod for the pod, and at
-/// most three times more, so that at least two have been made whole since this was called.
-async fn a_few_looks(runpod: &FakeRunPod) {
-    let asked = || {
-        let requests = runpod.requests();
-        let of_pods = requests.iter().filter(|r| r.contains(" /v2/pods"));
-        of_pods.count()
-    };
-    let enough = asked() + 12;
-    eventually("the watcher looks a few times", async || {
-        found_if(asked() >= enough, format!("{} of {enough}", asked()))
-    })
-    .await;
-}
-
-/// Passes `time`, and lets a look under way end: one that began before it, and finds the pod as it
-/// is made to be after, would keep that with the time before.
-async fn pass_time_there(nektar: &Nektar, runpod: &FakeRunPod, time: Duration) {
-    nektar.server.pass_time(time);
-    a_few_looks(runpod).await;
-}
-
-/// Checks that RunPod is asked nothing where nothing is rented, which gives no sign.
-async fn left_alone(runpod: &FakeRunPod) {
-    let had = runpod.requests();
-    let asked = async || runpod.requests() != had;
-    never_within("RunPod is asked", Duration::from_millis(200), asked).await;
-}
-
-const MINUTE: Duration = Duration::from_mins(1);
 
 #[tokio::test]
 async fn a_pod_is_rented_when_approved_and_ends_when_told() {
@@ -10951,84 +8958,6 @@ async fn the_key_that_can_end_a_pod_is_kept_while_there_is_one() {
     assert_eq!(change(Value::Null).await, 200);
 }
 
-/// A zip as the user's skill makes it, of a training named `name`, with `files` besides.
-fn training_zip(name: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
-    const JPEG: &[u8] = b"\xFF\xD8\xFF\xE0 a picture";
-    let mut config = include_str!("ostris_config.yml")
-        .replace("<run_name>", name)
-        .replace("<trigger>", "mira");
-    for n in 1..=4 {
-        config = config.replace(&format!("<prompt_{n}>"), "a portrait of mira");
-    }
-    let mut all: Vec<(&str, &[u8])> = vec![
-        ("ostris_config.yml", config.as_bytes()),
-        ("excluded/blurred.jpg", JPEG),
-        ("images/mira-01.jpg", JPEG),
-        ("images/mira-01.txt", b"mira at sea"),
-        ("images/mira-02.jpg", JPEG),
-        ("images/mira-02.txt", b"mira in a red coat"),
-    ];
-    all.extend(files);
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("set.zip");
-    let mut listed = Vec::new();
-    for (name, bytes) in all {
-        let file = dir.path().join(name);
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(file, bytes).unwrap();
-        listed.push(name.to_owned());
-    }
-    // as Python makes it, which is what the skill's code does: deflated
-    let script = "import sys, zipfile\n\
-                  with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:\n    \
-                  for name in sys.argv[2:]: z.write(name)";
-    let made = std::process::Command::new("python3")
-        .args(["-I", "-c", script])
-        .arg(&path)
-        .args(&listed)
-        .current_dir(dir.path())
-        .status()
-        .unwrap();
-    assert!(made.success());
-    fs::read(path).unwrap()
-}
-
-async fn ask_to_train(nektar: &Nektar, asked: Value) -> Reply {
-    call(nektar, "POST", "/trainings", Some(asked), &CHANGE).await
-}
-
-/// Puts a training of each name in the queue.
-async fn train(nektar: &Nektar, names: &[&str]) {
-    let mut asked = Vec::new();
-    for name in names {
-        let zip = upload_file(nektar, "application/zip", &training_zip(name, &[])).await;
-        asked.push(json!({"file": zip}));
-    }
-    let asked = json!({"trainings": asked, "overrides": {"train.steps": 1000}});
-    let reply = ask_to_train(nektar, asked).await;
-    assert_eq!(reply.status, 200, "{}", reply.text());
-}
-
-/// The training `name`, once `done` says so of it.
-async fn training_when(
-    nektar: &Nektar,
-    name: &str,
-    what: &str,
-    done: impl Fn(&Value) -> bool,
-) -> Value {
-    eventually(format!("{name} is {what}"), async || {
-        let all = call(nektar, "GET", "/trainings", None, &PAGE).await.json();
-        let all = all.as_array().unwrap();
-        let training = all.iter().find(|t| t["name"] == name).unwrap().clone();
-        found_if(done(&training), training)
-    })
-    .await
-}
-
-async fn training_is(nektar: &Nektar, name: &str, state: &str) -> Value {
-    training_when(nektar, name, state, |t| t["state"] == state).await
-}
-
 async fn stop_training(nektar: &Nektar, training: &Value) {
     let path = format!("/trainings/{}/stop", training["id"].as_str().unwrap());
     let reply = call(nektar, "POST", &path, Some(json!({})), &CHANGE).await;
@@ -11291,22 +9220,6 @@ async fn a_pod_that_trains_is_kept_until_nothing_comes_of_it() {
 
 // ------------------------------------------------------------------ what the trainings made
 
-/// The training, once all it made is here.
-async fn all_here(nektar: &Nektar, name: &str) -> Value {
-    training_when(nektar, name, "all here", |t| {
-        t["ended"].is_i64() && t["coming"] == false
-    })
-    .await
-}
-
-/// The files of a training that are here.
-async fn files_of(nektar: &Nektar, training: &Value) -> Vec<Value> {
-    let path = format!("/trainings/{}/files", training["id"].as_str().unwrap());
-    let reply = call(nektar, "GET", &path, None, &PAGE).await;
-    assert_eq!(reply.status, 200, "{}", reply.text());
-    reply.json()["files"].as_array().unwrap().clone()
-}
-
 /// The steps of the checkpoints among `files`.
 fn lora_steps(files: &[Value]) -> Vec<u64> {
     let loras = files.iter().filter(|file| file["kind"] == "lora");
@@ -11317,17 +9230,6 @@ fn file_path(training: &Value, file: &Value) -> String {
     let (id, name) = (&training["id"], &file["name"]);
     let (id, name) = (id.as_str().unwrap(), name.as_str().unwrap());
     format!("/trainings/{id}/files/{}/{name}", file["run"])
-}
-
-/// A pod that trains mira, at `step`.
-async fn training_at(nektar: &Nektar, runpod: &FakeRunPod, step: u64) {
-    runpod.downloaded(26_300_000_000, true);
-    train(nektar, &["mira"]).await;
-    rent(nektar, approval()).await;
-    when_ready(nektar).await;
-    training_is(nektar, "mira", "training").await;
-    runpod.set_job("mira", |job| job.step = step);
-    training_when(nektar, "mira", "further", |t| t["step"] == step).await;
 }
 
 #[tokio::test]
@@ -11541,55 +9443,6 @@ async fn files_that_can_t_be_had_are_the_user_s_to_give_up() {
 }
 
 // ------------------------------------------------------------------ LoRAs trained from a chat
-
-/// Nektar with RunPod set up and the sandbox, so that a chat's model may ask to train.
-async fn nektar_that_trains(dir: &Path) -> (Nektar, FakeRunPod) {
-    let runpod = FakeRunPod::start(0).await.unwrap();
-    let nektar = nektar_with(Options {
-        podman: Some(fake_podman(dir)),
-        runpod_url: Some(runpod.url()),
-        ..Options::default()
-    })
-    .await;
-    fs::write(dir.join("podman/image"), "").unwrap();
-    let on = json!({"advancedTools": true});
-    let saved = call(&nektar, "PUT", "/store/settings", Some(on), &PAGE).await;
-    assert_eq!(saved.status, 204, "{}", saved.text());
-    let settings = json!({"template": RUNPOD_TEMPLATE, "key": RUNPOD_KEY});
-    let saved = call(&nektar, "POST", "/runpod/settings", Some(settings), &CHANGE).await;
-    assert_eq!(saved.status, 200);
-    runpod.downloaded(26_300_000_000, true);
-    (nektar, runpod)
-}
-
-/// A turn in which the model asks to train LoRAs of these names, from zips the user attached.
-/// Answers its step.
-async fn chat_asks_to_train(nektar: &Nektar, chat: &str, names: &[&str], steps: u32) -> Value {
-    let (mut files, mut jobs) = (Vec::new(), Vec::new());
-    for name in names {
-        let hash = upload_file(nektar, "application/zip", &training_zip(name, &[])).await;
-        let file = format!("{name}.zip");
-        jobs.push(json!({"dataset": format!("/work/in/{file}")}));
-        files.push(json!({"name": file, "hash": hash, "mime": "application/zip", "size": 9}));
-    }
-    nektar.flm.call_tool(
-        "train_loras",
-        json!({"jobs": jobs, "overrides": {"train.steps": steps}}),
-    );
-    let mut asked = question(&format!("{chat}-q"), None, "Train these, please");
-    asked["files"] = json!(files);
-    let reply = format!("{chat}-r");
-    let start = turn_request(chat, asked, &reply, json!({"model": "qwen3:0.6b"}));
-    whole_turn(nektar, start).await;
-    let reply = finished_reply(nektar, chat, &reply).await;
-    assert_eq!(reply["finish"], "stop", "{reply}");
-    reply["steps"][0].clone()
-}
-
-async fn approve_ask(nektar: &Nektar, step: &Value, approving: Value) -> Reply {
-    let path = format!("/trainings/asks/{}/approve", step["ask"].as_str().unwrap());
-    call(nektar, "POST", &path, Some(approving), &CHANGE).await
-}
 
 async fn trained_notes(nektar: &Nektar, after: &Value) -> Value {
     let path = format!("/trainings/notes?after={after}");
@@ -11917,112 +9770,6 @@ async fn a_chat_may_train_only_with_runpod_set_up_and_switched_on() {
 
 // ------------------------------------------------------------------ turns run by the server
 
-/// A turn's start, as the page sends it: a question in conversation `conversation`, its reply's
-/// id, and the settings.
-fn turn_request(conversation: &str, question: Value, reply: &str, settings: Value) -> Value {
-    json!({
-        "conversation": {"id": conversation, "title": "Turns", "created": 1, "updated": 1, "promptId": null},
-        "kind": "send",
-        "question": question,
-        "reply": reply,
-        "settings": settings,
-    })
-}
-
-fn question(id: &str, parent: Option<&str>, content: &str) -> Value {
-    json!({"id": id, "parent": parent, "created": 5, "role": "user", "content": content})
-}
-
-/// A turn's events, each with its number.
-fn turn_events(reply: &Reply) -> Vec<(u64, Value)> {
-    reply
-        .text()
-        .split("\n\n")
-        .filter_map(|frame| {
-            let mut id = None;
-            let mut data = None;
-            for line in frame.lines() {
-                if let Some(n) = line.strip_prefix("id: ") {
-                    id = n.parse().ok();
-                } else if let Some(d) = line.strip_prefix("data: ") {
-                    data = serde_json::from_str(d).ok();
-                }
-            }
-            Some((id?, data?))
-        })
-        .collect()
-}
-
-/// A saved message of a conversation.
-async fn saved_message(nektar: &Nektar, conversation: &str, id: &str) -> Value {
-    let detail = call(
-        nektar,
-        "GET",
-        &format!("/store/conversations/{conversation}"),
-        None,
-        &PAGE,
-    )
-    .await
-    .json();
-    detail["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|m| m["id"] == id)
-        .cloned()
-        .unwrap_or(Value::Null)
-}
-
-/// Waits until no turn that `is` so runs.
-async fn once_no_turn(nektar: &Nektar, is: impl Fn(&Value) -> bool) {
-    eventually("such a turn is over", async || {
-        let running = call(nektar, "GET", "/turns", None, &PAGE).await.json();
-        found_if(!running.as_array().unwrap().iter().any(&is), running)
-    })
-    .await;
-}
-
-/// The reply once it is no longer being written, and its turn makes room for the next: that is a
-/// moment after the reply is saved.
-async fn finished_reply(nektar: &Nektar, conversation: &str, id: &str) -> Value {
-    let ended = |reply: &Value| reply["finish"] != "running" && !reply.is_null();
-    let reply = once_saved(nektar, conversation, id, ended).await;
-    once_no_turn(nektar, |turn| turn["reply"] == id).await;
-    reply
-}
-
-/// Reply `id` of the conversation, as saved, once it is as `is` has it.
-async fn once_saved(
-    nektar: &Nektar,
-    conversation: &str,
-    id: &str,
-    is: impl Fn(&Value) -> bool,
-) -> Value {
-    let what = format!("{id} in {conversation} is saved as it is to be");
-    eventually(what, async || {
-        let reply = saved_message(nektar, conversation, id).await;
-        found_if(is(&reply), reply)
-    })
-    .await
-}
-
-/// The id of the message the conversation's shown branch ends with, once it has one: what is
-/// queued in a new conversation is sent as soon as nothing runs, and then its reply is there.
-async fn once_begun(nektar: &Nektar, conversation: &str) -> String {
-    let path = format!("/store/conversations/{conversation}");
-    eventually(format!("{conversation} has a reply"), async || {
-        let chat = call(nektar, "GET", &path, None, &PAGE).await.json();
-        chat["leaf"].as_str().map(str::to_owned).ok_or(chat)
-    })
-    .await
-}
-
-/// Waits until FLM has been asked for a reply.
-async fn flm_asked(nektar: &Nektar) {
-    let asked = async || !nektar.flm.requests().is_empty();
-    eventually("FLM is asked for a reply", asked).await;
-}
-
 #[tokio::test]
 async fn a_turn_is_saved_as_it_streams_and_its_events_replay() {
     let nektar = nektar().await;
@@ -12194,77 +9941,6 @@ async fn a_turn_goes_on_with_no_page_watching_and_stops_when_asked() {
 }
 
 // ------------------------------------------------------------------ queued messages
-
-/// Queues message `id` in conversation `conversation`, after `after`.
-async fn enqueue(nektar: &Nektar, conversation: &str, id: &str, after: Option<&str>) -> Reply {
-    let asked = json!({
-        "conversation": {"id": conversation, "title": "Queue", "created": 1, "updated": 1, "promptId": null},
-        "message": {
-            "id": id, "after": after, "content": format!("Queued {id}"), "skill": null,
-            "settings": {"model": "qwen3:0.6b"},
-        },
-    });
-    call(nektar, "POST", "/queue", Some(asked), &PAGE).await
-}
-
-/// A turn's events, followed to its end: the stream closes once it has said what runs next.
-async fn followed(nektar: &Nektar, turn: &str) -> Vec<Value> {
-    let events = call(nektar, "GET", &format!("/turns/{turn}/events"), None, &PAGE).await;
-    turn_events(&events).into_iter().map(|(_, e)| e).collect()
-}
-
-/// The turn a turn's events say runs next, with its question and reply.
-fn next_of(events: &[Value]) -> Option<&Value> {
-    events.iter().find(|e| e["type"] == "next")
-}
-
-async fn queue_of(nektar: &Nektar, conversation: &str) -> Value {
-    let path = format!("/queue?conversation={conversation}");
-    call(nektar, "GET", &path, None, &PAGE).await.json()
-}
-
-async fn start_turn(nektar: &Nektar, conversation: &str, q: &str, r: &str) -> String {
-    let start = turn_request(
-        conversation,
-        question(q, None, "slow please"),
-        r,
-        json!({"model": "qwen3:0.6b"}),
-    );
-    let started = call(nektar, "POST", "/turns", Some(start), &PAGE).await;
-    assert_eq!(started.status, 200, "{}", started.text());
-    started.json()["turn"].as_str().unwrap().to_owned()
-}
-
-/// Waits until no turn runs, nor ends.
-async fn all_quiet(nektar: &Nektar) {
-    eventually("no turn runs, nor ends", async || nektar.server.is_idle()).await;
-}
-
-/// Follows a turn until it has said something that `is` so.
-async fn once_told(nektar: &Nektar, turn: &str, what: &str, is: impl Fn(&Value) -> bool) {
-    let url = format!("{}/turns/{turn}/events", nektar.server.url());
-    let (name, value) = PAGE[0];
-    let asked = reqwest::Client::new().get(url).header(name, value);
-    let mut events = in_time("the turn's events", asked.send()).await.unwrap();
-    let told = async {
-        let mut read = Vec::new();
-        while let Some(more) = events.chunk().await.unwrap() {
-            read.extend_from_slice(&more);
-            let text = String::from_utf8_lossy(&read);
-            let mut said = text.lines().filter_map(|line| {
-                serde_json::from_str::<Value>(line.strip_prefix("data: ")?).ok()
-            });
-            if said.any(|event| is(&event)) {
-                return true;
-            }
-        }
-        false
-    };
-    assert!(
-        in_time(what, told).await,
-        "the turn ended, and never: {what}"
-    );
-}
 
 #[tokio::test]
 async fn messages_queued_while_nektar_answers_are_sent_in_turn_each_after_its_reply() {
@@ -12441,104 +10117,6 @@ async fn send_stops_the_reply_being_written_and_goes_first() {
 }
 
 // ------------------------------------------------------------------ steering
-
-/// Web pages at `gated.test` that answer once let: each needs a permit. Counts the pages asked
-/// for.
-struct SlowPages {
-    served: Served,
-    let_go: std::sync::Arc<tokio::sync::Semaphore>,
-    asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-}
-
-impl SlowPages {
-    async fn start() -> Self {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let let_go = Arc::new(tokio::sync::Semaphore::new(0));
-        let asked = Arc::new(AtomicUsize::new(0));
-        let (gate, count) = (let_go.clone(), asked.clone());
-        let page = move |axum::extract::Path(name): axum::extract::Path<String>| {
-            let (gate, count) = (gate.clone(), count.clone());
-            async move {
-                count.fetch_add(1, Ordering::SeqCst);
-                gate.acquire().await.unwrap().forget();
-                axum::response::Html(format!(
-                    "<html><head><title>Page {name}</title></head><body><p>The text of page \
-                     {name}, which says something.</p></body></html>"
-                ))
-            }
-        };
-        let app = axum::Router::new().route("/{name}", axum::routing::get(page));
-        SlowPages {
-            served: serve(0, app).await.unwrap(),
-            let_go,
-            asked,
-        }
-    }
-
-    fn asked(&self) -> usize {
-        self.asked.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    /// Waits until `n` pages have been asked for.
-    async fn asked_for(&self, n: usize) {
-        eventually(format!("{n} pages are asked for"), async || {
-            found_if(self.asked() >= n, self.asked())
-        })
-        .await;
-    }
-}
-
-/// A server whose model may open the slow pages.
-async fn steerable() -> (Nektar, SlowPages) {
-    let pages = SlowPages::start().await;
-    let nektar = nektar_with(Options {
-        web_resolve: vec![("gated.test".to_owned(), pages.served.addr)],
-        ..Options::default()
-    })
-    .await;
-    (nektar, pages)
-}
-
-fn open_page(name: &str) -> (&'static str, Value) {
-    ("open", json!({"url": format!("http://gated.test/{name}")}))
-}
-
-/// The model the steered replies are written with.
-const STEERED_WITH: &str = "qwen3:0.6b";
-
-/// Starts a turn that searches the web, in conversation "chat".
-async fn start_steerable(nektar: &Nektar, q: &str, parent: Option<&str>, r: &str) -> String {
-    let settings = json!({"model": STEERED_WITH, "web": true});
-    let start = turn_request("chat", question(q, parent, "Read them."), r, settings);
-    let started = call(nektar, "POST", "/turns", Some(start), &PAGE).await;
-    assert_eq!(started.status, 200, "{}", started.text());
-    started.json()["turn"].as_str().unwrap().to_owned()
-}
-
-/// Queues message `id` after reply `after`, to steer it, with `other` fields of its own.
-async fn steer_with(nektar: &Nektar, id: &str, after: &str, other: Value) -> Value {
-    let mut message = json!({
-        "id": id, "after": after, "content": format!("Steer {id}"), "skill": null, "steer": true,
-        "settings": {"model": STEERED_WITH, "web": true},
-    });
-    for (key, value) in other.as_object().unwrap() {
-        message[key] = value.clone();
-    }
-    let asked = json!({
-        "conversation": {"id": "chat", "title": "Turns", "created": 1, "updated": 1,
-                         "promptId": null},
-        "message": message,
-    });
-    let saved = call(nektar, "POST", "/queue", Some(asked), &PAGE).await;
-    assert_eq!(saved.status, 200, "{}", saved.text());
-    saved.json()
-}
-
-/// The steer events among a turn's.
-fn steers_of(events: &[Value]) -> Vec<&Value> {
-    events.iter().filter(|e| e["type"] == "steer").collect()
-}
 
 /// The last request's messages after the system message, each as its role and text.
 fn last_sent(nektar: &Nektar) -> Vec<(String, String)> {
@@ -13028,22 +10606,6 @@ async fn a_reply_stopped_after_it_was_steered_holds_what_follows_it() {
     assert_eq!(held[0]["held"], true);
 }
 
-/// Sends queued message `id` now.
-async fn send_it_now(nektar: &Nektar, id: &str) {
-    let sent = call(nektar, "POST", &format!("/queue/{id}/send"), None, &PAGE).await;
-    assert_eq!(sent.status, 204, "{}", sent.text());
-}
-
-/// Starts a turn asked to answer slowly, a piece every `pace` ms.
-async fn start_slow(nektar: &Nektar, pace: u64) -> String {
-    nektar.flm.set_delay(Duration::from_millis(pace));
-    let settings = json!({"model": STEERED_WITH, "web": true});
-    let start = turn_request("chat", question("q1", None, "slow please"), "r1", settings);
-    let started = call(nektar, "POST", "/turns", Some(start), &PAGE).await;
-    assert_eq!(started.status, 200, "{}", started.text());
-    started.json()["turn"].as_str().unwrap().to_owned()
-}
-
 #[tokio::test]
 async fn a_message_sent_now_cuts_the_text_short_and_the_model_goes_on_from_there() {
     let (nektar, _pages) = steerable().await;
@@ -13343,17 +10905,6 @@ async fn llama_cpp_gets_the_template_s_level_and_a_level_it_hasn_t_is_clamped_in
         .await
         .json();
     assert_eq!(detail["reasoning"], "medium");
-}
-
-/// The stand-in llama-server's model with an 8k context, given levels of its own.
-async fn llama_with_levels() -> (Nektar, FakeLlama) {
-    let (nektar, llama) = nektar_with_llama(Options::default()).await;
-    llama.set_template_caps(
-        "gemma-4-26b-a4b",
-        json!({"reasoning_effort_levels": ["low", "medium", "high"]}),
-        Some("high"),
-    );
-    (nektar, llama)
 }
 
 #[tokio::test]
@@ -13802,55 +11353,6 @@ async fn a_skill_changed_since_it_was_loaded_loads_again_when_asked_for() {
     );
 }
 
-/// Starts a turn and waits for its last event; answers the events.
-async fn whole_turn(nektar: &Nektar, start: Value) -> Vec<Value> {
-    let started = call(nektar, "POST", "/turns", Some(start), &PAGE).await;
-    assert_eq!(started.status, 200, "{}", started.text());
-    let turn = started.json()["turn"].as_str().unwrap().to_owned();
-    let events = call(nektar, "GET", &format!("/turns/{turn}/events"), None, &PAGE).await;
-    turn_events(&events).into_iter().map(|(_, e)| e).collect()
-}
-
-/// A turn that asks "Hello" of the model, followed to its end: its events and its reply.
-async fn asked_hello(nektar: &Nektar) -> (Vec<Value>, Value) {
-    let start = turn_request(
-        "chat",
-        question("q1", None, "Hello"),
-        "r1",
-        json!({"model": "qwen3:0.6b"}),
-    );
-    let events = whole_turn(nektar, start).await;
-    let end = events.iter().find(|e| e["type"] == "end").unwrap();
-    let reply = end["reply"].clone();
-    (events, reply)
-}
-
-/// The reply's text and reasoning as a page following `events` has them at the end.
-fn as_followed(events: &[Value]) -> (String, String) {
-    let (mut content, mut reasoning) = (String::new(), String::new());
-    for event in events {
-        match event["type"].as_str().unwrap() {
-            "content" => content += event["text"].as_str().unwrap(),
-            "reasoning" => reasoning += event["text"].as_str().unwrap(),
-            "reply" => {
-                for (field, text) in [("content", &mut content), ("reasoning", &mut reasoning)] {
-                    if let Some(whole) = event["fields"][field].as_str() {
-                        whole.clone_into(text);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    (content, reasoning)
-}
-
-/// How many times the pages were told the model is asked again.
-fn retried(events: &[Value]) -> usize {
-    let retrying = json!({"type": "phase", "phase": "retrying"});
-    events.iter().filter(|e| **e == retrying).count()
-}
-
 #[tokio::test]
 async fn a_model_call_that_fails_for_now_is_made_again() {
     // each kind of trouble, then a reply
@@ -14016,16 +11518,6 @@ const CIRCLED: &str = "Wait, I'll call the tool for the first one.";
 /// The start of what Nektar tells a model that went in circles.
 const TOLD_OF_CIRCLES: &str = "(From Nektar, not the user: you wrote the same thing";
 
-/// A turn that asks the stand-in to go in circles, as `ask` says, followed to its end.
-async fn asked_to_circle(nektar: &Nektar, ask: &str, settings: Value) -> (Vec<Value>, Value) {
-    without_memories(nektar).await;
-    nektar.flm.set_delay(Duration::from_millis(2));
-    let start = turn_request("chat", question("q1", None, ask), "r1", settings);
-    let events = whole_turn(nektar, start).await;
-    let reply = saved_message(nektar, "chat", "r1").await;
-    (events, reply)
-}
-
 #[tokio::test]
 async fn a_model_that_thinks_in_circles_once_is_told_so_and_goes_on() {
     let nektar = nektar().await;
@@ -14118,15 +11610,6 @@ async fn a_reply_that_goes_round_in_circles_twice_is_stopped() {
     assert_eq!(reply["content"], "");
     assert_eq!(nektar.flm.requests().len(), 2);
     assert_eq!(nektar.flm.disconnects(), 2);
-}
-
-fn summary_request(conversation: &str, kind: &str, message: Option<&str>) -> Value {
-    json!({
-        "conversation": {"id": conversation, "title": "Turns", "created": 1, "updated": 1, "promptId": null},
-        "kind": kind,
-        "message": message,
-        "settings": {"model": "qwen3:0.6b"},
-    })
 }
 
 #[tokio::test]
@@ -14411,64 +11894,6 @@ async fn a_prompt_s_slots_are_filled_in_for_each_turn_and_its_title() {
     assert_eq!(named["messages"][0]["content"], system);
 }
 
-/// qwen3:0.6b's context, in tokens, as the model list has it.
-async fn qwen_context(nektar: &Nektar) -> u64 {
-    let models = call(nektar, "GET", "/v1/models", None, &[]).await.json();
-    models["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|m| m["id"] == "qwen3:0.6b")
-        .and_then(|m| m["context_length"].as_u64())
-        .unwrap()
-}
-
-/// A conversation of two messages each filling about 0.4 of qwen3:0.6b's context, stored, and
-/// the request for a turn that asks one more question in it.
-async fn long_conversation(nektar: &Nektar) -> Value {
-    let size = usize::try_from(qwen_context(nektar).await).unwrap();
-    // each about 0.4 of the context at three characters to a token
-    stored_conversation(nektar, size * 6 / 5, None).await
-}
-
-/// A conversation "long" of a question and its answer, `chars` characters each, stored, the
-/// answer with the model's `stats` when given; and the request for a turn that asks one more
-/// question in it.
-async fn stored_conversation(nektar: &Nektar, chars: usize, stats: Option<Value>) -> Value {
-    let long = |c: &str| c.repeat(chars);
-    let meta = json!({"title": "Long", "created": 1, "updated": 1, "promptId": null, "leaf": "a1"});
-    call(
-        nektar,
-        "PUT",
-        "/store/conversations/long",
-        Some(meta),
-        &PAGE,
-    )
-    .await;
-    let mut answer = json!({"id": "a1", "parent": "q1", "created": 2, "role": "assistant", "content": long("b")});
-    if let Some(stats) = stats {
-        answer["stats"] = stats;
-    }
-    for m in [
-        json!({"id": "q1", "parent": null, "created": 1, "role": "user", "content": long("a")}),
-        answer,
-    ] {
-        let path = format!(
-            "/store/conversations/long/messages/{}",
-            m["id"].as_str().unwrap()
-        );
-        assert_eq!(call(nektar, "PUT", &path, Some(m), &PAGE).await.status, 204);
-    }
-    let mut start = turn_request(
-        "long",
-        question("q2", Some("a1"), "And now?"),
-        "a2",
-        json!({"model": "qwen3:0.6b"}),
-    );
-    start["conversation"]["title"] = json!("Long");
-    start
-}
-
 #[tokio::test]
 async fn the_page_is_told_how_full_a_conversation_leaves_the_context() {
     let nektar = nektar().await;
@@ -14518,54 +11943,6 @@ async fn the_page_is_told_how_full_a_conversation_leaves_the_context() {
 }
 
 // ------------------------------------------------------------------ room between rounds
-
-/// The room a round keeps for the answer, in qwen3:0.6b's context, with no output limit set.
-const ANSWER_ROOM: u64 = 2048;
-
-/// Has the model load the skill "Notes" and read its file of 12,000 characters `times` times in
-/// one answer, as the runner counts its prompts: 3,000 tokens a read.
-async fn reading_notes(nektar: &Nektar, times: usize) {
-    nektar.flm.count_prompts();
-    let hash = upload_file(nektar, "text/plain", "n".repeat(12_000).as_bytes()).await;
-    let skill = json!({"name": "Notes", "description": "notes", "text": "Read the notes.",
-        "updated": 1, "files": [{"name": "notes.txt", "hash": hash, "mime": "text/plain",
-        "description": "The notes."}]});
-    let put = call(nektar, "PUT", "/store/skills/notes", Some(skill), &PAGE).await;
-    assert_eq!(put.status, 204, "{}", put.text());
-    nektar.flm.call_tool("use_skill", json!({"name": "Notes"}));
-    for _ in 0..times {
-        nektar.flm.call_tool(
-            "read_skill_file",
-            json!({"skill": "Notes", "file": "notes.txt"}),
-        );
-    }
-}
-
-/// The reply a turn's events end with.
-fn ended_reply(events: &[Value]) -> Value {
-    events.iter().find(|e| e["type"] == "end").unwrap()["reply"].clone()
-}
-
-/// The reply's steps of `kind`.
-fn steps_of(reply: &Value, kind: &str) -> Vec<Value> {
-    reply["steps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|s| s["kind"] == kind)
-        .cloned()
-        .collect()
-}
-
-/// That no request of the turn's answer was sent that wouldn't leave the answer its room.
-fn every_round_fit(nektar: &Nektar, size: u64) {
-    for request in nektar.flm.requests() {
-        if request.get("tools").is_some() {
-            let prompt = prompt_count(&request);
-            assert!(prompt + ANSWER_ROOM <= size, "{prompt} of {size} sent");
-        }
-    }
-}
 
 #[tokio::test]
 async fn a_long_tool_turn_clears_its_older_results_and_keeps_the_latest_two_rounds() {
@@ -14727,12 +12104,6 @@ async fn older_results_are_cleared_before_the_context_is_nearly_full() {
     let most = largest(&nektar);
     assert!(most > size * 7 / 8, "{most} of {size}");
     every_round_fit(&nektar, size);
-}
-
-/// A stored answer's stats counting far fewer tokens than it has, so that the turn doesn't
-/// compact the conversation first, and the runner's count shows it full once a round has.
-fn undercounted() -> Value {
-    json!({"prompt": 100, "out": 50, "from": 0})
 }
 
 #[tokio::test]
@@ -14995,35 +12366,6 @@ async fn a_reply_is_written_again_goes_on_and_an_edited_question_branches() {
     assert_eq!(detail["title"], "Hello there!");
 }
 
-/// Uploads `bytes` as a file a skill can carry; answers its hash.
-async fn upload_file(nektar: &Nektar, mime: &str, bytes: &[u8]) -> String {
-    let headers = [PAGE[0], ("Content-Type", mime)];
-    let stored = call_raw(nektar, "POST", "/store/files", Some(bytes), &headers).await;
-    stored.json()["hash"].as_str().unwrap().to_owned()
-}
-
-/// The last request of a turn's tool loop: the last that offered tools.
-fn last_with_tools(nektar: &Nektar) -> Value {
-    let requests = nektar.flm.requests();
-    requests
-        .into_iter()
-        .rev()
-        .find(|r| r.get("tools").is_some())
-        .unwrap()
-}
-
-/// The tool answers of the turn's last request, in order.
-fn tool_answers(nektar: &Nektar) -> Vec<String> {
-    let sent = last_with_tools(nektar);
-    sent["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|m| m["role"] == "tool")
-        .map(|m| m["content"].as_str().unwrap().to_owned())
-        .collect()
-}
-
 /// Has reply `reply` of the conversation "chat" go on, to its end; answers it as saved then.
 async fn gone_on(nektar: &Nektar, reply: &str, settings: Value) -> Value {
     let start = json!({
@@ -15205,26 +12547,6 @@ async fn results_that_don_t_fit_in_the_context_are_shortened_for_the_turn_to_go_
     let answers = tool_answers(&nektar);
     let shortened = answers.iter().filter(|a| a.contains("are left out here"));
     assert_eq!(shortened.count(), count);
-}
-
-/// Has the model make `count` calls of about `share` sixteenths of the context each, whose results
-/// say little.
-async fn long_calls(nektar: &Nektar, count: usize, share: usize) {
-    let size = usize::try_from(qwen_context(nektar).await).unwrap();
-    call(
-        nektar,
-        "PUT",
-        "/store/settings",
-        Some(json!({"webRounds": 90})),
-        &PAGE,
-    )
-    .await;
-    nektar.flm.count_prompts();
-    for n in 0..count {
-        let written = format!("{n} {}", "w".repeat(size * 3 * share / 16));
-        let args = json!({"url": format!("nowhere-{n}"), "why": written});
-        nektar.flm.call_tools(&[("open", args)]);
-    }
 }
 
 #[tokio::test]
@@ -15487,16 +12809,6 @@ async fn recognized(nektar: &Nektar, hash: String) -> Value {
     call(nektar, "GET", &path, None, &PAGE).await.json()
 }
 
-/// A workflow with one slot, `prompt`, in API form.
-fn small_workflow() -> Value {
-    json!({
-        "6": {"class_type": "CLIPTextEncode", "_meta": {"title": "Positive @prompt"},
-              "inputs": {"text": "a cat", "clip": ["4", 1]}},
-        "9": {"class_type": "SaveImage", "_meta": {"title": "Save"},
-              "inputs": {"filename_prefix": "nektar", "images": ["8", 0]}},
-    })
-}
-
 #[tokio::test]
 async fn a_skill_file_is_recognized_as_a_workflow_with_what_its_slots_take() {
     let workflow = small_workflow().to_string();
@@ -15539,44 +12851,6 @@ async fn a_skill_file_is_recognized_as_a_workflow_with_what_its_slots_take() {
     // anything else is nothing in particular
     let hash = upload_file(&nektar, "text/plain", b"blurry").await;
     assert_eq!(recognized(&nektar, hash).await, json!({}));
-}
-
-/// A nektar whose settings name a stand-in ComfyUI, with a skill that carries a workflow:
-/// "Portraits", with portrait.json, whose slot is `prompt`.
-async fn nektar_with_workflow() -> (Nektar, FakeComfy) {
-    nektar_with_workflow_of(small_workflow()).await
-}
-
-/// nektar with the stand-in ComfyUI, and the skill Portraits carrying `graph` as portrait.json.
-async fn nektar_with_workflow_of(graph: Value) -> (Nektar, FakeComfy) {
-    nektar_with_workflow_described(graph, "The portrait workflow.").await
-}
-
-/// nektar with the stand-in ComfyUI, and the skill Portraits carrying `graph` as portrait.json,
-/// which `description` describes.
-async fn nektar_with_workflow_described(graph: Value, description: &str) -> (Nektar, FakeComfy) {
-    let comfy = FakeComfy::start().await;
-    let config = format!("[llama_server]\ncomfyui = \"{}\"\n", comfy.url());
-    let nektar = nektar_with(Options {
-        config_file: Some(Box::leak(config.into_boxed_str())),
-        ..Options::default()
-    })
-    .await;
-    let workflow = graph.to_string();
-    let hash = upload_file(&nektar, "application/json", workflow.as_bytes()).await;
-    let skill = json!({"name": "Portraits", "description": "pictures of people",
-        "text": "Write tags.", "updated": 1, "files": [
-            {"name": "portrait.json", "hash": hash, "mime": "application/json",
-             "description": description}]});
-    call(
-        &nektar,
-        "PUT",
-        "/store/skills/portraits",
-        Some(skill),
-        &PAGE,
-    )
-    .await;
-    (nektar, comfy)
 }
 
 // ------------------------------------------------------------------ the routes for other apps
@@ -16414,32 +13688,6 @@ async fn a_picture_slot_refuses_a_picture_the_chat_doesnt_have() {
     );
     assert!(comfy.state.lock().unwrap().uploads.is_empty());
     assert!(comfy.state.lock().unwrap().prompts.is_empty());
-}
-
-/// A workflow with LoraManager's stacker as its slot `loras`, naming `own`, each off.
-fn lora_workflow(own: &[&str]) -> Value {
-    let list: Vec<Value> = own
-        .iter()
-        .map(|name| {
-            json!({"name": name, "strength": 1, "active": false, "expanded": false,
-                   "clipStrength": 1, "selected": false, "locked": false})
-        })
-        .collect();
-    let mut graph = small_workflow();
-    graph["64"] = json!({"class_type": "Lora Stacker (LoraManager)", "_meta": {"title": "@loras"},
-                         "inputs": {"text": "", "loras": {"__value__": list}}});
-    graph
-}
-
-/// Asks the model's queued calls in one turn of the conversation "chat".
-async fn turn_with_calls(nektar: &Nektar) {
-    let start = turn_request(
-        "chat",
-        question("q1", None, "Jenny in a field"),
-        "r1",
-        json!({"model": "qwen3.6-hauhau:35b-a3b", "web": false}),
-    );
-    whole_turn(nektar, start).await;
 }
 
 #[tokio::test]
@@ -17285,52 +14533,6 @@ async fn stopping_the_reply_takes_the_picture_off_comfyui_s_queue() {
 // doesn't hand it over): the call answers at once, a job follows ComfyUI, and a note says when
 // the pictures are done, with Nektar's look at them for a model that reads pictures.
 
-/// A conversation's messages, every branch's, as the store has them.
-async fn all_messages(nektar: &Nektar, conversation: &str) -> Vec<Value> {
-    let detail = call(
-        nektar,
-        "GET",
-        &format!("/store/conversations/{conversation}"),
-        None,
-        &PAGE,
-    )
-    .await
-    .json();
-    detail["messages"].as_array().cloned().unwrap_or_default()
-}
-
-/// Waits until the conversation has `count` messages, the last finished, and its turn makes room
-/// for another; answers them.
-async fn messages_when(nektar: &Nektar, conversation: &str, count: usize) -> Vec<Value> {
-    let what = format!("{conversation} has {count} messages, all written");
-    let messages = eventually(what, async || {
-        let messages = all_messages(nektar, conversation).await;
-        let done = messages.len() == count
-            && messages
-                .iter()
-                .all(|m| m["role"] == "user" || m["finish"] != "running");
-        if done {
-            Ok(messages)
-        } else {
-            Err(format!("{:#}", json!(messages)))
-        }
-    })
-    .await;
-    once_no_turn(nektar, |turn| turn["conversation"] == conversation).await;
-    messages
-}
-
-/// The jobs not over yet, in a conversation.
-async fn jobs_in(nektar: &Nektar, conversation: &str) -> Vec<Value> {
-    let path = format!("/jobs?conversation={conversation}");
-    call(nektar, "GET", &path, None, &PAGE)
-        .await
-        .json()
-        .as_array()
-        .cloned()
-        .unwrap()
-}
-
 #[tokio::test]
 async fn a_picture_made_in_the_background_comes_with_a_note_and_nektar_s_look() {
     let (nektar, comfy) = nektar_with_workflow().await;
@@ -18027,11 +15229,6 @@ async fn projects_hold_chats_and_deleting_one_waits_for_a_reply_then_bins_its_ch
     );
 }
 
-/// The status of a PUT from the page.
-async fn put_status(nektar: &Nektar, path: &str, body: Value) -> u16 {
-    call(nektar, "PUT", path, Some(body), &PAGE).await.status
-}
-
 #[tokio::test]
 async fn projects_nest_three_deep_never_inside_themselves_and_go_with_all_inside_them() {
     let nektar = nektar().await;
@@ -18232,14 +15429,6 @@ async fn projects_nest_three_deep_never_inside_themselves_and_go_with_all_inside
         .map(|p| p["id"].as_str().unwrap())
         .collect();
     assert_eq!(left, ["thesis"]);
-}
-
-/// Saves a document through the page's route: the document as saved.
-async fn save_document(nektar: &Nektar, id: &str, document: Value) -> Value {
-    let path = format!("/store/documents/{id}");
-    let saved = call(nektar, "PUT", &path, Some(document), &PAGE).await;
-    assert_eq!(saved.status, 200, "{}", saved.text());
-    saved.json()
 }
 
 #[tokio::test]
@@ -18573,13 +15762,6 @@ async fn a_lora_a_document_is_anchored_on_points_the_model_at_it_and_a_slot_take
     assert_eq!(uploads[0].2, picture);
 }
 
-/// Saves a skill through the page's route.
-async fn save_skill(nektar: &Nektar, id: &str, skill: Value) {
-    let path = format!("/store/skills/{id}");
-    let saved = call(nektar, "PUT", &path, Some(skill), &PAGE).await;
-    assert_eq!(saved.status, 204, "{}", saved.text());
-}
-
 #[tokio::test]
 async fn the_model_proposes_documents_its_skills_describe_and_nothing_changes_until_approved() {
     let nektar = nektar_with(Options::default()).await;
@@ -18727,19 +15909,6 @@ async fn the_model_proposes_documents_its_skills_describe_and_nothing_changes_un
 
 // ------------------------------------------------------------------ the bin
 
-/// The ids of the chats a list from the page holds: the chat list's, or the bin's.
-async fn listed_ids(nektar: &Nektar, path: &str) -> Vec<String> {
-    let listed = call(nektar, "GET", path, None, &PAGE).await;
-    assert_eq!(listed.status, 200, "{}", listed.text());
-    listed
-        .json()
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|c| c["id"].as_str().unwrap().to_owned())
-        .collect()
-}
-
 /// A chat saved as the page saves one, in `project`, whose question has a file attached and
 /// says `words`; and the folders its code would have left: its scratch folder, repositories and
 /// packages. Answers the file's hash and those folders.
@@ -18771,10 +15940,6 @@ async fn chat_with_files(
         fs::write(folder.join("kept.txt"), "kept").unwrap();
     }
     (hash, folders)
-}
-
-async fn status_of(nektar: &Nektar, method: &str, path: &str) -> u16 {
-    call(nektar, method, path, None, &PAGE).await.status
 }
 
 #[tokio::test]
@@ -19186,100 +16351,6 @@ async fn a_picture_made_after_its_chat_was_binned_brings_no_note_and_no_look() {
 }
 
 // ------------------------------------------------------------------ telemetry
-// Telemetry is the process's: each of these tests runs in a process of its own, so the others
-// run as they always do, with none.
-
-/// Telemetry going to in-memory exporters.
-struct Exported {
-    spans: opentelemetry_sdk::trace::InMemorySpanExporter,
-    metrics: opentelemetry_sdk::metrics::InMemoryMetricExporter,
-    logs: opentelemetry_sdk::logs::InMemoryLogExporter,
-    telemetry: nektar_server::telemetry::Telemetry,
-}
-
-impl Exported {
-    /// The spans finished so far, once what is waiting is exported.
-    fn spans(&self) -> Vec<opentelemetry_sdk::trace::SpanData> {
-        self.telemetry.flush();
-        self.spans.get_finished_spans().unwrap()
-    }
-
-    /// The names of the metrics recorded so far, once what is waiting is exported.
-    fn metric_names(&self) -> Vec<String> {
-        self.telemetry.flush();
-        let mut names: Vec<String> = self
-            .metrics
-            .get_finished_metrics()
-            .unwrap()
-            .iter()
-            .flat_map(|resource| resource.scope_metrics())
-            .flat_map(|scope| scope.metrics())
-            .map(|metric| metric.name().to_owned())
-            .collect();
-        names.sort();
-        names.dedup();
-        names
-    }
-}
-
-/// Set in the process a telemetry test runs in by itself.
-const OWN_PROCESS: &str = "NEKTAR_TELEMETRY_TEST";
-
-/// In a process of the test's own, telemetry on, going to in-memory exporters. In the process
-/// of all the tests, runs the test `name` in one of its own, and answers none: the test returns.
-fn telemetry_for(name: &str) -> Option<Exported> {
-    if std::env::var_os(OWN_PROCESS).is_none() {
-        let ran = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", name, "--nocapture", "--test-threads=1"])
-            .env(OWN_PROCESS, "1")
-            .output()
-            .unwrap();
-        let out = String::from_utf8_lossy(&ran.stdout);
-        let err = String::from_utf8_lossy(&ran.stderr);
-        assert!(
-            ran.status.success() && out.contains("1 passed"),
-            "{name}, in its own process:\n{out}\n{err}"
-        );
-        return None;
-    }
-    let spans = opentelemetry_sdk::trace::InMemorySpanExporter::default();
-    let metrics = opentelemetry_sdk::metrics::InMemoryMetricExporter::default();
-    let logs = opentelemetry_sdk::logs::InMemoryLogExporter::default();
-    let settings = nektar_server::telemetry::TelemetrySettings {
-        enabled: true,
-        address: Some("http://127.0.0.1:9".to_owned()),
-        ..Default::default()
-    };
-    let telemetry = nektar_server::telemetry::install_for_tests(
-        &settings,
-        nektar_server::telemetry::Exporters {
-            spans: spans.clone(),
-            metrics: metrics.clone(),
-            logs: logs.clone(),
-        },
-    );
-    assert!(nektar_server::telemetry::is_on());
-    Some(Exported {
-        spans,
-        metrics,
-        logs,
-        telemetry,
-    })
-}
-
-/// The trace a caller of the tests' own starts: its id and its span's.
-const CALLER_TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
-const CALLER_SPAN: &str = "00f067aa0ba902b7";
-
-fn caller_traceparent() -> String {
-    format!("00-{CALLER_TRACE}-{CALLER_SPAN}-01")
-}
-
-/// A `traceparent`'s trace and span ids.
-fn ids_of(traceparent: &str) -> (String, String) {
-    let parts: Vec<&str> = traceparent.split('-').collect();
-    (parts[1].to_owned(), parts[2].to_owned())
-}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_joins_its_caller_s_trace_and_carries_it_on_to_the_model() {
@@ -19372,37 +16443,6 @@ async fn a_request_joins_its_caller_s_trace_and_carries_it_on_to_the_model() {
         assert!(metrics.contains(&metric.to_owned()), "{metrics:?}");
     }
     drop(exported.logs);
-}
-
-/// A span's attribute, as text.
-fn attribute(span: &opentelemetry_sdk::trace::SpanData, key: &str) -> Option<String> {
-    span.attributes
-        .iter()
-        .find(|kv| kv.key.as_str() == key)
-        .map(|kv| kv.value.to_string())
-}
-
-/// The span named `name`: the first, if there are several.
-fn named<'a>(
-    spans: &'a [opentelemetry_sdk::trace::SpanData],
-    name: &str,
-) -> &'a opentelemetry_sdk::trace::SpanData {
-    spans
-        .iter()
-        .find(|span| span.name == name)
-        .unwrap_or_else(|| {
-            let names: Vec<&str> = spans.iter().map(|span| span.name.as_ref()).collect();
-            panic!("no span {name}: {names:?}")
-        })
-}
-
-/// Whether `child`'s parent is `parent`.
-fn is_child(
-    child: &opentelemetry_sdk::trace::SpanData,
-    parent: &opentelemetry_sdk::trace::SpanData,
-) -> bool {
-    child.parent_span_id == parent.span_context.span_id()
-        && child.span_context.trace_id() == parent.span_context.trace_id()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -19674,12 +16714,6 @@ async fn a_queued_message_s_turn_is_a_trace_of_its_own_linked_to_the_request_tha
 }
 
 // ---- speech
-
-/// The stand-in `kokoro` command, built once.
-fn fake_kokoro() -> PathBuf {
-    static PATH: OnceLock<PathBuf> = OnceLock::new();
-    PATH.get_or_init(|| fake_bin("fake-kokoro")).clone()
-}
 
 /// A nektar speaking through a stand-in Kokoro started elsewhere, with `[kokoro_server]` set
 /// as `table` has it (its lines, without the heading).
